@@ -31,6 +31,7 @@ import {
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
+import { SANDBOX_PLUGIN_PROMPT } from "@/lib/copyPrompts";
 import {
   pluginOf,
   providerLabel,
@@ -91,14 +92,6 @@ function useSandbox() {
   return { id, provider, api: sandboxApi(id), label: providerLabel(provider) };
 }
 
-/// What Copy prompt puts on the clipboard: a brief for the reader's own AI to
-/// write, test and add a plugin for a provider Dray has none for (#2247).
-const PLUGIN_PROMPT = `Build a Dray sandbox plugin for <my sandbox provider>.
-
-Follow https://www.drayhq.com/docs/plugins/sandboxes, with Cubicle's plugin there as the example.
-
-Test it against the provider's real API, then add it to Dray with \`dray plugin add <plugin folder>\`.`;
-
 /// The Add sandbox menu's first row. The row itself copies, and stays open to
 /// say so: a separate button inside a menu is one the arrow keys never reach.
 function PluginPromptItem() {
@@ -108,7 +101,7 @@ function PluginPromptItem() {
       className="gap-2 whitespace-nowrap text-ui [&>svg]:size-3.5"
       onSelect={(e) => {
         e.preventDefault();
-        void copy(PLUGIN_PROMPT);
+        void copy(SANDBOX_PLUGIN_PROMPT);
       }}
     >
       <Plug />
@@ -134,7 +127,7 @@ function PluginPromptRow() {
       }
       title="Plug in any sandbox"
     >
-      <Button size="sm" variant="outline" onClick={() => void copy(PLUGIN_PROMPT)}>
+      <Button size="sm" variant="outline" onClick={() => void copy(SANDBOX_PLUGIN_PROMPT)}>
         {copied ? <Check /> : <Copy />}
         {copied ? "Copied" : "Copy prompt"}
       </Button>

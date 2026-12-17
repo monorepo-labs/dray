@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpRight, Check, ChevronDown, ShieldAlert, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Copy, ShieldAlert, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { CheckIcon, PluginIcon, RefreshIcon } from "@/components/DrayIcons";
@@ -10,8 +10,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useCopied } from "@/hooks/useCopied";
 import { useSandboxAccounts, useSandboxPlugins, type InstalledPlugin } from "@/lib/byoBoat";
-import { installListing, listingSource, LIST_YOURS_URL, loadPluginMarket, removePlugin, usePluginMarket } from "@/lib/pluginMarket";
+import { LIST_PLUGIN_PROMPT } from "@/lib/copyPrompts";
+import { installListing, listingSource, loadPluginMarket, removePlugin, usePluginMarket } from "@/lib/pluginMarket";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, type ServerId } from "@/lib/transport";
 import type { PluginListing } from "@/types/events";
@@ -42,10 +44,7 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
       action={
         <div className="flex items-center gap-1">
           {options.length > 1 && <ServerPick value={on} options={options} onPick={setServer} />}
-          <Button variant="ghost" size="sm" onClick={() => void openUrl(LIST_YOURS_URL)}>
-            List yours
-            <ArrowUpRight />
-          </Button>
+          <ListYours />
         </div>
       }
     >
@@ -73,6 +72,23 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
       )}
       {asking && <InstallDialog listing={asking} server={on} onClose={() => setAsking(null)} />}
     </SettingsSection>
+  );
+}
+
+/// Copies a prompt for the reader's own AI to make a plugin and list it,
+/// the steps living on the docs page it names.
+function ListYours() {
+  const [copied, copy] = useCopied();
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="sm" onClick={() => void copy(LIST_PLUGIN_PROMPT)}>
+          List yours
+          {copied ? <Check /> : <Copy />}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{copied ? "Copied" : "Copies a prompt for your AI to make and list a plugin"}</TooltipContent>
+    </Tooltip>
   );
 }
 

@@ -21,10 +21,10 @@ Plugins are added, listed and removed with the `dray` command line, on the serve
 
 <Steps>
 <Step title="Copy the prompt">
-In Settings → Sandboxes, open **Add sandbox** and press **Copy prompt**. It copies a short brief: build a Dray sandbox plugin for your provider, following this page, with Cubicle's plugin as the example, test it, then add it with `dray plugin add`.
+In Settings → Sandboxes, open **Add sandbox** and press **Copy prompt**. It copies a short prompt: make a Dray sandbox plugin for your provider and add it to Dray, following this page.
 </Step>
 <Step title="Paste it into your AI">
-Paste it into any AI agent that can write and run code, such as a Dray task. Replace the placeholder with your provider's name. The AI reads this page and your provider's API docs.
+Paste it into any AI agent that can write and run code, such as a Dray task. Replace the placeholder with your provider's name. The AI reads this page and your provider's API docs, takes [Cubicle's plugin](#cubicles-plugin) as its example, and tests against the provider's real API before adding it.
 </Step>
 <Step title="Give it a key to test with">
 It needs an API key from your provider to test against the real API. In a Dray task the agent asks for it with a masked card, so the key never lands in the chat.
@@ -44,7 +44,7 @@ dray plugin ls
 dray plugin rm myprovider                           # disconnect it first
 ```
 
-A plugin from the [marketplace](/docs/plugins/marketplace) can also be installed from Settings → Plugins. `add` copies the folder to `~/.dray/plugins/<id>/` on that server. To update a plugin, edit your own copy and `add` it again: adding one with an id already installed replaces it. `rm` is refused while the plugin is connected.
+A plugin from the [marketplace](/docs/plugins/marketplace) can also be installed from the Marketplace section of Settings → Sandboxes. `add` copies the folder to `~/.dray/plugins/<id>/` on that server. To update a plugin, edit your own copy and `add` it again: adding one with an id already installed replaces it. `rm` is refused while the plugin is connected.
 
 Once connected, the provider has a block in Settings → Sandboxes like Boat's: sign the agents in on its sign-ins sandbox, build a project's base, and pick it in the composer's machine picker.
 

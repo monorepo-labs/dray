@@ -79,5 +79,3 @@ export function listingSource(l: PluginListing): string {
   const at = `https://github.com/${l.repo}/tree/${l.commit}`;
   return l.path ? `${at}/${l.path}` : at;
 }
-
-export const LIST_YOURS_URL = "https://www.drayhq.com/docs/plugins/list-your-plugin";

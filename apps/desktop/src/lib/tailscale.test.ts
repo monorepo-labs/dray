@@ -1,19 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { agentPrompt, GUIDE, needLine } from "@/lib/tailscale";
-
-describe("agentPrompt", () => {
-  it("asks for the operator only off a Mac or PC", () => {
-    expect(agentPrompt("linux")).toContain("--operator=$USER");
-    expect(agentPrompt(null)).toContain("--operator=$USER");
-    expect(agentPrompt("mac")).not.toContain("--operator");
-    expect(agentPrompt("windows")).not.toContain("--operator");
-  });
-
-  it("leaves serving to Dray", () => {
-    expect(agentPrompt("mac")).toContain("Don't run `tailscale serve` yourself");
-  });
-});
+import { GUIDE, needLine } from "@/lib/tailscale";
 
 describe("GUIDE", () => {
   it("links every platform to Tailscale's own download page", () => {
