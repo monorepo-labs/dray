@@ -357,7 +357,7 @@ fun ModelChips(models: List<Model>, harness: String, selected: String, pick: (St
     val context = LocalContext.current
     val list = remember(harness, models) { shortlist(context, harness) }
     // pi and fx run their own default where nothing is picked, so that is a choice too.
-    val choices = (if (Picks.defaultModel[harness] == "") listOf("" to "Default") else emptyList()) +
+    val choices = (if (Picks.offersDefault(harness)) listOf("" to "Default") else emptyList()) +
         models.filter { listed(it, list) || it.id == selected }.map { it.id to it.label }
     ChipRow(focus = choices.indexOfFirst { it.first == selected }) {
         items(choices, key = { it.first }) { (id, label) -> PickChip(label, id == selected) { pick(id) } }

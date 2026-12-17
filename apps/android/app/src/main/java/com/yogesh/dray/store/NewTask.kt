@@ -313,7 +313,10 @@ class NewTask(private val store: Store, context: Context) {
     }
 
     fun pickServer(id: String?) {
+        // The project on screen may only be the old server's fallback, never saved: pinned, it follows onto a server without it.
+        if (bot == null) project?.let { if (it != projectName) { projectName = it; prefs.edit().putString("project", it).apply() } }
         bot = null
+        failure = null
         leavePlace()
         pickedServer = id
         projectPath = null
@@ -321,6 +324,7 @@ class NewTask(private val store: Store, context: Context) {
     }
 
     fun pick(choice: ProjectChoice) {
+        failure = null
         leavePlace()
         // The menu lists the bot's machine's projects, so leaving the bot stays on that machine.
         bot?.let { pickServer(it.first) }
@@ -332,6 +336,7 @@ class NewTask(private val store: Store, context: Context) {
 
     /** After an attach, the project just added is the pick. */
     fun pickProject(name: String?) {
+        failure = null
         leavePlace()
         projectName = name
         projectPath = null

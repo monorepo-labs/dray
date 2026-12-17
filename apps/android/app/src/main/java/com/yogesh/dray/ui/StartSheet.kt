@@ -292,7 +292,7 @@ fun StartBox(
             }
             if (models.isNotEmpty()) {
                 PickDivider()
-                val choices = (if (Picks.defaultModel[harness] == "") listOf("" to "Default") else emptyList()) + models.map { it.id to it.label }
+                val choices = (if (Picks.offersDefault(harness)) listOf("" to "Default") else emptyList()) + models.map { it.id to it.label }
                 PickMenu("Model", model?.label ?: modelId.ifEmpty { "Default" }, choices, modelId, pick = { modelId = it; repairEffort() })
             }
             if (model != null && model.efforts.isNotEmpty()) {

@@ -245,7 +245,7 @@ fun BotSheet(editing: Pair<String, Bot>?, close: () -> Unit, started: (SessionKe
                 }
                 val shown = if (allModels) models else models.filter { it.secondary != true || it.id == modelId }
                 BotPickRow("Model", note = pickNote(editing, chatOf, harness, modelId)) {
-                    if (Picks.defaultModel[harness] == "") BotPickChip("Default", modelId.isEmpty()) { modelId = "" }
+                    if (Picks.offersDefault(harness)) BotPickChip("Default", modelId.isEmpty()) { modelId = "" }
                     for (m in shown) BotPickChip(m.label, m.id == modelId) { modelId = m.id; effort = null }
                     if (!allModels && models.any { it.secondary == true }) BotPickChip("More models", false) { allModels = true }
                 }

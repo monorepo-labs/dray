@@ -36,6 +36,8 @@ object Picks {
         "claude_code" to "opus", "codex" to "gpt-6.2-sol", "pi" to "", "fx" to "", "grok" to "grok-4.7",
         "opencode" to "", "antigravity" to "gemini-4-hydrogen",
     )
+    /** Whether the agent runs a default of its own with no model named, so Default is a choice: an added agent always does, as on the desktop. */
+    fun offersDefault(harness: String): Boolean = defaultModel[harness] == "" || harness.startsWith("acp:")
     const val DEFAULT_EFFORT = "high"
     val agentLabels = mapOf(
         "claude_code" to "Claude Code", "codex" to "Codex", "pi" to "pi", "fx" to "fx", "grok" to "Grok",
