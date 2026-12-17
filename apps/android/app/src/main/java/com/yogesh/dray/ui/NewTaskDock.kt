@@ -95,7 +95,10 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
         start = ::start,
         picks = { edit ->
             // Open while any machine is up: a draft pinned to one that went down still needs a way to move elsewhere.
-            Picks(task, server?.let { store.name(it) }, edit) { if (task.connected.isNotEmpty()) picking = true }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Dray.Space.s)) {
+                AttachHeld(task)
+                Picks(task, server?.let { store.name(it) }, edit) { if (task.connected.isNotEmpty()) picking = true }
+            }
         },
         // Dim while nothing is connected: the screen above says why.
         modifier = modifier.alpha(if (server == null) 0.3f else 1f),

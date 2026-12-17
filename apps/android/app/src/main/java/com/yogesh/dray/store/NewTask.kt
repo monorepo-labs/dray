@@ -14,12 +14,15 @@ import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.Project
 import com.yogesh.dray.wire.SessionItem
+import com.yogesh.dray.wire.DrayError
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.get
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.sentFrom
+import com.yogesh.dray.wire.str
 import com.yogesh.dray.wire.wireJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
@@ -32,6 +35,22 @@ val NEW_SESSION = SessionKey("", "new")
 /** One entry in the project menu; [path] is set only where the server holds two projects of this name. */
 data class ProjectChoice(val name: String, val path: String?) {
     val label: String get() = path?.let { "$name — ${File(it).parentFile?.name.orEmpty()}" } ?: name
+}
+
+/** How a draft saved on a machine without its project names it, as the desktop's `attachPick.ts` and `projects::ATTACH_PICK` spell it. */
+const val ATTACH_PICK = "/:attach/"
+
+/** A GitHub project picked on a machine that lacks it: Start clones it there through that machine's own `gh`. */
+data class AttachPick(val server: String, val name: String, val remote: String, val slug: String) {
+    val draftPath: String get() = "$ATTACH_PICK$remote"
+}
+
+/** Whether a machine's own `gh` reaches a repo: `github_repo_access`'s answer. */
+enum class RepoAccess {
+    Ok, NoCli, NotAuthenticated, NoAccess, Unknown;
+
+    /** A clone there would fail. `Unknown`, or a server too old to say, starts anyway and lets the clone report. */
+    val blocks: Boolean get() = this == NoCli || this == NotAuthenticated || this == NoAccess
 }
 
 /** The model a task was last started on with `harness` here, else its default: where a task's agent pick starts. */
@@ -116,11 +135,74 @@ class NewTask(private val store: Store, context: Context) {
 
     private val held: List<Project> get() = server?.let { store.projects[it] }.orEmpty()
 
+    /**
+     * The picked GitHub project on a picked machine that lacks it, which keeps the project rather
+     * than falling back to one the machine holds: the desktop's machine picker (#2251). A shared
+     * machine, a sandbox's among them, is never one: it belongs to the machine sharing it.
+     */
+    val attach: AttachPick?
+        get() {
+            if (bot != null || draftFolder != null) return null
+            val s = server ?: return null
+            val name = projectName ?: return null
+            if (held.any { it.name == name } || store.servers.firstOrNull { it.id == s }?.via != null) return null
+            val remote = store.live.asSequence().filter { it.id != s }.flatMap { store.projects[it.id].orEmpty() }
+                .firstOrNull { it.name == name && githubSlug(it.remote) != null }?.remote
+                ?: draftRemote?.takeIf { githubSlug(it)?.substringAfter('/') == name }
+                ?: return null
+            return AttachPick(s, name, remote, githubSlug(remote) ?: return null)
+        }
+
+    /**
+     * The connected machines a pick of this GitHub project would clone it onto, with its repo: the
+     * Server menu marks them. Empty for a project with no GitHub remote: nothing to clone.
+     */
+    val lacking: Map<String, String>
+        get() {
+            if (bot != null || draftFolder != null) return emptyMap()
+            val name = project ?: return emptyMap()
+            val slug = attach?.slug ?: githubSlug(held.firstOrNull { it.name == name && (projectPath == null || it.path == projectPath) }?.remote)
+                ?: return emptyMap()
+            return connected.filter { s -> s.via == null && store.projects[s.id].orEmpty().none { it.name == name } }.associate { it.id to slug }
+        }
+
+    /** Each machine's last answer for a repo, by `server\nslug`, asked again after [ACCESS_FRESH_MS]: a sign-in there moves it unseen. */
+    private val access = mutableStateMapOf<String, Pair<Long, RepoAccess>>()
+
+    fun accessOf(server: String, slug: String): RepoAccess? = access["$server\n${slug.lowercase()}"]?.second
+
+    /** What the attach pick's machine last said; null until asked. */
+    val attachAccess: RepoAccess? get() = attach?.let { accessOf(it.server, it.slug) }
+
+    /** Start is held: the attach pick's machine can't clone the repo. A sandbox clones elsewhere, so it holds nothing. */
+    val attachBlocked: Boolean get() = sandbox == null && attachAccess?.blocks == true
+
+    /** Asks `server`'s own `gh` whether it reaches `slug`, about 300ms; a fresh answer is reused. */
+    suspend fun checkAccess(server: String, slug: String, force: Boolean = false): RepoAccess {
+        val key = "$server\n${slug.lowercase()}"
+        access[key]?.takeIf { !force && System.currentTimeMillis() - it.first < ACCESS_FRESH_MS }?.let { return it.second }
+        val read = try {
+            when (store.call(server, "github_repo_access", jsonOf("slug" to slug), timeoutMs = 20_000)["kind"].str) {
+                "ok" -> RepoAccess.Ok
+                "no_cli" -> RepoAccess.NoCli
+                "not_authenticated" -> RepoAccess.NotAuthenticated
+                "no_access" -> RepoAccess.NoAccess
+                else -> RepoAccess.Unknown
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            RepoAccess.Unknown
+        }
+        access[key] = System.currentTimeMillis() to read
+        return read
+    }
+
     /** The picked server's projects by name, newest pick first. */
     val projectNames: List<String> get() = held.sortedByDescending { it.lastSelected }.map { it.name }.distinct()
 
     /** The picked project where this server has it, else the one picked last here. */
-    val project: String? get() = bot?.second?.name ?: projectName?.takeIf { it in projectNames } ?: projectNames.firstOrNull()
+    val project: String? get() = bot?.second?.name ?: projectName?.takeIf { it in projectNames || attach != null } ?: projectNames.firstOrNull()
 
     val cwd: String?
         get() {
@@ -133,13 +215,13 @@ class NewTask(private val store: Store, context: Context) {
 
     /** The project menu: a name per repo, split by folder where the server holds two of that name. */
     val projectChoices: List<ProjectChoice>
-        get() = projectNames.flatMap { name ->
+        get() = listOfNotNull(attach?.let { ProjectChoice(it.name, null) }) + projectNames.flatMap { name ->
             val paths = held.filter { it.name == name }.map { it.path }
             if (paths.size > 1) paths.map { ProjectChoice(name, it) } else listOf(ProjectChoice(name, null))
         }
 
     /** The picked project's GitHub repo: a sandbox clones it, so a project with none gets no sandbox. */
-    val slug: String? get() = if (bot != null || draftFolder != null) null else githubSlug(held.firstOrNull { it.path == cwd }?.remote)
+    val slug: String? get() = if (bot != null || draftFolder != null) null else attach?.slug ?: githubSlug(held.firstOrNull { it.path == cwd }?.remote)
 
     /** Accounts a task here could start on: a GitHub project, and a key on some paired server. */
     val sandboxChoices: List<String> get() = if (slug == null) emptyList() else store.sandboxes.connected
@@ -169,7 +251,7 @@ class NewTask(private val store: Store, context: Context) {
             // An unread availability lets Start stand: `send_msg` refuses a missing agent itself, in words.
             val agentOk = agent?.available == true || server?.let { agentsFailed[it] } == true
             val modelsOk = models[modelsKey] != null || modelsFailed[modelsKey] == true
-            return !sending && hasText && cwd != null && agentOk && modelsOk
+            return !sending && hasText && (cwd != null || attach != null) && !attachBlocked && agentOk && modelsOk
         }
 
     fun aim(at: Bot, on: String) { bot = on to at }
@@ -180,6 +262,8 @@ class NewTask(private val store: Store, context: Context) {
     /** The open draft's own folder and `--base`, kept exactly until another pick moves them. */
     private var draftFolder by mutableStateOf<String?>(null)
     private var draftBase by mutableStateOf<String?>(null)
+    /** The repo a draft saved on a machine without it names, where no connected machine holds it to say. */
+    private var draftRemote by mutableStateOf<String?>(null)
 
     /** The dock's words were discarded: the draft they came from stays saved, and nothing here drops it later. */
     fun forgetDraft() {
@@ -191,6 +275,7 @@ class NewTask(private val store: Store, context: Context) {
     private fun leavePlace() {
         draftFolder = null
         draftBase = null
+        draftRemote = null
     }
 
     /** Fills the dock from a saved draft, on its own picks. iOS's `NewTask.open`. */
@@ -199,9 +284,12 @@ class NewTask(private val store: Store, context: Context) {
         text = draft.prompt
         draftId = on to draft.id
         draft.project?.let { projectName = it }
-        projectPath = draft.projectPath
-        draftFolder = draft.projectPath
+        // Saved on a machine without its project: no folder yet, so it opens as that machine's attach pick.
+        val remote = draft.projectPath?.takeIf { it.startsWith(ATTACH_PICK) }?.removePrefix(ATTACH_PICK)
+        projectPath = draft.projectPath.takeIf { remote == null }
+        draftFolder = projectPath
         draftBase = draft.base
+        draftRemote = remote
         pickedServer = on
         draft.harness?.let { harness = it }
         draft.model?.let { m ->
@@ -269,6 +357,7 @@ class NewTask(private val store: Store, context: Context) {
     /** What the picks need from the machine they point at: its agents and this agent's models, read once per machine and agent. */
     suspend fun load() {
         val server = server ?: return
+        attach?.let { checkAccess(it.server, it.slug) }
         if (agents[server] == null) {
             val read = runCatching { decodeList<AgentAvailability>(store.call(server, "agent_availability")) }.getOrNull()
             if (read != null) { agents[server] = read; agentsFailed.remove(server) } else agentsFailed[server] = true
@@ -333,7 +422,8 @@ class NewTask(private val store: Store, context: Context) {
     /** The argument set `useSessions.ts` sends for a new session, stance and fast narrowed to what this agent and model honour. */
     suspend fun start(): SessionKey? {
         var server = server ?: return null
-        var cwd = cwd ?: return null
+        val attach = attach
+        var cwd = cwd ?: attach?.let { "" } ?: return null
         if (!ready) return null
         sending = true
         failure = null
@@ -354,6 +444,22 @@ class NewTask(private val store: Store, context: Context) {
                     placing = null
                 }
                 carryAgent(harness, origin, server)
+            } else if (attach != null) {
+                // The desktop's attach send: that machine clones the repo through its own `gh`, and the task runs in the clone.
+                placing = Sandboxes.Step.Cloning
+                try {
+                    if (checkAccess(attach.server, attach.slug).blocks) throw DrayError("${store.name(server)}'s GitHub can't reach ${attach.slug}.")
+                    cwd = try {
+                        store.sandboxes.checkout(server, attach.slug)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        throw DrayError("Couldn't add ${attach.name} to ${store.name(server)}: ${e.message}")
+                    }
+                    projectPath = cwd
+                } finally {
+                    placing = null
+                }
             }
             // A sandbox task always gets a worktree, as on the desktop.
             val worktree = (worktree || sandbox != null) && bot == null
@@ -393,7 +499,8 @@ class NewTask(private val store: Store, context: Context) {
     suspend fun saveDraft(): Boolean {
         if (sending) return false
         val server = server
-        val cwd = cwd
+        // A draft saved on a machine without its project names the repo; `dray draft start` clones it, as the desktop's does.
+        val cwd = cwd ?: attach?.draftPath
         if (server == null || cwd == null || !hasText) {
             failure = "Pick a project first."
             return false
@@ -427,6 +534,10 @@ class NewTask(private val store: Store, context: Context) {
         }
     }
 
+
+    private companion object {
+        const val ACCESS_FRESH_MS = 30_000L
+    }
 
     private fun readMap(key: String): Map<String, String> =
         prefs.getString(key, null)?.let { runCatching { wireJson.decodeFromString(mapSerializer, it) }.getOrNull() }.orEmpty()

@@ -187,6 +187,14 @@ reads and drives it over the same WebSocket the desktop and iOS use
   picking a branch runs `checkout_branch` at once, so the task starts on it.
   Uncommitted files ask Bring changes or Stash changes first, counted afresh;
   git refusing is said under Where, naming the files.
+- **A server without the picked project** (#2260, the desktop's #2251): a
+  GitHub project stays picked on a paired server that lacks it (`attach`),
+  its Server menu row reading "Project not here yet"; shared machines never
+  are one. `github_repo_access` asks that server's own `gh`, cached 30s and
+  asked ahead when the menu opens; a refusal holds Start with a line and Sign
+  in to GitHub (`agent_login_*` for `gh`) or Install GitHub CLI. Start clones
+  with `clone_github_repo` there, then sends. A draft saved on one names
+  `/:attach/<remote>`, which `dray draft start` clones too.
 - **Sandboxes** (#2065, the desktop's #1861): Settings › Sandboxes
   (`SandboxesSettings.kt`) has each provider's switch, on while a paired
   server holds its key (`boat_account`, asked of every paired server), the

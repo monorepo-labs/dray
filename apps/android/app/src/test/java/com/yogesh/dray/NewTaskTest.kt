@@ -2,8 +2,12 @@ package com.yogesh.dray
 
 import com.yogesh.dray.model.Model
 import com.yogesh.dray.model.Picks
+import com.yogesh.dray.store.AttachPick
 import com.yogesh.dray.store.ProjectChoice
+import com.yogesh.dray.store.RepoAccess
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NewTaskTest {
@@ -23,5 +27,18 @@ class NewTaskTest {
     @Test fun projectChoiceNamesTheFolderAboveOnlyWhenSplit() {
         assertEquals("dray", ProjectChoice("dray", null).label)
         assertEquals("dray — work", ProjectChoice("dray", "/home/me/work/dray").label)
+    }
+
+    /** `dray draft start` and the desktop read a draft saved on a machine without its project by this exact path. */
+    @Test fun attachPickSavesTheDesktopsDraftPath() =
+        assertEquals("/:attach/github.com/yogesharc/yogesh", AttachPick("s", "yogesh", "github.com/yogesharc/yogesh", "yogesharc/yogesh").draftPath)
+
+    /** Only an answer that a clone would fail holds Start; an unknown one sends and lets the clone say why. */
+    @Test fun onlyAKnownRefusalHoldsStart() {
+        assertTrue(RepoAccess.NoCli.blocks)
+        assertTrue(RepoAccess.NotAuthenticated.blocks)
+        assertTrue(RepoAccess.NoAccess.blocks)
+        assertFalse(RepoAccess.Ok.blocks)
+        assertFalse(RepoAccess.Unknown.blocks)
     }
 }

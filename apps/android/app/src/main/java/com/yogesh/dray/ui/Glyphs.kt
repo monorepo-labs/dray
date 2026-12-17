@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -74,7 +75,10 @@ private class Svg(val box: List<Float>, val paths: List<Pair<Path, Float>>)
 
 private val svgs = ConcurrentHashMap<String, Svg>()
 
-/** An agent's mark, read from the same SVG the iOS app ships, drawn in one ink. A path's own `opacity` thins that ink. */
+/**
+ * An agent's mark, read from the same SVG the iOS app ships, drawn in one ink. A path's own `opacity`
+ * thins that ink. An agent added on the server (`acp:<id>`) ships none and draws a sparkle, as on iOS.
+ */
 @Composable
 fun AgentMark(harness: String, size: Dp = 13.dp, tint: Color = Dray.text) {
     val context = LocalContext.current
@@ -90,7 +94,7 @@ fun AgentMark(harness: String, size: Dp = 13.dp, tint: Color = Dray.text) {
             }.toList()
             Svg(box?.takeIf { it.size == 4 } ?: listOf(0f, 0f, 24f, 24f), paths).also { svgs[harness] = it }
         }.getOrNull()
-    } ?: return
+    } ?: return Icon(Icons.Filled.AutoAwesome, null, Modifier.size(size), tint = tint)
     Canvas(Modifier.size(size)) {
         val (x, y, w, h) = svg.box
         val s = minOf(this.size.width / w, this.size.height / h)
