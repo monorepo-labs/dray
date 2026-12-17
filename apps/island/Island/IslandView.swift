@@ -11,13 +11,16 @@ struct IslandView: View {
     @FocusState private var focus: Field?
     /// From the press, not from the microphone opening: the start is a round
     /// trip through Dray, and waiting on it read as the panel hesitating.
-    private var recording: Bool { composer.listening }
+    /// A bot reading its reply aloud draws the same: its face alone.
+    private var recording: Bool { composer.listening || composer.avatarOnly }
     /// The card shrinks to what it holds: compact's orb and clock, or the word Sent.
-    private var fits: Bool { (recording && composer.mode == .compact) || composer.sent }
+    private var fits: Bool { (recording && composer.mode == .compact) || flashing }
+    /// Sent, or a card's answer; a reply read aloud since outranks it, the panel having come back up without a visit.
+    private var flashing: Bool { composer.sent && !composer.avatarOnly }
     /// Expanded records as the orb alone, over whatever is beneath.
     private var bare: Bool { recording && composer.mode == .expanded }
     /// A refusal's flash wears red, where every other outcome is the card's own black.
-    private var denied: Bool { composer.sent && composer.sentLabel == "Denied" }
+    private var denied: Bool { flashing && composer.sentLabel == "Denied" }
     /// A file drag over the card, which says where it lands.
     @State private var dropping = false
     /// Mid-recording, the pointer over the card shows what can be done without stopping.
@@ -127,7 +130,7 @@ struct IslandView: View {
         VStack(alignment: .leading, spacing: 8) {
             if recording, composer.mode == .compact {
                 recordingBar
-            } else if composer.sent {
+            } else if flashing {
                 Label(composer.sentLabel, systemImage: denied ? "xmark" : "checkmark").font(.system(size: 13, weight: .semibold)).padding(.horizontal, 4)
             } else if !recording, let ask = composer.ask {
                 AskCard(composer: composer, key: ask.key, event: ask.event)
@@ -225,8 +228,10 @@ struct IslandView: View {
     private var recordingBar: some View {
         HStack(spacing: 8) {
             MicButton(composer: composer, size: 24).matchedGeometryEffect(id: "orb", in: orbSpace)
-            RecordingTimer(since: composer.recordingSince)
-            tools.padding(.leading, 4)
+            if !composer.avatarOnly {
+                RecordingTimer(since: composer.recordingSince)
+                tools.padding(.leading, 4)
+            }
         }
         .padding(.horizontal, 4)
     }
@@ -398,13 +403,14 @@ struct IslandView: View {
             // One orb, drawn at its recording size and scaled down at rest, in a
             // 48 slot, so recording grows it about its own centre and moves nothing.
             MicButton(composer: composer, size: 80, lens: true)
-                .scaleEffect(recording ? 1 : 48 / 80)
+                .scaleEffect(recording ? (composer.awaiting ? 0.7 : 1) : 48 / 80)
                 .onHover { orbHovered = $0 }
                 .frame(width: 48, height: 48)
             .animation(.easeOut(duration: 0.15), value: recording)
+            .animation(.spring(duration: 0.4, bounce: 0.3), value: composer.awaiting)
             // Behind the orb, so it slides down out from under it.
             .background(alignment: .top) {
-                if recording, composer.drawHint || orbHovered || pillHovered {
+                if composer.listening, composer.drawHint || orbHovered || pillHovered {
                     recordingPill
                         // Reaches up across the gap to the orb, which overhangs
                         // the slot by 16, so the pointer crosses without leaving both.
@@ -709,11 +715,13 @@ private struct MicButton: View {
 
     var body: some View {
         Button {
-            Task { await composer.toggleDictation() }
+            if composer.speaking { composer.voice.stop() } else { Task { await composer.toggleDictation() } }
         } label: {
             Group {
                 if let bot = composer.key.flatMap(store.bot) {
-                    ListeningFace(bot: bot, size: size, level: composer.level, state: composer.dictation)
+                    // Its own reply being read aloud moves the face as the voice does.
+                    ListeningFace(bot: bot, size: size, level: composer.speaking ? composer.voice.level : composer.level,
+                                  state: composer.speaking ? .recording : composer.dictation)
                 } else if lens {
                     LensOrb(size: size, level: composer.level, state: composer.dictation)
                 } else {
@@ -723,7 +731,9 @@ private struct MicButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(composer.dictation == .transcribing)
+        // A held-⌃ visit transcribes on the face at full strength, where the panel's own orb dims.
+        .disabled(composer.dictation == .transcribing && !composer.avatarOnly)
+        .allowsHitTesting(composer.dictation != .transcribing)
         .help(composer.dictation == .recording ? "Stop dictating" : "Dictate")
     }
 }

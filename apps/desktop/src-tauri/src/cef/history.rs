@@ -1,15 +1,17 @@
-//! Each session's browser history: the pages its tabs landed on, newest
+//! Each profile's browser history: the pages its tabs landed on, newest
 //! first, for the empty state's recent list and the URL bar's suggestions.
+//! Keyed by profile directory (`browser_profiles::dir_of`), never session.
 //!
-//! **Kept in the session's own profile directory**, so settling or deleting
-//! the session takes it along with the cookies. **Dray's record, not
+//! **Kept in the profile's directory**, so a shared profile's is every
+//! task's, and a task's own goes with its cookies on settle. **Dray's record, not
 //! Chromium's**: Chromium keeps one in the profile's `History`, but that is
 //! SQLite held under an exclusive lock while the profile is open, so reading
 //! it would cost a new dependency and a file copy per read.
 //!
-//! **The session's tab strip lives beside it** (`dray-tabs.json`), written by
-//! the same thread, so a quit — an update's relaunch included — reopens on
-//! the tabs it left rather than on an empty pane.
+//! **The session's tab strip lives in the session's own directory**
+//! (`dray-tabs.json`), whatever profile it is on, written by the same
+//! thread, so a quit — an update's relaunch included — reopens on the tabs it
+//! left rather than on an empty pane.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -112,7 +114,14 @@ pub fn flush() {
     let strips = std::mem::take(&mut *STRIPS.lock().unwrap());
     for (session, strip) in strips {
         if let Ok(bytes) = serde_json::to_vec(&strip) {
-            let _ = std::fs::write(super::browser_dir().join(&session).join(STRIP_FILE), bytes);
+            // Made here, since on a shared profile Chromium never makes the
+            // session's directory — but not for an empty strip, which is
+            // what a settle's closing tabs write.
+            let dir = super::browser_dir().join(&session);
+            if !strip.tabs.is_empty() {
+                let _ = std::fs::create_dir_all(&dir);
+            }
+            let _ = std::fs::write(dir.join(STRIP_FILE), bytes);
         }
     }
     let dirty = std::mem::take(&mut *DIRTY.lock().unwrap());

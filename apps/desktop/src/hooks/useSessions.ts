@@ -1,4 +1,5 @@
 import { CANCELLED, invoke, listen, LOCAL, noteSession, qualify, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
+import { giveBackNewTaskId, takeNewTaskId } from "@/lib/newTaskBrowser";
 import { inheritSpaces, keyOfPath, projectKey } from "@/lib/projectGroups";
 import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, refreshBots, subscribePreviews, useBots } from "@/lib/bots";
 import { isNoProjectPick, isProjectless, noProjectPick } from "@/lib/scratch";
@@ -1117,7 +1118,9 @@ const handleSendMsg = async (
   const worktree = (useWorktree || placed !== null) && !isBotPath(cwd) && scratch === null;
   const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode);
   if (!sessionId) {
-    sessionId = crypto.randomUUID();
+    // From the New task page, the id its browser already runs under, so the
+    // tabs opened there are this task's. A switch of agent is no such send.
+    sessionId = switching ? crypto.randomUUID() : takeNewTaskId();
     // Before the selection moves, so the composer reads this server's models
     // on the very frame it lands on the new session.
     noteSession(sessionId, serverOfPath(cwd));
@@ -1409,6 +1412,15 @@ const handleSendMsg = async (
       dropHeld(sessionId);
       if (selectionRequestRef.current === sessionId) {
         setSelectedSessionId(null);
+      }
+      // The New task page's browser ran under this id. Back to it unless the
+      // backend wrote the row before failing: the index appends, so a retry
+      // under a recorded id would list the task twice.
+      if (!switching) {
+        const failed = sessionId;
+        void invoke<SessionIndexItem | null>("session_index_item", { sessionId: failed })
+          .then((item) => item === null && giveBackNewTaskId(failed))
+          .catch(() => undefined);
       }
     } else {
       // Nothing took the prompt, so the row drawn for it goes with the failure —

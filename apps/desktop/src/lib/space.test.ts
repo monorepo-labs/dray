@@ -8,6 +8,7 @@ import {
   moveSpace,
   orderProjects,
   sessionInSpace,
+  sessionSpace,
   spaceNames,
 } from "@/lib/space";
 import { attachPick } from "@/lib/attachPick";
@@ -76,6 +77,13 @@ describe("spaces", () => {
     // Nothing is hidden until a space is chosen, including a project the app
     // has never heard of.
     expect(sessionInSpace(projects, null, "/elsewhere")).toBe(true);
+  });
+
+  it("names the one space a session is filed in", () => {
+    expect(sessionSpace(projects, "/work/api")).toBe("Work");
+    expect(sessionSpace(projects, "/me/blog")).toBe("Personal");
+    expect(sessionSpace(projects, "/me/scratch")).toBeNull();
+    expect(sessionSpace(projects, "/elsewhere")).toBeNull();
   });
 
   it("refuses to announce a session it cannot place, but only under a space", () => {
