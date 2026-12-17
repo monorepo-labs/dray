@@ -168,11 +168,29 @@ export function TailscaleGuideButton() {
   );
 }
 
-function CopyPromptButton() {
+/// Copies a prompt for the reader's own agent: an icon with its name in a
+/// tooltip, or with `labelled` a ghost button showing the name.
+export function CopyPromptButton({
+  prompt = agentPrompt(DEVICE),
+  label = "Copy agent prompt",
+  labelled = false,
+}: {
+  prompt?: string;
+  label?: string;
+  labelled?: boolean;
+}) {
   const [copied, copy] = useCopied();
+  const icon = copied ? <Check /> : <Copy />;
+  if (labelled)
+    return (
+      <Button variant="ghost" size="sm" onClick={() => void copy(prompt)}>
+        {icon}
+        {label}
+      </Button>
+    );
   return (
-    <IconAction label="Copy agent prompt" onClick={() => void copy(agentPrompt(DEVICE))}>
-      {copied ? <Check /> : <Copy />}
+    <IconAction label={label} onClick={() => void copy(prompt)}>
+      {icon}
     </IconAction>
   );
 }

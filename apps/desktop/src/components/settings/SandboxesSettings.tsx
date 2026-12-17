@@ -12,6 +12,7 @@ import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { keyReady, NO_KEY, SignInChoice, useSignInChoices, type KeyPick } from "@/components/settings/SignInMethod";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
+import { CopyPromptButton } from "@/components/settings/TailscaleSetup";
 import { FailureLine, ServerUpdateLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -90,6 +91,14 @@ function useSandbox() {
   return { id, provider, api: sandboxApi(id), label: providerLabel(provider) };
 }
 
+/// What Copy prompt puts on the clipboard: a brief for the reader's own AI to
+/// write, test and add an adapter for a provider Dray has none for (#2247).
+const ADAPTER_PROMPT = `Build a Dray sandbox adapter for <my sandbox provider>.
+
+Follow the guide at https://github.com/monorepo-labs/dray/blob/main/apps/desktop/docs/sandbox-adapters.md, with Cubicle's adapter as the example: https://github.com/monorepo-labs/dray/tree/main/apps/desktop/docs/sandbox-adapters/cubicle
+
+Test it against the provider's real API, then add it to Dray with \`dray sandbox adapter add <adapter folder>\`.`;
+
 /// Where a repo's base is edited or watched: on which account, and which repo.
 type At = { account: SandboxId; repo: string };
 
@@ -148,6 +157,7 @@ export default function SandboxesSettings({
       <div className="flex flex-col gap-1">
         <div className="flex items-center gap-2">
           <h1 className="flex-1 text-lg font-medium tracking-[-0.01em]">Sandboxes</h1>
+          <CopyPromptButton prompt={ADAPTER_PROMPT} label="Copy prompt" labelled />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="sm">
