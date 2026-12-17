@@ -825,7 +825,7 @@ fn island_done_dir() -> Option<std::path::PathBuf> {
 /// are read back rather than kept here, and `captureTaken` is the island's
 /// alone: the chord it could not register.
 #[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
-const ISLAND_PREFS: [&str; 12] = [
+const ISLAND_PREFS: [&str; 10] = [
     "island.placement",
     "island.mode",
     "island.transcript",
@@ -835,8 +835,6 @@ const ISLAND_PREFS: [&str; 12] = [
     "island.hold",
     "island.voice",
     "island.bubbles",
-    "island.speaker",
-    "island.engine",
     "island.phononVoice",
 ];
 
@@ -848,8 +846,6 @@ fn island_pref_valid(name: &str, value: &str) -> bool {
         "island.tap" => matches!(value, "single" | "double"),
         // Labs, the Mac island's alone.
         "island.hold" | "island.voice" | "island.bubbles" => matches!(value, "on" | "off"),
-        "island.speaker" => matches!(value, "male" | "female"),
-        "island.engine" => matches!(value, "caramel" | "phonon"),
         // A voice file's name in Phonon's model folder, as the download writes them.
         "island.phononVoice" => !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
         // A Carbon key code and modifier mask, or none.
@@ -932,16 +928,13 @@ mod island_pref_tests {
         assert!(!island_pref_valid("island.key", "control"));
         assert!(island_pref_valid("island.voice", "on"));
         assert!(!island_pref_valid("island.bubbles", "true"));
-        assert!(island_pref_valid("island.speaker", "female"));
-        assert!(!island_pref_valid("island.speaker", "robot"));
-        assert!(island_pref_valid("island.engine", "phonon"));
         assert!(island_pref_valid("island.phononVoice", "elodie-rose"));
         assert!(!island_pref_valid("island.phononVoice", "../zoey"));
     }
 }
 
-/// Labs' Voice replies model, one of two engines: Caramel-2 or Phonon 31m and
-/// the venv each runs in, under the island's cache, where `Voice.swift` looks.
+/// Labs' Voice replies model: Phonon 31m, its English voices and the venv it
+/// runs in, under the island's cache, where `Voice.swift` looks for it.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct IslandVoiceModel {
@@ -952,70 +945,16 @@ pub struct IslandVoiceModel {
     total: u64,
 }
 
-struct VoiceEngine {
-    dir: &'static str,
-    /// Present once installed; `.done` is written last, so a download cut off partway never reads as ready.
-    files: &'static [&'static str],
-    /// A whole install measured on disk.
-    total: u64,
-    /// Fetches what is missing, run in a login shell for `uv`, `git` and `curl` on the reader's own `PATH`.
-    script: &'static str,
+/// 0 idle, 1 downloading, 2 the last try failed.
+static VOICE_DOWNLOAD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn voice_dir() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join("Library/Caches/DrayIsland/phonon"))
 }
 
-const CARAMEL: VoiceEngine = VoiceEngine {
-    dir: "caramel-2",
-    files: &["weights/model.safetensors", "weights/voices.safetensors", ".venv/bin/python", ".done"],
-    total: 2_800_000_000,
-    script: r#"set -e
-D="$HOME/Library/Caches/DrayIsland/caramel-2"
-mkdir -p "$(dirname "$D")"
-[ -d "$D/.git" ] || git clone --depth 1 https://github.com/naklecha/caramel-2 "$D"
-cd "$D"
-[ -x .venv/bin/python ] || uv venv --python 3.12 .venv
-[ -x .venv/bin/hf ] || uv pip install --python .venv/bin/python -r requirements.txt
-[ -f weights/model.safetensors ] && [ -f weights/voices.safetensors ] || .venv/bin/hf download naklecha/caramel-2 config.json tokenizer.json model.safetensors vocoder.safetensors voices.safetensors --local-dir weights
-touch .done"#,
-};
-
-// Phonon 31m is Apache-2.0, as is its voice catalog; every other Phonon model is CC BY-NC.
-// Both pinned, so a voice's name always names the same voice.
-const PHONON: VoiceEngine = VoiceEngine {
-    dir: "phonon",
-    files: &["model/model.q8.gguf", ".venv/bin/python", ".done"],
-    total: 118_000_000,
-    script: r#"set -e
-D="$HOME/Library/Caches/DrayIsland/phonon"
-mkdir -p "$D/model/voices"
-cd "$D"
-[ -x .venv/bin/python ] || uv venv --python 3.12 .venv
-.venv/bin/python -c 'import ptts, numpy' 2>/dev/null || uv pip install --python .venv/bin/python ptts==0.9.0 numpy
-get() { [ -f "$2" ] || { curl -fsSL -o "$2.part" "$1" && mv "$2.part" "$2"; }; }
-M=https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49
-for f in config.json tokenizer.json tokenizer.model default-voice.safetensors model.q8.gguf; do get "$M/$f" "model/$f"; done
-V=https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36
-curl -fsSL "$V/voices.jsonl" | .venv/bin/python -c 'import json, sys
-for v in map(json.loads, sys.stdin):
-    if v["locale"] in ("en-us", "en-gb"): print(v["filename"], v["name"].lower())' | while read -r f n; do get "$V/$f" "model/voices/$n.safetensors" || exit 1; done
-touch .done"#,
-};
-
-fn voice_engine(name: &str) -> Result<(usize, &'static VoiceEngine), String> {
-    match name {
-        "caramel" => Ok((0, &CARAMEL)),
-        "phonon" => Ok((1, &PHONON)),
-        _ => Err(format!("no voice engine {name}")),
-    }
-}
-
-/// Per engine: 0 idle, 1 downloading, 2 the last try failed.
-static VOICE_DOWNLOAD: [std::sync::atomic::AtomicU8; 2] = [const { std::sync::atomic::AtomicU8::new(0) }; 2];
-
-fn voice_dir(e: &VoiceEngine) -> Option<PathBuf> {
-    Some(std::env::home_dir()?.join("Library/Caches/DrayIsland").join(e.dir))
-}
-
-fn voice_installed(e: &VoiceEngine) -> bool {
-    voice_dir(e).is_some_and(|dir| e.files.iter().all(|f| dir.join(f).exists()))
+/// `.done` is written last, so a download cut off partway never reads as ready.
+fn voice_installed(dir: &Path) -> bool {
+    ["model/model.q8.gguf", ".venv/bin/python", ".done"].iter().all(|f| dir.join(f).exists())
 }
 
 /// Every byte under `dir`, partial downloads included.
@@ -1033,32 +972,29 @@ fn bytes_under(dir: &Path) -> u64 {
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn island_voice_model(engine: String) -> Result<IslandVoiceModel, String> {
+pub async fn island_voice_model() -> IslandVoiceModel {
     use std::sync::atomic::Ordering;
-    let (i, e) = voice_engine(&engine)?;
-    let at = |state, done| IslandVoiceModel { state, done, total: e.total };
-    let Some(dir) = voice_dir(e) else { return Ok(at("failed", 0)) };
-    Ok(match VOICE_DOWNLOAD[i].load(Ordering::SeqCst) {
-        // Never full until `.done` lands, as the venv and weights vary a little by version.
-        1 => at("downloading", bytes_under(&dir).min(e.total - e.total / 100)),
-        _ if voice_installed(e) => at("ready", e.total),
+    // A whole install measured on disk: the venv, the model and its voices.
+    const TOTAL: u64 = 118_000_000;
+    let at = |state, done| IslandVoiceModel { state, done, total: TOTAL };
+    let Some(dir) = voice_dir() else { return at("failed", 0) };
+    match VOICE_DOWNLOAD.load(Ordering::SeqCst) {
+        // Never full until `.done` lands, as the venv varies a little by version.
+        1 => at("downloading", bytes_under(&dir).min(TOTAL - TOTAL / 100)),
+        _ if voice_installed(&dir) => at("ready", TOTAL),
         2 => at("failed", 0),
         _ => at("missing", 0),
-    })
+    }
 }
 
-/// Deletes an engine's model, and turns Voice replies off where it is the one picked, which has the island let go of it.
+/// Deletes the voice model and turns Voice replies off, which has the island let go of it.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn delete_island_voice_model(engine: String) -> Result<(), String> {
-    let (i, e) = voice_engine(&engine)?;
-    if VOICE_DOWNLOAD[i].load(std::sync::atomic::Ordering::SeqCst) == 1 {
+pub async fn delete_island_voice_model() -> Result<(), String> {
+    if VOICE_DOWNLOAD.load(std::sync::atomic::Ordering::SeqCst) == 1 {
         return Err("the voice is still downloading".into());
     }
-    let dir = voice_dir(e).ok_or("no home directory")?;
-    let picked = island_prefs().await.get("island.engine").map_or("caramel", |v| v.as_str()) == engine;
-    if picked {
-        set_island_pref("island.voice".into(), "off".into()).await?;
-    }
+    let dir = voice_dir().ok_or("no home directory")?;
+    set_island_pref("island.voice".into(), "off".into()).await?;
     tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("could not delete the voice: {err}")),
         _ => Ok(()),
@@ -1067,15 +1003,17 @@ pub async fn delete_island_voice_model(engine: String) -> Result<(), String> {
     .map_err(|err| err.to_string())?
 }
 
-/// Fetches an engine's model in the background, each piece skipped where already
-/// there; the output goes to the voice's own log.
+/// Fetches the model in the background, each piece skipped where already there:
+/// a venv with `ptts` through `uv`, the weights and the English voices. A login
+/// shell, for `uv` and `curl` on the reader's own `PATH`; its output goes to the
+/// voice's own log. Phonon 31m and its voice catalog are Apache-2.0, where every
+/// other Phonon model is CC BY-NC; both pinned, so a voice's name always names the same voice.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn download_island_voice_model(engine: String) -> Result<(), String> {
+pub async fn download_island_voice_model() -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    let (i, e) = voice_engine(&engine)?;
-    let dir = voice_dir(e).ok_or("no home directory")?;
-    if VOICE_DOWNLOAD[i].compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
-        && VOICE_DOWNLOAD[i].compare_exchange(2, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+    let dir = voice_dir().ok_or("no home directory")?;
+    if VOICE_DOWNLOAD.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+        && VOICE_DOWNLOAD.compare_exchange(2, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
     {
         return Ok(());
     }
@@ -1084,16 +1022,30 @@ pub async fn download_island_voice_model(engine: String) -> Result<(), String> {
         std::fs::create_dir_all(parent).ok();
     }
     tokio::spawn(async move {
+        let script = r#"set -e
+D="$HOME/Library/Caches/DrayIsland/phonon"
+mkdir -p "$D/model/voices"
+cd "$D"
+[ -x .venv/bin/python ] || uv venv --python 3.12 .venv
+.venv/bin/python -c 'import ptts, numpy' 2>/dev/null || uv pip install --python .venv/bin/python ptts==0.9.0 numpy
+get() { [ -f "$2" ] || { curl -fsSL -o "$2.part" "$1" && mv "$2.part" "$2"; }; }
+M=https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49
+for f in config.json tokenizer.json tokenizer.model default-voice.safetensors model.q8.gguf; do get "$M/$f" "model/$f"; done
+V=https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36
+curl -fsSL "$V/voices.jsonl" | .venv/bin/python -c 'import json, sys
+for v in map(json.loads, sys.stdin):
+    if v["locale"] in ("en-us", "en-gb"): print(v["filename"], v["name"].lower())' | while read -r f n; do get "$V/$f" "model/voices/$n.safetensors" || exit 1; done
+touch .done"#;
         let mut cmd = tokio::process::Command::new("/bin/zsh");
-        cmd.args(["-lc", e.script]);
+        cmd.args(["-lc", script]);
         if let Some(f) = log.and_then(|l| std::fs::OpenOptions::new().create(true).append(true).open(l).ok()) {
             if let Ok(err) = f.try_clone() {
                 cmd.stderr(err);
             }
             cmd.stdout(f);
         }
-        let ok = cmd.status().await.is_ok_and(|s| s.success()) && voice_installed(e);
-        VOICE_DOWNLOAD[i].store(if ok { 0 } else { 2 }, Ordering::SeqCst);
+        let ok = cmd.status().await.is_ok_and(|s| s.success()) && voice_dir().is_some_and(|d| voice_installed(&d));
+        VOICE_DOWNLOAD.store(if ok { 0 } else { 2 }, Ordering::SeqCst);
     });
     Ok(())
 }

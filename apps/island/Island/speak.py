@@ -1,9 +1,8 @@
-"""Dray Island's voice: Caramel-2 or Phonon behind a pipe, so the model loads once.
+"""Dray Island's voice: Phonon 31m behind a pipe, so the model loads once.
 
-Run with the caramel-2 checkout's venv, the checkout as cwd; or with
-`--phonon <model dir>` under Phonon's own venv. Reads one JSON line per command
-on stdin: {"say": text, "id": n, "voice": v} queues a reply behind any others,
-in Caramel's male voice unless v is "female", or Phonon's voice named v;
+Run as `speak.py <model dir>` under Phonon's venv. Reads one JSON line per
+command on stdin: {"say": text, "id": n, "voice": v} queues a reply behind any
+others, in the voice named v;
 {"cancel": n} drops one, {"stop": true} drops them all. Writes frames on
 stdout, each an int32 id and an int32 count (little-endian) then that many
 float32 samples at 48 kHz mono. A count of 0 ends a reply, a negative count
@@ -20,8 +19,6 @@ import re
 import struct
 import sys
 import threading
-
-VOICE = "caramel-2-male"
 
 
 def speakable(md: str) -> str:
@@ -77,24 +74,6 @@ def check():
     print("ok")
 
 
-def caramel():
-    """Caramel-2's stream of 48 kHz chunks for one text."""
-    sys.path.insert(0, os.getcwd())
-    from caramel import CaramelEngine
-
-    engine = CaramelEngine()
-
-    def stream(text, voice):
-        # `engine.stream` with each 160ms patch sent as it is made, not two at
-        # a time: the first sound is out ~0.2s sooner.
-        state = {}
-        voice = "caramel-2-female" if voice == "female" else VOICE
-        for patch in engine._patches(text, voice, 697, 7, "normal", "cosine125_180"):
-            yield engine.vocoder.decode(patch, state)
-
-    return stream
-
-
 def phonon(model):
     """Phonon 31m's stream, its 24 kHz doubled to the 48 kHz the island plays."""
     import numpy as np
@@ -134,8 +113,8 @@ def main():
                 out.write(samples.astype("<f4").tobytes())
             out.flush()
 
-    stream = phonon(sys.argv[sys.argv.index("--phonon") + 1]) if "--phonon" in sys.argv else caramel()
-    # The first stream compiles the model's steps; done now, the first reply starts fast.
+    stream = phonon(sys.argv[1])
+    # The first stream sets the model up; done now, the first reply starts fast.
     for _ in stream("Hi.", None):
         pass
     frame(-1)

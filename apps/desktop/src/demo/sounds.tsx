@@ -48,22 +48,10 @@ const APP: Sound[] = [
     where: ["A session settled, from its row or its menu."],
   },
   {
-    name: "Voice sample, male",
-    file: "public/voice-male.m4a",
-    play: () => void new Audio("/voice-male.m4a").play().catch(() => {}),
-    where: ["Settings → Labs, the play button beside Male: Caramel-2's male voice, recorded once and shipped."],
-  },
-  {
-    name: "Voice sample, female",
-    file: "public/voice-female.m4a",
-    play: () => void new Audio("/voice-female.m4a").play().catch(() => {}),
-    where: ["Settings → Labs, the play button beside Female."],
-  },
-  {
     name: "Voice samples, Phonon",
     file: "public/voice-phonon-*.m4a",
     play: () => void new Audio("/voice-phonon-zoey.m4a").play().catch(() => {}),
-    where: ["Settings → Labs, with Phonon picked: one per English voice, played on picking it and by the play button. Zoey here."],
+    where: ["Settings → Labs, one per Phonon English voice, played on picking it and by the play button. Zoey here."],
   },
   {
     name: "Dictation start",

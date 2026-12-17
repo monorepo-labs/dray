@@ -30,7 +30,6 @@ import {
   ChartIcon,
   ChatIcon,
   ClockIcon,
-  CheckIcon,
   CloudIcon,
   DocumentIcon,
   FlaskIcon,
@@ -64,7 +63,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -1180,14 +1178,13 @@ function initials(name: string): string {
 }
 
 type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; done: number; total: number };
-type VoiceEngine = "caramel" | "phonon";
 
 /// Experiments in the Mac island, each off until turned on. They are the
-/// island's own preferences, written as Island's rows are, and its voice models
-/// are fetched from here, since the island never downloads on its own.
+/// island's own preferences, written as Island's rows are, and its voice model
+/// is fetched from here, since the island never downloads on its own.
 function LabsSettings() {
   const [prefs, setPrefs] = useState<Record<string, string>>({});
-  const [models, setModels] = useState<Partial<Record<VoiceEngine, VoiceModel>>>({});
+  const [model, setModel] = useState<VoiceModel | null>(null);
   useEffect(() => {
     void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
   }, []);
@@ -1195,136 +1192,84 @@ function LabsSettings() {
     setPrefs((p) => ({ ...p, [name]: value }));
     invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
   };
-  const engine: VoiceEngine = prefs["island.engine"] === "phonon" ? "phonon" : "caramel";
-  const model = models[engine];
-  const setModel = (e: VoiceEngine, m: VoiceModel) => setModels((ms) => ({ ...ms, [e]: m }));
-  const downloading = (Object.keys(VOICE_ENGINES) as VoiceEngine[]).filter((e) => models[e]?.state === "downloading").join();
+  const downloading = model?.state === "downloading";
   useEffect(() => {
-    const read = (e: VoiceEngine) =>
-      void invoke<VoiceModel>("island_voice_model", { engine: e })
+    const read = () =>
+      void invoke<VoiceModel>("island_voice_model")
         .then((m) => {
-          setModel(e, m);
+          setModel(m);
           // Off again, so turning it on is the retry.
-          if (m.state === "failed" && e === engine) save("island.voice", "off");
+          if (m.state === "failed") save("island.voice", "off");
         })
         .catch(() => {});
-    read("caramel");
-    read("phonon");
+    read();
     if (!downloading) return;
-    const timer = setInterval(() => downloading.split(",").forEach((e) => read(e as VoiceEngine)), 1000);
+    const timer = setInterval(read, 1000);
     return () => clearInterval(timer);
   }, [downloading]);
-  const download = (e: VoiceEngine) => {
-    setModel(e, { state: "downloading", done: 0, total: models[e]?.total ?? 0 });
-    invoke("download_island_voice_model", { engine: e }).catch((err) => console.warn("[island]", err));
-  };
-  /// Asked fresh, as the model may have gone since this page read it; fetched where missing.
-  const ensure = (e: VoiceEngine) => {
-    if (models[e]?.state !== "downloading")
-      void invoke<VoiceModel>("island_voice_model", { engine: e }).then((m) => (m.state === "ready" ? setModel(e, m) : download(e)));
+  const download = () => {
+    setModel((m) => ({ state: "downloading", done: 0, total: m?.total ?? 0 }));
+    invoke("download_island_voice_model").catch((err) => console.warn("[island]", err));
   };
   const deleteModel = () => {
-    setModel(engine, { state: "missing", done: 0, total: model?.total ?? 0 });
+    setModel((m) => m && { ...m, state: "missing", done: 0 });
     setPrefs((p) => ({ ...p, "island.voice": "off" }));
-    invoke("delete_island_voice_model", { engine }).catch((err) => console.warn("[island]", err));
+    invoke("delete_island_voice_model").catch((err) => console.warn("[island]", err));
   };
   const [confirmDelete, setConfirmDelete] = useState(false);
   const voiceLabel = useId();
-  const engineLabel = useId();
-  const speaker = prefs["island.speaker"] === "female" ? "female" : "male";
-  const phononVoice = PHONON_VOICES.find((v) => v.id === prefs["island.phononVoice"]) ?? PHONON_VOICES[0];
+  const voice = PHONON_VOICES.find((v) => v.id === prefs["island.phononVoice"]) ?? PHONON_VOICES[0];
   // Recorded once per voice and shipped, so a voice is heard before its model is fetched.
   const sample = useRef<HTMLAudioElement | null>(null);
-  const playSample = (file: string) => {
+  const playSample = (id: string) => {
     sample.current?.pause();
-    sample.current = new Audio(`/voice-${file}.m4a`);
+    sample.current = new Audio(`/voice-phonon-${id}.m4a`);
     void sample.current.play().catch(() => {});
   };
-  const on = prefs["island.voice"] === "on";
 
   return (
     <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl">
       <LabCard
         label="Voice replies"
-        about={`Hear bot replies read aloud when they finish. ${VOICE_ENGINES[engine].size}`}
+        about="Hear bot replies read aloud when they finish. Takes 118 MB of disk, and 280 MB of memory while on"
         picture={<VoicePicture />}
-        mark={model?.state === "ready" && <CheckIcon aria-label="Downloaded" className="size-4 text-muted-foreground" />}
         status={model && <VoiceDownload model={model} />}
         extra={
-          <div className="flex flex-col gap-1.5">
-            <SegmentedRadio
-              options={ENGINE_OPTIONS}
-              value={engine}
-              onPick={(e) => {
-                save("island.engine", e);
-                if (on) ensure(e);
+          <div className="flex items-center gap-1.5">
+            <VoicePicker
+              value={voice}
+              onPick={(id) => {
+                save("island.phononVoice", id);
+                playSample(id);
               }}
-              labelledBy={engineLabel}
             />
-            <div className="flex items-center gap-1.5">
-              {engine === "caramel" ? (
-                <SegmentedRadio options={VOICE_SPEAKERS} value={speaker} onPick={(v) => save("island.speaker", v)} labelledBy={voiceLabel} />
-              ) : (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button type="button" size="sm" variant="outline" className="justify-between" aria-label="Voice">
-                      {phononVoice.name}
-                      <ChevronDown className="size-3 shrink-0 opacity-60" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="max-h-80 overflow-y-auto">
-                    <DropdownMenuRadioGroup
-                      value={phononVoice.id}
-                      onValueChange={(id) => {
-                        save("island.phononVoice", id);
-                        playSample(`phonon-${id}`);
-                      }}
-                    >
-                      {PHONON_VOICES.map((v, i) => (
-                        <Fragment key={v.id}>
-                          {PHONON_VOICES[i - 1]?.group !== v.group && <DropdownMenuLabel>{v.group}</DropdownMenuLabel>}
-                          <DropdownMenuRadioItem value={v.id}>{v.name}</DropdownMenuRadioItem>
-                        </Fragment>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button type="button" size="icon-sm" variant="ghost" aria-label="Play sample" onClick={() => playSample(voice.id)}>
+                  <PlayIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Play sample</TooltipContent>
+            </Tooltip>
+            {model?.state === "ready" && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label="Play sample"
-                    onClick={() => playSample(engine === "caramel" ? speaker : `phonon-${phononVoice.id}`)}
-                  >
-                    <PlayIcon />
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Delete voice model" className="ml-auto" onClick={() => setConfirmDelete(true)}>
+                    <Trash2 />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>Play sample</TooltipContent>
+                <TooltipContent>Delete voice model</TooltipContent>
               </Tooltip>
-              {model?.state === "ready" && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button type="button" size="icon-sm" variant="ghost" aria-label="Delete voice model" className="ml-auto" onClick={() => setConfirmDelete(true)}>
-                      <Trash2 />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Delete {VOICE_ENGINES[engine].name} model</TooltipContent>
-                </Tooltip>
-              )}
-            </div>
-            <span id={engineLabel} hidden>
-              Voice engine
-            </span>
+            )}
           </div>
         }
         labelId={voiceLabel}
-        checked={on}
+        checked={prefs["island.voice"] === "on"}
         onChange={(next) => {
           save("island.voice", next ? "on" : "off");
-          if (next) ensure(engine);
+          // Asked fresh: the model may have gone since this page read it.
+          if (next && !downloading)
+            void invoke<VoiceModel>("island_voice_model").then((m) => (m.state === "ready" ? setModel(m) : download()));
         }}
       />
       <LabCard
@@ -1337,7 +1282,7 @@ function LabsSettings() {
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete the {VOICE_ENGINES[engine].name} model?</AlertDialogTitle>
+            <AlertDialogTitle>Delete the voice model?</AlertDialogTitle>
             <AlertDialogDescription>
               Voice replies turn off. Turning them back on downloads it again, about {size(model?.total ?? 0)}.
             </AlertDialogDescription>
@@ -1354,36 +1299,82 @@ function LabsSettings() {
   );
 }
 
-// Measured here: on disk once installed, and the helper's footprint while it speaks.
-const VOICE_ENGINES: Record<VoiceEngine, { name: string; size: string }> = {
-  caramel: { name: "Caramel", size: "Caramel takes 2.8 GB of disk, and 2.6 GB of memory while on" },
-  phonon: { name: "Phonon", size: "Phonon takes 118 MB of disk, and 280 MB of memory while on" },
-};
+type PhononVoice = (typeof PHONON_VOICES)[number];
 
-const ENGINE_OPTIONS = [
-  { id: "caramel", label: "Caramel" },
-  { id: "phonon", label: "Phonon" },
+/// Phonon's voices a group at a time, the menu kept open on a pick so one voice can be tried after another.
+function VoicePicker({ value, onPick }: { value: PhononVoice; onPick: (id: string) => void }) {
+  const [accent, setAccent] = useState(value.accent);
+  const [gender, setGender] = useState(value.gender);
+  const accentLabel = useId();
+  const genderLabel = useId();
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) {
+          setAccent(value.accent);
+          setGender(value.gender);
+        }
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <Button type="button" size="sm" variant="outline" className="justify-between" aria-label={`Voice: ${value.name}`}>
+          {value.name}
+          <ChevronDown className="size-3 shrink-0 opacity-60" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        {/* The menu's own keys would move its highlight and typeahead; the tabs keep theirs. */}
+        <div className="flex flex-col gap-1 p-1" onKeyDown={(e) => e.stopPropagation()}>
+          <span id={accentLabel} hidden>
+            Accent
+          </span>
+          <span id={genderLabel} hidden>
+            Gender
+          </span>
+          <div className="flex gap-1 [&>div]:flex-1 [&_button]:flex-1">
+            <SegmentedRadio options={VOICE_ACCENTS} value={accent} onPick={setAccent} labelledBy={accentLabel} />
+            <SegmentedRadio options={VOICE_GENDERS} value={gender} onPick={setGender} labelledBy={genderLabel} />
+          </div>
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioGroup value={value.id} onValueChange={onPick}>
+          {PHONON_VOICES.filter((v) => v.accent === accent && v.gender === gender).map((v) => (
+            <DropdownMenuRadioItem key={v.id} value={v.id} onSelect={(e) => e.preventDefault()}>
+              {v.name}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const VOICE_ACCENTS = [
+  { id: "US", label: "US" },
+  { id: "UK", label: "UK" },
 ] as const;
 
-const VOICE_SPEAKERS = [
-  { id: "male", label: "Male" },
+const VOICE_GENDERS = [
   { id: "female", label: "Female" },
+  { id: "male", label: "Male" },
 ] as const;
+
+const voices = (accent: "US" | "UK", gender: "female" | "male", names: string[]) =>
+  names.map((name) => ({ name, id: name.toLowerCase(), accent, gender }));
 
 /// Phonon's English voices, as its download names them; a sample of each ships in `public/`.
 const PHONON_VOICES = [
-  ...["Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia", "Marlowe", "Brooklyn"].map((name) => ({ name, group: "US · Female" })),
-  ...["Easton", "Micah", "Trevor", "Russell", "Preston", "Miles", "Sterling"].map((name) => ({ name, group: "US · Male" })),
-  ...["Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Bryony", "Tilly"].map((name) => ({ name, group: "UK · Female" })),
-  ...["Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy", "Reuben"].map((name) => ({ name, group: "UK · Male" })),
-].map((v) => ({ ...v, id: v.name.toLowerCase() }));
+  ...voices("US", "female", ["Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia", "Marlowe", "Brooklyn"]),
+  ...voices("US", "male", ["Easton", "Micah", "Trevor", "Russell", "Preston", "Miles", "Sterling"]),
+  ...voices("UK", "female", ["Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Bryony", "Tilly"]),
+  ...voices("UK", "male", ["Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy", "Reuben"]),
+];
 
 function LabCard({
   label,
   labelId,
   about,
   picture,
-  mark,
   status,
   extra,
   checked,
@@ -1393,7 +1384,6 @@ function LabCard({
   labelId?: string;
   about: string;
   picture: ReactNode;
-  mark?: ReactNode;
   status?: ReactNode;
   extra?: ReactNode;
   checked: boolean;
@@ -1408,7 +1398,6 @@ function LabCard({
         <label id={labelId} htmlFor={id} className="flex-1 text-ui font-medium">
           {label}
         </label>
-        {mark}
         <Switch id={id} checked={checked} onCheckedChange={onChange} />
       </div>
       <p className="px-1.5 pt-1 pb-1.5 text-ui text-muted-foreground">{about}</p>
