@@ -62,7 +62,7 @@ struct RecordingPlayer: View {
             .frame(maxWidth: 480, alignment: .leading)
             .clipShape(.rect(cornerRadius: Theme.Radius.md, style: .continuous))
             .task(id: path) { await prepare() }
-            .onDisappear { player?.pause() }
+            .onDisappear { if !inFullScreen(player) { player?.pause() } }
         }
     }
 
