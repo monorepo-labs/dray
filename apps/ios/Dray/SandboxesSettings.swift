@@ -26,9 +26,9 @@ struct SandboxesSettings: View {
                 if !connected.isEmpty {
                     let names = Sandbox.names(sandboxes.named)
                     RowGroup {
-                        ForEach(Array(connected.enumerated()), id: \.element) { i, id in
+                        ForEach(Array(connected.enumerated()), id: \.element) { i, at in
                             if i > 0 { RowDivider(inset: 48) }
-                            accountRow(id, names[id] ?? Sandbox.label(id), servers)
+                            accountRow(at, names[at] ?? Sandbox.label(at.provider), servers)
                         }
                     }
                 } else if sandboxes.read {
@@ -53,7 +53,9 @@ struct SandboxesSettings: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    ForEach(Sandbox.providers, id: \.self) { p in Button(Sandbox.label(p), systemImage: "cloud") { adding = Opened(id: p) } }
+                    ForEach(Sandbox.providers, id: \.self) { p in
+                        Button(Sandbox.label(p), systemImage: "cloud") { adding = Opened(id: p) }.disabled(sandboxes.addable(p).isEmpty)
+                    }
                 } label: {
                     // A label of its own: the bar draws a Label as its icon alone.
                     HStack(spacing: 4) {
@@ -62,7 +64,7 @@ struct SandboxesSettings: View {
                     }
                     .font(Theme.Font.subhead)
                 }
-                .disabled(!servers.contains { !Sandbox.older(sandboxes.release($0), than: Sandbox.accountsSince) })
+                .disabled(Sandbox.providers.allSatisfy { sandboxes.addable($0).isEmpty })
                 .accessibilityIdentifier("add-sandbox")
             }
         }
@@ -72,12 +74,11 @@ struct SandboxesSettings: View {
     }
 
     /// A connected account: its name, red where the key stopped working, then its provider, login and server where they say more.
-    private func accountRow(_ id: String, _ name: String, _ servers: [UUID]) -> some View {
-        let key = sandboxes.keyServer(id)
-        let account = key.flatMap { sandboxes.accounts[KeyAt(server: $0, account: id)] }
-        let detail = [Sandbox.label(id), account?.login, servers.count > 1 ? key.map { store.name(of: $0) } : nil]
+    private func accountRow(_ at: KeyAt, _ name: String, _ servers: [UUID]) -> some View {
+        let account = sandboxes.accounts[at]
+        let detail = [Sandbox.label(at.provider), account?.login, servers.count > 1 ? store.name(of: at.server) : nil]
             .compactMap { $0 }.filter { $0 != name }
-        return NavigationLink(value: SettingsPage.sandbox(id)) {
+        return NavigationLink(value: SettingsPage.sandbox(at)) {
             ActionRow(label: name, detail: detail.isEmpty ? nil : detail.joined(separator: " · ")) {
                 Image(systemName: "cloud.fill").foregroundStyle(account?.error != nil ? Theme.destructive : Theme.text)
             } trailing: {
@@ -85,7 +86,7 @@ struct SandboxesSettings: View {
             }
         }
         .buttonStyle(RowButtonStyle())
-        .accessibilityIdentifier("row.\(id)")
+        .accessibilityIdentifier("row.\(at.account)")
     }
 
     /// A provider before any account is connected: its mark and its switch, which opens Connect.
@@ -112,7 +113,7 @@ struct SandboxesSettings: View {
 /// One account's page, the desktop's Overview: the key and where it lives, the size new
 /// tasks get, the sign-ins every base forks from, and a base per project.
 struct SandboxAccountPage: View {
-    let account: String
+    let at: KeyAt
     @Environment(Store.self) private var store
     @Environment(Sandboxes.self) private var sandboxes
     @Environment(\.dismiss) private var dismiss
@@ -126,14 +127,14 @@ struct SandboxAccountPage: View {
     /// The watched build has been seen running, so its ending well lets go of it.
     @State private var seen = false
 
-    private var label: String { Sandbox.label(account) }
+    private var label: String { Sandbox.label(at.provider) }
     /// The account's own name: its org, else who the key is, numbered where two answer the same.
-    private var title: String { Sandbox.names(sandboxes.named)[account] ?? label }
+    private var title: String { Sandbox.names(sandboxes.named)[at] ?? label }
 
     var body: some View {
         Group {
-            if let key = sandboxes.keyServer(account) {
-                page(KeyAt(server: key, account: account))
+            if sandboxes.holds(at) {
+                page(at)
             } else {
                 Color.clear
             }
@@ -143,7 +144,7 @@ struct SandboxAccountPage: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         // Removed here or elsewhere: nothing left to show.
-        .onChange(of: sandboxes.keyServer(account) == nil) { _, gone in if gone { dismiss() } }
+        .onChange(of: sandboxes.holds(at)) { _, held in if !held { dismiss() } }
     }
 
     private func page(_ at: KeyAt) -> some View {
@@ -183,7 +184,7 @@ struct SandboxAccountPage: View {
         }
         .navigationDestination(item: $editing) { SandboxBasePage(at: at, repo: $0) }
         .sheet(item: $replacing, onDismiss: { Task { await sandboxes.readPage(at) } }) { _ in
-            ConnectSheet(account: account, fixed: at.server)
+            ConnectSheet(account: at.account, fixed: at.server)
         }
         .confirmationDialog("Disconnect \(title)?", isPresented: $removing, titleVisibility: .visible) {
             Button("Disconnect", role: .destructive) { act { try await sandboxes.disconnect(at) } }
@@ -203,7 +204,7 @@ struct SandboxAccountPage: View {
         .sheet(isPresented: Binding(get: { watched.map { $0.building || $0.status == "failed" } ?? false },
                                     set: { if !$0 { sandboxes.watching = nil } })) {
             if let watched {
-                BuildSheet(name: name(watched.repo), provider: sandboxes.label(account), base: watched) { act { try await sandboxes.cancel(at, watched.repo) } }
+                BuildSheet(name: name(watched.repo), provider: sandboxes.label(at), base: watched) { act { try await sandboxes.cancel(at, watched.repo) } }
             }
         }
     }
@@ -511,9 +512,7 @@ private struct ConnectSheet: View {
     private var provider: String { Sandbox.provider(of: account) }
     private var label: String { Sandbox.label(provider) }
     private var servers: [UUID] {
-        sandboxes.servers.filter {
-            add ? !Sandbox.older(sandboxes.release($0), than: Sandbox.accountsSince) : !sandboxes.tooOld.contains(KeyAt(server: $0, account: account))
-        }
+        add ? sandboxes.addable(provider) : sandboxes.servers.filter { !sandboxes.tooOld.contains(KeyAt(server: $0, account: account)) }
     }
     private var server: UUID? { fixed ?? picked.flatMap { servers.contains($0) ? $0 : nil } ?? servers.first }
     private var ready: Bool { server != nil && !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !busy }
@@ -640,7 +639,7 @@ private struct SignInSheet: View {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: Theme.Space.s) {
                         AgentIcon(agent: agent)
-                        Text("\(Sandbox.agentLabel(agent)) on \(sandboxes.label(at.account))").font(Theme.Font.headline)
+                        Text("\(Sandbox.agentLabel(agent)) on \(sandboxes.label(at))").font(Theme.Font.headline)
                     }
                 }
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.disabled(checking) }

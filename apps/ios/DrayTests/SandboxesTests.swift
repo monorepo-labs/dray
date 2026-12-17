@@ -47,18 +47,36 @@ final class SandboxesTests: XCTestCase {
         XCTAssertLessThan(Sandbox.rank("boat-1a2b3c4d"), Sandbox.rank("instabox"))
     }
 
+    private let a = UUID(), b = UUID()
+
     func testAccountsAreNamedAndNumberedWhereTwoShareAProvider() {
-        let all: [(String, BoatAccount)] = [
-            ("boat", BoatAccount(connected: true, login: "yogesh", org: "Dray")),
-            ("boat-1a2b3c4d", BoatAccount(connected: true, login: "yogesh", org: "Dray")),
-            ("e2b", BoatAccount(connected: true, login: "me@x.dev")),
-            ("instabox", BoatAccount(connected: true)),
+        let boat = KeyAt(server: a, account: "boat"), second = KeyAt(server: a, account: "boat-1a2b3c4d")
+        let e2b = KeyAt(server: a, account: "e2b"), instabox = KeyAt(server: a, account: "instabox")
+        let all: [(KeyAt, BoatAccount)] = [
+            (boat, BoatAccount(connected: true, login: "yogesh", org: "Dray")),
+            (second, BoatAccount(connected: true, login: "yogesh", org: "Dray")),
+            (e2b, BoatAccount(connected: true, login: "me@x.dev")),
+            (instabox, BoatAccount(connected: true)),
         ]
-        XCTAssertEqual(Sandbox.names(all), ["boat": "Dray", "boat-1a2b3c4d": "Dray 2", "e2b": "me@x.dev", "instabox": "Instabox"])
-        XCTAssertEqual(Sandbox.label("boat-1a2b3c4d", among: all), "Boat · Dray 2")
-        XCTAssertEqual(Sandbox.label("boat", among: all), "Boat · Dray")
-        XCTAssertEqual(Sandbox.label("e2b", among: all), "E2B")
-        XCTAssertEqual(Sandbox.label("boat", among: Array(all.prefix(1))), "Boat")
+        XCTAssertEqual(Sandbox.names(all), [boat: "Dray", second: "Dray 2", e2b: "me@x.dev", instabox: "Instabox"])
+        XCTAssertEqual(Sandbox.label(second, among: all), "Boat · Dray 2")
+        XCTAssertEqual(Sandbox.label(boat, among: all), "Boat · Dray")
+        XCTAssertEqual(Sandbox.label(e2b, among: all), "E2B")
+        XCTAssertEqual(Sandbox.label(boat, among: Array(all.prefix(1))), "Boat")
+    }
+
+    /// Ids are each server's own: a `boat` on two servers is two accounts, and a pick names its server.
+    func testSameIdOnTwoServersStaysApart() {
+        let onA = KeyAt(server: a, account: "boat"), onB = KeyAt(server: b, account: "boat")
+        let all: [(KeyAt, BoatAccount)] = [
+            (onA, BoatAccount(connected: true, org: "Dray")),
+            (onB, BoatAccount(connected: true, org: "Acme")),
+        ]
+        XCTAssertEqual(Sandbox.label(onB, among: all), "Boat · Acme")
+        XCTAssertEqual(Sandbox.picked(Sandbox.pick(onB), in: [onA, onB]), onB)
+        XCTAssertNil(Sandbox.picked(Sandbox.pick(onB), in: [onA]), "a pick whose server is gone falls back to none, not another server's")
+        XCTAssertEqual(Sandbox.picked("boat", in: [onA, onB]), onA, "a provider-only pick from before takes the first holding it")
+        XCTAssertNil(Sandbox.picked("e2b", in: [onA, onB]))
     }
 
     func testDecodesTheAccountList() throws {

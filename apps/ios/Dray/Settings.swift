@@ -11,7 +11,7 @@ enum SettingsPage: Hashable {
     case notifications
     case secrets
     case sandboxes
-    case sandbox(String)
+    case sandbox(KeyAt)
 }
 
 /// The one Settings screen: a card per server, then Add server, Dictation, Notifications, Vault
@@ -48,7 +48,7 @@ struct SettingsView: View {
                         }
                         RowDivider(inset: 48)
                         NavigationLink(value: SettingsPage.sandboxes) {
-                            SettingsRow("Sandboxes", icon: "cloud", value: sandboxes.connected.isEmpty ? "Off" : Sandbox.providers.filter { p in sandboxes.connected.contains { Sandbox.provider(of: $0) == p } }.map(Sandbox.label).joined(separator: ", "))
+                            SettingsRow("Sandboxes", icon: "cloud", value: sandboxes.connected.isEmpty ? "Off" : Sandbox.providers.filter { p in sandboxes.connected.contains { $0.provider == p } }.map(Sandbox.label).joined(separator: ", "))
                         }
                         if !store.allBots.isEmpty || !launchBot.isEmpty {
                             RowDivider(inset: 48)
@@ -93,7 +93,7 @@ struct SettingsView: View {
                 case .notifications: NotificationSettings()
                 case .secrets: SecretsSettings()
                 case .sandboxes: SandboxesSettings()
-                case .sandbox(let id): SandboxAccountPage(account: id)
+                case .sandbox(let at): SandboxAccountPage(at: at)
                 }
             }
             .task { await Releases.shared.refresh() }

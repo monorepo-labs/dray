@@ -4,8 +4,10 @@ import XCTest
 /// refused, New task's Sandbox pick naming accounts that share a provider, and Remove. Against a
 /// scratch `dray-serve` whose first Boat key was connected the old way (`dray sandbox connect boat`),
 /// with `DRAY_BOAT_API` on a fake Boat that takes `bk_dray_one`, `bk_dray_two` (both org "Dray")
-/// and `bk_acme`, and a project whose remote is on GitHub:
-///   TEST_RUNNER_DRAY_URL=ws://… TEST_RUNNER_DRAY_TOKEN=… xcodebuild test -only-testing:DrayUITests/SandboxAccountsTests
+/// and `bk_acme`, and a project whose remote is on GitHub. A second server, paired last, holds
+/// `bk_beta` (org "Beta") as its own `boat`, the id the first server's account has too:
+///   TEST_RUNNER_DRAY_URL=ws://… TEST_RUNNER_DRAY_TOKEN=… TEST_RUNNER_DRAY_URL2=… TEST_RUNNER_DRAY_TOKEN2=…
+///   xcodebuild test -only-testing:DrayUITests/SandboxAccountsTests
 final class SandboxAccountsTests: XCTestCase {
     private let acme = "Acme Robotics International"
 
@@ -69,6 +71,36 @@ final class SandboxAccountsTests: XCTestCase {
         app.buttons["row.Sandbox"].tap()
         XCTAssertTrue(app.buttons["Boat"].waitForExistence(timeout: 5), "one Boat account is not called just Boat")
         snap(app, "10-menu-after-remove")
+
+        let env = ProcessInfo.processInfo.environment
+        guard let url2 = env["DRAY_URL2"], let token2 = env["DRAY_TOKEN2"] else { return }
+        app.buttons["Off"].firstMatch.tap()
+        app.buttons["Done"].firstMatch.tap()
+        var link = URLComponents(string: "dray://connect")!
+        link.queryItems = [.init(name: "url", value: url2), .init(name: "token", value: token2), .init(name: "name", value: "Second")]
+        // Not `app.open`, which relaunches the app with `-servers ""` and forgets the first server.
+        XCUIDevice.shared.system.open(link.url!)
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 10), "the link opened no add sheet")
+        app.buttons["Add"].tap()
+        sleep(3)
+        app.buttons["Settings"].tap()
+        openSandboxes(app)
+        XCTAssertTrue(labelled(app, "Beta").waitForExistence(timeout: 20), "the second server's boat is hidden behind the first's")
+        XCTAssertTrue(labelled(app, "Dray").waitForExistence(timeout: 20), "the first server's boat is hidden behind the second's")
+        snap(app, "11-two-servers")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["Done"].firstMatch.tap()
+        // A new server is New task's pick; the GitHub project is on the first.
+        app.buttons["Project"].firstMatch.tap()
+        app.buttons["row.Server"].tap()
+        app.buttons["127.0.0.1"].tap()
+        XCTAssertTrue(app.buttons["row.Sandbox"].waitForExistence(timeout: 15), "Run with offers no Sandbox")
+        app.buttons["row.Sandbox"].tap()
+        XCTAssertTrue(app.buttons["Boat · Beta"].waitForExistence(timeout: 5), "the pick does not list the second server's boat")
+        XCTAssertTrue(app.buttons["Boat · Dray"].exists)
+        snap(app, "12-two-servers-menu")
     }
 
     private func pair() throws -> XCUIApplication {

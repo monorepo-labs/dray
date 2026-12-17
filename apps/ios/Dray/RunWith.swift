@@ -140,8 +140,7 @@ struct RunWithSheet: View {
                 ForEach(task.sandboxChoices, id: \.self) { Text(task.sandboxes.label($0)).tag(Optional($0)) }
             }
         }
-        if let sandbox, let key = task.sandboxes.keyServer(sandbox) {
-            let at = KeyAt(server: key, account: sandbox)
+        if let at = sandbox {
             if let sizes = task.sandboxes.sizes[at], sizes.sizes.count > 1 {
                 PickDivider()
                 PickMenu("Size", value: sizes.sizes.first { $0.id == sizes.picked }?.label ?? "") {

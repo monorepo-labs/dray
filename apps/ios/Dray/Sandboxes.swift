@@ -206,22 +206,33 @@ enum Sandbox {
     static func rank(_ id: String) -> Int { (providers.firstIndex(of: provider(of: id)) ?? providers.count) * 2 + (id.contains("-") ? 1 : 0) }
 
     /// What each account is called: its org, else who the key is, else its provider; a second answering the same is numbered.
-    static func names(_ accounts: [(String, BoatAccount)]) -> [String: String] {
+    static func names(_ accounts: [(KeyAt, BoatAccount)]) -> [KeyAt: String] {
         var seen: [String: Int] = [:]
-        var out: [String: String] = [:]
-        for (id, account) in accounts {
-            let base = account.org ?? account.login ?? label(id)
-            let n = (seen[provider(of: id) + "\u{0}" + base] ?? 0) + 1
-            seen[provider(of: id) + "\u{0}" + base] = n
-            out[id] = n == 1 ? base : "\(base) \(n)"
+        var out: [KeyAt: String] = [:]
+        for (at, account) in accounts {
+            let base = account.org ?? account.login ?? label(at.provider)
+            let n = (seen[at.provider + "\u{0}" + base] ?? 0) + 1
+            seen[at.provider + "\u{0}" + base] = n
+            out[at] = n == 1 ? base : "\(base) \(n)"
         }
         return out
     }
 
-    /// How New task names account `id`: its provider, with the account's own name only where two share it ("Boat · Dray 2").
-    static func label(_ id: String, among accounts: [(String, BoatAccount)]) -> String {
-        guard accounts.filter({ provider(of: $0.0) == provider(of: id) }).count > 1 else { return label(id) }
-        return "\(label(id)) · \(names(accounts)[id] ?? label(id))"
+    /// How New task names account `at`: its provider, with the account's own name only where two share it ("Boat · Dray 2").
+    static func label(_ at: KeyAt, among accounts: [(KeyAt, BoatAccount)]) -> String {
+        guard accounts.filter({ $0.0.provider == at.provider }).count > 1 else { return label(at.provider) }
+        return "\(label(at.provider)) · \(names(accounts)[at] ?? label(at.provider))"
+    }
+
+    /// A Sandbox pick as saved: the server and the account, since ids are each server's own.
+    static func pick(_ at: KeyAt) -> String { "\(at.server.uuidString)|\(at.account)" }
+
+    /// The account a saved pick names among `choices`. One from before several accounts names a
+    /// provider alone, its first account's id, on whichever server holds it.
+    static func picked(_ saved: String, in choices: [KeyAt]) -> KeyAt? {
+        let parts = saved.split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return choices.first { $0.account == saved } }
+        return choices.first { $0.server.uuidString == parts[0] && $0.account == parts[1] }
     }
 
     /// Where each provider makes an API key: Connect's Open row.
@@ -468,26 +479,36 @@ final class Sandboxes {
     /// Paired servers up now, the only ones a key can be on.
     var servers: [UUID] { store.live.filter { $0.via == nil && store.serverState[$0.id] == .connected }.map(\.id) }
 
-    /// The server holding account `id`'s key, the first that says so.
-    func keyServer(_ id: String) -> UUID? { servers.first { accounts[KeyAt(server: $0, account: id)]?.connected == true } }
+    /// Whether account `at` holds a key on a server up now.
+    func holds(_ at: KeyAt) -> Bool { servers.contains(at.server) && accounts[at]?.connected == true }
 
-    /// Accounts with a key on some paired server, in the desktop's order.
-    var connected: [String] {
-        let live = Set(servers)
-        let ids = Set(accounts.filter { live.contains($0.key.server) && $0.value.connected }.map(\.key.account))
-        return ids.sorted { (Sandbox.rank($0), $0) < (Sandbox.rank($1), $1) }
+    /// Accounts with a key on some paired server, in the desktop's order, then the servers'.
+    /// Ids are each server's own, so two servers can each hold a `boat`.
+    var connected: [KeyAt] {
+        let order = servers
+        return accounts.keys.filter(holds).sorted {
+            (Sandbox.rank($0.account), $0.account, order.firstIndex(of: $0.server) ?? 0)
+                < (Sandbox.rank($1.account), $1.account, order.firstIndex(of: $1.server) ?? 0)
+        }
     }
 
     /// Each connected account with what its server says of it: what names it.
-    var named: [(String, BoatAccount)] {
-        connected.compactMap { id in keyServer(id).flatMap { accounts[KeyAt(server: $0, account: id)] }.map { (id, $0) } }
+    var named: [(KeyAt, BoatAccount)] { connected.compactMap { at in accounts[at].map { (at, $0) } } }
+
+    /// Servers `provider`'s Add can keep a key on: one that takes a new account, or an older one
+    /// whose single key for it is free, connected the way it always was.
+    func addable(_ provider: String) -> [UUID] {
+        servers.filter {
+            !Sandbox.older(release($0), than: Sandbox.accountsSince)
+                || (!Sandbox.tooOld(provider, release($0)) && accounts[KeyAt(server: $0, account: provider)]?.connected != true)
+        }
     }
 
     /// Whether every paired server up now has been asked, so a page can tell none from not yet.
     var read: Bool { servers.allSatisfy(asked.contains) }
 
-    /// How New task names account `id`.
-    func label(_ id: String) -> String { Sandbox.label(id, among: named) }
+    /// How New task names account `at`.
+    func label(_ at: KeyAt) -> String { Sandbox.label(at, among: named) }
 
     /// The CLI release a server's welcome named; the Mac app's server names its app version instead.
     func release(_ server: UUID) -> String? {
@@ -598,9 +619,11 @@ final class Sandboxes {
     }
 
     /// Keeps `key` on `server` as a new account of `provider`'s. The server picks the id, since only it
-    /// knows every account it holds.
+    /// knows every account it holds; one from before several takes it as the provider's single key.
     func add(_ server: UUID, provider: String, key: String) async throws {
-        if Sandbox.older(release(server), than: Sandbox.accountsSince) { throw DrayError("Update \(store.name(of: server))") }
+        if Sandbox.older(release(server), than: Sandbox.accountsSince) {
+            return try await connect(KeyAt(server: server, account: provider), key: key)
+        }
         let _: SandboxAccount = try await store.call(server, "sandbox_add", ["key": .string(key), "provider": .string(provider)])
         await readServer(server)
     }
@@ -707,13 +730,13 @@ final class Sandboxes {
         return made.path
     }
 
-    /// A fresh sandbox on `account` for one task in `slug`, the project cloned there: the server holding
+    /// A fresh sandbox on account `at` for one task in `slug`, the project cloned there: the server holding
     /// the key makes it and shares it here, as it does for the desktop (#1957). Answers the machine's
     /// server and the clone's path. A machine that fails to clone is dropped.
-    func place(_ account: String, _ slug: String, step: (Step) -> Void) async throws -> (server: UUID, path: String) {
-        let label = self.label(account)
-        guard let key = keyServer(account) else { throw DrayError("No \(label) key on a connected server") }
-        let at = KeyAt(server: key, account: account)
+    func place(_ at: KeyAt, _ slug: String, step: (Step) -> Void) async throws -> (server: UUID, path: String) {
+        let label = self.label(at)
+        guard holds(at) else { throw DrayError("No \(label) key on a connected server") }
+        let key = at.server
         step(.starting)
         let machine: String
         do {
