@@ -730,6 +730,8 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         Request::CreateSession(create) => create.size.take(),
         _ => None,
     };
+    // An adapter's id names a sandbox only once the adapters are read.
+    crate::byo_boat::adapter::ensure_loaded().await;
     let on_boat = elsewhere::sandbox(machine);
     if size.is_some() && machine != elsewhere::CLOUD && on_boat.is_none() {
         bail!("{SIZE_NEEDS_MACHINE}");
@@ -2848,7 +2850,7 @@ async fn apply_issue(link: &LinkIssues, input: &IssueInput) -> Result<Vec<IssueR
 }
 
 /// `--size` on a task this machine runs itself, which has no size to pick.
-const SIZE_NEEDS_MACHINE: &str = "--size names a sandbox machine's size — pass --machine boat (or instabox, agent37, e2b) with it";
+const SIZE_NEEDS_MACHINE: &str = "--size names a sandbox machine's size — pass --machine boat (or instabox, agent37, e2b, or an adapter's id) with it";
 
 async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Sink) -> Result<Response> {
     if create.prompt.trim().is_empty() {
