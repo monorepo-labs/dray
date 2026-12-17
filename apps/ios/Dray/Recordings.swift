@@ -84,7 +84,8 @@ struct RecordingPlayer: View {
     private func prepare() async {
         guard player == nil, let server, let url = recordingURL(path, on: server) else { return }
         let asset = AVURLAsset(url: url)
-        // Each load can be a round trip to the server, so they go out together.
+        // The player starts buffering while the size and segments load, rather than after.
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         async let playable = asset.load(.isPlayable)
         async let tracks = asset.loadTracks(withMediaType: .video)
         guard (try? await playable) == true,
@@ -94,7 +95,6 @@ struct RecordingPlayer: View {
             return
         }
         aspect = size.width / size.height
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         // A simulator recording opens on an empty edit (~0.095s), and paused at 0 it paints
         // nothing, so the poster is held at the first real frame, as desktop's #1243 does.
         if let first = segments.first(where: { !$0.isEmpty })?.timeMapping.target.start, first > .zero {
