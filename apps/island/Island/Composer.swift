@@ -89,7 +89,7 @@ final class Composer {
     func heard(_ key: SessionKey, _ e: AgentEvent) {
         let text = bubbles.finished(key, e)
         let asked = voice.heard(key, e)
-        guard let text, asked || !Self.drayInFront else { return }
+        guard let text, asked || !Self.drayInFront, !reportsToBot(key) else { return }
         let bot = store.bot(key)
         // A bot's reply read aloud shows its bubble with its first sound, through `voice.started`.
         if let bot, speaks {
@@ -98,6 +98,14 @@ final class Composer {
             bubbles.add(key, bot, title: store.items[key]?.title ?? "Task", text)
         }
     }
+    /// A task a bot started, any session started by another, or a bot's routine run:
+    /// what it says goes to whoever started it, never to the reader.
+    func reportsToBot(_ key: SessionKey) -> Bool {
+        guard let item = store.items[key] else { return false }
+        return item.hidden == true || item.routineRun != nil || item.adoptedBy != nil
+            || item.parentSessionId.map { $0 != item.sessionId } == true
+    }
+
     /// The picked bot is reading its reply aloud, which the panel draws as it draws recording.
     var speaking: Bool { voice.state != .idle && !voice.paused && voice.key != nil && voice.key == key }
     /// A held-⌃ visit: listening, transcribing and sending draw on the face alone, never the panel.
@@ -534,8 +542,8 @@ final class Composer {
             }
             return
         }
-        // A reply is its own bubble, or a bot's read aloud.
-        if note == nil, bubblesOn || (speaks && store.bot(key) != nil) { return }
+        // A reply is its own bubble, or a bot's read aloud; one meant for a bot is nothing here.
+        if note == nil, bubblesOn || (speaks && store.bot(key) != nil) || reportsToBot(key) { return }
         // A bot's turn ending beside its waiting notice must not turn the notice into "Done".
         let kept = note ?? notes[key]
         let keptRows = rows ?? waiting[key]
