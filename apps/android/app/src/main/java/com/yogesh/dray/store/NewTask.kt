@@ -320,6 +320,16 @@ class NewTask(private val store: Store, context: Context) {
         return SessionKey(server, id)
     }
 
+    /** The desktop's `carryAgent`: an added agent goes onto the task's fresh machine, whose server checks it is the same one. */
+    private suspend fun carryAgent(harness: String, from: String, to: String) {
+        if (!harness.startsWith("acp:") || from == to) return
+        val id = harness.removePrefix("acp:")
+        val agent = (store.call(from, "acp_agents") as? kotlinx.serialization.json.JsonArray)
+            ?.firstOrNull { (it as? kotlinx.serialization.json.JsonObject)?.get("id")?.let { v -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content } == id }
+            ?: return
+        store.call(to, "acp_agent_adopt", jsonOf("agent" to agent))
+    }
+
     /** The argument set `useSessions.ts` sends for a new session, stance and fast narrowed to what this agent and model honour. */
     suspend fun start(): SessionKey? {
         var server = server ?: return null
@@ -335,6 +345,7 @@ class NewTask(private val store: Store, context: Context) {
         return try {
             // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
             if (sandbox != null && slug != null) {
+                val origin = server
                 try {
                     val (machine, path) = store.sandboxes.place(sandbox, slug) { placing = it }
                     server = machine
@@ -342,6 +353,7 @@ class NewTask(private val store: Store, context: Context) {
                 } finally {
                     placing = null
                 }
+                carryAgent(harness, origin, server)
             }
             // A sandbox task always gets a worktree, as on the desktop.
             val worktree = (worktree || sandbox != null) && bot == null

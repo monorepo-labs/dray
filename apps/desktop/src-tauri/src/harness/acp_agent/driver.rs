@@ -49,6 +49,9 @@ pub struct AcpSession {
     prompt_id: Arc<std::sync::Mutex<Option<i64>>>,
     /// Dray's rules, taken by the first prompt.
     rules: Arc<std::sync::Mutex<Option<String>>>,
+    /// The rules a prompt in flight carries, put back if it fails: omp
+    /// signed out fails the first one, and the retry must carry them.
+    riding: Arc<std::sync::Mutex<Option<String>>>,
     /// Whether the read loop answers every ask itself.
     bypass: Arc<AtomicBool>,
     /// This session's own settings. The agent-wide cache in `options` holds
@@ -127,6 +130,7 @@ pub async fn init(
         id: opened.id,
         prompt_id: Default::default(),
         rules: Arc::new(std::sync::Mutex::new((!opened.reopened).then_some(rules))),
+        riding: Default::default(),
         bypass: Arc::new(AtomicBool::new(permission_mode == ApprovalPolicy::BypassPermissions)),
         offered: Arc::new(std::sync::Mutex::new(opened.offered)),
     };
@@ -390,6 +394,13 @@ async fn apply_mode(client: &RpcClient, agent_id: &str, session: &str, offered: 
 }
 
 impl AcpSession {
+    /// Puts rules a failed prompt carried back for the next one.
+    fn give_back_rules(&self, rules: Option<String>) {
+        if let Some(rules) = rules {
+            self.rules.lock().expect("acp rules poisoned").get_or_insert(rules);
+        }
+    }
+
     fn offered(&self) -> Offered {
         self.offered.lock().expect("acp offered poisoned").clone()
     }
@@ -427,7 +438,7 @@ pub async fn set_permission_mode(session: &AcpSession, mode: ApprovalPolicy) -> 
 pub async fn start_turn(session: &AcpSession, text: &str, images: &[PreparedImage]) -> Result<()> {
     let mut running = session.prompt_id.lock().expect("acp prompt id poisoned");
     let rules = session.rules.lock().expect("acp rules poisoned").take();
-    let text = match rules {
+    let text = match &rules {
         Some(rules) => format!("<dray-instructions>\n{rules}\n</dray-instructions>\n\n{text}"),
         None => text.to_string(),
     };
@@ -437,11 +448,18 @@ pub async fn start_turn(session: &AcpSession, text: &str, images: &[PreparedImag
             .iter()
             .map(|image| json!({"type": "image", "mimeType": image.mime_type, "data": image.data})),
     );
-    let id = session
-        .client
-        .request_detached("session/prompt", json!({"sessionId": session.id, "prompt": prompt}))?;
-    *running = Some(id);
-    Ok(())
+    let sent = session.client.request_detached("session/prompt", json!({"sessionId": session.id, "prompt": prompt}));
+    match sent {
+        Ok(id) => {
+            *session.riding.lock().expect("acp rules poisoned") = rules;
+            *running = Some(id);
+            Ok(())
+        }
+        Err(err) => {
+            session.give_back_rules(rules);
+            Err(err)
+        }
+    }
 }
 
 /// Stops the running turn; the agent answers the prompt `cancelled`.
@@ -464,13 +482,44 @@ pub async fn sign_in_line(agent: &AcpAgent, method: &super::auth::AuthMethod) ->
     let bin = super::resolve(&agent.command)
         .await
         .with_context(|| format!("Couldn't find {} on this machine", agent.command))?;
-    let mut words = vec!["env".to_string(), format!("PATH={}", crate::harness::agent_path(&bin))];
-    for (k, v) in agent.env.iter().chain(method.env.iter()) {
-        words.push(format!("{k}={v}"));
-    }
-    words.push(bin.to_string_lossy().into_owned());
+    let mut words = vec![bin.to_string_lossy().into_owned()];
     words.extend(method.args.iter().cloned());
-    Ok(super::auth::shell_line(&words))
+    let path = format!("PATH={}", crate::harness::agent_path(&bin));
+    if agent.env.is_empty() && method.env.is_empty() {
+        let line = [vec!["env".to_string(), path], words].concat();
+        return Ok(super::auth::shell_line(&line));
+    }
+    // An env value may be a key. Typed into the shell it would sit in its
+    // history and the terminal's replay, so it goes in an owner-only script
+    // that deletes itself as it starts, and only the script's path is typed.
+    let env = std::iter::once(("PATH", &path["PATH=".len()..]))
+        .chain(agent.env.iter().chain(method.env.iter()).map(|(k, v)| (k.as_str(), v.as_str())));
+    let script = launcher(env, &words)?;
+    let file = super::install_root().await?.join(format!("sign-in-{}.sh", uuid::Uuid::new_v4().simple()));
+    write_private(&file, &script).await?;
+    Ok(super::auth::shell_line(&["sh".to_string(), file.to_string_lossy().into_owned()]))
+}
+
+/// A script that deletes itself, sets `env` and runs `words`.
+fn launcher<'a>(env: impl Iterator<Item = (&'a str, &'a str)>, words: &[String]) -> Result<String> {
+    let mut script = String::from("rm -f -- \"$0\"\n");
+    for (k, v) in env {
+        anyhow::ensure!(k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{k} isn't a variable name");
+        script.push_str(&format!("export {k}={}\n", super::auth::shell_line(&[v.to_string()])));
+    }
+    script.push_str(&format!("exec {}\n", super::auth::shell_line(words)));
+    Ok(script)
+}
+
+/// Writes `text` readable by this user alone, from its first byte.
+async fn write_private(file: &std::path::Path, text: &str) -> Result<()> {
+    let mut open = tokio::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    open.mode(0o600);
+    let mut out = open.open(file).await?;
+    tokio::io::AsyncWriteExt::write_all(&mut out, text.as_bytes()).await?;
+    Ok(())
 }
 
 /// Asks the agent to sign itself in by `method`, an `agent` method, on a
@@ -789,8 +838,10 @@ fn prompt_answer(session: &AcpSession, line: &str, label: &str) -> Option<AcpEve
         return None;
     }
     *running = None;
+    let riding = session.riding.lock().expect("acp rules poisoned").take();
 
     if let Some(error) = value.get("error") {
+        session.give_back_rules(riding);
         remember_offered(session.agent, error.get("data"));
         let message = super::auth::error_text(error).unwrap_or_else(|| format!("{label} could not run this prompt"));
         let auth = super::auth::is_auth_error(error.get("code").and_then(Value::as_i64), &message);
@@ -949,4 +1000,26 @@ pub async fn check_custom(line: &str) -> Result<AcpAgent> {
         agent.label = name.trim().to_string();
     }
     Ok(agent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The launcher runs the sign-in with the agent's env and leaves nothing:
+    /// a key reaches the command, never the line a shell would keep.
+    #[test]
+    fn a_launcher_carries_env_and_deletes_itself() {
+        let dir = std::env::temp_dir().join(format!("dray-launch-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("go.sh");
+        let words = vec!["sh".to_string(), "-c".to_string(), "printf %s \"$KEY\"".to_string()];
+        let script = launcher([("KEY", "it's s3cret")].into_iter(), &words).unwrap();
+        std::fs::write(&file, script).unwrap();
+        let out = std::process::Command::new("sh").arg(&file).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "it's s3cret");
+        assert!(!file.exists());
+        assert!(launcher([("A;B", "x")].into_iter(), &words).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
