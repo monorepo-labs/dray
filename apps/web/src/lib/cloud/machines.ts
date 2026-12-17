@@ -8,6 +8,7 @@ import {
   PLAN,
   ROW,
   type Row,
+  same,
   serveToken,
   snapshotOf,
   sweep,
@@ -15,7 +16,7 @@ import {
 } from "./cloud.ts";
 import { appConfigured } from "./github-app.ts";
 import { bind, isSlug } from "./github.ts";
-import { admit, cancelRun, closeRun, isSize, type Size, specOf } from "./meter.ts";
+import { admit, cancelRun, closeRun, isSize, paidPlan, planOf, type Size, specOf } from "./meter.ts";
 import { DEFAULT_MACHINE, machineById } from "../plans.ts";
 import { type File, ProviderError } from "./provider.ts";
 import { archiveKey, presign, remove } from "./r2.ts";
@@ -23,6 +24,9 @@ import { archiveKey, presign, remove } from "./r2.ts";
 /// Dray Cloud as a signed-in user drives it: their machines, a new one for a
 /// task or a bot, waking one, deleting a settled task's. Every call acts for
 /// one user and the org their repo belongs to, or a bot's org.
+
+/// The one size of the machine a user's bots share.
+export const BOT_SIZE: Size = "2cpu-4gb";
 
 const refused = (status: number, code: string, message: string) => new ProviderError(status, code, message);
 const gone = () => refused(404, "not_found", "Dray Cloud no longer has that machine.");
@@ -42,10 +46,8 @@ export async function listMachines(cloud: Cloud, userId: string): Promise<{ mach
     swept.set(userId, Date.now());
     await sweep(cloud, userId).catch((e) => console.error(`cloud sweep for ${userId}:`, e));
   }
-  const { rows } = await pool.query<Row & { name: string | null }>(
-    `select ${ROW.split(", ").map((c) => `c.${c}`).join(", ")},
-            (select r.task from machine_run r where r."machineId" = c.id order by r."startedAt" limit 1) as name
-       from cloud_machine c where c."userId" = $1 and c.state <> 'deleted' order by c."createdAt"`,
+  const { rows } = await pool.query<Row>(
+    `select ${ROW} from cloud_machine where "userId" = $1 and state <> 'deleted' order by "createdAt"`,
     [userId],
   );
   const listed = rows.some((r) => r.providerId) ? new Map((await cloud.provider.list()).map((m) => [m.id, m])) : new Map();
@@ -53,7 +55,8 @@ export async function listMachines(cloud: Cloud, userId: string): Promise<{ mach
     machines: rows.map((r) => {
       const m = r.providerId ? listed.get(r.providerId) : undefined;
       const state = r.state === "awake" ? (m?.state ?? "starting") : "stopped";
-      const name = r.kind === "bot" ? r.name : null;
+      // One machine holds all a user's bots, so it is named for none of them.
+      const name = r.kind === "bot" ? "Cloud" : null;
       return { id: r.id, kind: r.kind, name, state, url: m?.url ?? null, token: serveToken(cloud, r.id) };
     }),
   };
@@ -78,22 +81,39 @@ async function orgFor(userId: string, slug: string, org: unknown): Promise<strin
   throw refused(409, "choose_org", `${slug} belongs to more than one of your organizations. Pick one in Settings › Cloud.`);
 }
 
-/// The org a bot's machine bills: `org` where it is one of the user's orgs
-/// that can run Cloud (a paid plan or credit), else their only such org.
-async function orgForBot(userId: string, org: unknown): Promise<string> {
-  const { rows } = await pool.query<{ id: string }>(
-    `select o.id from member m join organization o on o.id = m."organizationId"
-      where m."userId" = $1 and (
-        exists (select 1 from cloud_plan p where p."organizationId" = o.id and p.status <> 'canceled' and p."priceCents" > 0)
-        or (select coalesce(sum(c."amountCents"), 0) from cloud_credit c where c."organizationId" = o.id) > 0)
-      order by m."createdAt"`,
+/// The org a user's Cloud for bots bills: the oldest one they own. Every
+/// account starts owning one, so this is their own unless they deleted it.
+export async function botOrg(userId: string): Promise<{ id: string; slug: string; name: string } | null> {
+  const { rows } = await pool.query<{ id: string; slug: string; name: string }>(
+    `select o.id, o.slug, o.name from member m join organization o on o.id = m."organizationId"
+      where m."userId" = $1 and m.role = 'owner' order by o."createdAt", o.id limit 1`,
     [userId],
   );
-  const ids = rows.map((r) => r.id);
-  if (typeof org === "string" && ids.includes(org)) return org;
-  if (ids.length === 1) return ids[0];
-  if (!ids.length) throw refused(402, "no_plan", "None of your organizations has a Cloud plan or credit.");
-  throw refused(409, "choose_org", "You're in more than one organization with Cloud. Pick one for this bot.");
+  return rows[0] ?? null;
+}
+
+/// The one bot machine a user's bots share, deleted ones aside.
+export async function botMachineOf(userId: string): Promise<Row | null> {
+  const { rows } = await pool.query<Row>(
+    `select ${ROW} from cloud_machine where "userId" = $1 and kind = 'bot' and state <> 'deleted' order by "createdAt" limit 1`,
+    [userId],
+  );
+  return rows[0] ?? null;
+}
+
+/// Runs `work` holding the user's bot-machine lock, so two New bots at once
+/// make one machine. A session lock on its own connection: the work makes a
+/// provider machine, which outlasts any one query.
+async function botLocked<T>(userId: string, work: () => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  const key = `cloud-bot:${userId}`;
+  try {
+    await client.query("select pg_advisory_lock(hashtext($1))", [key]);
+    return await work();
+  } finally {
+    await client.query("select pg_advisory_unlock(hashtext($1))", [key]).catch(() => {});
+    client.release();
+  }
 }
 
 /// Whom a bot machine's commits name: the user, by GitHub's noreply address,
@@ -148,6 +168,8 @@ async function filesFor(
         url: callback(origin),
         secret: machineSecret(cloud, row.id),
         kind: row.kind,
+        // What a phone wakes it by (`resumeByToken`): the row outlives the provider's machine.
+        machine: row.id,
         ...(github && { github: { grant: github.grant, author: github.author } }),
         // A bot's machine asks a token per repo, so carries no grant.
         ...(author && { github: { author } }),
@@ -175,19 +197,43 @@ function sizeRefused(size: Size) {
 }
 
 /// A new machine: `{repo, org?, size?, task?}` for one task, billed to the
-/// repo's org, or `{kind: "bot", org?, size?, task?}` for a bot, `task` its
-/// name, on a 10 GB disk that grows to 20. Refused where the org has nothing
-/// left or its max concurrent cloud tasks reached. The row comes first and
-/// goes last: it is the only record of a provider machine.
+/// repo's org, or `{kind: "bot"}` for the one machine a user's bots share
+/// ([`botMachine`]). Refused where the org has nothing left or its max
+/// concurrent cloud tasks reached. The row comes first and goes last: it is
+/// the only record of a provider machine.
 export async function startMachine(cloud: Cloud, userId: string, origin: string, body: unknown) {
   const b = (body ?? {}) as Record<string, unknown>;
-  const kind: Row["kind"] = b.kind === "bot" ? "bot" : "task";
-  if (kind === "task" && !isSlug(b.repo)) throw refused(400, "invalid_repo", "That isn't a GitHub repo.");
+  if (b.kind === "bot") return botMachine(cloud, userId, origin);
+  if (!isSlug(b.repo)) throw refused(400, "invalid_repo", "That isn't a GitHub repo.");
   if (b.size !== undefined && b.size !== null && !isSize(b.size)) throw refused(400, "invalid_size", "That isn't a machine size.");
   const size: Size = isSize(b.size) ? b.size : DEFAULT_MACHINE.id;
   const task = typeof b.task === "string" ? b.task.slice(0, 200) : null;
-  const slug = kind === "task" ? (b.repo as string) : "";
-  const orgId = kind === "task" ? await orgFor(userId, slug, b.org) : await orgForBot(userId, b.org);
+  const slug = b.repo;
+  const orgId = await orgFor(userId, slug, b.org);
+  return makeMachine(cloud, userId, origin, { orgId, kind: "task", slug, size, task });
+}
+
+/// The machine a user's bots share, 2 vCPU · 4 GB on a 20 GB disk, billed to
+/// the oldest org they own, which must be on a plan: Cloud for bots is
+/// bought, never run on credit alone. Made the first time; after that woken
+/// where paused and answered as it is.
+export async function botMachine(cloud: Cloud, userId: string, origin: string) {
+  return botLocked(userId, async () => {
+    const held = await botMachineOf(userId);
+    if (held) return resumeRow(cloud, held, userId, origin);
+    const org = await botOrg(userId);
+    if (!org) throw refused(403, "no_org", "You own no organization to bill Cloud to.");
+    if (!paidPlan(await planOf(pool, org.id))) throw refused(402, "no_plan", "Subscribe to Cloud for bots first.");
+    return makeMachine(cloud, userId, origin, { orgId: org.id, kind: "bot", slug: "", size: BOT_SIZE, task: null });
+  });
+}
+
+async function makeMachine(
+  cloud: Cloud,
+  userId: string,
+  origin: string,
+  { orgId, kind, slug, size, task }: { orgId: string; kind: Row["kind"]; slug: string; size: Size; task: string | null },
+) {
   await checkOffered(cloud, size);
   const id = crypto.randomUUID();
   await pool.query(
@@ -201,7 +247,7 @@ export async function startMachine(cloud: Cloud, userId: string, origin: string,
     run = await admit(orgId, { machineId: id, userId, size, task });
     const { files, tag } = await filesFor(cloud, { id, slug, kind }, userId, origin, []);
     const image = kind === "task" ? await baseImage(orgId, slug) : undefined;
-    const diskGiB = kind === "bot" ? BOT_DISK_GB[0] : undefined;
+    const diskGiB = kind === "bot" ? BOT_DISK_GB : undefined;
     made = await cloud.provider.create(files, tag, { image, spec: specOf(size), diskGiB }).catch(sizeRefused(size));
     await pool.query(`update cloud_machine set "providerId" = $2, "updatedAt" = now() where id = $1`, [id, made.id]);
     return { machine: { id, state: made.state, url: made.url, token: serveToken(cloud, id) } };
@@ -280,6 +326,27 @@ async function resumeRow(cloud: Cloud, row: Row, userId: string, origin: string)
     if (run.opened) await cancelRun(run.id);
     throw e;
   }
+}
+
+/// Wakes a machine for a client holding only its serve token: a phone paired
+/// to it, which has no Dray sign-in to ask with, sending a message while it
+/// sleeps. The token already runs anything on the machine, so waking it gives
+/// nothing more; the wake is billed to whoever made it, as a routine's is.
+/// The machine's welcome names it by `machine`, this row's id, which an archive
+/// and its restore keep; a `cloud.json` from before that names only `sandbox`,
+/// the provider's id, which an archive clears.
+export async function resumeByToken(cloud: Cloud, token: string, by: { machine?: unknown; sandbox?: unknown }, origin: string) {
+  if (!token) throw gone();
+  const { rows } =
+    typeof by.machine === "string"
+      ? await pool.query<Row>(`select ${ROW} from cloud_machine where id = $1 and state <> 'deleted'`, [by.machine])
+      : typeof by.sandbox === "string"
+        ? await pool.query<Row>(`select ${ROW} from cloud_machine where "providerId" = $1 and state <> 'deleted'`, [by.sandbox])
+        : { rows: [] };
+  const row = rows[0];
+  if (!row || !same(token, serveToken(cloud, row.id)) || !row.userId) throw gone();
+  const { machine } = await resumeRow(cloud, row, row.userId, origin);
+  return { state: machine.state };
 }
 
 /// Wakes every paused bot whose next routine is under [`WAKE_LEAD`] away, so

@@ -408,6 +408,7 @@ final class RedesignTests: XCTestCase {
         // arguments clear the server just paired.
         app.buttons["Settings"].tap()
         app.staticTexts["Add server"].tap()
+        app.skipScanner()
         let address = app.textFields["Address"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         address.tap()

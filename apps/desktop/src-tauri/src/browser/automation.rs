@@ -270,6 +270,12 @@ pub(super) fn off_pane(tab: i32) -> bool {
     parked(tab).is_some() || *SHOT_TAB.lock().unwrap() == Some(tab)
 }
 
+/// Whether `session` is recording a tab.
+#[allow(dead_code)] // The headless copy has no profiles to switch.
+pub(super) fn recording(session: &str) -> bool {
+    RECORDING.lock().unwrap().contains_key(session)
+}
+
 /// The tab a session is recording and the size it is laid out at.
 fn recording_of(session: &str) -> Option<(i32, (u32, u32))> {
     RECORDING.lock().unwrap().get(session).map(|r| (r.tab, r.size))
@@ -399,7 +405,7 @@ const DISCARDED: &str = ".discarded-";
 /// session makes again a moment later is a new directory nothing is
 /// deleting. And a profile runs to hundreds of megabytes, which is no
 /// removal to hold the caller on.
-fn discard(dir: std::path::PathBuf) {
+pub(super) fn discard(dir: std::path::PathBuf) {
     let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
     // Unique, or a second discard of one session collides with a first still
     // being removed, and the rename fails with nothing to say so.

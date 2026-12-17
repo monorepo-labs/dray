@@ -101,7 +101,7 @@ rm -rf "$SHARE/gh" && mkdir -p "$SHARE/gh"
 tar -xzf "$TMPDIR/$gh_file" -C "$SHARE/gh" --strip-components 1
 ln -sf "$SHARE/gh/bin/gh" "$BIN/gh"
 
-step "Agents: Claude Code, pi, fx, grok, OpenCode"
+step "Agents: Claude Code, pi, fx, grok, OpenCode, Antigravity"
 # Each vendor's own installer, the one Dray's install_agent runs, so each
 # CLI's own updater knows how it was installed. Codex came with npm above.
 # The installers see no /usr/local: boat's image carries its own copies there,
@@ -118,7 +118,8 @@ fetch https://x.ai/cli/install.sh | own bash >/dev/null
 rm -f "$HOME"/.bashrc.bak.[0-9]*
 fetch https://opencode.ai/v2/install | own bash -s -- --no-modify-path >/dev/null
 ln -sf "$HOME/.opencode/bin/opencode" "$BIN/opencode"
-for agent in claude codex pi fx grok opencode; do
+fetch https://antigravity.google/cli/install.sh | own bash -s -- --dir "$BIN" >/dev/null
+for agent in claude codex pi fx grok opencode agy; do
   "$BIN/$agent" --version >/dev/null 2>&1 || die "$agent did not install into $BIN"
 done
 
@@ -206,7 +207,8 @@ environment() {
 }
 environment
 
-systemd() { [ -d /run/systemd/system ]; }
+# Init alone is not enough: the user manager must answer (not on E2B).
+systemd() { [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; }
 x_up() { xdpyinfo >/dev/null 2>&1; }
 
 desktop() {
@@ -256,6 +258,23 @@ wait_files() {
   return 0
 }
 
+# `dray server start` with no user manager. Where systemd is init but the
+# user has no manager of its own (E2B), the CLI asks for linger and refuses,
+# so the server is started detached here, as the CLI does with no systemd.
+serve_start() {
+  dray server status >/dev/null 2>&1 && return 0
+  [ -d /run/systemd/system ] || { dray server start; return; }
+  mkdir -p "$STATE"
+  setsid "$HOME/.local/bin/dray-serve" >>"$STATE/server.log" 2>&1 </dev/null &
+  for _ in $(seq 20); do [ -s "$STATE/serve-port" ] && return 0; sleep 0.5; done
+}
+# `dray server stop` answers success with no serve-port, the server left up.
+serve_stop() {
+  dray server stop >/dev/null 2>&1; pkill -x dray-serve
+  for _ in $(seq 20); do pgrep -x dray-serve >/dev/null || break; sleep 0.5; done
+  true
+}
+
 boot() {
   if systemd; then
     systemctl --user start dray-desktop dray
@@ -266,28 +285,28 @@ boot() {
   desk=
   x_up || start_desktop
   wait_files
-  dray server start
+  serve_start
   [ "${1:-}" = --foreground ] || return 0
   # Stands in for an init: brings back what dies, reaps what it adopts.
-  trap 'dray server stop; exit 0' TERM INT
+  trap 'serve_stop; exit 0' TERM INT
   while :; do
     sleep 5 & wait $!
     if [ -n "$desk" ] && ! kill -0 "$desk" 2>/dev/null; then start_desktop; fi
-    dray server status >/dev/null 2>&1 || dray server start
+    serve_start
   done
 }
 
 seal() {
   # Stopped before anything goes: without serve-port nothing finds a detached
   # server again.
-  if systemd; then systemctl --user stop dray; else dray server stop; fi || exit 1
+  if systemd; then systemctl --user stop dray; else serve_stop; fi || exit 1
   # A gh login made here would ride every machine; GitHub reaches a machine
   # through its own token alone (#1792). `bin` holds dray-serve's gh shim.
-  # `opentunnel` is the server's tunnel key and token: kept, every machine
-  # would share one public address and the key behind it.
+  # `relay` and `share-links` hold the server's relay keys: kept, every machine
+  # would share one public address, and its share links, and the keys behind them.
   rm -rf "$STATE/sessions" "$STATE/serve-token" "$STATE/cloud.json" "$STATE/cloud-machine" "$STATE/serve-port" "$STATE/dray.sock" \
     "$STATE/tunnel-url" "$STATE"/*.log "$HOME/.cache/dray-image" "$STATE/bin" "$HOME/.config/gh/hosts.yml" \
-    "$STATE/opentunnel" "$HOME"/.*_history "$HOME/.lesshst"
+    "$STATE/relay" "$STATE/share-links" "$HOME"/.*_history "$HOME/.lesshst"
   audit || { echo "Not sealed: remove the above, then seal again." >&2; exit 1; }
   echo "Sealed: the next boot starts with no sessions and waits for the control plane's files."
 }
@@ -296,9 +315,10 @@ seal() {
 audit() {
   local bad=0 f
   for f in .claude/.credentials.json .codex/auth.json .pi/agent/auth.json .grok/auth.json .fx/auth.json \
-    .local/share/opencode/auth.json .config/opencode/auth.json .config/gh/hosts.yml .git-credentials \
+    .local/share/opencode/auth.json .config/opencode/auth.json .gemini/antigravity-cli/antigravity-oauth-token \
+    .config/gh/hosts.yml .git-credentials \
     .config/git/credentials .netrc .docker/config.json .dray/account.json .dray/org-link.json \
-    .dray/credentials.json .dray/serve-token .dray/opentunnel; do
+    .dray/credentials.json .dray/serve-token .dray/relay .dray/share-links; do
     [ -e "$HOME/$f" ] && { echo "found: ~/$f"; bad=1; }
   done
   # Claude Code keeps an API-key or OAuth login here beside its MCP list.
@@ -324,7 +344,7 @@ audit() {
 check() {
   x_up && echo "desktop: up on $DISPLAY" || echo "desktop: down"
   dray server status 2>&1 | head -n 1
-  for t in git gh node pnpm cargo python3 claude codex pi fx grok opencode dray dray-serve cua-driver google-chrome; do
+  for t in git gh node pnpm cargo python3 claude codex pi fx grok opencode agy dray dray-serve cua-driver google-chrome; do
     printf '%-13s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
   done
 }
@@ -347,13 +367,19 @@ HELPER
 sed -i "s/__SCREEN__/$SCREEN/" "$BIN/dray-cloud"
 chmod 755 "$BIN/dray-cloud"
 
+# systemd as init is not enough: the user's own manager has to answer too.
+# E2B runs systemd but its sandbox user gets none (measured 2026-12-11:
+# "Failed to connect to bus"), so that takes the no-systemd path.
+user_systemd=0
 if [ -d /run/systemd/system ]; then
-  step "systemd user units"
-  user=$(id -un)
   # Linger is what starts the user manager at boot, before anyone logs in.
-  "${SUDO[@]}" loginctl enable-linger "$user"
+  "${SUDO[@]}" loginctl enable-linger "$(id -un)" 2>/dev/null || true
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-  for _ in $(seq 20); do systemctl --user is-system-running >/dev/null 2>&1 && break; sleep 0.5; done
+  for _ in $(seq 20); do systemctl --user show-environment >/dev/null 2>&1 && { user_systemd=1; break; }; sleep 0.5; done
+fi
+
+if [ "$user_systemd" = 1 ]; then
+  step "systemd user units"
   units="$HOME/.config/systemd/user"
   mkdir -p "$units/dray.service.d"
   cat > "$units/dray-desktop.service" <<UNIT
@@ -387,7 +413,12 @@ else
   eval "$("$BIN/dray-cloud" env)"
   mkdir -p "$HOME/.dray"
   setsid "$BIN/dray-cloud" desktop >>"$HOME/.dray/desktop.log" 2>&1 </dev/null &
-  dray server start
+  # systemd as init with no user manager (E2B): the CLI would ask for linger.
+  if [ -d /run/systemd/system ]; then
+    setsid "$BIN/dray-serve" >>"$HOME/.dray/server.log" 2>&1 </dev/null &
+  else
+    dray server start
+  fi
 fi
 
 step "Checking"

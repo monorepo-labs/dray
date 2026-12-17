@@ -121,6 +121,13 @@ pub struct TranscriptionStatus {
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub enum TranscribeOutcome {
     Text(String),
+    /// Words, with the recording kept until the draft they landed in is sent
+    /// or emptied, so a bad transcript can be read again
+    /// (`discard_recording`). Only the app's own window is answered this: the
+    /// Island and phones read `Text`, and an older reader takes an unknown
+    /// kind as a failure.
+    #[serde(rename_all = "camelCase")]
+    TextKept { text: String, audio_path: String },
     /// Nothing is downloaded, or the selection names a deleted model.
     ///
     /// Carries the recording, since this is the one failure the reader can go
@@ -310,8 +317,9 @@ pub async fn select_transcription_model(model_id: Option<String>) -> Result<(), 
 ///
 /// `heard` is what the live decode made of the same audio, used where the
 /// model that heard it is still the one selected. `via` is who dictated —
-/// `app`, `island` or `phone` — for the report alone.
-async fn transcribe_audio(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option<Heard>, via: &'static str) -> TranscribeOutcome {
+/// `app`, `island` or `phone` — for the report alone. `keep` is the app's own
+/// window, which keeps the file behind its words (`TextKept`).
+async fn transcribe_audio(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option<Heard>, via: &'static str, keep: bool) -> TranscribeOutcome {
     let kept = || saved.as_ref().map(|p| p.to_string_lossy().into_owned());
 
     if let Some(message) = unsupported() {
@@ -337,9 +345,12 @@ async fn transcribe_audio(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option
         Ok(text) => {
             // The file was insurance against this run, and the run answered. An
             // empty answer counts: the model read the audio and found no words
-            // in it, which is a verdict rather than a failure.
+            // in it, which is a verdict rather than a failure. Words for the
+            // app's window keep it, until their draft is sent or emptied.
             if let Some(path) = &saved {
-                recordings::discard(path).await;
+                if text.is_empty() || !keep {
+                    recordings::discard(path).await;
+                }
             }
 
             if text.is_empty() {
@@ -355,7 +366,10 @@ async fn transcribe_audio(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option
                     "feature_used",
                     serde_json::json!({ "feature": "dictation", "model": model.id, "via": via }),
                 );
-                TranscribeOutcome::Text(text)
+                match kept().filter(|_| keep) {
+                    Some(audio_path) => TranscribeOutcome::TextKept { text, audio_path },
+                    None => TranscribeOutcome::Text(text),
+                }
             }
         }
         // `{:#}` rather than `to_string`, which prints the outermost context
@@ -439,7 +453,7 @@ pub async fn transcribe_upload(path: String, via: Option<String>) -> Result<Tran
 
     // Gone whatever the answer: every sender keeps its own copy and a retry
     // uploads that again, so one left here after a failure is never read.
-    let outcome = transcribe_audio(audio, None, None, via).await;
+    let outcome = transcribe_audio(audio, None, None, via, false).await;
     recordings::discard(&path).await;
     if let Some(dir) = path.parent() {
         // `remove_dir` takes only an empty folder, so a path `read` accepted
@@ -459,6 +473,7 @@ mod tests {
     fn an_outcome_reads_back_from_the_wire() {
         let outcomes = [
             TranscribeOutcome::Text("hello".into()),
+            TranscribeOutcome::TextKept { text: "hello".into(), audio_path: "/x.wav".into() },
             TranscribeOutcome::NeedsModel { audio_path: Some("/x.wav".into()) },
             TranscribeOutcome::NoAudio,
             TranscribeOutcome::Empty,

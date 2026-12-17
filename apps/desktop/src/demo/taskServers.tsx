@@ -271,7 +271,7 @@ function SessionWindow({ slots, machine, servers }: { slots: Slots; machine: Mac
 }
 
 const face = (id: string) => (
-  <BotAvatar seed={`task-${id}`} avatar={seededAvatar(`task-${id}`)} className="block size-4 shrink-0 scale-[1.18]" />
+  <BotAvatar seed={`task-${id}`} avatar={seededAvatar(`task-${id}`)} className="block size-4 shrink-0" />
 );
 
 function BotWindow({ slots, tasks }: { slots: Slots; tasks: Task[] }) {

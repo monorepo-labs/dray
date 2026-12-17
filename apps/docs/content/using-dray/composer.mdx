@@ -50,7 +50,7 @@ With Worktree off, picking a branch checks it out in the project for real. If th
 
 The model button shows the agent's mark, the model name, and the effort beside it. Click it to open the model menu.
 
-- **Agent.** A row of agent marks sits at the top of the menu: Claude Code, Codex, pi, fx, Grok and OpenCode. `⌘⇧A` cycles them. An agent that is not installed carries a red dot; picking it shows how to install it under the composer. In a session, picking another agent moves the task there; see [Switch to another agent](#switch-to-another-agent).
+- **Agent.** A row of agent marks sits at the top of the menu: Claude Code, Codex, pi, fx, Grok, OpenCode and Antigravity. `⌘⇧A` cycles them. An agent that is not installed carries a red dot; picking it shows how to install it under the composer. In a session, picking another agent moves the task there; see [Switch to another agent](#switch-to-another-agent).
 - **Model.** Click a model to pick it. Hover a model with effort levels to open its effort submenu.
 - **fx provider.** On fx, the top row also holds fx's providers. This one can change mid-session, but not while a turn runs ("Provider can't be changed mid-stream"). It also changes fx's own default provider on your machine.
 
@@ -68,7 +68,7 @@ A task can move to another agent mid-session and keep its conversation. Open the
 
 - The task keeps its row, folder, worktree, branch and transcript. The chat draws no line for the switch.
 - The new agent is given the conversation so far: your messages and the replies in full, and each tool call as one short line without its output. A very long conversation keeps its start and its newest part.
-- Switching back to Claude Code, Grok or pi resumes that agent's own conversation and tells it only what happened since it left. Codex, fx and OpenCode start fresh each time, with the whole conversation.
+- Switching back to Claude Code, Grok or pi resumes that agent's own conversation and tells it only what happened since it left. Codex, fx, OpenCode and Antigravity start fresh each time, with the whole conversation.
 - You cannot switch while a turn runs: the agent marks and `⌘⇧A` do nothing until it ends.
 - Moving to an agent stops the old one, and with it any background tasks it was running.
 
@@ -94,6 +94,7 @@ Fast mode runs the model at its faster tier. The **Fast mode** switch sits in th
 | Grok | Grok 4.7 only. |
 | pi | None. |
 | OpenCode | None. |
+| Antigravity | None. |
 
 If the agent refuses fast mode, its own sentence shows under the switch, for example "Fast mode disabled · usage credits exhausted". The switch stays as you set it. The note clears once a turn runs fast again, and shows only while the switch is on.
 
@@ -104,7 +105,7 @@ The permission mode is the button furthest right among the pickers, for example 
 | Mode | Meaning |
 |---|---|
 | **Ask every time** | The agent asks before each action that needs permission. |
-| **Auto** | The default. The agent runs routine work without asking. On Claude Code this is its own auto mode: a built-in safety check approves routine actions and blocks risky ones, so cards are rare. On Codex it asks only to go beyond the project folder. On Grok it never raises a card; a blocked action fails with its reason instead. |
+| **Auto** | The default. The agent runs routine work without asking. On Claude Code this is its own auto mode: a built-in safety check approves routine actions and blocks risky ones, so cards are rare. On Codex it asks only to go beyond the project folder. On Grok it never raises a card; a blocked action fails with its reason instead. On Antigravity it asks only before what Antigravity judges irreversible. |
 | **Plan** | The agent plans without changing anything. |
 | **Bypass permissions** | Shown in red. Every permission check is off. |
 
@@ -118,6 +119,7 @@ Each agent offers only the modes it can honour:
 | fx | Ask every time, Auto, Bypass permissions. |
 | pi | No picker. pi has no permission system of its own; an extension you install decides. |
 | OpenCode | All four. |
+| Antigravity | All four. A move onto or off Bypass permissions restarts the agent behind the session. |
 
 When the agent asks, a card appears in the transcript. See [Permissions](/using-dray/permissions).
 
@@ -133,12 +135,14 @@ Some agents cannot take a change in the middle of a turn. There, the control dim
 | fx | Provider. Model, effort, permission mode and fast mode stay open and apply to the next turn. |
 | pi | Nothing |
 | OpenCode | Permission mode |
+| Antigravity | Permission mode |
 
 ## Send while a turn runs
 
 You do not have to wait. Type and press `⏎` during a turn, and the prompt is queued. It shows dimmed at the bottom of the transcript until the agent takes it. The send button's tooltip says "Send — queued onto this turn".
 
 - **Claude Code, Codex, pi and Grok** take the queued prompt into the running turn, usually at the next tool call.
+- **Antigravity** takes the queued prompt into the work under way.
 - **fx and OpenCode** take one prompt per turn, so queued prompts wait for the turn to end and then go together as the next turn. Under the newest one, **Now** stops the running turn so they go at once. `⌘⏎` does the same.
 
 **Esc** takes back the newest queued prompt and puts its text back in the box. The hint "Esc to cancel" sits under it.

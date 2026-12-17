@@ -63,6 +63,7 @@ final class SettingsTests: XCTestCase {
         app.buttons["Settings"].tap()
         sleep(1)
         labelled(app, "Add server").tap()
+        app.skipScanner()
         let field = app.textFields["Address"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         UIPasteboard.general.string = "\(url) \(token)"

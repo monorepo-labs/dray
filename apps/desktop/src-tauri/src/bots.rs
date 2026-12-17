@@ -9,8 +9,11 @@ pub mod auto_merge;
 pub mod compact;
 pub mod learn;
 pub mod react;
+pub mod recall;
 pub mod talk;
 pub mod triage;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod transfer;
 
 use crate::{
     events::ApprovalPolicy,
@@ -66,15 +69,19 @@ pub struct Bot {
     pub auto_merge: Option<bool>,
 }
 
-/// A Blobatar face: which silhouette and which hue. Strings and degrees rather
-/// than the library's 0–1 trait positions, so a later generation of the
-/// library moving its cut points cannot change a face somebody picked.
+/// A bot's face: which shape and which colour, by name. `hue` is the colour as
+/// degrees, the only thing a build from before colour names reads, so every
+/// pick writes the nearest one beside the name; a face saved with no name is
+/// read off its hue alone (#2034).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "events.ts")]
 pub struct BotAvatar {
     pub shape: String,
     pub hue: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub colour: Option<String>,
 }
 
 /// The bot's job and standing rules. `AGENTS.md` because every harness Dray
@@ -123,7 +130,11 @@ pub async fn list_bots() -> Result<Vec<Bot>, Fail> {
     }
     let mut bots = read_list().await?;
     for bot in &mut bots {
-        if bot.welcome.is_some() {
+        // An empty chat draws this, so onboarding's words show there before
+        // anything is sent, not only once the first send makes the chat.
+        if let Some(messages) = next_greeting(&bot.id).await {
+            bot.greeting = messages;
+        } else if bot.welcome.is_some() {
             bot.greeting = greeting(bot, &name_for(bot).await);
         }
         bot.auto_merge = auto_merge::state(bot).await;
@@ -311,9 +322,10 @@ async fn ensure_dray_bot() -> Result<()> {
     // A Dray Bot already in the list is one made before its marker could be
     // written — a stop between the two writes. Only it carries a welcome.
     if !read_list().await?.iter().any(|b| b.welcome.is_some()) {
-        // The nub in blue (#1076). What is stored as the welcome only marks
-        // the bot as one: `greeting` rebuilds the words on every read.
-        let avatar = BotAvatar { shape: "nub".into(), hue: 250.0 };
+        // The round face in white, as onboarding draws it (blue before, the
+        // nub before that). What is stored as the welcome only marks the bot
+        // as one: `greeting` rebuilds the words on every read.
+        let avatar = BotAvatar { shape: "round".into(), hue: 250.0, colour: Some("white".into()) };
         make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None))).await?;
     }
     tokio::fs::create_dir_all(bots_dir().await?).await?;
@@ -327,11 +339,63 @@ async fn ensure_dray_bot() -> Result<()> {
 /// and lost the welcome.
 static WELCOMES: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
 
+/// The words a bot's next new chat opens on in place of its own greeting,
+/// set by onboarding, whose last page already said them. On disk, not in
+/// memory: Not now leaves the chat unstarted, and a restart before the first
+/// send would bring back the stock greeting asking a name already given.
+#[derive(Serialize, Deserialize)]
+struct NextGreeting {
+    id: String,
+    messages: Vec<String>,
+}
+
+/// Serializes the read-and-remove in [`take_next_greeting`] against a write.
+static NEXT_GREETING_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn next_greeting_path() -> Result<PathBuf> {
+    Ok(bots_dir().await?.join("next-greeting.json"))
+}
+
+/// The greeting waiting for bot `id`'s next new chat, left in place.
+async fn next_greeting(id: &str) -> Option<Vec<String>> {
+    let found: Option<NextGreeting> = read_json(&next_greeting_path().await.ok()?).await.ok()?;
+    found.filter(|g| g.id == id).map(|g| g.messages)
+}
+
+/// [`next_greeting`], taken: the chat about to open on it is its only reader.
+async fn take_next_greeting(id: &str) -> Option<Vec<String>> {
+    let _guard = NEXT_GREETING_LOCK.lock().await;
+    let messages = next_greeting(id).await?;
+    if let Ok(path) = next_greeting_path().await {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    Some(messages)
+}
+
+/// Has bot `id`'s next new chat open on `messages`, as onboarding's first-task
+/// page worded them, rather than its usual greeting.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn greet_next(id: String, messages: Vec<String>, sink: Sink) {
+    let written = async {
+        let _guard = NEXT_GREETING_LOCK.lock().await;
+        let path = next_greeting_path().await?;
+        tokio::fs::create_dir_all(bots_dir().await?).await?;
+        write_atomic(&path, serde_json::to_vec(&NextGreeting { id, messages })?).await
+    };
+    if let Err(e) = written.await {
+        eprintln!("[next greeting] {e:#}");
+    }
+    sink.emit(BOTS_CHANGED, ()).ok();
+}
+
 /// Marks `session_id` for `bot`'s greeting, and hands the agent the same
 /// words ahead of the first prompt: it never wrote them, and the user's first
 /// message may be the answer to its "What should I call you?".
 async fn mark_welcome(session_id: &str, bot: &Bot) {
-    let messages = greeting(bot, &name_for(bot).await);
+    let messages = match take_next_greeting(&bot.id).await {
+        Some(messages) => messages,
+        None => greeting(bot, &name_for(bot).await),
+    };
     if messages.is_empty() {
         return;
     }
@@ -392,10 +456,10 @@ pub async fn mark_handover_if_unanswered(session_id: &str, cwd: &str, harness: H
     if at == 0 {
         return;
     }
-    let events = crate::store::list_session_events(session_id).await.unwrap_or_default();
-    let answered = events
-        .iter()
-        .any(|e| e.subagent.is_none() && matches!(e.payload, crate::events::AgentEventPayload::AssistantText { .. }));
+    let replied =
+        |e: &crate::events::AgentEvent| e.subagent.is_none() && matches!(e.payload, crate::events::AgentEventPayload::AssistantText { .. });
+    let answered =
+        crate::store::log_holds(session_id, br#""type":"assistant_text""#, replied).await.unwrap_or_default();
     if !answered {
         let text = handover_prompt(&chats[..at], harness).await;
         restore_handover(session_id, text);
@@ -658,7 +722,7 @@ pub async fn note_seen_merge(task: &SessionIndexItem, number: u64, url: &str, si
         return true;
     }
     let Some(slug) = crate::github::slug_from_pr_url(url) else { return true };
-    let repo = format!("{}{slug}", crate::github::SLUG_PREFIX);
+    let repo = crate::github::slug_key(&slug);
     let head = match crate::github::pr_head_read(&repo, number).await {
         Ok(Some(head)) => head,
         Ok(None) => return true,
@@ -950,7 +1014,9 @@ fn since_text(tasks: &[(String, String, Vec<String>)]) -> String {
 /// leaves the earlier ones open, so settling the chat has to settle them all,
 /// or the previous agent's session becomes the bot's chat again.
 pub async fn rest_of_chat(item: &SessionIndexItem) -> Vec<String> {
-    if bot_at(&item.cwd).await.is_none() {
+    // A routine run or a task shares the folder but is not the chat: read as
+    // it, settling a run settled the chat and killed the bot's turn (#1881).
+    if !is_chat_session(item) || bot_at(&item.cwd).await.is_none() {
         return Vec::new();
     }
     chat_sessions(&item.cwd)
@@ -960,6 +1026,17 @@ pub async fn rest_of_chat(item: &SessionIndexItem) -> Vec<String> {
         .filter(|i| i.session_id != item.session_id)
         .map(|i| i.session_id)
         .collect()
+}
+
+/// Whether `item` can be a session of a bot's chat, its folder aside: a
+/// routine's run or anything started under another session never is.
+pub fn is_chat_session(item: &SessionIndexItem) -> bool {
+    item.routine_run.is_none() && item.parent_session_id.is_none()
+}
+
+/// Whether `item` is one of a bot's chat sessions, settled or not.
+pub async fn is_bot_chat(item: &SessionIndexItem) -> bool {
+    is_chat_session(item) && bot_at(&item.cwd).await.is_some()
 }
 
 /// A bot's chat, oldest first: every unsettled session run in its folder. An
@@ -997,6 +1074,12 @@ const HANDOVER_CAP: usize = 30_000;
 /// conversation so far, replayed from every earlier log rather than
 /// summarised, so no turn is spent and a broken old agent cannot block it.
 async fn handover_prompt(earlier: &[SessionIndexItem], harness: Harness) -> String {
+    handover_text(earlier, harness, false).await
+}
+
+/// [`handover_prompt`], worded for a bot `moved` to another server rather
+/// than to another agent.
+async fn handover_text(earlier: &[SessionIndexItem], harness: Harness, moved: bool) -> String {
     let mut entries: Vec<String> = Vec::new();
     for item in earlier {
         entries.push(format!("[on {}]", item.harness.label()));
@@ -1026,10 +1109,13 @@ async fn handover_prompt(earlier: &[SessionIndexItem], harness: Harness) -> Stri
         format!("\n\nTasks you started that are still open:\n{}", tasks.join("\n"))
     };
     let older = if cut { "Older messages are left out. " } else { "" };
+    let what = match moved {
+        true => format!("the user just moved you, this bot, to another machine, running on {}. You are the same bot, with the same instructions, memory and files; only the machine changed. Tasks you started before the move stay on the old machine and no longer report to you here", harness.label()),
+        false => format!("the user just moved you, this bot, to {}. You are the same bot, with the same instructions and memory; only the agent running you changed", harness.label()),
+    };
 
     format!(
-        "[Dray: the user just moved you, this bot, to {agent}. You are the same bot, with the same instructions and memory; only the agent running you changed. Below is the conversation so far, oldest first, text only. {older}The full logs, one JSON event per line, are:\n{logs}{tasks}\n\nCarry on as if you had been here all along, and don't mention this note.]\n\n<conversation>\n{conversation}\n</conversation>\n\n{NEW_MESSAGE_CUE}\n\n",
-        agent = harness.label(),
+        "[Dray: {what}. Below is the conversation so far, oldest first, text only. {older}The full logs, one JSON event per line, are:\n{logs}{tasks}\n\nCarry on as if you had been here all along, and don't mention this note.]\n\n<conversation>\n{conversation}\n</conversation>\n\n{NEW_MESSAGE_CUE}\n\n",
         logs = logs.join("\n"),
     )
 }
@@ -1188,8 +1274,19 @@ pub async fn mark_switch_if_unanswered(item: &SessionIndexItem) -> Option<bool> 
         return None;
     };
     if !replay_waiting(id) {
-        let events = crate::store::list_session_events(id).await.unwrap_or_default();
-        let replay = task_handover_prompt(item, &events, resumed).await;
+        // A bot chat switches agent by a new session, never in place, so a
+        // switched one is a chat moved here from another server
+        // (`transfer`): its agent is handed the whole chat.
+        let replay = match bot_at(&item.cwd).await {
+            Some(_) => {
+                let chats = chat_sessions(&item.cwd).await.unwrap_or_default();
+                handover_text(&chats, item.harness, true).await
+            }
+            None => {
+                let events = crate::store::list_session_events(id).await.unwrap_or_default();
+                task_handover_prompt(item, &events, resumed).await
+            }
+        };
         // After anything already waiting, such as a bot's lead-in note.
         lead_in(id, replay.clone());
         let mut replays = TASK_REPLAYS.lock().unwrap();
@@ -1353,25 +1450,58 @@ pub const BOTS_CHANGED: &str = "bots_changed";
 /// quietly write that one back.
 pub const BOT_PERMISSION_CHANGED: &str = "bot_permission_changed";
 
-/// The shapes and hues a face can take, as the app's `SHAPES` and `HUES`
-/// name them, for a bot made with no pick.
-const SHAPES: [&str; 9] = ["round", "organic", "boxy", "capsule", "nub", "cloud", "hexagon", "sun", "triangle"];
-const HUES: [f64; 8] = [25.0, 50.0, 80.0, 145.0, 185.0, 250.0, 295.0, 340.0];
+/// The shapes and colours a face can take, as the app's `SHAPES` and `COLOURS`
+/// name them, for a bot made with no pick. Each colour carries the hue an
+/// older build draws it with: its own for the eight it knew, the nearest for
+/// the four it did not.
+const SHAPES: [&str; 10] = ["round", "boxy", "capsule", "nub", "cloud", "hexagon", "triangle", "clover", "ghost", "brain"];
+const COLOURS: [(&str, f64); 12] = [
+    ("white", 250.0),
+    ("brown", 50.0),
+    ("red", 25.0),
+    ("orange", 50.0),
+    ("amber", 80.0),
+    ("yellow", 80.0),
+    ("green", 145.0),
+    ("teal", 185.0),
+    ("blue", 250.0),
+    ("purple", 295.0),
+    ("pink", 340.0),
+    ("grey", 250.0),
+];
 
-/// A face from what `dray bot new` was given, the rest picked at random.
-pub fn face(shape: Option<&str>, hue: Option<f64>) -> Result<BotAvatar> {
+/// Shapes no longer drawn, and the one asking for them now gets.
+fn retired(shape: &str) -> Option<&'static str> {
+    match shape {
+        "organic" => Some("round"),
+        "sun" => Some("nub"),
+        _ => None,
+    }
+}
+
+/// A face from what `dray bot new` was given: the shape picked at random, the
+/// colour white, where not. A colour name wins over a hue; a hue alone names
+/// no colour.
+pub fn face(shape: Option<&str>, hue: Option<f64>, colour: Option<&str>) -> Result<BotAvatar> {
     let roll = uuid::Uuid::new_v4().as_u128();
     let shape = match shape.map(|s| s.trim().to_lowercase()) {
         Some(s) if SHAPES.contains(&s.as_str()) => s,
+        Some(s) if retired(&s).is_some() => retired(&s).unwrap_or_default().to_string(),
         Some(s) => anyhow::bail!("no shape {s:?} — try {}", SHAPES.join(", ")),
         None => SHAPES[(roll % SHAPES.len() as u128) as usize].to_string(),
     };
-    let hue = match hue {
-        Some(h) if (0.0..=360.0).contains(&h) => h,
+    if let Some(name) = colour.map(|c| c.trim().to_lowercase()) {
+        let Some((name, hue)) = COLOURS.iter().find(|(n, _)| *n == name) else {
+            let names: Vec<_> = COLOURS.iter().map(|(n, _)| *n).collect();
+            anyhow::bail!("no colour {name:?} — try {}", names.join(", "));
+        };
+        return Ok(BotAvatar { shape, hue: *hue, colour: Some(name.to_string()) });
+    }
+    match hue {
+        Some(h) if (0.0..=360.0).contains(&h) => Ok(BotAvatar { shape, hue: h, colour: None }),
         Some(h) => anyhow::bail!("hue {h} is out of range — give degrees, 0 to 360"),
-        None => HUES[((roll >> 8) % HUES.len() as u128) as usize],
-    };
-    Ok(BotAvatar { shape, hue })
+        None => Ok(BotAvatar { shape, hue: 250.0, colour: Some("white".into()) }),
+    }
 }
 
 /// Bots are messaged by name, so two may not share one.
@@ -1568,6 +1698,7 @@ pub async fn summary(bot: Bot) -> dray_proto::BotSummary {
         session_id,
         shape: bot.avatar.as_ref().map(|a| a.shape.clone()),
         hue: bot.avatar.as_ref().map(|a| a.hue),
+        colour: bot.avatar.as_ref().and_then(|a| a.colour.clone()),
         id: bot.id,
         name: bot.name,
         path: bot.path,
@@ -1755,7 +1886,7 @@ pub async fn delete_bot(id: String, sink: Sink) -> Result<(), Fail> {
         .map(|s| s.session_id)
         .collect();
     for session_id in open {
-        crate::set_session_flags(&session_id, Some(true), None, None, None, sink.clone()).await?;
+        crate::write_session_flags(&session_id, Some(true), None, None, None, crate::MidTurn::Stop, sink.clone()).await?;
     }
     let bot = bots.remove(at);
     save_list(&bots).await?;
@@ -1993,7 +2124,8 @@ pub async fn start_bot(
     let sent = manager()
         .send_msg(
             &session_id, &prompt, &[], &[], harness, model, effort, permission_mode, fast,
-            &bot.path, None, false, None, None, true, None, false, Some(&bot.name), None, None, None, &sink,
+            &bot.path, None, false, None, None, true, None, false, Some(&bot.name), None,
+            crate::session::Origin::of_client(crate::analytics::client()), None, &sink,
         )
         .await;
     // A send that failed before logging the prompt left the mark behind.
@@ -2184,7 +2316,7 @@ fn long_work(harness: Harness) -> &'static str {
             "Other work that takes more than a couple of minutes or has several steps, such as setting up a machine, research, checking logs or taking a snapshot, goes to a background subagent: `spawn_subagent` with `background: true`, and no waiting on it. Your turn then ends at once, and its result comes back to you on its own. Pass on what matters when it reports."
         }
         _ => {
-            "So does other work that takes more than a couple of minutes or has several steps, such as setting up a machine, research, checking logs or taking a snapshot: start it with `--no-worktree`, below."
+            "So does other work that takes more than a couple of minutes or has several steps, such as setting up a machine, research, checking logs or taking a snapshot: start it with `--no-project` or `--no-worktree`, below."
         }
     }
 }
@@ -2671,6 +2803,17 @@ mod tests {
         assert!(ids.contains(&"by-chat") && ids.contains(&"by-run"));
     }
 
+    /// A routine run or a task in the bot's folder shares its cwd with the chat
+    /// and must never stand in for it: settling one settled the chat (#1881).
+    #[test]
+    fn only_the_chat_itself_is_a_chat_session() {
+        assert!(is_chat_session(&indexed("chat", "/h/bots/b", None, false)));
+        assert!(!is_chat_session(&indexed("run", "/h/bots/b", Some("chat"), true)));
+        assert!(!is_chat_session(&indexed("task", "/h/bots/b", Some("chat"), false)));
+        // A run whose chat was deleted is still a run.
+        assert!(!is_chat_session(&indexed("orphan-run", "/h/bots/b", None, true)));
+    }
+
     #[test]
     fn a_role_is_the_first_line_of_agents_md_bare() {
         assert_eq!(role_line(""), None);
@@ -2707,7 +2850,7 @@ mod tests {
         for harness in [Harness::Pi, Harness::Codex, Harness::Fx] {
             let block = bot_block(&bot(), "", "", &UserName::Unknown, harness);
             assert!(!block.contains("subagent"), "{harness:?}");
-            assert!(block.contains("start it with `--no-worktree`"), "{harness:?}");
+            assert!(block.contains("start it with `--no-project` or `--no-worktree`"), "{harness:?}");
         }
         assert!(!claude.contains("{long_work}"));
     }
@@ -2754,12 +2897,34 @@ mod tests {
 
     #[test]
     fn a_face_takes_what_it_is_given_and_picks_the_rest() {
-        let face1 = face(Some("Sun"), Some(145.0)).unwrap();
-        assert_eq!((face1.shape.as_str(), face1.hue), ("sun", 145.0));
-        let picked = face(None, None).unwrap();
-        assert!(SHAPES.contains(&picked.shape.as_str()) && HUES.contains(&picked.hue));
-        assert!(face(Some("droplet"), None).is_err(), "the droplet is left out, as in the app");
-        assert!(face(None, Some(400.0)).is_err());
+        let face1 = face(Some("Ghost"), Some(145.0), None).unwrap();
+        assert_eq!((face1.shape.as_str(), face1.hue, face1.colour), ("ghost", 145.0, None));
+        let picked = face(None, None, None).unwrap();
+        assert!(SHAPES.contains(&picked.shape.as_str()));
+        assert_eq!((picked.colour.as_deref(), picked.hue), (Some("white"), 250.0));
+        assert!(face(Some("droplet"), None, None).is_err(), "the droplet is left out, as in the app");
+        assert!(face(None, Some(400.0), None).is_err());
+    }
+
+    #[test]
+    fn a_colour_name_writes_the_hue_an_older_build_draws() {
+        let yellow = face(Some("round"), Some(10.0), Some("Yellow")).unwrap();
+        assert_eq!((yellow.colour.as_deref(), yellow.hue), (Some("yellow"), 80.0));
+        assert!(face(None, None, Some("mauve")).unwrap_err().to_string().contains("teal"));
+    }
+
+    #[test]
+    fn a_retired_shape_is_drawn_as_its_heir() {
+        assert_eq!(face(Some("organic"), Some(25.0), None).unwrap().shape, "round");
+        assert_eq!(face(Some("sun"), Some(25.0), None).unwrap().shape, "nub");
+    }
+
+    #[test]
+    fn a_face_saved_before_colour_names_still_reads() {
+        let old: BotAvatar = serde_json::from_str(r#"{"shape":"cloud","hue":250}"#).unwrap();
+        assert_eq!((old.shape.as_str(), old.hue, old.colour.as_deref()), ("cloud", 250.0, None));
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(!written.contains("colour"), "no name is written where none was picked");
     }
 
     fn event(payload: serde_json::Value, subagent: bool) -> crate::events::AgentEvent {

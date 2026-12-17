@@ -7,6 +7,7 @@ import com.yogesh.dray.wire.Lesson
 import com.yogesh.dray.wire.MergeCard
 import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.PrMark
+import com.yogesh.dray.wire.ReplyRef
 import com.yogesh.dray.wire.SecretAnswer
 import com.yogesh.dray.wire.arr
 import com.yogesh.dray.wire.get
@@ -29,7 +30,7 @@ sealed interface BotItem {
     val ts: String?
 
     /** `reaction`: the bot's emoji on it, the newest where it reacted twice. */
-    data class User(override val id: String, val text: String, val images: List<ImageRef>, val reaction: String?, override val ts: String?) : BotItem
+    data class User(override val id: String, val text: String, val images: List<ImageRef>, val reaction: String?, override val ts: String?, val replyTo: ReplyRef? = null) : BotItem
     /** `reaction`: the reader's emoji on it. */
     data class Assistant(override val id: String, val text: String, override val ts: String?, val reaction: String? = null, val sessionId: String? = null) : BotItem
     /** A failed turn's sentence, or an error the harness raised. */
@@ -110,7 +111,7 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
                         e.id, p.fromBot, p.fromTitle ?: "", stripSender(p.text, p.fromTitle, p.fromId, bot = true), e.ts,
                     )
                     p.fromId != null -> {}
-                    !p.kickoff -> items += BotItem.User(e.id, p.text, p.images, reactions[e.id], e.ts)
+                    !p.kickoff -> items += BotItem.User(e.id, p.text, p.images, reactions[e.id], e.ts, p.replyTo)
                 }
             }
             is Payload.AssistantText -> if (p.text.isNotBlank() && !review) items += BotItem.Assistant(e.id, p.text, e.ts, mine[e.id], e.sessionId)
@@ -122,7 +123,10 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
             is Payload.Learned -> for (f in p.files) {
                 items += BotItem.Learned("${e.id}:${f.path}", e.sessionId, f, p.commit, "${p.commit}\u0000${f.path}" in undone, e.ts)
             }
-            is Payload.TurnCompleted -> if (p.failed) {
+            is Payload.TurnCompleted -> {
+                // A review ends with its turn: a hand-back's turn logs no prompt (#2239).
+                review = false
+                if (!p.failed) continue
                 val said = p.finalText?.trim().orEmpty()
                 // The harness says a failure twice; the red row wins.
                 val last = items.lastOrNull()
@@ -219,6 +223,8 @@ fun inReviewTurn(events: List<AgentEvent>): Boolean {
     for (e in events.asReversed()) {
         if (!e.isMain) continue
         val p = e.payload
+        // A turn closed since the newest prompt: this one opened with none, like a hand-back's.
+        if (p is Payload.TurnCompleted) return false
         if (p is Payload.UserMessage) return p.kickoff && p.text.startsWith("Review:")
     }
     return false

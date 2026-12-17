@@ -1,0 +1,203 @@
+---
+title: Sandbox plugins
+description: Plug any sandbox provider into Dray with a plugin, have your AI write one from this page, add it with dray plugin add, and run tasks on that provider like Boat.
+sidebar:
+  order: 1
+---
+
+A sandbox plugin brings a sandbox provider into Dray that Dray doesn't build in. Boat, Instabox, Agent37 and E2B are built in. A plugin for any other provider runs the same way they do: a sign-ins sandbox, a base per project, a fresh sandbox for each task, and an idle stop. It shows wherever they show: Settings → Sandboxes, the composer's machine picker, and `dray session new --machine <id>`.
+
+A plugin is a folder you add to a Dray server. You don't have to write it yourself: this page is written so an AI can write one from it.
+
+## Where it is
+
+Settings → Sandboxes → **Add sandbox**. The menu starts with **Plug in any sandbox**, with a **Copy prompt** button beside it. Below it are the providers you can connect, plugins included once added.
+
+Plugins are added, listed and removed with the `dray` command line, on the server that will hold the provider's key.
+
+{/* screenshot: the Add sandbox menu open, Plug in any sandbox and Copy prompt at the top */}
+
+## Make one with an AI
+
+<Steps>
+<Step title="Copy the prompt">
+In Settings → Sandboxes, open **Add sandbox** and press **Copy prompt**. It copies a short brief: build a Dray sandbox plugin for your provider, following this page, with Cubicle's plugin as the example, test it, then add it with `dray plugin add`.
+</Step>
+<Step title="Paste it into your AI">
+Paste it into any AI agent that can write and run code, such as a Dray task. Replace the placeholder with your provider's name. The AI reads this page and your provider's API docs.
+</Step>
+<Step title="Give it a key to test with">
+It needs an API key from your provider to test against the real API. In a Dray task the agent asks for it with a masked card, so the key never lands in the chat.
+</Step>
+<Step title="Add and connect it">
+Once its tests pass, the AI adds the plugin with `dray plugin add` and you connect it in Settings → Sandboxes, or with `dray sandbox connect`.
+</Step>
+</Steps>
+
+## Add, list and remove
+
+```bash
+dray plugin add ./my-provider                       # a folder, or a git URL with plugin.json at its root
+dray sandbox connect myprovider --key-file "$file"  # the provider's API key
+dray plugin ls
+dray plugin rm myprovider                           # disconnect it first
+```
+
+`add` copies the folder to `~/.dray/plugins/<id>/` on that server. To update a plugin, edit your own copy and `add` it again: adding one with an id already installed replaces it. `rm` is refused while the plugin is connected.
+
+Once connected, the provider has a block in Settings → Sandboxes like Boat's: sign the agents in on its sign-ins sandbox, build a project's base, and pick it in the composer's machine picker.
+
+## The plugin format
+
+A plugin is a folder holding two things:
+
+- **`plugin.json`**, the manifest: who it is, how to run it, what it can do.
+- **A program** that answers one command per run. It reads one JSON request on stdin and prints one JSON answer on stdout. Any language. It keeps no state between runs that Dray must know about: anything it needs to find again, such as a snapshot's id behind its name, it looks up from the provider.
+
+### The manifest
+
+```json
+{
+  "protocol": 1,
+  "kind": "sandbox",
+  "id": "myprovider",
+  "name": "My Provider",
+  "version": "1.0.0",
+  "run": ["node", "plugin.mjs"],
+  "keyUrl": "https://myprovider.dev/settings/api-keys",
+  "image": "ubuntu-24.04",
+  "sizes": [
+    { "id": "small", "vcpu": 2, "memoryGb": 4 },
+    { "id": "medium", "vcpu": 4, "memoryGb": 8 }
+  ],
+  "defaultSize": "small",
+  "commands": ["sizes", "write_file", "fork", "snapshot", "keep_awake"]
+}
+```
+
+| Field | |
+|---|---|
+| `protocol` | `1`. A manifest naming another is refused. |
+| `kind` | `sandbox`. |
+| `id` | 2–32 lowercase letters and digits, starting with a letter. No `-`. Not `boat`, `instabox`, `agent37`, `e2b`, `cloud`, `here` or `local`. |
+| `name` | What Settings shows, up to 40 characters. |
+| `version` | The plugin's own version. |
+| `run` | The command line, run in the plugin's folder. A first word with a `/` is a file in the folder (`./plugin`). Otherwise it is looked up on `PATH` (`node`, `python3`, `bash`). |
+| `keyUrl` | Optional. Where you make an API key. Connect opens it. |
+| `image` | The provider's stock Linux image or template. Dray installs itself on it once and saves that as a snapshot named `dray-image`, or installs itself on every box without `snapshot`. Debian or Ubuntu with `sudo`, `curl` and `bash`. |
+| `sizes` | Every size the provider has, smallest first, by its own id. `--size 4cpu-8gb` picks one by vCPUs and memory. |
+| `defaultSize` | What Dray starts where nobody picked a size, and the size of Dray's image and the sign-ins sandbox. Where a snapshot's copies can only be as large as or larger than the box it came from, make this the smallest. |
+| `commands` | The optional commands below that the program answers. Dray calls only these. |
+
+### Requests and answers
+
+Dray runs the program once per command, in the plugin's folder, writes one line to stdin and closes it:
+
+```json
+{"protocol": 1, "command": "create", "key": "<your API key>", "args": {"name": "acme/app task", "size": "small", "from": {"image": "ubuntu-24.04"}}}
+```
+
+The key travels on stdin alone, never in the arguments or the environment. The program prints its answer as the **last line of stdout that starts with `{`**. Anything printed before it is ignored, and stderr is read only when no answer came.
+
+```json
+{"ok": {"id": "box_123"}}
+{"error": {"code": "not_found", "message": "No box box_123"}}
+```
+
+Error codes Dray acts on:
+
+| `code` | Means |
+|---|---|
+| `not_found` | The box or snapshot doesn't exist. A delete answering it counts as done. |
+| `bad_key` | The provider refused the key (a 401). |
+| `no_access` | The key works but can't do what Dray needs, such as a read-only key. |
+| `unreachable` | The provider couldn't be reached. |
+| `plan_required` | Your plan doesn't start that size. Dray moves to a smaller one. |
+| `unsupported` | It can't do what was asked. |
+
+Any other code is shown to you as its message, so put the provider's own words there. Never put the key in a message.
+
+Each command has a deadline. Reads (`whoami`, `get`, `sizes`, `snapshot_get`, `keep_awake`) get a minute, `exec` its `timeout` plus a minute, and the rest ten minutes. A program still running then is killed.
+
+### Required commands
+
+| Command | `args` | Answers `ok` | |
+|---|---|---|---|
+| `whoami` | `{}` | `{"login"?, "org"?}` | Checks the key, and that it may list boxes. `login` and `org` name the account where the provider says. |
+| `create` | `{"name", "size", "from"}` | `{"id"}` | `from` is `{"image": "<stock>"}` or `{"snapshot": "<name>"}`, a name `snapshot_save` was given. `name` is a label for people: make it valid and unique for the provider yourself. Answer as soon as the box exists; Dray polls `get` until it runs. Set the provider's own idle stop to 30 minutes where it has one. |
+| `get` | `{"id"}` | `{"id", "state"}` | `state` is `running`, `starting` (made, booting, waking or stopping), `stopped` (disk kept, `resume` brings it back), `failed` or `gone` (deleting). An unknown box is `not_found`. |
+| `exec` | `{"id", "script", "env", "timeout"}` | `{"exit", "stdout"}` | Runs `script` with `bash -l` as the box's normal user, in its home, with `env` (string values) set, and waits up to `timeout` seconds. `stdout` alone; stderr may be dropped. A command killed by the timeout answers exit `124`. |
+| `stop` | `{"id"}` | `{}` | Stops it, disk kept. Keep memory too where it costs no more, as a pause does. |
+| `resume` | `{"id"}` | `{}` | Starts a stopped box. One already running is not an error. |
+| `delete` | `{"id"}` | `{}` | Deletes it for good. Already gone is `not_found`. A refusal the provider lifts on its own, such as a snapshot still uploading, is waited out here: Dray tries a few times over 20 seconds, then leaves the box. |
+
+### Optional commands
+
+Declare each in `commands`, or Dray never calls it.
+
+| Command | `args` | Answers `ok` | Without it |
+|---|---|---|---|
+| `sizes` | `{}` | `["small", …]` | The sizes your plan starts now. Without it, every size in the manifest. |
+| `write_file` | `{"id", "path", "text"}` | `{}` | Writes `text` to `path` under the user's home, parent folders made, mode 600. Without it Dray writes files with `exec`. |
+| `port` | `{"id", "port"}` | `{"url"}` | A public HTTPS URL that reaches `port` (7317, Dray's server) with no auth of the provider's; Dray's server checks its own token. **Without it Dray reaches the box through its own relay**, which needs nothing from the provider. Leave it out where the provider's ports need a token header or a sign-in. |
+| `snapshot` | three commands, below | | Saves a box's disk under a name. Without it Dray installs itself on every new box, which takes minutes per task, and keeps a base as a stopped box it `fork`s. |
+| `fork` | `{"id", "size"}` | `{"id"}` | A new box at `size` with a copy of box `id`'s disk, which may be stopped. If it fails after its box exists, it deletes that box, since Dray only learns an id it is given. Without it a base starts from Dray's image and the sign-ins are copied in. With neither `fork` nor `snapshot`, bases are refused. |
+| `resize` | `{"id", "size"}` | `{}` | Moves a box to another size, disk kept. Dray uses it when a base's build runs out of memory. Without it that build fails instead. |
+| `keep_awake` | `{"id"}` | `{}` | Pushes the provider's idle stop out. Called while a turn or a build runs. Needed where the provider counts only its own API calls as activity. |
+| `exec_detached` | `{"id", "script", "env"}` | `{}` | Starts `script` and returns at once. Without it Dray runs it under `setsid` through `exec`. |
+
+`snapshot` is three commands:
+
+| Command | `args` | Answers `ok` |
+|---|---|---|
+| `snapshot_save` | `{"id", "name"}` | `{}`. Starts saving box `id`'s disk as `name`. Disk only, no memory, so copies can be any size the provider allows. Names are Dray's, `dray-image` or `dray-base-<repo>-<tag>`, at most 63 characters of `[a-z0-9-]`. Where the provider addresses snapshots by id, keep the name on the snapshot and look it up. |
+| `snapshot_get` | `{"name"}` | `{"state"}`: `ready`, `saving`, `failed` (with `error`) or `missing`. The newest of that name. |
+| `snapshot_delete` | `{"name"}` | `{}`. None of that name is `not_found`. |
+
+### Secrets go through exec
+
+Dray sends secrets to the box through `exec`: its server's token, an agent's API key, a base's environment values. Where the provider records commands (their arguments, environment or output) for others to read, don't pass `script` or `env` that way. Upload them as a file only the box's user can read, run the file, and delete it. Cubicle's plugin does this.
+
+### What Dray does on the box
+
+Dray installs itself as root through `sudo`, which takes a few minutes, writes its server's token and files with `write_file` or `exec`, and starts its server. From then on it talks to that server, not the provider, except to stop, wake and delete the box. The commands Dray runs are bash scripts, and some run detached for many minutes, such as a project's install. A box needs outbound internet. Ports in are only needed where you declare `port`.
+
+## Test one by hand
+
+Run each command before adding the plugin:
+
+```bash
+cd my-provider
+key=$(cat "$file")  # the provider's API key
+ask() { printf '{"protocol":1,"command":"%s","key":"%s","args":%s}\n' "$1" "$key" "$2" | node plugin.mjs; }
+ask whoami '{}'
+ask create '{"name":"plugin test","size":"small","from":{"image":"ubuntu-24.04"}}'
+ask get '{"id":"<id>"}'
+ask exec '{"id":"<id>","script":"echo \"$A\"; exit 3","env":{"A":"it works"},"timeout":30}'
+ask stop '{"id":"<id>"}'; ask resume '{"id":"<id>"}'
+ask delete '{"id":"<id>"}'
+```
+
+Expect `{"ok":{"exit":3,"stdout":"it works\n"}}` from the `exec`. Then run `dray plugin add` and `dray sandbox connect`, and in Settings → Sandboxes sign in and build a base: that runs every command the plugin declares.
+
+:::warning
+Delete every box you make while testing. A box left running bills you.
+:::
+
+## Cubicle's plugin
+
+[Cubicle's plugin](https://github.com/monorepo-labs/dray/tree/main/apps/desktop/docs/sandbox-plugins/cubicle) is a complete one, for Cubicle's REST API, written from this format. Copy its shape. It is a `plugin.json` and one Node file, `plugin.mjs`, with no dependencies:
+
+- It declares `sizes`, `write_file`, `fork`, `snapshot` and `keep_awake`.
+- It has no `port`, so Dray reaches its boxes through Dray's own relay.
+- Cubicle records every command's arguments, environment and output for the org to read, so it uploads each script and its environment as an owner-only file and runs that.
+- Its `delete` waits out a snapshot still uploading from the box.
+
+## Limits
+
+- Boxes are Linux: Debian or Ubuntu with `sudo`, `curl` and `bash`, and outbound internet.
+- A plugin's program runs once per command and keeps no state Dray relies on.
+- Bases need `snapshot` or `fork`. A plugin with neither runs tasks but can't build a base.
+- Without `snapshot`, Dray installs itself on every new box, which adds minutes to each task.
+- A plugin lives on the server you add it to. Each server that holds the provider's key needs it added.
+- `dray plugin rm` is refused while the plugin is connected.

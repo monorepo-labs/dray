@@ -1,7 +1,6 @@
 import { rollFree, withOrg } from "../billing/ledger.ts";
 import { DEFAULT_MACHINE, MACHINES, planById } from "../plans.ts";
 import { pool } from "../db.ts";
-import { claudeLogin } from "./agent-login.ts";
 import { advanceBuild, type App, buildPlan, drop, type Step } from "./base-build.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug, pushAccess, RepoRefused } from "./github.ts";
@@ -230,7 +229,7 @@ export async function cloudAccount(userId: string, origin: string, provider?: Pr
   }
   return {
     orgs: out,
-    accounts: { github: user.rows[0]?.githubLogin ?? null, claude: await claudeLogin(userId), manage: `${origin}/app/account` },
+    accounts: { github: user.rows[0]?.githubLogin ?? null, manage: `${origin}/app/account` },
   };
 }
 

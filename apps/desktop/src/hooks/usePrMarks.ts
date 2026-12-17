@@ -5,7 +5,7 @@ import { invoke, serverOfPath } from "@/lib/transport";
 
 import { channel } from "@/lib/channel";
 import { useWindowFocused } from "@/lib/focus";
-import { asUnavailable, markDisagrees, marksGaveUp, marksRepo, marksRetryDelay, pickPrMark, sameMark } from "@/lib/pr";
+import { asUnavailable, markDisagrees, marksGaveUp, marksRepo, marksRetryDelay, pickPrMark, prRepoSlug, sameMark } from "@/lib/pr";
 import { branchChanged, inRepo, panelRead } from "@/lib/prSync";
 import type { PrMark, PrUnavailable } from "@/types/events";
 
@@ -110,6 +110,12 @@ function carryListings(prs: PrMark[], before: Map<number, PrMark> | undefined): 
 /// The GitHub repo a key was last read as, `host/owner/name`, outside React:
 /// for deciding what to read before the hook has run.
 export const knownRepo = (key: string): string | undefined => repoOf.get(key);
+
+/// The slug a key's PRs are read through without it — `prRepoSlug`'s
+/// spelling, a `gitlab:` key for GitLab — for reading them while its machine
+/// is down.
+const slugOfKey = new Map<string, string>();
+export const knownSlug = (key: string): string | undefined => slugOfKey.get(key);
 
 const EMPTY: Map<string, PrMark> = new Map();
 
@@ -328,6 +334,8 @@ export function usePrMarks(
 
         const repo = marksRepo(all);
         if (repo) repoOf.set(path, repo);
+        const slug = prRepoSlug(all[0]?.url);
+        if (slug) slugOfKey.set(path, slug);
         for (const key of sharing(path)) {
           failures.delete(key);
           lastError.delete(key);

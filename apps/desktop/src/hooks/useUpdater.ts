@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { onFocusChange } from "@/lib/focus";
-import { invoke, listen } from "@/lib/transport";
+import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 
 import { useLocalStorage } from "@/hooks/useLocalStorage";
-import type { InstallError, UpdateChannel, UpdateStatus } from "@/types/events";
+import type { InstallError, SessionStatus, UpdateChannel, UpdateStatus } from "@/types/events";
 
 // A release should reach a window left open within the hour, and a check that
 // finds nothing is one small manifest read.
@@ -58,6 +58,20 @@ export function updateFailure(manual: ManualCheck): string | null {
   if (manual === "relaunch_failed")
     return "Update installed. Quit and open Dray again.";
   return null;
+}
+
+/// Whether Restart to update must wait: a turn running on this machine's own
+/// server. A turn on a remote server or sandbox keeps running whatever this app
+/// does, so it never holds the button.
+///
+/// The turn alone, never outstanding background tasks: a `local_bash` task
+/// never ends, so a session running a dev server blocked the update for the
+/// rest of its life with nothing saying why. Same reading Stop and fork take.
+export function localTurnRunning(
+  statusBySession: Record<string, SessionStatus>,
+  serverOf: (sessionId: string) => ServerId = serverOfSession,
+): boolean {
+  return Object.entries(statusBySession).some(([id, s]) => s === "in_progress" && serverOf(id) === LOCAL);
 }
 
 /// Checks for an update on launch, hourly, and on the window regaining focus

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { groupProjects, inheritSpaces, keyOfPath, lastUsedCheckout, nextCheckout, soleServer } from "@/lib/projectGroups";
+import { attachPick, attachRemote, isAttachPick, isStandInPick } from "@/lib/attachPick";
+import { checkoutsOf, groupProjects, inheritSpaces, keyOfPath, lastUsedCheckout, nextCheckout, soleServer } from "@/lib/projectGroups";
+import { noProjectPick } from "@/lib/scratch";
+import { serverOfPath } from "@/lib/transport";
 import { qualify } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -94,5 +97,28 @@ describe("inheritSpaces", () => {
 
   it("leaves a project nobody filed unfiled", () => {
     expect(inheritSpaces([here])[0].space).toBeNull();
+  });
+});
+
+describe("attach picks", () => {
+  const pick = attachPick(REMOTE, "devbox");
+
+  it("names the machine it goes to and the project it clones", () => {
+    expect(serverOfPath(pick)).toBe("devbox");
+    expect(isAttachPick(pick)).toBe(true);
+    expect(attachRemote(pick)).toBe(REMOTE);
+    expect(attachRemote(here.path)).toBeNull();
+  });
+
+  it("belongs to its project, so the pickers find every checkout of it", () => {
+    expect(keyOfPath([here, there], pick)).toBe(REMOTE);
+    expect(checkoutsOf([here, there], pick)).toEqual([here, there]);
+  });
+
+  it("is a stand-in like No project, and a real checkout is not", () => {
+    expect(isStandInPick(pick)).toBe(true);
+    expect(isStandInPick(noProjectPick("devbox"))).toBe(true);
+    expect(isStandInPick(here.path)).toBe(false);
+    expect(isStandInPick(null)).toBe(false);
   });
 });

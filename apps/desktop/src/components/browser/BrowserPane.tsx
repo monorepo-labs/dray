@@ -7,6 +7,7 @@ import {
   Copy,
   Bug,
   Folder,
+  SquareTerminal,
   ExternalLink,
   Globe,
   RotateCcw,
@@ -26,6 +27,7 @@ import BotAvatar from "@/components/BotAvatar";
 import Favicon, { hostOf } from "@/components/browser/Favicon";
 import RecordingNotice from "@/components/browser/RecordingNotice";
 import { useTurnNewTab, type TurnKind } from "@/components/layout/ViewTabs";
+import ProfileAvatar from "@/components/browser/ProfileAvatar";
 import Spinner from "@/components/ui/spinner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -74,6 +76,12 @@ import {
   recordingStart,
   useViewport,
   VIEWPORT_PRESETS,
+  OWN_PROFILE,
+  pickProfile,
+  profileOf,
+  usualProfile,
+  useBrowserProfiles,
+  useSessionSpace,
   type Snapshot as BrowserSnapshot,
   type BrowserTab,
   type Device,
@@ -587,6 +595,7 @@ function Chrome({
             </TooltipContent>
           </Tooltip>
         )}
+        {!pinned && <ProfileMenu sessionId={sessionId} />}
         {!pinned && <DeviceMenu sessionId={sessionId} disabled={!current} />}
         <Button
           variant="ghost"
@@ -683,6 +692,53 @@ function DeviceMenu({ sessionId, disabled }: { sessionId: string; disabled: bool
         </div>
       </TooltipTrigger>
       <TooltipContent side={TIP_SIDE}>Device size</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// Which profile this session's tabs use, picked the way `DeviceMenu` picks a
+/// size and for its reason: a native menu draws over the page's view. Lit
+/// where the session is off what its space or the setting would give it.
+/// Open tabs move over and reload.
+function ProfileMenu({ sessionId }: { sessionId: string }) {
+  const state = useBrowserProfiles();
+  const space = useSessionSpace(sessionId);
+  if (!state) return null;
+  const value = profileOf(state, sessionId, space);
+  const usual = usualProfile(state, space);
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <div className="group/profile relative">
+          <span
+            aria-hidden
+            className={cn(
+              buttonVariants({ variant: "ghost", size: "icon-sm" }),
+              "group-hover/profile:bg-foreground/10",
+              value !== usual && "bg-foreground/10",
+            )}
+          >
+            <ProfileAvatar id={value} size={14} className="size-3.5" />
+          </span>
+          <select
+            aria-label="Profile"
+            value={value}
+            onChange={(e) => void pickProfile(sessionId, e.target.value)}
+            className="absolute inset-0 cursor-default appearance-none opacity-0"
+          >
+            {state.profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+            <option value={OWN_PROFILE}>This task</option>
+          </select>
+        </div>
+      </TooltipTrigger>
+      <TooltipContent side={TIP_SIDE}>
+        {value === OWN_PROFILE ? "This task's own profile" : `Profile: ${state.profiles.find((p) => p.id === value)?.name}`}
+      </TooltipContent>
     </Tooltip>
   );
 }
@@ -944,16 +1000,17 @@ function ChromiumState({ status, cards }: { status: ChromiumStatus; cards?: Reac
 const TURN_CARDS: { kind: TurnKind; label: string; icon: React.ReactNode }[] = [
   { kind: "changes", label: "Diff", icon: <DocumentPlusIcon className="size-4 shrink-0 text-muted-foreground" /> },
   { kind: "files", label: "Files", icon: <Folder className="size-3.5 shrink-0 fill-current text-muted-foreground" /> },
+  { kind: "terminal", label: "Terminal", icon: <SquareTerminal className="size-4 shrink-0 text-muted-foreground" /> },
 ];
 
-/// Diff and Files, for a new tab that wanted a view rather than a page.
+/// Diff, Files and Terminal, for a new tab that wanted a view rather than a page.
 /// Clicking one turns this tab into it, in the same slot of the row.
 function TurnCards({ sessionId }: { sessionId: string }) {
   const { kinds, turn } = useTurnNewTab(sessionId);
   const cards = TURN_CARDS.filter((c) => kinds.includes(c.kind));
   if (cards.length === 0) return null;
   return (
-    <section className={cn("grid gap-2", cards.length > 1 && "grid-cols-2")}>
+    <section className={cn("grid gap-2", cards.length === 2 && "grid-cols-2", cards.length > 2 && "grid-cols-3")}>
       {cards.map((c) => (
         <button
           key={c.kind}
@@ -1093,14 +1150,14 @@ function ServerGroups({
 }) {
   // `owner:port`, since two tasks can each serve the same port in their own tree.
   const [sharing, setSharing] = useState<string | null>(null);
-  // The first share on a machine sets up its tunnel, a wait of its own.
+  // A new link waits on its own certificate, a wait of its own.
   const [fetching, setFetching] = useState(false);
   const [copied, copy] = useCopied();
 
   // The relay takes a moment to attach a link, so the row says so.
   const share = (owner: string, port: number) => {
     setSharing(`${owner}:${port}`);
-    void shareReady(owner).then((ready) => setFetching(!ready));
+    void shareReady(owner, port).then((ready) => setFetching(!ready));
     void shareServer(owner, port, sessionId)
       .catch(() => undefined)
       .finally(() => {
@@ -1159,7 +1216,7 @@ function ServerGroups({
                     {sharing === key ? <Spinner className="size-3.5" /> : <Share2 className="size-3.5" />}
                     <span className={cn("max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity] duration-200 ease-out group-hover/share:max-w-40 group-hover/share:opacity-100 motion-reduce:transition-none", sharing === key && "max-w-40 opacity-100")}>
                       <span className="block pr-0.5 pl-1.5">
-                        {sharing !== key ? "Get shareable link" : fetching ? "Setting up tunnel…" : "Creating link…"}
+                        {sharing !== key ? "Get shareable link" : fetching ? "Getting a certificate…" : "Creating link…"}
                       </span>
                     </span>
                   </Button>
@@ -1259,7 +1316,7 @@ function StoppedPage({
                 <BotAvatar
                   seed={task.sessionId}
                   avatar={seededAvatar(task.sessionId)}
-                  className="block size-3.5 shrink-0 scale-[1.18]"
+                  className="block size-3.5 shrink-0"
                 />
                 <span className="truncate">{task.title}</span>
               </span>
@@ -1319,7 +1376,7 @@ function ServersHeading({ owner }: { owner: Owner }) {
   }
   return (
     <h3 className="flex min-w-0 items-center gap-1.5 px-2 pb-1 text-muted-foreground">
-      <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0 scale-[1.18]" />
+      <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0" />
       <span className="truncate text-foreground">{task.title}</span>
       {machine && (
         <span className="ml-auto flex shrink-0 items-center gap-1 pl-2">

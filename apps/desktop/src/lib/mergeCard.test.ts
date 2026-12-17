@@ -45,6 +45,15 @@ describe("cardRepos", () => {
     noteSession("remote-chat", "vps");
     expect(cardRepos([{ ...elsewhere, sessionId: "remote-chat" }])).toEqual(["dray://vps/github:o/r"]);
   });
+
+  it("keeps a GitLab task's key as it is, never prefixed with github:", () => {
+    const gitlab = event({
+      type: "merge_card", taskId: "t", title: "Fix", projectPath: "/srv/repo", branch: "b", number: 7, url: "u",
+      machine: "sandbox", repo: "gitlab:gitlab.example.com/acme/platform/app",
+    });
+    expect(cardRepos([gitlab])).toEqual(["gitlab:gitlab.example.com/acme/platform/app"]);
+    expect(cardRepos([{ ...gitlab, sessionId: "remote-chat" }])).toEqual(["dray://vps/gitlab:gitlab.example.com/acme/platform/app"]);
+  });
 });
 
 describe("runningLabel", () => {

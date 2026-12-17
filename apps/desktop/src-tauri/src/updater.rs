@@ -150,6 +150,7 @@ pub async fn check_update(
         .on_before_exit({
             let app = app.clone();
             move || {
+                crate::crash::clean_exit();
                 if let Err(e) = app.save_window_state(StateFlags::all()) {
                     eprintln!("[window state save err] {e}");
                 }

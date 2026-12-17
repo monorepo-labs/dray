@@ -360,7 +360,7 @@ private fun CutCallsFailed(run: AgentRun) {
 /**
  * A subagent's conversation as a chat of its own: the desktop's `SubagentView`. Claude Code streams
  * a child's work into the parent's log, so it is live here; fx streams none of it, so its run is
- * read back from fx's own store once its turn ends.
+ * read back from fx's own store once its turn ends. OpenCode streams none either, and keeps nothing to read.
  */
 @Composable
 fun SubagentChat(key: SessionKey, id: String, back: () -> Unit) {
@@ -368,7 +368,9 @@ fun SubagentChat(key: SessionKey, id: String, back: () -> Unit) {
     val run = store.runsOf(key).firstOrNull { it.id == id }
     var fx by remember(id) { mutableStateOf<List<AgentEvent>?>(null) }
     var fxError by remember(id) { mutableStateOf<String?>(null) }
-    val items = run?.let { runItems(if (it.fxAgent == null) it.events else fx.orEmpty(), it.done) }.orEmpty()
+    // OpenCode's report, the spawning call's answer, is drawn as the child's reply once it lands.
+    val report = run?.takeIf { it.harness == "opencode" && it.done }?.answer?.let { listOf(Item.Text("$id:report", it)) }.orEmpty()
+    val items = run?.let { runItems(if (it.fxAgent == null) it.events else fx.orEmpty(), it.done) }.orEmpty() + report
     BackHandler(onBack = back)
     LaunchedEffect(run?.cutCalls) { run?.cutCalls?.forEach { store.completeCall(key, it) } }
     // fx's report landing is when the child's turn is saved and worth reading again.

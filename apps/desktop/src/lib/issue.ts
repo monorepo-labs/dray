@@ -202,14 +202,45 @@ export function parseIdentifier(text: string): string | null {
   //
   // Case is kept where Linear's is uppercased: GitHub is case-insensitive on a
   // slug, so uppercasing one would reach the same issue and leave the reader's
-  // own sentence disagreeing with the repository they typed.
-  const repo = /^([A-Za-z0-9][\w.-]*\/[\w.-]+)#(\d+)/.exec(text);
-  if (repo) return `${repo[1]}#${repo[2]}`;
+  // own sentence disagreeing with the repository they typed. A GitLab host is
+  // the exception, lowercased as Rust names the issue.
+  //
+  // GitLab's nested groups add segments: `group/subgroup/project#12`.
+  const repo = /^([A-Za-z0-9][\w.-]*(?::\d+)?(?:\/[\w.-]+)+)#(\d+)/.exec(text);
+  if (repo) return `${gitlabHostLowered(repo[1])}#${repo[2]}`;
 
   const match = /^([A-Za-z][A-Za-z0-9]*)-(\d+)/.exec(text);
   if (!match) return null;
 
   return `${match[1].toUpperCase()}-${match[2]}`;
+}
+
+/// Whether two identifiers name one issue, each read through
+/// `parseIdentifier`. A link saved before GitLab hosts were lowercased keeps
+/// its host's case (`Git.Corp:8443/g/p#5`), so an exact match against a fresh
+/// parse turned that message's tag back into plain text.
+export function sameIssue(a: string, b: string): boolean {
+  return (parseIdentifier(a) ?? a) === (parseIdentifier(b) ?? b);
+}
+
+/// Whether two links name one issue, by identifier or by address. A nested
+/// GitLab project's issue was saved as `a/b/c#5` before a tag's host was kept
+/// and as `git.corp/a/b/c#5` after, and the same path on another host is
+/// another issue, so only the address can say the two spellings are one.
+export function sameIssueRef(a: Pick<IssueRef, "identifier" | "url">, b: Pick<IssueRef, "identifier" | "url">): boolean {
+  return (!!a.url && a.url === b.url) || sameIssue(a.identifier, b.identifier);
+}
+
+/// A GitLab repo's leading host lowercased, its path as typed, as Rust's
+/// `lower_host` does: the issue is named that way, so a tag typed
+/// `Git.Corp:8443/g/p#5` must say the same to find its title. A first segment
+/// holding a dot or a port is a host when the repo has three segments or more.
+/// A GitHub owner never holds a dot.
+function gitlabHostLowered(repo: string): string {
+  const slash = repo.indexOf("/");
+  const first = repo.slice(0, slash);
+  const gitlab = repo.split("/").length >= 3 && /[.:]/.test(first);
+  return gitlab ? first.toLowerCase() + repo.slice(slash) : repo;
 }
 
 /// What a row calls an issue when every row beside it is in the same
@@ -231,8 +262,14 @@ export function shortIdentifier(identifier: string): string {
 /// The frontend's copy of Rust's `IssueTracker::of`, and it decides what a tag
 /// *opens* where that one decides what is *read*. Pinned on both sides, since
 /// neither can call the other.
+///
+/// Three path segments or more is GitLab — `group/subgroup/project#12`, or
+/// `gitlab.example.com/group/project#12` for a project with no subgroup —
+/// since a GitHub repo is always `owner/name`.
 export function trackerOf(identifier: string): IssueTracker {
-  return identifier.includes("#") ? "github" : "linear";
+  const hash = identifier.lastIndexOf("#");
+  if (hash < 0) return "linear";
+  return identifier.slice(0, hash).split("/").length >= 3 ? "gitlab" : "github";
 }
 
 /// The status buckets the issues page draws, in the order it draws them.

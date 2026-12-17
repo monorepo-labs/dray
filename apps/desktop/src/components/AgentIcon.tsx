@@ -134,6 +134,8 @@ export default function AgentIcon({
       return <GrokIcon className={className} />;
     case "opencode":
       return <OpenCodeIcon className={className} />;
+    case "antigravity":
+      return <AntigravityIcon className={className} brand={brand} />;
     default:
       return <ClaudeIcon className={cn(brand && CLAUDE_RUST, className)} />;
   }
@@ -152,6 +154,31 @@ function OpenCodeIcon({ className }: { className?: string }) {
     >
       <path fillRule="evenodd" d="M4 1h16v22H4Zm4 4v14h8V5Z" />
       <path d="M8 12h8v7H8Z" opacity="0.45" />
+    </svg>
+  );
+}
+
+/// Antigravity's arch, the one path of its favicon. Google paints it in its
+/// four colours, so `brand` lays them on as one gradient; elsewhere it is
+/// `currentColor` like the rest.
+function AntigravityIcon({ className, brand }: { className?: string; brand: boolean }) {
+  const fill = brand ? "url(#agy-brand)" : "currentColor";
+  return (
+    <svg viewBox="11.8 13 88 88" className={cn("size-4 shrink-0", className)} role="img" aria-label="Antigravity">
+      {brand && (
+        <defs>
+          <linearGradient id="agy-brand" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#00B95C" />
+            <stop offset="0.35" stopColor="#FBBC04" />
+            <stop offset="0.6" stopColor="#FC413D" />
+            <stop offset="0.85" stopColor="#3186FF" />
+          </linearGradient>
+        </defs>
+      )}
+      <path
+        fill={fill}
+        d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"
+      />
     </svg>
   );
 }

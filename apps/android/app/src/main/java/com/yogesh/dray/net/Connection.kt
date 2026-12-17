@@ -170,7 +170,8 @@ class Connection(
         private var welcomed = false
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via)
+            // `client` names the kind alone, so a server can tell a phone's use from the desktop's.
+            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via, "client" to "android")
             val fields = hello.filterValues { it != JsonNull }
             webSocket.send(JsonObject(fields).toString())
         }

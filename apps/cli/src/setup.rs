@@ -15,7 +15,7 @@ use clap::{Args, Subcommand};
 #[derive(Args)]
 pub struct Install {
     /// Install these without asking, which is how a run with no terminal
-    /// installs anything: git, gh, claude_code, codex, pi, fx, grok, opencode, and on
+    /// installs anything: git, gh, claude_code, codex, pi, fx, grok, opencode, antigravity, and on
     /// Linux browser and ffmpeg.
     #[arg(long, alias = "install", value_delimiter = ',', value_name = "TOOL")]
     tools: Vec<String>,
@@ -195,7 +195,7 @@ pub fn logout() -> Result<(), String> {
 fn pair() -> Result<(), String> {
     use qrcode::render::unicode::Dense1x2;
     let url = tunnel_address()?.ok_or("the server has no public address yet. Turn it on: dray server tunnel on")?;
-    let link = dray_proto::pair_link(&url, &serve_token()?, &dray_proto::machine_name());
+    let link = dray_proto::pair_link(&url, &serve_token()?, &dray_proto::pair_name(&dray_home()?));
     let code = qrcode::QrCode::new(link).map_err(|e| e.to_string())?;
     let art = code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build();
     println!(
@@ -489,9 +489,22 @@ pub fn setup(args: Install) -> Result<(), String> {
         println!("{BAR}\n\x1b[36m●\x1b[0m  Installing {}", tool.name);
         match install(tool, tty.as_ref().map(|t| &t.input)) {
             Ok(()) if present(tool) => done(&format!("{} installed", tool.name), ""),
-            Ok(()) => warn(&format!("{} installed, but not where dray can see it yet", tool.name)),
-            Err(Manual(command)) => todo.push(command),
-            Err(Failed(why)) => warn(&format!("{} did not install: {why}", tool.name)),
+            Ok(()) => {
+                crate::report::install_failed(tool.id, "not_found");
+                warn(&format!("{} installed, but not where dray can see it yet", tool.name))
+            }
+            Err(Manual(command)) => {
+                crate::report::install_failed(tool.id, "needs_admin");
+                todo.push(command)
+            }
+            Err(NoInstaller(why)) => {
+                crate::report::install_failed(tool.id, "no_installer");
+                warn(&format!("{} did not install: {why}", tool.name))
+            }
+            Err(Failed(why)) => {
+                crate::report::install_failed(tool.id, "installer_failed");
+                warn(&format!("{} did not install: {why}", tool.name))
+            }
         }
     }
     if !todo.is_empty() {
@@ -517,6 +530,7 @@ pub fn setup(args: Install) -> Result<(), String> {
                 return Ok(());
             }
             Err(why) => {
+                crate::report::noted("server_not_started");
                 warn(&why);
                 println!("\x1b[90m└\x1b[0m");
                 return Err("the server is not running".into());
@@ -529,11 +543,13 @@ pub fn setup(args: Install) -> Result<(), String> {
         // there. The reason is the error itself, `dray: …` being the line the
         // app's install dialog shows the reader.
         Err(why) if MAC => {
+            crate::report::noted("server_not_started");
             warn(&why);
             println!("\x1b[90m└\x1b[0m");
             return Err("the server is not running".into());
         }
         Err(why) => {
+            crate::report::noted("server_not_started");
             println!("\x1b[90m└\x1b[0m");
             return Err(why);
         }
@@ -560,9 +576,11 @@ fn warn(body: &str) {
 enum InstallError {
     /// Needs admin rights this run does not have: the command to print.
     Manual(String),
+    /// Nothing here installs it: where to get it.
+    NoInstaller(String),
     Failed(String),
 }
-use InstallError::{Failed, Manual};
+use InstallError::{Failed, Manual, NoInstaller};
 
 fn install(tool: &Tool, tty: Option<&File>) -> Result<(), InstallError> {
     // The vendor scripts ask the odd question on /dev/tty; stdin under
@@ -572,13 +590,13 @@ fn install(tool: &Tool, tty: Option<&File>) -> Result<(), InstallError> {
         "git" => return install_git(stdin()),
         // The browser's two rows know apt's package names alone.
         "browser" | "ffmpeg" if find("apt-get").is_none() => {
-            return Err(Failed("this installs with apt alone; use your package manager".into()))
+            return Err(NoInstaller("this installs with apt alone; use your package manager".into()))
         }
         "browser" => return as_admin(&browser_script(), stdin()),
         "ffmpeg" => return apt("ffmpeg", stdin()),
         "gh" if LINUX => GH_LINUX.to_string(),
         "gh" if find("brew").is_some() => "brew install gh".to_string(),
-        "gh" => return Err(Failed("get it from https://cli.github.com".into())),
+        "gh" => return Err(NoInstaller("get it from https://cli.github.com".into())),
         id => match dray_proto::AGENTS.iter().find(|a| a.id == id) {
             Some(agent) => return install_agent(agent, stdin()),
             None => String::new(),
@@ -595,7 +613,7 @@ fn install_agent(agent: &dray_proto::Agent, stdin: Stdio) -> Result<(), InstallE
         return sh(agent.install, stdin);
     }
     if agent.install_windows.is_empty() {
-        return Err(Failed(format!("no Windows installer; see {}", agent.docs)));
+        return Err(NoInstaller(format!("no Windows installer; see {}", agent.docs)));
     }
     ran(Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", agent.install_windows])
@@ -620,13 +638,13 @@ fn ran(status: std::io::Result<std::process::ExitStatus>) -> Result<(), InstallE
 /// miss and easy to fat-finger.
 fn install_git(stdin: Stdio) -> Result<(), InstallError> {
     if cfg!(windows) {
-        return Err(Failed("get it from https://git-scm.com/downloads/win".into()));
+        return Err(NoInstaller("get it from https://git-scm.com/downloads/win".into()));
     }
     if !LINUX {
         return Err(Manual("xcode-select --install".into()));
     }
     let Some((_, cmd)) = dray_proto::GIT_INSTALLS.iter().find(|(pm, _)| find(pm).is_some()) else {
-        return Err(Failed("no package manager this knows".into()));
+        return Err(NoInstaller("no package manager this knows".into()));
     };
     as_admin(cmd, stdin)
 }
@@ -647,10 +665,11 @@ fn as_admin(cmd: &str, stdin: Stdio) -> Result<(), InstallError> {
 
 /// gh's own release tarball into ~/.local/bin, checked against the checksums
 /// file published beside it. No package manager: a distro's gh is often years
-/// old, and adding GitHub's apt repo wants root.
+/// old, and adding GitHub's apt repo wants root. The version comes off the
+/// `/releases/latest` redirect, never the API's 60 reads an hour an address.
 const GH_LINUX: &str = r#"set -eu
 case $(uname -m) in x86_64|amd64) a=amd64 ;; aarch64|arm64) a=arm64 ;; *) echo "no gh build for $(uname -m)" >&2; exit 1 ;; esac
-v=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' | head -n 1)
+v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest | sed -n 's#.*/tag/v##p')
 [ -n "$v" ] || { echo "could not find the latest gh release" >&2; exit 1; }
 n=gh_${v}_linux_$a
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
@@ -671,6 +690,14 @@ fn logins_to_do() -> Vec<String> {
     let mut todo = Vec::new();
     for agent in &dray_proto::AGENTS {
         let Some(bin) = find(agent.bin) else { continue };
+        // agy keeps its Google sign-in in a file, and has no status command.
+        if agent.id == "antigravity" {
+            let token = std::env::home_dir().map(|h| h.join(".gemini/antigravity-cli/antigravity-oauth-token"));
+            if !token.is_some_and(|t| t.is_file()) {
+                todo.push(agent.login.to_string());
+            }
+            continue;
+        }
         let probe: &[&str] = match agent.id {
             "claude_code" => &["auth", "status"],
             "codex" => &["login", "status"],

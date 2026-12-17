@@ -615,6 +615,13 @@ pub fn app_selection() -> Option<String> {
     APP_SELECTION.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// This computer's own name, as its org's server list and the account's
+/// devices name it: the Mac's ComputerName, the host name elsewhere.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn machine_name() -> String {
+    tokio::task::spawn_blocking(dray_proto::machine_name).await.unwrap_or_default()
+}
+
 /// Seconds since the last key or pointer input anywhere on this desktop. The
 /// break clock reads it because the browser pane is a native view whose input
 /// never reaches the webview's document. `None` where the OS cannot say:
@@ -818,8 +825,18 @@ fn island_done_dir() -> Option<std::path::PathBuf> {
 /// are read back rather than kept here, and `captureTaken` is the island's
 /// alone: the chord it could not register.
 #[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
-const ISLAND_PREFS: [&str; 6] =
-    ["island.placement", "island.mode", "island.transcript", "island.tap", "island.captureKey", "island.captureTaken"];
+const ISLAND_PREFS: [&str; 10] = [
+    "island.placement",
+    "island.mode",
+    "island.transcript",
+    "island.tap",
+    "island.captureKey",
+    "island.captureTaken",
+    "island.hold",
+    "island.voice",
+    "island.bubbles",
+    "island.phononVoice",
+];
 
 fn island_pref_valid(name: &str, value: &str) -> bool {
     match name {
@@ -827,6 +844,10 @@ fn island_pref_valid(name: &str, value: &str) -> bool {
         "island.mode" => matches!(value, "compact" | "expanded"),
         "island.transcript" => matches!(value, "shown" | "hidden"),
         "island.tap" => matches!(value, "single" | "double"),
+        // Labs, the Mac island's alone.
+        "island.hold" | "island.voice" | "island.bubbles" => matches!(value, "on" | "off"),
+        // A voice file's name in Phonon's model folder, as the download writes them.
+        "island.phononVoice" => !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
         // A Carbon key code and modifier mask, or none.
         "island.captureKey" => {
             value == "none" || matches!(value.split_once(' '), Some((k, m)) if k.parse::<u32>().is_ok() && m.parse::<u32>().is_ok())
@@ -905,7 +926,134 @@ mod island_pref_tests {
         assert!(!island_pref_valid("island.mode", "voice"));
         assert!(!island_pref_valid("island.tap", "triple"));
         assert!(!island_pref_valid("island.key", "control"));
+        assert!(island_pref_valid("island.voice", "on"));
+        assert!(!island_pref_valid("island.bubbles", "true"));
+        assert!(island_pref_valid("island.phononVoice", "elodie-rose"));
+        assert!(!island_pref_valid("island.phononVoice", "../zoey"));
     }
+}
+
+/// Labs' Voice replies model: Phonon 31m, its English voices and the venv it
+/// runs in, under the island's cache, where `Voice.swift` looks for it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandVoiceModel {
+    /// `missing`, `downloading`, `ready` or `failed`.
+    state: &'static str,
+    /// Bytes written so far while downloading, and what a finished install holds.
+    done: u64,
+    total: u64,
+}
+
+/// 0 idle, 1 downloading, 2 the last try failed.
+static VOICE_DOWNLOAD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn voice_dir() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join("Library/Caches/DrayIsland/phonon"))
+}
+
+/// `.done` is written last, so a download cut off partway never reads as ready.
+fn voice_installed(dir: &Path) -> bool {
+    ["model/model.q8.gguf", ".venv/bin/python", ".done"].iter().all(|f| dir.join(f).exists())
+}
+
+/// Every byte under `dir`, partial downloads included.
+fn bytes_under(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => bytes_under(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn island_voice_model() -> IslandVoiceModel {
+    use std::sync::atomic::Ordering;
+    // A whole install measured on disk: the venv, the model and its voices.
+    const TOTAL: u64 = 118_000_000;
+    let at = |state, done| IslandVoiceModel { state, done, total: TOTAL };
+    let Some(dir) = voice_dir() else { return at("failed", 0) };
+    match VOICE_DOWNLOAD.load(Ordering::SeqCst) {
+        // Never full until `.done` lands, as the venv varies a little by version.
+        1 => at("downloading", bytes_under(&dir).min(TOTAL - TOTAL / 100)),
+        _ if voice_installed(&dir) => at("ready", TOTAL),
+        2 => at("failed", 0),
+        _ => at("missing", 0),
+    }
+}
+
+/// Deletes the voice model and turns Voice replies off, which has the island let go of it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn delete_island_voice_model() -> Result<(), String> {
+    if VOICE_DOWNLOAD.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+        return Err("the voice is still downloading".into());
+    }
+    let dir = voice_dir().ok_or("no home directory")?;
+    set_island_pref("island.voice".into(), "off".into()).await?;
+    tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("could not delete the voice: {err}")),
+        _ => Ok(()),
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+/// Fetches the model in the background, each piece skipped where already there:
+/// a venv with `ptts` through `uv`, the weights and the English voices. A login
+/// shell, for a `uv` on the reader's own `PATH`, else one fetched into the
+/// voice's own folder, which deleting it takes too; its output goes to the
+/// voice's own log. Phonon 31m and its voice catalog are Apache-2.0, where every
+/// other Phonon model is CC BY-NC; both pinned, so a voice's name always names the same voice.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn download_island_voice_model() -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let dir = voice_dir().ok_or("no home directory")?;
+    if VOICE_DOWNLOAD.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+        && VOICE_DOWNLOAD.compare_exchange(2, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+    {
+        return Ok(());
+    }
+    let log = dir.parent().map(|p| p.join("voice.log"));
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    tokio::spawn(async move {
+        let script = r#"set -e
+D="$HOME/Library/Caches/DrayIsland/phonon"
+mkdir -p "$D/model/voices"
+cd "$D"
+UV=$(command -v uv || true)
+if [ -z "$UV" ]; then
+  [ -x uv/uv ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$D/uv" sh
+  UV="$D/uv/uv"
+fi
+[ -x .venv/bin/python ] || "$UV" venv --python 3.12 .venv
+.venv/bin/python -c 'import ptts, numpy' 2>/dev/null || "$UV" pip install --python .venv/bin/python ptts==0.9.0 numpy
+get() { [ -f "$2" ] || { curl -fsSL -o "$2.part" "$1" && mv "$2.part" "$2"; }; }
+M=https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49
+for f in config.json tokenizer.json tokenizer.model default-voice.safetensors model.q8.gguf; do get "$M/$f" "model/$f"; done
+V=https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36
+curl -fsSL "$V/voices.jsonl" | .venv/bin/python -c 'import json, sys
+for v in map(json.loads, sys.stdin):
+    if v["locale"] in ("en-us", "en-gb"): print(v["filename"], v["name"].lower())' | while read -r f n; do get "$V/$f" "model/voices/$n.safetensors" || exit 1; done
+touch .done"#;
+        let mut cmd = tokio::process::Command::new("/bin/zsh");
+        cmd.args(["-lc", script]);
+        if let Some(f) = log.and_then(|l| std::fs::OpenOptions::new().create(true).append(true).open(l).ok()) {
+            if let Ok(err) = f.try_clone() {
+                cmd.stderr(err);
+            }
+            cmd.stdout(f);
+        }
+        let ok = cmd.status().await.is_ok_and(|s| s.success()) && voice_dir().is_some_and(|d| voice_installed(&d));
+        VOICE_DOWNLOAD.store(if ok { 0 } else { 2 }, Ordering::SeqCst);
+    });
+    Ok(())
 }
 
 /// Terminal.app, and never the terminal the reader picked in the panel beside
@@ -937,13 +1085,39 @@ const TERMINAL: &str = "/System/Applications/Utilities/Terminal.app";
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn open_login_terminal(harness: Harness, cwd: String) -> Result<(), String> {
     let binary = crate::binpath::agent_binary(harness).await;
-    let mut command = sh_quote(&binary.to_string_lossy());
-    for arg in harness.login_args() {
-        command.push(' ');
-        command.push_str(arg);
-    }
+    run_agent_in_terminal(&binary, &harness.login_args().join(" "), &cwd).await
+}
 
-    run_in_terminal(&command, &cwd).await
+/// Runs an agent's own command in a terminal: `bin` by its full path, with
+/// `PATH` as Dray hands the agent's own spawns, so an agent installed moments
+/// ago runs, and so does a runtime beside it (pi's Node). A terminal started
+/// from Dray otherwise has Dray's `PATH`, older than the install. On Windows a
+/// PowerShell console, so a sign-in needs no Git Bash.
+///
+/// `args` are words from a closed table, as [`run_in_terminal`] requires.
+pub(crate) async fn run_agent_in_terminal(bin: &Path, args: &str, cwd: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    return run_in_powershell(&agent_line(bin, args, cwd)).await;
+    #[cfg(not(windows))]
+    return run_in_terminal(&agent_line(bin, args, ""), cwd).await;
+}
+
+/// The line [`run_agent_in_terminal`] runs: PowerShell on Windows, which `cd`s
+/// itself, and `/bin/sh` elsewhere, whose terminal script does.
+pub(crate) fn agent_line(bin: &Path, args: &str, cwd: &str) -> String {
+    let path = crate::harness::agent_path(bin);
+    let line = if cfg!(windows) {
+        let enter = if cwd.is_empty() { String::new() } else { format!("Set-Location -LiteralPath {}; ", ps_quote(cwd)) };
+        format!("$env:Path = {}; {enter}& {} {args}", ps_quote(&path), ps_quote(&bin.to_string_lossy()))
+    } else {
+        format!("PATH={}; export PATH\n{} {args}", sh_quote(&path), sh_quote(&bin.to_string_lossy()))
+    };
+    line.trim_end().to_string()
+}
+
+/// Quotes one word for PowerShell: single quotes, a quote inside doubled.
+fn ps_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "''"))
 }
 
 /// A PowerShell line in a console window of its own, left open on its last
@@ -1036,6 +1210,28 @@ pub(crate) fn sh_quote(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terminal's line runs the agent by its full path and hands it the
+    /// `PATH` its spawns get, whatever `PATH` the terminal started with.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_line_runs_with_its_own_path() {
+        let dir = std::env::temp_dir().join(format!("dray-agent-line-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("agent");
+        std::fs::write(&bin, "#!/bin/sh\necho \"ran $1 with $PATH\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh").args(["-c", &agent_line(&bin, "login", "")]).env("PATH", "/nowhere").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.starts_with("ran login with "), "{said}");
+        assert!(said.contains(&*dir.to_string_lossy()), "{said}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ps_quote_doubles_a_quote() {
+        assert_eq!(ps_quote(r"C:\Users\o'neil\.pi\agent\bin\pi.cmd"), r"'C:\Users\o''neil\.pi\agent\bin\pi.cmd'");
+    }
 
     /// The quoted word is written into a file that gets executed, so a cwd
     /// holding a quote must stay one argument rather than becoming a command.

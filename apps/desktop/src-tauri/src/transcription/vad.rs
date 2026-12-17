@@ -34,6 +34,36 @@ pub(super) fn trim_silence(audio: Vec<f32>) -> Vec<f32> {
     kept
 }
 
+/// Longest stretch a model with no long-form support is handed in one run.
+/// Measured on Canary over a TTS clip: 60s of numbered sentences came back
+/// with 7 of 12, and 2 to 13 minutes with 1 to 4, the rest lost or repeated.
+pub(super) const WINDOW: usize = TARGET_RATE as usize * 30;
+/// How far back from a window's end the cut may land, at the quietest spot.
+const CUT_SEARCH: usize = TARGET_RATE as usize * 10;
+/// The span the quietest spot is judged over (100ms).
+const CUT_FRAME: usize = TARGET_RATE as usize / 10;
+
+/// Splits audio into runs of at most [`WINDOW`] samples, each cut at the
+/// quietest 100ms in the last [`CUT_SEARCH`] before its limit, so a word is
+/// seldom cut in two. Every sample lands in exactly one run, in order.
+pub(super) fn windows(audio: &[f32]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while audio.len() - start > WINDOW {
+        let from = start + WINDOW - CUT_SEARCH;
+        let energy = |at: usize| audio[at..at + CUT_FRAME].iter().map(|s| s * s).sum::<f32>();
+        let quietest = (from..=start + WINDOW - CUT_FRAME)
+            .step_by(CUT_FRAME / 2)
+            .min_by(|a, b| energy(*a).total_cmp(&energy(*b)))
+            .unwrap_or(from);
+        let cut = quietest + CUT_FRAME / 2;
+        out.push(start..cut);
+        start = cut;
+    }
+    out.push(start..audio.len());
+    out
+}
+
 /// The silence trim, fed a piece at a time, so the live decoder and the batch
 /// run cut the same audio: speech opens after [`VAD_ONSET`] voiced frames,
 /// [`VAD_PAD`] frames before it come along, and [`VAD_PAD`] after it close it.
@@ -145,6 +175,32 @@ mod tests {
         pieced.extend(gate.finish());
 
         assert_eq!(pieced, trim_silence(audio));
+    }
+
+    /// Eleven minutes of tone with a gap every 7s: every sample lands in one
+    /// window, in order, none past the limit, and each cut falls in a gap.
+    #[test]
+    fn windows_cover_everything_and_cut_in_the_quiet() {
+        let rate = TARGET_RATE as usize;
+        let audio: Vec<f32> = (0..rate * 660)
+            .map(|i| if i % (rate * 7) < rate * 6 { (i as f32 * 0.05).sin() * 0.5 } else { 0.0 })
+            .collect();
+
+        let runs = windows(&audio);
+
+        assert!(runs.len() >= 22, "{} windows", runs.len());
+        assert_eq!(runs.first().unwrap().start, 0);
+        assert_eq!(runs.last().unwrap().end, audio.len());
+        for pair in runs.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+            assert_eq!(audio[pair[0].end], 0.0, "cut at {} is not in a gap", pair[0].end);
+        }
+        assert!(runs.iter().all(|r| r.len() <= WINDOW));
+    }
+
+    #[test]
+    fn audio_inside_one_window_stays_whole() {
+        assert_eq!(windows(&vec![0.1; WINDOW]), vec![0..WINDOW]);
     }
 
     /// Nothing the detector calls speech is no reason to send nothing.

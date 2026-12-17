@@ -29,7 +29,7 @@ const SCHEMA = JSON.stringify({
       "@type": "SoftwareApplication",
       name: "Dray",
       url: SITE,
-      description: "A free, open-source agentic development environment (ADE) for every coding agent: Claude Code, Codex, Grok Build, pi, fx and OpenCode.",
+      description: "A free, open-source agentic development environment (ADE) for every coding agent: Claude Code, Codex, Grok Build, pi, fx, OpenCode and Antigravity.",
       applicationCategory: "DeveloperApplication",
       operatingSystem: "macOS, Windows, Linux, iOS, Android",
       downloadUrl: DOWNLOAD,

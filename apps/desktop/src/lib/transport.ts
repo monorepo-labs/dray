@@ -7,10 +7,11 @@
 // A browser names its server by the page's URL: `?token=…`, plus
 // `&server=ws://…` for anything but the default. That server is `local` there.
 
-import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type Event, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { channel } from "@/lib/channel";
+import { reportCallFailure } from "@/lib/scriptErrors";
 
 /// `"local"` for the in-process core, an id from `servers.json` for a remote one.
 export type ServerId = string;
@@ -121,6 +122,7 @@ const QUALIFIED = new Set([
   "clone_github_repo",
   "remove_project",
   "set_project_space",
+  "set_project_runs_on",
   "move_project",
   "retag_space",
   "list_session_index_items",
@@ -137,6 +139,7 @@ const QUALIFIED = new Set([
   "list_bots",
   "create_bot",
   "start_bot",
+  "import_bot",
 ]);
 
 /// Events whose payload names paths, and how to qualify it.
@@ -194,12 +197,14 @@ export const APP_COMMANDS = new Set([
   "reconnect_servers",
   "server_invoke",
   "server_cancel",
+  "terminal_events",
   "update_server",
   "restart_server_now",
   "servers_behind",
   "set_server_beta",
   "ignore_server_update",
   "check_server_update",
+  "latest_dray",
   "forward_port",
   "add_ssh_server",
   "cancel_add_server",
@@ -216,6 +221,7 @@ export const APP_COMMANDS = new Set([
   "note_merge_for_star",
   "star_dray",
   "upload_attachment",
+  "carry_bot",
   "resume_boat",
   "extend_boat",
   "cloud_info",
@@ -241,6 +247,15 @@ export const APP_COMMANDS = new Set([
   "browser_devtools",
   "browser_pick",
   "browser_snapshot",
+  "browser_profiles",
+  "browser_profile_create",
+  "browser_profile_rename",
+  "browser_profile_delete",
+  "browser_profile_per_task",
+  "browser_profile_pick",
+  "browser_profile_space",
+  "browser_profile_space_rename",
+  "browser_session_spaces",
   "chromium_status",
   "chromium_download",
   "chromium_remove",
@@ -256,13 +271,18 @@ export const APP_COMMANDS = new Set([
   "island_running",
   "set_app_selection",
   "idle_seconds",
+  "machine_name",
   "island_done",
   "island_prefs",
   "set_island_pref",
+  "island_voice_model",
+  "download_island_voice_model",
+  "delete_island_voice_model",
   "open_login_terminal",
   "run_agent_login",
   "update_agent_in_terminal",
   "install_agent_in_terminal",
+  "install_gh_in_terminal",
   "transcription_status",
   "download_transcription_model",
   "cancel_transcription_download",
@@ -275,6 +295,7 @@ export const APP_COMMANDS = new Set([
   "transcription_level",
   "stop_transcription",
   "retry_transcription",
+  "discard_recording",
   "cancel_transcription",
 ]);
 
@@ -298,12 +319,21 @@ export async function invoke<T>(cmd: string, args?: Rec, server?: ServerId, sign
   // A new session's first send routes by its cwd; this is where its id learns
   // its server.
   if (sessionId && unwrapped.server) noteSession(sessionId, unwrapped.server);
+  try {
+    return await routed<T>(cmd, unwrapped.args, target, signal);
+  } catch (error) {
+    reportCallFailure(cmd, unwrapped.args, target, error);
+    throw error;
+  }
+}
+
+async function routed<T>(cmd: string, args: Rec, target: ServerId, signal?: AbortSignal): Promise<T> {
   if (target === LOCAL) {
-    if (browser) return remoteInvoke<T>(browser, cmd, unwrapped.args, signal);
-    if (APP_COMMANDS.has(cmd)) return tauriInvoke<T>(cmd, unwrapped.args);
+    if (browser) return remoteInvoke<T>(browser, cmd, args, signal);
+    if (APP_COMMANDS.has(cmd)) return tauriInvoke<T>(cmd, args);
   }
   const ticket = signal ? `t${++nextTicket}` : undefined;
-  const call = tauriInvoke<unknown>("server_invoke", { server: target, cmd, args: unwrapped.args, ticket });
+  const call = tauriInvoke<unknown>("server_invoke", { server: target, cmd, args, ticket });
   const answer = await (signal && ticket ? abortable(call, signal, () => void tauriInvoke("server_cancel", { ticket }).catch(() => {})) : call);
   return (QUALIFIED.has(cmd) ? qualifyRecord(answer, target) : answer) as T;
 }
@@ -356,11 +386,23 @@ export function fileSrc(path: string): string {
 type Handler = (event: ServerEvent<unknown>) => void;
 const handlers = new Map<string, Set<Handler>>();
 let remoteEvents: Promise<UnlistenFn> | null = null;
+let terminalEvents: Promise<unknown> | null = null;
+
+/// Terminal events arrive on a channel of their own (servers.rs's
+/// `TERMINAL_EVENTS`), which carries a large chunk without making it a script.
+function openTerminalEvents(): Promise<unknown> {
+  const channel = new Channel<{ server: ServerId; event: string; payload: unknown }>();
+  channel.onmessage = (m) => deliver(m.event, m.payload, m.server);
+  return tauriInvoke("terminal_events", { channel });
+}
 
 function deliver(event: string, payload: unknown, server: ServerId): void {
   const set = handlers.get(event);
   if (!set) return;
-  if (server !== LOCAL && payload && typeof payload === "object") {
+  // A home terminal is opened inside a session from any machine, so it names
+  // the session without being where the session lives.
+  const homeShell = event === "terminal_started" && !!(payload as Rec | null)?.home;
+  if (server !== LOCAL && !homeShell && payload && typeof payload === "object") {
     const sessionId = (payload as Rec).sessionId;
     if (typeof sessionId === "string") noteSession(sessionId, server);
   }
@@ -379,6 +421,7 @@ export async function listen<T>(event: string, handler: ServerEventCallback<T>):
     // failed open retries on its own while a listener is registered.
     connect(browser).catch(() => {});
   } else {
+    if (event.startsWith("terminal_")) terminalEvents ??= openTerminalEvents();
     remoteEvents ??= tauriListen<{ server: ServerId; event: string; payload: unknown }>("server_event", ({ payload }) =>
       deliver(payload.event, payload.payload, payload.server),
     );
@@ -422,7 +465,7 @@ function connect(server: Remote): Promise<WebSocket> {
   socket ??= new Promise<WebSocket>((resolve, reject) => {
     const ws = new WebSocket(server.url);
     let admitted = false;
-    ws.onopen = () => ws.send(JSON.stringify({ v: PROTOCOL, token: server.token }));
+    ws.onopen = () => ws.send(JSON.stringify({ v: PROTOCOL, token: server.token, client: "web" }));
     ws.onmessage = ({ data }) => {
       const frame = JSON.parse(data);
       if (!admitted) {

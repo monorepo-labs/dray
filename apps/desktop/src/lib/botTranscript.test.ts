@@ -28,6 +28,8 @@ const user = (text: string, kickoff = false) =>
   ev({ type: "user_message", text, images: [], issues: [], baseline: null, queued: false, from: null, cwd: null, kickoff } as AgentEventPayload);
 const said = (text: string, subagent: string | null = null) =>
   ev({ type: "assistant_text", block: null, text } as AgentEventPayload, subagent);
+const done = () =>
+  ev({ type: "turn_completed", status: "success", stopReason: null, finalText: null, usage: null, durationMs: null } as unknown as AgentEventPayload);
 const call = (callId: string, command: string) =>
   ev({ type: "tool_call_started", callId, name: "Bash", input: { command } } as unknown as AgentEventPayload);
 const result = (callId: string, text: string, isError = false) =>
@@ -323,6 +325,26 @@ dray session new --project /Users/yogesh/Documents/ade --hidden --title "Bot pro
     expect(inReviewTurn([user("hi"), said("hello"), user("Review: x", true)])).toBe(true);
     expect(inReviewTurn([user("Review: x", true), said("…"), user("thanks")])).toBe(false);
     expect(inReviewTurn([user("start", true)])).toBe(false);
+    // A subagent's hand-back opens a turn with no prompt logged (#2239).
+    expect(inReviewTurn([user("Review: x", true), said("…"), done(), said("Subagent says: 42")])).toBe(false);
+  });
+
+  it("draws a reply in a turn a hand-back opened after a review's turn", () => {
+    const items = botItems([
+      user("Launch it"),
+      said("Started it."),
+      done(),
+      user("Review: Your task failed.", true),
+      said("Nothing to keep."),
+      done(),
+      said("Subagent says: 42"),
+      done(),
+    ]);
+    expect(items.map((i) => (i.kind === "assistant" && i.event.payload.type === "assistant_text" ? i.event.payload.text : i.kind))).toEqual([
+      "user",
+      "Started it.",
+      "Subagent says: 42",
+    ]);
   });
 
   it("names each lesson's kind, and a new or removed one as such", () => {

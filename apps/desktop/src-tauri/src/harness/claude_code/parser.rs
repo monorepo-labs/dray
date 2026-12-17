@@ -86,6 +86,10 @@ pub enum ClaudeCodeEvent {
     /// A scheduled command (`/loop`, `ScheduleWakeup`) starting or finishing.
     /// Its turn arrives as an ordinary `init` … `result`, so nothing reads this.
     CommandLifecycle,
+    /// The CLI's guess at the reader's next prompt, sent a second or two after
+    /// a turn's `result` when the child was spawned with `--prompt-suggestions`.
+    /// Not a turn event: it reaches clients as `prompt_suggestion`, never the log.
+    PromptSuggestion { suggestion: String },
     /// A line type this build doesn't model. Without it a new type failed the
     /// line whole, as `command_lifecycle` did.
     #[serde(other)]
@@ -101,6 +105,10 @@ pub enum ControlRequest {
     /// One JSON-RPC message for the SDK MCP server a bot is spawned with. See
     /// [no_reply](super::no_reply).
     McpMessage { message: Value },
+    /// An MCP server's `elicitation/create`, forwarded for the host to put to
+    /// the user. Answered with an elicitation result, never a permission
+    /// verdict: the CLI reads `action`, and a `behavior` reply is no answer.
+    Elicitation(ElicitationRequest),
     /// A subtype this build doesn't answer. Distinct from a parse failure: the
     /// line is understood well enough to know it needs a reply we can't give,
     /// which the read loop turns into an automatic denial so the turn proceeds.
@@ -145,6 +153,36 @@ pub struct PermissionRequest {
     /// Set when the call came from inside a subagent.
     #[serde(default)]
     pub agent_id: Option<String>,
+}
+
+/// An MCP server asking the user for input. Every field defaulted: a request
+/// that fails to parse can only be refused, and one Dray can read is one it
+/// may be able to draw.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ElicitationRequest {
+    #[serde(default)]
+    pub mcp_server_name: String,
+    /// The server's own sentence, the question itself.
+    #[serde(default)]
+    pub message: String,
+    /// `form` or `url`; absent means form, as in MCP.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub elicitation_id: Option<String>,
+    /// The JSON Schema of what a form asks for.
+    #[serde(default)]
+    pub requested_schema: Option<Value>,
+    /// From the server's `_meta['anthropic/permissionDisplay']`, as on
+    /// `can_use_tool`.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// The name the CLI gives its own question-asking tool. It arrives as an
@@ -573,6 +611,10 @@ pub enum ResultEvent {
     /// the prose the CLI emits alongside it as a `user` text block.
     ///
     /// [`Success`]: Self::Success
+    ///
+    /// `error_max_turns` is the same line with `terminal_reason: "max_turns"`
+    /// (captured in `max_turns.jsonl`); read as unrecognized, its reason was lost.
+    #[serde(alias = "error_max_turns")]
     ErrorDuringExecution {
         #[serde(default, deserialize_with = "crate::harness::null_as_default")]
         duration_ms: u64,
@@ -1295,6 +1337,37 @@ mod tests {
         ));
     }
 
+    /// An MCP server's elicitation, as v2.1.346 sends each kind: a confirmation,
+    /// a form with a field, a sign-in link. Was refused as `Unsupported` with a
+    /// permission verdict, which the CLI cannot read.
+    #[test]
+    fn parses_an_elicitation_request() {
+        let requests: Vec<ElicitationRequest> = include_str!("fixtures/elicitation.jsonl")
+            .lines()
+            .map(|line| match parse_line(line) {
+                Ok(ClaudeCodeEvent::ControlRequest {
+                    request: ControlRequest::Elicitation(request),
+                    ..
+                }) => request,
+                other => panic!("an elicitation parses as one: {other:?}"),
+            })
+            .collect();
+        let [confirm, form, url] = &requests[..] else {
+            panic!("three captures");
+        };
+
+        assert_eq!(confirm.mcp_server_name, "elicit-test");
+        assert_eq!(confirm.message, "Deploy build 812 to production?");
+        assert_eq!(confirm.mode.as_deref(), Some("form"));
+        assert_eq!(confirm.requested_schema.as_ref().unwrap()["properties"], serde_json::json!({}));
+
+        assert!(form.requested_schema.as_ref().unwrap()["properties"]["name"].is_object());
+
+        assert_eq!(url.mode.as_deref(), Some("url"));
+        assert_eq!(url.url.as_deref(), Some("https://example.com/oauth?state=abc"));
+        assert_eq!(url.elicitation_id.as_deref(), Some("el-signin-1"));
+    }
+
     /// Denial leaves no `permission_denied` line — the request was answered, so
     /// the refusal is the tool's own error result. That absence is the whole
     /// difference between a denial the user made and one the CLI made alone.
@@ -1313,6 +1386,18 @@ mod tests {
             event,
             ClaudeCodeEvent::System(SystemEvent::PermissionDenied { .. })
         )));
+    }
+
+    /// The suggestion lands after the turn's `result`, as its own line type.
+    #[test]
+    fn parses_prompt_suggestion_after_result() {
+        let events = parse_fixture(include_str!("fixtures/prompt_suggestion.jsonl"));
+
+        assert!(matches!(events[0], ClaudeCodeEvent::Result(_)));
+        assert!(matches!(
+            &events[1],
+            ClaudeCodeEvent::PromptSuggestion { suggestion } if suggestion == "add unit tests for is_prime"
+        ));
     }
 
     /// Every line of the capture parses as something modelled: the three

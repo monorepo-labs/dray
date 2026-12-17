@@ -21,6 +21,9 @@ pub mod grok;
 #[path = "opencode/opencode.rs"]
 pub mod opencode;
 
+#[path = "antigravity/antigravity.rs"]
+pub mod antigravity;
+
 pub mod rpc;
 
 pub mod acp;
@@ -101,7 +104,22 @@ fn first_of_its_kind(key: String) -> bool {
 
 #[cfg(test)]
 mod report_tests {
-    use super::{first_of_its_kind, wire_name};
+    use super::{first_of_its_kind, request_name, wire_name};
+
+    /// A refused request names its method on the report — the one thing the
+    /// first Codex report lacked. A pi dialog title or a serde message in that
+    /// slot does not leave the machine.
+    #[test]
+    fn a_refused_request_reports_its_method_alone() {
+        assert_eq!(
+            request_name("mcpServer/elicitation/request"),
+            Some(("method", "mcpServer/elicitation/request"))
+        );
+        assert_eq!(request_name("can_use_tool"), Some(("method", "can_use_tool")));
+        assert_eq!(request_name("Delete the branch?"), None);
+        assert_eq!(request_name("missing field `itemId` at line 1 column 80"), None);
+        assert_eq!(request_name(""), None);
+    }
 
     /// A method or subtype rides the report; a message, or any other stage's
     /// detail, never does.
@@ -137,10 +155,13 @@ fn wire_name<'a>(stage: &str, detail: &'a str) -> Option<(&'static str, &'a str)
         "unknown_subtype" => "subtype",
         _ => return None,
     };
-    let plain = !detail.is_empty()
-        && detail.len() <= 64
-        && detail.chars().all(|c| c.is_ascii_alphanumeric() || "_-/.$:".contains(c));
-    plain.then_some((field, detail))
+    is_wire_word(detail).then_some((field, detail))
+}
+
+fn is_wire_word(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= 64
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-/.$:".contains(c))
 }
 
 /// Logs a line this build could not use and files it for investigation, with
@@ -156,10 +177,47 @@ fn wire_name<'a>(stage: &str, detail: &'a str) -> Option<(&'static str, &'a str)
 /// embed the value it choked on. Neither leaves the machine — bar a `detail`
 /// that is a wire name, see [`wire_name`].
 pub async fn record_failure(harness: Harness, session_id: &str, stage: &str, detail: &str, line: &str) {
+    record(harness, session_id, stage, detail, line, wire_name(stage, detail)).await;
+}
+
+/// Files a request the CLI is blocked on that this build refused, as stage
+/// `unsupported_request`, with its method on the report — Claude Code's
+/// control-request subtype stands in for one. The urgent stage, and its report
+/// said nothing without the name. `why` is the local reason, often a serde
+/// message, and stays on the machine with the line.
+pub async fn record_unsupported_request(
+    harness: Harness,
+    session_id: &str,
+    method: &str,
+    why: &str,
+    line: &str,
+) {
+    let detail = match (method, why) {
+        (_, "") => method.to_string(),
+        ("", _) => why.to_string(),
+        _ if why == method => method.to_string(),
+        _ => format!("{method}: {why}"),
+    };
+    record(harness, session_id, "unsupported_request", &detail, line, request_name(method)).await;
+}
+
+/// The method an `unsupported_request` report may carry: the request's own
+/// name, held to the same identifier test as [`wire_name`].
+fn request_name(method: &str) -> Option<(&'static str, &str)> {
+    is_wire_word(method).then_some(("method", method))
+}
+
+async fn record(
+    harness: Harness,
+    session_id: &str,
+    stage: &str,
+    detail: &str,
+    line: &str,
+    named: Option<(&'static str, &str)>,
+) {
     let name = harness.wire_name();
     eprintln!("[{name} {stage} err] {detail}\n[{stage} err] raw line: {line}");
 
-    let named = wire_name(stage, detail);
     let key = match named {
         Some((_, wire)) => format!("{name}/{stage}/{wire}"),
         None => format!("{name}/{stage}"),
@@ -392,7 +450,8 @@ mod capability_tests {
     /// change on a harness whose wire cannot carry it.
     #[test]
     fn only_harnesses_with_an_effort_request_apply_it_in_place() {
-        const IN_PLACE: [Harness; 5] = [Harness::Codex, Harness::Fx, Harness::Grok, Harness::Pi, Harness::OpenCode];
+        const IN_PLACE: [Harness; 6] =
+            [Harness::Codex, Harness::Fx, Harness::Grok, Harness::Pi, Harness::OpenCode, Harness::Antigravity];
 
         for harness in Harness::ALL {
             assert_eq!(
@@ -564,6 +623,8 @@ pub enum Harness {
     /// make it `open_code` in the generated TS.
     #[serde(rename = "opencode")]
     OpenCode,
+    /// Google's Antigravity CLI, `agy`.
+    Antigravity,
     /// A harness some other build named and this one has never heard of, with
     /// its spelling kept so a round trip does not lose it.
     ///
@@ -618,13 +679,14 @@ impl Harness {
     /// [`Harness::Other`] is deliberately absent: it is a value read off disk,
     /// never one to pick, so a picker or an availability read built from this
     /// cannot offer it.
-    pub const ALL: [Harness; 6] = [
+    pub const ALL: [Harness; 7] = [
         Harness::ClaudeCode,
         Harness::Codex,
         Harness::Pi,
         Harness::Fx,
         Harness::Grok,
         Harness::OpenCode,
+        Harness::Antigravity,
     ];
 
     /// How the wire spells it — what `dray new --harness` takes and what an
@@ -646,6 +708,7 @@ impl Harness {
             Harness::Fx => "fx".to_string(),
             Harness::Grok => "grok".to_string(),
             Harness::OpenCode => "opencode".to_string(),
+            Harness::Antigravity => "antigravity".to_string(),
             Harness::Other(name) => name.to_string(),
         }
     }
@@ -758,6 +821,28 @@ pub struct Capabilities {
     /// nothing to carry it out.
     pub fork_needs_cli: bool,
 }
+
+/// OpenCode 2 on Windows. OpenCode publishes no `install.ps1` (404), but its
+/// `install` script does this same thing under Git Bash: the newest
+/// `@opencode/cli` binary package off npm's registry (`-baseline` for a CPU
+/// without AVX2), its `opencode.exe` into `~/.opencode/bin`, which `binpath`
+/// knows. The user `PATH` gets the folder too, for the reader's own
+/// terminals. Needs nothing but PowerShell and Windows' own `tar`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const OPENCODE_WINDOWS_INSTALL: &str = concat!(
+    "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';",
+    "$a=if($env:PROCESSOR_ARCHITECTURE -eq 'ARM64'){'arm64'}else{'x64'};",
+    "if($a -eq 'x64' -and -not (Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool IsProcessorFeaturePresent(int f);' -Name K -Namespace OpenCodeInstall -PassThru)::IsProcessorFeaturePresent(40)){$a='x64-baseline'};",
+    "$v=(Invoke-RestMethod https://registry.npmjs.org/@opencode/cli/latest).version;",
+    "$t=Join-Path $env:TEMP \"opencode-install-$v\";New-Item -ItemType Directory -Force $t|Out-Null;",
+    "Invoke-WebRequest \"https://registry.npmjs.org/@opencode/cli-windows-$a/-/cli-windows-$a-$v.tgz\" -OutFile \"$t\\cli.tgz\";",
+    "tar -xzf \"$t\\cli.tgz\" -C $t;if($LASTEXITCODE){throw 'could not unpack OpenCode'};",
+    "$d=Join-Path $HOME '.opencode\\bin';New-Item -ItemType Directory -Force $d|Out-Null;",
+    "Move-Item -Force \"$t\\package\\bin\\opencode.exe\" \"$d\\opencode.exe\";Remove-Item -Recurse -Force $t;",
+    "$p=[Environment]::GetEnvironmentVariable('Path','User');",
+    "if(\";$p;\" -notlike \"*;$d;*\"){$n=(@($d,$p)|Where-Object{$_}) -join ';';[Environment]::SetEnvironmentVariable('Path',$n,'User')};",
+    "Write-Output \"installed OpenCode $v\"",
+);
 
 impl Harness {
     /// The one table. Exhaustive, so a harness added later is asked every
@@ -898,6 +983,22 @@ impl Harness {
                 forkable: true,
                 fork_needs_cli: true,
             },
+            // ACP once more, through `agy acp`. `session/set_config_option`
+            // moves `model`, `thought_level` and `mode` on a live session,
+            // measured on 1.5.26. The stance is `mode` (default, auto, plan),
+            // except Bypass, which is `--dangerously-skip-permissions` at spawn:
+            // see `stance_in_place`. Forked by `session/fork` on the fork's
+            // first send, OpenCode's lazy route. No fast tier.
+            Harness::Antigravity => Capabilities {
+                creates_own_worktree: false,
+                applies_model_in_place: true,
+                applies_effort_in_place: true,
+                applies_permission_in_place: true,
+                fast_mode: FastMode::Unsupported,
+                expands_at_mentions: false,
+                forkable: true,
+                fork_needs_cli: true,
+            },
             // A session some other build wrote and this one cannot run. `false`
             // throughout: the row still draws, so the reader can see the session
             // is there and read its transcript, and `names_a_cli` is what stops
@@ -926,6 +1027,7 @@ impl Harness {
             // installer call it — `grok` alone is the chat assistant.
             Harness::Grok => "Grok Build",
             Harness::OpenCode => "OpenCode",
+            Harness::Antigravity => "Antigravity",
             // Its own spelling, the only thing known about it — and the honest
             // thing to put in a sentence, since the name a newer build wrote is
             // the one its reader will recognise.
@@ -946,6 +1048,13 @@ impl Harness {
     /// a second copy beside one the reader installed some other way.
     #[cfg(not(windows))]
     pub fn install_command(self) -> &'static str {
+        self.unix_install_command()
+    }
+
+    /// [`install_command`](Self::install_command) for a Mac or Linux machine,
+    /// whatever this one runs: a Boat sandbox is Linux even when the server
+    /// driving it is on Windows.
+    pub fn unix_install_command(self) -> &'static str {
         match self {
             Harness::ClaudeCode => "curl -fsSL https://claude.ai/install.sh | bash",
             Harness::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
@@ -959,6 +1068,8 @@ impl Harness {
             // OpenCode 2's. `/install` is OpenCode 1's and stays 1's. Both
             // install to `~/.opencode/bin`, which `binpath` knows.
             Harness::OpenCode => "curl -fsSL https://opencode.ai/v2/install | bash",
+            // Installs to `~/.local/bin/agy`, and agy updates itself from there.
+            Harness::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
             // Empty, because there is nothing to install: the CLI is not what
             // is missing, this build is. A command guessed from the name would
             // be the one thing worse than no command.
@@ -968,8 +1079,8 @@ impl Harness {
 
     /// On Windows, the PowerShell installer each vendor publishes beside its
     /// `install.sh`, which Git Bash cannot stand in for: Claude Code's refuses
-    /// MINGW. fx and OpenCode publish none (both 404), so they answer empty and
-    /// the reader is sent to [`docs_url`](Self::docs_url) instead.
+    /// MINGW. fx runs on macOS and Linux alone (its docs, and no Windows build
+    /// on releases.fx.sh), so it answers empty.
     #[cfg(windows)]
     pub fn install_command(self) -> &'static str {
         match self {
@@ -977,16 +1088,25 @@ impl Harness {
             Harness::Codex => "irm https://chatgpt.com/codex/install.ps1 | iex",
             Harness::Pi => "irm https://pi.dev/install.ps1 | iex",
             Harness::Grok => "irm https://x.ai/cli/install.ps1 | iex",
-            Harness::Fx | Harness::OpenCode | Harness::Other(_) => "",
+            Harness::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
+            Harness::OpenCode => OPENCODE_WINDOWS_INSTALL,
+            Harness::Fx | Harness::Other(_) => "",
         }
     }
 
+    /// Whether the CLI runs on this OS at all: fx has no Windows build.
+    pub fn runs_here(self) -> bool {
+        !(cfg!(windows) && self == Harness::Fx)
+    }
+
     /// "Install it with `…`", or the vendor's page where there is no command
-    /// to give, for a sentence that goes on to say what to do next.
+    /// to give, for a sentence that goes on to say what to do next. A command
+    /// too long to read in a sentence, OpenCode's on Windows, gives the page.
     pub fn install_advice(self) -> String {
         match (self.install_command(), self.docs_url()) {
             ("", "") => format!("Dray can't install {}", self.label()),
             ("", docs) => format!("Install it from {docs}"),
+            (command, docs) if command.len() > 100 && !docs.is_empty() => format!("Install it from {docs}"),
             (command, _) => format!("Install it with `{command}`"),
         }
     }
@@ -1003,6 +1123,7 @@ impl Harness {
             Harness::Fx => "https://fx.sh/docs/getting-started/installation",
             Harness::Grok => "https://docs.x.ai/build/quickstart",
             Harness::OpenCode => "https://opencode.ai/docs/",
+            Harness::Antigravity => "https://antigravity.google/docs/cli/overview",
             // Empty, so the notice draws no link rather than a wrong one: the
             // cure here is a newer Dray, not a CLI to install.
             Harness::Other(_) => "",
@@ -1033,6 +1154,9 @@ impl Harness {
             Harness::Grok => "grok login",
             // Asks which provider, then for its key or a browser sign-in.
             Harness::OpenCode => "opencode auth login",
+            // agy has no login subcommand: run bare, it signs in before anything
+            // else, and `/login` there switches account.
+            Harness::Antigravity => "agy",
             // Nothing to log in to, for the same reason there is nothing to
             // install: this build cannot name the CLI, let alone drive it.
             Harness::Other(_) => "",
@@ -1054,6 +1178,7 @@ impl Harness {
             Harness::Fx => &["login"],
             Harness::Grok => &["login"],
             Harness::OpenCode => &["auth", "login"],
+            Harness::Antigravity => &[],
             Harness::Other(_) => &[],
         }
     }
@@ -1077,6 +1202,7 @@ impl Harness {
             // Per provider too, and the command asks which. A working Codex
             // login says nothing about fx: it keeps its own store.
             Harness::Fx | Harness::OpenCode => Some("and pick the provider it asks for"),
+            Harness::Antigravity => Some("and sign in with Google"),
             Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::Other(_) => None,
         }
     }
@@ -1139,9 +1265,28 @@ mod prompt_tests {
             include_str!("grok/system_prompt.md"),
             include_str!("pi/system_prompt.md"),
             include_str!("opencode/system_prompt.md"),
+            include_str!("antigravity/system_prompt.md"),
         ] {
             assert!(prompt.contains("gh issue create --repo monorepo-labs/dray"));
             assert!(prompt.contains("https://github.com/monorepo-labs/dray/issues/new?title="));
+        }
+    }
+
+    /// A harness missing the line is an agent that never knows the user's
+    /// terminal tab is there to read.
+    #[test]
+    fn every_prompt_and_the_skill_name_the_terminal() {
+        for prompt in [
+            include_str!("claude_code/system_prompt.md"),
+            include_str!("codex/developer_instructions.md"),
+            include_str!("fx/system_prompt.md"),
+            include_str!("grok/system_prompt.md"),
+            include_str!("pi/system_prompt.md"),
+            include_str!("opencode/system_prompt.md"),
+            include_str!("antigravity/system_prompt.md"),
+            include_str!("../../../../cli/skill/SKILL.md"),
+        ] {
+            assert!(prompt.contains("dray terminal run"));
         }
     }
 }

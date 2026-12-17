@@ -34,6 +34,8 @@ export default function DictateControl({
   onCancel,
   onRetry,
   onReveal,
+  canAgain,
+  onAgain,
 }: {
   state: RecorderState;
   level: number;
@@ -46,6 +48,9 @@ export default function DictateControl({
   onCancel: () => void;
   onRetry: () => void;
   onReveal: () => void;
+  /// This draft's last recording that gave words is still kept.
+  canAgain: boolean;
+  onAgain: () => void;
 }) {
   if (state === "transcribing") {
     return (
@@ -151,6 +156,31 @@ export default function DictateControl({
       </TooltipContent>
     </Tooltip>
   );
+
+  // Words landed and their recording is kept until this draft is sent or
+  // emptied: ghost, since the words in the draft are the answer the reader
+  // most likely keeps.
+  if (!savedAudio && canAgain)
+    return (
+      <div className={cn("flex items-center gap-1", ROW_H)}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={onAgain}
+              aria-label="Transcribe the last recording again"
+              className="rounded-full text-muted-foreground"
+            >
+              <RotateCcw strokeWidth={2} />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top">Transcribe again</TooltipContent>
+        </Tooltip>
+        {mic}
+      </div>
+    );
 
   if (!savedAudio) return mic;
 

@@ -113,7 +113,7 @@ export default function UpdateRow({
           <TooltipTrigger asChild>{button}</TooltipTrigger>
           <TooltipContent side={iconOnly ? "right" : "top"}>
             {blocked
-              ? "Waiting for the running turn to finish."
+              ? "Waiting for the turn running on this machine to finish."
               : `Restart to update to v${status.version}`}
           </TooltipContent>
         </Tooltip>

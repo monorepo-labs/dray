@@ -10,6 +10,8 @@ enum SettingsPage: Hashable {
     case dictation
     case notifications
     case secrets
+    case sandboxes
+    case sandbox(String)
 }
 
 /// The one Settings screen: a card per server, then Add server, Dictation, Notifications, Vault
@@ -21,6 +23,7 @@ struct SettingsView: View {
     @AppStorage(Dictations.serverKey) private var dictationPick = ""
     @AppStorage(Push.allowKey) private var notify = true
     @AppStorage(LaunchBot.key) private var launchBot = ""
+    @Environment(Sandboxes.self) private var sandboxes
 
     init(focus: UUID?) { _path = State(initialValue: focus.map { [.server($0)] } ?? []) }
 
@@ -28,7 +31,7 @@ struct SettingsView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 28) {
-                    ServerCards(limit: 5)
+                    ServerCards(limit: 3)
 
                     RowGroup {
                         NavigationLink(value: SettingsPage.dictation) {
@@ -42,6 +45,10 @@ struct SettingsView: View {
                         RowDivider(inset: 48)
                         NavigationLink(value: SettingsPage.secrets) {
                             SettingsRow("Vault", icon: "lock")
+                        }
+                        RowDivider(inset: 48)
+                        NavigationLink(value: SettingsPage.sandboxes) {
+                            SettingsRow("Sandboxes", icon: "cloud", value: sandboxes.connected.isEmpty ? "Off" : sandboxes.connected.map(Sandbox.label).joined(separator: ", "))
                         }
                         if !store.allBots.isEmpty || !launchBot.isEmpty {
                             RowDivider(inset: 48)
@@ -85,9 +92,12 @@ struct SettingsView: View {
                 case .dictation: DictationSettings()
                 case .notifications: NotificationSettings()
                 case .secrets: SecretsSettings()
+                case .sandboxes: SandboxesSettings()
+                case .sandbox(let provider): SandboxProviderPage(provider: provider)
                 }
             }
             .task { await Releases.shared.refresh() }
+            .task { await sandboxes.readUnread() }
         }
     }
 
@@ -141,9 +151,12 @@ private struct ServerCards: View {
     var body: some View {
         // The full page leads with Add server; Settings keeps it under its few.
         let addCard = Button { adding = true } label: { AddServerCard(first: store.servers.isEmpty) }
+        // Connected first, each group in saved order, so the few shown are the live ones.
+        let live = { (s: Server) in store.serverState[s.id] == .connected }
+        let servers = store.servers.filter(live) + store.servers.filter { !live($0) }
         VStack(spacing: Theme.Space.s) {
             if limit == nil { addCard }
-            ForEach(store.servers.prefix(limit ?? .max)) { s in
+            ForEach(servers.prefix(limit ?? .max)) { s in
                 NavigationLink(value: SettingsPage.server(s.id)) { ServerCard(server: s) }
             }
             if let limit, store.servers.count > limit {
@@ -157,7 +170,7 @@ private struct ServerCards: View {
             if limit != nil { addCard }
         }
         .buttonStyle(RowButtonStyle())
-        .sheet(isPresented: $adding) { AddServerView(link: nil) }
+        .sheet(isPresented: $adding) { AddServerView(link: nil, scanFirst: true) }
     }
 }
 
@@ -589,30 +602,55 @@ struct ServerDetail: View {
     }
 }
 
-/// The newest stable releases on GitHub, read as the desktop's `servers.rs`
-/// reads them: `cli-v` tags for a `dray-serve`, `v` tags for Dray on a Mac.
+/// The newest stable releases, read as the desktop's `releases.rs` reads them:
+/// the stable manifests on GitHub Pages, `cli-stable.json` for a `dray-serve`
+/// and `stable.json` for Dray on a Mac. GitHub's releases API is the fallback
+/// for a manifest that failed, since it allows 60 reads an hour per address.
 @MainActor @Observable
 final class Releases {
     static let shared = Releases()
     private(set) var cli: String?
     private(set) var app: String?
-    @ObservationIgnored private var read: Date?
+    @ObservationIgnored private var next: Date?
 
-    /// At most hourly: unauthenticated, GitHub allows 60 reads an hour per address.
+    /// Hourly after a read, ten minutes after a failed one.
     func refresh() async {
-        if let read, read.timeIntervalSinceNow > -3600 { return }
+        if let next, next > .now { return }
+        async let appRead = Self.manifest("stable.json")
+        async let cliRead = Self.manifest("cli-stable.json")
+        var (a, c) = await (appRead, cliRead)
+        if a == nil || c == nil, let tags = await Self.apiTags() {
+            a = a ?? Self.newest(tags, "v")
+            c = c ?? Self.newest(tags, "cli-v")
+        }
+        next = .now.addingTimeInterval(a == nil || c == nil ? 600 : 3600)
+        if let a { app = a }
+        if let c { cli = c }
+    }
+
+    /// One manifest's `version`, or nil.
+    private nonisolated static func manifest(_ file: String) async -> String? {
+        struct Manifest: Decodable { let version: String }
+        let url = URL(string: "https://monorepo-labs.github.io/dray/\(file)")!
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(Manifest.self, from: data).version
+    }
+
+    private nonisolated static func apiTags() async -> [String]? {
         struct Release: Decodable { let tag_name: String }
         let url = URL(string: "https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100")!
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let list = try? JSONDecoder().decode([Release].self, from: data) else { return }
-        read = .now
-        func newest(_ prefix: String) -> String? {
-            list.map(\.tag_name).filter { $0.hasPrefix(prefix) && !$0.contains("-", after: prefix) }
-                .map { String($0.dropFirst(prefix.count)) }
-                .max { $0.compare($1, options: .numeric) == .orderedAscending }
-        }
-        cli = newest("cli-v")
-        app = newest("v")
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let list = try? JSONDecoder().decode([Release].self, from: data) else { return nil }
+        return list.map(\.tag_name)
+    }
+
+    /// The newest stable tag under `prefix`, without it.
+    private nonisolated static func newest(_ tags: [String], _ prefix: String) -> String? {
+        tags.filter { $0.hasPrefix(prefix) && !$0.contains("-", after: prefix) }
+            .map { String($0.dropFirst(prefix.count)) }
+            .max { $0.compare($1, options: .numeric) == .orderedAscending }
     }
 
     /// The release a server is behind, or nil: a local or dev build is never offered one.
@@ -641,7 +679,8 @@ private extension String {
 
 // MARK: Adding one
 
-/// Adds a server by its QR code, or by address and token typed or pasted.
+/// Adds a server by its QR code, or by address and token typed or pasted. `scanFirst`
+/// opens on the scanner, and cancelling it lands on the form.
 struct AddServerView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss

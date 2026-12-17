@@ -149,7 +149,7 @@ const serverInfo = (over: Partial<ServerInfo> & Pick<ServerInfo, "id" | "name">)
   release: null,
   beta: false,
   latest: null,
-  app: false, transcription: false, restarting: false, boat: null, cloud: false, cloudBot: false, via: null, kind: "linux",
+  app: false, transcription: false, restarting: false, terminalTabs: true, boat: null, cloud: false, cloudBot: false, via: null, viaMachine: null, kind: "linux",
   ...over,
 });
 
@@ -313,7 +313,7 @@ const option = (id: string, label: string, command: string | null, hint: string 
   hint,
 });
 /// `auth_options` in accounts.rs, with pi offering both ways on every provider.
-function authOptions(harness: Harness, provider: string | null): AuthOption[] {
+function authOptions(harness: Harness, provider: string | null, server: string): AuthOption[] {
   switch (harness) {
     case "claude_code":
       return [
@@ -322,7 +322,7 @@ function authOptions(harness: Harness, provider: string | null): AuthOption[] {
       ];
     case "codex":
       return [
-        option("chatgpt", "ChatGPT subscription", "codex login"),
+        option("chatgpt", "ChatGPT subscription", server === "local" ? "codex login" : "codex login --device-auth"),
         option("api_key", "OpenAI API key", null, "Billed per token. Replaces the ChatGPT sign-in until you sign in again."),
       ];
     case "pi":
@@ -364,7 +364,7 @@ async function core(cmd: string, a: Record<string, unknown>, server: string): Pr
         }),
       );
     case "agent_auth_options":
-      return authOptions(a.harness as Harness, (a.provider as string) ?? null);
+      return authOptions(a.harness as Harness, (a.provider as string) ?? null, server);
     case "add_agent_account":
       await pause(STEP);
       if (takeFail()) throw "That key was refused.";
@@ -945,6 +945,7 @@ function Demo() {
             projects={[]}
             spaces={[]}
             onSetProjectSpace={() => {}}
+            onSetProjectRunsOn={() => {}}
             onRemoveProject={() => {}}
             onCreateSpace={() => {}}
             onRenameSpace={() => {}}
@@ -964,6 +965,7 @@ function Demo() {
             updateChannel="stable"
             onUpdateChannelChange={() => {}}
             cwd={picked.scenario.cwd ?? "/Users/you/code/dray"}
+            onOpenChat={() => {}}
           />
           {picked.scenario.attach && (
             <AttachProjectDialog

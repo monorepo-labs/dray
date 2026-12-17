@@ -213,8 +213,11 @@ const LEVEL_MS = 50;
 export function useRecorder<T>({
   target,
   onText,
+  onReplace,
   onNeedsModel,
   onMessage,
+  readDraft,
+  onDraftWrite,
 }: {
   /// Where the words should land, read **at the moment recording starts**.
   ///
@@ -226,9 +229,15 @@ export function useRecorder<T>({
   /// draft, silently.
   target: T;
   onText: (text: string, target: T) => void;
+  /// Transcribe again's answer: `next` in place of the `old` words it gave.
+  onReplace: (old: string, next: string, target: T) => void;
   onNeedsModel: () => void;
   /// Something the reader has to be told. `null` clears it.
   onMessage: (message: string | null) => void;
+  /// A target's draft, and word of any draft changing: an emptied or sent
+  /// draft lets its kept recording go.
+  readDraft: (target: T) => string;
+  onDraftWrite: (listener: () => void) => () => void;
 }) {
   const [state, setState] = useState<RecorderState>("idle");
   /// Loudest sample in the last window, 0–1. Drives the bars.
@@ -237,12 +246,52 @@ export function useRecorder<T>({
   /// needs. Held here rather than sent out through `onMessage`, which takes a
   /// sentence and has nowhere to put a path.
   const [savedAudio, setSavedAudio] = useState<string | null>(null);
+  /// Each target's latest recording that gave words, and those words, until
+  /// its draft is sent or emptied: Transcribe again reads it, a newer one into
+  /// the same draft replaces it.
+  const [kept, setKept] = useState<ReadonlyMap<T, { path: string; words: string }>>(new Map());
+  const keptRef = useRef(kept);
 
   // The callbacks close over the composer's draft, which changes on every
   // keystroke; a ref keeps the returned functions stable so the button does not
   // re-register its handler as the reader types.
-  const handlers = useRef({ onText, onNeedsModel, onMessage });
-  handlers.current = { onText, onNeedsModel, onMessage };
+  const handlers = useRef({ onText, onReplace, onNeedsModel, onMessage, readDraft });
+  handlers.current = { onText, onReplace, onNeedsModel, onMessage, readDraft };
+
+  // Written through the ref and outside any updater, since React may run an
+  // updater twice and a delete in one would go out twice.
+  const setKeptNow = useCallback((next: ReadonlyMap<T, { path: string; words: string }>) => {
+    keptRef.current = next;
+    setKept(next);
+  }, []);
+  const keep = useCallback(
+    (at: T, path: string, words: string) => {
+      const before = keptRef.current.get(at);
+      if (before && before.path !== path) void invoke("discard_recording", { path: before.path }).catch(() => {});
+      setKeptNow(new Map(keptRef.current).set(at, { path, words }));
+    },
+    [setKeptNow],
+  );
+  const forget = useCallback(
+    (at: T) => {
+      const next = new Map(keptRef.current);
+      next.delete(at);
+      setKeptNow(next);
+    },
+    [setKeptNow],
+  );
+  // A draft sent, discarded or cleared has used its words: the recording goes.
+  useEffect(
+    () =>
+      onDraftWrite(() => {
+        for (const [at, last] of keptRef.current) {
+          if (handlers.current.readDraft(at).trim()) continue;
+          void invoke("discard_recording", { path: last.path }).catch(() => {});
+          forget(at);
+        }
+      }),
+    [onDraftWrite, forget],
+  );
 
   // The live value, so `start` can take a copy without depending on it.
   const liveTarget = useRef(target);
@@ -343,6 +392,13 @@ export function useRecorder<T>({
         setSavedAudio(null);
         handlers.current.onText(outcome.value, pinnedTarget.current);
         break;
+      case "textKept":
+        playDictationSound("stop");
+        setSavedAudio(null);
+        // Written before it is kept, so the write's own check sees no entry.
+        handlers.current.onText(outcome.value.text, pinnedTarget.current);
+        keep(pinnedTarget.current, outcome.value.audioPath, outcome.value.text.trim());
+        break;
       case "needsModel":
         // The audio is kept, so downloading a model and pressing Retry gets the
         // words already spoken rather than asking for them a second time.
@@ -376,7 +432,7 @@ export function useRecorder<T>({
         );
         break;
     }
-  }, []);
+  }, [keep]);
 
   const stop = useCallback(async () => {
     if (inFlight.current) return;
@@ -435,6 +491,54 @@ export function useRecorder<T>({
     }
   }, [apply, savedAudio]);
 
+  /// Reads a target's kept recording again, its new words in place of the
+  /// ones it gave. A run that cannot answer says so and leaves those words.
+  const again = useCallback(
+    async (at: T) => {
+      const last = keptRef.current.get(at);
+      if (inFlight.current || !last) return;
+      inFlight.current = true;
+      setState("transcribing");
+      handlers.current.onMessage(null);
+
+      try {
+        const outcome = await invoke<TranscribeOutcome>("retry_transcription", { path: last.path });
+        switch (outcome.kind) {
+          case "textKept":
+          case "text": {
+            const words = (outcome.kind === "text" ? outcome.value : outcome.value.text).trim();
+            playDictationSound("stop");
+            handlers.current.onReplace(last.words, words, at);
+            if (outcome.kind === "textKept") keep(at, outcome.value.audioPath, words);
+            else forget(at);
+            break;
+          }
+          case "empty":
+            // An empty answer deletes the file, so there is nothing left to read again.
+            forget(at);
+            handlers.current.onMessage("No words heard this time. The words from before stay.");
+            break;
+          case "needsModel":
+            handlers.current.onNeedsModel();
+            break;
+          case "noAudio":
+            break;
+          case "failed":
+            handlers.current.onMessage(`Transcription failed: ${outcome.value.message}`);
+            break;
+        }
+      } catch (e) {
+        console.error("transcribing again failed", e);
+        forget(at);
+        handlers.current.onMessage(String(e));
+      } finally {
+        setState("idle");
+        inFlight.current = false;
+      }
+    },
+    [keep, forget],
+  );
+
   /// Throws the recording away. The words are the point of the press, so
   /// cancelling has to be a separate control from stopping — not a second
   /// meaning for the same one.
@@ -460,5 +564,5 @@ export function useRecorder<T>({
     return Promise.resolve();
   }, [state, start, stop]);
 
-  return { state, level, toggle, start, stop, cancel, retry, savedAudio };
+  return { state, level, toggle, start, stop, cancel, retry, savedAudio, again, kept };
 }

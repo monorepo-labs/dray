@@ -83,10 +83,16 @@ struct AgentPick: Hashable {
 enum Picks {
     /// `DEFAULT_MODEL_FOR`. Empty is "let the harness decide", which pi and fx
     /// answer from their own settings.
-    static let defaultModel = ["claude_code": "opus", "codex": "gpt-6.2-sol", "pi": "", "fx": "", "grok": "grok-4.7"]
+    static let defaultModel = [
+        "claude_code": "opus", "codex": "gpt-6.2-sol", "pi": "", "fx": "", "grok": "grok-4.7",
+        "opencode": "", "antigravity": "gemini-4-hydrogen",
+    ]
     static let defaultEffort = "high"
     /// `AGENT_LABELS`.
-    static let agentLabels = ["claude_code": "Claude Code", "codex": "Codex", "pi": "pi", "fx": "fx", "grok": "Grok"]
+    static let agentLabels = [
+        "claude_code": "Claude Code", "codex": "Codex", "pi": "pi", "fx": "fx", "grok": "Grok",
+        "opencode": "OpenCode", "antigravity": "Antigravity",
+    ]
     static let effortLabels = ["low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra High", "max": "Max", "ultra": "Ultra"]
     static let stances = [("bypassPermissions", "Bypass permissions"), ("manual", "Ask every time"), ("plan", "Plan"), ("auto", "Auto")]
 
@@ -96,6 +102,8 @@ enum Picks {
         "pi": [],
         "fx": ["manual", "auto", "bypassPermissions"],
         "grok": ["manual", "auto", "bypassPermissions"],
+        "opencode": ["manual", "auto", "plan", "bypassPermissions"],
+        "antigravity": ["manual", "auto", "plan", "bypassPermissions"],
     ]
 
     static func honours(_ harness: String, _ mode: String) -> Bool {
@@ -113,6 +121,8 @@ enum Picks {
         switch harness {
         case "fx", "codex": return mode == "plan" ? "manual" : "auto"
         case "grok": return mode == "plan" ? "manual" : "bypassPermissions"
+        // `dontAsk` is the only stance either misses, and the server runs it as Auto.
+        case "opencode", "antigravity": return "auto"
         default: return "bypassPermissions"
         }
     }
@@ -128,6 +138,7 @@ enum Picks {
     private static let live: [String: Set<String>] = [
         "claude_code": ["model", "stance", "fast"], "grok": ["model", "effort", "fast"],
         "pi": ["model", "effort"], "fx": ["model", "effort", "stance", "fast"], "codex": [],
+        "opencode": ["model", "effort"], "antigravity": ["model", "effort"],
     ]
 
     static func lockedMidTurn(_ harness: String, _ control: String, _ busy: Bool) -> Bool {

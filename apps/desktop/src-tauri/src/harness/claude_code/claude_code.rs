@@ -1,5 +1,5 @@
 use crate::events::ApprovalPolicy;
-use crate::harness::{claude_code, read_stderr, record_failure, Harness::ClaudeCode};
+use crate::harness::{claude_code, read_stderr, record_failure, record_unsupported_request, Harness::ClaudeCode};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker};
 use crate::store::next_seq_by_session_id;
@@ -20,6 +20,7 @@ pub mod control;
 pub mod mapper;
 pub mod models;
 pub mod no_reply;
+pub mod nudge;
 pub mod permissions;
 pub mod warm;
 use permissions::PendingPermissions;
@@ -79,7 +80,7 @@ pub async fn init(
     let system_prompt = system_prompt(session_id, session_cwd).await;
     let bot = crate::bots::bot_at(session_cwd).await.is_some();
     let launch = Launch { model, effort, permission_mode, fast, bot };
-    let mut command = launch.command().await;
+    let (mut command, suggests) = launch.command().await;
     command.args(["--append-system-prompt", &system_prompt]);
 
     // A session started on a spare runs under the spare's id, and a fork not
@@ -120,7 +121,7 @@ pub async fn init(
         .spawn()
         .context("couldn't start claude")?;
     let (stdin, stdout) = take_pipes(&mut child)?;
-    let launched = Launched { model: model.id.clone(), effort, permission_mode, fast };
+    let launched = Launched { model: model.id.clone(), effort, permission_mode, fast, suggests };
     attach(child, stdin, stdout, session_id, session_cwd, launched, app).await
 }
 
@@ -140,8 +141,9 @@ pub(crate) struct Launch<'a> {
 }
 
 impl Launch<'_> {
-    /// The command with every flag and variable that does not name a session.
-    pub(crate) async fn command(&self) -> tokio::process::Command {
+    /// The command with every flag and variable that does not name a session,
+    /// and whether it asks for prompt suggestions.
+    pub(crate) async fn command(&self) -> (tokio::process::Command, bool) {
         let mut args = vec![
             "-p",
             "--input-format",
@@ -200,17 +202,18 @@ impl Launch<'_> {
         let mut command = crate::binpath::command(&bin);
         command.args(args);
 
+        // Off means not asked at all: each suggestion is a model call.
+        let suggests = suggestions_wanted(&bin).await;
+        if suggests {
+            command.arg("--prompt-suggestions");
+        }
+
         // Which app the agent's own `dray` calls reach. Set because dev and release
         // builds listen on different sockets and the CLI's default names the
         // release one — without this a dev session's agent would file its work into
         // the release app's sidebar.
         if let Some(endpoint) = crate::orchestration::child_endpoint() {
             command.env("DRAY_ENDPOINT", endpoint);
-        }
-        // On Dray Cloud, the login the reader signed Cloud into.
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        if let Some(token) = crate::cloud_machine::claude_token().await {
-            command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
         }
         if self.bot {
             command.env(no_reply::TERMINAL_TOOLS_ENV, no_reply::TOOL_NAMES);
@@ -221,8 +224,27 @@ impl Launch<'_> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        command
+        (command, suggests)
     }
+}
+
+/// Whether a child spawned now should be asked for prompt suggestions: the
+/// switch is on and this `claude` takes the flag.
+pub(crate) async fn suggestions_wanted(bin: &std::path::Path) -> bool {
+    crate::settings::read().await.prompt_suggestions && crate::binpath::claude_suggests(bin).await
+}
+
+/// The sessions whose live child was spawned asking for suggestions.
+static SUGGESTING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether `session_id`'s child asks for suggestions while the switch says
+/// otherwise, or the other way round. Read by `send_msg`, which replaces it at
+/// the next idle send: v2.1.332 acks `set_prompt_suggestions_paused` and keeps
+/// asking, so a child spawned asking asks until it is replaced.
+pub async fn suggestions_stale(session_id: &str) -> bool {
+    let asks = SUGGESTING.lock().unwrap_or_else(|e| e.into_inner()).contains(session_id);
+    asks != suggestions_wanted(&crate::binpath::claude().await).await
 }
 
 /// What a child was started on, recorded on its [`Session`].
@@ -231,6 +253,7 @@ pub(crate) struct Launched {
     pub effort: Option<Effort>,
     pub permission_mode: ApprovalPolicy,
     pub fast: bool,
+    pub suggests: bool,
 }
 
 /// Stdin and stdout off a fresh child, with stderr already being drained.
@@ -258,6 +281,13 @@ pub(crate) async fn attach(
     app: &Sink,
 ) -> Result<Session> {
     let stdin = Arc::new(Mutex::new(stdin));
+    {
+        let mut asking = SUGGESTING.lock().unwrap_or_else(|e| e.into_inner());
+        match launched.suggests {
+            true => asking.insert(session_id.to_string()),
+            false => asking.remove(session_id),
+        };
+    }
 
     let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
     let stdout_status = status.clone();
@@ -378,9 +408,11 @@ async fn read_stdout(
                 // blocked on. Refused by its id alone, the same answer an
                 // unmodelled subtype gets below, or the turn hangs.
                 if let Some(request_id) = permissions::unparsed_request_id(&line) {
-                    record_failure(ClaudeCode, session_id, "unsupported_request", &why, &line).await;
-                    let denial = permissions::auto_deny_response(
+                    let subtype = permissions::request_subtype(&line);
+                    record_unsupported_request(ClaudeCode, session_id, &subtype, &why, &line).await;
+                    let denial = permissions::refusal(
                         &request_id,
+                        &subtype,
                         "This client could not read that request.",
                     );
                     if let Err(err) = crate::session::write_line(&stdin, &denial).await {
@@ -429,16 +461,36 @@ async fn read_stdout(
             request: parser::ControlRequest::Unsupported,
         } = &claude_event
         {
-            record_failure(ClaudeCode, session_id, "unsupported_request", "unanswerable", &line).await;
+            let subtype = permissions::request_subtype(&line);
+            record_unsupported_request(ClaudeCode, session_id, &subtype, "unanswerable", &line).await;
 
-            let denial = permissions::auto_deny_response(
+            let denial = permissions::refusal(
                 request_id,
+                &subtype,
                 "This client cannot answer that request.",
             );
             if let Err(err) = crate::session::write_line(&stdin, &denial).await {
                 eprintln!("[claude auto-deny err] {err}");
             }
             continue;
+        }
+
+        // An elicitation with no card — a form with fields, a sign-in link —
+        // is declined in its own shape, and filed so we learn who asks. One
+        // with a card goes on to the mapper.
+        if let ClaudeCodeEvent::ControlRequest {
+            request_id,
+            request: parser::ControlRequest::Elicitation(elicitation),
+        } = &claude_event
+        {
+            if let Some(why) = permissions::elicitation_unanswerable(elicitation) {
+                record_unsupported_request(ClaudeCode, session_id, "elicitation", &why, &line).await;
+                let decline = permissions::refusal(request_id, "elicitation", "");
+                if let Err(err) = crate::session::write_line(&stdin, &decline).await {
+                    eprintln!("[claude elicitation decline err] {err}");
+                }
+                continue;
+            }
         }
 
         // Parsed, but only by a catch-all — the line is a subtype this build
@@ -452,6 +504,18 @@ async fn read_stdout(
         };
         if let (Some(detail), false) = (unmodeled, filed) {
             record_failure(ClaudeCode, session_id, "unknown_subtype", detail, &line).await;
+        }
+
+        if let ClaudeCodeEvent::PromptSuggestion { suggestion } = &claude_event {
+            // A prompt sent while it was on its way already opened the next
+            // turn, and this guess was about the one before it.
+            if !status.lock().await.turn_in_flight()
+                && !suggestion.trim().is_empty()
+                && crate::settings::read().await.prompt_suggestions
+            {
+                crate::session::publish_suggestion(session_id, suggestion.trim(), app);
+            }
+            continue;
         }
 
         if is_notice_only_result(&claude_event) && status.lock().await.prompt_waiting() {

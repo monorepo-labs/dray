@@ -51,10 +51,13 @@ export function LinuxMenu({
   className,
   from = "hero",
   icon = <LinuxGlyph className="-mt-0.5 size-4" />,
+  tags = true,
 }: {
   className: string;
   from?: LinuxFrom;
   icon?: React.ReactNode;
+  /// The release-stage tag on each format; off where a page names no stage.
+  tags?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -109,7 +112,7 @@ export function LinuxMenu({
                 <div>
                   <p className={`flex items-center gap-2 text-[15px] font-medium ${TEXT}`}>
                     {f.name}
-                    <BetaTag className={BETA} />
+                    {tags && <BetaTag className={BETA} />}
                   </p>
                   <p className={`text-[12px] leading-4 ${MUTED}`}>{f.target}</p>
                 </div>

@@ -161,6 +161,7 @@ mod tests {
                 }),
                 cwd: None,
                 kickoff,
+                reply_to: None,
             },
         );
         event.id = id.into();

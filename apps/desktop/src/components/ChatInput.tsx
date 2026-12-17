@@ -7,6 +7,8 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { ReplyStrip } from "@/components/chat/Replies";
+import { clearReply, useReply } from "@/lib/replyTarget";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { CornerDownLeft, Paperclip, X } from "lucide-react";
 import SendButton from "@/components/composer/SendButton";
@@ -19,6 +21,7 @@ import RichInput from "@/components/composer/RichInput";
 import SessionMentionMenu from "@/components/composer/SessionMentionMenu";
 import SlashCommandMenu from "@/components/composer/SlashCommandMenu";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import {
   addAttachmentPaths,
   attachmentKey,
@@ -43,6 +46,7 @@ import { applyIssue, cutRange, insertIssue, issueSpan, rememberIssueTitle } from
 import { slugKey } from "@/lib/pr";
 import { chordFromKey, sameChord } from "@/lib/shortcuts";
 import { filterPrs, prEmptyNote, prIdentifier } from "@/lib/prMention";
+import { usePromptSuggestion } from "@/lib/promptSuggestions";
 import { placeSegments } from "@/lib/richText";
 import { LOCAL, serverOfPath } from "@/lib/transport";
 import { forget, keepUploading, MAX_UPLOAD_BYTES } from "@/lib/uploads";
@@ -64,8 +68,11 @@ import {
   applyCommand,
   filterCommands,
   groupCommands,
+  inlineCommands,
+  inlineNames,
   parseSlashCommand,
-  slashQuery,
+  slashSpan,
+  usedInline,
 } from "@/lib/slash";
 import { cn } from "@/lib/utils";
 import { prewarmDictating, prewarmTyped } from "@/lib/prewarm";
@@ -73,6 +80,7 @@ import type {
   Attachment,
   Bot,
   FileMatch,
+  Harness,
   QueuedMessage,
   SessionIndexItem,
   SlashCommand,
@@ -92,6 +100,9 @@ type ChatInputProps = {
   /// Whether that probe is still out. The picker draws "this agent publishes no
   /// slash commands" on an empty list, which is only true once it has answered.
   commandsLoading?: boolean;
+  /// The agent the prompt goes to, which decides whether a `/` past the start
+  /// of the message opens the picker at all ([inlineCommands]).
+  harness?: Harness;
   /// Where the `@` picker searches for files. The session's own directory, so a
   /// worktree session mentions paths inside its tree — the CLI resolves `@path`
   /// against the directory it was spawned in, and those are the same one.
@@ -162,6 +173,11 @@ type ChatInputProps = {
   /// Beside the new-task composer's send hint: how to save the text as a
   /// draft, or that the draft on screen saves itself.
   draftHint?: ReactNode;
+  /// Where the picked machine stands with a project it lacks, under the
+  /// new-task composer in place of the send hint.
+  machineLine?: ReactNode;
+  /// That machine can't get the project, so nothing sends until it can.
+  machineBlocked?: boolean;
   /// Why sending is held, or `null`. Blocks like `notice` but is no failure:
   /// the agent's CLI is updating, and a session should start on the new one.
   held?: string | null;
@@ -238,6 +254,9 @@ const WORDMARK_MASK = {
   WebkitMaskPosition: "left",
 } as const;
 
+// One array for "none passed", so the memos keyed on `commands` hold.
+const NO_COMMANDS: SlashCommand[] = [];
+
 /// What the `/` picker says instead of nothing. Names no agent: it is drawn for
 /// fx, which publishes none at all, and for a Codex session with no skills
 /// installed, and the reader's question — is this list empty or is the app
@@ -253,8 +272,9 @@ const NO_BOTS_NOTE = "No other bots";
 
 export default function ChatInput({
   onSend,
-  commands = [],
+  commands = NO_COMMANDS,
   commandsLoading = false,
+  harness,
   cwd = null,
   issuesConnected = false,
   issueTrackers = { linear: false, github: false },
@@ -273,6 +293,8 @@ export default function ChatInput({
   agentUpdate,
   draftHint,
   held = null,
+  machineLine,
+  machineBlocked = false,
   modelTakesImages = true,
   handoff,
   busy = false,
@@ -286,6 +308,12 @@ export default function ChatInput({
   onRemoveWorktree,
 }: ChatInputProps) {
   const [message, setMessage] = useDraft(sessionId);
+  // What a Reply button put here, sent with the next message.
+  const reply = useReply(isNewTask ? null : sessionId);
+  const suggestion = usePromptSuggestion(isNewTask ? null : sessionId);
+  // Drawn in the placeholder's place while the box is empty, so typing anything
+  // replaces it. A split view's target line wins: it says where a send lands.
+  const ghost = message === "" && !target ? suggestion : null;
   const editorRef = useRef<HTMLDivElement | null>(null);
   const controlsRef = useRef<HTMLDivElement | null>(null);
   // Past one line the text takes the card's whole width and the controls drop
@@ -372,18 +400,27 @@ export default function ChatInput({
   // with the harness, then what was installed. Once there is a query it is
   // searching, and headers would hide matches behind section chrome, so the
   // ranked list is drawn flat.
-  const query = slashQuery(message, caret);
+  const slash = slashSpan(message, caret);
+  const query = slash?.query ?? null;
+  // What comes before is what decides, not the offset: the send trims, so a
+  // `/` after only blank lines still reaches the agent as a leading command.
+  const midText = slash !== null && message.slice(0, slash.start).trim() !== "";
+  const inlineSet = useMemo(() => inlineNames(commands, harness), [commands, harness]);
+  const offered = useMemo(
+    () => (midText ? inlineCommands(commands, harness) : commands),
+    [midText, commands, harness],
+  );
   const groups = useMemo(() => {
     if (query === null) return [];
-    if (query === "") return groupCommands(commands, recent);
+    if (query === "") return groupCommands(offered, recent);
 
-    const matches = filterCommands(commands, query);
+    const matches = filterCommands(offered, query, midText);
     return matches.length ? [{ label: null, items: matches }] : [];
-  }, [commands, query, recent]);
+  }, [offered, query, recent, midText]);
 
   // The two pickers are mutually exclusive without needing to be arbitrated:
-  // the caret sits in exactly one token, and a token opening with `/` at
-  // position zero is not one opening with `@`. Kept as two independent reads so
+  // the caret sits in exactly one token, and a token opening with `/` is not
+  // one opening with `@`. Kept as two independent reads so
   // neither has to know the other exists.
   const mention = mentionSpan(message, caret);
   // No index at all in a bot's chat, which would only watch its notes.
@@ -395,7 +432,7 @@ export default function ChatInput({
 
   // The third of the same shape, and mutually exclusive with the other two for
   // the same reason: the caret sits in exactly one token, and a token opening
-  // with `#` is neither one opening with `@` nor a command at position zero.
+  // with `#` is neither one opening with `@` nor one opening with `/`.
   const issue = issueSpan(message, caret);
   // The pick is read here rather than passed down: it is a module store every
   // issue surface subscribes to, so the chips in this menu's own header move
@@ -512,7 +549,8 @@ export default function ChatInput({
   // as fx having no commands. Waits on the probe, and on there being a
   // directory to probe in — with no project attached the honest answer is
   // "nobody has been asked" rather than "there are none".
-  const noCommands = query !== null && cwd !== null && !commandsLoading && commands.length === 0;
+  const noCommands =
+    query !== null && !midText && cwd !== null && !commandsLoading && commands.length === 0;
   // The `#` picker's own version of that, and it has to be counted here for the
   // same reason: a tracker with nothing to list answers no rows, no loading and
   // a sentence — so a menu opened on rows alone never opened at all, taking its
@@ -545,9 +583,15 @@ export default function ChatInput({
       setDismissed(false);
     }
   }, [query, mentionQuery, issueQuery, sessionQuery, mentionKind]);
+  // A message can hold several commands, so an Escape on one must not shut the
+  // picker for the next one the caret moves into.
+  const slashStart = slash?.start ?? null;
+  useEffect(() => setDismissed(false), [slashStart]);
 
   const pickCommand = (command: SlashCommand) => {
-    const next = applyCommand(message, command.name);
+    if (!slash) return;
+
+    const next = applyCommand(message, slash, command.name);
     setMessage(next.text);
     setCaret(next.caret);
     editorRef.current?.focus();
@@ -783,7 +827,7 @@ export default function ChatInput({
   // A notice does gate it. Backend refuses the same send anyway, so this is not
   // the guard — it is what stops the reader finding that out by writing a
   // prompt and pressing a button that was never going to work.
-  const canSend = !notice && !held && (message.trim().length > 0 || attachments.length > 0);
+  const canSend = !notice && !held && !machineBlocked && (message.trim().length > 0 || attachments.length > 0);
 
   /// Dictation and Send, drawn in exactly one of two places.
   ///
@@ -825,7 +869,7 @@ export default function ChatInput({
     // Enter has its own path into here, so the disabled button is not the
     // guard — without this, the one route that never touches the button still
     // sends.
-    if (notice || held) return;
+    if (notice || held || machineBlocked) return;
 
     const trimmed = message.trim();
     // An attachment on its own is a real prompt — dropping a screenshot and
@@ -839,6 +883,7 @@ export default function ChatInput({
     // typed by hand counts the same as one picked.
     const command = parseSlashCommand(trimmed);
     if (command) recordCommand(command.name);
+    for (const name of usedInline(trimmed, inlineSet)) recordCommand(name);
 
     onSend(trimmed, attachments);
     setMessage("");
@@ -1029,6 +1074,7 @@ export default function ChatInput({
                 onPick={pickSession}
                 onHover={setActiveIndex}
                 bare={isNewTask}
+                faces={!!bots}
               />
             ) : (
               <SlashCommandMenu
@@ -1063,6 +1109,19 @@ export default function ChatInput({
               <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-2xl border-2 border-muted-foreground/25 bg-background/70 text-ui text-muted-foreground">
                 <Paperclip className="size-3.5" strokeWidth={2} />
                 Drop to attach
+              </div>
+            )}
+
+            {/* What this message answers, above everything it will carry. */}
+            {reply && (
+              <div className="px-2 pt-2">
+                <ReplyStrip
+                  reply={reply}
+                  onCancel={() => {
+                    clearReply(sessionId);
+                    editorRef.current?.focus();
+                  }}
+                />
               </div>
             )}
 
@@ -1109,6 +1168,7 @@ export default function ChatInput({
                     registerComposer(el);
                   }}
                   value={message}
+                  inlineCommands={inlineSet}
                   caret={caret}
                   onChange={(next, at) => {
                     setMessage(next);
@@ -1131,7 +1191,8 @@ export default function ChatInput({
                   // session is what the index, the CLI and this file call the
                   // same thing.
                   placeholder={
-                    !isNewTask && target
+                    ghost ??
+                    (!isNewTask && target
                       ? target
                       : [
                           isNewTask ? "Describe a task." : "Follow-up.",
@@ -1141,7 +1202,7 @@ export default function ChatInput({
                           issuesConnected && (issueTrackers.github ? "#issues and PRs." : "#issues."),
                         ]
                           .filter(Boolean)
-                          .join(" ")
+                          .join(" "))
                   }
                   onKeyDown={(e) => {
                     // Enter is the composer's on its own and with Shift, and
@@ -1201,6 +1262,17 @@ export default function ChatInput({
                       }
                     }
 
+                    // Tab or → takes the ghost in as the draft. Bare keys only:
+                    // ⇧Tab is `model.next`.
+                    const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+                    if (ghost && bare && (e.key === "Tab" || e.key === "ArrowRight") && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      setMessage(ghost);
+                      setCaret(ghost.length);
+                      noteTyping(sessionId);
+                      return;
+                    }
+
                     // Esc is not read here — it is the document listener's, so it
                     // works with the composer unfocused too.
 
@@ -1248,8 +1320,22 @@ export default function ChatInput({
                       setCaret(at.start + 1);
                     }
                   }}
-                  className={cn("py-1 text-prompt", isNewTask ? "px-0" : "px-1")}
+                  // The ghost draws over the box below rather than as its own
+                  // placeholder, which as a pseudo-element can hold no keycap.
+                  className={cn("py-1 text-prompt", isNewTask ? "px-0" : "px-1", ghost && "before:content-none")}
                 />
+                {ghost && (
+                  <div
+                    aria-hidden
+                    className={cn(
+                      "pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 py-1 text-prompt",
+                      isNewTask ? "px-0" : "px-1",
+                    )}
+                  >
+                    <span className="truncate text-muted-foreground">{ghost}</span>
+                    <Kbd>Tab</Kbd>
+                  </div>
+                )}
               </div>
 
               {controls}
@@ -1271,8 +1357,8 @@ export default function ChatInput({
           // above it.
           !menuOpen && (
             <div className="flex items-center justify-between gap-3 pt-2">
-              <div className="flex shrink-0 items-center gap-1 text-ui text-muted-foreground/60">
-                {held ?? (
+              <div className={cn("flex items-center gap-1 text-ui text-muted-foreground/60", machineLine && !held ? "min-w-0" : "shrink-0")}>
+                {held ?? machineLine ?? (
                   <>
                     Press <CornerDownLeft className="size-3" strokeWidth={2} /> to send
                     {draftHint && <span className="flex items-center gap-1">· {draftHint}</span>}

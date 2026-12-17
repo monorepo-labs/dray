@@ -401,7 +401,7 @@ function MarkdownImage(props: React.ComponentProps<"img"> & { node?: unknown }) 
   const slot = useMessageMedia(inRow && ready && !failed ? { src, name: alt || "image" } : null);
   // A failed load goes back to Streamdown too, which says the image is unavailable.
   if (!slot || !inRow || !ready || failed) return <DefaultImage {...props} />;
-  return <GalleryPicture src={src} alt={alt} slot={slot} onError={() => setFailed(true)} />;
+  return <GalleryPicture src={src} alt={alt} slot={slot} lazy onError={() => setFailed(true)} />;
 }
 
 function DocPathSpan(props: React.ComponentProps<typeof FilePathSpan>) {

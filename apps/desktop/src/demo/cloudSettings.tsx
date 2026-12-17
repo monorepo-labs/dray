@@ -117,14 +117,12 @@ const projects: Project[] = [
   { path: "/home/alex/pennant-docs", name: "pennant-docs", space: null, lastSelected: "", remote: "github.com/pennant-hq/pennant-docs" },
 ] as Project[];
 
-const CLAUDE = { hint: "x9Qa", createdAt: "2026-11-20T10:00:00Z", expiresAt: "2027-11-20T10:00:00Z" };
-let claude: typeof CLAUDE | null = new URLSearchParams(location.search).has("signedout") ? null : CLAUDE;
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 mockIPC(async (cmd, args) => {
   const call = cmd === "server_invoke" ? (args as { cmd: string; args: Record<string, unknown> }) : { cmd, args: args as Record<string, unknown> };
-  if (call.cmd === "detect_cloud_setup") {
+  if (call.cmd === "detect_cloud_setup" || call.cmd === "detect_cloud_setup_github") {
     return {
       runtime: "Node 22.19 · pnpm 10.4",
       install: "pnpm install --frozen-lockfile",
@@ -134,21 +132,11 @@ mockIPC(async (cmd, args) => {
     };
   }
   if (call.cmd.startsWith("list_")) return [];
-  // Claude's row: signed in until Sign out, and a sign-in that takes any code but "bad".
-  if (call.cmd === "cloud_claude_login_start") return (await wait(400), { url: "https://claude.com/cai/oauth/authorize?code=true" });
-  if (call.cmd === "cloud_claude_login_cancel") return null;
-  if (call.cmd === "cloud_claude_sign_out") return ((claude = null), null);
-  if (call.cmd === "cloud_claude_login_finish") {
-    await wait(600);
-    if ((call.args as { code: string }).code === "bad") throw "OAuth error: Invalid code";
-    claude = CLAUDE;
-    return null;
-  }
   if (call.cmd === "transcription_status") return { downloads: [], installed: [], devices: [] };
   if (call.cmd !== "cloud_api") return null;
   const { method, path } = call.args as { method: string; path: string; body: unknown };
   await wait(150);
-  if (path === "") return { orgs: [org, acme], accounts: { github: "alex-rivera", claude, manage: "https://drayhq.com/app/account" } };
+  if (path === "") return { orgs: [org, acme], accounts: { github: "alex-rivera", manage: "https://drayhq.com/app/account" } };
   const slug = path.split("/").slice(3, 5).join("/");
   const config = (configs[slug] ??= {
     slug,
@@ -209,6 +197,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
           projects={projects}
           spaces={[]}
           onSetProjectSpace={noop}
+          onSetProjectRunsOn={noop}
           onRemoveProject={noop}
           onCreateSpace={noop}
           onRenameSpace={noop}
@@ -228,6 +217,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
           updateChannel={"stable" as never}
           onUpdateChannelChange={noop}
           cwd=""
+          onOpenChat={() => {}}
         />
       )}
       <DemoThemeBar />

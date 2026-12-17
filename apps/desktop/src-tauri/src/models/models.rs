@@ -158,6 +158,8 @@ pub fn default_model_for(harness: Harness) -> Option<ModelId> {
         // `grok::models::default_model` would, the guard Codex's default
         // takes, and has no caller.
         Harness::Grok => Some(ModelId::new("grok-4.7")),
+        // On every Antigravity plan, Free included, per Google's models page.
+        Harness::Antigravity => Some(ModelId::new("gemini-4-hydrogen")),
         // No list to default out of, and nothing will spawn for it anyway, so
         // there is no model to name — the same `None` pi takes, for a different
         // reason.
@@ -473,7 +475,7 @@ pub fn models_for(harness: Harness) -> Vec<Model> {
     match harness {
         Harness::ClaudeCode => claude_models(),
         Harness::Codex => codex_models(),
-        Harness::Pi | Harness::Fx | Harness::Grok | Harness::OpenCode => Vec::new(),
+        Harness::Pi | Harness::Fx | Harness::Grok | Harness::OpenCode | Harness::Antigravity => Vec::new(),
         // Empty rather than a guess: this build cannot say what that harness
         // runs, and offering Claude's list would let a picker set a model the
         // session's own agent has never heard of.
@@ -501,7 +503,7 @@ pub fn runs_on(id: &ModelId, harness: Harness) -> bool {
     match harness {
         Harness::ClaudeCode => claude_code_models::find(id).is_some(),
         Harness::Codex => every_codex_model().iter().any(|m| &m.id == id),
-        Harness::Pi | Harness::Grok | Harness::OpenCode => find_model(id).is_none(),
+        Harness::Pi | Harness::Grok | Harness::OpenCode | Harness::Antigravity => find_model(id).is_none(),
         // fx's codex provider names its models by Codex's wire ids, and the
         // GPT-6 rows above are keyed by theirs. A row whose id *is* its wire id
         // is therefore no other harness's alias, and reading it as one refused
@@ -550,6 +552,8 @@ pub fn id_for_arg(alias: &str, harness: Harness) -> Option<ModelId> {
 
     let id = match harness {
         Harness::Pi | Harness::Fx | Harness::Grok | Harness::OpenCode => ModelId::new(alias),
+        // A per-level slug (`gemini-4-hydrogen-low`) names the model alone.
+        Harness::Antigravity => ModelId::new(crate::harness::antigravity::models::split_level(alias).0),
         _ => claude_code_models::known()
             .into_iter()
             .chain(every_codex_model())

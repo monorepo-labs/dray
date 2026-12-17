@@ -1,18 +1,14 @@
 import SwiftUI
 
-/// The desktop's `SHAPES` and `HUES` (botAvatar.ts), in its order.
-private let botShapes = ["round", "organic", "boxy", "capsule", "nub", "cloud", "hexagon", "sun", "triangle"]
-private let botHues: [(name: String, hue: Double)] = [
-    ("Red", 25), ("Orange", 50), ("Amber", 80), ("Green", 145), ("Teal", 185), ("Blue", 250), ("Purple", 295), ("Pink", 340),
-]
 /// `DEFAULT_AVATAR`: where a bot made before there was a pick starts.
-private let defaultAvatar = BotAvatar(shape: "cloud", hue: 250)
+private let defaultAvatar = BotAvatar.standard
 
 /// The desktop's New bot / Edit bot dialog: a face, a name, a shape and a
 /// colour, with the agent and model it runs on. A new bot also picks its machine
 /// and starts its chat on them, the bot speaking first. Editing says where it
 /// runs; its agent and model go with the chat's next message, as the desktop's
-/// bot composer has them, another agent moving the chat to a new session.
+/// bot composer has them, another agent moving the chat to a new session. Its
+/// stance is picked here alone (#1846): the chat's dock draws none.
 struct BotSheet: View {
     @Environment(Store.self) private var store
     @Environment(NewTask.self) private var task
@@ -35,13 +31,17 @@ struct BotSheet: View {
     /// The machine `agents` was read from.
     @State private var agentsOf: UUID?
     @State private var models: [Model] = []
+    /// A new bot opens on Auto whatever the dock holds; an edit on its chat's.
+    @State private var stance = "auto"
+    /// The stance an edit opened on, so Save sends one only when the reader moved it.
+    @State private var openedStance: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Theme.Space.xl) {
                     // A fixed seed, so the faces differ by shape and colour alone, as on the desktop.
-                    BotFace(seed: "new-bot", avatar: avatar, size: 96)
+                    BotFace(seed: "new-bot", avatar: avatar, size: 96, state: .alive, pace: 0)
                     TextField("Name your bot", text: $name)
                         .font(Theme.Font.headline)
                         .multilineTextAlignment(.center)
@@ -52,6 +52,7 @@ struct BotSheet: View {
                     shapes
                     colours
                     agentPicks
+                    stancePick
                     place
                     if let error {
                         Text(sentence(error)).font(Theme.Font.subhead).foregroundStyle(Theme.destructive)
@@ -85,6 +86,10 @@ struct BotSheet: View {
             harness = pick?.harness ?? task.harness
             modelId = pick?.model ?? task.modelId
             guard let editing else { return }
+            if let item = chat(of: editing).flatMap({ store.items[$0] }) {
+                stance = item.permissionMode
+                openedStance = stance
+            }
             name = editing.bot.name
             avatar = editing.bot.avatar ?? defaultAvatar
         }
@@ -115,6 +120,21 @@ struct BotSheet: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Absent for an edit of a bot with no chat, whose stance has nowhere to be kept yet.
+    @ViewBuilder private var stancePick: some View {
+        if Picks.offersStances(harness) && (editing == nil || openedStance != nil) {
+            PickSection(nil) {
+                PickCard {
+                    PickMenu("Permissions", value: Picks.stances.first { $0.0 == Picks.stanceFor(harness, stance) }?.1 ?? "") {
+                        Picker("Permissions", selection: Binding(get: { Picks.stanceFor(harness, stance) }, set: { stance = $0 })) {
+                            ForEach(Picks.stances.filter { Picks.honours(harness, $0.0) }, id: \.0) { Text($0.1).tag($0.0) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// When an edit's pick lands: with the next message, another agent moving the chat.
@@ -153,31 +173,36 @@ struct BotSheet: View {
 
     private var shapes: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: Theme.Space.s) {
-            ForEach(botShapes, id: \.self) { shape in
-                Button { avatar = BotAvatar(shape: shape, hue: avatar.hue) } label: {
-                    BotFace(seed: "new-bot", avatar: BotAvatar(shape: shape, hue: avatar.hue), size: 36)
+            ForEach(BotAvatar.shapes, id: \.self) { shape in
+                let picked = avatar.shapeName == shape
+                let face = BotAvatar(shape: shape, hue: avatar.hue, colour: avatar.colour)
+                Button { avatar = face } label: {
+                    BotFace(seed: "new-bot", avatar: face, size: 36)
                         .frame(width: 52, height: 52)
-                        .overlay(Circle().strokeBorder(Theme.text.opacity(avatar.shape == shape ? 0.6 : 0), lineWidth: 2))
+                        .overlay(Circle().strokeBorder(Theme.text.opacity(picked ? 0.6 : 0), lineWidth: 2))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(shape)
-                .accessibilityAddTraits(avatar.shape == shape ? .isSelected : [])
+                .accessibilityAddTraits(picked ? .isSelected : [])
             }
         }
     }
 
     private var colours: some View {
-        HStack(spacing: 10) {
-            ForEach(botHues, id: \.hue) { c in
-                Button { avatar = BotAvatar(shape: avatar.shape, hue: c.hue) } label: {
-                    Circle().fill(swatch(c.hue)).frame(width: 28, height: 28)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: Theme.Space.s) {
+            ForEach(BotAvatar.colours, id: \.name) { c in
+                let picked = avatar.named == c
+                Button { avatar = avatar.with(c) } label: {
+                    Circle().fill(swatch(c)).frame(width: 28, height: 28)
+                        // White needs an edge on a white sheet.
+                        .overlay(Circle().strokeBorder(.black.opacity(0.12), lineWidth: 1))
                         .padding(3)
-                        .overlay(Circle().strokeBorder(Theme.text.opacity(avatar.hue == c.hue ? 0.7 : 0), lineWidth: 2))
+                        .overlay(Circle().strokeBorder(Theme.text.opacity(picked ? 0.7 : 0), lineWidth: 2))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(c.name)
-                .accessibilityAddTraits(avatar.hue == c.hue ? .isSelected : [])
+                .accessibilityLabel(c.label)
+                .accessibilityAddTraits(picked ? .isSelected : [])
             }
         }
     }
@@ -227,7 +252,11 @@ struct BotSheet: View {
         defer { busy = false }
         do {
             if let editing {
-                let _: Bot = try await store.call(at, "edit_bot", ["id": .string(editing.bot.id), "name": .string(name), "avatar": avatar.json])
+                var args: [String: JSON] = ["id": .string(editing.bot.id), "name": .string(name), "avatar": avatar.json]
+                if let openedStance, Picks.stanceFor(harness, stance) != Picks.stanceFor(harness, openedStance) {
+                    args["permissionMode"] = .string(Picks.stanceFor(harness, stance))
+                }
+                let _: Bot = try await store.call(at, "edit_bot", args)
                 if let key = chat(of: editing), let item = store.items[key] {
                     let pick = AgentPick(harness: harness, model: modelId)
                     store.unsent[key] = pick == AgentPick(harness: item.harness, model: item.model) ? nil : pick
@@ -288,7 +317,7 @@ struct BotSheet: View {
         }
     }
 
-    /// The picked agent and model; effort, fast mode and stance as the dock has them, where they apply.
+    /// The picked agent, model and stance; effort and fast mode as the dock has them, where they apply.
     private func startArgs(_ bot: Bot) -> [String: JSON] {
         let model = models.first { $0.id == modelId }
         let asDock = harness == task.harness && modelId == task.modelId
@@ -297,26 +326,24 @@ struct BotSheet: View {
             "harness": .string(harness),
             "model": .string(modelId),
             "effort": JSON(model.flatMap { Picks.usableEffort($0, asDock ? task.effort : nil) }),
-            "permissionMode": .string(Picks.stanceFor(harness, task.stance)),
+            "permissionMode": .string(Picks.stanceFor(harness, stance)),
             "fast": .bool(asDock && task.fast && Picks.offersFast(harness, model)),
         ]
     }
 }
 
 extension BotAvatar {
-    var json: JSON { .object(["shape": .string(shape), "hue": .number(hue)]) }
+    var json: JSON {
+        var o: [String: JSON] = ["shape": .string(shape), "hue": .number(hue)]
+        if let colour { o["colour"] = .string(colour) }
+        return .object(o)
+    }
 }
 
-/// `swatch()`: `oklch(0.68 0.16 hue)`, a picked face's own colour.
-private func swatch(_ hue: Double) -> Color {
-    let h = hue * .pi / 180
-    let (l, a, b) = (0.68, 0.16 * cos(h), 0.16 * sin(h))
-    let l_ = pow(l + 0.3963377774 * a + 0.2158037573 * b, 3)
-    let m_ = pow(l - 0.1055613458 * a - 0.0638541728 * b, 3)
-    let s_ = pow(l - 0.0894841775 * a - 1.2914855480 * b, 3)
-    // Linear sRGB; Color's .sRGBLinear space applies the transfer curve itself.
-    let r = 4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_
-    let g = -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_
-    let bl = -0.0041960863 * l_ - 0.7034186147 * m_ + 1.7076147010 * s_
-    return Color(.sRGBLinear, red: max(0, min(1, r)), green: max(0, min(1, g)), blue: max(0, min(1, bl)))
+/// `swatchBackground`: a colour in the faces' own gloss.
+private func swatch(_ c: BotAvatar.Colour) -> RadialGradient {
+    let s = BotFace.stops(BotAvatar.standard.with(c), dark: false)
+    // CSS's `circle at 32% 24%` reaches the far corner, 1.02 of the side away.
+    return RadialGradient(stops: [.init(color: s[0], location: 0), .init(color: s[1], location: 0.55), .init(color: s[2], location: 1)],
+                          center: UnitPoint(x: 0.32, y: 0.24), startRadius: 0, endRadius: 28 * 1.02)
 }

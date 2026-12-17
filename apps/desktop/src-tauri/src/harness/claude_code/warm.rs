@@ -32,6 +32,7 @@ pub struct Parked {
     child: Child,
     stdin: ChildStdin,
     stdout: ChildStdout,
+    suggests: bool,
 }
 
 impl Parked {
@@ -52,7 +53,7 @@ impl Parked {
 pub async fn park(picks: &Picks, alias: &str) -> Result<Parked> {
     let model = picks.model.as_ref().context("a Claude Code spare needs a model")?;
     let launch = Launch { model, effort: picks.effort, permission_mode: picks.permission_mode, fast: picks.fast, bot: false };
-    let mut command = launch.command().await;
+    let (mut command, suggests) = launch.command().await;
     let id = uuid::Uuid::new_v4().to_string();
     // What a thread with no parent outside a bot's folder is given, which is
     // the only thread a spare is offered to.
@@ -64,14 +65,14 @@ pub async fn park(picks: &Picks, alias: &str) -> Result<Parked> {
         .spawn()
         .context("couldn't start a spare claude")?;
     let (stdin, stdout) = take_pipes(&mut child)?;
-    Ok(Parked { picks: picks.clone(), id, child, stdin, stdout })
+    Ok(Parked { picks: picks.clone(), id, child, stdin, stdout, suggests })
 }
 
 /// Makes `parked` `session_id`'s and starts reading it as that session. Its
 /// `DRAY_SESSION_ID` goes ahead of the prompt on the same pipe, which the CLI
 /// reads in order, so no tool the first turn runs sees the placeholder.
 pub async fn start(parked: Parked, session_id: &str, app: &Sink) -> Result<Session> {
-    let Parked { picks, child, mut stdin, stdout, .. } = parked;
+    let Parked { picks, child, mut stdin, stdout, suggests, .. } = parked;
     let env = BTreeMap::from([("DRAY_SESSION_ID".to_string(), session_id.to_string())]);
     let settings = FlagSettings { fast_mode: picks.fast, env: Some(env) };
     let mut line = serde_json::to_string(&ControlLine::new(ControlRequest::ApplyFlagSettings { settings }))?;
@@ -80,6 +81,6 @@ pub async fn start(parked: Parked, session_id: &str, app: &Sink) -> Result<Sessi
     stdin.flush().await?;
     let model = picks.model.as_ref().context("a Claude Code spare needs a model")?;
     let launched =
-        Launched { model: model.id.clone(), effort: picks.effort, permission_mode: picks.permission_mode, fast: picks.fast };
+        Launched { model: model.id.clone(), effort: picks.effort, permission_mode: picks.permission_mode, fast: picks.fast, suggests };
     attach(child, stdin, stdout, session_id, &picks.cwd, launched, app).await
 }

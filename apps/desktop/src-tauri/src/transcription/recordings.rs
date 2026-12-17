@@ -95,6 +95,21 @@ pub async fn read(path: &Path) -> Result<Vec<f32>> {
     decode(&bytes)
 }
 
+/// Deletes a kept recording the frontend names, once the draft its words went
+/// to is sent or emptied. Refuses anything but a file directly in [`dir`],
+/// canonicalized for [`read`]'s reason; one already gone is no error.
+pub async fn discard_named(path: &Path) -> Result<()> {
+    let home = crate::platform::canonicalize(dir().await?).await?;
+    let Ok(real) = crate::platform::canonicalize(path).await else {
+        return Ok(());
+    };
+    if real.parent() != Some(home.as_path()) || !fs::metadata(&real).await.is_ok_and(|m| m.is_file()) {
+        bail!("{} is not a saved recording", path.display());
+    }
+    discard(&real).await;
+    Ok(())
+}
+
 /// Throws a recording away. Best effort: a file that will not delete is worth
 /// no error, since the work it was insurance for has already succeeded.
 pub async fn discard(path: &Path) {
@@ -226,6 +241,22 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frontend names the file, so only a recording here goes: one
+    /// elsewhere is refused and left, and one already gone is no error.
+    #[tokio::test]
+    async fn discard_named_deletes_only_recordings() {
+        let kept = save(&[0.1; 100]).await.unwrap();
+        discard_named(&kept).await.unwrap();
+        assert!(!kept.exists());
+        discard_named(&kept).await.unwrap();
+
+        let elsewhere = std::env::temp_dir().join(format!("{}.wav", Uuid::now_v7()));
+        std::fs::write(&elsewhere, encode(&[0.1; 4])).unwrap();
+        assert!(discard_named(&elsewhere).await.is_err());
+        assert!(elsewhere.exists());
+        std::fs::remove_file(elsewhere).ok();
+    }
 
     #[test]
     fn round_trips_within_quantization() {

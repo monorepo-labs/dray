@@ -62,12 +62,44 @@ function Install-Dray {
     return $false
   }
 
-  # Every `cli-v*` tag from the releases API, never `/releases/latest/`: the
-  # app and the CLI publish into one repo, so that URL belongs to whichever
-  # went out last. Compared rather than taken in API order, which is not
-  # version order. A beta tag carries a `-` after the version.
+  # The tag a channel's manifest names, or $null: install.sh's `manifest_tag`.
+  # release-cli.yml writes cli-stable.json and cli-beta.json on GitHub Pages,
+  # which has no rate limit, and the app's update check reads the same files.
+  function Get-ManifestTag([string]$name) {
+    try { (Invoke-RestMethod -UseBasicParsing "https://monorepo-labs.github.io/dray/cli-$name.json").tag } catch { $null }
+  }
+
+  # GH_TOKEN, GITHUB_TOKEN or gh's login, for the API fallback: 5000 reads an
+  # hour a user rather than 60 an address.
+  function Get-GitHubToken {
+    if ($env:GH_TOKEN) { return $env:GH_TOKEN }
+    if ($env:GITHUB_TOKEN) { return $env:GITHUB_TOKEN }
+    # In a try: PowerShell 5.1 under "Stop" throws on a native command's stderr.
+    try {
+      if (Get-Command gh -ErrorAction SilentlyContinue) {
+        $t = & gh auth token 2>$null
+        if (-not $LASTEXITCODE -and $t) { return "$t".Trim() }
+      }
+    } catch {}
+    return $null
+  }
+
+  # The channel's manifest, else every `cli-v*` tag from the releases API,
+  # never `/releases/latest/`: the app and the CLI publish into one repo, so
+  # that URL belongs to whichever went out last. Compared rather than taken in
+  # API order, which is not version order. A beta tag carries a `-` after the
+  # version.
   function Resolve-Version {
-    $releases = Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$repo/releases?per_page=100"
+    $best = Get-ManifestTag "stable"
+    if ($channel -eq "beta") {
+      $beta = Get-ManifestTag "beta"
+      if ($beta -and (-not $best -or (Test-Newer $beta $best))) { $best = $beta }
+    }
+    if ($best) { return $best }
+    $headers = @{}
+    $token = Get-GitHubToken
+    if ($token) { $headers.Authorization = "Bearer $token" }
+    $releases = Invoke-RestMethod -UseBasicParsing -Headers $headers "https://api.github.com/repos/$repo/releases?per_page=100"
     $tags = $releases | ForEach-Object { $_.tag_name } | Where-Object { $_ -like "cli-v*" }
     if ($channel -ne "beta") { $tags = $tags | Where-Object { $_ -notmatch '^cli-v[^-]*-' } }
     $best = $null

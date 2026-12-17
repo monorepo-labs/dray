@@ -1,6 +1,6 @@
 import { prRepoSlug, sessionBranch } from "@/lib/pr";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import type { Bot, PrMark, Project, ServerInfo, SessionIndexItem, SessionStatus } from "@/types/events";
+import type { Bot, BotPreview, PrMark, Project, ServerInfo, SessionIndexItem, SessionStatus } from "@/types/events";
 
 /// A remote's last known lists, kept on disk by the app so its rows outlive a
 /// restart while it cannot be reached (#871). `sessions` is the live side,
@@ -10,6 +10,8 @@ export type ServerCache = {
   archived?: SessionIndexItem[];
   projects?: Project[];
   bots?: Bot[];
+  /// Each bot chat's inbox row as last read, by session id.
+  previews?: Record<string, BotPreview>;
   /// Its `gh` login as last heard, `null` signed out: who a merge made here
   /// for one of its tasks must match while it is down (`mergeAccess.ts`).
   ghLogin?: string | null;

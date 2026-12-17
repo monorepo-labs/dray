@@ -20,6 +20,9 @@ import { LINK } from "./styles";
 /// The hero's filled button, stretched to its card: white in dark, black in light.
 const BUTTON =
   "flex h-10 w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[6px] bg-white px-3.5 text-[14px] whitespace-nowrap leading-5 font-medium text-[#0B0B0F] shadow-[inset_0_-1px_0_#4D4C4C,0_1px_2px_#00000040,0_10px_28px_-10px_#00000099] transition-opacity hover:opacity-90 light:bg-[#0A0A0A] light:text-white light:shadow-[inset_0_-1px_0_#000,0_1px_2px_#00000040]";
+// The phone cards' buttons, outlined on a phone, where mailing the link above
+// is the page's main ask.
+const PHONE_BUTTON = `${BUTTON} max-sm:border max-sm:border-white/20 max-sm:bg-transparent max-sm:text-white max-sm:shadow-none max-sm:hover:bg-white/10 max-sm:hover:opacity-100 light:max-sm:border-black/15 light:max-sm:bg-transparent light:max-sm:text-[#0A0A0A] light:max-sm:shadow-none light:max-sm:hover:bg-black/5`;
 const ART = "size-12 text-white light:text-[#0A0A0A]";
 
 /// One platform: a striped panel with its mark, then name, a line and the one
@@ -123,7 +126,7 @@ export function DownloadCards() {
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => posthog.capture("app_store_click", { from: "downloads" }, { transport: "sendBeacon" })}
-          className={BUTTON}
+          className={PHONE_BUTTON}
         >
           Download on the App Store
           <svg viewBox="0 0 16 16" aria-hidden className="size-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6">
@@ -145,14 +148,14 @@ export function DownloadCards() {
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => posthog.capture("android_beta_click", { to: "x" }, { transport: "sendBeacon" })}
-            className={BUTTON}
+            className={PHONE_BUTTON}
           >
             Message on X
           </a>
           <a
             href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Android beta")}`}
             onClick={() => posthog.capture("android_beta_click", { to: "email" }, { transport: "sendBeacon" })}
-            className={BUTTON}
+            className={PHONE_BUTTON}
           >
             Email us
           </a>

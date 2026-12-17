@@ -3,6 +3,7 @@ package com.yogesh.dray.model
 import com.yogesh.dray.wire.AgentEvent
 import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.Payload
+import com.yogesh.dray.wire.ReplyRef
 import com.yogesh.dray.wire.SecretAnswer
 import com.yogesh.dray.wire.ToolResult
 import com.yogesh.dray.wire.isCut
@@ -61,7 +62,7 @@ sealed interface Item {
     /** Consecutive calls to one tool, behind one row. */
     data class Group(override val id: String, val name: String, val calls: List<ToolCall>, val targets: Int, val target: String?) : Item
     /** A prompt typed into the running turn: the reader's own words, kept on screen through a collapse. */
-    data class Prompt(override val id: String, val text: String, val from: String?, val images: List<ImageRef>) : Item
+    data class Prompt(override val id: String, val text: String, val from: String?, val images: List<ImageRef>, val replyTo: ReplyRef? = null, val lines: Int = PROMPT_LINES) : Item
     data class Failure(override val id: String, val text: String) : Item
     /**
      * Where a secret went: a closed card, or a task's ask its bot's chat on another machine draws
@@ -73,7 +74,8 @@ sealed interface Item {
     val newestId: String get() = if (this is Group) calls.lastOrNull()?.id ?: id else id
 }
 
-data class TurnPrompt(val text: String, val from: String?, val images: List<ImageRef>)
+/** `replyTo`: what it answers, quoted at the top of its bubble. */
+data class TurnPrompt(val text: String, val from: String?, val images: List<ImageRef>, val replyTo: ReplyRef? = null, val lines: Int = PROMPT_LINES)
 
 /** A user prompt to the `turn_completed` that closes it. */
 data class Turn(
@@ -87,6 +89,8 @@ data class Turn(
     val finalText: String? = null,
     /** `finalText` was the last row of `work` and is dropped from it, so it draws in the same place folded or not. */
     val finalLifted: Boolean = false,
+    /** The event `finalText` came from, which a reply quotes and a quote jumps back to. */
+    val finalId: String? = null,
 ) {
     val running: Boolean get() = !completed
     /** Rows a collapse would hide: queued prompts and secret lines stay on screen. */
@@ -238,10 +242,10 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
         }
         val tail = turn.work.lastOrNull { it !is Item.Secret }
         if (turn.completed && tail is Item.Text) {
-            turn = turn.copy(finalText = tail.text, finalLifted = true, work = turn.work - tail)
+            turn = turn.copy(finalText = tail.text, finalLifted = true, finalId = tail.id, work = turn.work - tail)
         } else if (turn.completed) {
             // Cut short with a call after its last message: that message still ends the fold.
-            turn.work.lastOrNull { it is Item.Text }?.let { turn = turn.copy(finalText = (it as Item.Text).text) }
+            turn.work.lastOrNull { it is Item.Text }?.let { turn = turn.copy(finalText = (it as Item.Text).text, finalId = it.id) }
         }
         turns += turn
     }
@@ -252,17 +256,18 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
         when (val p = e.payload) {
             is Payload.UserMessage -> {
                 val shown = stripSender(p.text, p.fromTitle, p.fromId, p.fromBot != null)
+                val lines = clampLines(p.fromId, p.fromRoutine)
                 if (p.kickoff && p.queued && current != null) {
                     // Dray's own prompt typed into a running turn — an answered secret's path — draws nothing.
                 } else if (p.queued && current != null) {
                     flushCalls()
-                    append(Item.Prompt(e.id, shown, p.fromTitle, p.images))
+                    append(Item.Prompt(e.id, shown, p.fromTitle, p.images, p.replyTo, lines))
                 } else if (p.kickoff && current?.let { it.prompt == null && it.work.isNotEmpty() && it.work.all { w -> w is Item.Secret } } == true) {
                     // The answered card's own prompt: the turn its line opened carries on.
                 } else {
                     close()
                     // Dray's own prompt — a secret's path, a review — draws no bubble, as on the desktop.
-                    current = Turn(e.id, if (p.kickoff) null else TurnPrompt(shown, p.fromTitle, p.images))
+                    current = Turn(e.id, if (p.kickoff) null else TurnPrompt(shown, p.fromTitle, p.images, p.replyTo, lines))
                 }
             }
             is Payload.SecretAnswered -> if (p.answer.draws) {
@@ -319,6 +324,19 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
     close()
     return turns
 }
+
+/**
+ * Desktop's three (#2157): the reader already knows what they wrote, so three lines are enough to
+ * say which message it was, and a long prompt no longer buries the answer it asked for.
+ */
+const val PROMPT_LINES = 3
+
+/**
+ * Lines a bubble shows before "Show more", as desktop's `clampLines`: one for a message another
+ * agent sent, which is read through the reply it prompts. A routine is the reader's own prompt on
+ * a clock, so it keeps the reader's clamp.
+ */
+fun clampLines(fromId: String?, routine: Boolean): Int = if (fromId != null && !routine) 1 else PROMPT_LINES
 
 /**
  * A relayed prompt opens with a line for the receiving agent; the bubble names the sender

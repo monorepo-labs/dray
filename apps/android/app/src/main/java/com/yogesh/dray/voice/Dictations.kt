@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.net.http
@@ -17,6 +18,7 @@ import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -94,6 +96,16 @@ fun Store.appendToDraft(key: SessionKey, text: String) {
     drafts[key] = if (draft.isEmpty() || draft.last().isWhitespace()) draft + text else "$draft $text"
 }
 
+/** A recording read again: its new words take the old ones' place, or follow the draft where the reader edited those away. */
+fun Store.replaceInDraft(key: SessionKey, old: String, new: String) {
+    val draft = drafts[key].orEmpty()
+    val at = if (old.isEmpty()) -1 else draft.lastIndexOf(old)
+    if (at < 0) appendToDraft(key, new) else drafts[key] = draft.replaceRange(at, at + old.length, new)
+}
+
+/** A recording whose words sit in a draft, kept until the draft is sent or emptied so a bad transcript can be read again. */
+class HeardRecording(val file: File, val words: String, val engine: DictationEngine)
+
 /** Uploads a recording and has the server's model read it. A long dictation on a model loading cold can outlast a minute. */
 suspend fun Store.transcribe(server: String, wav: File): TranscribeOutcome {
     val c = connection(server) ?: throw DrayError("Not connected")
@@ -137,6 +149,8 @@ object Dictations {
     val notes = mutableStateMapOf<SessionKey, String>()
     /** A recording the server never answered for, kept for Retry: the only copy of the speech. */
     val kept = mutableStateMapOf<SessionKey, File>()
+    /** Each draft's latest recording that gave words, for Transcribe again. A newer one into the same draft replaces it; the draft sent or emptied deletes it. */
+    val heard = mutableStateMapOf<SessionKey, HeardRecording>()
     /** What reads each draft's recording, taken at the press. */
     private val engines = mutableMapOf<SessionKey, DictationEngine>()
     private val recorders = mutableMapOf<SessionKey, WavRecorder>()
@@ -262,6 +276,31 @@ object Dictations {
         store.scope.launch { send(store, engine, draft, file, run) }
     }
 
+    /** Reads the draft's latest recording again, its new words in place of the ones it gave. */
+    fun again(store: Store, draft: SessionKey) {
+        if (state(draft) != Dictation.Idle) return
+        val last = heard[draft] ?: return
+        notes.remove(draft)
+        val run = UUID.randomUUID().toString()
+        pending[draft] = run
+        phase[draft] = Dictation.Transcribing
+        store.scope.launch { send(store, last.engine, draft, last.file, run, replacing = last.words) }
+    }
+
+    /** Words landed: the file stays as the draft's latest until the draft is sent or emptied, and the one before it goes. */
+    private fun keep(store: Store, draft: SessionKey, file: File, words: String, engine: DictationEngine) {
+        heard[draft]?.file?.takeIf { it != file }?.delete()
+        val last = HeardRecording(file, words, engine)
+        heard[draft] = last
+        store.scope.launch {
+            snapshotFlow { store.drafts[draft].isNullOrBlank() || heard[draft] !== last }.first { it }
+            if (heard[draft] === last) {
+                heard.remove(draft)
+                file.delete()
+            }
+        }
+    }
+
     /** Closing the note without retrying is the reader letting the recording go. */
     fun dismiss(draft: SessionKey) {
         notes.remove(draft)
@@ -269,20 +308,25 @@ object Dictations {
     }
 
     /**
-     * The file goes once the server has answered, whatever it said; a send that never reached it
-     * keeps the file for Retry. A socket that dropped under it (the phone slept, the network moved)
-     * gets one more try once it is back.
+     * Words keep the file for Transcribe again until the draft is sent or emptied; a failed read
+     * keeps it for Retry; silence or no words deletes it. A socket that dropped under it (the phone
+     * slept, the network moved) gets one more try once it is back. `replacing` is the words a
+     * Transcribe again swaps out; its file stays `heard`'s whatever this run says.
      */
-    private suspend fun send(store: Store, engine: DictationEngine, draft: SessionKey, file: File, run: String, again: Boolean = true) {
+    private suspend fun send(
+        store: Store, engine: DictationEngine, draft: SessionKey, file: File, run: String,
+        again: Boolean = true, replacing: String? = null,
+    ) {
+        // A fresh recording's file is this run's to delete; a heard one's is `heard`'s.
+        val drop: () -> Unit = { if (replacing == null) file.delete() }
         val server = (engine as? DictationEngine.Server)?.id ?: return finish(draft, run)
         try {
             val outcome = store.transcribe(server, file)
-            file.delete()
-            if (pending[draft] == run) land(store, engine, draft, outcome)
+            if (pending[draft] == run) land(store, engine, draft, outcome, file, replacing) else drop()
             finish(draft, run)
         } catch (e: Exception) {
             if (pending[draft] != run) {
-                file.delete()
+                drop()
                 return finish(draft, run)
             }
             if (again && store.serverState[server] != ConnState.Connected) {
@@ -290,27 +334,49 @@ object Dictations {
                     if (store.canDictate(server) || pending[draft] != run) break
                     delay(500)
                 }
-                if (pending[draft] == run && store.canDictate(server)) return send(store, engine, draft, file, run, again = false)
+                if (pending[draft] == run && store.canDictate(server)) return send(store, engine, draft, file, run, again = false, replacing = replacing)
             }
             if (pending[draft] != run) {
-                file.delete()
+                drop()
                 return finish(draft, run)
             }
-            kept[draft] = file
+            if (replacing == null) kept[draft] = file
             notes[draft] = "Couldn't transcribe: ${e.message}"
             finish(draft, run)
         }
     }
 
-    private fun land(store: Store, engine: DictationEngine, draft: SessionKey, outcome: TranscribeOutcome) {
+    /** `file` is the recording read, where there is one: the phone's own recognizer keeps none. */
+    private fun land(
+        store: Store, engine: DictationEngine, draft: SessionKey, outcome: TranscribeOutcome,
+        file: File? = null, replacing: String? = null,
+    ) {
+        val fresh = file?.takeIf { replacing == null }
         when (outcome) {
-            is TranscribeOutcome.Text -> if (outcome.words.isNotBlank()) store.appendToDraft(draft, outcome.words.trim())
-                else notes[draft] = "No words heard."
-            TranscribeOutcome.NeedsModel -> notes[draft] =
-                "${store.name(engine)} has no transcription model. Download one in Dray's settings, under Transcription."
-            TranscribeOutcome.NoAudio -> notes[draft] = "No sound reached the microphone."
-            TranscribeOutcome.Empty -> notes[draft] = "No words heard."
-            is TranscribeOutcome.Failed -> notes[draft] = sentence(outcome.message)
+            is TranscribeOutcome.Text -> if (outcome.words.isNotBlank()) {
+                val words = outcome.words.trim()
+                if (replacing != null) store.replaceInDraft(draft, replacing, words) else store.appendToDraft(draft, words)
+                if (file != null) keep(store, draft, file, words, engine)
+            } else {
+                fresh?.delete()
+                notes[draft] = "No words heard."
+            }
+            TranscribeOutcome.NeedsModel -> {
+                fresh?.let { kept[draft] = it }
+                notes[draft] = "${store.name(engine)} has no transcription model. Download one in Dray's settings, under Transcription."
+            }
+            TranscribeOutcome.NoAudio -> {
+                fresh?.delete()
+                notes[draft] = "No sound reached the microphone."
+            }
+            TranscribeOutcome.Empty -> {
+                fresh?.delete()
+                notes[draft] = "No words heard."
+            }
+            is TranscribeOutcome.Failed -> {
+                fresh?.let { kept[draft] = it }
+                notes[draft] = sentence(outcome.message)
+            }
         }
     }
 

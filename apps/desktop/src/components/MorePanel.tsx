@@ -24,7 +24,11 @@ export default function MorePanel({
   subagents,
   routines,
   library,
+  shown,
 }: {
+  /// Whether the tab is on screen: the attachment list draws its thumbnails
+  /// then alone.
+  shown: boolean;
   todos: Todo[] | null;
   /// The logs the attachment list reads, newest first — see `AttachmentList`.
   /// `null` where none holds a picture or recording.
@@ -93,7 +97,7 @@ export default function MorePanel({
           <LibrarySection {...library} onOpenDoc={(e) => setOpenDocKey(`${library.sessionId}:${e.key}`)} />
         )}
 
-        {attachments && <AttachmentList logs={attachments} />}
+        {attachments && <AttachmentList logs={attachments} shown={shown && !openDoc} />}
 
         {/* Under the attachments, so Load more pushes it down; kept below on purpose. */}
         {routines && routines.routines.length > 0 && <RoutinesSection {...routines} onOpen={setOpenRoutineId} />}

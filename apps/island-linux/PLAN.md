@@ -149,8 +149,14 @@ binary with `win.rs` where Linux has `x11.rs` (see [Windows](#windows)).
   and #1279). A bot's chat — a session whose `cwd` is a bot's folder, from
   `list_bots`, read again on `bots_changed` — shows its face and name in the
   title row and the switcher, searched by name, typing dots while it works.
-  The face is the Mac island's own `botface.js` (Blobatar and `botAvatar.ts`),
-  read by path and run in QuickJS (`rquickjs`), its SVG drawn by GPUI. A
+  The face is the desktop's own (#2034), as the Mac island's native port
+  draws it: the shapes and eyes read by path from `botShapes.ts`, the palette
+  and seeding copied from `botAvatar.ts` with a test holding them to it, and
+  the glossy finish in its dark-theme colours, built as one SVG GPUI draws. A
+  colour name rides beside the hue, since white, brown, yellow and grey share
+  theirs. In a bot's chat the orb's place is the bot's face listening, the
+  Mac's `ListeningFace` driven by the orb's own clock, each frame rasterised
+  by `resvg` and dropped after, as the orb's are. A
   bot's "N tasks waiting on you" is a `waiting` line carrying the note and the
   card's rows: the done pill says it in yellow in place of "Done", keeps it
   when the bot's own turn ends beside it, and grows into the task cards under

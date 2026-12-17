@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
 import EventRow from "@/components/chat/EventRow";
+import { Replyable } from "@/components/chat/Replies";
 import MediaRow from "@/components/chat/MediaRow";
 import SubagentRow from "@/components/chat/SubagentRow";
 import ToolGroupRow from "@/components/chat/ToolGroupRow";
@@ -196,7 +197,9 @@ export default memo(function TurnBlock({
           duplicate. */}
       {cardsBefore(Infinity)}
 
-      {!lastOpen && collapsible && turn.finalText && <AssistantMessage text={turn.finalText} />}
+      {!lastOpen && collapsible && turn.finalText && (
+        <FinalText turn={turn} text={turn.finalText} />
+      )}
 
       {footer}
 
@@ -210,6 +213,20 @@ export default memo(function TurnBlock({
     </div>
   );
 }, drawsTheSame);
+
+/// A folded turn's last message, which a reply can quote and jump back to: it
+/// carries the id of the message it repeats.
+function FinalText({ turn, text }: { turn: Turn; text: string }) {
+  const last = [...turn.work]
+    .reverse()
+    .find((item) => !isToolGroup(item) && item.payload.type === "assistant_text" && !item.subagent);
+  if (!last || isToolGroup(last)) return <AssistantMessage text={text} />;
+  return (
+    <Replyable eventId={last.id} text={text}>
+      <AssistantMessage text={text} />
+    </Replyable>
+  );
+}
 
 function SummaryToggle({
   label,
@@ -365,6 +382,7 @@ function userProps(turn: Turn) {
         issues: payload.issues,
         from: payload.from,
         cwd: payload.cwd,
+        replyTo: payload.replyTo,
       }
     : { text: "" };
 }

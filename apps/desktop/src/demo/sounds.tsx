@@ -48,6 +48,12 @@ const APP: Sound[] = [
     where: ["A session settled, from its row or its menu."],
   },
   {
+    name: "Voice samples, Phonon",
+    file: "public/voice-phonon-*.m4a",
+    play: () => void new Audio("/voice-phonon-zoey.m4a").play().catch(() => {}),
+    where: ["Settings → Labs, one per Phonon English voice, played on picking it and by the play button. Zoey here."],
+  },
+  {
     name: "Dictation start",
     file: "src/assets/dictate-start.wav",
     play: () => playDictationSound("start"),
@@ -67,7 +73,7 @@ const APP: Sound[] = [
     file: "src/assets/onboarding-music.mp3",
     play: () => startOnboardingMusic(0),
     where: [
-      "Onboarding, from the logo on: silent at first, rising to full volume by 4.9s in. Plays once to its end, past onboarding and sign-in. Play does nothing while it plays.",
+      "Onboarding, from the logo on: silent at first, rising to half the recording's level by 4.9s in. Plays once to its end, past onboarding and sign-in. Play does nothing while it plays.",
       "The speaker at the top right of the Dray Bot step and the sign-in page mutes it for the rest of the run, and once the song is over plays it again.",
     ],
   },

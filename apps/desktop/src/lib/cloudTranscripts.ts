@@ -37,7 +37,9 @@ export async function wholeHistory(
   return { ...loaded, events, olderBefore: null };
 }
 
-export function keepCloudTranscript(server: ServerId, snapshot: SessionSnapshot): void {
+/// `readAs` is how its pages are asked for: a bot's chat as the conversation
+/// alone, or its copy would carry every tool call its chat never draws.
+export function keepCloudTranscript(server: ServerId, snapshot: SessionSnapshot, readAs: { bot?: true } = {}): void {
   const id = snapshot.sessionId;
   const mark = `${snapshot.events.length}:${snapshot.events.at(-1)?.id ?? ""}:${snapshot.title}`;
   if (written.get(id) === mark) return;
@@ -46,7 +48,7 @@ export function keepCloudTranscript(server: ServerId, snapshot: SessionSnapshot)
     .then(async () => {
       const kept = await keptCloudTranscript(server, id);
       const page = (before: number) =>
-        invoke<SessionPage>("get_session_page", { sessionId: id, before, turns: 64 }, server);
+        invoke<SessionPage>("get_session_page", { sessionId: id, before, turns: 64, ...readAs }, server);
       // The machine may be gone by now; the loaded part is still worth keeping.
       const whole = await wholeHistory(snapshot, kept, page).catch(() => snapshot);
       const events = whole.events.filter((e) => !UNKEPT.has(e.payload.type));

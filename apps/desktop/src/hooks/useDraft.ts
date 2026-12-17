@@ -60,6 +60,15 @@ export function appendToDraft(sessionId: string | null, text: string) {
   writeDraft(sessionId, current + join + trimmed);
 }
 
+/// A recording read again: its new words take the old ones' place, the last
+/// place they appear, or follow the draft where the reader edited them away.
+export function replaceInDraft(sessionId: string | null, old: string, next: string) {
+  const current = readDraft(sessionId);
+  const at = old ? current.lastIndexOf(old) : -1;
+  if (at < 0) return appendToDraft(sessionId, next);
+  writeDraft(sessionId, current.slice(0, at) + next.trim() + current.slice(at + old.length));
+}
+
 /// Whether a session's draft holds anything, without subscribing to what it
 /// holds.
 ///

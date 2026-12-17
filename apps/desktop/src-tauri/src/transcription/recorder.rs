@@ -3,7 +3,7 @@
 //! "Transcribe on" names, which is handed the parked recording the way a phone
 //! hands over its own.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -113,9 +113,10 @@ async fn server_name(server: &str) -> String {
 /// Hands a parked recording to `server` and reads its answer back.
 ///
 /// The local file stays the copy that matters: it goes once words come back,
-/// and a failure names it rather than the server's, so Retry reads it here and
-/// sends it again — to whichever machine is picked by then.
-async fn transcribe_on_server(server: &str, saved: Option<PathBuf>) -> TranscribeOutcome {
+/// unless `keep` holds it for its draft, and a failure names it rather than
+/// the server's, so Retry reads it here and sends it again — to whichever
+/// machine is picked by then.
+async fn transcribe_on_server(server: &str, saved: Option<PathBuf>, keep: bool) -> TranscribeOutcome {
     let Some(saved) = saved else {
         return TranscribeOutcome::Failed {
             message: "the recording could not be saved to send it".into(),
@@ -138,10 +139,17 @@ async fn transcribe_on_server(server: &str, saved: Option<PathBuf>) -> Transcrib
         Err(e) => return failed(format!("{name}: {}", e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()))),
     };
     let (outcome, answered) = localize(outcome, &name, kept());
-    if answered {
-        recordings::discard(&saved).await;
+    match outcome {
+        TranscribeOutcome::Text(text) if keep => {
+            TranscribeOutcome::TextKept { text, audio_path: saved.to_string_lossy().into_owned() }
+        }
+        outcome => {
+            if answered {
+                recordings::discard(&saved).await;
+            }
+            outcome
+        }
     }
-    outcome
 }
 
 /// A server's answer as this machine reports it: a failure names this
@@ -150,6 +158,8 @@ async fn transcribe_on_server(server: &str, saved: Option<PathBuf>) -> Transcrib
 fn localize(outcome: TranscribeOutcome, server: &str, kept: Option<String>) -> (TranscribeOutcome, bool) {
     match outcome {
         TranscribeOutcome::Text(_) | TranscribeOutcome::Empty | TranscribeOutcome::NoAudio => (outcome, true),
+        // A server answers `Text`; this is only here to be exhaustive.
+        TranscribeOutcome::TextKept { text, .. } => (TranscribeOutcome::Text(text), true),
         TranscribeOutcome::NeedsModel { .. } => (TranscribeOutcome::NeedsModel { audio_path: kept }, false),
         TranscribeOutcome::Failed { message, .. } => {
             (TranscribeOutcome::Failed { message: format!("{server}: {message}"), audio_path: kept }, false)
@@ -158,17 +168,19 @@ fn localize(outcome: TranscribeOutcome, server: &str, kept: Option<String>) -> (
 }
 
 /// Where a parked recording's words come from: the server the recording was
-/// pinned to, else this machine's model.
+/// pinned to, else this machine's model. `keep` is Dray's own window, whose
+/// words keep their file until the draft holding them is sent or emptied.
 async fn transcribe_parked(
     remote: Option<String>,
     audio: Vec<f32>,
     saved: Option<PathBuf>,
     heard: Option<super::Heard>,
     via: &'static str,
+    keep: bool,
 ) -> TranscribeOutcome {
     match remote {
-        Some(server) => transcribe_on_server(&server, saved).await,
-        None => transcribe_audio(audio, saved, heard, via).await,
+        Some(server) => transcribe_on_server(&server, saved, keep).await,
+        None => transcribe_audio(audio, saved, heard, via, keep).await,
     }
 }
 
@@ -391,7 +403,7 @@ pub async fn answer_host(cmd: &str, args: &serde_json::Value) -> Option<Result<s
             cancel_transcription(state).await.and_then(json)
         }
         _ => match args["path"].as_str() {
-            Some(path) => retry(path.to_string(), via).await.and_then(json),
+            Some(path) => retry(path.to_string(), via, false).await.and_then(json),
             None => Err("retry_transcription wants a path".into()),
         },
     })
@@ -464,7 +476,7 @@ async fn finish_recording(
         None => None,
     };
 
-    Ok(transcribe_parked(remote, audio, saved, heard, via).await)
+    Ok(transcribe_parked(remote, audio, saved, heard, via, !host).await)
 }
 
 /// Transcribes what has been said so far and leaves the microphone open: the
@@ -502,7 +514,7 @@ async fn cut_transcription(state: &TranscriptionState, via: &'static str) -> Res
     };
 
     let remote = state.remote.lock().await.clone();
-    Ok(transcribe_parked(remote, audio, saved, heard, via).await)
+    Ok(transcribe_parked(remote, audio, saved, heard, via, false).await)
 }
 
 /// Runs a kept recording through the model again.
@@ -513,15 +525,21 @@ async fn cut_transcription(state: &TranscriptionState, via: &'static str) -> Res
 /// files it may.
 #[tauri::command]
 pub async fn retry_transcription(path: String) -> Result<TranscribeOutcome, String> {
-    retry(path, "app").await
+    retry(path, "app", true).await
+}
+
+/// Deletes a recording `TextKept` handed out, once its draft is sent or emptied.
+#[tauri::command]
+pub async fn discard_recording(path: String) -> Result<(), String> {
+    recordings::discard_named(Path::new(&path)).await.map_err(|e| format!("{e:#}"))
 }
 
 /// [`retry_transcription`] for the window or, through the server, the island.
-async fn retry(path: String, via: &'static str) -> Result<TranscribeOutcome, String> {
+async fn retry(path: String, via: &'static str, keep: bool) -> Result<TranscribeOutcome, String> {
     let path = PathBuf::from(path);
     let audio = recordings::read(&path).await.map_err(|e| format!("{e:#}"))?;
 
-    Ok(transcribe_parked(picked_server().await, audio, Some(path), None, via).await)
+    Ok(transcribe_parked(picked_server().await, audio, Some(path), None, via, keep).await)
 }
 
 /// The loudest sample since this was last asked, 0.0–1.0.

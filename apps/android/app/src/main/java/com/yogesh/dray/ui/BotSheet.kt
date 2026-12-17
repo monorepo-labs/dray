@@ -45,6 +45,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.RadialGradientShader
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -54,7 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.yogesh.dray.model.Blobatar
+import com.yogesh.dray.model.BotFaces
 import com.yogesh.dray.model.Model
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
@@ -62,7 +68,6 @@ import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.AgentPick
 import com.yogesh.dray.store.botChat
 import com.yogesh.dray.wire.Bot
-import com.yogesh.dray.wire.BotAvatar
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.arr
 import com.yogesh.dray.wire.bool
@@ -73,6 +78,7 @@ import com.yogesh.dray.wire.get
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.str
 import kotlinx.coroutines.launch
+import kotlin.math.hypot
 
 /** One agent `agent_availability` lists. */
 private data class Agent(val harness: String, val label: String, val available: Boolean)
@@ -102,7 +108,7 @@ fun BotSheet(editing: Pair<String, Bot>?, close: () -> Unit, started: (SessionKe
     val chatOf = editing?.let { (s, b) -> store.botChat(s, b).lastOrNull() }
 
     var name by remember { mutableStateOf(editing?.second?.name ?: "") }
-    var avatar by remember { mutableStateOf(editing?.second?.face ?: Blobatar.defaultAvatar) }
+    var avatar by remember { mutableStateOf(editing?.second?.face ?: BotFaces.defaultAvatar) }
     var server by remember { mutableStateOf(editing?.first ?: connected.firstOrNull()?.id) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -141,7 +147,7 @@ fun BotSheet(editing: Pair<String, Bot>?, close: () -> Unit, started: (SessionKe
         busy = true
         error = null
         try {
-            val face = jsonOf("shape" to avatar.shape, "hue" to avatar.hue)
+            val face = jsonOf("shape" to avatar.shape, "hue" to avatar.hue, "colour" to avatar.colour)
             if (editing != null) {
                 store.call(at, "edit_bot", jsonOf("id" to editing.second.id, "name" to trimmed, "avatar" to face))
                 val item = chatOf?.let { store.items[it] }
@@ -199,8 +205,9 @@ fun BotSheet(editing: Pair<String, Bot>?, close: () -> Unit, started: (SessionKe
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                // A fixed seed, so the faces differ by shape and colour alone, as on the desktop.
-                BotFace("new-bot", avatar, 96.dp)
+                // A fixed seed, so the faces differ by shape and colour alone, as on the desktop; the
+                // preview alive at its chillest, as the desktop's dialog draws it.
+                BotFace("new-bot", avatar, 96.dp, look = BotFaces.Look(BotFaces.State.Alive, 0.0))
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).background(Dray.raised).padding(vertical = 12.dp, horizontal = 16.dp), contentAlignment = Alignment.Center) {
                     if (name.isEmpty()) Text("Name your bot", style = Dray.Font.headline.copy(color = Dray.tertiary))
                     BasicTextField(
@@ -210,22 +217,23 @@ fun BotSheet(editing: Pair<String, Bot>?, close: () -> Unit, started: (SessionKe
                     )
                 }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = 5) {
-                    for ((shape, _) in Blobatar.shapes) {
-                        val on = avatar.shape == shape
+                    for (shape in BotFaces.shapes) {
+                        val on = BotFaces.shapeOf(avatar) == shape
                         Box(
                             Modifier.size(52.dp).clip(CircleShape).border(2.dp, Dray.text.copy(alpha = if (on) 0.6f else 0f), CircleShape)
-                                .clickable { avatar = BotAvatar(shape, avatar.hue) }.semantics { contentDescription = shape; selected = on },
+                                .clickable { avatar = avatar.copy(shape = shape) }.semantics { contentDescription = shape; selected = on },
                             contentAlignment = Alignment.Center,
-                        ) { BotFace("new-bot", BotAvatar(shape, avatar.hue), 36.dp) }
+                        ) { BotFace("new-bot", avatar.copy(shape = shape), 36.dp) }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    for ((label, hue) in Blobatar.hues) {
-                        val on = avatar.hue == hue
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = 6) {
+                    for (colour in BotFaces.colours) {
+                        val on = BotFaces.colourOf(avatar)?.name == colour.name
                         Box(
-                            Modifier.size(34.dp).clip(CircleShape).border(2.dp, Dray.text.copy(alpha = if (on) 0.7f else 0f), CircleShape).padding(3.dp)
-                                .clip(CircleShape).background(Color(Blobatar.swatch(hue))).clickable { avatar = BotAvatar(avatar.shape, hue) }
-                                .semantics { contentDescription = label; selected = on },
+                            Modifier.size(40.dp).clip(CircleShape).border(2.dp, Dray.text.copy(alpha = if (on) 0.7f else 0f), CircleShape).padding(4.dp)
+                                .clip(CircleShape).background(swatchBrush(BotFaces.swatch(colour)))
+                                .clickable { avatar = BotFaces.withColour(avatar, colour) }
+                                .semantics { contentDescription = colour.label; selected = on },
                         )
                     }
                 }
@@ -312,4 +320,16 @@ private fun BotPickChip(label: String, picked: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 8.dp).semantics { selected = picked },
         style = Dray.Font.pill.copy(color = if (picked) Dray.onPrimary else Dray.text),
     )
+}
+
+/** A colour swatch in the faces' finish: CSS's `radial-gradient(circle at 32% 24%, …)`, out to the farthest corner. */
+private fun swatchBrush(stops: List<Long>): Brush {
+    if (stops.size == 1) return SolidColor(Color(stops[0]))
+    return object : ShaderBrush() {
+        override fun createShader(size: Size): Shader = RadialGradientShader(
+            Offset(0.32f * size.width, 0.24f * size.height),
+            hypot(0.68f * size.width, 0.76f * size.height),
+            stops.map { Color(it) }, listOf(0f, 0.55f, 1f),
+        )
+    }
 }

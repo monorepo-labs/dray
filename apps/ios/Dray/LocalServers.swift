@@ -37,7 +37,7 @@ struct LocalServersView: View {
     @State private var servers: [LocalServer]?
     @State private var readError: String?
     @State private var sharing: (port: Int, since: Date)?
-    /// The first share on a machine registers its tunnel, a wait of minutes.
+    /// A new link waits on its own certificate, about half a minute.
     @State private var settingUp = false
     @State private var failures: [Int: String] = [:]
     @State private var copied: URL?
@@ -139,12 +139,12 @@ struct LocalServersView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: Theme.Space.s) {
                     Orb(.working, size: 18)
-                    Text(settingUp ? "Setting up tunnel…" : "Creating link…")
+                    Text(settingUp ? "Getting a certificate…" : "Creating link…")
                         .font(Theme.Font.subhead).foregroundStyle(Theme.secondary).shimmer()
                 }
                 if context.date.timeIntervalSince(since) >= 30 {
                     Text(settingUp
-                        ? "A first link registers the tunnel, which can take a few minutes. It shows here once it's up, or why it failed."
+                        ? "A new link gets a certificate of its own, which can take a minute or two. It shows here once it's up, or why it failed."
                         : "Still waiting on the relay. The link shows here once it's up, or why it failed.")
                         .font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
                 }
@@ -202,11 +202,13 @@ struct LocalServersView: View {
         sharing = (port, Date())
         settingUp = false
         Task {
-            if let ready: Bool = try? await call("share_ready") { settingUp = !ready }
+            if let ready: Bool = try? await call("share_ready", ["sessionId": .string(key.id), "port": JSON(port)]) {
+                settingUp = !ready
+            }
         }
         Task {
             do {
-                // Past the server's own bounds (5 min provisioning, 90s attach),
+                // Past the server's own bounds (2 min to attach and certify),
                 // so its sentence arrives rather than this side's timeout.
                 let _: String = try await call("share_port", ["sessionId": .string(key.id), "port": JSON(port)],
                     timeout: .seconds(420))

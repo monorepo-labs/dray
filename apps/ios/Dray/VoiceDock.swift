@@ -169,6 +169,10 @@ struct VoiceDock: View {
                             .font(Theme.Font.subhead).foregroundStyle(Theme.destructive)
                     }
                 }
+            } else if phase == .ready, Dictations.shared.heard[draft] != nil {
+                // The last recording is kept until this task is started or discarded.
+                Button("Transcribe again") { Task { await Dictations.shared.again(store, draft: draft) } }
+                    .font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
             }
             HStack(spacing: Theme.Space.m) {
                 if confirming { confirmButtons } else { mainButtons }
@@ -230,6 +234,16 @@ struct VoiceDock: View {
         }
     }
 
+    /// The machine pick, or the sandbox a task here starts on and how far its machine has got.
+    private var whereLabel: String {
+        let sandbox = task.sandbox.map(Sandbox.label)
+        switch task.placing {
+        case .starting?: return "Starting \(sandbox ?? "")".trimmingCharacters(in: .whitespaces)
+        case .cloning?: return "Cloning"
+        case nil: return sandbox ?? task.server.map(store.name(of:)) ?? "Machine"
+        }
+    }
+
     /// Model and effort, project, machine and "···", each opening Run with, and the keyboard.
     private var picks: some View {
         HStack(spacing: Theme.Space.l) {
@@ -248,8 +262,12 @@ struct VoiceDock: View {
             // Machine before project: the project is one the machine holds.
             Button { picking = true } label: {
                 HStack(spacing: 5) {
-                    ServerIcon().frame(width: 12, height: 12)
-                    Text(task.server.map(store.name(of:)) ?? "Machine").font(Theme.Font.footnote)
+                    if task.sandbox != nil {
+                        Image(systemName: "cloud.fill").resizable().scaledToFit().frame(width: 13, height: 12)
+                    } else {
+                        ServerIcon().frame(width: 12, height: 12)
+                    }
+                    Text(whereLabel).font(Theme.Font.footnote)
                 }
             }
             .accessibilityLabel("Machine")
@@ -339,15 +357,21 @@ struct DockOrb: View {
     let draft: SessionKey
     let size: CGFloat
     let tap: () -> Void
+    @State private var starts = 0
 
     var body: some View {
         let dictation = Dictations.shared.state(draft)
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: dictation != .recording)) { _ in
-            VoiceOrb(size: size, level: dictation == .recording ? Dictations.shared.level(draft) : 0, state: dictation)
+        // Starting to listen, the light turns once about the ball's own axis as it rises, easing out.
+        KeyframeAnimator(initialValue: 0.0, trigger: starts) { turn in
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: dictation != .recording)) { _ in
+                VoiceOrb(size: size, level: dictation == .recording ? Dictations.shared.level(draft) : 0, state: dictation, turn: turn)
+            }
+        } keyframes: { _ in
+            MoveKeyframe(0)
+            LinearKeyframe(-2 * .pi, duration: 1.2, timingCurve: .bezier(startControlPoint: UnitPoint(x: 0.2, y: 0.9), endControlPoint: UnitPoint(x: 0.3, y: 1)))
         }
         .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay(Circle().stroke(Color.white.opacity(0.08), lineWidth: 1).padding(-0.5))
+        .onChange(of: dictation == .starting || dictation == .recording) { _, listening in if listening { starts += 1 } }
         .shadow(color: .black.opacity(0.6), radius: size > 76 ? 20 : 15, y: size > 76 ? 16 : 10)
         .contentShape(Circle())
         .onTapGesture(perform: tap)
@@ -370,6 +394,8 @@ struct ChatInput: View {
     let send: () -> Void
     /// A session's `/` and `@` pickers, over the field.
     var assist: AssistScope? = nil
+    /// The agent's guess at the next message, drawn in the placeholder's place with a key that takes it.
+    var ghost: String? = nil
     @FocusState private var focused: Bool
     @State private var closer = KeyboardCloser()
 
@@ -386,7 +412,7 @@ struct ChatInput: View {
 
     private var field: some View {
         HStack(alignment: .bottom, spacing: Theme.Space.s) {
-            TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(Theme.tertiary), axis: .vertical)
+            TextField(placeholder, text: $text, prompt: Text(ghost ?? placeholder).foregroundStyle(Theme.tertiary), axis: .vertical)
                 .font(Theme.Font.body)
                 .foregroundStyle(Theme.text)
                 .tint(Theme.accent)
@@ -397,6 +423,7 @@ struct ChatInput: View {
                 .frame(minHeight: 44)
                 .padding(.leading, Theme.Space.l)
                 .accessibilityIdentifier("chatInput")
+            if let ghost { AcceptKey { text = ghost }.padding(.vertical, Theme.Space.s) }
             Button(action: send) {
                 Group {
                     if sending { ProgressView().tint(Theme.page) } else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)) }
@@ -414,6 +441,58 @@ struct ChatInput: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).stroke(Theme.border, lineWidth: 1))
         .contentShape(.rect)
         .onTapGesture { focused = true }
+    }
+}
+
+/// The agent's suggested next message over the resting orb, the desktop composer's ghost text,
+/// led by a sparkle. A swipe left to right, or a tap, takes it in, as Tab does there.
+struct GhostLine: View {
+    let text: String
+    let accept: () -> Void
+    /// How far a finger has carried the line right; past `reach` on release, it is taken.
+    @State private var drag: CGFloat = 0
+    private let reach: CGFloat = 64
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+            Image(systemName: "sparkle").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+            Text(text).font(Theme.Font.subhead).foregroundStyle(Theme.tertiary)
+                .lineLimit(2).multilineTextAlignment(.leading)
+        }
+        .padding(Theme.Space.xs)
+        .contentShape(.rect)
+        .offset(x: drag)
+        .opacity(1 - min(drag / reach, 1) * 0.5)
+        .onTapGesture(perform: accept)
+        .gesture(DragGesture(minimumDistance: 12).onChanged { g in
+            guard abs(g.translation.width) > abs(g.translation.height) else { return }
+            drag = max(0, g.translation.width)
+        }.onEnded { g in
+            if g.translation.width > reach, g.translation.width > abs(g.translation.height) { accept() }
+            withAnimation(Theme.motion) { drag = 0 }
+        })
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+        .accessibilityHint("Use suggestion")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { accept() }
+        .accessibilityIdentifier("suggestion")
+    }
+}
+
+/// The ghost's key in the field and the sheet, the desktop's Tab keycap: the sparkle the line over the orb leads with.
+struct AcceptKey: View {
+    let accept: () -> Void
+
+    var body: some View {
+        Button(action: accept) {
+            Image(systemName: "sparkle").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+                .frame(width: 28, height: 28)
+                .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.sm, style: .continuous))
+        }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Use suggestion")
+            .accessibilityIdentifier("useSuggestion")
     }
 }
 
@@ -496,6 +575,8 @@ struct TextSheet: View {
     var sendable = true
     /// A session's `/` and `@` pickers, over the keyboard.
     var assist: AssistScope? = nil
+    /// The agent's guess at the next message, under an empty box with a key that takes it.
+    var ghost: String? = nil
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     /// Dragged up to the whole screen, for a long text.
@@ -531,6 +612,18 @@ struct TextSheet: View {
                 .padding(.horizontal, -5)
                 .padding(.top, Theme.Space.xs)
                 .accessibilityLabel(title)
+                .overlay(alignment: .topLeading) {
+                    if let ghost, text.isEmpty {
+                        HStack(alignment: .top, spacing: Theme.Space.s) {
+                            // The editor's own text inset, so the ghost sits where typing starts.
+                            Text(ghost).font(Theme.Font.body).foregroundStyle(Theme.tertiary)
+                                .padding(.top, Theme.Space.xs + 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .allowsHitTesting(false)
+                            AcceptKey { text = ghost }.padding(.top, Theme.Space.xs)
+                        }
+                    }
+                }
             if let assist { Assist(scope: assist, text: $text).padding(.bottom, Theme.Space.s) }
         }
         .padding(.horizontal, 20)
@@ -605,8 +698,9 @@ struct AgentMark: View {
 
     var body: some View {
         if UIImage(named: "agent-" + harness) != nil {
-            Image("agent-" + harness).resizable().scaledToFit()
-                .foregroundStyle(harness == "claude_code" ? AnyShapeStyle(Theme.claude) : AnyShapeStyle(.foreground))
+            let mark = Image("agent-" + harness).resizable().scaledToFit()
+            // The rest inherit the text's colour; `.foreground` here drew them white on a picked chip's white.
+            if harness == "claude_code" { mark.foregroundStyle(Theme.claude) } else { mark }
         } else {
             Image(systemName: "sparkle").resizable().scaledToFit()
         }

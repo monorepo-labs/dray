@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  cliFixCommand,
+  cliOsOf,
+  defaultMergeMethod,
   firstLine,
   isSettling,
   markDisagrees,
@@ -15,6 +18,8 @@ import {
   prBadgeCount,
   prRepoSlug,
   prStatus,
+  slugKey,
+  slugOf,
   readyToMerge,
   sessionBranch,
   stripBotMarkers,
@@ -62,8 +67,19 @@ describe("prRepoSlug", () => {
     expect(prRepoSlug("https://git.corp.example/acme/app/pull/7")).toBe("git.corp.example/acme/app");
   });
 
+  it("names a GitLab merge request's project as its whole key, nested groups and all", () => {
+    const url = "https://GitLab.example.com/acme/platform/app/-/merge_requests/1732";
+    expect(prRepoSlug(url)).toBe("gitlab:gitlab.example.com/acme/platform/app");
+    expect(slugKey(prRepoSlug(url)!)).toBe("gitlab:gitlab.example.com/acme/platform/app");
+    expect(slugOf("gitlab:gitlab.example.com/acme/app")).toBe("gitlab:gitlab.example.com/acme/app");
+    expect(slugKey("acme/app")).toBe("github:acme/app");
+    expect(slugOf("github:acme/app")).toBe("acme/app");
+    expect(slugOf("/home/me/app")).toBeNull();
+  });
+
   it("names nothing for a URL that is no pull request", () => {
     expect(prRepoSlug("https://github.com/acme/app/issues/7")).toBeUndefined();
+    expect(prRepoSlug("https://gitlab.example.com/acme/app/-/issues/7")).toBeUndefined();
     expect(prRepoSlug(undefined)).toBeUndefined();
   });
 });
@@ -124,6 +140,14 @@ describe("sessionBranch", () => {
         "main",
       ),
     ).toBe("worktree-calm-owl");
+  });
+
+  // A sandbox task branched in its checkout reads HEAD while live, and once
+  // settled leaves that checkout to the next task's branch.
+  it("believes a settled in-place task's record over the checkout's HEAD", () => {
+    const task = { branch: "worktree-calm-owl", worktreeName: null, inPlace: true };
+    expect(sessionBranch({ ...task, archived: false }, "my-fix")).toBe("my-fix");
+    expect(sessionBranch({ ...task, archived: true }, "worktree-next-task")).toBe("worktree-calm-owl");
   });
 
   // The read is per-session and lands a frame late, and a non-repo has no
@@ -681,6 +705,14 @@ describe("marksRepo", () => {
 
   it("reads host, owner and name off a PR's URL", () => {
     expect(marksRepo([at("https://github.com/Monorepo-Labs/dray/pull/1075")])).toBe("github.com/monorepo-labs/dray");
+    // git's remote key drops a port, so the MR's repo does too.
+    expect(marksRepo([at("http://localhost:8929/acme/platform/web-app/-/merge_requests/3")])).toBe("localhost/acme/platform/web-app");
+  });
+
+  it("reads a GitLab project off a merge request", () => {
+    expect(marksRepo([at("https://gitlab.example.com/Acme/platform/app/-/merge_requests/9")])).toBe(
+      "gitlab.example.com/acme/platform/app",
+    );
   });
 
   it("knows nothing for a repo with no PRs or an odd URL", () => {
@@ -702,8 +734,44 @@ describe("marksGaveUp", () => {
     expect(marksGaveUp({ kind: "no_cli" })).toBe(true);
     expect(marksGaveUp({ kind: "no_remote" })).toBe(true);
     expect(marksGaveUp({ kind: "not_authenticated" })).toBe(false);
+    expect(marksGaveUp({ kind: "no_glab" })).toBe(true);
+    expect(marksGaveUp({ kind: "glab_not_authenticated", detail: "gitlab.example.com" })).toBe(false);
     expect(marksGaveUp({ kind: "other", detail: "API rate limit exceeded" })).toBe(false);
     expect(marksGaveUp(new Error("not connected"))).toBe(false);
     expect(marksGaveUp(null)).toBe(false);
+  });
+});
+
+describe("defaultMergeMethod", () => {
+  it("starts on the MR's own squash setting, and on squash for GitHub", () => {
+    expect(defaultMergeMethod({ squashOnMerge: false })).toBe("merge");
+    expect(defaultMergeMethod({ squashOnMerge: true })).toBe("squash");
+    expect(defaultMergeMethod({})).toBe("squash");
+    expect(defaultMergeMethod(undefined)).toBe("squash");
+  });
+});
+
+describe("cliOsOf", () => {
+  it("reads a server's OS off its kind, Linux for sandboxes and the unsaid", () => {
+    expect(cliOsOf("mac")).toBe("mac");
+    expect(cliOsOf("windows")).toBe("windows");
+    expect(cliOsOf("boat")).toBe("linux");
+    expect(cliOsOf("cloud")).toBe("linux");
+    expect(cliOsOf("server")).toBe("linux");
+    expect(cliOsOf(undefined)).toBe("linux");
+  });
+});
+
+describe("cliFixCommand", () => {
+  it("names the cure for each missing CLI, glab's login with its host", () => {
+    expect(cliFixCommand("no_cli", true)).toBe("brew install gh");
+    expect(cliFixCommand("no_cli", false)).toBe("dray setup");
+    expect(cliFixCommand("not_authenticated", true)).toBe("gh auth login");
+    expect(cliFixCommand("no_glab", false)).toBe("brew install glab");
+    expect(cliFixCommand("no_glab", false, undefined, "linux")).toBe("sudo snap install glab");
+    expect(cliFixCommand("no_glab", true, undefined, "windows")).toBe("winget install glab.glab");
+    expect(cliFixCommand("no_glab", true, undefined, "mac")).toBe("brew install glab");
+    expect(cliFixCommand("glab_not_authenticated", true, "gitlab.example.com")).toBe("glab auth login -h gitlab.example.com");
+    expect(cliFixCommand("glab_not_authenticated", true)).toBe("glab auth login");
   });
 });

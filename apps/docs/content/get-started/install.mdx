@@ -13,7 +13,7 @@ Dray runs on macOS, Linux and Windows. The Linux and Windows builds are in beta.
 - On Linux (beta): x64 or arm64. The `.deb` needs Ubuntu 22.04 or later, or Debian 12 or later. The AppImage runs on other distros with glibc 2.35 or later (most released since 2022) and needs no extra packages.
 - On Windows (beta): Windows 10 or 11 on x64. The NSIS installer installs for your user account, so it needs no administrator prompt. Dray Island works here too.
 - A Dray account. You make one the first time you [sign in](#sign-in), with GitHub, Google or email.
-- At least one agent CLI: Claude Code, Codex, pi, fx, Grok Build or OpenCode. First launch can install one for you. See [Agents](/using-dray/agents).
+- At least one agent CLI: Claude Code, Codex, pi, fx, Grok Build, OpenCode or Antigravity. First launch can install one for you. See [Agents](/using-dray/agents).
 - The GitHub CLI (`gh`), signed in. First launch sets it up too. Dray uses it to list your repositories when you attach a project, for pull requests and for GitHub issues.
 - git, for branches and worktrees. A folder that is not a git repository still works, without those two.
 
@@ -145,6 +145,7 @@ These are the commands Dray offers, and the ones first launch runs:
 | fx | `curl -fsSL https://fx.sh/setup.sh \| bash` |
 | Grok Build | `curl -fsSL https://x.ai/cli/install.sh \| bash` |
 | OpenCode | `curl -fsSL https://opencode.ai/v2/install \| bash` |
+| Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` |
 
 On Windows, Dray offers each vendor's PowerShell installer instead, such as `irm https://claude.ai/install.ps1 | iex` for Claude Code. fx and OpenCode publish none, so there Dray only links their install page.
 

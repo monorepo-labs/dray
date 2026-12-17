@@ -72,11 +72,35 @@ else
   die "curl or wget is required."
 fi
 
-# Every `cli-v*` tag, asked of the releases API rather than guessed at.
+# The tag a channel's manifest names, or nothing. release-cli.yml writes
+# cli-stable.json and cli-beta.json beside the app's manifests on the `updates`
+# branch, which GitHub Pages serves with no rate limit; the app's update check
+# reads the same files, so what it offers is what this installs.
 #
 # `/releases/latest/download/` cannot serve here: the app and the CLI publish
 # into the same repo, so that URL belongs to whichever went out most recently,
 # and an app release there carries no `dray-*.tar.gz` at all.
+manifest_tag() {
+  fetch_stdout "https://monorepo-labs.github.io/dray/cli-$1.json" 2>/dev/null \
+    | tr ',{}' '\n\n\n' \
+    | sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\(cli-v[^"]*\)".*/\1/p' \
+    | head -n 1
+}
+
+# GH_TOKEN, GITHUB_TOKEN or gh's login, for the API fallback below: 5000 reads
+# an hour a user rather than 60 an address.
+github_token() {
+  if [ -n "${GH_TOKEN:-}" ]; then
+    printf '%s' "$GH_TOKEN"
+  elif [ -n "${GITHUB_TOKEN:-}" ]; then
+    printf '%s' "$GITHUB_TOKEN"
+  elif command -v gh >/dev/null 2>&1; then
+    gh auth token 2>/dev/null || :
+  fi
+}
+
+# Every `cli-v*` tag from the releases API, where no manifest answered. The
+# token goes to curl on stdin, off the process list; wget asks without one.
 #
 # In no useful order: the app and CLI releases share a commit and a
 # `created_at`, so the API listed cli-v0.14.9 above cli-v0.14.10 and taking the
@@ -87,8 +111,13 @@ fi
 # releases between two `cli-v*` ones the resolver finds nothing, and the refusal
 # below is the escape hatch.
 cli_tags() {
-  fetch_stdout "https://api.github.com/repos/$REPO/releases?per_page=100" \
-    | tr ',' '\n' \
+  url="https://api.github.com/repos/$REPO/releases?per_page=100"
+  token=$(github_token)
+  if [ -n "$token" ] && command -v curl >/dev/null 2>&1; then
+    printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -fsSL -K - "$url"
+  else
+    fetch_stdout "$url"
+  fi | tr ',' '\n' \
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\(cli-v[^"]*\)".*/\1/p'
 }
 
@@ -115,10 +144,16 @@ newest_of() {
   if newer "$1" "$2"; then printf '%s' "$1"; else printf '%s' "$2"; fi
 }
 
-# The newest tag on the channel, by `newer` over every one. A beta tag carries
-# a `-` after the version (`cli-v0.12.0-beta.1`); stable skips those, beta
-# takes both.
+# The newest tag on the channel: its manifest, else `newer` over every tag the
+# API lists. A beta tag carries a `-` after the version (`cli-v0.12.0-beta.1`);
+# stable skips those, beta takes both.
 resolve_version() {
+  best=$(manifest_tag stable)
+  [ "$CHANNEL" != beta ] || best=$(newest_of "$best" "$(manifest_tag beta)")
+  if [ -n "$best" ]; then
+    printf '%s' "$best"
+    return
+  fi
   tags=$(cli_tags) || return 1
   [ "$CHANNEL" = beta ] || tags=$(printf '%s\n' "$tags" | grep -v '^cli-v[^-]*-' || :)
   best=

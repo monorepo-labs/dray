@@ -38,14 +38,15 @@ export default function Orb({
     // an orb off screen in a hidden pane. One working orb kept the web view at
     // ~18% CPU. So it runs a frame at a time: drawn, paused, played again
     // `GAP_MS` later, and not at all while unseen. Its clock caps a gap at
-    // 100ms, so the motion keeps its speed.
+    // 100ms, so the motion keeps its speed. Blink holds still between blinks,
+    // so it sleeps until the next one rather than redrawing the same frame.
     // Made once, not per frame: a draw allocates nothing (see the patch in
     // pnpm-workspace.yaml), so neither does what schedules the next.
     const play = () => orb.play();
     const hold = () => {
       orb.pause();
       clearTimeout(timer);
-      if (shown) timer = window.setTimeout(play, GAP_MS);
+      if (shown) timer = window.setTimeout(play, Math.max(GAP_MS, orb.rest()));
     };
     const orb = mountOrb(svg, {
       state,
@@ -63,7 +64,15 @@ export default function Orb({
       else orb.pause();
     });
     io.observe(svg);
+    // A sleeping orb would keep the old theme's ink until its next blink.
+    const wake = () => {
+      if (!shown) return;
+      clearTimeout(timer);
+      orb.play();
+    };
+    sleepers.add(wake);
     return () => {
+      sleepers.delete(wake);
       clearTimeout(timer);
       io.disconnect();
       orb.destroy();
@@ -87,12 +96,18 @@ const GAP_MS = 45;
 
 let themeEpoch = 0;
 let themeWatch: MutationObserver | null = null;
+const sleepers = new Set<() => void>();
 
 /// Counts theme changes, which `applyTheme` stamps on the root element, so an
-/// orb knows when its ink may have moved. Returns the current count.
+/// orb knows when its ink may have moved, and redraws the ones on screen.
+/// Returns the current count.
 function watchTheme(): number {
   if (!themeWatch) {
-    themeWatch = new MutationObserver(() => themeEpoch++);
+    themeWatch = new MutationObserver((records) => {
+      themeEpoch++;
+      // `style` alone is a tab drag writing its variables every frame, not a theme.
+      if (records.some((r) => r.attributeName !== "style")) for (const wake of sleepers) wake();
+    });
     themeWatch.observe(document.documentElement, { attributes: true });
   }
   return themeEpoch;

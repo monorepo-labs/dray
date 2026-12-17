@@ -5,6 +5,8 @@
 set -eu
 src="$1"
 eval "$(sed -n '/^newer() {/,/^}/p;/^newest_of() {/,/^}/p;/^resolve_version() {/,/^}/p' "$src")"
+# No manifest here, so every tag list below goes through the API's path.
+manifest_tag() { :; }
 check() { # channel tags expected
   CHANNEL=$1; TAGS=$2
   cli_tags() { printf '%s\n' $TAGS; }
@@ -29,6 +31,20 @@ check beta   "cli-v0.14.9 cli-v0.14.10 cli-v0.14.8" cli-v0.14.10
 check stable "cli-v0.11.0 cli-v0.12.0-beta.1 cli-v0.12.0 cli-v0.11.1" cli-v0.12.0
 check beta   "cli-v0.12.0-beta.1 cli-v0.11.0 cli-v0.12.0-beta.10 cli-v0.12.0-beta.9" cli-v0.12.0-beta.10
 check beta   "cli-v0.11.1 cli-v0.12.0-beta.1 cli-v0.12.0 cli-v0.12.0-beta.2" cli-v0.12.0
+
+# A manifest answers before the API is asked, which here would fail.
+manifest() { # channel stable-manifest beta-manifest expected
+  CHANNEL=$1; STABLE=$2; BETA=$3
+  manifest_tag() { if [ "$1" = stable ]; then printf '%s' "$STABLE"; else printf '%s' "$BETA"; fi; }
+  cli_tags() { echo "FAIL the API was asked" >&2; return 1; }
+  got=$(resolve_version)
+  [ "$got" = "$4" ] && echo "ok   manifest $1: $got" || { echo "FAIL manifest $1: got '$got' want '$4'"; exit 1; }
+}
+manifest stable cli-v0.27.0 cli-v0.28.0-beta.1 cli-v0.27.0
+manifest beta   cli-v0.27.0 cli-v0.28.0-beta.1 cli-v0.28.0-beta.1
+manifest beta   cli-v0.28.0 cli-v0.28.0-beta.1 cli-v0.28.0
+manifest beta   cli-v0.27.0 ""                 cli-v0.27.0
+manifest_tag() { :; }
 
 # Whether an update installs the resolved tag over the one running: the
 # installer stops unless it is newer, so leaving beta never downgrades.

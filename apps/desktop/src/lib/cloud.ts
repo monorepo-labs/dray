@@ -56,7 +56,7 @@ export { cloudServer as isCloud } from "@/lib/servers";
 /// The `owner/repo` a project's remote names on GitHub, which is what a cloud
 /// machine clones. Any other remote has nothing to clone from there.
 export function githubSlug(remote: string | null | undefined): string | null {
-  return remote?.match(/^github\.com\/([^/]+\/[^/]+)$/)?.[1] ?? null;
+  return remote?.match(/^(?:www\.|ssh\.)?github\.com\/([^/]+\/[^/]+)$/)?.[1] ?? null;
 }
 
 /// Which projects send new tasks to Cloud, by project key: the composer's
@@ -108,6 +108,10 @@ export const DEFAULT_SIZE: CloudSize = "4cpu-8gb";
 
 /// New bot's Cloud pick: no server yet, since the bot's machine is made on Create.
 export const CLOUD_BOT = "cloud:";
+
+/// Cloud for tasks is on hold (#1862): the composer offers no Cloud and no
+/// task starts there. Cloud runs bots alone.
+export const CLOUD_TASKS = false;
 const SIZE_ID = /^\d+cpu-\d+gb$/;
 
 /// The size the last new task was given on Cloud, which the next one starts on.
@@ -140,6 +144,7 @@ export const cloudAllowed = (slug: string) => accountAllows(slug);
 /// for its project and open to the repo's org, or `path` itself a checkout on
 /// one, which reusing would hand one task's machine to another.
 export function onCloud(projects: Project[], path: string | null): boolean {
+  if (!CLOUD_TASKS) return false;
   const project = path ? projects.find((p) => p.path === path) : undefined;
   const slug = githubSlug(project?.remote);
   if (!project || !slug) return false;
@@ -173,19 +178,31 @@ const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /// Starts a machine of its own for a new task in the project whose remote is
 /// `remote`, and clones the repo there. A machine whose clone failed is
 /// deleted, so a retry starts clean and nothing is left running for nothing.
+/// `noun` names the machine in a failure: Cloud's, or the reader's own Boat.
+/// `warm` is a placement already started for this task, taken where it lands
+/// and placed afresh where it failed.
 export async function placeTask(
   remote: string,
   io: PlaceIo,
   onStep: (step: PlaceStep) => void = () => {},
+  noun = "cloud machine",
+  warm: Promise<Placed> | null = null,
 ): Promise<Placed> {
   const slug = githubSlug(remote);
-  if (!slug) throw new CloudError("Cloud runs projects with a GitHub remote.");
+  if (!slug) throw new CloudError(`A ${noun} runs projects with a GitHub remote.`);
+  if (warm) {
+    try {
+      return await warm;
+    } catch (e) {
+      console.warn(`a warm ${noun} failed, starting another`, e);
+    }
+  }
   onStep("starting");
   let server: ServerId;
   try {
     server = await io.start(slug);
   } catch (e) {
-    throw new CloudError(`Couldn't start a cloud machine: ${reason(e)}`);
+    throw new CloudError(`Couldn't start a ${noun}: ${reason(e)}`);
   }
   onStep("cloning");
   try {
@@ -197,7 +214,7 @@ export async function placeTask(
     return { server, path: project.path, cloned };
   } catch (e) {
     void io.drop(server).catch(() => {});
-    throw new CloudError(`Couldn't clone ${slug} onto its cloud machine: ${reason(e)}`);
+    throw new CloudError(`Couldn't clone ${slug} onto its ${noun}: ${reason(e)}`);
   }
 }
 

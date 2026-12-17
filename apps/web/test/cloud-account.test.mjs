@@ -175,7 +175,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     // Free is a plan row with nothing included: Cloud there runs on credit alone.
     assert.deepEqual([other.plan.name, other.plan.priceCents, other.plan.includedCents, other.plan.tasksAwake], ["Free", 0, 0, 0]);
     assert.deepEqual(res.json.accounts.github, "alex-rivera");
-    assert.equal(res.json.accounts.claude, null);
+    assert.equal("claude" in res.json.accounts, false, "the site holds no agent login");
   });
 
   test("a project's setup saves with its env sealed, and only its names come back", async () => {
@@ -440,22 +440,6 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.deepEqual([build.status, build.log.at(-1)], ["failed", "Timed out after 90 minutes."]);
     assert.ok((await buildRun(id)).endedAt);
     assert.equal((await call("GET", stale)).json.status, "failed");
-  });
-
-  test("Cloud's Claude token is saved sealed, never answered back, and signed out", async () => {
-    const token = `sk-ant-oat01-${randomBytes(30).toString("base64url")}`;
-    const saved = await call("PUT", "/api/app/cloud/accounts/claude", { body: { token } });
-    assert.equal(saved.status, 200, saved.text);
-    assert.equal(saved.json.hint, token.slice(-4));
-    assert.ok(!saved.text.includes(token));
-    const { rows } = await db.query(`select secret from agent_login where "userId" = $1`, [USER]);
-    assert.ok(rows[0].secret.startsWith("v2.") && !rows[0].secret.includes(token.slice(13)));
-    const list = await call("GET", "/api/app/cloud");
-    assert.equal(list.json.accounts.claude.hint, token.slice(-4));
-    assert.ok(!list.text.includes(token));
-    assert.equal((await call("PUT", "/api/app/cloud/accounts/claude", { body: { token: "sk-live-nope" } })).status, 400);
-    assert.equal((await call("DELETE", "/api/app/cloud/accounts/claude")).status, 200);
-    assert.equal((await call("GET", "/api/app/cloud")).json.accounts.claude, null);
   });
 
   test("a server's check-in keeps its OS and task count, and ignores junk", async () => {

@@ -484,10 +484,10 @@ fn refusal(line: &str) -> Option<String> {
     (!(OLDEST_SPOKEN..=PROTOCOL_VERSION).contains(&v)).then(|| mismatch(v))
 }
 
-/// A secret ask from a CLI before v38, which would tell the agent to `cat`
+/// A secret ask from a CLI before v48, which would tell the agent to `cat`
 /// a path: the answer is a grant now, which that CLI cannot print.
 fn pre_vault(envelope: &Envelope) -> bool {
-    matches!(envelope.request, Request::RequestSecret(_)) && envelope.v < 38
+    matches!(envelope.request, Request::RequestSecret(_)) && envelope.v < 48
 }
 
 /// Reads one request, answers it, closes. A connection carries one command so
@@ -572,8 +572,35 @@ async fn announce_task(parent: &str, task: &SessionSummary, app: &Sink) {
 
 async fn route_to(request: Request, app: &Sink) -> Result<Response> {
     if let Request::OnMachine(on) = request {
+        // `here` is this machine, past the project's default.
+        if on.machine == crate::projects::RUNS_HERE {
+            return route_here(*on.request, app).await;
+        }
         return on_machine(&on.machine, *on.request, app).await;
     }
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    if let Some(machine) = bot_default_machine(&request).await {
+        return on_machine(&machine, request, app).await;
+    }
+    route_here(request, app).await
+}
+
+/// Where a bot's new task goes when it names no machine: its project's
+/// default (#1861). Only a bot's: the composer, the phone and a reader's own
+/// `dray` keep starting where they are.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+async fn bot_default_machine(request: &Request) -> Option<String> {
+    let Request::CreateSession(create) = request else { return None };
+    let parent = store::get_session_index_item(create.parent_session_id.as_deref()?).await.ok()??;
+    if !bots::in_bot_tree(&parent).await {
+        return None;
+    }
+    let path = create.project_path.clone().unwrap_or_else(|| parent.project_path.clone());
+    crate::projects::runs_on_for(&path).await
+}
+
+/// [`route_to`] once the machine is settled as this one.
+async fn route_here(request: Request, app: &Sink) -> Result<Response> {
     // A bot here takes a task from any machine it reaches (`attach_from_afar`),
     // so the attach is this machine's to make.
     if let Request::AttachSession(attach) = &request {
@@ -627,11 +654,15 @@ fn session_named(request: &Request) -> Option<&str> {
         Request::SetAside(r) => Some(&r.session_id),
         Request::Share(r) => Some(&r.session_id),
         Request::Browser(r) => Some(&r.session_id),
+        Request::Terminal(r) => Some(&r.session_id),
         Request::MergeCard(r) => Some(&r.session_id),
         Request::IssueCard(r) => Some(&r.session_id),
         Request::RequestSecret(r) => Some(&r.session_id),
         Request::CancelSecret(r) => Some(&r.session_id),
         Request::SetNeed(r) => Some(&r.session_id),
+        Request::AskQuestion(r) => Some(&r.session_id),
+        Request::CloseQuestion(r) | Request::ListQuestions(r) => Some(&r.session_id),
+        Request::ReadMessage(r) => Some(&r.session_id),
         Request::React(r) => Some(&r.session_id),
         Request::SetModel(r) => Some(&r.session_id),
         // Never `AddVideo` or `AddImage`: its path is this machine's, and forwarded it would
@@ -665,6 +696,8 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::ListSecrets
             | Request::GithubToken
             | Request::GithubRepoToken(_)
+            // Reaches the org's other machines itself, through this one's links.
+            | Request::BotMemory(_)
     )
 }
 
@@ -707,8 +740,11 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         Request::CreateSession(create) => create.size.take(),
         _ => None,
     };
-    if size.is_some() && machine != elsewhere::CLOUD {
-        bail!("--size names a Cloud machine's size — pass --machine cloud with it");
+    // A plugin's id names a sandbox only once the plugins are read.
+    crate::byo_boat::plugin::ensure_loaded().await;
+    let on_boat = elsewhere::sandbox(machine);
+    if size.is_some() && machine != elsewhere::CLOUD && on_boat.is_none() {
+        bail!("{SIZE_NEEDS_MACHINE}");
     }
     let starts = creates || matches!(request, Request::StartDraft(_));
     // A bot made on Cloud gets a machine of its own, which it keeps: the
@@ -720,8 +756,24 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     if machine == elsewhere::CLOUD && !creates && bot_named.is_none() {
         bail!("only `dray session new` and `dray bot new` take --machine cloud — a cloud task's own machine is named on its row");
     }
+    if let Some(p) = on_boat.filter(|_| !creates) {
+        bail!("only `dray session new` takes --machine {} — a {} task's own machine is named on its row", p.id(), p.label());
+    }
+    // Cloud for tasks is paused (#1862): Cloud runs bots alone.
+    if machine == elsewhere::CLOUD && bot_named.is_none() {
+        bail!("Dray Cloud runs bots only for now, so a task can't start there — start it here, or on another machine with --machine <name>");
+    }
     let asks_bot = match &request {
         Request::SendToBot(send) if send.ask => Some(send.bot.clone()),
+        _ => None,
+    };
+    let settles = match &request {
+        Request::SettleSession(settle) if settle.settled => Some(settle.session_id.clone()),
+        _ => None,
+    };
+    let wakes = match &request {
+        Request::SettleSession(settle) if !settle.settled => Some(settle.session_id.clone()),
+        Request::SendMessage(send) => Some(send.session_id.clone()),
         _ => None,
     };
     let mut forward = elsewhere::prepare(request).await?;
@@ -733,13 +785,20 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     let placed = match (machine == elsewhere::CLOUD, &bot_named) {
         (true, Some(name)) => Some(elsewhere::start_cloud_bot(name).await?),
         (true, None) => Some(elsewhere::start_cloud(forward.origin.as_deref(), size.as_deref()).await?),
-        (false, _) => None,
+        (false, _) => match on_boat {
+            Some(p) => Some(elsewhere::start_boat(p, forward.origin.as_deref(), size.as_deref()).await?),
+            None => None,
+        },
     };
     let machine = placed.as_deref().unwrap_or(machine);
-    let response = elsewhere::forward(machine, &forward).await;
+    let response = match &settles {
+        Some(id) => elsewhere::forward_settle(machine, &forward, id).await,
+        None => elsewhere::forward(machine, &forward).await,
+    };
     // Its machine is the task's alone, so one that never got the task goes.
     // A lost reply proves nothing, so the machine is asked before it goes.
-    if let Some(id) = &placed {
+    // Never the bots' machine, which every cloud bot shares.
+    if let Some(id) = placed.as_ref().filter(|_| bot_named.is_none()) {
         let unused = match &response {
             Ok(Response::Created { .. }) => false,
             Ok(Response::Bot { .. }) if bot_named.is_some() => false,
@@ -747,10 +806,29 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
             Err(_) => elsewhere::holds_nothing(id).await,
         };
         if unused {
-            elsewhere::drop_cloud(id).await;
+            if on_boat.is_some() {
+                let _ = crate::byo_boat::boat_drop(id.clone()).await;
+            } else {
+                elsewhere::drop_cloud(id).await;
+            }
         }
     }
     let response = response?;
+    // A settled task tracked here is asked after slowly; unsettled from here,
+    // its next report is collected at the usual pace.
+    if let Some(id) = &wakes {
+        crate::remote_reports::unpause(id).await;
+    }
+    // Ours to count: the hello told that machine to leave it to us, where
+    // this build reports. Spawned, since the row is one more call there.
+    if let (true, Response::Created { session, .. }) = (starts, &response) {
+        // A keyless server leaves it to that machine, whose hello said so,
+        // or both would count it once the app collected them.
+        if !crate::analytics::client_counts() && crate::analytics::reports() {
+            let by_bot = forward.caller.as_ref().is_some_and(|c| c.bot_tree);
+            crate::spawn(elsewhere::count_started(machine.to_string(), session.session_id.clone(), by_bot));
+        }
+    }
     // The task's server keeps its reports, and this server holds the link to
     // collect them by; the other way round usually does not exist.
     if let (true, Some(caller), Response::Created { session, .. }) = (starts, &forward.caller, &response) {
@@ -964,6 +1042,36 @@ pub(crate) mod elsewhere {
         Ok(id)
     }
 
+    /// `--machine boat`, `instabox`, `agent37` or `e2b`: the reader's own
+    /// account on that sandbox provider (#1861), or one account by its id
+    /// (`boat-1a2b3c4d`) where they have several.
+    pub fn sandbox(machine: &str) -> Option<crate::byo_boat::sandbox::Account> {
+        crate::byo_boat::sandbox::Account::parse(machine)
+    }
+
+    /// A fresh sandbox on `p` for one task, made by this server with the key
+    /// it holds — no app needed — from the project's base, the project cloned there.
+    pub async fn start_boat(p: crate::byo_boat::sandbox::Account, origin: Option<&str>, size: Option<&str>) -> Result<String> {
+        let label = p.label();
+        let slug = origin
+            .and_then(|o| o.strip_prefix("github.com/"))
+            .filter(|slug| slug.split('/').count() == 2)
+            .ok_or_else(|| anyhow!("{label} runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+        let p = crate::byo_boat::held_account(p).await;
+        let id = Box::pin(crate::byo_boat::start_sized_machine(slug.to_string(), p, size))
+            .await
+            .map_err(|e| anyhow!("couldn't start a {label} machine: {e}"))?;
+        let cloned = async {
+            let saved = machines::on(&id).await?;
+            machines::call(&saved, "clone_github_repo", json!({ "slug": slug })).await
+        };
+        if let Err(e) = cloned.await {
+            let _ = crate::byo_boat::boat_drop(id).await;
+            bail!("couldn't clone {slug} onto its {label} machine: {e}");
+        }
+        Ok(id)
+    }
+
     /// A machine of its own for a bot named `name`, made on Cloud by the app
     /// as a task's is, at the size Settings keeps for bots.
     pub async fn start_cloud_bot(name: &str) -> Result<String> {
@@ -972,6 +1080,18 @@ pub(crate) mod elsewhere {
             Some(Err(e)) => bail!("couldn't start a cloud machine: {}", e.as_str().unwrap_or(&e.to_string())),
             None => bail!("Dray Cloud starts machines through the Dray app — open it and try again"),
         }
+    }
+
+    /// Reports session `id`, which a forward just started on `machine`, with
+    /// that machine's OS and sandbox. A row it cannot give goes uncounted.
+    pub async fn count_started(machine: String, id: String, by_bot: bool) {
+        let Ok(saved) = machines::on(&machine).await else { return };
+        let Ok((row, met)) = machines::call_met(&saved, "session_index_item", json!({ "sessionId": id })).await else {
+            return;
+        };
+        let Ok(item) = serde_json::from_value::<SessionIndexItem>(row) else { return };
+        let remote = crate::analytics::Remote { os: met.os.as_deref(), sandbox: saved.sandbox() };
+        crate::analytics::remote_session_started(&item, remote, false, by_bot, None);
     }
 
     /// Whether machine `id` answers with no sessions at all. One that does not
@@ -1086,8 +1206,85 @@ pub(crate) mod elsewhere {
         forward_to(&machines::on(machine).await.map_err(anyhow::Error::msg)?, forward).await
     }
 
+    /// How often a settle waiting on a task machine looks for it gone.
+    const GONE_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// [`forward`] for a settle. A task machine is deleted once every session
+    /// on it is settled, by this server's `tend` or by the app the moment the
+    /// row reads settled, while the far side may still be removing the
+    /// worktree. A deleted machine never answers, so the call sat out its
+    /// whole budget and failed a settle that had landed (#2218): its going is
+    /// the answer instead.
+    pub async fn forward_settle(machine: &str, forward: &Forward, id: &str) -> Result<Response> {
+        let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
+        let Some(mark) = saved.byo.clone() else { return forward_to(&saved, forward).await };
+        // Read first: once the machine is gone there is nothing to read it from.
+        // A stopped one is woken here, or the settle's own wake would run unwatched.
+        let read = || async {
+            let row = machines::call(&saved, "session_index_item", json!({ "sessionId": id })).await.ok()?;
+            serde_json::from_value::<SessionIndexItem>(row).ok()
+        };
+        let row = match read().await {
+            Some(row) => Some(row),
+            None if crate::byo_boat::wake_if_stopped(&saved).await => read().await,
+            None => None,
+        };
+        let Some(mut row) = row else { return forward_to(&saved, forward).await };
+        let gone = || async {
+            !machines::load().await.iter().any(|m| m.id == saved.id) || crate::byo_boat::gone(&mark).await
+        };
+        match unless_gone(forward_to(&saved, forward), GONE_EVERY, gone).await {
+            Some(answer) => answer,
+            None => {
+                // Whoever deleted it may not have forgotten it here, and a
+                // deleted machine's row only ever reads unreachable.
+                let _ = machines::remove(&saved.id).await;
+                row.archived = true;
+                let mut session = summarize(row);
+                session.machine = Some(saved.name.clone());
+                Ok(Response::Session { session })
+            }
+        }
+    }
+
+    /// `call`'s answer, or `None` once `gone`, asked every `every` and again
+    /// on a failed answer, says its machine was deleted under it.
+    pub(crate) async fn unless_gone<T, G, F>(
+        call: impl std::future::Future<Output = Result<T>>,
+        every: std::time::Duration,
+        gone: G,
+    ) -> Option<Result<T>>
+    where
+        G: Fn() -> F,
+        F: std::future::Future<Output = bool>,
+    {
+        // Its own future in the race, so a slow provider never holds back an
+        // answer already in.
+        let watch = async {
+            loop {
+                tokio::time::sleep(every).await;
+                if gone().await {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            answer = call => match answer {
+                Err(_) if gone().await => None,
+                answer => Some(answer),
+            },
+            () = watch => None,
+        }
+    }
+
     async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
-        let answer = machines::call(&saved, "orchestrate", serde_json::to_value(forward)?).await.map_err(|e| {
+        let args = serde_json::to_value(forward)?;
+        let answer = match machines::call(saved, "orchestrate", args.clone()).await {
+            // A Boat task machine stopped for idleness is woken by what is sent to it.
+            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => machines::call(saved, "orchestrate", args).await,
+            answer => answer,
+        };
+        let answer = answer.map_err(|e| {
             match e.starts_with("unknown command") {
                 true => anyhow!("{}'s Dray server is too old to take dray requests — update it", saved.name),
                 false => anyhow!(e),
@@ -1127,7 +1324,7 @@ pub(crate) mod elsewhere {
                 Err(_) => eprintln!("[set aside] holding for {}: no answer", saved.name),
             }
         }
-        let held = crate::held_flags::hold(&saved.id, &aside.session_id, aside.aside, None).await?;
+        let held = crate::held_flags::hold(&saved.id, &aside.session_id, aside.aside, None, None, None).await?;
         crate::held_flags::announce(app, Vec::new()).await;
         Ok(Response::Session {
             session: SessionSummary {
@@ -1162,7 +1359,10 @@ pub(crate) mod elsewhere {
                 if forward.caller.as_ref().is_some_and(|c| c.bot_tree) {
                     create.hidden = true;
                 }
-                project = project_from(create.project_path.as_deref(), parent.as_ref());
+                // A scratch task's folder is the far side's own to make.
+                if !create.no_project {
+                    project = project_from(create.project_path.as_deref(), parent.as_ref());
+                }
                 // A path given is the far side's to resolve: canonicalized here,
                 // a plain folder like `/tmp` would arrive as macOS's
                 // `/private/tmp`. A repo is still found there by its `origin`.
@@ -1324,6 +1524,8 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
         Request::SecretPath(_) => crate::secrets::path_gone(),
         Request::GetSecret(get) => crate::secrets::get(&get.grant).await,
         Request::ListSecrets => crate::secrets::list().await,
+        Request::Sandbox(sandbox) => Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await),
+        Request::Plugin(plugin) => Ok(crate::byo_boat::sandbox_cli::answer_plugin(plugin).await),
         Request::GithubToken => crate::cloud_machine::github_token(None)
             .await
             .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
@@ -1355,6 +1557,50 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             announce_change(std::slice::from_ref(&need.session_id), app).await;
             answer_session(&need.session_id).await
         }
+        Request::AskQuestion(ask) => {
+            crate::store::get_session_index_item(&ask.session_id)
+                .await?
+                .with_context(|| format!("no session {}", ask.session_id))?;
+            let question = ask.question.trim();
+            if question.is_empty() {
+                bail!("say what you are asking: dray ask \"<question>\"");
+            }
+            let filed = crate::questions::file_question(
+                &ask.session_id,
+                question,
+                crate::questions::QuestionSource::Filed,
+                None,
+                app,
+            );
+            let mut questions = vec![filed.clone()];
+            questions.extend(crate::questions::for_session(&ask.session_id).into_iter().filter(|q| q.id != filed.id));
+            Ok(Response::Questions { questions: questions.iter().map(crate::questions::summary).collect() })
+        }
+        Request::CloseQuestion(close) => {
+            let id = close.id.as_deref().context("name the question: dray ask done <id>")?;
+            // Already gone is done too: the reader's reply or dismissal closes
+            // one before the agent thinks to, and an error there only confuses it.
+            crate::questions::close_question(&close.session_id, id, app);
+            Ok(Response::Questions {
+                questions: crate::questions::for_session(&close.session_id).iter().map(crate::questions::summary).collect(),
+            })
+        }
+        Request::ReadMessage(read) => {
+            let id = read.id.trim();
+            let text = match crate::store::find_message(&read.session_id, id).await? {
+                Some(text) => text,
+                // A question still open that no reply has named yet.
+                None => crate::questions::for_session(&read.session_id)
+                    .into_iter()
+                    .find(|q| q.id == id)
+                    .map(|q| q.text)
+                    .with_context(|| format!("no message {id} in session {}", read.session_id))?,
+            };
+            Ok(Response::Message { text })
+        }
+        Request::ListQuestions(list) => Ok(Response::Questions {
+            questions: crate::questions::for_session(&list.session_id).iter().map(crate::questions::summary).collect(),
+        }),
         Request::Share(share) => share_port(share).await,
         Request::ListShares(list) => list_shares(list).await,
         Request::SetModel(set) => set_model(set, app).await,
@@ -1373,7 +1619,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Attached::There(session) => Ok(Response::Session { session }),
         },
         Request::CreateBot(create) => {
-            let avatar = bots::face(create.shape.as_deref(), create.hue)?;
+            let avatar = bots::face(create.shape.as_deref(), create.hue, create.colour.as_deref())?;
             let bot = bots::create_bot(create.name, Some(avatar)).await?;
             crate::analytics::bot_created(None, "cli");
             app.emit(bots::BOTS_CHANGED, ()).ok();
@@ -1400,6 +1646,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Ok(Response::Bot { bot: summary })
         }
         Request::SendToBot(send) => send_to_bot(send, None, None, app).await,
+        Request::BotMemory(ask) => bots::recall::answer(ask, app).await,
         Request::AddRoutine(add) => {
             let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
                 .await?
@@ -1528,6 +1775,8 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             crate::set_session_flags(&aside.session_id, None, None, None, Some(aside.aside), app.clone()).await?;
             answer_session(&aside.session_id).await
         }
+        // The shell runs on this server whether or not a window is open.
+        Request::Terminal(step) => crate::terminal::answer_cli(step, app).await,
         mut on_screen => {
             // Resolved here, where the index lives, before the step goes to
             // the app's CEF or a headless Chromium.
@@ -1654,13 +1903,24 @@ async fn answer_on_screen(request: Request) -> Result<Response> {
 #[cfg(any(feature = "serve", feature = "desktop"))]
 async fn machine_list(request: Request) -> Result<Response> {
     use crate::machines;
-    let summarize = |row: machines::Row| dray_proto::ServerSummary {
-        address: row.saved.address(),
-        id: row.saved.id,
-        name: row.saved.name,
-        status: row.status.into(),
-        error: row.error,
-        unfinished: Vec::new(),
+    let summarize = |row: machines::Row| {
+        let sandbox = match (&row.saved.cloud, row.saved.boat.is_some() || row.saved.byo.is_some()) {
+            (Some(_), _) => Some("cloud".to_string()),
+            (None, true) => Some("boat".to_string()),
+            (None, false) => None,
+        };
+        // A sandbox is Linux whether or not it has said so yet.
+        let os = row.saved.os.clone().or_else(|| sandbox.as_ref().map(|_| "linux".to_string()));
+        dray_proto::ServerSummary {
+            address: row.saved.address(),
+            id: row.saved.id,
+            name: row.saved.name,
+            status: row.status.into(),
+            error: row.error,
+            unfinished: Vec::new(),
+            os,
+            sandbox,
+        }
     };
     let row = match request {
         Request::ListServers => {
@@ -1688,7 +1948,7 @@ async fn machine_list(request: Request) -> Result<Response> {
 /// `servers_changed`.
 #[cfg(feature = "desktop")]
 mod server_list {
-    use crate::servers::{self, ServerInfo, ServerStatus};
+    use crate::servers::{self, ServerInfo, ServerKind, ServerStatus};
     use anyhow::{bail, Context, Result};
     use dray_proto::{AddServer, Request, Response, ServerSummary};
 
@@ -1774,6 +2034,14 @@ mod server_list {
             true => serde_json::to_value(server.status).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
             false => "off".to_string(),
         };
+        let (os, sandbox) = match server.kind {
+            ServerKind::Mac => (Some("macos"), None),
+            ServerKind::Linux => (Some("linux"), None),
+            ServerKind::Windows => (Some("windows"), None),
+            ServerKind::Boat => (Some("linux"), Some("boat")),
+            ServerKind::Cloud => (Some("linux"), Some("cloud")),
+            ServerKind::Server => (None, None),
+        };
         ServerSummary {
             id: server.id,
             name: server.name,
@@ -1781,6 +2049,8 @@ mod server_list {
             status,
             error: server.error,
             unfinished: Vec::new(),
+            os: os.map(str::to_string),
+            sandbox: sandbox.map(str::to_string),
         }
     }
 }
@@ -1818,17 +2088,32 @@ async fn list_shares(list: ListSessions) -> Result<Response> {
 
 /// Settles or unsettles through the sidebar's own command, which also stops
 /// a settled session's processes and carries its hidden children along.
+/// Refuses to settle the caller, anything above it, or a bot's own chat:
+/// each stops the agent asking mid-command (#1881).
 async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result<Response> {
     let id = settle.session_id.as_str();
     let item = store::get_session_index_item(id).await?.with_context(|| format!("no session {id}"))?;
-    if settle.settled && manager().turn_in_flight(id).await {
-        bail!("session {id} is mid-turn — settle it once the turn finishes, or stop it first");
+    if settle.settled {
+        if let Some(caller) = settle.from_session_id.as_deref() {
+            if caller == id {
+                bail!("session {id} is the one asking — a session cannot settle itself");
+            }
+            if store::hidden_descendants(id).await?.iter().any(|d| d == caller) {
+                bail!("session {id} is above the one asking, and settling it would stop you too");
+            }
+        }
+        if bots::is_bot_chat(&item).await {
+            bail!("session {id} is a bot's own chat — only the user settles that, from the app");
+        }
     }
-    if settle.settled && settle.delete_worktree && item.worktree_name.is_none() {
+    // A turn running is refused inside, under the lock a send holds (#2123).
+    // A task machine's first task works in its checkout, not a tree, and the
+    // machine itself is what goes once its tasks settle (#1927).
+    if settle.settled && settle.delete_worktree && item.worktree_name.is_none() && !item.in_place {
         bail!("session {id} has no worktree of its own to delete");
     }
     crate::set_session_flags(id, Some(settle.settled), None, None, None, app.clone()).await?;
-    if settle.settled && settle.delete_worktree {
+    if settle.settled && settle.delete_worktree && !item.in_place {
         let removed = manager().remove_worktree(id).await;
         // Removal moves `cwd` out of each tree, hidden children's first, so even
         // a refusal partway has entries past what the settle announced.
@@ -2029,7 +2314,7 @@ pub async fn settle_merged(id: &str, head: &str, app: &Sink) -> Result<()> {
                 // settle waits there for the machine to come back (#1178).
                 if let Some(machine) = crate::remote_reports::machine_of(id).await {
                     let tree = crate::stalls::last_known(id).await.is_some_and(|i| i.worktree_name.is_some() && !i.worktree_removed);
-                    crate::held_flags::hold_settle_on(&machine, id, tree, Some(head)).await?;
+                    crate::held_flags::hold_settle_on(&machine, id, tree, Some(head), None, None).await?;
                     crate::held_flags::announce(app, Vec::new()).await;
                 }
                 return Ok(());
@@ -2056,6 +2341,7 @@ pub async fn settle_merged(id: &str, head: &str, app: &Sink) -> Result<()> {
         session_id: id.to_string(),
         settled: true,
         delete_worktree: row.worktree_name.is_some() && !row.worktree_removed,
+        from_session_id: None,
     };
     let response = match machine {
         None => settle_session(settle, app).await?,
@@ -2188,6 +2474,8 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
         (Harness::Grok, A::DontAsk) => A::BypassPermissions,
         // opencode.rs runs `dontAsk` as Auto; Plan is the `plan` agent.
         (Harness::OpenCode, A::DontAsk) => A::Auto,
+        // antigravity.rs runs `dontAsk` as Auto; Plan is agy's `plan` mode.
+        (Harness::Antigravity, A::DontAsk) => A::Auto,
         _ => mode,
     }
 }
@@ -2195,12 +2483,13 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
 /// Whether `harness` has said which models it serves: Claude Code's are a
 /// table, the rest a probe that lists nothing until it answers.
 async fn lists_models(harness: Harness) -> bool {
-    use crate::harness::{codex, fx, grok, opencode, pi};
+    use crate::harness::{antigravity, codex, fx, grok, opencode, pi};
     match harness {
         Harness::Pi => !pi::models::list().await.is_empty(),
         Harness::Fx => !fx::models::list().await.is_empty(),
         Harness::Grok => !grok::models::list().await.is_empty(),
         Harness::OpenCode => !opencode::models::list().await.is_empty(),
+        Harness::Antigravity => !antigravity::models::list().await.is_empty(),
         Harness::Codex => !codex::models::list().await.is_empty(),
         _ => true,
     }
@@ -2448,9 +2737,12 @@ pub async fn auto_merge_card(
     let Some(chat) = sessions.last() else {
         return Ok(None);
     };
+    let needle = serde_json::to_string(&url).unwrap_or_default();
     for session in &sessions {
-        let events = store::list_session_events(&session.session_id).await?;
-        if events.iter().any(|e| matches!(&e.payload, crate::events::AgentEventPayload::MergeCard { url: u, .. } if *u == url)) {
+        let posted = |e: &crate::events::AgentEvent| {
+            matches!(&e.payload, crate::events::AgentEventPayload::MergeCard { url: u, .. } if *u == url)
+        };
+        if store::log_holds(&session.session_id, needle.as_bytes(), posted).await? {
             return Ok(Some(chat.session_id.clone()));
         }
     }
@@ -2569,12 +2861,15 @@ async fn apply_issue(link: &LinkIssues, input: &IssueInput) -> Result<Vec<IssueR
     }
 }
 
+/// `--size` on a task this machine runs itself, which has no size to pick.
+const SIZE_NEEDS_MACHINE: &str = "--size names a sandbox machine's size — pass --machine boat (or instabox, agent37, e2b, or a plugin's id) with it";
+
 async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Sink) -> Result<Response> {
     if create.prompt.trim().is_empty() {
         bail!("a session needs a prompt");
     }
     if create.size.is_some() {
-        bail!("--size names a Cloud machine's size — pass --machine cloud with it");
+        bail!("{SIZE_NEEDS_MACHINE}");
     }
 
     let calling = calling(create.parent_session_id.as_deref(), caller).await?;
@@ -2590,14 +2885,24 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
     let by_bot = under_bot(parent.as_ref(), caller).await;
     let hidden = create.hidden || by_bot;
 
-    let project_path = resolve_project(&create, parent.as_ref())?;
-    refuse_bot_folder(&project_path).await?;
+    if create.no_project && (create.base.is_some() || create.project_path.is_some()) {
+        bail!("--no-project runs in a scratch folder, so it takes no --project or --base");
+    }
+    // The scratch folder is made only after every check that can refuse, so
+    // a refused create leaves no empty folder behind.
+    let project_path = match create.no_project {
+        true => String::new(),
+        false => resolve_project(&create, parent.as_ref())?,
+    };
+    if !create.no_project {
+        refuse_bot_folder(&project_path).await?;
+    }
     if create.no_worktree && create.base.is_some() {
         bail!("--base starts a worktree, so it cannot go with --no-worktree");
     }
     // Refused here rather than left to the harness, which would fail after the
     // row is written and leave a task that can never start.
-    if !create.no_worktree && !crate::git::is_repo(&project_path).await {
+    if !create.no_worktree && !create.no_project && !crate::git::is_repo(&project_path).await {
         bail!("{project_path} is no git repository — pass --no-worktree to run in it as it is");
     }
 
@@ -2623,7 +2928,7 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
     };
 
     // A bot's task landing where another bot already works: said, never refused.
-    let warning = match parent.as_ref() {
+    let warning = match parent.as_ref().filter(|_| !create.no_project) {
         Some(parent) => match bots::bot_chat_of(parent).await {
             Some(chat) => match bots::bot_at(&chat.cwd).await {
                 Some(own) => bots::overlap(&project_path, &own).await,
@@ -2636,6 +2941,11 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
     let warning = match (lowered, warning) {
         (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
         (a, b) => a.or(b),
+    };
+
+    let project_path = match create.no_project {
+        true => crate::scratch::new_dir(&create.prompt).await?,
+        false => project_path,
     };
 
     let session_id = uuid::Uuid::now_v7().to_string();
@@ -2662,7 +2972,7 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
             // the same time, and several agents writing to one checkout
             // overwrite each other, so `--no-worktree` is for work that
             // changes no repo: setting up a machine, research, infra.
-            !create.no_worktree,
+            !create.no_worktree && !create.no_project,
             // Never named by the caller: an agent has no basis for choosing
             // one, and a name that collides is a create that fails for a field
             // nobody wanted. `None` lets the app generate a readable one.
@@ -2837,9 +3147,20 @@ async fn start_session(
 ) -> Result<Response> {
     // Read again at the start rather than trusted from the save: the branch a
     // session id names, or the ref itself, may have moved or gone since.
+    let no_project = draft.project_path == crate::scratch::PICK;
+    // Saved on a machine without the project: cloned first, as the app's send does.
+    let cloned = match no_project {
+        true => None,
+        false => crate::projects::clone_attach_pick(&draft.project_path, app.clone()).await?,
+    };
+    let project = cloned.as_deref().unwrap_or(&draft.project_path);
     let base = match draft.base.as_deref() {
-        Some(base) => Some(resolve_base(base, &draft.project_path).await?),
+        Some(base) => Some(resolve_base(base, project).await?),
         None => None,
+    };
+    let cwd = match no_project {
+        true => crate::scratch::new_dir(&draft.prompt).await?,
+        false => project.to_string(),
     };
     let session_id = uuid::Uuid::now_v7().to_string();
     // Before the spawn, as `create_session` does: a bot's task from another
@@ -2858,9 +3179,9 @@ async fn start_session(
             draft.effort,
             draft.permission_mode,
             draft.fast,
-            &draft.project_path,
+            &cwd,
             None,
-            draft.use_worktree,
+            draft.use_worktree && !no_project,
             None,
             base.as_ref(),
             true,
@@ -3447,6 +3768,11 @@ pub async fn nudge_bot(
     if task.status == store::SessionStatus::InProgress || judged.is_some_and(|m| m != task.modified) {
         return Ok(false);
     }
+    // Waiting on its own tester or sub-task, not on anyone: the child's
+    // report wakes it. An app judging stalls itself cannot see that here.
+    if crate::stalls::waits_on_child(&task).await {
+        return Ok(false);
+    }
     let chat = bots::bot_chat_of(&task).await;
     let owed = chat.is_none() && crate::remote_reports::owed(&session_id).await;
     let bot = chat.as_ref().map(|c| (c.session_id.clone(), c.harness));
@@ -3456,6 +3782,13 @@ pub async fn nudge_bot(
         Some(chat) if chat.session_id != task.session_id => store::live_ancestor(&task).await?.or(Some(chat.clone())),
         _ => chat,
     };
+    // A sub-task idle with nothing to mend or merge waits on the task above
+    // it, which already holds its report: an app judging stalls itself would
+    // otherwise wake that task to be told so.
+    let to_task = to.as_ref().zip(bot.as_ref()).is_some_and(|(to, (chat, _))| &to.session_id != chat);
+    if to_task && problem.is_none() && ready.is_none() {
+        return Ok(false);
+    }
     let Some(route) = nudge_route(&task, to.as_ref(), owed) else { return Ok(false) };
     // The server judges stalls itself now (#1259), and an older app still
     // nudges beside it: whichever asks second is told it went.
@@ -4088,6 +4421,48 @@ mod tests {
         let note = unasked_note(&unasked);
         assert!(note.contains("b-name (could not reach ws://127.0.0.1:9: refused), c-name (c-name did not answer in time)"), "{note}");
         assert!(!note.contains("a-name"), "{note}");
+    }
+
+    /// A settle forwarded to a task machine stops waiting once the machine is
+    /// deleted under it, and still reports a real failure (#2218).
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_ends_when_its_machine_goes() {
+        use elsewhere::unless_gone;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let every = std::time::Duration::from_secs(3);
+        let never = || std::future::pending::<Result<u8>>();
+
+        // Hung on a deleted machine: done on the third look, not at the call's budget.
+        let looks = AtomicUsize::new(0);
+        let started = tokio::time::Instant::now();
+        let gone = || async { looks.fetch_add(1, Ordering::SeqCst) >= 2 };
+        assert!(unless_gone(never(), every, gone).await.is_none());
+        assert_eq!(started.elapsed(), every * 3);
+
+        // Answered: the answer, with the machine never looked for.
+        let looked = AtomicUsize::new(0);
+        let gone = || async { looked.fetch_add(1, Ordering::SeqCst) > 0 };
+        assert_eq!(unless_gone(async { Ok(7) }, every, gone).await.map(Result::unwrap), Some(7));
+        assert_eq!(looked.load(Ordering::SeqCst), 0);
+
+        // Answered while a slow provider is still being asked: not held back by it.
+        let started = tokio::time::Instant::now();
+        let late = async {
+            tokio::time::sleep(every + every / 3).await;
+            Ok(9)
+        };
+        let slow = || async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            false
+        };
+        assert_eq!(unless_gone(late, every, slow).await.map(Result::unwrap), Some(9));
+        assert_eq!(started.elapsed(), every + every / 3);
+
+        // Failed with the machine standing: the failure. Failed as it went: done.
+        let refused = || async { Err::<u8, _>(anyhow::anyhow!("a turn is running")) };
+        let failed = unless_gone(refused(), every, || async { false }).await;
+        assert_eq!(failed.unwrap().unwrap_err().to_string(), "a turn is running");
+        assert!(unless_gone(refused(), every, || async { true }).await.is_none());
     }
 
     /// A forwarded `'~'` is the home of the machine that runs the task.

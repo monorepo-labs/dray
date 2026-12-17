@@ -30,9 +30,10 @@ const server = (name: string): ServerInfo => ({
   app: false,
   transcription: false,
   restarting: false,
+  terminalTabs: true,
   boat: { phase: "running", stopsAt: null, warning: true, note: null },
   cloud: false, cloudBot: false,
-  via: null,
+  via: null, viaMachine: null,
   kind: "boat",
 });
 

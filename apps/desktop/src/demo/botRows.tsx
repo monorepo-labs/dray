@@ -39,6 +39,7 @@ const item = (id: string, title: string, cwd: string, modified: string, status: 
   branch: null,
   worktreeName: null,
   worktreeRemoved: false,
+  inPlace: false,
   title,
   titleLocked: false,
   model: "opus",

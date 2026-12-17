@@ -144,7 +144,8 @@ fun PullsScreen(back: () -> Unit, open: (PullRow) -> Unit) {
     else keys.any { model.marks[it] != null || model.markErrors[it] != null }
     val missing = if (search != null) model.searchError?.takeIf { it.keepsButton }
     else keys.firstNotNullOfOrNull { model.markErrors[it]?.takeIf { e -> e.keepsButton } }
-    val errors = if (search != null) listOfNotNull(model.searchError?.takeIf { it.kind == "other" }?.let { "GitHub search: ${it.sentence}" })
+    val errors = if (search != null) listOfNotNull(model.searchError?.takeIf { it.kind == "other" }?.let { "GitHub search: ${it.sentence}" }) +
+        model.searchFailures(home, search, picks.owner)
     else keys.mapNotNull { k -> model.markErrors[k]?.takeIf { it.kind == "other" }?.let { "${k.path.substringAfterLast('/')}: ${it.sentence}" } }
 
     Column(Modifier.fillMaxSize().background(Dray.page).statusBarsPadding().navigationBarsPadding()) {

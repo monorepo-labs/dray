@@ -38,12 +38,13 @@ Write the prompt for someone who has not read your conversation. The new session
 | `--no-worktree` | Run in the project folder as it is, with no worktree or branch. See [Worktree or not](#worktree-or-not). | Off. |
 | `--model <alias>` | A model the agent knows, like `opus`, `sonnet`, `fable` or `haiku` on Claude Code, or a `provider/model` id on pi. | The calling session's model, if the agent is the same. Otherwise the agent's own default. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. | The calling session's effort, if the agent is the same. Otherwise the model's default. |
-| `--harness <name>` | Which agent runs it: `claude_code`, `codex`, `pi`, `fx`, `grok` or `opencode`. | The calling session's agent, else Claude Code. |
+| `--harness <name>` | Which agent runs it: `claude_code`, `codex`, `pi`, `fx`, `grok`, `opencode` or `antigravity`. | The calling session's agent, else Claude Code. |
 | `--base <session\|ref>` | Start the worktree from existing work: a session id, a branch, a tag or a commit. Committed work only. See [Start from existing work](#start-from-existing-work). | `origin/<default branch>` |
 | `--title <title>` | The session's title. | One generated from the prompt. |
 | `--issue <ID>` | An issue this work is against, like `DRA-53` or `owner/repo#12`. Repeat for several. | None. |
 | `--fast` | Run at the agent's faster tier, which uses more of your plan. | The calling session's setting, if the agent is the same. |
 | `--hidden` | Keep the session out of the sidebar. Its permission and question cards show in the calling session. Needs a calling session. | Off. |
+| `--size <spec>` | With `--machine boat`, or another sandbox provider: the sandbox's size, like `8cpu-16gb`. See [In a sandbox](#in-a-sandbox). | The provider's default, `4cpu-8gb`. |
 
 `--from` is an older name for `--base` and still works.
 
@@ -170,7 +171,7 @@ dray session unset-aside <id>
 |---|---|
 | `rename <id> <title>` | Renames the session. Your title stays: no generated one replaces it. |
 | `stop <id>` | Stops the running turn, like the Stop button. |
-| `settle <id>` | Stops the session and moves it out of the active list. Its worktree stays. Refused while a turn is running: stop it first, or wait. |
+| `settle <id>` | Stops the session and moves it out of the active list. Its worktree stays. Refused while a turn is running: stop it first, or wait. Also refused for a bot's own chat, and from inside a session for that session or one above it. |
 | `settle <id> --delete-worktree` | Also deletes the worktree and its branch, whatever they hold, uncommitted and unpushed work included. Nothing asks first. Refused for a session with no worktree of its own. |
 | `unsettle <id>` | Brings a settled session back to the active list. |
 | `set-aside <id>` | Sinks the session to the bottom of the sidebar: started, not wanted now. |
@@ -263,6 +264,23 @@ dray session send <session-id> "Use the staging DB"
 A new session there runs in that machine's checkout of the same repository, found by its `origin` remote. Pass `--project <path on that machine>` where it has none. `--base <session-id>` names that session's branch, which the other machine can see only once it is pushed. Model, effort, agent and fast mode inherit as they do here.
 
 A session on another machine can message you back only if its machine has added this one. See [Servers](/cli/servers).
+
+### In a sandbox
+
+```bash
+dray --machine boat session new "Build and test the app" --size 8cpu-16gb
+```
+
+`--machine boat` starts the task in a fresh sandbox on your own Boat account, from the project's base where it has one. `instabox`, `agent37` and `e2b` do the same on those providers. `--size` picks the sandbox's size by spec; without it the task gets the provider's default, `4cpu-8gb`:
+
+| Provider | Sizes |
+|---|---|
+| Boat | `2cpu-4gb`, `4cpu-8gb`, `8cpu-16gb`, `16cpu-32gb` |
+| Instabox | `2cpu-4gb`, `4cpu-8gb`, `8cpu-16gb`, `16cpu-32gb` |
+| Agent37 | `2cpu-4gb`, `4cpu-8gb`, `4cpu-16gb`, `4cpu-32gb`, `8cpu-64gb` |
+| E2B | `4cpu-8gb` |
+
+A size the provider does not have, or your plan does not start, is refused with the sizes it does. On Boat, `8cpu-16gb` costs twice the rate and `16cpu-32gb` needs a larger plan.
 
 ## Limits
 

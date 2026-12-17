@@ -4,15 +4,16 @@ import Orb from "@/components/Orb";
 import { Button } from "@/components/ui/button";
 import type { PlaceStep } from "@/lib/cloud";
 
-const SAID: Record<PlaceStep, [string, string]> = {
-  starting: ["Starting a cloud machine", "This can take a minute. The task goes when it's up."],
-  cloning: ["Cloning onto its cloud machine", "The task goes once the clone lands."],
+const SAID: Record<PlaceStep, (machine: string) => [string, string]> = {
+  starting: (machine) => [`Starting a ${machine}`, "This can take a minute. The task goes when it's up."],
+  cloning: (machine) => [`Cloning onto its ${machine}`, "The task goes once the clone lands."],
 };
 
-/// A new task getting its own cloud machine. Sits where `BoatNotice` does, in
+/// A new task getting its own cloud machine, or one on the reader's own
+/// sandbox account, named by its provider. Sits where `BoatNotice` does, in
 /// the same shape.
-export function CloudNotice({ step }: { step: PlaceStep }) {
-  const [title, detail] = SAID[step];
+export function CloudNotice({ step, provider = null }: { step: PlaceStep; provider?: string | null }) {
+  const [title, detail] = SAID[step](provider ? `${provider} machine` : "cloud machine");
   return (
     <div className="mb-2 flex min-h-7 items-center gap-2 px-1">
       <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">

@@ -242,6 +242,23 @@ const TOOL_VERBS: Record<string, Verbs> = {
   websearch: ["Searching web", "Searched web", "query"],
   todowrite: ["Todo", "Todo", "todo list"],
   task: ["Delegating", "Delegated", "task"],
+
+  // Antigravity's own, off agy 1.5.26's ACP `name`. `read_file`, `write_file`,
+  // `edit_file` and `list_dir` are above and shared.
+  run_command: ["Bash", "Bash", "command"],
+  view_file: ["Reading", "Read", "file"],
+  write_to_file: ["Writing", "Wrote", "file"],
+  replace_file_content: ["Editing", "Edited", "file"],
+  multi_replace_file_content: ["Editing", "Edited", "file"],
+  sed_file: ["Editing", "Edited", "file"],
+  grep_search: ["Searching", "Searched", "pattern"],
+  find_by_name: ["Searching", "Searched", "pattern"],
+  search_web: ["Searching web", "Searched web", "query"],
+  read_url_content: ["Fetching", "Fetched", "page"],
+  ask_question: ["Asking", "Asked", "question"],
+  invoke_subagent: ["Delegating", "Delegated", "task"],
+  browser_subagent: ["Browsing", "Browsed", "task"],
+  command_status: ["Reading output", "Read output", "output"],
 };
 
 /// What a delegated run was asked to do, and what it was asked to do it with.
@@ -325,6 +342,8 @@ const GROUP_VERBS: Record<string, [running: string, done: string]> = {
   WebSearch: ["Searching", "Searched"],
   shell: ["Running", "Ran"],
   web_search: ["Searching", "Searched"],
+  run_command: ["Running", "Ran"],
+  search_web: ["Searching", "Searched"],
   image_generation: ["Generating", "Generated"],
   // The row's verb carries the noun ("Read Skill pdf"), which a count would
   // then say a second time — "Read Skill 2 skills". The group drops it.

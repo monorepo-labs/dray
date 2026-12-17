@@ -38,6 +38,8 @@ export const DEFAULT_MODEL_FOR: Record<Harness, ModelId> = {
   grok: "grok-4.7",
   // Multi-provider like pi, and its own config already names a model.
   opencode: UNSET_MODEL,
+  // On every Antigravity plan, Free included.
+  antigravity: "gemini-4-hydrogen",
 };
 
 /// The providers `fx provider` takes, in fx's own words. Fixed by fx's CLI
@@ -203,7 +205,7 @@ export function usableEffort(
 /// The agents in the order the picker draws them, which is also the order ⌘⇧A
 /// steps through. One list: a chord visiting a harness the row cannot show, or
 /// skipping one it can, reads as the chord being broken.
-export const HARNESS_ORDER: Harness[] = ["claude_code", "codex", "pi", "fx", "grok", "opencode"];
+export const HARNESS_ORDER: Harness[] = ["claude_code", "codex", "pi", "fx", "grok", "opencode", "antigravity"];
 
 /// Named as the reader knows them, not as the wire spells them.
 export const AGENT_LABELS: Record<Harness, string> = {
@@ -216,6 +218,7 @@ export const AGENT_LABELS: Record<Harness, string> = {
   // Build and the picker is naming an agent, not a model.
   grok: "Grok",
   opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 /// Where ⌘⇧A lands from `current`, wrapping, over the agents the reader has

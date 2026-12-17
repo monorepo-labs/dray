@@ -4,6 +4,7 @@ import type { CSSProperties } from "react";
 import ClampedBody from "@/components/chat/ClampedBody";
 import ImageRow from "@/components/chat/ImageRow";
 import { inlineMark } from "@/components/chat/InlineMark";
+import { useChatSession } from "@/hooks/useChatSession";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useChord } from "@/hooks/useShortcuts";
 import { imagesOf, type QueuedPrompt } from "@/hooks/useSessions";
@@ -15,7 +16,7 @@ import {
 } from "@/lib/highlight";
 import { commandBrand } from "@/lib/pluginBrand";
 import { keyLabel, modifierLabels } from "@/lib/shortcuts";
-import { stripSenderPrefix } from "@/lib/relay";
+import { clampLines, stripSenderPrefix } from "@/lib/relay";
 
 /// Prompts typed into the running turn that the app is still holding.
 ///
@@ -41,6 +42,7 @@ export default function QueuedMessages({
   onSendNow?: () => void;
   active?: boolean;
 }) {
+  const { inlineCommands } = useChatSession();
   // Above the early return, since a hook cannot be conditional — and bound to
   // the prop rather than to fx by name, so the chord exists exactly where the
   // button does: on a harness that has one, with something held to send.
@@ -87,11 +89,11 @@ export default function QueuedMessages({
                   data-brand={brand ? "" : undefined}
                   style={brand ? ({ "--brand": brand } as CSSProperties) : undefined}
                 >
-                  {/* Same bubble, same break rule and the same twenty-line
-                      clamp — see `ClampedBody` for why a held prompt cannot be
-                      bounded differently to the delivered one. */}
-                  <ClampedBody>
-                    {highlightSegments(body).map((segment, s) => {
+                  {/* Same bubble, same break rule and the same clamp — see
+                      `ClampedBody` for why a held prompt cannot be bounded
+                      differently to the delivered one. */}
+                  <ClampedBody lines={clampLines(message.from)}>
+                    {highlightSegments(body, inlineCommands).map((segment, s) => {
                       // Same marks the delivered bubble draws — see `inlineMark`
                       // for why a queued prompt cannot read differently.
                       const mark = inlineMark(segment, s);

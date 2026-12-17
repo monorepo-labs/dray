@@ -98,6 +98,47 @@ final class PullsIssuesTests: XCTestCase {
         snap(app, "14-issue-linear")
     }
 
+    /// GitHub with no repository picked reads every repository (#2061), then one
+    /// repository, `TEST_RUNNER_DRAY_ISSUE_REPO`, picked and put back.
+    func testIssuesAllRepos() throws {
+        guard let name = env["DRAY_ISSUE_REPO"] else { throw XCTSkip("set TEST_RUNNER_DRAY_ISSUE_REPO") }
+        let app = try pair(["-issues.tracker", "github"])
+        openPage(app, "Issues")
+        let row = app.buttons["issue.row"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "all repositories drew no issue")
+        XCTAssertTrue(app.buttons["Involves me"].exists)
+        sleep(2)
+        snap(app, "40-all-involves")
+        app.buttons["Assigned to me"].firstMatch.tap()
+        sleep(6)
+        snap(app, "41-all-assigned")
+        func pickRepo(_ label: String) {
+            app.buttons["Filters"].tap()
+            sleep(1)
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Repository")).firstMatch.tap()
+            sleep(1)
+            snap(app, "42-repo-menu-\(label)")
+            // The menu holds every repository the account sees, so the pick may sit below its fold.
+            let item = app.buttons[label].firstMatch
+            for _ in 0..<15 where !item.isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.55))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.4)))
+            }
+            item.tap()
+            sleep(6)
+        }
+        pickRepo(name)
+        XCTAssertTrue(app.buttons["All"].waitForExistence(timeout: 10), "a repository offered no All chip")
+        snap(app, "43-repo-assigned")
+        app.buttons["All"].firstMatch.tap()
+        sleep(6)
+        snap(app, "44-repo-all")
+        pickRepo("All repositories")
+        XCTAssertTrue(app.buttons["Involves me"].waitForExistence(timeout: 10))
+        XCTAssertTrue(row.waitForExistence(timeout: 60))
+        snap(app, "45-back-to-all")
+    }
+
     /// The PR titled `TEST_RUNNER_DRAY_PR_TITLE`: a comment opening in place, Share's sheet, and play's
     /// start sheet starting a real task, haiku told to read and change nothing. With `TEST_RUNNER_DRAY_BOT`,
     /// a second task goes to that bot.

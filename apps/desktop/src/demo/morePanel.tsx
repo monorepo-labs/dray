@@ -390,6 +390,7 @@ function Demo() {
         >
           <TabBody active>
             <MorePanel
+              shown
               todos={picked.todos}
               live
               attachments={attachments(mediaCount)}

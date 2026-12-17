@@ -4,7 +4,7 @@ import { SUPPORT_EMAIL } from "./links.ts";
 /// the site shows, in one place. The numbers are placeholders and will move;
 /// a change here moves the pricing page, the plan pick and the web app together.
 
-export type PlanId = "free" | "starter" | "pro";
+export type PlanId = "free" | "starter" | "pro" | "bots";
 
 export type Plan = {
   id: PlanId;
@@ -40,7 +40,13 @@ export const PLANS: Plan[] = [
   { id: "free", name: "Free", price: 0, cloud: 0, tasksAwake: 0, maxVcpu: 0, maxMemoryGb: 0, unlimitedMembers: false },
   paid("starter", "Starter", 20, 20, 25, 8, 16),
   paid("pro", "Pro", 100, 120, 100, 16, 32),
+  // Cloud for bots: one 2 vCPU · 4 GB machine a user's bots share, sold in
+  // the app alone. $10 included is 200 hours at that size's rate.
+  { ...paid("bots", "Bots", 12, 10, 1, 2, 4), unlimitedMembers: false },
 ];
+
+/// The plans the site sells on its own pages; Bots is bought from the app.
+export const SITE_PLANS = PLANS.filter((p) => p.id !== "bots");
 
 /// Max concurrent cloud tasks on the trial's credit alone.
 export const TRIAL_TASKS = 3;

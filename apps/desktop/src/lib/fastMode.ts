@@ -26,6 +26,7 @@ export const FAST_MODE_BY_HARNESS: Record<Harness, FastModeSupport> = {
   // offered twice, once as a row and once as a mode.
   grok: "in-place",
   opencode: "none",
+  antigravity: "none",
 };
 
 /// Whether a harness's fast mode stands even with no model picked.

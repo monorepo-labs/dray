@@ -1,0 +1,154 @@
+{
+  "slug": "dray",
+  "name": "Dray",
+  "website": "https://www.drayhq.com",
+  "repo": "https://github.com/monorepo-labs/dray",
+  "checked_on": "2026-12-07",
+  "one_line": "A free, open-source desktop app that runs coding-agent CLIs in a chat UI, with bots that start tasks in their own worktrees and report back.",
+  "pricing": {
+    "amount": "$0",
+    "line": "Free and open source (Apache-2.0).",
+    "notes": ["You pay your agent providers directly"]
+  },
+  "rows": {
+    "orchestrator": {
+      "value": "yes",
+      "label": "Bots",
+      "detail": "Bots: one chat per bot that starts tasks in any project, hears back from each, brings merge cards, keeps its own memory and runs scheduled routines.",
+      "source": "https://www.drayhq.com/docs/using-dray/bots",
+      "note": null
+    },
+    "agent_control": {
+      "value": "yes",
+      "label": "dray CLI",
+      "detail": "The `dray` CLI lets an agent start and message sessions, manage bots, link issues and drive the browser, on this machine or others.",
+      "source": "https://www.drayhq.com/docs/cli/orchestration",
+      "note": null
+    },
+    "parallel_worktrees": {
+      "value": "yes",
+      "label": null,
+      "detail": "Many sessions at once; each can get its own git worktree from the remote's default branch.",
+      "source": "https://www.drayhq.com/docs/using-dray/worktrees",
+      "note": null
+    },
+    "keeps_running": {
+      "value": "yes",
+      "label": null,
+      "detail": "Sessions run in a background server; closing or quitting the window leaves them working.",
+      "source": "https://www.drayhq.com/docs/reference/remote-access",
+      "note": "Mac: launchd job. Windows: Run key. Linux: the server is the app's child in its own process group and outlives quit (launchd.rs)."
+    },
+    "built_in_browser": {
+      "value": "yes",
+      "label": null,
+      "detail": "Chromium browser beside the chat; agents drive it with `dray browser`.",
+      "source": "https://www.drayhq.com/docs/cli/browser",
+      "note": null
+    },
+    "remote_machines": {
+      "value": "yes",
+      "label": "SSH, Tailscale, Dray relay",
+      "detail": "Add a Linux server over SSH and Dray installs itself there; Macs and Linux boxes can run `dray server`; reach them over Dray relay or Tailscale.",
+      "source": "https://www.drayhq.com/docs/server",
+      "note": null
+    },
+    "sandbox": {
+      "value": "yes",
+      "label": "Boat",
+      "detail": "Bring your own Boat: each task runs in its own Boat sandbox on your Boat account; the key stays on your device, never on Dray's site.",
+      "source": "https://github.com/monorepo-labs/dray/pull/1863",
+      "note": "Ships with PR #1863 (Settings › Sandboxes). No public docs page yet; internal doc apps/desktop/docs/byo-boat.md."
+    },
+    "managed_cloud": {
+      "value": "partial",
+      "label": "Bots, $12/mo",
+      "detail": "Bots can run on Dray Cloud ($12/month, from 0.39.0). Tasks otherwise run on your own machines.",
+      "source": "https://www.drayhq.com/changelog",
+      "note": "HELD, not rendered: the only honest answer needs Dray Cloud, which the site does not promote yet. Left exactly as researched for Yogesh to decide. Per-task cloud machines exist in the repo but are not described on the public site."
+    },
+    "github_prs": {
+      "value": "yes",
+      "label": null,
+      "detail": "Pull requests page across repos, a PR tab per session with checks and comments, merge from the app, and Auto merge for bots with a thumbs-up.",
+      "source": "https://www.drayhq.com/docs/using-dray/pull-requests",
+      "note": null
+    },
+    "issue_trackers": {
+      "value": "GitHub, Linear",
+      "label": null,
+      "detail": "Browse issues, start a task or send one to a bot, change status and priority.",
+      "source": "https://www.drayhq.com/docs/settings/issues",
+      "note": null
+    },
+    "agent_harnesses": {
+      "value": "Claude Code, Codex, OpenCode, fx, pi, Grok Build, Antigravity",
+      "label": null,
+      "detail": "The two frontier agents, Claude Code and Codex, plus OpenCode, fx, pi (open-source models and every provider), Grok Build and Antigravity.",
+      "source": "https://www.drayhq.com/docs/using-dray/agents",
+      "note": null
+    },
+    "own_subscription": {
+      "value": "yes",
+      "label": null,
+      "detail": "Runs the agent CLIs you sign in to. Dray has no model of its own and stores no agent login.",
+      "source": "https://www.drayhq.com/docs/using-dray/agents",
+      "note": null
+    },
+    "gui": {
+      "value": "yes",
+      "label": null,
+      "detail": "A desktop app: each agent in a chat, with diff, files, PRs and a browser beside it.",
+      "source": "https://www.drayhq.com/docs/using-dray/sessions",
+      "note": "Checked 2026-12-08."
+    },
+    "good_ui": {
+      "value": "yes",
+      "label": null,
+      "detail": null,
+      "source": "Dray's view",
+      "note": "Yogesh's judgement, not sourced (2026-12-08)."
+    },
+    "open_source": {
+      "value": "yes",
+      "label": "Apache-2.0",
+      "detail": "Apache-2.0",
+      "source": "https://github.com/monorepo-labs/dray",
+      "note": null
+    },
+    "price": {
+      "value": "Free",
+      "label": null,
+      "detail": "Free and open source. You pay your agent providers directly.",
+      "source": "https://www.drayhq.com",
+      "note": "Dray Cloud ($12/month for bots, 0.39.0) left off on purpose: not promoted on the site yet."
+    },
+    "account_required": {
+      "value": "partial",
+      "label": "Not at first",
+      "detail": "Dray account (GitHub, Google or email). 'Skip for now' works at first; after a few days and a first merged PR, Dray asks you to sign in.",
+      "source": "https://www.drayhq.com/docs/get-started/install",
+      "note": null
+    },
+    "platforms": {
+      "value": "macOS, Windows, Linux, iOS, Android",
+      "label": null,
+      "detail": "macOS 11+ (Apple silicon and Intel), Windows 10/11 x64, Linux x64 and arm64 (.deb, AppImage). iOS (iPhone and iPad) and Android apps answer questions and permissions and alert you when a task is done or a PR is ready to merge.",
+      "source": "https://www.drayhq.com/docs/get-started/install",
+      "note": "Release-stage labels are internal only (see README.md)."
+    }
+  },
+  "sources": [
+    "https://www.drayhq.com",
+    "https://www.drayhq.com/docs/get-started/install",
+    "https://www.drayhq.com/docs/using-dray/agents",
+    "https://www.drayhq.com/docs/using-dray/bots",
+    "https://www.drayhq.com/docs/using-dray/pull-requests",
+    "https://www.drayhq.com/docs/settings/issues",
+    "https://www.drayhq.com/docs/server",
+    "https://www.drayhq.com/docs/reference/remote-access",
+    "https://www.drayhq.com/docs/cli/orchestration",
+    "https://www.drayhq.com/docs/cli/browser",
+    "https://github.com/monorepo-labs/dray"
+  ]
+}

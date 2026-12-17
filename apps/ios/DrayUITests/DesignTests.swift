@@ -205,7 +205,10 @@ final class DesignTests: XCTestCase {
     /// Taps whichever add is on screen: the empty list's Enter an address, or Settings' Add server once one is saved.
     private func addServer(_ app: XCUIApplication, url: String, token: String, name: String) {
         let empty = app.buttons["Enter an address"]
-        (empty.waitForExistence(timeout: 2) ? empty : app.buttons["Add server"].firstMatch).tap()
+        if empty.waitForExistence(timeout: 2) { empty.tap() } else {
+            app.buttons["Add server"].firstMatch.tap()
+            app.skipScanner()
+        }
         fill(app, url: url, token: token, name: name)
         app.buttons["Add"].tap()
     }

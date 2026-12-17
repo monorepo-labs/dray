@@ -26,13 +26,20 @@ extern crate transcribe_serve as transcribe_cpp;
 pub mod accounts;
 pub mod agent_updates;
 pub mod analytics;
+pub mod script_errors;
 pub mod apps;
 pub mod attachments;
 pub mod auto_continue;
 pub mod binpath;
+pub mod crash;
 #[cfg(feature = "cef")]
 #[path = "cef/cef.rs"]
 pub mod cef;
+// Without CEF too, so its tests run in a bare `cargo test`.
+#[cfg(feature = "desktop")]
+#[cfg_attr(not(feature = "cef"), allow(dead_code))]
+#[path = "browser/profiles.rs"]
+pub mod browser_profiles;
 // Compiled without the feature too: it needs nothing of CEF's, and that is
 // what keeps its types in `events.ts` and its tests in a bare `cargo test`.
 #[cfg(feature = "desktop")]
@@ -64,6 +71,8 @@ pub mod files;
 pub mod git;
 pub mod idle;
 pub mod github;
+pub mod tool_install;
+pub mod gitlab;
 #[path = "harness/harness.rs"]
 pub mod harness;
 #[cfg(target_os = "linux")]
@@ -76,8 +85,10 @@ pub mod models;
 pub mod notifications;
 pub mod orchestration;
 pub mod bots;
+pub mod cheap_model;
 pub mod drafts;
 pub mod projects;
+pub mod questions;
 pub mod push;
 pub mod remote_reports;
 pub mod remote_asks;
@@ -94,9 +105,13 @@ pub mod launchd;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod serve;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod heap;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod remote_access;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod relay;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod releases;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod tailscale;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -109,13 +124,16 @@ pub mod org_link;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod dray_account;
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub mod cloud_login;
+pub mod agent_login;
 pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod machines;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud_machine;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+#[path = "byo_boat/byo_boat.rs"]
+pub mod byo_boat;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod archive;
 #[cfg(feature = "desktop")]
@@ -130,9 +148,9 @@ pub mod network;
 pub mod presence;
 #[cfg(feature = "desktop")]
 pub mod servers;
+pub mod scratch;
 pub mod session;
 pub mod share;
-pub mod tunnel;
 mod netwatch;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod ssh;
@@ -142,6 +160,7 @@ pub mod sink;
 pub mod star;
 pub mod store;
 pub mod task_pr;
+pub mod terminal;
 pub mod thin;
 pub mod title;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -221,18 +240,23 @@ impl serde::Serialize for Fail {
     }
 }
 
+/// Makes aws-lc-rs the process's rustls provider, for X25519MLKEM768 on
+/// every connection that takes the default: reqwest, the updater, `wss://`.
+/// Called first thing in `main`, since the first install wins.
+pub fn install_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// The app's one HTTP client, shared because a `Client` owns the connection
 /// pool. No timeout here: each caller sets its own on the request. Every
 /// request goes through it, never `reqwest::Client::new()` or `reqwest::get`:
 /// `reqwest` is built with `rustls-no-provider` and panics building a client
-/// before a provider is installed, and this is the one place that installs it.
+/// before a provider is installed.
 pub fn http() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
     CLIENT.get_or_init(|| {
-        // Ring, not reqwest's own aws-lc-rs: opentunnel and the updater already
-        // use ring. Err means one of them installed it first.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_tls();
         reqwest::Client::builder()
             .user_agent(concat!("Dray/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -270,6 +294,8 @@ async fn send_msg(
     device: Option<session::Device>,
     // The client's clock with its offset, told to a bot alone.
     sent_at: Option<String>,
+    // The message or open question this replies to, from the composer's quote.
+    reply_to: Option<events::ReplyRef>,
     sink: Sink,
 ) -> Result<SendOutcome, Fail> {
     // The tolerant `Deserialize` reads a name this build doesn't know as
@@ -289,8 +315,13 @@ async fn send_msg(
     // phone — so getting here means somebody pressed send. Not for another
     // Mac's app sending here: that reader was active on their own install, not
     // this one.
+    // A phone from before its hello named its kind still says its device.
+    let client = analytics::client().or_else(|| device.and_then(analytics::Client::of_device));
+    if analytics::client().is_none() {
+        analytics::client_used(client, "send_msg", &serde_json::Value::Null);
+    }
     if !analytics::client_counts() {
-        analytics::track_active_day();
+        analytics::active_day_from(client);
     }
 
     // A draft keeps its base as written, a session id among the spellings, so
@@ -316,8 +347,16 @@ async fn send_msg(
         }
         None => None,
     };
+    let origin = match (origin, reply_to) {
+        (Some(origin), reply) => Some(session::Origin { reply, client, ..origin }),
+        (None, reply) if reply.is_some() || client.is_some() => {
+            Some(session::Origin { device: session::Device::Other, time: None, reply, client })
+        }
+        (None, _) => None,
+    };
 
-    let outcome = manager()
+    // The session reports its start inside, so it learns its source there.
+    let sending = manager()
         .send_msg(
             session_id,
             prompt,
@@ -346,8 +385,8 @@ async fn send_msg(
             origin,
             None,
             &sink,
-        )
-        .await?;
+        );
+    let outcome = analytics::CLIENT.scope(client, sending).await?;
     if !analytics::client_counts() {
         analytics::message_sent(session_id.to_string());
     }
@@ -389,7 +428,7 @@ async fn start_pr_session(
         fail!("invalid harness");
     }
     if !analytics::client_counts() {
-        analytics::track_active_day();
+        analytics::active_day_from(analytics::client());
     }
 
     let (parent, harness, model, effort, permission_mode, fast) = match bot.as_deref() {
@@ -438,7 +477,8 @@ async fn start_pr_session(
             parent.is_some(),
             None,
             None,
-            None,
+            // No device to name, only the client kind its first turn counts by.
+            session::Origin::of_client(analytics::client()),
             None,
             &sink,
         )
@@ -490,8 +530,8 @@ fn with_push_line(prompt: &str, branch: &str, remote: &str, held: bool) -> Strin
 /// The cure travels with the answer. A row saying "not installed" and nothing
 /// else is the errno reworded; naming the command and the page is the whole
 /// point of asking.
-/// Readies a warm agent for the reader's next new thread on these picks.
-/// See [`session::prewarm`].
+/// Readies a warm agent for the reader's next new thread on these picks, or
+/// with `worktree` their next task. See [`session::prewarm`].
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn prewarm_session(
     harness: Harness,
@@ -500,8 +540,9 @@ async fn prewarm_session(
     permission_mode: ApprovalPolicy,
     fast: bool,
     cwd: String,
+    worktree: Option<bool>,
 ) -> Result<(), Fail> {
-    session::prewarm(harness, &model, effort, permission_mode, fast, &cwd).await?;
+    session::prewarm(harness, &model, effort, permission_mode, fast, &cwd, worktree.unwrap_or(false)).await?;
     Ok(())
 }
 
@@ -528,7 +569,7 @@ async fn agent_availability() -> Vec<AgentAvailability> {
             install_command: (curable && !harness.install_command().is_empty())
                 .then(|| harness.install_command().to_string()),
             docs_url: curable.then(|| harness.docs_url().to_string()),
-            login_command: harness.login_command().to_string(),
+            login_command: accounts::notice_login_command(harness).to_string(),
             login_hint: harness.login_hint().map(str::to_string),
         });
     }
@@ -603,6 +644,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
         }
         harness::Harness::Grok => harness::grok::models::list().await,
         harness::Harness::OpenCode => harness::opencode::models::list().await,
+        harness::Harness::Antigravity => harness::antigravity::models::list().await,
         harness::Harness::Codex => harness::codex::models::list().await,
         harness::Harness::ClaudeCode => harness::claude_code::models::list(&sink).await,
         other => models::models_for(other),
@@ -624,6 +666,7 @@ async fn refresh_models() {
     // asks again.
     harness::grok::models::forget();
     harness::opencode::models::forget();
+    harness::antigravity::models::forget();
     harness::codex::models::forget();
     harness::claude_code::models::forget();
 }
@@ -668,25 +711,6 @@ enum BrowserTarget {
     Site,
 }
 
-/// Reports a render error the frontend's crash screen caught: React's error
-/// code and the component stack as `name@bundle:line:col` frames of our own
-/// bundle. The frontend already drops anything else; this keeps only frames
-/// spelled from that alphabet too, so no message text or path can reach the
-/// event whatever the caller sends (see [`analytics::error`]).
-#[cfg_attr(feature = "desktop", tauri::command)]
-fn track_render_error(code: Option<u32>, frames: Vec<String>) {
-    let frames: Vec<String> = frames
-        .into_iter()
-        .filter(|f| {
-            f.len() <= 120
-                && f.contains(".js:")
-                && f.chars().all(|c| c.is_ascii_alphanumeric() || "_$.@:-".contains(c))
-        })
-        .take(8)
-        .collect();
-    analytics::error("render", serde_json::json!({ "react_code": code, "frames": frames }));
-}
-
 /// The slash commands available in a directory, for the harness that will run
 /// there. Cached per directory in the backend, so the composer may call this
 /// whenever the project or the harness changes.
@@ -718,6 +742,9 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
         Harness::Grok => harness::grok::commands::list_commands(cwd).await?,
         // grok's shape: the wire's list, cached once a session opens.
         Harness::OpenCode => harness::opencode::commands::list_commands(cwd).await?,
+        // Published with a session's first prompt, so borrowed from the last
+        // folder that published until this one has.
+        Harness::Antigravity => harness::antigravity::commands::list_commands(cwd).await?,
         Harness::Other(_) => Vec::new(),
     })
 }
@@ -808,7 +835,8 @@ async fn rename_session(session_id: String, title: String, sink: Sink) -> Result
 /// Writes the flags, and on settle stops the session — child, its process
 /// tree, browser tabs. The stop is best-effort and after the write: the flag
 /// has landed either way, and failing the command would tell the frontend a
-/// settle that happened did not.
+/// settle that happened did not. A settle mid-turn is refused: the sidebar's
+/// own check reads a status that can be a send behind (#2123).
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn set_session_flags(
     session_id: &str,
@@ -818,11 +846,41 @@ async fn set_session_flags(
     aside: Option<bool>,
     sink: Sink,
 ) -> Result<Option<SessionIndexItem>, Fail> {
+    write_session_flags(session_id, archived, pinned, hidden, aside, MidTurn::Refuse, sink).await
+}
+
+/// What a settle does about a turn running in the session it settles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MidTurn {
+    /// Refused, for the reader's settle and `dray session settle`.
+    Refuse,
+    /// Stopped, for a settle that must land whatever runs: a bot deleted.
+    Stop,
+}
+
+/// [`set_session_flags`], naming what a turn running in the session does to
+/// a settle.
+pub(crate) async fn write_session_flags(
+    session_id: &str,
+    archived: Option<bool>,
+    pinned: Option<bool>,
+    hidden: Option<bool>,
+    aside: Option<bool>,
+    mid_turn: MidTurn,
+    sink: Sink,
+) -> Result<Option<SessionIndexItem>, Fail> {
+    // Held across the flag write alone: a send waits on it, then finds the
+    // session settled. Dropped before anything below takes the lock again.
+    let idle = match (archived, mid_turn) {
+        (Some(true), MidTurn::Refuse) => Some(manager().lock_idle(session_id).await?),
+        _ => None,
+    };
     // Read first: settling an already settled session from an older chat must
     // not reach the chat the bot moved on to.
     let was_open = archived == Some(true)
         && store::get_session_index_item(session_id).await?.is_some_and(|i| !i.archived);
     let updated = store::set_session_flags(session_id, archived, pinned, hidden, aside).await?;
+    drop(idle);
     if updated.is_none() {
         return Ok(None);
     }
@@ -861,6 +919,8 @@ async fn set_session_flags(
     orchestration::announce_change(&[settling.as_slice(), adopted.as_slice()].concat(), &sink).await;
     if archived == Some(true) {
         for id in &settling {
+            // Its shells go with it, and the dev servers they were running.
+            terminal::close_session(id, &sink).await;
             if let Err(e) = manager().settle(id).await {
                 eprintln!("could not stop settled session {id}: {e}");
             }
@@ -899,6 +959,7 @@ async fn delete_session(
         },
         false => Vec::new(),
     };
+    terminal::close_session(session_id, &sink).await;
     let deleted = manager().delete(session_id, !keeps, &sink).await;
     // A delete that failed before the entry went leaves the parent live, and
     // its children back under it. One that failed after keeps the adoption.
@@ -1199,12 +1260,18 @@ pub fn run() {
             // and version signal, never the activity one: this app is left open
             // for days, so launches undercount use badly.
             analytics::track("app_started", serde_json::json!({}));
+            // Here rather than beside the panic hook: single-instance has sent a
+            // second launch away by now, so it never takes the first's marker.
+            tauri::async_runtime::spawn(crash::arm());
             // The guaranteed half of `track_active_day`: `focus.ts` reports focus
             // *changes*, so a window that comes up already frontmost never
             // reports gaining it, and somebody who opens Dray, works and quits
             // without switching apps would go uncounted. Free to state beside
             // the other two sites — all three claim one daily key.
             analytics::track_active_day();
+            // Days of other servers' turns this app folded in and never sent:
+            // the app may not connect to them again.
+            crate::spawn(analytics::flush_remote_turns());
 
             Ok(())
         })
@@ -1270,12 +1337,14 @@ pub fn run() {
             servers::reconnect_servers,
             servers::server_invoke,
             servers::server_cancel,
+            servers::terminal_events,
             servers::update_server,
             servers::restart_server_now,
             servers::servers_behind,
             servers::set_server_beta,
             servers::ignore_server_update,
             servers::check_server_update,
+            servers::latest_dray,
             servers::forward_port,
             servers::add_ssh_server,
             servers::cancel_add_server,
@@ -1292,6 +1361,7 @@ pub fn run() {
             star::note_merge_for_star,
             star::star_dray,
             servers::upload_attachment,
+            servers::carry_bot,
             servers::resume_boat,
             servers::extend_boat,
             servers::cloud_info,
@@ -1333,6 +1403,24 @@ pub fn run() {
             #[cfg(feature = "cef")]
             cef::browser_snapshot,
             #[cfg(feature = "cef")]
+            cef::browser_profiles,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_create,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_rename,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_delete,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_per_task,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_pick,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_space,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_space_rename,
+            #[cfg(feature = "cef")]
+            cef::browser_session_spaces,
+            #[cfg(feature = "cef")]
             chromium::chromium_status,
             #[cfg(feature = "cef")]
             chromium::chromium_download,
@@ -1350,13 +1438,18 @@ pub fn run() {
             apps::island_running,
             apps::set_app_selection,
             apps::idle_seconds,
+            apps::machine_name,
             apps::island_done,
             apps::island_prefs,
             apps::set_island_pref,
+            apps::island_voice_model,
+            apps::download_island_voice_model,
+            apps::delete_island_voice_model,
             apps::open_login_terminal,
             accounts::run_agent_login,
             agent_updates::update_agent_in_terminal,
             agent_updates::install_agent_in_terminal,
+            github::install_gh_in_terminal,
             transcription::transcription_status,
             transcription::download_transcription_model,
             transcription::cancel_transcription_download,
@@ -1369,6 +1462,7 @@ pub fn run() {
             transcription::recorder::transcription_level,
             transcription::recorder::stop_transcription,
             transcription::recorder::retry_transcription,
+            transcription::recorder::discard_recording,
             transcription::recorder::cancel_transcription,
         ])
         .build(tauri::generate_context!())
@@ -1381,6 +1475,7 @@ pub fn run() {
             // already going down and there is nothing to spawn onto. A hard
             // kill still gets past this — see `Known issues`.
             if matches!(event, tauri::RunEvent::Exit) {
+                crash::clean_exit();
                 transcription::audio::restore_other_audio();
                 #[cfg(feature = "cef")]
                 cef::save_now();
@@ -1416,5 +1511,13 @@ mod tests {
         let detached = with_push_line(prompt, "fix", "upstream", true);
         assert!(detached.contains("`git push upstream HEAD:fix`"), "{detached}");
         assert!(!detached.contains("This tree is on fix"));
+    }
+
+    /// Cloudflare's trace names the key exchange the client got.
+    #[tokio::test]
+    #[ignore = "reaches pq.cloudflareresearch.com"]
+    async fn the_app_client_offers_post_quantum_tls() {
+        let trace = super::http().get("https://pq.cloudflareresearch.com/cdn-cgi/trace").send().await.unwrap().text().await.unwrap();
+        assert!(trace.lines().any(|l| l == "kex=X25519MLKEM768"), "{trace}");
     }
 }

@@ -16,7 +16,8 @@ use crate::store;
 /// What one session's turn has done so far that says where its work went.
 #[derive(Default)]
 struct Turn {
-    /// Calls running `gh pr create`, and the PR the last one printed.
+    /// Calls running `gh pr create` or `glab mr create`, and the PR or MR the
+    /// last one printed.
     creating: HashSet<String>,
     created: Option<String>,
     /// Calls running `git push`, and whether one succeeded.
@@ -36,7 +37,7 @@ pub fn note_tool(session_id: &str, payload: &AgentEventPayload) {
             let said = |needle: &str| {
                 input.to_string().contains(needle) || raw_input.as_deref().is_some_and(|r| r.contains(needle))
             };
-            let (creates, pushes) = (said("gh pr create"), said("git push"));
+            let (creates, pushes) = (said("gh pr create") || said("glab mr create"), said("git push"));
             if creates || pushes {
                 let mut turns = TURNS.lock().unwrap();
                 let turn = turns.get_or_insert_default().entry(session_id.to_string()).or_default();
@@ -64,7 +65,8 @@ pub fn note_tool(session_id: &str, payload: &AgentEventPayload) {
     }
 }
 
-/// The last pull request URL in `text`, which is where `gh pr create` prints it.
+/// The last pull request or merge request URL in `text`, which is where `gh
+/// pr create` and `glab mr create` print it.
 fn pr_url(text: &str) -> Option<String> {
     text.split_whitespace()
         .rev()
@@ -117,6 +119,9 @@ pub async fn learn(session_id: &str, sink: &Sink) {
 /// The head branch of the PR at `url`, where it is this repo's and its tip is
 /// in this tree: a task may open a PR for work that is not its own.
 async fn created_head(cwd: &str, url: &str) -> Option<String> {
+    if crate::gitlab::project_from_mr_url(url).is_some() {
+        return crate::gitlab::created_head(cwd, url).await;
+    }
     let out = crate::github::gh(cwd, &["pr", "view", url, "--json", "headRefName,headRefOid,isCrossRepository"]).await.ok()?;
     let pr: serde_json::Value = serde_json::from_str(&out).ok()?;
     if pr["isCrossRepository"].as_bool() != Some(false) {
@@ -144,6 +149,13 @@ mod tests {
     fn finds_the_url_gh_pr_create_prints() {
         let out = "Creating pull request for my-fix into main in o/r\n\nhttps://github.com/o/r/pull/42\n";
         assert_eq!(pr_url(out).as_deref(), Some("https://github.com/o/r/pull/42"));
+    }
+
+    #[test]
+    fn finds_the_url_glab_mr_create_prints() {
+        let out = "Creating merge request for fix into dev in acme/platform/app\n\n!8 fix (fix)\n https://gitlab.example.com/acme/platform/app/-/merge_requests/8\n";
+        assert_eq!(pr_url(out).as_deref(), Some("https://gitlab.example.com/acme/platform/app/-/merge_requests/8"));
+        assert_eq!(pr_url("https://gitlab.example.com/acme/app/-/issues/8"), None);
     }
 
     #[test]

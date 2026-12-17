@@ -65,8 +65,26 @@ reads and drives it over the same WebSocket the desktop and iOS use
   has Cancel (`cancel_queued`), its text back in the draft. A session waiting
   out a usage limit shows when it continues, with Cancel and the way back on
   (`continueAt`, `set_auto_continue`), the desktop's `AutoContinueNotice`.
+  Claude Code's guess at the next prompt (`prompt_suggestion`, `live_state`'s
+  `suggestions`, #1894) sits in an empty dock as ghost text led by a filled
+  sparkle. A swipe right on it takes it in, the reply swipe's feel; so does a
+  tap, on the line over the orb or on the sparkle in the field and the type
+  sheet: the desktop's Tab. The session going `in_progress` retires it, as on
+  the server (`store/Suggestions.kt`).
 - **Permission and question cards**, answered in place, in the transcript and
   under the row in the list.
+- **Replies and open questions** (#1937, the desktop's #1944): swiping the
+  agent's words left to right replies, as a messenger's does: the reply icon
+  fades in behind them and a light tick marks the threshold. It is the one way
+  to reply on the phone, so the long press stays the reaction set in a bot's
+  chat and text selection in a task's. Waiting on you rows swipe the same way.
+  Reply puts a quote strip over the dock, sent as `send_msg`'s `replyTo`; the sent
+  bubble's quote jumps to the original, read back a page at a time, and
+  borders it for a second (`ui/Replies.kt`). Waiting on you lists the
+  server's open questions (`live_state`'s `questions`, `questions_changed`)
+  above a bot's waiting tasks, and in a task's chat on its own; a question
+  opens in place with Reply and Dismiss (`dismiss_question`, final on every
+  device), and a task row has Reply.
 - **Servers** in Settings: state, on/off, Fix, remove, add.
 - **Open bot at launch** in Settings (#1517), Off unless a bot is picked: the
   app opens on that bot's chat at launch (the first bot where the picked one
@@ -74,6 +92,23 @@ reads and drives it over the same WebSocket the desktop and iOS use
   chat is the launch's first frame; only a launch with no cache waits for the
   server. An alert, a link or any move off the list first spends it. Nothing
   else opens a bot unasked (`OpenIntoBot`).
+- **Chat switcher** (`ui/Switcher.kt`, Switcher.swift, #2067): a swipe in from
+  a chat's right edge shrinks it into a card among the list's bots and tasks,
+  never from a bot's task, which the list hides. Only the chat it came from
+  shows its picture (a `GraphicsLayer` recorded under the routes); the rest
+  draw face and title. The strip is scaled whole and has its own drag, as iOS's
+  (#2117, iOS #2112): an ordinary swipe moves one card, and distance past half
+  a card or speed past 1600dp/s skip more (`SwitcherDrag.steps`, unit-tested).
+  It trails the finger for the first 56dp, rubber-bands past either end and
+  settles on a spring carrying the release speed. A tap opens a card with no
+  slide; Back leaves, and so does a drag in from the left edge with 3-button
+  navigation. The haptic plays on entering, never on leaving.
+  Under gesture navigation the edge is the system's Back outside the 200dp
+  band Android lets an app exclude, in the middle of the chat. Once ever
+  (`SwitcherLearned`, iOS's #2068), a chat with others to switch to peeks a
+  second after it opens: a picture of it slides 48dp left onto black to show
+  the next card's edge, then springs back, taking no touches. Entering the
+  switcher first spends it too; animations off skips it.
 
 - **Dictation** (`voice/`, Dictation.swift): per draft, outliving the screen
   that started it. Two engines: Android's `SpeechRecognizer` on the phone
@@ -103,7 +138,10 @@ reads and drives it over the same WebSocket the desktop and iOS use
   once, from `page-pulls.json` and `page-issues.json` in the cache dir on a
   fresh launch, and reads behind it (`store/Pulls.kt`, `store/Issues.kt`).
   The PR list's search box narrows by title, number, author or branch on the
-  phone; the issues one asks the tracker. A PR's page reads it through
+  phone; the issues one asks the tracker. GitHub with no repository picked is
+  one search for what involves the reader across every repo (#2048); a server
+  from before it refuses that read, and the page falls back to picking a repo.
+  A PR's page reads it through
   `prs_for_branch` and its description, labels and reviewers through
   `pr_detail` (#1511), and reuses the PR sheet's readiness, checks and
   comments. A comment opens whole in place, replies and threads with it.
@@ -149,6 +187,57 @@ reads and drives it over the same WebSocket the desktop and iOS use
   picking a branch runs `checkout_branch` at once, so the task starts on it.
   Uncommitted files ask Bring changes or Stash changes first, counted afresh;
   git refusing is said under Where, naming the files.
+- **Sandboxes** (#2065, the desktop's #1861): Settings › Sandboxes
+  (`SandboxesSettings.kt`) has each provider's switch, on while a paired
+  server holds its key (`boat_account`, asked of every paired server), the
+  key going to the server picked in Connect. A connected provider opens its
+  page, the desktop's whole Sandboxes settings with the same calls: Replace
+  key and Remove, Default size, sign-ins (`boat_sign_in_*`, polled 1–1.5s
+  while the sheet is open, cancelled on close unless done or checking), the
+  sign-ins sandbox's Update Dray, and a base per project or repo with Set up,
+  Rebuild, Update Dray, Auto rebuild (local on screen, UTC on the wire), the
+  build sheet with Cancel, and Update all. Add from GitHub lists
+  `boat_github_repos`; a base's page (`SandboxBase.kt`) is `withDetected` over
+  `detect_cloud_setup` (or `_github` with no checkout), env with Paste .env
+  and reveal, runtime, install and apps, Save and Build base. Fix starts a
+  task on the key's server in its checkout (cloned if none), not on This Mac,
+  so its `dray sandbox` names no machine. Bases are read again on
+  `boat_bases_changed`, every 2s while one builds and 30s while one has a
+  schedule. `latest_dray` is app-only, so "behind" reads the CLI channel
+  manifest (`Releases.cli`). Update Dray and auto rebuild hide on a server
+  before cli 0.27.0. Run
+  with's Sandbox row (a GitHub project only) and Size (`boat_set_size`, kept
+  by the key's server) pick where the task runs, per project on this phone.
+- **Several sandbox accounts** (#2118, the desktop's #2116): a server lists
+  its accounts with `sandbox_accounts` (one before cli 0.30.2 is asked
+  `boat_account` per provider), and every `boat_*` call's `provider` names an
+  account id: `boat` for a provider's first, as every key from before was,
+  else `boat-1a2b3c4d`, picked by the server on `sandbox_add`. `KeyAt` is a
+  server and an account id. Once one account is connected the page lists
+  accounts, each opening its own page, and the provider switches go; Add
+  sandbox at the title's right picks a provider, then Connect. An account is
+  named after its org, else its login, else its provider, a repeat numbered
+  ("Dray 2"); Run with names one as "Boat · Dray 2" only where two share a
+  provider. A Sandbox pick saved before names a provider, which is its first
+  account's id, so it carries over.
+  Start is `placeTask`: `boat_start_machine` on the key's server, which
+  shares the new machine like any other (`machines_shared`), then
+  `clone_github_repo` on it and `send_msg` there with a worktree
+  (`store/Sandboxes.kt`). Boat's calls name no `provider`; the others are
+  hidden on a server before cli 0.30.0, which would read them as Boat. No
+  warm start: the phone sends no keystrokes to warm on.
+- **Subtasks** (#2060, the desktop's #2005 and #2155, `model/Subtasks.kt`): a
+  task another listed task started waits on that task, not the reader. In a
+  bot's Tasks sheet it sits under its parent wherever the parent files
+  (`nestTasks`), hung off opaque rails (`LineageRails.kt`), a row shorter, with
+  the orb while it works and nothing otherwise: no face, no asking colour, no
+  room kept. One on its parent's branch shares the parent's PR (`ownPr`,
+  `taskPr`), so it draws no PR mark and posts no merge card. It never reaches
+  Waiting on you, even from a server that still sends it. The list spins the
+  asterisk on a row while its hidden subtasks work. Above a task's composer, a
+  Subtasks card in Waiting on you's shape and cap lists its unsettled
+  subtasks, the orb on a working one; never in a bot's chat. Read off the
+  index's `parentSessionId` and `adoptedBy`.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N

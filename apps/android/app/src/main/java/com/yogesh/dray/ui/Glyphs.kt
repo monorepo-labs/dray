@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -69,11 +70,11 @@ fun PrGlyph(mark: PrMark, size: Dp = 15.dp) {
     }
 }
 
-private class Svg(val width: Float, val height: Float, val paths: List<Path>)
+private class Svg(val box: List<Float>, val paths: List<Pair<Path, Float>>)
 
 private val svgs = ConcurrentHashMap<String, Svg>()
 
-/** An agent's mark, read from the same SVG the iOS app ships, drawn in one ink. */
+/** An agent's mark, read from the same SVG the iOS app ships, drawn in one ink. A path's own `opacity` thins that ink. */
 @Composable
 fun AgentMark(harness: String, size: Dp = 13.dp, tint: Color = Dray.text) {
     val context = LocalContext.current
@@ -82,15 +83,20 @@ fun AgentMark(harness: String, size: Dp = 13.dp, tint: Color = Dray.text) {
             val text = context.assets.open("agents/$harness.svg").bufferedReader().readText()
             val box = Regex("""viewBox="([\d.\s-]+)"""").find(text)?.groupValues?.get(1)?.trim()?.split(Regex("\\s+"))?.map { it.toFloat() }
             val evenOdd = text.contains("evenodd")
-            val paths = Regex("""\sd="([^"]+)"""").findAll(text).map {
-                PathParser().parsePathString(it.groupValues[1]).toPath().apply { if (evenOdd) fillType = PathFillType.EvenOdd }
+            val paths = Regex("""<path[^>]*>""").findAll(text).mapNotNull { tag ->
+                val d = Regex("""\sd="([^"]+)"""").find(tag.value)?.groupValues?.get(1) ?: return@mapNotNull null
+                val opacity = Regex("""\sopacity="([\d.]+)"""").find(tag.value)?.groupValues?.get(1)?.toFloatOrNull() ?: 1f
+                PathParser().parsePathString(d).toPath().apply { if (evenOdd) fillType = PathFillType.EvenOdd } to opacity
             }.toList()
-            Svg(box?.getOrNull(2) ?: 24f, box?.getOrNull(3) ?: 24f, paths).also { svgs[harness] = it }
+            Svg(box?.takeIf { it.size == 4 } ?: listOf(0f, 0f, 24f, 24f), paths).also { svgs[harness] = it }
         }.getOrNull()
     } ?: return
     Canvas(Modifier.size(size)) {
-        val s = minOf(this.size.width / svg.width, this.size.height / svg.height)
-        scale(s, pivot = Offset.Zero) { svg.paths.forEach { drawPath(it, tint) } }
+        val (x, y, w, h) = svg.box
+        val s = minOf(this.size.width / w, this.size.height / h)
+        scale(s, pivot = Offset.Zero) {
+            translate(-x, -y) { svg.paths.forEach { (path, opacity) -> drawPath(path, tint, alpha = opacity) } }
+        }
     }
 }
 

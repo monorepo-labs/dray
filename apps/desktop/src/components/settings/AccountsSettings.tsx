@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MACHINE } from "@/lib/platform";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import { serverName, useServers } from "@/lib/servers";
+import { cloudServer, serverName, useServers } from "@/lib/servers";
+import { asleepById, resumeToLook } from "@/lib/boat";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowLeft,
@@ -39,6 +40,7 @@ import { useCopied } from "@/hooks/useCopied";
 import { setAgentEnabled, useEnabledAgents } from "@/hooks/useEnabledAgents";
 import { setAutoUpdateAgents, useAgentUpdates } from "@/hooks/useAgentUpdates";
 import SettingRow from "@/components/settings/SettingRow";
+import { FIELD, FIELD_LABEL, KeyField, MethodChoice, Picker } from "@/components/settings/SignInMethod";
 import BotAutoMerge from "@/components/settings/BotAutoMerge";
 import { IconTile, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Switch } from "@/components/ui/switch";
@@ -245,52 +247,6 @@ function AccountRow({
   );
 }
 
-/// A sign-in form field: label above the control where the form is narrow (the
-/// install dialog), beside it where there is room (the page).
-const FIELD = "flex flex-col gap-1.5 @md:flex-row @md:gap-3";
-const FIELD_LABEL = "text-ui text-muted-foreground @md:w-20 @md:shrink-0";
-
-/// A labelled dropdown over a fixed list.
-function Picker({
-  label,
-  value,
-  placeholder,
-  items,
-  onPick,
-}: {
-  label: string;
-  value: string | null;
-  placeholder: string;
-  items: { id: string; label: string }[];
-  onPick: (id: string) => void;
-}) {
-  const current = items.find((item) => item.id === value);
-
-  return (
-    <label className={cn(FIELD, "@md:items-center")}>
-      <span className={FIELD_LABEL}>{label}</span>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="secondary" size="sm" className="min-w-0 flex-1 justify-between">
-            <span className={cn("truncate", !current && "text-muted-foreground")}>
-              {current?.label ?? placeholder}
-            </span>
-            <ChevronDown className="size-3.5 shrink-0" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="max-h-64 overflow-y-auto">
-          {items.map((item) => (
-            <DropdownMenuItem key={item.id} onSelect={() => onPick(item.id)}>
-              {item.id === value && <Check className="size-3.5" />}
-              {item.label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </label>
-  );
-}
-
 /// Signing one credential in: which provider, and by what method.
 ///
 /// **One form for every agent**, which is what per-agent buttons were costing.
@@ -378,7 +334,7 @@ function SignInForm({
 
   return (
     <form
-      className="@container flex flex-col gap-3 rounded-xl bg-card p-3"
+      className="@container flex flex-col gap-3 rounded-xl bg-[var(--settings-card,var(--card))] p-3"
       onSubmit={(e) => {
         e.preventDefault();
         if (!ready || !picked?.needsKey) return;
@@ -430,74 +386,20 @@ function SignInForm({
         </>
       )}
 
-      {/* The method, and the reason this page was confusing before it existed:
-          "paste a key" and "sign in with the provider" are the same question
-          asked once, not a field on some rows and a button on others. A
-          radiogroup rather than another dropdown, since the hints under each
-          are the whole point — one of them is about how the reader gets
-          billed. Drawn only where there is more than one: a group of one is a
-          control that asks nothing. */}
-      {options.length > 1 && (
-        <div className={FIELD}>
-          <span className={cn(FIELD_LABEL, "@md:pt-1.5")}>Method</span>
-          <div role="radiogroup" aria-label="Sign-in method" className="flex min-w-0 flex-1 flex-col gap-1">
-            {options.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={option.id === auth}
-                onClick={() => setAuth(option.id)}
-                className={cn(
-                  "flex items-start gap-2 rounded-lg px-2 py-1.5 text-left",
-                  option.id === auth ? "bg-muted" : "hover:bg-muted/50",
-                )}
-              >
-                <span
-                  aria-hidden
-                  className={cn(
-                    "mt-1 size-3 shrink-0 rounded-full border",
-                    option.id === auth ? "border-[4px] border-foreground" : "border-border",
-                  )}
-                />
-                <span className="min-w-0">
-                  <span className="block text-ui text-foreground">
-                    {option.label}
-                    {/* Which one is already in use, said on the row rather than
-                        left to the radio alone — a preselected dot says "this
-                        is picked", not "this is what you have". */}
-                    {option.id === currentAuth && (
-                      <span className="text-muted-foreground"> · in use</span>
-                    )}
-                  </span>
-                  {option.hint && (
-                    <span className="block text-ui text-muted-foreground">{option.hint}</span>
-                  )}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* "Paste a key" and "sign in with the provider" are the same question
+          asked once, not a field on some rows and a button on others. The
+          same choice signs agents in everywhere else ([SignInChoice]). */}
+      <MethodChoice options={options} value={auth} onPick={setAuth} currentAuth={currentAuth} />
 
       {/* The field appears with the method that takes one, so a key can never
           be typed into a form that is really a command to copy. */}
       {picked?.needsKey && (
-        <label className={cn(FIELD, "@md:items-center")}>
-          <span className={FIELD_LABEL}>Key</span>
-          <input
-            type="password"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder={`Stored by ${agent.label}, not by Dray`}
-            aria-label="API key"
-            className={cn(inputClassName, "min-w-0 flex-1")}
-            // A credential field, and a password manager filling or keeping it
-            // is the one thing this form promises not to do.
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
+        <KeyField
+          value={key}
+          onChange={setKey}
+          // Claude has no key store of its own: Dray's Vault holds it.
+          placeholder={agent.harness === "claude_code" ? "Saved to Dray's Vault" : `Stored by ${agent.label}, not by Dray`}
+        />
       )}
 
       {/* A command route ends at its own button rather than at the form's: the
@@ -592,8 +494,9 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
 /// one control — Sign in, or a ⋯ menu once signed in — and every way *in* is
 /// the one form.
 ///
-/// **Dray stores no credential.** A pasted key goes to the CLI's own store;
-/// everything else is a command Dray runs in Terminal, with a copy beside it
+/// **A pasted key goes to the CLI's own store**, bar Claude's, which has none:
+/// that one goes to Dray's Vault with Claude's `apiKeyHelper` pointed at it.
+/// Everything else is a command Dray runs in Terminal, with a copy beside it
 /// for a reader who wants it elsewhere — see `CommandRow`.
 export default function AccountsSettings({
   cwd,
@@ -625,8 +528,11 @@ export default function AccountsSettings({
   const askIn = serverOfPath(cwd) === server ? cwd : "";
   const { agents, busy: agentsBusy, error, refresh: refreshAgents, addAccount, signOut } = useAgentAccounts(askIn, server);
   const github = useGithub(server);
-  const busy = agentsBusy || github.busy;
   const refresh = () => Promise.all([refreshAgents(), github.refresh()]);
+  const wake = useCloudWake(server, refresh);
+  const busy = agentsBusy || github.busy || wake.starting;
+  // Asleep or waking, the reads' "not connected" is no news: Start says it.
+  const away = wake.asleep || wake.starting;
   // A sign-in in Terminal sends nothing back, but coming back to this window
   // is the reader saying it is done.
   const refreshGithub = github.refresh;
@@ -742,9 +648,23 @@ export default function AccountsSettings({
 
       {!signingIn && !only && <BotAutoMerge />}
 
-      {error && <p className="px-1 text-ui text-destructive">{error}</p>}
+      {!away && error && <p className="px-1 text-ui text-destructive">{error}</p>}
+      {wake.error && <p className="px-1 text-ui text-destructive">{wake.error}</p>}
 
-      {agents === null ? (
+      {away ? (
+        <div className="flex items-center gap-2 px-1 py-4 text-ui text-muted-foreground">
+          {wake.starting ? (
+            <>
+              <Spinner className="size-3.5" />
+              Starting
+            </>
+          ) : (
+            <Button variant="outline" size="sm" onClick={() => void wake.wake()}>
+              Start
+            </Button>
+          )}
+        </div>
+      ) : agents === null ? (
         // The probes spawn four children, so the first open has a real wait in
         // it. A spinner rather than empty rows: an empty list here would read
         // as "no agent is signed in", which is a claim rather than a delay.
@@ -893,7 +813,7 @@ export default function AccountsSettings({
         })
       )}
 
-      {!signingIn && (only ? github.account || github.error : github.account !== null || github.error) && (
+      {!signingIn && !away && (only ? github.account || github.error : github.account !== null || github.error) && (
         <SettingsSection icon={<GitHubIcon />} title="GitHub">
           <SettingsCard>
           {github.account ? (
@@ -930,6 +850,43 @@ export default function AccountsSettings({
       )}
     </div>
   );
+}
+
+/// Wakes a sleeping Cloud machine when it is picked here, then reads it again.
+/// Once per pick: left open, the page never wakes it a second time, so the
+/// machine pauses after five minutes idle from the wake (a brief wake),
+/// or the usual ten from anything done there after it. Settings › Servers,
+/// the first page, never wakes it; it keeps its Resume.
+function useCloudWake(server: ServerId, onAwake: () => unknown) {
+  useServers();
+  const asleep = cloudServer(server) && asleepById(server);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const onAwakeRef = useRef(onAwake);
+  onAwakeRef.current = onAwake;
+  const generation = useRef(0);
+  const wake = useCallback(async () => {
+    const mine = ++generation.current;
+    setStarting(true);
+    setError(null);
+    try {
+      await resumeToLook(server, true);
+      if (mine === generation.current) void onAwakeRef.current();
+    } catch (e) {
+      if (mine === generation.current) setError(`Couldn't start ${serverName(server)}: ${e}`);
+    } finally {
+      if (mine === generation.current) setStarting(false);
+    }
+  }, [server]);
+  useEffect(() => {
+    setError(null);
+    if (cloudServer(server) && asleepById(server)) void wake();
+    else {
+      generation.current++;
+      setStarting(false);
+    }
+  }, [server, wake]);
+  return { asleep, starting, error, wake };
 }
 
 /// `gh` on the picked machine, drawn as one more account row beside the agents.
@@ -1037,6 +994,7 @@ function ServerPicker({
 const AUTH_IDS: Record<string, string> = {
   "Claude subscription": "claudeai",
   "Anthropic Console": "console",
+  "Anthropic API key": "api_key",
   "ChatGPT subscription": "chatgpt",
   "OpenAI API key": "api_key",
   OAuth: "oauth",

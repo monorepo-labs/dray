@@ -1,7 +1,8 @@
 import XCTest
 
 /// A machine a Mac shares and the phone also pairs directly draws once, the
-/// direct way while it works and through the Mac while it doesn't (#1404, #1466).
+/// direct way while it works and through the Mac while it doesn't (#1404, #1466),
+/// and not at all while it is switched off (#2177).
 /// Two `dray-serve`s, the "Mac" sharing the "VPS" as `vps`, each with sessions;
 /// the VPS's direct address goes through a forwarder that `GET <proxy>/down`
 /// and `/up` switch, standing in for a Tailscale or LAN route:
@@ -47,7 +48,7 @@ final class SharedTwinTests: XCTestCase {
         snap(app, "5-direct-back")
 
         flip(app, "VPS direct")
-        XCTAssertTrue(settle(app, title, rows: 1, via: true), "the direct one off, and no copy")
+        XCTAssertTrue(settle(app, title, rows: 0, via: false), "the direct one off, and its copy through the Mac drew (#2177)")
         snap(app, "6-direct-off")
         flip(app, "VPS direct")
         XCTAssertTrue(settle(app, title, rows: 1, via: false, timeout: 30), "the direct one on, and the copy stayed")

@@ -585,12 +585,12 @@
     border-color: transparent;
   }
 
-  /* In a bot chat, where the bot's replies are bubbles too, the reader's is
-     filled blue as in light mode, a step deeper so white prose holds on a
-     near-black page. L 0.562 is the lightest that keeps that prose at 4.5:1;
-     the phone's bubble is this colour too. The tag colours are the light block's, for its reason: on
-     a saturated fill the palette's own accents sink. */
-  [data-bot-chat] .user-bubble {
+  /* The reader's bubble is filled blue as in light mode, in task and bot chats
+     alike, a step deeper so white prose holds on a near-black page. L 0.562 is
+     the lightest that keeps that prose at 4.5:1; the phone's bubble is this
+     colour too. The tag colours are the light block's, for its reason: on a
+     saturated fill the palette's own accents sink. */
+  .user-bubble {
     background: oklch(0.562 0.17 252);
     color: oklch(0.99 0 0);
     box-shadow: none;
@@ -605,7 +605,7 @@
 
   /* The light block's reason: a palette-scoped fill outweighs the shared
      branded rule, so the brand takes its fill and ink back here. */
-  [data-bot-chat] .user-bubble[data-brand] {
+  .user-bubble[data-brand] {
     background: var(--brand);
     color: var(--brand-ink);
   }
@@ -697,6 +697,11 @@
   /* `--fill-soft`, below: #e5e5e5 was tuned on the old #f7f7f7 frame and read
      a step heavier on white. */
   --sidebar-selected: var(--fill-soft);
+  /* Settings' grouped rows: `--card` is near-white on the white sheet and the
+     rows barely read (Yogesh). Rows sit on a grey with the sheet's white as the
+     line between them; every other surface keeps `--card`. */
+  --settings-card: oklch(0.962 0 0);
+  --settings-card-divide: var(--surface-sheet);
   /* The composer's hairline ring over the card's own drop, for the same reason. */
   --shadow-raised-card: 0 0 0 1px oklch(0 0 0 / 6%), var(--shadow-card);
   --card-edge: transparent;
@@ -1001,11 +1006,12 @@
    blue. Set on the palette selectors because an alias resolves where it is
    declared. Stripes are faint by default, since dark ink on a pale card cuts
    into the line; the two deep cards take them stronger. */
-/* A bot chat's bubbles, in every other dark palette: both sides would be grey
-   cards there, so the reader's takes the palette's signature colour — the one
-   its break card wears — with that card's ink. The fill is light and the ink
-   dark, so the tags inside take deep tones of their usual hues. */
-[data-mode="dark"]:not([data-theme="default"]) [data-bot-chat] .user-bubble:not([data-brand]) {
+/* The reader's bubble in every other dark palette, task and bot chats alike: a
+   grey card there sits beside the bot's grey replies, so it takes the palette's
+   signature colour — the one its break card wears — with that card's ink. The
+   fill is light and the ink dark, so the tags inside take deep tones of their
+   usual hues. */
+[data-mode="dark"]:not([data-theme="default"]) .user-bubble:not([data-brand]) {
   background: var(--break-card);
   color: var(--break-ink);
   box-shadow: none;
@@ -1127,6 +1133,10 @@
   --animate-shimmer: shimmer 2s linear infinite;
   /* A recording light: fades out and back rather than pinging outwards. */
   --animate-rec-blink: rec-blink 1.2s ease-in-out infinite alternate;
+  --animate-talk: talk 1.6s ease-in-out infinite;
+  /* Subtasks working: the asterisk turned a sixth at a time, so its lit arm
+     steps round like a spinner. Transform alone, off the main thread. */
+  --animate-subtask-spin: subtask-spin 0.9s steps(6, end) infinite;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -1174,17 +1184,23 @@
     }
   }
 
-  @keyframes typing-dot {
-    0%,
-    60%,
-    100% {
-      opacity: 0.35;
-      transform: translateY(0);
+
+  @keyframes subtask-spin {
+    to {
+      transform: rotate(360deg);
     }
-    30% {
-      opacity: 1;
-      transform: translateY(-2px);
-    }
+  }
+
+  /* The island's speaking face grows with the voice; uneven steps read as words. */
+  @keyframes talk {
+    0%, 100% { transform: scale(1.02); }
+    12% { transform: scale(1.1); }
+    24% { transform: scale(1.04); }
+    38% { transform: scale(1.12); }
+    52% { transform: scale(1.03); }
+    64% { transform: scale(1.08); }
+    80% { transform: scale(1.02); }
+    90% { transform: scale(1.09); }
   }
 
   @keyframes rec-blink {
@@ -1600,6 +1616,15 @@ body.session-drag * {
   cursor: grabbing !important;
 }
 
+/* A pane edge being dragged. The handle is a thin strip the pointer outruns on
+   the first fast move, and WebKit draws the cursor of whatever is under the
+   pointer, capture or not, so the arrow came back mid-drag. */
+body.col-resize,
+body.col-resize * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
 /* A tab in the titlebar strip, drawn the way a browser draws its own. At rest
    it is flat on the frame, and hover lays the sidebar row's hover fill behind
    it as a pill, inset off the strip's floor so it never reads as lit.
@@ -1618,6 +1643,21 @@ body.session-drag * {
    before the feet — Chromium's dark tab, sampled at 23% and 10% white, then
    taken down to 18% and 8%; nothing on the curves. A line round the feet
    read as an outline drawn on, not an edge catching light. */
+/* `LineageRails`' colour: `--sidebar-border` over the surface the rail sits on
+   (`--rail-under`, the frame or the sheet) over the body's backdrop, painted as
+   one opaque fill. Every surface here is a veil, so no single opaque colour
+   per theme matches; this is the stack as the eye sees it, the backdrop pinned
+   to the window as the body's own is. Translucent, two rails crossing doubled
+   their ink at the joint. Under vibrancy it shows the backdrop at full
+   strength rather than the desktop through it. */
+.lineage-rail {
+  background:
+    linear-gradient(var(--sidebar-border) 0 0),
+    linear-gradient(var(--rail-under, transparent) 0 0),
+    linear-gradient(to bottom, var(--backdrop-top), var(--backdrop-bottom)) fixed,
+    var(--background);
+}
+
 /* The sheet's drops, in two boxes 8px past the sheet's so each mask covers its
    shadow too; a mask clips at the border box, and the shadow sits outside it.
    The top one is cast from the ring's outer edge, 1px out, as the lit tab's
@@ -1933,4 +1973,18 @@ body.session-drag * {
 .mo-root:not(.mo-always):not(:hover),
 .mo-root:not(.mo-always):not(:hover) * {
   animation-play-state: paused;
+}
+
+/* A message a reply's quote jumped to (#1937): a border for a second, then
+   faded out. An outline, so it follows the bubble's radius and moves nothing;
+   instant on, eased off. */
+[data-ring] {
+  outline: 1.5px solid transparent;
+  outline-offset: 0;
+  transition: outline-color 500ms ease-out;
+}
+
+[data-ring][data-lit] {
+  outline-color: color-mix(in oklab, var(--foreground) 32%, transparent);
+  transition-duration: 0ms;
 }

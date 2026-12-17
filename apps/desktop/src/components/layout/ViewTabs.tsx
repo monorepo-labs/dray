@@ -1,5 +1,6 @@
 import {
   ChatBubbleOvalLeftIcon,
+  CommandLineIcon,
   DocumentPlusIcon,
 } from "@heroicons/react/16/solid";
 import { Folder, Plus, Server, X } from "lucide-react";
@@ -32,7 +33,7 @@ import {
 import { useDragReorder } from "@/hooks/useDragReorder";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import { serverName, useServers } from "@/lib/servers";
-import { LOCAL, type ServerId } from "@/lib/transport";
+import { LOCAL, invoke, serverOfSession, type ServerId } from "@/lib/transport";
 import { useDigitHotkey, useHotkey } from "@/hooks/useHotkey";
 import {
   activateFile,
@@ -69,6 +70,26 @@ function pageLabel(page: BrowserTab, browser: string): string {
   return page.error ? "Can't reach page" : page.title || hostOf(page.url);
 }
 import { seededAvatar } from "@/lib/botAvatar";
+import {
+  NEW_TASK_ROW,
+  closeTerminal,
+  focusTerminal,
+  isTerminalKey,
+  lightTerminal,
+  newTerminal,
+  openTerminal,
+  tabOf,
+  terminalLabel,
+  unlightTerminal,
+  useTerminalTabs,
+} from "@/lib/terminal";
+import { NewTaskIcon } from "@/components/icons/SidebarIcons";
+import { lightNewTaskBrowser, useNewTaskBrowser } from "@/lib/newTaskBrowser";
+import {
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+} from "@/components/ui/dropdown-menu";
 import { tabLabels } from "@/lib/fileTree";
 import {
   markClosedSlot,
@@ -103,7 +124,7 @@ import {
 import { cn } from "@/lib/utils";
 
 /// Which view fills the main column.
-export const VIEW_TABS = ["chat", "browser", "changes", "files"] as const;
+export const VIEW_TABS = ["chat", "browser", "changes", "files", "terminal"] as const;
 
 /// `pick` is a bot row's Diff or Files tab on a session it picked (#892);
 /// `subagent` a subagent's conversation opened from the chat.
@@ -134,7 +155,7 @@ export function closeActiveTab(): boolean {
   return closeActive?.() ?? false;
 }
 
-export type TurnKind = "changes" | "files";
+export type TurnKind = "changes" | "files" | "terminal";
 
 /// What the new-tab page may turn its blank into, set by the row since the
 /// row's order and its Diff/Files state live here. Keyed on the browser it
@@ -176,6 +197,8 @@ const added = new Map<string, Added>();
 const MARK = "size-4 shrink-0 text-muted-foreground";
 // The project picker's own folder, so a folder means one thing.
 const FOLDER = <Folder className="size-3.5 shrink-0 fill-current text-muted-foreground" />;
+// Filled, as Diff's and Browser's marks are.
+const TERMINAL = <CommandLineIcon className={MARK} />;
 
 /// A bot's tasks open in its row, each a tab that shows the task's own chat.
 export type TaskTabsProps = {
@@ -307,8 +330,9 @@ export default function ViewTabs({
   tab: ViewTab;
   onChange: (tab: ViewTab) => void;
 }) {
-  // Read for the re-render alone: a server renamed moves the name in the tab.
-  useServers();
+  // Also read for the re-render: a server renamed moves the name in the tab.
+  const machines = useTerminalMachines();
+  const machineLabel = useMachineLabel();
   const server = machine && machine !== LOCAL ? serverName(machine) : null;
   const loadedPages = useBrowserTabs(browserId);
   const pages = loadedPages ?? [];
@@ -318,6 +342,19 @@ export default function ViewTabs({
   // The page being recorded cannot be closed; every other tab stays the reader's.
   const recorded = useRecordedTab(browserId);
   const { open: files, active: activeFile } = useOpenFiles(sessionId);
+  const terminals = useTerminalTabs(sessionId);
+  // The session's own terminal runs on its machine; a home one on this
+  // desktop's, or on the task's server where that is another machine.
+  const rowServer = serverOfSession(sessionId);
+  const terminalOpened = useRef(false);
+  // Every pick is a new shell, numbered after the row's others on that machine.
+  const addTerminal = (server: ServerId, home: boolean) => {
+    const tab = newTerminal(sessionId, server, home);
+    terminalOpened.current = true;
+    openTerminal(sessionId, tab);
+    onChange("terminal");
+    return tab;
+  };
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const fileLabels = tabLabels(files.map((f) => f.path));
   // A task lit in the row puts every view of the bot's own out of it, though
@@ -441,6 +478,19 @@ export default function ViewTabs({
       close: () => closeFile(sessionId, file.path),
       keepsView: files.length === 1,
     })),
+    ...terminals.tabs.map((t) => ({
+      key: t.key,
+      icon: TERMINAL,
+      label: terminalLabel(t),
+      active: own === "terminal" && terminals.lit === t.key,
+      pick: () => {
+        lightTerminal(sessionId, t.key);
+        onChange("terminal");
+      },
+      close: () => closeTerminal(sessionId, t.key),
+      machine: t.server !== rowServer ? serverName(t.server) : undefined,
+      fixed: true,
+    })),
     ...(picks?.items ?? []).flatMap((p): Item[] => {
       const lit = own === "pick" && picks?.lit === p.id;
       const pick = () => picks?.onPick(p.id);
@@ -503,7 +553,7 @@ export default function ViewTabs({
       icon: task.working ? (
         <Orb state="working" label="Working" size={16} />
       ) : (
-        <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0 scale-[1.18]" />
+        <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0" />
       ),
       label: task.title,
       active: tasks?.lit === task.sessionId,
@@ -762,6 +812,10 @@ export default function ViewTabs({
       if (!picks?.items.some((p) => p.filesKey === store)) return;
       reopenFile(store, entry.file.path);
     } else if (key === "changes" || key === "files") setShown(key, true);
+    else if (isTerminalKey(key)) {
+      const tab = tabOf(sessionId, key);
+      if (tab) openTerminal(sessionId, tab, true);
+    }
     else if (key.startsWith("file:")) reopenFile(sessionId, key.slice("file:".length));
     else if (key.startsWith("task:")) tasks?.onReopen(key.slice("task:".length));
     else if (key.startsWith("subagent:")) subagents?.onReopen(key.slice("subagent:".length));
@@ -814,7 +868,9 @@ export default function ViewTabs({
     const blank = blanks.active;
     if (blank === null) return;
     let key: TabKey | null = null;
-    if (picks) {
+    if (kind === "terminal") {
+      key = addTerminal(rowServer, false).key;
+    } else if (picks) {
       const id = picks.onAdd(kind);
       if (!id) return;
       key = `pick:${id}`;
@@ -832,7 +888,7 @@ export default function ViewTabs({
     }
     bump();
   };
-  const turnKinds = picks && !picks.canDiff ? "files" : "changes,files";
+  const turnKinds = picks && !picks.canDiff ? "files,terminal" : "changes,files,terminal";
   useEffect(() => setTurnSlot({ browserId, kinds: turnKinds, turn }));
   useEffect(() => () => setTurnSlot(null), []);
 
@@ -874,6 +930,16 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
+  // A terminal in the task's own folder on its own machine. Its row also
+  // opens one at home on any other machine this desktop reaches, which the
+  // task's own machine may not.
+  const elsewhere = machines.filter((m) => m !== rowServer);
+  const terminalItem = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
+  const [plusOpen, setPlusOpen] = useState(false);
+  const openOwnTerminal = () => {
+    addTerminal(rowServer, false);
+    setPlusOpen(false);
+  };
   const plusClass =
     "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50";
 
@@ -940,45 +1006,76 @@ export default function ViewTabs({
       )}
       {/* Last, after every tab, where a browser keeps it. Past the items, so
           the drag hook leaves it alone. */}
-      {offer.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button type="button" aria-label="Add a tab" className={plusClass}>
-              <Plus className="size-3.5" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-auto min-w-40">
-            {offer.map((o) => (
-              <DropdownMenuItem key={o.key} disabled={o.disabled} onSelect={o.add}>
-                {o.icon}
-                {o.label}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuItem onSelect={newTab}>
-              <GlobeFilledIcon className={MARK} />
-              Browser
-              <ShortcutKeys ids={["browser.newTab"]} className="ml-auto shrink-0 pl-4" />
+      <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label="Add a tab" className={plusClass}>
+            <Plus className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className="w-auto min-w-40"
+          // A terminal took focus on open; handed back to + it would turn
+          // the reader's first space into this menu again.
+          onCloseAutoFocus={(e) => {
+            if (terminalOpened.current) {
+              e.preventDefault();
+              focusTerminal(sessionId);
+            }
+            terminalOpened.current = false;
+          }}
+        >
+          {offer.map((o) => (
+            <DropdownMenuItem key={o.key} disabled={o.disabled} onSelect={o.add}>
+              {o.icon}
+              {o.label}
             </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : (
-        <Tooltip delayDuration={TIP_DELAY}>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="New tab"
-              onClick={newTab}
-              className={plusClass}
-            >
-              <Plus className="size-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">
-            New tab
-            <ShortcutKeys ids={["browser.newTab"]} />
-          </TooltipContent>
-        </Tooltip>
-      )}
+          ))}
+          {elsewhere.length > 0 ? (
+            <DropdownMenuSub>
+              {/* A button as well: a click or Enter opens the task's own
+                  terminal, hover or → the other machines. */}
+              <DropdownMenuSubTrigger
+                onClick={(e) => {
+                  e.preventDefault();
+                  openOwnTerminal();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" && e.key !== " ") return;
+                  e.preventDefault();
+                  openOwnTerminal();
+                }}
+              >
+                {TERMINAL}
+                {terminalItem}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-40">
+                <DropdownMenuItem onSelect={() => addTerminal(rowServer, false)}>
+                  <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                  {machineLabel(rowServer)}
+                  <span className="ml-auto pl-4 text-muted-foreground">Default</span>
+                </DropdownMenuItem>
+                {elsewhere.map((server) => (
+                  <DropdownMenuItem key={server} onSelect={() => addTerminal(server, true)}>
+                    <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                    {machineLabel(server)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : (
+            <DropdownMenuItem onSelect={() => addTerminal(rowServer, false)}>
+              {TERMINAL}
+              {terminalItem}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={newTab}>
+            <GlobeFilledIcon className={MARK} />
+            Browser
+            <ShortcutKeys ids={["browser.newTab"]} className="ml-auto shrink-0 pl-4" />
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       {/* The chords that step the row, said beside it once there is a row to
           step. Wraps rather than shrinks: the zero-width opener holds the
           first line, so a hint that does not fit whole drops to a second
@@ -1399,5 +1496,187 @@ function TitleInput({
       className="col-start-1 row-start-1 w-full min-w-0 bg-transparent text-foreground outline-none"
     />
     </span>
+  );
+}
+
+let hostName: Promise<string> | null = null;
+
+/// A machine as the Terminal submenus list it: this computer by its own name,
+/// as its org's server list names it, and `serverName` until that is read.
+function useMachineLabel(): (server: ServerId) => string {
+  const [host, setHost] = useState<string | null>(null);
+  useEffect(() => {
+    hostName ??= invoke<string>("machine_name", {}).catch(() => "");
+    let live = true;
+    void hostName.then((name) => live && setHost(name || null));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (server) => (server === LOCAL && host ? host : serverName(server));
+}
+
+/// Machines a terminal can open at home on: this one and every connected
+/// server. A cloud task's machine is reached through its task, never from here.
+function useTerminalMachines(): ServerId[] {
+  const servers = useServers();
+  return [
+    LOCAL,
+    ...servers.filter((s) => (!s.cloud || s.cloudBot) && !s.via && s.status === "connected").map((s) => s.id),
+  ];
+}
+
+/// The New task page's row: the page itself, then a terminal at the home
+/// folder of any machine the reader picks from +, and browser pages. The
+/// pages are the coming task's (`newTaskBrowser.ts`); Diff and Files have no
+/// task to belong to yet.
+export function NewTaskTabs({
+  alignX = 0,
+  afterToggle = false,
+  onChange,
+}: {
+  alignX?: number;
+  afterToggle?: boolean;
+  /// The page or one of its terminals came on screen.
+  onChange?: () => void;
+}) {
+  const machines = useTerminalMachines();
+  const machineLabel = useMachineLabel();
+  const { tabs, lit } = useTerminalTabs(NEW_TASK_ROW);
+  const browser = useNewTaskBrowser();
+  // The menu hands focus to a terminal as it closes; a browser pick keeps it
+  // for the URL bar instead.
+  const browserPicked = useRef(false);
+  const pages = useBrowserTabs(browser.id) ?? [];
+  const pending = usePendingTab(browser.id);
+  const open = (server: ServerId) => {
+    lightNewTaskBrowser(false);
+    openTerminal(NEW_TASK_ROW, newTerminal(NEW_TASK_ROW, server, true));
+    onChange?.();
+  };
+  const showBrowser = () => {
+    unlightTerminal(NEW_TASK_ROW);
+    lightNewTaskBrowser(true);
+    onChange?.();
+  };
+  const newTab = () => {
+    setPendingTab(browser.id, true);
+    showBrowser();
+  };
+  useHotkey("browser.newTab", newTab);
+  const align = afterToggle
+    ? { marginLeft: "calc(-0.25rem - 13px)", paddingLeft: "13px" }
+    : {
+        marginLeft:
+          alignX > 0 ? `max(-0.25rem, calc(${alignX}px - 0.25rem - var(--tabs-lead)))` : "-0.25rem",
+      };
+  return (
+    <div
+      role="tablist"
+      className="-mx-1 flex min-w-0 flex-1 items-center gap-0.5 self-stretch overflow-hidden pr-1 pl-[3px]"
+      style={align}
+      data-flush={alignX > 0 ? "" : undefined}
+      data-after-toggle={afterToggle ? "" : undefined}
+    >
+      <ItemTab
+        icon={<NewTaskIcon className="size-4 shrink-0 text-muted-foreground" />}
+        label="New task"
+        active={lit === null && !browser.lit}
+        // The width a task's or bot's first tab takes, not its label's.
+        strip
+        onPick={() => {
+          unlightTerminal(NEW_TASK_ROW);
+          lightNewTaskBrowser(false);
+          onChange?.();
+        }}
+      />
+      {pages.map((page) => (
+        <ItemTab
+          key={`page:${page.id}`}
+          icon={<Favicon tab={page} />}
+          label={pageLabel(page, browser.id)}
+          active={browser.lit && page.active && !pending}
+          strip
+          onPick={() => {
+            setPendingTab(browser.id, false);
+            if (!page.active) void activateTab(browser.id, page.id);
+            showBrowser();
+          }}
+          onClose={() => void closeTab(browser.id, page.id)}
+        />
+      ))}
+      {pending && (
+        <ItemTab
+          icon={<GlobeFilledIcon className={MARK} />}
+          label="New tab"
+          active={browser.lit}
+          strip
+          onPick={showBrowser}
+          onClose={() => setPendingTab(browser.id, false)}
+        />
+      )}
+      {tabs.map((t) => (
+        <ItemTab
+          key={t.key}
+          icon={TERMINAL}
+          label={terminalLabel(t)}
+          machine={t.server !== LOCAL ? serverName(t.server) : undefined}
+          active={lit === t.key && !browser.lit}
+          fixed
+          strip
+          onPick={() => {
+            lightNewTaskBrowser(false);
+            lightTerminal(NEW_TASK_ROW, t.key);
+            onChange?.();
+          }}
+          onClose={() => closeTerminal(NEW_TASK_ROW, t.key)}
+        />
+      ))}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label="Add a tab"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+          >
+            <Plus className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className="w-auto min-w-40"
+          // Into the terminal just opened; handed back to +, a space reopens this.
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            if (!browserPicked.current) focusTerminal(NEW_TASK_ROW);
+            browserPicked.current = false;
+          }}
+        >
+          <DropdownMenuItem
+            onSelect={() => {
+              browserPicked.current = true;
+              newTab();
+            }}
+          >
+            <GlobeFilledIcon className={MARK} />
+            Browser
+          </DropdownMenuItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              {TERMINAL}
+              Terminal
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="min-w-40">
+              {machines.map((server) => (
+                <DropdownMenuItem key={server} onSelect={() => open(server)}>
+                  <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                  {machineLabel(server)}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }

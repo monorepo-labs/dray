@@ -6,25 +6,50 @@
 /// the UI won't catch, and it is cheap to pin.
 ///
 /// [streaming.ts]: ./streaming.ts
-import type { SlashCommand } from "@/types/events";
+import type { Harness, SlashCommand } from "@/types/events";
 
-/// The command name being typed, or `null` when the caret isn't in one.
+/// The command token the caret is in.
 ///
-/// Only a *leading* slash counts, because that is the only one the CLI treats as
-/// a command — a slash mid-sentence is prose, and opening a picker over it would
-/// fire on every file path someone types.
+/// `start` is where its `/` sits, so a pick can land mid-sentence; `query` runs
+/// to the end of the token, not to the caret, the way [mention.ts] reads one.
 ///
-/// The caret has to be inside the first token rather than the text merely
-/// lacking a space, so backspacing into `/review some args` to fix the name
+/// [mention.ts]: ./mention.ts
+type SlashSpan = { start: number; end: number; query: string };
+
+const SPACE = /\s/;
+
+/// The command being typed, or `null` when the caret isn't in one.
+///
+/// A `/` counts at the start of the text or right after whitespace. Inside a
+/// word it is a URL, a path, a fraction or a date, and a token holding a second
+/// `/` is a path (`/usr/bin`), never a name. Whether a mid-text command is worth
+/// offering is the caller's question: see [`inlineCommands`].
+///
+/// Caret-based, so backspacing into `/review some args` to fix the name
 /// reopens the picker instead of leaving it shut until the line is cleared.
-export function slashQuery(text: string, caret: number): string | null {
-  if (!text.startsWith("/")) return null;
+export function slashSpan(text: string, caret: number): SlashSpan | null {
+  if (caret < 1 || caret > text.length) return null;
 
-  const space = text.search(/\s/);
-  const end = space === -1 ? text.length : space;
-  if (caret < 1 || caret > end) return null;
+  let start = caret;
+  while (start > 0 && !SPACE.test(text[start - 1])) start -= 1;
+  if (start === caret || text[start] !== "/") return null;
 
-  return text.slice(1, end);
+  let end = caret;
+  while (end < text.length && !SPACE.test(text[end])) end += 1;
+
+  const query = text.slice(start + 1, end);
+  return query.includes("/") ? null : { start, end, query };
+}
+
+/// What a `/` past the start of the message may offer.
+///
+/// Every agent expands only a *leading* command. Claude Code alone honours one
+/// mid-text, and only because its model runs `/name` through the Skill tool,
+/// which takes skills and custom commands but not built-ins like `/compact`.
+/// pi, Codex and the rest would send the word to the model as prose. So: Claude
+/// Code's installed commands, and nothing anywhere else.
+export function inlineCommands(commands: SlashCommand[], harness?: Harness): SlashCommand[] {
+  return harness === "claude_code" ? commands.filter((c) => commandSource(c) !== "harness") : [];
 }
 
 /// Commands matching `query`, best first.
@@ -33,12 +58,20 @@ export function slashQuery(text: string, caret: number): string | null {
 /// other command's description. The sort is stable and an empty query scores
 /// every command alike, so "just opened" shows the CLI's own ordering — which
 /// groups user commands ahead of built-ins — rather than a re-alphabetized list.
-export function filterCommands(commands: SlashCommand[], query: string): SlashCommand[] {
+///
+/// `prefixOnly` drops the looser matches for a `/` mid-text, where the word is
+/// as likely a route like `/login` and Enter must not swap it for a command
+/// that only mentions it.
+export function filterCommands(
+  commands: SlashCommand[],
+  query: string,
+  prefixOnly = false,
+): SlashCommand[] {
   const q = query.toLowerCase();
 
   return commands
     .map((command) => ({ command, score: score(command, q) }))
-    .filter((match) => match.score !== null)
+    .filter((match) => match.score !== null && (!prefixOnly || match.score <= 2))
     .sort((a, b) => a.score! - b.score!)
     .map((match) => match.command);
 }
@@ -58,17 +91,33 @@ function score(command: SlashCommand, query: string): number | null {
   return null;
 }
 
-/// Replaces the command being typed with `name`, leaving any arguments alone.
+/// The names of [`inlineCommands`], which is what the highlighter and
+/// [`usedInline`] look a mid-text `/name` up in.
+export function inlineNames(commands: SlashCommand[], harness?: Harness): ReadonlySet<string> {
+  return new Set(inlineCommands(commands, harness).map((c) => c.name));
+}
+
+/// The commands of `names` used past the start of `text`, so a mid-text pick
+/// counts as recently used the way a leading one does.
+export function usedInline(text: string, names: ReadonlySet<string>): string[] {
+  return [...text.matchAll(/\s\/(\S+)/g)].map((m) => m[1]).filter((name) => names.has(name));
+}
+
+/// Replaces the command being typed with `name`, leaving the text around it
+/// alone.
 ///
 /// Always lands the caret past a trailing space: every pick is either finished
 /// (the space is harmless) or about to take arguments (the space is needed), and
 /// the CLI reads `/model` and `/model ` identically.
-export function applyCommand(text: string, name: string): { text: string; caret: number } {
-  const space = text.search(/\s/);
-  const args = space === -1 ? "" : text.slice(space);
-  const head = `/${name}`;
+export function applyCommand(
+  text: string,
+  span: SlashSpan,
+  name: string,
+): { text: string; caret: number } {
+  const head = `${text.slice(0, span.start)}/${name}`;
+  const tail = text.slice(span.end);
 
-  return { text: head + (args || " "), caret: head.length + 1 };
+  return { text: head + (SPACE.test(tail[0] ?? "") ? tail : ` ${tail}`), caret: head.length + 1 };
 }
 
 /// Where a command came from, as far as the CLI will tell us.

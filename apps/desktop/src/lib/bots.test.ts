@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botAt, botBrowser, botChat, botNamed, botSession, greetingOf, inBotTree, inOrder, placesAfterMove, previewLine } from "@/lib/bots";
+import { botAt, botBadge, botBrowser, botChat, botNamed, botSession, greetingOf, inBotTree, inOrder, placesAfterMove, previewLine } from "@/lib/bots";
 import type { Bot, SessionIndexItem } from "@/types/events";
 
 const bot: Bot = { id: "b", name: "Ops", path: "/h/bots/b", created: "" };
@@ -13,6 +13,25 @@ const item = (sessionId: string, extra: Partial<SessionIndexItem> = {}) =>
     created: "2026-11-01T00:00:00Z",
     ...extra,
   }) as SessionIndexItem;
+
+describe("botBadge", () => {
+  it("counts unread replies", () => {
+    expect(botBadge(false, true, 3)).toEqual({ kind: "count", replies: 3 });
+  });
+
+  // #2041: a bot whose last act was a reaction is unread with no reply, and
+  // drew the count's badge with no number in it.
+  it("draws a dot, never an empty count, when unread with no reply counted", () => {
+    expect(botBadge(false, true, 0)).toEqual({ kind: "unread" });
+    expect(botBadge(false, true, undefined)).toEqual({ kind: "unread" });
+    expect(botBadge(false, true, Number.NaN)).toEqual({ kind: "unread" });
+  });
+
+  it("puts waiting on you over unread, and nothing on a read row", () => {
+    expect(botBadge(true, true, 2)).toEqual({ kind: "asking" });
+    expect(botBadge(false, false, 2)).toBeNull();
+  });
+});
 
 describe("greetingOf", () => {
   it("draws the server's greeting, else an older server's welcome alone", () => {

@@ -40,6 +40,7 @@ export default function PermissionRequest({
   onRespond,
   onViewPlan,
   keyRank,
+  className,
 }: {
   /// The agent's own summary of the call. Filled in upstream when the harness
   /// sends none, so it is never empty.
@@ -60,6 +61,7 @@ export default function PermissionRequest({
   /// Answers number keys and Return pressed outside a text field — see
   /// [useCardKeys]. Undefined takes no keys.
   keyRank?: number;
+  className?: string;
 }) {
   // Never cleared: the reply is one-shot in the backend, so a second click has
   // nothing to answer. This keeps the buttons from inviting one during the round
@@ -106,6 +108,7 @@ export default function PermissionRequest({
       className={cn(
         "rounded-2xl border border-[var(--card-edge,var(--border))] bg-[var(--permission-card,var(--card))] p-4 shadow-[var(--shadow-raised-card,var(--shadow-card))]",
         owns && contested && "ring-2 ring-ring/50",
+        className,
       )}
     >
       {/* Outlined rather than filled: the card already sits on a raised
