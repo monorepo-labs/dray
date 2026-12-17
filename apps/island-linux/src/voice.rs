@@ -11,7 +11,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -375,6 +375,9 @@ struct Worker {
     resampler: Option<(u64, Resampler)>,
     playback: Arc<Mutex<Playback>>,
     output: Option<cpal::Stream>,
+    /// Set from the output's own thread when the device or sound server goes:
+    /// a dead stream stops taking pieces, so nothing else would ever let it go.
+    lost: Arc<AtomicBool>,
     last_sound: Instant,
     last_used: Instant,
 }
@@ -391,6 +394,7 @@ impl Worker {
             resampler: None,
             playback: Arc::new(Mutex::new(Playback::default())),
             output: None,
+            lost: Arc::new(AtomicBool::new(false)),
             last_sound: Instant::now(),
             last_used: Instant::now(),
         }
@@ -402,6 +406,9 @@ impl Worker {
 
     fn run(mut self) {
         loop {
+            if self.lost.swap(false, Ordering::Relaxed) {
+                self.lose_output();
+            }
             let busy = !self.jobs.is_empty() || self.making.is_some();
             let cmd = if busy {
                 match self.rx.try_recv() {
@@ -475,6 +482,29 @@ impl Worker {
         }
         if self.synth.is_some() && empty && self.last_used.elapsed() > UNLOAD_AFTER {
             self.synth = None;
+        }
+    }
+
+    /// The output died under a reply: every reply queued fails, so the island
+    /// moves on, and the next one opens whatever output is there by then.
+    fn lose_output(&mut self) {
+        self.output = None;
+        self.level.store(0, Ordering::Relaxed);
+        self.resampler = None;
+        let mut gone: Vec<u64> = {
+            let mut p = self.playback();
+            let ids = p.pieces.iter().map(|piece| piece.id).chain(p.playing).collect();
+            p.pieces.clear();
+            p.playing = None;
+            ids
+        };
+        gone.extend(self.jobs.iter().map(|j| j.id));
+        gone.extend(self.making.take().map(|m| m.0));
+        self.jobs.clear();
+        gone.sort_unstable();
+        gone.dedup();
+        for id in gone {
+            (self.on_event)(Event::Failed(id));
         }
     }
 
@@ -610,7 +640,15 @@ impl Worker {
             }
             out
         };
-        let err = |e| eprintln!("island: voice output: {e}");
+        self.lost.store(false, Ordering::Relaxed);
+        let lost = self.lost.clone();
+        let err = move |e: cpal::Error| {
+            eprintln!("island: voice output: {e}");
+            // A glitch or a reroute leaves the stream playing; anything else leaves it dead.
+            if !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied) {
+                lost.store(true, Ordering::Relaxed);
+            }
+        };
         let stream = match supported.sample_format() {
             cpal::SampleFormat::F32 => device.build_output_stream(
                 config,
@@ -690,6 +728,25 @@ mod tests {
         p.pieces.push_back(Piece { id: 7, samples: vec![0.1; 3], at: 0, end: false });
         p.pieces.push_back(Piece { id: 7, samples: Vec::new(), at: 0, end: true });
         assert_eq!(p.next(&mut events), Some(0.1));
+    }
+
+    #[test]
+    fn a_lost_output_fails_every_reply_once() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut w = Worker::new(rx, Arc::new(AtomicU32::new(0)), Arc::new(move |e| log.lock().unwrap().push(e)));
+        {
+            let mut p = w.playback();
+            p.pieces.push_back(Piece { id: 1, samples: vec![0.1; 4], at: 0, end: false });
+            p.pieces.push_back(Piece { id: 1, samples: vec![0.1; 4], at: 0, end: true });
+            p.playing = Some(1);
+        }
+        w.jobs.push_back(Job { id: 2, voice: "zoey".into(), chunks: VecDeque::from(["Hi.".to_string()]) });
+        w.lose_output();
+        let failed: Vec<u64> = seen.lock().unwrap().iter().map(|e| match e { Event::Failed(id) => *id, _ => 0 }).collect();
+        assert_eq!(failed, [1, 2]);
+        assert!(w.playback().pieces.is_empty() && w.jobs.is_empty() && w.output.is_none());
     }
 
     #[test]

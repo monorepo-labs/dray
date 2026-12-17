@@ -3063,8 +3063,10 @@ fn hold_sent(island: &Entity<Island>, id: &str, cx: &mut App) {
         i.bot(id).is_some() && !i.labs.bubbles && waiting
     };
     if keep {
+        // The hold is over; `awaiting` and `speaking` keep the face up from here, and let it close.
         island.update(cx, |i, cx| {
             i.voice_opened = true;
+            i.holding = false;
             cx.notify();
         });
     } else {
