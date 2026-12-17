@@ -583,7 +583,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 show(keyed: false)
                 // In the same turn as the show, which clears it, so no frame draws the draft.
                 composer.holding = true
-                if composer.dictation == .idle { await composer.startDictation() }
+                // A release during the setup above leaves nothing to listen to.
+                if composer.dictation == .idle, holdStart != nil { await composer.startDictation() }
             }
         case .released:
             guard let start = holdStart else { return }

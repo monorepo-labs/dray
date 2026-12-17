@@ -559,7 +559,8 @@ final class Composer {
         if note == nil, !waited, bubblesOn || (speaks && store.bot(key) != nil) {
             Task {
                 for _ in 0..<10 {
-                    if let at = replied[key], Date().timeIntervalSince(at) < 15 { return }
+                    // Taken, so a later turn with no words of its own still gets its Done.
+                    if let at = replied.removeValue(forKey: key), Date().timeIntervalSince(at) < 15 { return }
                     try? await Task.sleep(for: .milliseconds(300))
                 }
                 finished(id, note: note, rows: rows, waited: true)

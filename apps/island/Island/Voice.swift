@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import Observation
@@ -85,6 +86,24 @@ final class Voice {
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
         Self.tap(player, self)
+        Self.watchDray(self)
+    }
+
+    /// Dray came to the front: the reader is there to read, so what was queued or
+    /// speaking goes quiet, bubbles and all, bar the answer to a held-⌃ send.
+    fileprivate func draySeen() {
+        let front = queue.first
+        queue.removeAll { r in
+            guard !r.fromHold else { return false }
+            r.shown = true
+            send(["cancel": Int(r.id)])
+            return true
+        }
+        if let front, queue.first !== front {
+            Self.note("Dray in front: reply \(front.id) and those queued behind it went quiet")
+            reset()
+            begin()
+        }
     }
 
     // MARK: Listening for the reply
@@ -411,6 +430,13 @@ final class Voice {
     }
 
     // Closures the audio and pipe threads call, made outside the main actor so none is checked against it.
+
+    private nonisolated static func watchDray(_ voice: Voice) {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak voice] n in
+            guard (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.yogesh.dray" else { return }
+            MainActor.assumeIsolated { voice?.draySeen() }
+        }
+    }
 
     private nonisolated static func tap(_ player: AVAudioPlayerNode, _ voice: Voice) {
         player.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak voice] buf, _ in
