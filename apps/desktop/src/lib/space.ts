@@ -1,3 +1,5 @@
+import { attachRemote } from "@/lib/attachPick";
+import { projectKey } from "@/lib/projectGroups";
 import { isScratchPath } from "@/lib/scratch";
 import { splitPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
@@ -102,7 +104,8 @@ export function sessionInSpace(
   return (
     space === null ||
     isScratchPath(projectPath) ||
-    projects.some((p) => p.path === projectPath && p.space === space)
+    // A machine picked without the project goes where the project's checkouts do.
+    projects.some((p) => (p.path === projectPath || projectKey(p) === attachRemote(projectPath)) && p.space === space)
   );
 }
 

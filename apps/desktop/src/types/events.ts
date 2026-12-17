@@ -1312,6 +1312,13 @@ export type Fix = { "kind": "copy", command: string, } | { "kind": "trust_host",
 export type FixAsk = { sessionId: string, pr: number, status: string, at: number, };
 
 /**
+ * Whether this machine's own `gh` can reach a repository, which is what
+ * cloning it here needs. Never an error: the composer reads each answer as a
+ * line under it, and `Unknown` sends anyway, leaving the clone to say why.
+ */
+export type RepoAccess = { "kind": "ok" } | { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_access" } | { "kind": "unknown", detail: string, };
+
+/**
  * A repository the signed-in `gh` user can reach.
  */
 export type GithubRepo = { 

@@ -173,6 +173,11 @@ type ChatInputProps = {
   /// Beside the new-task composer's send hint: how to save the text as a
   /// draft, or that the draft on screen saves itself.
   draftHint?: ReactNode;
+  /// Where the picked machine stands with a project it lacks, under the
+  /// new-task composer in place of the send hint.
+  machineLine?: ReactNode;
+  /// That machine can't get the project, so nothing sends until it can.
+  machineBlocked?: boolean;
   /// Why sending is held, or `null`. Blocks like `notice` but is no failure:
   /// the agent's CLI is updating, and a session should start on the new one.
   held?: string | null;
@@ -288,6 +293,8 @@ export default function ChatInput({
   agentUpdate,
   draftHint,
   held = null,
+  machineLine,
+  machineBlocked = false,
   modelTakesImages = true,
   handoff,
   busy = false,
@@ -820,7 +827,7 @@ export default function ChatInput({
   // A notice does gate it. Backend refuses the same send anyway, so this is not
   // the guard — it is what stops the reader finding that out by writing a
   // prompt and pressing a button that was never going to work.
-  const canSend = !notice && !held && (message.trim().length > 0 || attachments.length > 0);
+  const canSend = !notice && !held && !machineBlocked && (message.trim().length > 0 || attachments.length > 0);
 
   /// Dictation and Send, drawn in exactly one of two places.
   ///
@@ -862,7 +869,7 @@ export default function ChatInput({
     // Enter has its own path into here, so the disabled button is not the
     // guard — without this, the one route that never touches the button still
     // sends.
-    if (notice || held) return;
+    if (notice || held || machineBlocked) return;
 
     const trimmed = message.trim();
     // An attachment on its own is a real prompt — dropping a screenshot and
@@ -1350,8 +1357,8 @@ export default function ChatInput({
           // above it.
           !menuOpen && (
             <div className="flex items-center justify-between gap-3 pt-2">
-              <div className="flex shrink-0 items-center gap-1 text-ui text-muted-foreground/60">
-                {held ?? (
+              <div className={cn("flex items-center gap-1 text-ui text-muted-foreground/60", machineLine && !held ? "min-w-0" : "shrink-0")}>
+                {held ?? machineLine ?? (
                   <>
                     Press <CornerDownLeft className="size-3" strokeWidth={2} /> to send
                     {draftHint && <span className="flex items-center gap-1">· {draftHint}</span>}
