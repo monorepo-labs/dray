@@ -171,6 +171,7 @@ fun RunWithSheet(task: NewTask, dismiss: () -> Unit) {
         when (page) {
             RunWithPage.Main -> PickSheet("Run with", done = dismiss) {
                 PickSection("Where") { WhereCard(task, branches, ::pickBranch) { page = RunWithPage.Attach } }
+                AttachHeld(task, Modifier.padding(horizontal = Dray.Space.l))
                 branchError?.let { PickNote(sentence(it), Dray.destructive) }
                 val agents = task.available.filter { it.available }
                 if (agents.isNotEmpty()) {
@@ -240,7 +241,15 @@ private fun WhereCard(task: NewTask, branches: BranchList?, pickBranch: (String)
     PickCard {
         val connected = task.connected
         if (connected.isNotEmpty()) {
-            PickMenu("Server", task.server?.let { store.name(it) }.orEmpty(), connected.map { it.id to it.name }, task.server, task::pickServer)
+            val scope = rememberCoroutineScope()
+            val lacking = task.lacking
+            PickMenu(
+                "Server", task.server?.let { store.name(it) }.orEmpty(), connected.map { it.id to it.name }, task.server, task::pickServer,
+                detail = if (task.attach != null) NOT_HERE else null,
+                choiceDetail = { if (it in lacking.keys) NOT_HERE else null },
+                // Asked ahead, so a machine picked here already knows whether Start can clone there.
+                onOpen = { for ((s, slug) in lacking) scope.launch { task.checkAccess(s, slug) } },
+            )
             PickDivider()
         }
         val bot = task.bot
@@ -283,6 +292,9 @@ private fun WhereCard(task: NewTask, branches: BranchList?, pickBranch: (String)
         }
     }
 }
+
+/** A machine's row in the Server menu while it lacks the picked project. */
+private const val NOT_HERE = "Project not here yet"
 
 /** Sandbox: off, or an account whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx. */
 @Composable
@@ -345,7 +357,7 @@ fun ModelChips(models: List<Model>, harness: String, selected: String, pick: (St
     val context = LocalContext.current
     val list = remember(harness, models) { shortlist(context, harness) }
     // pi and fx run their own default where nothing is picked, so that is a choice too.
-    val choices = (if (Picks.defaultModel[harness] == "") listOf("" to "Default") else emptyList()) +
+    val choices = (if (Picks.offersDefault(harness)) listOf("" to "Default") else emptyList()) +
         models.filter { listed(it, list) || it.id == selected }.map { it.id to it.label }
     ChipRow(focus = choices.indexOfFirst { it.first == selected }) {
         items(choices, key = { it.first }) { (id, label) -> PickChip(label, id == selected) { pick(id) } }
@@ -444,19 +456,23 @@ fun PickRow(label: String, modifier: Modifier = Modifier, detail: String? = null
 @Composable
 fun <T> PickMenu(
     label: String, value: String, choices: List<Pair<T, String>>, selected: T?, pick: (T) -> Unit,
+    detail: String? = null,
+    /** A grey label at a choice's end, where it has one. */
+    choiceDetail: (T) -> String? = { null },
+    onOpen: () -> Unit = {},
     extra: (@Composable (close: () -> Unit) -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     Box {
-        PickRow(label, Modifier.clickable { open = true }) {
+        PickRow(label, Modifier.clickable { open = true; onOpen() }, detail = detail) {
             Text(value, Modifier.widthIn(max = 200.dp), style = Dray.Font.body.copy(color = Dray.secondary, textAlign = TextAlign.End),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Icons.Filled.UnfoldMore, null, Modifier.size(16.dp), tint = Dray.tertiary)
         }
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 14.dp)) {
             DropdownMenu(open, { open = false }, containerColor = Dray.tile, shape = RoundedCornerShape(Dray.Radius.lg)) {
-                for ((v, text) in choices) MenuItem(text, v == selected) {
+                for ((v, text) in choices) MenuItem(text, v == selected, detail = choiceDetail(v)) {
                     open = false
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     pick(v)
@@ -468,11 +484,12 @@ fun <T> PickMenu(
 }
 
 @Composable
-private fun MenuItem(text: String, checked: Boolean, leading: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+private fun MenuItem(text: String, checked: Boolean, leading: (@Composable () -> Unit)? = null, detail: String? = null, onClick: () -> Unit) {
     DropdownMenuItem(
         { Text(text, style = Dray.Font.body, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         onClick,
         leadingIcon = leading ?: { Box(Modifier.width(18.dp)) { if (checked) Icon(Icons.Filled.Check, null, Modifier.size(18.dp), tint = Dray.text) } },
+        trailingIcon = detail?.let { { Text(it, Modifier.padding(start = Dray.Space.m), style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1) } },
         contentPadding = PaddingValues(start = 12.dp, end = 20.dp),
     )
 }

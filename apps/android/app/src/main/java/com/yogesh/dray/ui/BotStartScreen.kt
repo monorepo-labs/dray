@@ -92,7 +92,7 @@ fun BotStartScreen(server: String, bot: Bot, back: () -> Unit, started: (Session
             try {
                 // Claude Code where the machine has it, else the first agent it can run, as the new-task picks fall back.
                 val agents = runCatching {
-                    com.yogesh.dray.wire.decodeList<com.yogesh.dray.model.AgentAvailability>(store.call(server, "agent_availability"))
+                    com.yogesh.dray.wire.decodeList<com.yogesh.dray.model.AgentAvailability>(store.call(server, "agent_availability")).also(Picks::learn)
                 }.getOrDefault(emptyList()).filter { it.available }
                 val harness = agents.firstOrNull { it.harness == "claude_code" }?.harness ?: agents.firstOrNull()?.harness ?: "claude_code"
                 val models = store.models(server, harness)

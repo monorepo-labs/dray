@@ -113,6 +113,10 @@ fun ReplyDock(key: SessionKey) {
     LaunchedEffect(key.server, sheet, connected) {
         if (sheet && connected) agents = store.agents(key.server)
     }
+    // An added agent can say it needs signing in, at open or after a turn it refused: read again as each turn ends.
+    LaunchedEffect(key.server, harness, connected, item.busy) {
+        if (connected && !item.busy && harness.startsWith("acp:")) agents = store.agents(key.server)
+    }
 
     val modelId = (picks.model ?: pick?.model ?: item.model).let { if (moving) Picks.usableModel(models, it, harness) else it }
     val model = models.firstOrNull { it.id == modelId }
@@ -137,7 +141,9 @@ fun ReplyDock(key: SessionKey) {
             val ok = if (store.bot(key) != null) {
                 store.botSend(key, text, pick?.harness, chosen, level, picks.stance, picks.fast, reply) != null
             } else {
-                store.send(key, text, chosen, level, picks.stance, picks.fast, effortMoved = moved, harness = pick?.harness, replyTo = reply)
+                // Another agent starts without a fast mode it may not have, as iOS sends it.
+                val fast = if (moving) (picks.fast ?: item.fast ?: false) && Picks.offersFast(harness, model) else picks.fast
+                store.send(key, text, chosen, level, picks.stance, fast, effortMoved = moved, harness = pick?.harness, replyTo = reply)
             }
             sending = false
             if (ok) {
@@ -150,6 +156,11 @@ fun ReplyDock(key: SessionKey) {
             } else {
                 failed = store.lastError ?: "The server didn't answer."
                 store.lastError = null
+                // A signed-out added agent is refused before any turn runs, so nothing else would read it again.
+                if (harness.startsWith("acp:")) {
+                    acpSignInAgain(key.server, harness)
+                    agents = store.agents(key.server)
+                }
             }
         }
     }
@@ -165,7 +176,7 @@ fun ReplyDock(key: SessionKey) {
                 Row(Modifier.clickable { sheet = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AgentMark(harness, 13.dp)
                     Text(model?.label ?: modelId.ifEmpty { Picks.label(harness) }, style = Dray.Font.footnoteStrong)
-                    effort?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
+                    effort?.takeIf { model?.efforts?.isNotEmpty() == true }?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
                 }
                 Text("···", Modifier.clickable { sheet = true }, style = Dray.Font.footnoteStrong.copy(color = Dray.secondary))
                 edit?.let { Icon(Icons.Outlined.Keyboard, "Type", Modifier.clip(CircleShape).clickable(onClick = it).padding(2.dp).size(20.dp), tint = Dray.secondary) }
@@ -185,6 +196,7 @@ fun ReplyDock(key: SessionKey) {
         words = DockWords.Reply,
         covers = false,
         header = {
+            acpSignInDue(key.server, harness, agents)?.let { AcpSignInCard(key.server, it, Modifier.padding(bottom = 8.dp)) }
             reply?.let { ReplyStrip(it) { store.replies.remove(key) } }
             when {
                 moving -> Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -203,7 +215,8 @@ fun ReplyDock(key: SessionKey) {
     )
 
     // The agents up on the machine, and always the session's own, so a pick can be taken back.
-    val choices = agents.filter { it.available }.map { it.harness }.let { up -> if (item.harness in up) up else listOf(item.harness) + up }
+    val choices = agents.filter { it.available }.map { it.harness to it.label.ifEmpty { Picks.label(it.harness) } }
+        .let { up -> if (up.any { it.first == item.harness }) up else listOf(item.harness to Picks.label(item.harness)) + up }
     val context = LocalContext.current
     if (sheet) ThisTaskSheet(harness, item.harness, item.busy, choices, models, modelId, effort,
         picks.stance ?: item.permissionMode, picks.fast ?: item.fast ?: false,
@@ -255,7 +268,7 @@ private fun AutoContinue(at: String, off: Boolean, toggle: (Boolean) -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ThisTaskSheet(
-    harness: String, own: String, busy: Boolean, agents: List<String>, models: List<Model>, model: String,
+    harness: String, own: String, busy: Boolean, agents: List<Pair<String, String>>, models: List<Model>, model: String,
     effort: String?, stance: String, fast: Boolean, onAgent: (String) -> Unit,
     onModel: (String) -> Unit, onEffort: (String) -> Unit, onStance: (String) -> Unit, onFast: (Boolean) -> Unit, dismiss: () -> Unit,
 ) {
@@ -272,11 +285,11 @@ private fun ThisTaskSheet(
             Text("This task", style = Dray.Font.title)
             val locked = { c: String -> Picks.lockedMidTurn(harness, c, busy) }
             if (offersAgents) Section("Agent", false) {
-                ChipRow(focus = agents.indexOf(harness)) {
-                    items(agents, key = { it }) { a ->
+                ChipRow(focus = agents.indexOfFirst { it.first == harness }) {
+                    items(agents, key = { it.first }) { (a, label) ->
                         val held = locked("agent") && a != own
                         Box(Modifier.alpha(if (held) 0.35f else 1f)) {
-                            PickChip(Picks.label(a), a == harness, harness = a) { if (!held && a != harness) onAgent(a) }
+                            PickChip(label, a == harness, harness = a) { if (!held && a != harness) onAgent(a) }
                         }
                     }
                 }
