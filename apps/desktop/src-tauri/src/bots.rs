@@ -106,8 +106,8 @@ pub const MEMORY: &str = "memory";
 /// folders by the bot. Made empty so the prompt's path is real from the start.
 pub const DOCS: &str = "docs";
 
-/// Past this the bot is told to ask the user what to cut. The agent loads the
-/// file whole, so one let grow without bound crowds out the conversation.
+/// Past this the bot is asked to tidy the file in a review. The agent loads
+/// the file whole, so one let grow without bound crowds out the conversation.
 const FILE_CAP: usize = 16_000;
 
 static BOTS_LOCK: Mutex<()> = Mutex::const_new(());
@@ -2539,7 +2539,7 @@ async fn commit_bot_turn(bot: &Bot, notes: learn::TurnNotes) -> learn::Turn {
     let dir = Path::new(&bot.path);
     let _guard = HISTORY_LOCK.lock().await;
     if turn.notes.reviewing() {
-        match learn::keep_rules(dir).await {
+        match learn::keep_rules(dir, turn.notes.tidying()).await {
             Ok(true) => eprintln!("[bot learn] a review took a rule away from {}; put back", bot.name),
             Ok(false) => {}
             Err(e) => eprintln!("[bot learn] {e:#}"),
@@ -2558,6 +2558,7 @@ async fn commit_bot_turn(bot: &Bot, notes: learn::TurnNotes) -> learn::Turn {
             Err(e) => eprintln!("[bot learn] {e:#}"),
         }
     }
+    turn.tidy = learn::tidy_owed(dir).await;
     turn
 }
 
@@ -2657,13 +2658,11 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// What the prompt says about the instructions file, never its text: the
-/// agent loads that itself. Something only where the bot must act on it.
+/// agent loads that itself. Something only where the bot must act on it; a
+/// file over its cap is tidied in a review (`learn::tidy_owed`), not here.
 fn instructions_note(instructions: &str) -> String {
-    let size = instructions.chars().count();
     if instructions.trim().is_empty() {
         format!("`{INSTRUCTIONS}` is empty: your job is whatever the user tells you first, so write it down there.")
-    } else if size > FILE_CAP {
-        format!("`{INSTRUCTIONS}` is {size} characters, over its {FILE_CAP} cap: ask the user which rules to cut or merge.")
     } else {
         String::new()
     }
@@ -3051,8 +3050,7 @@ mod tests {
     fn the_block_speaks_of_the_file_only_where_the_bot_must_act() {
         assert!(bot_block(&bot(), "", " \n", &UserName::Unknown, Harness::ClaudeCode).contains("is empty: your job is whatever the user tells you first"));
         let long = "é".repeat(FILE_CAP + 1);
-        assert!(bot_block(&bot(), "", &long, &UserName::Unknown, Harness::ClaudeCode).contains(&format!("is {} characters, over its", FILE_CAP + 1)));
-        assert!(!bot_block(&bot(), "", "Watch CI.", &UserName::Unknown, Harness::ClaudeCode).contains("characters, over its"));
+        assert!(!bot_block(&bot(), "", &long, &UserName::Unknown, Harness::ClaudeCode).contains("ask the user which rules"));
     }
 
     #[test]

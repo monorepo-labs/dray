@@ -16,7 +16,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::{commit_paths, git, Bot, HISTORY_LOCK, INSTRUCTIONS, LEGACY_INSTRUCTIONS, MEMORY};
+use super::{commit_paths, git, Bot, FILE_CAP, HISTORY_LOCK, INSTRUCTIONS, LEGACY_INSTRUCTIONS, MEMORY};
 use crate::events::{AgentEventPayload, LearnedFile, MessageSender};
 
 /// Where a bot's skills live: Claude Code reads them there since the bot runs
@@ -32,6 +32,11 @@ const SKILL_CAP: usize = 8_000;
 /// A memory is one fact.
 const MEMORY_CAP: usize = 4_000;
 
+/// What marks a review as asking for a tidy, the one review that may take
+/// lines out of the instructions.
+const TIDY_ASK: &str = "Tidy it yourself";
+/// How an undo's commit opens, which the prompt tells the bot to respect.
+const UNDONE: &str = "Undone by the user:";
 /// How every review opens, which is how a turn is known to be one.
 pub const REVIEW: &str = "Review:";
 const REVIEW_PROMPT: &str = include_str!("review_prompt.md");
@@ -49,6 +54,8 @@ pub struct TurnNotes {
     failed: Vec<(String, String)>,
     /// A review is among the turn's prompts.
     review: bool,
+    /// That review asked for the instructions to be tidied.
+    tidying: bool,
     /// Anything not Dray's is too: the reader, a task or another bot. Kept
     /// apart from `review` so arrival order cannot hide it: a review queued
     /// behind the reader's message joins that same turn.
@@ -61,10 +68,18 @@ impl TurnNotes {
     pub fn reviewing(&self) -> bool {
         self.review && !self.joined
     }
+
+    /// A review asked for a tidy, which may change and remove rules.
+    pub fn tidying(&self) -> bool {
+        self.tidying
+    }
 }
 
 static NOTES: LazyLock<Mutex<HashMap<String, TurnNotes>>> = LazyLock::new(Default::default);
 static LAST_REVIEW: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+/// The size each bot's instructions were when a tidy was last asked for, by
+/// folder: a review that cut nothing is not asked for again until the file moves.
+static LAST_TIDY: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
 
 /// Notes a prompt as it is logged. `dray` marks Dray's own — a kickoff or a
 /// review — which nobody wrote and so corrects nothing.
@@ -73,6 +88,7 @@ pub fn note_prompt(session_id: &str, prompt: &str, from: Option<&MessageSender>,
     let notes = notes.entry(session_id.to_string()).or_default();
     if dray {
         notes.review |= prompt.starts_with(REVIEW);
+        notes.tidying |= prompt.starts_with(REVIEW) && prompt.contains(TIDY_ASK);
         return;
     }
     notes.joined = true;
@@ -104,7 +120,30 @@ pub struct Turn {
     pub files: Vec<LearnedFile>,
     /// Lesson files now over their cap, said as the review should read it.
     pub oversize: Vec<String>,
+    /// The instructions are over their cap and owe a tidy.
+    pub tidy: Option<Tidy>,
     pub notes: TurnNotes,
+}
+
+/// Instructions over their cap: the bot's folder and the file's size.
+#[derive(Debug)]
+pub struct Tidy {
+    dir: String,
+    path: &'static str,
+    size: usize,
+}
+
+impl Tidy {
+    fn reason(&self) -> String {
+        let (path, size) = (self.path, self.size);
+        format!(
+            "`{path}` is {size} characters, over its {FILE_CAP} cap. {TIDY_ASK}; never ask the user about it. \
+             Merge rules that say the same thing, drop rules that no longer hold, and move how-to steps for one kind of task \
+             into that task's skill in `{SKILLS}/`, making the skill if there is none. Keep the first line as your role, and \
+             keep the meaning of every rule the user wrote, in fewer words where you can. Get it well under the cap, so the next \
+             rules fit. You may change and remove lines in `{path}` for this."
+        )
+    }
 }
 
 impl Turn {
@@ -134,6 +173,8 @@ impl Turn {
             }
         }
         reasons.extend(self.oversize.iter().cloned());
+        let tidy = self.tidy.as_ref().filter(|t| LAST_TIDY.lock().unwrap().get(&t.dir) != Some(&t.size));
+        reasons.extend(tidy.map(Tidy::reason));
         if reasons.is_empty() {
             return None;
         }
@@ -142,6 +183,9 @@ impl Turn {
             return None;
         }
         last.insert(session_id.to_string(), Instant::now());
+        if let Some(t) = tidy {
+            LAST_TIDY.lock().unwrap().insert(t.dir.clone(), t.size);
+        }
         Some(super::fill(REVIEW_PROMPT, &[("reason", &reasons.join(" "))]))
     }
 }
@@ -210,12 +254,21 @@ pub async fn ensure_skills(dir: &Path) {
 /// A review may only add to the instructions: the rules there are the user's,
 /// and an automated pass that rewrote one would change what the user asked
 /// for with nobody asking. Where the turn took any line away, its edit to the
-/// file is put back whole before the commit.
+/// file is put back whole before the commit — bar a review asked to tidy
+/// the file, where it was over its cap and the edit shrank it, which shows
+/// as a Learned row to undo.
 ///
 /// The old file too, for a bot whose move has not run yet.
-pub async fn keep_rules(dir: &Path) -> Result<bool> {
+pub async fn keep_rules(dir: &Path, tidying: bool) -> Result<bool> {
     let mut kept = false;
     for path in [INSTRUCTIONS, LEGACY_INSTRUCTIONS] {
+        if tidying {
+            let was = show(dir, "HEAD", path).await.chars().count();
+            let now = tokio::fs::read_to_string(dir.join(path)).await.unwrap_or_default().chars().count();
+            if was > FILE_CAP && now < was {
+                continue;
+            }
+        }
         let diff = git(dir, &["diff", "-U0", "HEAD", "--", path]).await?;
         if diff.lines().any(|l| l.starts_with('-') && !l.starts_with("---")) {
             git(dir, &["checkout", "HEAD", "--", path]).await?;
@@ -257,9 +310,25 @@ pub async fn read_commit(dir: &Path, commit: &str) -> Result<(Vec<LearnedFile>, 
     Ok((files, oversize))
 }
 
-/// The cap a review is asked to trim a file to. None for the instructions: a
-/// review may only add there, and trimming rules is the user's call, so the
-/// cut notice in the prompt (`capped`) asks the user instead.
+/// Whether the bot's instructions are over their cap after a turn, checked
+/// every turn so a file already over, or edited by hand, is tidied too. Not
+/// where the newest change to the file is the user undoing one: they chose
+/// that file as it stands, a tidy included.
+pub async fn tidy_owed(dir: &Path) -> Option<Tidy> {
+    let path = [INSTRUCTIONS, LEGACY_INSTRUCTIONS].into_iter().find(|p| dir.join(p).exists())?;
+    let size = tokio::fs::read_to_string(dir.join(path)).await.ok()?.chars().count();
+    if size <= FILE_CAP {
+        return None;
+    }
+    let last = git(dir, &["log", "-1", "--format=%s", "--", path]).await.unwrap_or_default();
+    if last.starts_with(UNDONE) {
+        return None;
+    }
+    Some(Tidy { dir: dir.to_string_lossy().into_owned(), path, size })
+}
+
+/// The cap a review is asked to trim a file to. None for the instructions,
+/// whose tidy says more than "trim it" (`tidy_owed`).
 fn cap(path: &str) -> Option<usize> {
     if path.starts_with(MEMORY) {
         Some(MEMORY_CAP)
@@ -279,6 +348,10 @@ async fn describe(dir: &Path, commit: &str, path: &str, change: &str, before: &s
             diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).map(|l| l[1..].trim()).collect();
         // A rule over the heading it was filed under, which names no lesson.
         let rule = added.iter().find(|l| !l.is_empty() && !l.starts_with('#')).or(added.iter().find(|l| !l.is_empty()));
+        let (was, is) = (before.chars().count(), now.chars().count());
+        if was > FILE_CAP && is < was {
+            return ("instructions", format!("Tidied its instructions from {} to {} characters", thousands(was), thousands(is)));
+        }
         let summary = rule.map_or_else(|| "Removed a rule from its instructions".into(), |l| clean(l));
         return ("instructions", one_line(&summary));
     }
@@ -307,6 +380,18 @@ fn description(text: &str) -> Option<String> {
 /// A markdown line without its bullet, heading or emphasis marks.
 fn clean(line: &str) -> String {
     line.trim().trim_start_matches(['-', '*', '#', '>', ' ']).replace("**", "").trim().to_string()
+}
+
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn one_line(text: &str) -> String {
@@ -383,7 +468,7 @@ pub async fn undo(bot: &Bot, commit: &str, path: &str) -> Result<String> {
     if applied.is_err() {
         bail!("{live} has changed since; ask the bot to undo it");
     }
-    commit_paths(bot, &format!("Undone by the user: {live} from {}", &commit[..7]), &[live]).await?;
+    commit_paths(bot, &format!("{UNDONE} {live} from {}", &commit[..7]), &[live]).await?;
     Ok(live.to_string())
 }
 
@@ -624,7 +709,7 @@ mod tests {
         std::fs::write(dir.as_path().join(LEGACY_INSTRUCTIONS), "- Rule the user wrote\n").unwrap();
         super::super::start_history(&bot).await.unwrap();
         std::fs::write(dir.as_path().join(LEGACY_INSTRUCTIONS), "").unwrap();
-        assert!(keep_rules(dir.as_path()).await.unwrap());
+        assert!(keep_rules(dir.as_path(), false).await.unwrap());
         assert_eq!(std::fs::read_to_string(dir.as_path().join(LEGACY_INSTRUCTIONS)).unwrap(), "- Rule the user wrote\n");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -636,6 +721,49 @@ mod tests {
             retarget(patch, LEGACY_INSTRUCTIONS, INSTRUCTIONS),
             "diff --git a/AGENTS.md b/AGENTS.md\nindex 1..2 100644\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1,2 @@\n-- see INSTRUCTIONS.md\n+--- INSTRUCTIONS.md\n"
         );
+    }
+
+    #[tokio::test]
+    async fn instructions_over_the_cap_are_tidied_without_asking_and_an_undone_tidy_stays() {
+        let (bot, dir) = scratch_bot();
+        let rules: String = (0..700).map(|i| format!("- Rule number {i} the user wrote\n")).collect();
+        let long = format!("# Ops\n\n{rules}");
+        assert!(long.chars().count() > FILE_CAP);
+        std::fs::write(dir.as_path().join(INSTRUCTIONS), &long).unwrap();
+        super::super::start_history(&bot).await.unwrap();
+
+        let turn = super::super::commit_bot_turn(&bot, TurnNotes { joined: true, ..Default::default() }).await;
+        let id = format!("learn-tidy-{}", uuid::Uuid::now_v7());
+        let prompt = turn.review(&id).expect("a tidy is owed");
+        assert!(prompt.starts_with(REVIEW) && prompt.contains(TIDY_ASK) && prompt.contains("never ask the user"));
+        LAST_REVIEW.lock().unwrap().remove(&id);
+        assert!(turn.review(&id).is_none(), "not asked twice at one size");
+
+        // A review that was not asked to tidy still may not take a rule away.
+        std::fs::write(dir.as_path().join(INSTRUCTIONS), "# Ops\n\n- Rule number 1 the user wrote\n").unwrap();
+        let turn = super::super::commit_bot_turn(&bot, TurnNotes { review: true, ..Default::default() }).await;
+        assert!(turn.files.is_empty());
+
+        let mut notes = TurnNotes::default();
+        notes.review = true;
+        notes.tidying = true;
+        std::fs::write(dir.as_path().join(INSTRUCTIONS), "# Ops\n\n- Follow rules 0 to 699\n").unwrap();
+        let turn = super::super::commit_bot_turn(&bot, notes).await;
+        assert_eq!(turn.files.len(), 1);
+        assert!(turn.files[0].summary.starts_with("Tidied its instructions from "), "{}", turn.files[0].summary);
+        assert!(turn.tidy.is_none());
+
+        undo(&bot, turn.commit.as_deref().unwrap(), INSTRUCTIONS).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.as_path().join(INSTRUCTIONS)).unwrap(), long);
+        assert!(tidy_owed(dir.as_path()).await.is_none(), "the user chose the file as it stands");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sizes_read_with_thousands() {
+        assert_eq!(thousands(16_000), "16,000");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_234_567), "1,234,567");
     }
 
     #[tokio::test]

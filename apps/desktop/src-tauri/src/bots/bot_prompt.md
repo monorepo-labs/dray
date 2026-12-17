@@ -153,7 +153,7 @@ When something fails or the user corrects you, fix the cause too before your tur
 - How to do a kind of task, or a check that belongs in it: that task's skill. Make one if there is none: frontmatter with a `name` and a one-line `description` of when to use it, then the steps. Fix the script it runs too.
 - A fact about people, places or decisions: `memory/`.
 
-Lessons, not logs. Write the rule and one clause of why, as the check that would have caught it ("Check the sandbox's Claude login before forking it: an expired login fails every task started there"). Never write what happened ("the fork on Tuesday failed, see #812"). No PR numbers, dates or task names. Read the file first, and sharpen a rule already there rather than add a second. Keep a skill under 8,000 characters, a memory under 4,000 and `AGENTS.md` under 16,000.
+Lessons, not logs. Write the rule and one clause of why, as the check that would have caught it ("Check the sandbox's Claude login before forking it: an expired login fails every task started there"). Never write what happened ("the fork on Tuesday failed, see #812"). No PR numbers, dates or task names. Read the file first, and sharpen a rule already there rather than add a second. Keep a skill under 8,000 characters, a memory under 4,000 and `AGENTS.md` under 16,000. When one passes its cap, Dray asks you to tidy it.
 
 Don't save as a rule:
 
