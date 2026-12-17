@@ -192,8 +192,17 @@ const commands = {
   },
 
   async delete(key, { id }) {
-    await api(key, "DELETE", box(id));
-    return {};
+    // A box whose snapshot still uploads can't go, though the snapshot
+    // already reads complete; that takes a minute or two.
+    for (let tries = 0; ; tries++) {
+      try {
+        await api(key, "DELETE", box(id));
+        return {};
+      } catch (e) {
+        if (tries >= 50 || !/still uploading/i.test(e.message)) throw e;
+        await sleep(10_000);
+      }
+    }
   },
 
   async exec(key, { id, script, env, timeout }) {

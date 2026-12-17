@@ -96,7 +96,7 @@ Each command has a deadline: reads (`whoami`, `get`, `sizes`, `snapshot_get`, `k
 | `exec` | `{"id", "script", "env", "timeout"}` | `{"exit", "stdout"}` | Runs `script` with `bash -l` as the box's normal user, in its home, with `env` (string values) set, and waits up to `timeout` seconds. `stdout` alone; stderr may be dropped. A command killed by the timeout answers exit `124`. |
 | `stop` | `{"id"}` | `{}` | Stops it, disk kept. Keep memory where it costs no more (a pause). |
 | `resume` | `{"id"}` | `{}` | Starts a stopped box. One already running is not an error. |
-| `delete` | `{"id"}` | `{}` | Deletes it for good. Already gone is `not_found`. |
+| `delete` | `{"id"}` | `{}` | Deletes it for good. Already gone is `not_found`. A refusal the provider lifts on its own, such as a snapshot still uploading, is waited out here: Dray tries a few times over 20 seconds, then leaves the box. |
 
 **Secrets go through `exec`**: a serve token, an agent's API key, a base's env values. Where the provider records commands (argv, env or output) for others to read, don't pass `script` or `env` that way: upload them as a file only the box's user can read, run the file, and delete it, as [cubicle/adapter.mjs](sandbox-adapters/cubicle/adapter.mjs) does.
 
