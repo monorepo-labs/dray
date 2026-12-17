@@ -131,17 +131,16 @@ struct RunWithSheet: View {
         }
     }
 
-    /// Sandbox: off, or a provider whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx.
+    /// Sandbox: off, or an account whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx.
     @ViewBuilder private var sandboxRows: some View {
         let sandbox = task.sandbox
-        PickMenu("Sandbox", value: sandbox.map(Sandbox.label) ?? "Off") {
+        PickMenu("Sandbox", value: sandbox.map(task.sandboxes.label) ?? "Off") {
             Picker("Sandbox", selection: Binding(get: { sandbox }, set: task.pickSandbox)) {
-                Text("Off").tag(String?.none)
-                ForEach(task.sandboxChoices, id: \.self) { Text(Sandbox.label($0)).tag(Optional($0)) }
+                Text("Off").tag(KeyAt?.none)
+                ForEach(task.sandboxChoices, id: \.self) { Text(task.sandboxes.label($0)).tag(Optional($0)) }
             }
         }
-        if let sandbox, let key = task.sandboxes.keyServer(sandbox) {
-            let at = KeyAt(server: key, provider: sandbox)
+        if let at = sandbox {
             if let sizes = task.sandboxes.sizes[at], sizes.sizes.count > 1 {
                 PickDivider()
                 PickMenu("Size", value: sizes.sizes.first { $0.id == sizes.picked }?.label ?? "") {
@@ -429,12 +428,14 @@ struct PickRow<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: detail == nil ? Theme.Space.s : 6) {
-            Text(label).foregroundStyle(Theme.text)
-                .frame(maxWidth: detail == nil ? .infinity : nil, alignment: .leading)
+            // The label whole, then the value, then the detail: split evenly, "Boat · Acme Robotics" was cut beside a short label.
+            Text(label).foregroundStyle(Theme.text).layoutPriority(2)
             if let detail {
                 Text(detail).foregroundStyle(Theme.tertiary).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 0)
             }
-            trailing
+            trailing.layoutPriority(1)
         }
         .font(Theme.Font.body)
         .lineLimit(1)
@@ -472,7 +473,9 @@ struct MenuValue: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
+            // A second line before a cut: "Boat · Acme Robotics International" names an account whole.
             Text(value).foregroundStyle(locked ? Theme.tertiary : Theme.secondary)
+                .lineLimit(2).multilineTextAlignment(.trailing)
             Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
                 .font(.system(size: locked ? 11 : 12, weight: .semibold))
                 .foregroundStyle(Theme.tertiary)

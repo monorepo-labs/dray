@@ -32,7 +32,7 @@ struct SandboxBasePage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
-                    Text([repo, setup.branch.trimmingCharacters(in: .whitespaces), Sandbox.label(at.provider)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text([repo, setup.branch.trimmingCharacters(in: .whitespaces), sandboxes.label(at)].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(Theme.Font.subhead).foregroundStyle(Theme.secondary).lineLimit(2)
                         .padding(.horizontal, Theme.Space.xs)
                     HStack(spacing: Theme.Space.s) {
