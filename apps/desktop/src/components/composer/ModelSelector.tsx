@@ -471,6 +471,9 @@ export default function ModelSelector({
         // The agent rows' red dots are what a reader who just installed one
         // is looking at.
         if (next) recheckMissingAgents(server);
+        // An added agent lists no models while signed out, and its sign-in
+        // runs in a terminal Dray can't watch, so an empty list asks again.
+        if (next && isAcpHarness(harness) && models.length === 0) onRefreshModels();
         setOpen(next && !modelLocked);
       }}
     >
