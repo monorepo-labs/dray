@@ -439,6 +439,9 @@ pub async fn sandbox_plugins() -> Vec<plugin::SandboxPlugin> {
     plugin::installed().into_iter().map(plugin::SandboxPlugin::from).collect()
 }
 
+/// Emitted when `dray plugin` adds or removes one, so an open Settings reads again.
+pub const PLUGINS_CHANGED: &str = "plugins_changed";
+
 /// The plugin marketplace (#2257), read again where `fresh`.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn plugin_listings(fresh: bool) -> Result<Vec<market::PluginListing>, String> {

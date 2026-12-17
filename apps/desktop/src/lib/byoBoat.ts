@@ -9,7 +9,7 @@ import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
 import { nameProviders, remoteServers, serverConnected, subscribeServers } from "@/lib/servers";
 import { invokeNewer, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
-import { invoke, LOCAL, type ServerId } from "@/lib/transport";
+import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import type {
   AutoRebuild,
   BoatAccount,
@@ -229,6 +229,8 @@ function subscribe(listener: () => void): () => void {
     };
     subscribeServers(ask);
     ask();
+    // `dray plugin add` and `rm` change a server's plugins behind the app.
+    void listen("plugins_changed", () => void refreshSandboxes()).catch(() => {});
   }
   return changed.subscribe(listener);
 }

@@ -26,7 +26,7 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use dray_proto::{
-    encode_line, AttachSession, CreateDraft, CreateSession, DraftSummary, Envelope, StartDraft, IssueInput, IssueLink, LinkIssues, ListSessions, Request,
+    encode_line, AttachSession, CreateDraft, CreateSession, DraftSummary, Envelope, StartDraft, IssueInput, IssueLink, LinkIssues, ListSessions, PluginRequest, Request,
     Response, SendMessage, SendToBot, SessionSummary, SetAside, MAX_LINE, OLDEST_SPOKEN, PROTOCOL_VERSION,
 };
 use std::path::Path;
@@ -1514,7 +1514,15 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
         Request::SecretPath(secret) => crate::secrets::path_of(&secret.name).await,
         Request::ListSecrets => crate::secrets::list().await,
         Request::Sandbox(sandbox) => Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await),
-        Request::Plugin(plugin) => Ok(crate::byo_boat::sandbox_cli::answer_plugin(plugin).await),
+        Request::Plugin(plugin) => {
+            let changes = !matches!(plugin, PluginRequest::List | PluginRequest::Listing { .. });
+            let answer = crate::byo_boat::sandbox_cli::answer_plugin(plugin).await;
+            // The app's own installs refresh themselves; the CLI's land behind it.
+            if changes && matches!(answer, Response::Plugin { .. }) {
+                app.emit(crate::byo_boat::PLUGINS_CHANGED, ()).ok();
+            }
+            Ok(answer)
+        }
         Request::GithubToken => crate::cloud_machine::github_token(None)
             .await
             .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
