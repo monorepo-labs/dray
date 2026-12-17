@@ -3133,14 +3133,20 @@ async fn start_session(
 ) -> Result<Response> {
     // Read again at the start rather than trusted from the save: the branch a
     // session id names, or the ref itself, may have moved or gone since.
+    let no_project = draft.project_path == crate::scratch::PICK;
+    // Saved on a machine without the project: cloned first, as the app's send does.
+    let cloned = match no_project {
+        true => None,
+        false => crate::projects::clone_attach_pick(&draft.project_path, app.clone()).await?,
+    };
+    let project = cloned.as_deref().unwrap_or(&draft.project_path);
     let base = match draft.base.as_deref() {
-        Some(base) => Some(resolve_base(base, &draft.project_path).await?),
+        Some(base) => Some(resolve_base(base, project).await?),
         None => None,
     };
-    let no_project = draft.project_path == crate::scratch::PICK;
     let cwd = match no_project {
         true => crate::scratch::new_dir(&draft.prompt).await?,
-        false => draft.project_path.clone(),
+        false => project.to_string(),
     };
     let session_id = uuid::Uuid::now_v7().to_string();
     // Before the spawn, as `create_session` does: a bot's task from another

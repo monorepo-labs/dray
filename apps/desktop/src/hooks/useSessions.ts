@@ -1068,6 +1068,7 @@ const handleSendMsg = async (
   // A machine without the project: it clones the repo through its own `gh`
   // first, and the task runs in the clone. The composer refuses a machine
   // that can't reach the repo, so a refusal here is only a stale answer.
+  let cloned: string | null = null;
   if (isNewSession && isAttachPick(cwd)) {
     const server = serverOfPath(cwd);
     const slug = attachSlug(cwd);
@@ -1085,7 +1086,7 @@ const handleSendMsg = async (
       const made = list.find((p) => githubSlug(p.remote)?.toLowerCase() === slug.toLowerCase());
       if (!made) throw new Error(`${slug} was cloned on ${serverName(server)} but is not listed there.`);
       if (projectPathRef.current === cwd) handleSelectProject(made.path);
-      cwd = made.path;
+      cloned = cwd = made.path;
     } catch (e) {
       setCloudFailure({ sessionId: null, message: e instanceof Error ? e.message : String(e) });
       if (before !== navGen.current) {
@@ -1174,8 +1175,8 @@ const handleSendMsg = async (
       sessionId,
       harness,
       cwd,
-      projectPath: switching ? selected.projectPath : scratch ?? placed ?? projectPath ?? cwd,
-      branch: !worktree && !placed && !scratch ? branch : null,
+      projectPath: switching ? selected.projectPath : scratch ?? placed ?? cloned ?? projectPath ?? cwd,
+      branch: !worktree && !placed && !scratch && !cloned ? branch : null,
       worktreeName: null,
       worktreeRemoved: false,
       inPlace: false,

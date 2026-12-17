@@ -445,11 +445,33 @@ pub async fn github_repo_access(slug: String) -> RepoAccess {
     let home = home.to_string_lossy();
     let args = ["api", route.as_str(), "--jq", ".full_name"];
     let asked = github::gh(&home, &args);
-    match tokio::time::timeout(ACCESS_WAIT, asked).await {
+    let access = match tokio::time::timeout(ACCESS_WAIT, asked).await {
         Err(_) => RepoAccess::Unknown { detail: "GitHub took too long to answer".into() },
         Ok(Ok(_)) => RepoAccess::Ok,
         Ok(Err(message)) => access_of(message),
+    };
+    // With no usable `gh` the clone falls back to plain git over https
+    // (`github_clone_command`), which reaches a public repo anyway.
+    if matches!(access, RepoAccess::NoCli | RepoAccess::NotAuthenticated) && public(&slug).await {
+        return RepoAccess::Ok;
     }
+    access
+}
+
+/// Whether git reaches `slug` over https with no credential: a public repo.
+/// Prompting is off, so a private one fails rather than asking.
+async fn public(slug: &str) -> bool {
+    let url = format!("https://github.com/{slug}.git");
+    let probe = Command::new("git")
+        .args(["ls-remote", "--exit-code", &url, "HEAD"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    matches!(tokio::time::timeout(ACCESS_WAIT, probe).await, Ok(Ok(status)) if status.success())
 }
 
 fn access_of(message: String) -> RepoAccess {
@@ -556,6 +578,25 @@ pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>,
     clone(command, &slug, &sink).await.map_err(|e| anyhow!(e))?;
     fs::rename(&staging, &dir).await.map_err(|e| anyhow!("could not move the clone into {shown}: {e}"))?;
     add_project(&path).await
+}
+
+/// The composer's pick of a machine without the project yet, `/:attach/<remote>`,
+/// as `attachPick.ts` spells it. A draft saved on one names no folder.
+pub const ATTACH_PICK: &str = "/:attach/";
+
+/// Where a draft saved on an attach pick runs: the repo cloned here and
+/// attached, as the app's send does. `None` for any other path.
+pub async fn clone_attach_pick(path: &str, sink: Sink) -> Result<Option<String>, Fail> {
+    let Some(remote) = path.strip_prefix(ATTACH_PICK) else { return Ok(None) };
+    let slug = remote
+        .strip_prefix("github.com/")
+        .filter(|slug| repo_name(slug).is_some())
+        .ok_or_else(|| anyhow!("only a GitHub project can be added to a machine: {remote}"))?;
+    let list = clone_github_repo(slug.to_string(), sink).await?;
+    list.into_iter()
+        .find(|p| p.remote.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(remote)))
+        .map(|p| Some(p.path))
+        .ok_or_else(|| anyhow!("{slug} was cloned but is not listed").into())
 }
 
 /// A clone into `~/dray/<name>` in flight, released on drop so a failed or
@@ -710,6 +751,14 @@ fn basename(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_an_attach_pick_clones_and_only_from_github() {
+        let sink = || Sink::new(|_, _| {});
+        assert!(clone_attach_pick("/home/me/code/app", sink()).await.unwrap().is_none());
+        assert!(clone_attach_pick("/:attach/gitlab.com/a/b", sink()).await.is_err());
+        assert!(clone_attach_pick("/:attach/github.com/../x", sink()).await.is_err());
+    }
 
     /// Each sentence as `gh` 2.106 prints it, captured live.
     #[test]
