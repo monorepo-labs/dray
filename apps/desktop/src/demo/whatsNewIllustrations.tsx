@@ -1,7 +1,7 @@
 import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 import { CommandLineIcon } from "@heroicons/react/16/solid";
-import { CircleDot, GitPullRequest, Plus } from "lucide-react";
+import { CircleDot, FileText, GitPullRequest, Mic, Plus, SquareTerminal } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
 import SandboxIcon from "@/components/SandboxIcon";
@@ -12,7 +12,9 @@ import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from
 import GitHubIcon from "@/components/GitHubIcon";
 import type { Harness } from "@/types/events";
 import BotAvatar from "@/components/BotAvatar";
+import BotFace from "@/components/BotFace";
 import BotFacesArt from "@/components/BotFacesArt";
+import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
@@ -1440,10 +1442,173 @@ function GitLabWork() {
   );
 }
 
+/// The 0.47 takes, in the 0.46 look: `INK`'s blocks on white, Inter alone,
+/// Dray blue on the one row that matters.
+
+/// A row of a 0.47 list: a mark and a name in Inter Light, `note` small at
+/// its end, blue where `on`.
+function ListRow({ icon, name, note, on }: { icon: ReactNode; name: string; note?: string; on?: boolean }) {
+  const { well, ink, dim } = INK;
+  return (
+    <span
+      className={cn("flex flex-1 items-center gap-3 px-3", on ? "text-white" : cn(well, ink))}
+      style={{ ...(on ? BLUE_FILL : null), ["--card" as string]: on ? DRAY_BLUE : "#FFFFFF" }}
+    >
+      <span className={cn("flex shrink-0", !on && dim)}>{icon}</span>
+      <span className="text-[18px] leading-6" style={HEAD}>
+        {name}
+      </span>
+      {note && <span className={cn(UI, "ml-auto text-[11px] leading-4", on ? "text-white/80" : dim)}>{note}</span>}
+    </span>
+  );
+}
+
+/// A registry agent's own mark, as the app's Add agent menu draws it: its
+/// SVG as a mask over the text colour. Copied from the ACP registry into
+/// `demo/whats-new/acp/`, so a capture needs no network.
+function RegistryMark({ id }: { id: string }) {
+  const mask = `url("/demo/whats-new/acp/${id}.svg") center / contain no-repeat`;
+  return <span className="block size-4 bg-current" style={{ mask, WebkitMask: mask }} />;
+}
+
+/// Any ACP agent: three off the ACP registry with their own marks, and omp,
+/// added as the reader's own command, in blue.
+function AcpAgents() {
+  const { card } = INK;
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px] p-3", BOX, card)}>
+      <ListRow icon={<RegistryMark id="amp" />} name="Amp" note="ACP registry" />
+      <ListRow icon={<RegistryMark id="gemini" />} name="Gemini CLI" note="ACP registry" />
+      <ListRow icon={<RegistryMark id="goose" />} name="goose" note="ACP registry" />
+      <ListRow icon={<SquareTerminal className="size-4" strokeWidth={2} />} name="omp" note="omp acp" on />
+    </div>
+  );
+}
+
+/// Sandbox adapters: a provider's folder, its manifest and its program, as
+/// Cubicle's in docs/sandbox-adapters/ are named, and
+/// beside it the provider it makes, Cubicle, picked in blue under Boat and
+/// E2B.
+function SandboxAdapters() {
+  const { card, well, ink, dim } = INK;
+  const file = (name: string) => (
+    <span className={cn(UI, "flex flex-1 items-center gap-2 px-3 text-[11px] leading-4", well, ink)}>
+      <FileText className={cn("size-3 shrink-0", dim)} strokeWidth={2} />
+      {name}
+    </span>
+  );
+  return (
+    <div aria-hidden className={cn("flex items-center gap-3", BOX)}>
+      <div className={cn("flex h-full w-[136px] shrink-0 flex-col gap-[2px] p-3", card)}>
+        <span className={cn("flex h-10 items-center gap-2", ink)}>
+          <FolderIcon className={cn("size-4 shrink-0", dim)} />
+          <span className="text-[18px] leading-6" style={HEAD}>
+            cubicle
+          </span>
+        </span>
+        {file("adapter.json")}
+        {file("adapter.mjs")}
+      </div>
+      <svg width="16" height="16" viewBox="0 0 24 24" className={cn("shrink-0", dim)}>
+        <path d="M4 12h14M12 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" />
+      </svg>
+      <div className={cn("flex h-full flex-1 flex-col gap-[2px] p-3", card)}>
+        <ListRow icon={<SandboxIcon provider="boat" className="size-4" />} name="Boat" />
+        <ListRow icon={<SandboxIcon provider="e2b" className="size-4" />} name="E2B" />
+        <ListRow icon={<SandboxIcon provider="cubicle" className="size-4" />} name="Cubicle" on />
+      </div>
+    </div>
+  );
+}
+
+/// Browser profiles: each with its own marble face, as the app draws one.
+/// Default in blue is where every task signs in; Work is a space's own.
+function BrowserProfiles() {
+  const { card } = INK;
+  // The app's marble faces come from boring-avatars, which arrives with
+  // #1990; until then three are drawn here in its palette, bot faces' colours.
+  const face = (a: string, b: string, c: string) => (
+    <span
+      className="block size-5 rounded-full"
+      style={{ background: `radial-gradient(circle at 30% 70%, ${c} 0 22%, transparent 55%), radial-gradient(circle at 75% 25%, ${b} 0 25%, transparent 60%), ${a}` }}
+    />
+  );
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px] p-3", BOX, card)}>
+      <ListRow icon={face("#3e82f4", "#895df3", "#55b5a4")} name="Default" note="Every task" on />
+      <ListRow icon={face("#e9993a", "#e74897", "#3e82f4")} name="Work" note="Pennant space" />
+      <ListRow icon={face("#55b5a4", "#e9993a", "#895df3")} name="Personal" />
+    </div>
+  );
+}
+
+/// Island Labs: the island as it hangs from the notch, black, with a bot's
+/// reply in a message bubble, read aloud as the bars beside it say, and
+/// hold to talk under it. The bot's own blue is the accent.
+function IslandLabs() {
+  const bars = [8, 12, 16, 8, 16, 8];
+  return (
+    <div aria-hidden className={cn("flex items-start justify-center", BOX)}>
+      <div className="flex h-full w-full flex-col gap-3 rounded-b-[28px] bg-black px-6 pt-4 pb-4">
+        <div className="flex items-center gap-2">
+          <BotFace seed="Scout" avatar={{ shape: "round", hue: 250, colour: "blue" }} className="size-6" />
+          <span className={cn(UI, "text-[12px] leading-4 text-white/60")}>Scout</span>
+        </div>
+        <div className="flex items-end gap-3">
+          <span className={cn(UI, "max-w-[220px] rounded-[16px] bg-[#262626] px-3 py-2 text-[12px] leading-4 text-white")}>
+            Fixed the login loop. The pull request is up.
+          </span>
+          <span className="mb-2 flex h-4 items-center gap-1">
+            {bars.map((h, i) => (
+              <span key={i} className="w-1 rounded-full" style={{ height: h, background: "#3e82f4" }} />
+            ))}
+          </span>
+        </div>
+        <span className="mt-auto flex items-center gap-2 self-center rounded-full bg-white/10 px-4 py-2">
+          <Mic className="size-4 text-white" strokeWidth={2} />
+          <span className="text-[16px] leading-5 text-white" style={HEAD}>
+            Hold to talk
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/// Any machine: the composer's machine list for pennant, devbox picked in blue
+/// though it has no copy, and the line that says sending adds it there.
+function MachinePick() {
+  const { card, ink, dim } = INK;
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", BOX)}>
+      <div className={cn("flex flex-1 flex-col gap-[2px] p-3", card)}>
+        <ListRow icon={<LaptopIcon className="size-4" />} name="This Mac" />
+        <ListRow icon={<ServerFilledIcon className="size-4" />} name="devbox" note="Not added" on />
+        <ListRow icon={<ServerFilledIcon className="size-4" />} name="studio" note="Not added" />
+      </div>
+      <div className={cn("flex h-12 items-center gap-2 px-3", card)}>
+        <FolderIcon className={cn("size-4 shrink-0", dim)} />
+        <span className={cn(UI, "text-[11px] leading-4", ink)}>Sending adds pennant to devbox</span>
+        <span className={cn(UI, "ml-auto flex h-8 items-center gap-1 bg-[#0A0A0A] px-3 text-[11px] leading-4 text-white")}>
+          New task
+          <svg width="12" height="12" viewBox="0 0 24 24" className="shrink-0">
+            <path d="M4 12h14M12 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" />
+          </svg>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean }>;
 }[] = [
+  { title: "Any ACP agent", takes: { "acp-agents": { name: "Amp, Gemini CLI and goose off the registry; omp, your own command, picked", Art: AcpAgents, card: true } } },
+  { title: "Sandbox adapters", takes: { "sandbox-adapters": { name: "Cubicle's folder, and Cubicle picked beside Boat and E2B", Art: SandboxAdapters, card: true } } },
+  { title: "Browser profiles", takes: { "browser-profiles": { name: "Default for every task, Work for a space, Personal; each its own face", Art: BrowserProfiles, card: true } } },
+  { title: "Island Labs", takes: { "island-labs": { name: "A bot's reply as a bubble, read aloud; Hold to talk", Art: IslandLabs, card: true } } },
+  { title: "Any of your machines", takes: { "machine-pick": { name: "devbox picked though it has no copy; sending adds it", Art: MachinePick, card: true } } },
   { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: () => <BotFacesArt still={CAPTURE} />, bleed: true } } },
   { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab, card: true } } },
   { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick, card: true } } },
