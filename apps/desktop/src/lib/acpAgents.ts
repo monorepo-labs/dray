@@ -1,5 +1,6 @@
 import { channel } from "@/lib/channel";
-import type { AcpInfo, AgentAvailability, ApprovalPolicy, Harness } from "@/types/events";
+import { invoke, type ServerId } from "@/lib/transport";
+import type { AcpAgent, AcpInfo, AgentAvailability, ApprovalPolicy, Harness } from "@/types/events";
 
 /// An agent Dray drives through a harness of its own, as opposed to one the
 /// reader added over ACP (`acp:<id>`).
@@ -44,4 +45,17 @@ export function acpLabel(harness: AcpHarness): string {
 /// are known: Dray asks for every card, or answers every one itself.
 export function acpStances(harness: AcpHarness): ApprovalPolicy[] {
   return known.get(harness)?.stances ?? ["manual", "bypassPermissions"];
+}
+
+/// Adds the agent `harness` names onto `to` where `from` added it and `to`
+/// lacks it, so a task placed on a fresh machine runs the agent the reader
+/// picked. Nothing for a built-in, or an agent `from` doesn't hold.
+export async function carryAgent(harness: Harness, from: ServerId, to: ServerId): Promise<void> {
+  if (!isAcpHarness(harness) || from === to) return;
+  const id = harness.slice("acp:".length);
+  const agent = (await invoke<AcpAgent[]>("acp_agents", {}, from)).find((a) => a.id === id);
+  if (!agent) return;
+  const there = await invoke<AcpAgent[]>("acp_agents", {}, to);
+  if (there.some((a) => a.id === id)) return;
+  await invoke<AcpAgent>("acp_agent_adopt", { agent }, to);
 }

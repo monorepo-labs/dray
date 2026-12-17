@@ -266,6 +266,27 @@ fn split_words(line: &str) -> Result<Vec<String>> {
 
 /// An id for a custom agent from its program's name, kept apart from every id
 /// already added.
+/// Takes an agent another machine added, so a task placed here can run it
+/// under the same `acp:<id>`. A registry one is installed fresh, since its
+/// paths are that machine's; a custom one is kept as typed, its program
+/// looked up here.
+pub async fn adopt(agent: AcpAgent) -> Result<AcpAgent> {
+    if let Some(have) = list().await.into_iter().find(|a| a.id == agent.id) {
+        return Ok(have);
+    }
+    let agent = if agent.from_registry {
+        registry::install(&agent.id).await?
+    } else {
+        if resolve(&agent.command).await.is_none() {
+            bail!("Couldn't find {} on this machine", agent.command);
+        }
+        AcpAgent { icon: None, version: None, ..agent }
+    };
+    save(agent.clone()).await?;
+    options::forget(&agent.id);
+    Ok(agent)
+}
+
 pub fn custom_id(program: &str, taken: &[AcpAgent]) -> String {
     let stem = std::path::Path::new(program)
         .file_stem()

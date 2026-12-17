@@ -2658,6 +2658,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         acp_agent_add(id: String) => crate::acp_agent_add(sink, id).await;
         acp_agent_add_custom(command: String) => crate::acp_agent_add_custom(sink, command).await;
         acp_agent_remove(id: String) => crate::acp_agent_remove(sink, id).await;
+        acp_agents() => ok(crate::acp_agents().await);
+        acp_agent_adopt(agent: crate::harness::acp_agent::AcpAgent) => crate::acp_agent_adopt(sink, agent).await;
 
         // Projects and settings.
         list_projects() => crate::projects::list_projects().await;

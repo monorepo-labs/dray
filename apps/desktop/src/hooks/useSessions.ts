@@ -8,6 +8,7 @@ import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, with
 import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
 import { asleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
+import { carryAgent } from "@/lib/acpAgents";
 import { CLOUD_BOT, CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
 import { boatTarget, onBoat, sandboxIo, sandboxLabel, useBoatPicks, useSandboxAccounts, useSandboxSizes } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
@@ -1043,9 +1044,17 @@ const handleSendMsg = async (
     try {
       const target = boat ? boatTarget(projects, cwd) : null;
       const warm = target ? takeWarmBoat(target, setPlacing) : null;
+      const io = boat ? sandboxIo(target?.provider ?? "boat") : cloudIo;
       const where = await (boat
-        ? placeTask(remote, sandboxIo(target?.provider ?? "boat"), setPlacing, `${sandboxLabel(target?.provider ?? "boat")} machine`, warm)
-        : placeTask(remote, cloudIo, setPlacing));
+        ? placeTask(remote, io, setPlacing, `${sandboxLabel(target?.provider ?? "boat")} machine`, warm)
+        : placeTask(remote, io, setPlacing));
+      const from = serverOfPath(cwd);
+      try {
+        await carryAgent(harness, from, where.server);
+      } catch (e) {
+        void io.drop(where.server).catch(() => {});
+        throw new CloudError(`Couldn't add ${agentLabel(harness)} on its machine: ${e instanceof Error ? e.message : String(e)}`);
+      }
       setProjects((prev) => mergeFrom(prev, where.server, where.cloned, pathOfProject));
       placed = cwd = where.path;
     } catch (e) {

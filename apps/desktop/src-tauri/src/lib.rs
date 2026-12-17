@@ -646,6 +646,20 @@ async fn acp_agent_add_custom(sink: Sink, command: String) -> Result<harness::ac
     Ok(agent)
 }
 
+/// The agents added on this machine, as their list file holds them.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agents() -> Vec<harness::acp_agent::AcpAgent> {
+    harness::acp_agent::list().await
+}
+
+/// Adds an agent another machine added, under its own id, for a task placed here.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_adopt(sink: Sink, agent: harness::acp_agent::AcpAgent) -> Result<harness::acp_agent::AcpAgent, Fail> {
+    let agent = harness::acp_agent::adopt(agent).await?;
+    harness::acp_agent::notify_changed(&sink);
+    Ok(agent)
+}
+
 /// Takes an added agent off this machine.
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn acp_agent_remove(sink: Sink, id: String) -> Result<(), Fail> {

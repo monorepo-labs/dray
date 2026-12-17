@@ -764,6 +764,10 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         Request::SendMessage(send) => Some(send.session_id.clone()),
         _ => None,
     };
+    let carries = match &request {
+        Request::CreateSession(create) => create.harness.clone(),
+        _ => None,
+    };
     let mut forward = elsewhere::prepare(request).await?;
     // Named, so the answer the bot's server keeps for it is collected here
     // (#1463). With no sender the far side refuses it, as a local ask is.
@@ -779,9 +783,14 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         },
     };
     let machine = placed.as_deref().unwrap_or(machine);
-    let response = match &settles {
-        Some(id) => elsewhere::forward_settle(machine, &forward, id).await,
-        None => elsewhere::forward(machine, &forward).await,
+    let carried = match &carries {
+        Some(harness) => elsewhere::carry_agent(machine, harness).await,
+        None => Ok(()),
+    };
+    let response = match (&settles, carried) {
+        (_, Err(e)) => Err(e),
+        (Some(id), _) => elsewhere::forward_settle(machine, &forward, id).await,
+        (None, _) => elsewhere::forward(machine, &forward).await,
     };
     // Its machine is the task's alone, so one that never got the task goes.
     // A lost reply proves nothing, so the machine is asked before it goes.
@@ -1068,6 +1077,27 @@ pub(crate) mod elsewhere {
             Some(Err(e)) => bail!("couldn't start a cloud machine: {}", e.as_str().unwrap_or(&e.to_string())),
             None => bail!("Dray Cloud starts machines through the Dray app — open it and try again"),
         }
+    }
+
+    /// Adds the agent `--harness` names onto `machine` where it is one added
+    /// here and missing there: a task placed on a fresh sandbox, or sent to a
+    /// server that never added it, runs the same agent under the same id.
+    pub async fn carry_agent(machine: &str, harness: &str) -> Result<()> {
+        let id = harness.strip_prefix(crate::harness::ACP_PREFIX).unwrap_or(harness);
+        let Some(agent) = crate::harness::acp_agent::list().await.into_iter().find(|a| a.id == id) else {
+            return Ok(());
+        };
+        let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
+        let there = machines::call(&saved, "acp_agents", json!({})).await.map_err(|e| {
+            anyhow!("{machine} can't run agents added over ACP yet — update its Dray ({e})")
+        })?;
+        let held = there.as_array().is_some_and(|list| list.iter().any(|a| a["id"] == id));
+        if !held {
+            machines::call(&saved, "acp_agent_adopt", json!({ "agent": agent }))
+                .await
+                .map_err(|e| anyhow!("couldn't add {} on {machine}: {e}", agent.label))?;
+        }
+        Ok(())
     }
 
     /// Reports session `id`, which a forward just started on `machine`, with
