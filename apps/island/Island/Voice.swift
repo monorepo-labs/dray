@@ -2,11 +2,11 @@ import AVFoundation
 import Foundation
 import Observation
 
-/// A bot's reply read aloud by Caramel-2 (huggingface.co/naklecha/caramel-2),
-/// an experiment for push-to-talk: armed by a held-⌃ send, it speaks the reply
-/// that send's turn ends on. The model runs only in Python on MLX, so it lives
-/// in `speak.py` under the checkout's own venv, one process kept warm between
-/// replies and quit once idle, since it holds ~5GB.
+/// A bot's reply read aloud by Caramel-2 (huggingface.co/naklecha/caramel-2)
+/// when its turn ends, a Labs switch. The model runs only in Python on MLX, so
+/// it lives in `speak.py` under the checkout's own venv, which Dray's Settings
+/// downloads; one process kept warm between replies and quit once idle, since
+/// it holds ~5GB.
 ///
 /// Replies queue: each is spoken whole, in the order its turn ended, and the
 /// helper makes the next while the one before plays. A hold pauses the voice
@@ -28,13 +28,19 @@ final class Voice {
 
     /// Sends waiting on their reply, oldest first; `landed` once its prompt reached
     /// the chat, so a turn already running when it was sent never speaks for it.
-    @ObservationIgnored private var armed: [(key: SessionKey, bot: Bot, landed: Bool, reply: String?)] = [] {
+    @ObservationIgnored private var armed: [(key: SessionKey, landed: Bool)] = [] {
         didSet { waitingKey = armed.last?.key }
     }
     /// The chat whose turn a held-⌃ send is waiting on, for the face held small meanwhile.
     private(set) var waitingKey: SessionKey? { didSet { if waitingKey != oldValue { changed() } } }
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/DrayIsland/caramel-2")
+    /// Settings' Voice replies download, done: the venv and the weights it writes last.
+    static var installed: Bool {
+        ["weights/model.safetensors", "weights/voices.safetensors", ".venv/bin/python", ".done"].allSatisfy {
+            FileManager.default.fileExists(atPath: dir.appending(path: $0).path)
+        }
+    }
     private static let log = dir.deletingLastPathComponent().appending(path: "voice.log")
     @ObservationIgnored private var helper: Process?
     @ObservationIgnored private var input: FileHandle?
@@ -84,15 +90,15 @@ final class Voice {
     // MARK: Listening for the reply
 
     /// A held-⌃ send to `bot` is leaving; its turn's last words get spoken. Warms the model meanwhile.
-    func arm(_ key: SessionKey, _ bot: Bot) {
-        armed.append((key, bot, false, nil))
+    func arm(_ key: SessionKey) {
+        armed.append((key, false))
         Task { _ = await startHelper() }
     }
 
     /// The newest send's, which failed.
     func disarm() { if !armed.isEmpty { armed.removeLast() } }
 
-    /// True where this event ended a turn whose reply is now queued to be spoken.
+    /// True where this event ended the turn a held-⌃ send was waiting on.
     @discardableResult
     func heard(_ key: SessionKey, _ e: AgentEvent) -> Bool {
         // Two sends to one chat are two turns, answered in the order they were sent.
@@ -101,18 +107,9 @@ final class Voice {
         switch e.payload {
         case .userMessage(_, _, let fromId, _, _, let kickoff, let fromBot, _, _) where !kickoff && fromId == nil && fromBot == nil:
             if let j = armed.firstIndex(where: { $0.key == key && !$0.landed }) { armed[j].landed = true }
-        case .assistantText(let text) where i >= 0:
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { armed[i].reply = text }
-        case .turnCompleted(let failed, let finalText) where i >= 0:
-            let a = armed[i]
-            // Queued first, so the panel never reads a moment with nothing going on and closes.
-            var queued = false
-            if !failed, let text = a.reply ?? finalText, !text.isEmpty {
-                say(text, bot: a.bot, key: key)
-                queued = true
-            }
+        case .turnCompleted where i >= 0:
             armed.remove(at: i)
-            return queued
+            return true
         default:
             break
         }
@@ -134,7 +131,8 @@ final class Voice {
                 if let i = queue.firstIndex(where: { $0 === r }) { drop(at: i) }
                 return
             }
-            send(["say": text, "id": Int(r.id)])
+            // Dray's Labs picks the voice; read per reply, so a change lands on the next one.
+            send(["say": text, "id": Int(r.id), "voice": UserDefaults.standard.string(forKey: "island.speaker") ?? "male"])
         }
     }
 
@@ -173,6 +171,13 @@ final class Voice {
         queue = []
         send(["stop": true, "next": Int(nextId &+ 1)])
         finish()
+    }
+
+    /// A bubble swiped away takes its reply's voice with it, and the next one starts.
+    func skip(_ key: SessionKey, _ text: String) {
+        guard let i = queue.firstIndex(where: { $0.key == key && $0.text == text && $0.shown }) else { return }
+        Self.note("reply \(queue[i].id) swiped away, \(queue.count - 1) left")
+        drop(at: i)
     }
 
     /// How far into the front reply the player is, for the log.
@@ -314,7 +319,7 @@ final class Voice {
         if let starting { return await starting.value }
         let task = Task { () -> Bool in
             defer { starting = nil }
-            guard await Self.install() else { return false }
+            guard Self.installed else { return false }
             guard let script = Bundle.main.url(forResource: "speak", withExtension: "py") else { return false }
             let p = Process()
             p.executableURL = Self.dir.appending(path: ".venv/bin/python")
@@ -390,30 +395,6 @@ final class Voice {
         let h = (try? FileHandle(forWritingTo: log)) ?? .nullDevice
         _ = try? h.seekToEnd()
         return h
-    }
-
-    /// Each step is skipped where already done, so this is quick after the first time.
-    /// A login shell, for `uv` and `git` on the reader's own `PATH`.
-    private static func install() async -> Bool {
-        let script = """
-        set -e
-        D="$HOME/Library/Caches/DrayIsland/caramel-2"
-        mkdir -p "$(dirname "$D")"
-        [ -d "$D/.git" ] || git clone --depth 1 https://github.com/naklecha/caramel-2 "$D"
-        cd "$D"
-        [ -x .venv/bin/python ] || uv venv --python 3.12 .venv
-        [ -x .venv/bin/hf ] || uv pip install --python .venv/bin/python -r requirements.txt
-        [ -f weights/model.safetensors ] || .venv/bin/hf download naklecha/caramel-2 config.json tokenizer.json model.safetensors vocoder.safetensors voices.safetensors --local-dir weights
-        """
-        return await withCheckedContinuation { done in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            p.arguments = ["-lc", script]
-            p.standardOutput = logHandle()
-            p.standardError = logHandle()
-            p.terminationHandler = { done.resume(returning: $0.terminationStatus == 0) }
-            do { try p.run() } catch { done.resume(returning: false) }
-        }
     }
 
     // Closures the audio and pipe threads call, made outside the main actor so none is checked against it.

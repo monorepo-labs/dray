@@ -48,6 +48,18 @@ const APP: Sound[] = [
     where: ["A session settled, from its row or its menu."],
   },
   {
+    name: "Voice sample, male",
+    file: "public/voice-male.m4a",
+    play: () => void new Audio("/voice-male.m4a").play().catch(() => {}),
+    where: ["Settings → Labs, the play button beside Male: Caramel-2's male voice, recorded once and shipped."],
+  },
+  {
+    name: "Voice sample, female",
+    file: "public/voice-female.m4a",
+    play: () => void new Audio("/voice-female.m4a").play().catch(() => {}),
+    where: ["Settings → Labs, the play button beside Female."],
+  },
+  {
     name: "Dictation start",
     file: "src/assets/dictate-start.wav",
     play: () => playDictationSound("start"),

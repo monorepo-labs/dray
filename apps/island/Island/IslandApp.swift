@@ -104,6 +104,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private var hotkey: ModifierTap?
     private var keys: Any?
     private var swipes: Any?
+    private var presses: Any?
     /// One sideways swipe's travel so far, and whether it has stepped the open image yet.
     private var swiped: CGFloat = 0
     private var swipeStepped = false
@@ -344,6 +345,26 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
         // A two-finger sideways swipe steps an open image, once a swipe, the way
         // the fingers went: left for the next. Its momentum is swallowed too.
+        presses = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self, weak composer] e in
+            guard let w = e.window, w === self?.bubbles, let composer else { return e }
+            let at = { (e: NSEvent) in CGPoint(x: e.locationInWindow.x, y: w.frame.height - e.locationInWindow.y) }
+            guard composer.bubbles.mouse(e, at: at(e)) else { return e }
+            // A quick click can be up before tracking starts, and tracking then waits on an up already gone.
+            if NSEvent.pressedMouseButtons & 1 == 0, let up = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: e.locationInWindow, modifierFlags: [], timestamp: e.timestamp,
+                windowNumber: e.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0) {
+                composer.bubbles.mouse(up, at: at(up))
+                return nil
+            }
+            // Tracked to the mouse going up, wherever: a thrown bubble's drag ends past the
+            // window's edge, where neither the window nor a `DragGesture` ever heard it.
+            w.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: NSEvent.foreverDuration, mode: .eventTracking) { e, stop in
+                guard let e else { return }
+                composer.bubbles.mouse(e, at: at(e))
+                if e.type == .leftMouseUp { stop.pointee = true }
+            }
+            return nil
+        }
         swipes = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self, weak composer] e in
             guard let self, let composer else { return e }
             if let w = e.window, w === self.bubbles {
@@ -366,7 +387,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
         composer.voice.changed = { [weak self] in self?.voiceChanged() }
         composer.voice.started = { [weak composer] key, bot, text in
             guard let composer, composer.bubblesOn else { return }
-            composer.bubbles.add(key, bot, text)
+            composer.bubbles.add(key, bot, title: composer.store.items[key]?.title ?? "Task", text)
+        }
+        composer.bubbles.thrown = { [weak composer] m in composer?.voice.skip(m.key, m.text) }
+        composer.bubbles.opened = { [weak composer] m in
+            guard let composer else { return }
+            composer.voice.skip(m.key, m.text)
+            Task { await composer.showInApp(m.key) }
         }
         composer.store.onAgentEvent = { [weak composer] key, e in composer?.heard(key, e) }
         // One chord to remember: mid-recording it throws the speech away, and
@@ -563,7 +590,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 let bot = composer.store.bot(key)
-                if let bot, composer.voiceOn { composer.voice.arm(key, bot) }
+                if bot != nil, composer.speaks || composer.bubblesOn { composer.voice.arm(key) }
                 if await composer.send(flashing: false) {
                     // A bot's face stays up, small, through its turn and its spoken reply; anyone else's send closes.
                     // With bubbles on, the face in the reply's bubble group does the talking instead.
@@ -845,21 +872,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
         composer.notchHeight = composer.placement == .notch ? screen.safeAreaInsets.top : 0
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         pills?.setFrame(NSRect(origin: origin, size: size), display: true)
-        composer.barHeight = max(composer.notchHeight, screen.frame.maxY - screen.visibleFrame.maxY)
-        // A strip as tall as the screen, the bubbles padded inside it, so the island moving moves them on a spring.
-        // In the corner they sit across 55–85% of the width, faces just left of that, from a fifth of the way down.
+        // Bubbles sit top right, across 55–85% of the width, faces just left of that, from a fifth of the way down.
         let sf = screen.frame, vf = screen.visibleFrame
         composer.bubbleWidth = (sf.width * 0.3).rounded()
         let lead = BubblesView.face + BubblesView.gutter + 8
         let wide = composer.bubbleWidth + lead + 8
         composer.bubbleTop = max(sf.height * 0.2 - (sf.maxY - vf.maxY), 12)
-        let strip = switch (composer.bubblePlace, composer.placement) {
-        case (.corner, _): NSRect(x: sf.minX + sf.width * 0.55 - lead, y: vf.minY, width: wide, height: vf.height)
-        case (.island, .notch): NSRect(x: sf.midX - wide / 2, y: sf.minY, width: wide, height: sf.height)
-        case (.island, .bottom):
-            NSRect(x: vf.midX - wide / 2, y: vf.minY + Self.hiddenDock(screen), width: wide, height: sf.maxY - vf.minY - Self.hiddenDock(screen))
-        }
-        bubbles?.setFrame(strip, display: true)
+        bubbles?.setFrame(NSRect(x: sf.minX + sf.width * 0.55 - lead, y: vf.minY, width: wide, height: vf.height), display: true)
     }
 
     /// A Dock that hides itself reserves nothing in `visibleFrame`, so the panel
@@ -882,8 +901,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
 /// click between, so ⌃C and a ⌃-click never count. Only modifier changes are
 /// watched, which needs no Accessibility grant — one tied to the build was lost
 /// on every rebuild. The keys and clicks between are read off the system's own
-/// event counters, which need nothing either. Held past 0.4s alone it is a
-/// hold instead, push-to-talk: a key, click or scroll meanwhile cancels it.
+/// event counters, which need nothing either. With Hold to talk on, the same key
+/// held past 0.4s alone is push-to-talk instead: a key, click or scroll
+/// meanwhile cancels it.
 final class ModifierTap {
     enum Hold { case began, released, cancelled }
     private var downAt: Date?
@@ -891,7 +911,8 @@ final class ModifierTap {
     private var holding = false
     private var monitors: [Any] = []
 
-    /// Dray's Settings writes `island.key`; read at every press, so a change lands without a restart.
+    /// Dray's Settings writes `island.key` and `island.hold`; read at every press,
+    /// so a change lands without a restart.
     private static var key: NSEvent.ModifierFlags {
         switch UserDefaults.standard.string(forKey: "island.key") {
         case "option": .option
@@ -922,7 +943,8 @@ final class ModifierTap {
                 downAt = at
                 inputsAtDown = Self.inputs()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                    guard let self, downAt == at, Self.inputs() == inputsAtDown else { return }
+                    guard let self, downAt == at, Self.inputs() == inputsAtDown,
+                          UserDefaults.standard.string(forKey: "island.hold") == "on" else { return }
                     holding = true
                     hold(.began)
                     watch(hold)

@@ -1,9 +1,10 @@
 """Dray Island's voice: Caramel-2 behind a pipe, so the model loads once.
 
 Run with the caramel-2 checkout's venv, the checkout as cwd. Reads one JSON
-line per command on stdin: {"say": text, "id": n} queues a reply behind any
-others, {"cancel": n} drops one, {"stop": true} drops them all. Writes frames
-on stdout, each an int32 id and an int32 count (little-endian) then that many
+line per command on stdin: {"say": text, "id": n, "voice": "female"} queues
+a reply behind any others, in the male voice unless it says female;
+{"cancel": n} drops one, {"stop": true} drops them all. Writes frames on
+stdout, each an int32 id and an int32 count (little-endian) then that many
 float32 samples at 48 kHz mono. A count of 0 ends a reply, a negative count
 opens a chunk of that many characters with no samples after it, and id -1
 count 0 says the model is loaded.
@@ -110,7 +111,7 @@ def main():
             except ValueError:
                 continue
             if "say" in cmd:
-                jobs.put((cmd["id"], cmd["say"]))
+                jobs.put((cmd["id"], cmd["say"], cmd.get("voice") == "female" and "caramel-2-female" or VOICE))
             elif "cancel" in cmd:
                 dropped.add(cmd["cancel"])
             elif cmd.get("stop"):
@@ -118,23 +119,23 @@ def main():
                 floor[0] = cmd.get("next", floor[0])
         jobs.put(None)
 
-    def stream(text):
+    def stream(text, voice):
         # `engine.stream` with each 160ms patch sent as it is made, not two at
         # a time: the first sound is out ~0.2s sooner.
         state = {}
-        for patch in engine._patches(text, VOICE, 697, 7, "normal", "cosine125_180"):
+        for patch in engine._patches(text, voice, 697, 7, "normal", "cosine125_180"):
             yield engine.vocoder.decode(patch, state)
 
     threading.Thread(target=read, daemon=True).start()
     while (job := jobs.get()) is not None:
-        id_, md = job
+        id_, md, voice = job
         for part in chunks(speakable(md)):
             if gone(id_):
                 break
             with lock:
                 out.write(struct.pack("<ii", id_, -len(part)))
                 out.flush()
-            for samples in stream(part):
+            for samples in stream(part, voice):
                 if gone(id_):
                     break
                 frame(id_, samples)

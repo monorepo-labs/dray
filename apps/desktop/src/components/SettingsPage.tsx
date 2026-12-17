@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star } from "lucide-react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -20,8 +20,10 @@ import {
   ChartIcon,
   ChatIcon,
   ClockIcon,
+  CheckIcon,
   CloudIcon,
   DocumentIcon,
+  DownloadIcon,
   FlaskIcon,
   FolderIcon,
   GlobeIcon,
@@ -34,6 +36,7 @@ import {
   MoonIcon,
   PaletteIcon,
   PanelSideIcon,
+  PlayIcon,
   PointerIcon,
   PromptIcon,
   RefreshIcon,
@@ -106,6 +109,7 @@ import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptS
 import { startSurveys } from "@/lib/surveys";
 import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
+import BotFace from "./BotFace";
 import { cn } from "@/lib/utils";
 import type {
   AnalyticsSetting,
@@ -261,6 +265,7 @@ export default function SettingsPage({
         breaks: <BreakRows />,
         shortcuts: <ShortcutsSettings onOpenIsland={() => goTo("island")} />,
         island: <IslandSettings />,
+        labs: <LabsSettings />,
         spaces: (
           <SpacesSettings
             projects={projects}
@@ -1164,6 +1169,211 @@ function initials(name: string): string {
     .join("");
 }
 
+type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; progress: number };
+
+/// Experiments in the Mac island, each off until turned on. They are the
+/// island's own preferences, written as Island's rows are, and its voice model
+/// is fetched from here, since the island never downloads on its own.
+function LabsSettings() {
+  const [prefs, setPrefs] = useState<Record<string, string>>({});
+  const [model, setModel] = useState<VoiceModel | null>(null);
+  useEffect(() => {
+    void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
+  }, []);
+  const downloading = model?.state === "downloading";
+  useEffect(() => {
+    const read = () => void invoke<VoiceModel>("island_voice_model").then(setModel).catch(() => {});
+    read();
+    if (!downloading) return;
+    const timer = setInterval(read, 1000);
+    return () => clearInterval(timer);
+  }, [downloading]);
+  const save = (name: string, value: string) => {
+    setPrefs((p) => ({ ...p, [name]: value }));
+    invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
+  };
+  const download = () => {
+    setModel({ state: "downloading", progress: 0 });
+    invoke("download_island_voice_model").catch((err) => console.warn("[island]", err));
+  };
+  const voiceLabel = useId();
+  const speaker = prefs["island.speaker"] === "female" ? "female" : "male";
+  // Recorded once with Caramel and shipped, so a voice is heard before its 2GB model is fetched.
+  const sample = useRef<HTMLAudioElement | null>(null);
+  const playSample = (voice: string) => {
+    sample.current?.pause();
+    sample.current = new Audio(`/voice-${voice}.m4a`);
+    void sample.current.play().catch(() => {});
+  };
+
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      <LabCard
+        label="Voice replies"
+        about="Hear bot replies read aloud when they finish"
+        note="Uses 2.6 GB of memory while on"
+        picture={<VoicePicture />}
+        mark={model && <VoiceModelMark model={model} onDownload={download} />}
+        extra={
+          <div className="flex items-center gap-1.5">
+            <SegmentedRadio options={VOICE_SPEAKERS} value={speaker} onPick={(v) => save("island.speaker", v)} labelledBy={voiceLabel} />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button type="button" size="icon-sm" variant="ghost" aria-label="Play sample" onClick={() => playSample(speaker)}>
+                  <PlayIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Play sample</TooltipContent>
+            </Tooltip>
+          </div>
+        }
+        labelId={voiceLabel}
+        checked={prefs["island.voice"] === "on"}
+        onChange={(next) => {
+          save("island.voice", next ? "on" : "off");
+          if (next && model?.state !== "ready" && model?.state !== "downloading") download();
+        }}
+      />
+      <LabCard
+        label="Message bubbles"
+        about="See replies from bots and tasks pop up on screen when they finish"
+        picture={<BubblesPicture />}
+        checked={prefs["island.bubbles"] === "on"}
+        onChange={(next) => save("island.bubbles", next ? "on" : "off")}
+      />
+    </div>
+  );
+}
+
+const VOICE_SPEAKERS = [
+  { id: "male", label: "Male" },
+  { id: "female", label: "Female" },
+] as const;
+
+function LabCard({
+  label,
+  labelId,
+  about,
+  note,
+  picture,
+  mark,
+  extra,
+  checked,
+  onChange,
+}: {
+  label: string;
+  labelId?: string;
+  about: string;
+  note?: string;
+  picture: ReactNode;
+  mark?: ReactNode;
+  extra?: ReactNode;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    <SettingsCard className="divide-y-0 p-2">
+      {picture}
+      <div className="flex items-center gap-2 px-1.5 pt-3">
+        <label id={labelId} htmlFor={id} className="flex-1 text-ui font-medium">
+          {label}
+        </label>
+        {mark}
+        <Switch id={id} checked={checked} onCheckedChange={onChange} />
+      </div>
+      <p className="px-1.5 pt-1 pb-1.5 text-ui text-muted-foreground">{about}</p>
+      {note && <p className="px-1.5 pb-1.5 text-ui text-muted-foreground">{note}</p>}
+      {extra && <div className="px-1.5 pb-1.5">{extra}</div>}
+    </SettingsCard>
+  );
+}
+
+const LAB_BOT = { shape: "round", hue: 250, colour: "blue" };
+
+/// The bot's face as it moves while its reply is read out.
+function VoicePicture() {
+  return (
+    <div className="flex h-32 items-center justify-center rounded-lg bg-black">
+      <span className="animate-talk">
+        <BotFace seed="labs" avatar={LAB_BOT} state="alive" motion="full" pace={0.8} className="block size-16" />
+      </span>
+    </div>
+  );
+}
+
+/// A Mac's screen, menu bar and all, with a bot's replies stacked beside its face up in the corner.
+function BubblesPicture() {
+  return (
+    <div className="relative h-32 overflow-hidden rounded-lg bg-[radial-gradient(120%_90%_at_20%_110%,#f59e0b_0%,#db2777_35%,#4c1d95_70%,#1e1b4b_100%)]">
+      <div className="flex h-3 items-center gap-1.5 bg-white/25 px-2 backdrop-blur">
+        <span className="text-[8px] leading-none text-white"></span>
+        {["w-3", "w-2", "w-2", "w-3"].map((w, i) => (
+          <span key={i} className={cn("h-1 rounded-full bg-white/70", w)} />
+        ))}
+        <span className="ml-auto h-1 w-5 rounded-full bg-white/70" />
+      </div>
+      <div className="absolute top-7 right-3 flex w-3/5 gap-1.5">
+        <BotFace seed="labs" avatar={LAB_BOT} className="size-6 shrink-0" />
+        <div className="flex flex-1 flex-col items-start gap-1">
+          {["w-full", "w-3/4"].map((w) => (
+            <div key={w} className={cn("flex flex-col gap-1 rounded-xl bg-[#0a84ff] px-2.5 py-2", w)}>
+              <span className="h-1 w-full rounded-full bg-white/80" />
+              <span className="h-1 w-2/3 rounded-full bg-white/80" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// The voice model's state as one mark: a download button, a filling ring, a tick, or a retry.
+function VoiceModelMark({ model, onDownload }: { model: VoiceModel; onDownload: () => void }) {
+  if (model.state === "ready") return <CheckIcon aria-label="Downloaded" className="size-4 text-muted-foreground" />;
+  if (model.state === "downloading") {
+    const r = 7;
+    const around = 2 * Math.PI * r;
+    return (
+      <span className="flex items-center gap-1.5 text-ui tabular-nums text-muted-foreground" aria-label="Downloading">
+        <svg viewBox="0 0 18 18" className="size-4 -rotate-90">
+          <circle cx="9" cy="9" r={r} fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth={2} />
+          <circle
+            cx="9"
+            cy="9"
+            r={r}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeDasharray={around}
+            strokeDashoffset={around * (1 - model.progress)}
+            className="transition-[stroke-dashoffset] duration-700"
+          />
+        </svg>
+        {Math.round(model.progress * 100)}%
+      </span>
+    );
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          aria-label={model.state === "failed" ? "Retry" : "Download"}
+          className={cn(model.state === "failed" && "text-destructive")}
+          onClick={onDownload}
+        >
+          {model.state === "failed" ? <RefreshIcon /> : <DownloadIcon />}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{model.state === "failed" ? "Retry" : "Download"}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 const ISLAND_TAPS = [
   { id: "single", label: "Single tap" },
   { id: "double", label: "Double tap" },
@@ -1194,6 +1404,7 @@ function IslandSettings() {
   const onId = useId();
   const keyId = useId();
   const tapId = useId();
+  const holdId = useId();
   const placeId = useId();
   const layoutId = useId();
   const messagesId = useId();
@@ -1255,6 +1466,11 @@ function IslandSettings() {
               onPick={(v) => save("island.tap", v)}
               labelledBy={tapId}
             />
+          </SettingRow>
+        )}
+        {IS_MAC && (
+          <SettingRow id={holdId} icon={<MicrophoneIcon />} label="Hold to talk, release to send">
+            <Switch id={holdId} checked={prefs["island.hold"] === "on"} onCheckedChange={(next) => save("island.hold", next ? "on" : "off")} />
           </SettingRow>
         )}
         {IS_MAC && (
@@ -1535,6 +1751,7 @@ const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }
   integrations: { label: "Integrations", Icon: IntegrationsIcon },
   shortcuts: { label: "Shortcuts", Icon: BoltIcon },
   island: { label: "Island", Icon: ToggleIcon },
+  labs: { label: "Labs", Icon: FlaskIcon },
   composer: { label: "Composer", Icon: ChatIcon },
   breaks: { label: "Breaks", Icon: ClockIcon },
   changelog: { label: "Changelog", Icon: ChangelogIcon },

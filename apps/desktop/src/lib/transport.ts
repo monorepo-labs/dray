@@ -266,6 +266,8 @@ export const APP_COMMANDS = new Set([
   "island_done",
   "island_prefs",
   "set_island_pref",
+  "island_voice_model",
+  "download_island_voice_model",
   "open_login_terminal",
   "run_agent_login",
   "update_agent_in_terminal",

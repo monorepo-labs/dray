@@ -59,43 +59,42 @@ final class Composer {
 
     let store: Store
     let server: UUID
-    /// The selected bot's reply read aloud after a held-⌃ send.
+    /// A bot's reply read aloud when its turn ends.
     let voice = Voice()
     let bubbles = Bubbles()
-    /// A bot's finished reply drawn as a bubble, in place of the Done pill.
-    var bubblesOn = UserDefaults.standard.object(forKey: "island.bubbles") as? Bool ?? true {
+    /// Labs, off until turned on in Dray's Settings or the menu: a bot's finished reply drawn as a bubble, in place of the Done pill.
+    var bubblesOn = UserDefaults.standard.string(forKey: "island.bubbles") == "on" {
         didSet {
-            UserDefaults.standard.set(bubblesOn, forKey: "island.bubbles")
+            UserDefaults.standard.set(bubblesOn ? "on" : "off", forKey: "island.bubbles")
             if !bubblesOn { bubbles.clearAll() }
         }
     }
-    var bubblePlace = Bubbles.Place(rawValue: UserDefaults.standard.string(forKey: "island.bubblePlace") ?? "") ?? .corner {
+    /// Labs: a bot's reply read aloud when its turn ends. Speaks only once Settings has downloaded the model.
+    var voiceOn = UserDefaults.standard.string(forKey: "island.voice") == "on" {
         didSet {
-            UserDefaults.standard.set(bubblePlace.rawValue, forKey: "island.bubblePlace")
-            reposition()
+            UserDefaults.standard.set(voiceOn ? "on" : "off", forKey: "island.voice")
+            if !voiceOn { voice.stop() }
         }
     }
-    /// A held-⌃ send's reply read aloud.
-    var voiceOn = UserDefaults.standard.object(forKey: "island.voice") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(voiceOn, forKey: "island.voice")
-            if !voiceOn { voice.disarm(); voice.stop() }
-        }
-    }
-    /// The open panel's cards, from the screen's edge, and the menu bar or notch while it is shut: what bubbles by the island keep clear of.
-    var cardHeight: CGFloat = 0
-    var barHeight: CGFloat = 0
+    /// Its reply will be read aloud, which says it is done as the Done pill would.
+    var speaks: Bool { voiceOn && Voice.installed }
     /// The corner's bubbles: how far down the window they start, and how wide one may grow.
     var bubbleTop: CGFloat = 0
     var bubbleWidth: CGFloat = 400
 
-    /// Every event of every session: a bot's turn ending puts its reply up, unless Dray is in front, where the reader already reads it, or the reply is being read aloud.
+    /// Every event of every session: a bot's turn ending, however it was asked, is read
+    /// aloud and drawn as a bubble, in place of the Done pill. Not while Dray is in front,
+    /// where the reader already reads it, unless a held-⌃ send asked for it.
     func heard(_ key: SessionKey, _ e: AgentEvent) {
         let text = bubbles.finished(key, e)
-        // A reply read aloud shows its bubble with its first sound, through `voice.started`.
-        let spoken = voice.heard(key, e)
-        if let text, !spoken, bubblesOn, let bot = store.bot(key), !Self.drayInFront {
-            bubbles.add(key, bot, text)
+        let asked = voice.heard(key, e)
+        guard let text, asked || !Self.drayInFront else { return }
+        let bot = store.bot(key)
+        // A bot's reply read aloud shows its bubble with its first sound, through `voice.started`.
+        if let bot, speaks {
+            voice.say(text, bot: bot, key: key)
+        } else if bubblesOn {
+            bubbles.add(key, bot, title: store.items[key]?.title ?? "Task", text)
         }
     }
     /// The picked bot is reading its reply aloud, which the panel draws as it draws recording.
@@ -211,6 +210,10 @@ final class Composer {
         if let m = InputMode(rawValue: d.string(forKey: "island.mode") ?? ""), m != mode { mode = m }
         let t = d.string(forKey: "island.transcript") != "hidden"
         if t != transcript { transcript = t }
+        let b = d.string(forKey: "island.bubbles") == "on"
+        if b != bubblesOn { bubblesOn = b }
+        let v = d.string(forKey: "island.voice") == "on"
+        if v != voiceOn { voiceOn = v }
     }
 
     // A new session's picks.
@@ -530,8 +533,8 @@ final class Composer {
             }
             return
         }
-        // A bot's reply is its own bubble.
-        if note == nil, bubblesOn, store.bot(key) != nil { return }
+        // A reply is its own bubble, or a bot's read aloud.
+        if note == nil, bubblesOn || (speaks && store.bot(key) != nil) { return }
         // A bot's turn ending beside its waiting notice must not turn the notice into "Done".
         let kept = note ?? notes[key]
         let keptRows = rows ?? waiting[key]

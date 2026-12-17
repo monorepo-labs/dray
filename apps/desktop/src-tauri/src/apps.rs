@@ -825,8 +825,18 @@ fn island_done_dir() -> Option<std::path::PathBuf> {
 /// are read back rather than kept here, and `captureTaken` is the island's
 /// alone: the chord it could not register.
 #[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
-const ISLAND_PREFS: [&str; 6] =
-    ["island.placement", "island.mode", "island.transcript", "island.tap", "island.captureKey", "island.captureTaken"];
+const ISLAND_PREFS: [&str; 10] = [
+    "island.placement",
+    "island.mode",
+    "island.transcript",
+    "island.tap",
+    "island.captureKey",
+    "island.captureTaken",
+    "island.hold",
+    "island.voice",
+    "island.bubbles",
+    "island.speaker",
+];
 
 fn island_pref_valid(name: &str, value: &str) -> bool {
     match name {
@@ -834,6 +844,9 @@ fn island_pref_valid(name: &str, value: &str) -> bool {
         "island.mode" => matches!(value, "compact" | "expanded"),
         "island.transcript" => matches!(value, "shown" | "hidden"),
         "island.tap" => matches!(value, "single" | "double"),
+        // Labs, the Mac island's alone.
+        "island.hold" | "island.voice" | "island.bubbles" => matches!(value, "on" | "off"),
+        "island.speaker" => matches!(value, "male" | "female"),
         // A Carbon key code and modifier mask, or none.
         "island.captureKey" => {
             value == "none" || matches!(value.split_once(' '), Some((k, m)) if k.parse::<u32>().is_ok() && m.parse::<u32>().is_ok())
@@ -912,7 +925,102 @@ mod island_pref_tests {
         assert!(!island_pref_valid("island.mode", "voice"));
         assert!(!island_pref_valid("island.tap", "triple"));
         assert!(!island_pref_valid("island.key", "control"));
+        assert!(island_pref_valid("island.voice", "on"));
+        assert!(!island_pref_valid("island.bubbles", "true"));
+        assert!(island_pref_valid("island.speaker", "female"));
+        assert!(!island_pref_valid("island.speaker", "robot"));
     }
+}
+
+/// Labs' Voice replies model: Caramel-2 and the venv it runs in, under the
+/// island's cache, where `Voice.swift` looks for it.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandVoiceModel {
+    /// `missing`, `downloading`, `ready` or `failed`.
+    state: &'static str,
+    /// 0 to 1 while downloading, off the weights written so far.
+    progress: f64,
+}
+
+/// 0 idle, 1 downloading, 2 the last try failed.
+static VOICE_DOWNLOAD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn voice_dir() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join("Library/Caches/DrayIsland/caramel-2"))
+}
+
+/// `.done` is written last, so a download cut off partway never reads as ready.
+fn voice_installed(dir: &Path) -> bool {
+    ["weights/model.safetensors", "weights/voices.safetensors", ".venv/bin/python", ".done"]
+        .iter()
+        .all(|f| dir.join(f).exists())
+}
+
+/// Every byte under `dir`, partial downloads included.
+fn bytes_under(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => bytes_under(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn island_voice_model() -> IslandVoiceModel {
+    use std::sync::atomic::Ordering;
+    // The five files `hf download` fetches, as published.
+    const WEIGHTS: f64 = 2_390_171_130.0;
+    let Some(dir) = voice_dir() else { return IslandVoiceModel { state: "failed", progress: 0.0 } };
+    match VOICE_DOWNLOAD.load(Ordering::SeqCst) {
+        1 => IslandVoiceModel { state: "downloading", progress: (bytes_under(&dir.join("weights")) as f64 / WEIGHTS).min(0.99) },
+        _ if voice_installed(&dir) => IslandVoiceModel { state: "ready", progress: 1.0 },
+        2 => IslandVoiceModel { state: "failed", progress: 0.0 },
+        _ => IslandVoiceModel { state: "missing", progress: 0.0 },
+    }
+}
+
+/// Fetches the model in the background: the checkout, a Python 3.12 venv through
+/// `uv`, and the weights from Hugging Face, each skipped where already there.
+/// A login shell, for `uv` and `git` on the reader's own `PATH`; its output goes
+/// to the voice's own log.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn download_island_voice_model() -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let dir = voice_dir().ok_or("no home directory")?;
+    if VOICE_DOWNLOAD.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+        && VOICE_DOWNLOAD.compare_exchange(2, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+    {
+        return Ok(());
+    }
+    let log = dir.parent().map(|p| p.join("voice.log"));
+    tokio::spawn(async move {
+        let script = r#"set -e
+D="$HOME/Library/Caches/DrayIsland/caramel-2"
+mkdir -p "$(dirname "$D")"
+[ -d "$D/.git" ] || git clone --depth 1 https://github.com/naklecha/caramel-2 "$D"
+cd "$D"
+[ -x .venv/bin/python ] || uv venv --python 3.12 .venv
+[ -x .venv/bin/hf ] || uv pip install --python .venv/bin/python -r requirements.txt
+[ -f weights/model.safetensors ] && [ -f weights/voices.safetensors ] || .venv/bin/hf download naklecha/caramel-2 config.json tokenizer.json model.safetensors vocoder.safetensors voices.safetensors --local-dir weights
+touch .done"#;
+        let mut cmd = tokio::process::Command::new("/bin/zsh");
+        cmd.args(["-lc", script]);
+        if let Some(f) = log.and_then(|l| std::fs::OpenOptions::new().create(true).append(true).open(l).ok()) {
+            if let Ok(err) = f.try_clone() {
+                cmd.stderr(err);
+            }
+            cmd.stdout(f);
+        }
+        let ok = cmd.status().await.is_ok_and(|s| s.success()) && voice_dir().is_some_and(|d| voice_installed(&d));
+        VOICE_DOWNLOAD.store(if ok { 0 } else { 2 }, Ordering::SeqCst);
+    });
+    Ok(())
 }
 
 /// Terminal.app, and never the terminal the reader picked in the panel beside

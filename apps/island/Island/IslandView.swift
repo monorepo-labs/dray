@@ -58,7 +58,6 @@ struct IslandView: View {
         // Recording draws only the orb and the clock, so the card shrinks to them.
         .frame(width: fits ? nil : Composer.width)
         .fixedSize(horizontal: fits, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composer.cardHeight = $0 }
         // Grows out of the notch, or up out of the Dock's edge.
         .scaleEffect(composer.shown ? 1 : 0.5, anchor: composer.placement == .notch ? .top : .bottom)
         .opacity(composer.shown ? 1 : 0)
@@ -215,12 +214,6 @@ struct IslandView: View {
             .pickerStyle(.inline)
             Divider()
             Toggle("Show Messages", isOn: $composer.transcript)
-            Divider()
-            Toggle("Bubbles", isOn: $composer.bubblesOn)
-            Picker("Bubble Position", selection: $composer.bubblePlace) {
-                ForEach(Bubbles.Place.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            Toggle("Voice", isOn: $composer.voiceOn)
             Divider()
             Button("Quit Dray Island") { NSApp.terminate(nil) }
         }

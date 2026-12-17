@@ -1406,6 +1406,8 @@ pub fn run() {
             apps::island_done,
             apps::island_prefs,
             apps::set_island_pref,
+            apps::island_voice_model,
+            apps::download_island_voice_model,
             apps::open_login_terminal,
             accounts::run_agent_login,
             agent_updates::update_agent_in_terminal,

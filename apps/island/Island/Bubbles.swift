@@ -1,25 +1,24 @@
 import SwiftUI
 
-/// A bot's finished reply on screen in place of the Done pill: each bot's
-/// messages one under another beside its face, a few at a time, the rest
-/// waiting for room.
+/// A finished reply on screen in place of the Done pill: each bot's messages
+/// one under another beside its face, a task's under its title, a few at a
+/// time, the rest waiting for room.
 @MainActor @Observable final class Bubbles {
     struct Message: Identifiable, Equatable {
         let id = UUID()
         let key: SessionKey
-        let bot: Bot
+        /// Nil for a task no bot runs, which shows its title instead.
+        let bot: Bot?
+        let title: String
         let text: String
+        /// One group a bot, or a task: a bot's own tasks sit under its face.
+        var group: String { "\(key.server)/\(bot?.id ?? key.id)" }
 
         /// Long enough to read at 200 words a minute, and a few seconds to notice it first.
         var lasts: Duration {
             let words = text.split(whereSeparator: \.isWhitespace).count
             return .seconds(min(max(Double(words) * 0.3 + 4, 6), 60))
         }
-    }
-
-    enum Place: String, CaseIterable {
-        case corner, island
-        var label: String { self == .corner ? "Top Right" : "Island" }
     }
 
     static let perBot = 3
@@ -43,19 +42,26 @@ import SwiftUI
     @ObservationIgnored var changed: () -> Void = {}
     /// The newest reply of each session's running turn.
     @ObservationIgnored private var replies: [SessionKey: String] = [:]
+    @ObservationIgnored private var kicked: [SessionKey: Bool] = [:]
     @ObservationIgnored private var swiping: UUID?
+    @ObservationIgnored private var pressing: (id: UUID, x: CGFloat)?
+    /// A bubble clicked: Dray opens on its chat.
+    @ObservationIgnored var opened: ((Message) -> Void)?
+    @ObservationIgnored private var lastDelta: CGFloat = 0
 
     /// The reply a main-thread turn ended on, once it ends; nil for anything else.
     func finished(_ key: SessionKey, _ e: AgentEvent) -> String? {
         guard e.subagent == nil else { return nil }
         switch e.payload {
-        case .userMessage:
+        case .userMessage(_, _, _, _, _, let kickoff, _, _, _):
+            // Dray's own prompt (a greeting, a review) is not the reader waiting on an answer.
+            kicked[key] = kickoff
             replies[key] = nil
         case .assistantText(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
             replies[key] = text
         case .turnCompleted(let failed, let finalText):
             defer { replies[key] = nil }
-            guard !failed, let text = replies[key] ?? finalText, !text.isEmpty else { return nil }
+            guard !failed, kicked[key] != true, let text = replies[key] ?? finalText, !text.isEmpty else { return nil }
             return text
         default:
             break
@@ -63,9 +69,9 @@ import SwiftUI
         return nil
     }
 
-    func add(_ key: SessionKey, _ bot: Bot, _ text: String) {
-        let m = Message(key: key, bot: bot, text: text)
-        if let i = queues.firstIndex(where: { $0.first?.bot.id == bot.id && $0.first?.key.server == key.server }) {
+    func add(_ key: SessionKey, _ bot: Bot?, title: String, _ text: String) {
+        let m = Message(key: key, bot: bot, title: title, text: text)
+        if let i = queues.firstIndex(where: { $0.first?.group == m.group }) {
             // A server and its twin both report one turn.
             guard queues[i].last?.text != text else { return }
             queues[i].append(m)
@@ -95,28 +101,78 @@ import SwiftUI
 
     /// A trackpad's two-finger swipe over the window: the bubble under it follows the fingers, and goes once thrown far enough.
     func scroll(_ e: NSEvent, at point: CGPoint) {
-        if e.phase == .began { swiping = frames.first { $0.value.contains(point) }?.key }
+        if e.phase == .began { swiping = hit(point) }
         guard let id = swiping else { return }
         switch e.phase {
         case .changed:
-            offsets[id, default: 0] += e.isDirectionInvertedFromDevice ? e.scrollingDeltaX : -e.scrollingDeltaX
+            lastDelta = e.isDirectionInvertedFromDevice ? e.scrollingDeltaX : -e.scrollingDeltaX
+            offsets[id, default: 0] += lastDelta
         case .ended, .cancelled:
             swiping = nil
-            release(id)
+            // The last step's speed carried on, as a drag's predicted end does.
+            release(id, flick: lastDelta * 8)
         default:
             break
         }
     }
 
-    func release(_ id: UUID) {
+    /// The mouse on a bubble: dragged, it follows and is thrown as a swipe is; let go
+    /// where it was pressed, it opens. True where a press landed on one.
+    @discardableResult
+    func mouse(_ e: NSEvent, at point: CGPoint) -> Bool {
+        switch e.type {
+        case .leftMouseDown:
+            pressing = hit(point).map { ($0, point.x) }
+            lastDelta = 0
+        case .leftMouseDragged:
+            guard let p = pressing else { return false }
+            lastDelta = e.deltaX
+            offsets[p.id] = point.x - p.x
+        case .leftMouseUp:
+            guard let p = pressing else { return false }
+            pressing = nil
+            if abs(offsets[p.id] ?? 0) < 4 {
+                offsets[p.id] = nil
+                if let m = queues.joined().first(where: { $0.id == p.id }) {
+                    opened?(m)
+                    withAnimation(.easeOut(duration: 0.25)) { clear(p.id) }
+                }
+            } else {
+                release(p.id, flick: lastDelta * 8)
+            }
+        default:
+            break
+        }
+        return pressing != nil
+    }
+
+    /// The bubble under a point. A bubble on its way out reports its frame after it was
+    /// cleared, so only the ones still queued count.
+    private func hit(_ point: CGPoint) -> UUID? {
+        let live = Set(queues.joined().map(\.id))
+        return frames.first { live.contains($0.key) && $0.value.contains(point) }?.key
+    }
+
+    /// A swiped bubble also stops its reply's voice.
+    @ObservationIgnored var thrown: ((Message) -> Void)?
+
+    /// Let go: a flick or a long enough drag slides it off as it was heading, fading
+    /// on the way, at the speed it was thrown; anything less settles back.
+    func release(_ id: UUID, flick: CGFloat = 0) {
         let dx = offsets[id] ?? 0
-        if abs(dx) > Self.throwAt {
-            withAnimation(.easeOut(duration: 0.2)) { offsets[id] = dx < 0 ? -500 : 500 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { withAnimation(.spring(duration: 0.35)) { self.clear(id) } }
-        } else {
+        let end = dx + flick
+        guard abs(end) > Self.throwAt else {
             withAnimation(.spring(duration: 0.3, bounce: 0.3)) { offsets[id] = 0 }
+            return
+        }
+        if let m = queues.joined().first(where: { $0.id == id }) { thrown?(m) }
+        let off: CGFloat = end < 0 ? -Self.offscreen : Self.offscreen
+        withAnimation(.smooth(duration: 0.32)) { offsets[id] = off } completion: {
+            withAnimation(.spring(duration: 0.35)) { self.clear(id) }
         }
     }
+
+    static let offscreen: CGFloat = 520
 }
 
 struct BubblesView: View {
@@ -125,40 +181,41 @@ struct BubblesView: View {
     static let face: CGFloat = 56
     static let gutter: CGFloat = 8
 
-    /// Groups grow away from the island: down from the notch, up from above the Dock.
-    private var upward: Bool { composer.bubblePlace == .island && composer.placement == .bottom }
-
-    /// Clear of the island, open or shut, or a fifth of the way down the screen in the corner.
-    private var inset: CGFloat {
-        guard composer.bubblePlace == .island else { return composer.bubbleTop }
-        let island = composer.shown ? composer.cardHeight : composer.placement == .notch ? composer.barHeight : 0
-        return island + (composer.placement == .notch ? 8 : 20)
-    }
-
     /// This bot's reply is being read aloud now.
     private func speaking(_ m: Bubbles.Message) -> Bool {
-        composer.voice.state == .speaking && !composer.voice.paused && composer.voice.bot?.id == m.bot.id && composer.voice.key?.server == m.key.server
+        m.bot != nil && composer.voice.state == .speaking && !composer.voice.paused && composer.voice.bot?.id == m.bot?.id && composer.voice.key?.server == m.key.server
     }
 
     var body: some View {
         let groups = bubbles.shown
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(upward ? groups.reversed() : groups, id: \.first!.bot.id) { group in
+            ForEach(groups, id: \.first!.group) { group in
                 let talking = speaking(group[0])
                 HStack(alignment: .firstBubble, spacing: Self.gutter) {
                     // The face the island draws while it talks, so a reply read aloud moves it here.
-                    ListeningFace(bot: group[0].bot, size: Self.face,
-                                  level: talking ? composer.voice.level : 0, state: talking ? .recording : .idle)
-                        .alignmentGuide(.firstBubble) { $0[VerticalAlignment.center] }
+                    // A task no bot runs keeps the face's room empty, so its bubbles line up with the bots'.
+                    if let bot = group[0].bot {
+                        ListeningFace(bot: bot, size: Self.face,
+                                      level: talking ? composer.voice.level : 0, state: talking ? .recording : .idle)
+                            .alignmentGuide(.firstBubble) { $0[VerticalAlignment.center] }
+                    } else {
+                        Color.clear.frame(width: Self.face, height: 1)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
+                        if group[0].bot == nil {
+                            Text(group[0].title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .shadow(color: .black.opacity(0.5), radius: 3)
+                                .lineLimit(1)
+                                .padding(.leading, 4)
+                        }
                         ForEach(group) { m in
                             Bubble(text: m.text)
                                 .modifier(FirstBubbleGuide(on: m.id == group[0].id))
                                 .offset(x: bubbles.offsets[m.id] ?? 0)
-                                .opacity(1 - min(abs(bubbles.offsets[m.id] ?? 0) / 400, 0.6))
+                                .opacity(1 - min(abs(bubbles.offsets[m.id] ?? 0) / Bubbles.offscreen, 1))
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bubbles.frames[m.id] = $0 }
-                                .gesture(DragGesture(minimumDistance: 6).onChanged { bubbles.offsets[m.id] = $0.translation.width }
-                                    .onEnded { _ in bubbles.release(m.id) })
                                 // Its clock starts once it is on screen, not while it waited for room.
                                 .task(id: m.id) {
                                     try? await Task.sleep(for: m.lasts)
@@ -175,12 +232,10 @@ struct BubblesView: View {
                 .transition(.opacity)
             }
         }
-        .padding(.top, upward ? 0 : inset)
-        .padding(.bottom, upward ? inset : 0)
+        .padding(.top, composer.bubbleTop)
         .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: upward ? .bottomLeading : .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(.spring(duration: 0.4, bounce: 0.15), value: groups.map { $0.map(\.id) })
-        .animation(.spring(duration: 0.35, bounce: 0.2), value: inset)
         .environment(\.colorScheme, .dark)
     }
 }
