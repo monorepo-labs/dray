@@ -1095,7 +1095,8 @@ function App() {
   useEffect(() => {
     fileSessionSpaces({
       ...Object.fromEntries(sessionIndexItems.map((i) => [i.sessionId, sessionSpace(projects, i.projectPath)])),
-      ...(projectPath ? { [newTaskBrowserId]: sessionSpace(projects, projectPath) } : {}),
+      // Always named, `null` with no project, or it keeps the last one's space.
+      [newTaskBrowserId]: projectPath ? sessionSpace(projects, projectPath) : null,
     });
   }, [sessionIndexItems, projects, projectPath, newTaskBrowserId]);
 

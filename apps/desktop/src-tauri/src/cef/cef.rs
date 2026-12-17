@@ -3040,7 +3040,10 @@ pub fn browser_profile_pick(session_id: String, profile: String) -> Result<(), S
 pub fn close_session(session_id: &str) {
     automation::drop_recording(session_id);
     history::forget(session_id);
-    profiles::forget(session_id);
+    // Published, or an unsettled task's picker still shows the pick it lost.
+    if let Some(after) = profiles::forget(session_id) {
+        publish_profiles(&after);
+    }
     let session_id = session_id.to_string();
     let _ = on_main(move || {
         let browsers: Vec<Browser> = {

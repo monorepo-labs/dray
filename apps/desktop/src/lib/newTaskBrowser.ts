@@ -39,3 +39,11 @@ export function takeNewTaskId(): string {
   changed();
   return taken;
 }
+
+/// Puts a taken id back after a send that made no task, so the tabs and
+/// profile pick readied under it come back to the page for the retry.
+export function giveBackNewTaskId(taken: string) {
+  if (id === taken) return;
+  id = taken;
+  changed();
+}

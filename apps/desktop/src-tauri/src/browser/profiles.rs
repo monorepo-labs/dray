@@ -271,14 +271,18 @@ pub fn set_session_spaces(spaces: BTreeMap<String, String>) -> Change {
     (before, state.clone())
 }
 
-/// Drops a settled or deleted session's pick. Nothing written where it had none.
-pub fn forget(session: &str) {
-    if read().sessions.contains_key(session) {
-        let _ = update(|p| {
-            p.sessions.remove(session);
-            Ok(())
-        });
+/// Drops a settled or deleted session's pick, answering the state after it
+/// for the app to be told. Nothing written where it had none.
+pub fn forget(session: &str) -> Option<Profiles> {
+    if !read().sessions.contains_key(session) {
+        return None;
     }
+    update(|p| {
+        p.sessions.remove(session);
+        Ok(())
+    })
+    .ok()
+    .map(|((), _, after)| after)
 }
 
 #[cfg(test)]

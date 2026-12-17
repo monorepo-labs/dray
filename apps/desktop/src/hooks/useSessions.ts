@@ -1,5 +1,5 @@
 import { CANCELLED, invoke, listen, LOCAL, noteSession, qualify, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
-import { takeNewTaskId } from "@/lib/newTaskBrowser";
+import { giveBackNewTaskId, takeNewTaskId } from "@/lib/newTaskBrowser";
 import { inheritSpaces, keyOfPath, projectKey } from "@/lib/projectGroups";
 import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, refreshBots, subscribePreviews, useBots } from "@/lib/bots";
 import { isNoProjectPick, isProjectless, noProjectPick } from "@/lib/scratch";
@@ -1412,6 +1412,15 @@ const handleSendMsg = async (
       dropHeld(sessionId);
       if (selectionRequestRef.current === sessionId) {
         setSelectedSessionId(null);
+      }
+      // The New task page's browser ran under this id. Back to it unless the
+      // backend wrote the row before failing: the index appends, so a retry
+      // under a recorded id would list the task twice.
+      if (!switching) {
+        const failed = sessionId;
+        void invoke<SessionIndexItem | null>("session_index_item", { sessionId: failed })
+          .then((item) => item === null && giveBackNewTaskId(failed))
+          .catch(() => undefined);
       }
     } else {
       // Nothing took the prompt, so the row drawn for it goes with the failure —
