@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpRight, Check, ChevronDown, Search, ShieldAlert, Trash2 } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ShieldAlert, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { CheckIcon, PluginIcon, RefreshIcon } from "@/components/DrayIcons";
@@ -8,7 +8,6 @@ import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/s
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSandboxAccounts, useSandboxPlugins, type InstalledPlugin } from "@/lib/byoBoat";
@@ -30,15 +29,10 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
   const plugins = useSandboxPlugins().filter((p) => p.servers.includes(on));
   const connected = new Set(useSandboxAccounts().map((a) => a.provider));
   const [asking, setAsking] = useState<PluginListing | null>(null);
-  const [query, setQuery] = useState("");
 
   useEffect(() => void loadPluginMarket(on), [on]);
 
   const listed = (market.listings ?? []).filter((l) => l.kind === kind);
-  const words = query.trim().toLowerCase();
-  const shown = words
-    ? listed.filter((l) => [l.name, l.title, l.description, l.author].some((f) => f.toLowerCase().includes(words)))
-    : listed;
   const failed = !market.listings && market.error;
   if (!listed.length && !failed) return null;
 
@@ -47,18 +41,6 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
       title="Marketplace"
       action={
         <div className="flex items-center gap-1">
-          {listed.length > 0 && (
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                aria-label="Search plugins"
-                placeholder="Search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                className="h-7 w-40 pl-7 text-ui"
-              />
-            </div>
-          )}
           {options.length > 1 && <ServerPick value={on} options={options} onPick={setServer} />}
           <Button variant="ghost" size="sm" onClick={() => void openUrl(REGISTRY_URL)}>
             List yours
@@ -67,9 +49,9 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
         </div>
       }
     >
-      {(shown.length > 0 || failed) && (
+      {(listed.length > 0 || failed) && (
         <SettingsCard>
-          {shown.map((l) => (
+          {listed.map((l) => (
             <ListingRow
               key={l.name}
               listing={l}
