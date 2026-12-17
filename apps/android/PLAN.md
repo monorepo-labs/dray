@@ -195,6 +195,12 @@ reads and drives it over the same WebSocket the desktop and iOS use
   in to GitHub (`agent_login_*` for `gh`) or Install GitHub CLI. Start clones
   with `clone_github_repo` there, then sends. A draft saved on one names
   `/:attach/<remote>`, which `dray draft start` clones too.
+- **Agents added over ACP** (#2249, #2260): `Picks.learn` keeps each one's
+  `acp.stances` off `agent_availability`, else Ask and Bypass, falling to
+  Ask, as the desktop's `acpStances`. While one reads `signedOut`, a card over
+  the new-task and reply docks runs its own sign-in (`acp_agent_sign_in`): an
+  agent method at once, a terminal one shown as the line to run on that
+  machine, since the phone has no terminal there. A refused send reads it again.
 - **Sandboxes** (#2065, the desktop's #1861): Settings › Sandboxes
   (`SandboxesSettings.kt`) has each provider's switch, on while a paired
   server holds its key (`boat_account`, asked of every paired server), the
