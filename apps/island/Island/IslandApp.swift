@@ -574,7 +574,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         case .began:
             guard !composer.capturing, [.idle, .recording].contains(composer.dictation) else { return }
             composer.voice.pause()
-            holdStart = Date()
+            // The key went down when a press became a hold, 0.4s before this.
+            holdStart = Date().addingTimeInterval(-0.4)
             holdOpened = !composer.shown
             holdListening = Task {
                 // Over Dray, the chat its window has open; elsewhere, the island's own pick.
@@ -587,11 +588,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
         case .released:
             guard let start = holdStart else { return }
             holdStart = nil
+            // Timed at the release, not after the microphone's start, which can run long.
+            let length = Date().timeIntervalSince(start)
             Task {
                 // Speech held by the hold carries on once it is over, however it ended.
                 defer { composer.voice.resume() }
                 await holdListening?.value
-                guard Date().timeIntervalSince(start) > 0.6 else { return await dropHold() }
+                guard length > 0.6 else { return await dropHold() }
                 // A new task's draft keeps the words, shown: a hold should never start a task.
                 guard let key = composer.key else {
                     await composer.stopDictation()

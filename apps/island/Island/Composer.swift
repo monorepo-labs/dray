@@ -93,11 +93,16 @@ final class Composer {
         let bot = store.bot(key)
         // A bot's reply read aloud shows its bubble with its first sound, through `voice.started`.
         if let bot, speaks {
-            voice.say(text, bot: bot, key: key)
+            voice.say(text, bot: bot, key: key, asked: asked)
+            replied[key] = Date()
         } else if bubblesOn {
             bubbles.add(key, bot, title: store.items[key]?.title ?? "Task", text)
+            replied[key] = Date()
         }
     }
+    /// When a turn's reply last became a bubble or a voice, so Dray's Done for that turn is not shown twice.
+    @ObservationIgnored private var replied: [SessionKey: Date] = [:]
+
     /// A task a bot started, any session started by another, or a bot's routine run:
     /// what it says goes to whoever started it, never to the reader.
     func reportsToBot(_ key: SessionKey) -> Bool {
@@ -113,7 +118,11 @@ final class Composer {
     var holding = false
     /// A held-⌃ send's turn is running: the face waits, small, for the reply.
     var awaiting: Bool { voice.waitingKey != nil && voice.waitingKey == key && !speaking && dictation == .idle }
-    var avatarOnly: Bool { speaking || holding || awaiting }
+    /// A card waiting on the reader, or a draft they are writing, is never hidden behind the face.
+    var avatarOnly: Bool {
+        guard ask == nil else { return false }
+        return holding || ((speaking || awaiting) && typing.isEmpty && rows.isEmpty)
+    }
     // A notice is about the last thing tried, so whatever the reader does next retires it.
     var rows: [Row] = [] { didSet { notice = nil } }
     var typing = "" { didSet { if typing != oldValue { notice = nil } } }
@@ -529,7 +538,7 @@ final class Composer {
     }
 
     /// Dray says a session finished, or with `note` what it waits on, where its banner would have.
-    func finished(_ id: String, note: String? = nil, rows: [WaitingTask]? = nil) {
+    func finished(_ id: String, note: String? = nil, rows: [WaitingTask]? = nil, waited: Bool = false) {
         guard let key = store.items.keys.first(where: { $0.id == id }) else {
             // Dray reports a remote session over its own socket, which can be ahead
             // of this island's read of that machine. A pill keyed to a guess opens
@@ -542,8 +551,21 @@ final class Composer {
             }
             return
         }
-        // A reply is its own bubble, or a bot's read aloud; one meant for a bot is nothing here.
-        if note == nil, bubblesOn || (speaks && store.bot(key) != nil) || reportsToBot(key) { return }
+        // One meant for a bot is nothing here.
+        if note == nil, reportsToBot(key) { return }
+        // A reply is its own bubble, or a bot's read aloud. Dray's word and the turn's own
+        // event race, so Done waits a little for the bubble and shows where none came:
+        // a turn with no words, a failed one, or one the live feed missed.
+        if note == nil, !waited, bubblesOn || (speaks && store.bot(key) != nil) {
+            Task {
+                for _ in 0..<10 {
+                    if let at = replied[key], Date().timeIntervalSince(at) < 15 { return }
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+                finished(id, note: note, rows: rows, waited: true)
+            }
+            return
+        }
         // A bot's turn ending beside its waiting notice must not turn the notice into "Done".
         let kept = note ?? notes[key]
         let keptRows = rows ?? waiting[key]

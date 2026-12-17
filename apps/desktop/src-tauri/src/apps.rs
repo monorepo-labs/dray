@@ -1005,7 +1005,8 @@ pub async fn delete_island_voice_model() -> Result<(), String> {
 
 /// Fetches the model in the background, each piece skipped where already there:
 /// a venv with `ptts` through `uv`, the weights and the English voices. A login
-/// shell, for `uv` and `curl` on the reader's own `PATH`; its output goes to the
+/// shell, for a `uv` on the reader's own `PATH`, else one fetched into the
+/// voice's own folder, which deleting it takes too; its output goes to the
 /// voice's own log. Phonon 31m and its voice catalog are Apache-2.0, where every
 /// other Phonon model is CC BY-NC; both pinned, so a voice's name always names the same voice.
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1026,8 +1027,13 @@ pub async fn download_island_voice_model() -> Result<(), String> {
 D="$HOME/Library/Caches/DrayIsland/phonon"
 mkdir -p "$D/model/voices"
 cd "$D"
-[ -x .venv/bin/python ] || uv venv --python 3.12 .venv
-.venv/bin/python -c 'import ptts, numpy' 2>/dev/null || uv pip install --python .venv/bin/python ptts==0.9.0 numpy
+UV=$(command -v uv || true)
+if [ -z "$UV" ]; then
+  [ -x uv/uv ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$D/uv" sh
+  UV="$D/uv/uv"
+fi
+[ -x .venv/bin/python ] || "$UV" venv --python 3.12 .venv
+.venv/bin/python -c 'import ptts, numpy' 2>/dev/null || "$UV" pip install --python .venv/bin/python ptts==0.9.0 numpy
 get() { [ -f "$2" ] || { curl -fsSL -o "$2.part" "$1" && mv "$2.part" "$2"; }; }
 M=https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49
 for f in config.json tokenizer.json tokenizer.model default-voice.safetensors model.q8.gguf; do get "$M/$f" "model/$f"; done

@@ -63,6 +63,8 @@ final class Voice {
     }
     private final class Reply {
         let id: Int32, key: SessionKey, bot: Bot, text: String
+        /// The answer to a held-⌃ send, spoken even over Dray.
+        var fromHold = false
         var chunks: [Chunk] = []
         var ended = false
         var shown = false
@@ -117,9 +119,10 @@ final class Voice {
     // MARK: Speaking
 
     /// Queued behind whatever is speaking; the helper starts on it at once, after those before it.
-    func say(_ text: String, bot: Bot, key: SessionKey) {
+    func say(_ text: String, bot: Bot, key: SessionKey, asked: Bool = false) {
         nextId &+= 1
         let r = Reply(nextId, key, bot, text)
+        r.fromHold = asked
         queue.append(r)
         // Started while the first sound is made, not after it.
         if !engine.isRunning { try? engine.start() }
@@ -136,6 +139,12 @@ final class Voice {
 
     /// The queue's front becomes the voice.
     private func begin() {
+        // Dray came to the front while these waited: the reader is there to read them.
+        while let r = queue.first, !r.fromHold, Composer.drayInFront {
+            queue.removeFirst()
+            r.shown = true
+            send(["cancel": Int(r.id)])
+        }
         guard let r = queue.first else { return finish() }
         bot = r.bot
         key = r.key
