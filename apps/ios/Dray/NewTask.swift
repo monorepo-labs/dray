@@ -173,9 +173,9 @@ final class NewTask {
     }
 
     func pick(server: UUID?) {
-        // The project on screen goes with the pick, even one only shown as the old machine's
-        // first: the menu marked the new machine against it, so a send there must clone it.
-        if bot == nil, let shown = project { projectName = shown }
+        // A machine the menu marked as lacking the shown project takes that project, even one
+        // only shown as the old machine's first; any other switch keeps the reader's own pick.
+        if let server, lacksProject(server), let shown = project { projectName = shown }
         bot = nil
         pickedServer = server
         projectPath = nil
