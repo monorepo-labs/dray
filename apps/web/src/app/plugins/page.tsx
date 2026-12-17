@@ -49,11 +49,10 @@ export default async function Plugins() {
             <section className="flex flex-col gap-1">
               <h2 className="text-[20px] leading-[26px] tracking-[-0.02em]">List yours</h2>
               <p className="text-[15px] leading-[22px] text-[#8A8A8A] light:text-[#6B6B6B]">
-                Open a pull request on{" "}
-                <a href={`${PLUGINS_REGISTRY}#list-yours`} className={LINK}>
-                  dray-plugins
+                Make one and open a pull request on dray-plugins.{" "}
+                <a href="/docs/plugins/list-your-plugin" className={LINK}>
+                  How to list it
                 </a>
-                .
               </p>
             </section>
             <section className="flex flex-col gap-1">

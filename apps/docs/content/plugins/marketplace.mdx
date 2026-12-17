@@ -25,18 +25,4 @@ When a listing moves to a newer commit, its Marketplace row shows an update butt
 
 ## List yours
 
-Plugins live in their authors' own GitHub repos. The marketplace is the [dray-plugins](https://github.com/monorepo-labs/dray-plugins) repo, which holds one small file per plugin saying where it is and which commit to install.
-
-<Steps>
-<Step title="Put it in a public repo">
-Its `plugin.json` at the root, or in a folder you name. Test it with `dray plugin add <your repo's git URL>`.
-</Step>
-<Step title="Add your listing">
-Fork dray-plugins and add `plugins/<name>.json` with the plugin's name, kind, a one-line description, your GitHub login, the repo and the full commit sha. The [README](https://github.com/monorepo-labs/dray-plugins#list-yours) says what each field takes.
-</Step>
-<Step title="Open a pull request">
-A check reads your listing: the repo and commit exist, the manifest is one Dray accepts, and the name is free. Then a maintainer reviews it. Once approved, it merges itself and shows in the marketplace within about ten minutes.
-</Step>
-</Steps>
-
-To ship a new version, open a pull request changing `commit`. To take it down, open one deleting your file.
+Plugins live in their authors' own GitHub repos, and the marketplace is the [dray-plugins](https://github.com/monorepo-labs/dray-plugins) repo. [List your plugin](/docs/plugins/list-your-plugin) says how to make one and list it with a pull request.

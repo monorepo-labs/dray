@@ -11,7 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSandboxAccounts, useSandboxPlugins, type InstalledPlugin } from "@/lib/byoBoat";
-import { installListing, listingSource, loadPluginMarket, REGISTRY_URL, removePlugin, usePluginMarket } from "@/lib/pluginMarket";
+import { installListing, listingSource, LIST_YOURS_URL, loadPluginMarket, removePlugin, usePluginMarket } from "@/lib/pluginMarket";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, type ServerId } from "@/lib/transport";
 import type { PluginListing } from "@/types/events";
@@ -42,7 +42,7 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
       action={
         <div className="flex items-center gap-1">
           {options.length > 1 && <ServerPick value={on} options={options} onPick={setServer} />}
-          <Button variant="ghost" size="sm" onClick={() => void openUrl(REGISTRY_URL)}>
+          <Button variant="ghost" size="sm" onClick={() => void openUrl(LIST_YOURS_URL)}>
             List yours
             <ArrowUpRight />
           </Button>
