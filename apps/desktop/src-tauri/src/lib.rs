@@ -683,15 +683,23 @@ async fn acp_agent_adopt(sink: Sink, agent: harness::acp_agent::AcpAgent) -> Res
 async fn acp_agent_sign_in(
     sink: Sink,
     id: String,
-    method: String,
+    method: Option<String>,
     row: Option<String>,
     home: bool,
     n: Option<u32>,
 ) -> Result<AcpSignIn, Fail> {
     let agent = harness::acp_agent::find(&id).await?;
-    let found = harness::acp_agent::auth::methods(&id).into_iter().find(|m| m.id == method);
+    // A machine that never ran the agent has no method list yet.
+    if harness::acp_agent::auth::methods(&id).is_empty() {
+        let _ = harness::acp_agent::driver::probe(&id).await;
+    }
+    let methods = harness::acp_agent::auth::methods(&id);
+    let found = match &method {
+        Some(m) => methods.into_iter().find(|f| &f.id == m),
+        None => methods.iter().find(|f| f.kind == "terminal").or_else(|| methods.iter().find(|f| f.runnable())).cloned(),
+    };
     let Some(found) = found.filter(|m| m.runnable()) else {
-        return Err(anyhow::anyhow!("{} has no sign-in named {method}", agent.label).into());
+        return Err(anyhow::anyhow!("{} offers no sign-in Dray can run", agent.label).into());
     };
     if found.kind == "terminal" {
         let line = harness::acp_agent::driver::sign_in_line(&agent, &found).await?;

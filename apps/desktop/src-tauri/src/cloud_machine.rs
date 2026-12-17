@@ -426,6 +426,7 @@ pub async fn open_keyring(home: &Path) {
     let run = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(include_str!("keyring.sh"))
+        .env("DRAY_KEYRING_PY", include_str!("keyring.py"))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();

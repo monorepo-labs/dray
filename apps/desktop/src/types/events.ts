@@ -3272,7 +3272,11 @@ export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github:
  * [`login.sh`]'s name for each, in the order added. Each is on the
  * sandbox, installed there where Dray's image lacked it.
  */
-added: Array<string>, };
+added: Array<string>, 
+/**
+ * Added ACP agents signed in on the sandbox, by agent id.
+ */
+acp: { [key in string]: SignedIn }, };
 
 export type SignedIn = { 
 /**

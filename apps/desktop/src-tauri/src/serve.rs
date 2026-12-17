@@ -2662,7 +2662,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         acp_agent_add_custom(command: String) => crate::acp_agent_add_custom(sink, command).await;
         acp_agent_remove(id: String) => crate::acp_agent_remove(sink, id).await;
         acp_agents() => ok(crate::acp_agents().await);
-        acp_agent_sign_in(id: String, method: String, row: Option<String>, home: Option<bool>, n: Option<u32>) =>
+        acp_agent_sign_in(id: String, method: Option<String>, row: Option<String>, home: Option<bool>, n: Option<u32>) =>
             crate::acp_agent_sign_in(sink, id, method, row, home.unwrap_or(false), n).await;
         acp_agent_adopt(agent: crate::harness::acp_agent::AcpAgent) => crate::acp_agent_adopt(sink, agent).await;
 
@@ -2798,6 +2798,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_sign_in_code(code: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_code(code, provider).await;
         boat_sign_in_state(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_state(agent, provider).await;
         boat_sign_in_cancel(provider: Option<String>) => crate::byo_boat::boat_sign_in_cancel(provider).await;
+        boat_home_connect(provider: Option<String>) => crate::byo_boat::boat_home_connect(provider).await;
+        boat_home_disconnect(provider: Option<String>) => crate::byo_boat::boat_home_disconnect(provider).await;
+        boat_home_acp_begin(agent: String, provider: Option<String>) => crate::byo_boat::boat_home_acp_begin(agent, provider).await;
+        boat_home_acp_finish(agent: String, provider: Option<String>) => crate::byo_boat::boat_home_acp_finish(agent, provider).await;
         boat_sign_in_start(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_start(agent, provider).await;
         boat_sign_in_key(agent: String, auth: String, key_provider: Option<String>, key: String, provider: Option<String>) =>
             crate::byo_boat::boat_sign_in_key(agent, auth, key_provider, key, provider).await;
