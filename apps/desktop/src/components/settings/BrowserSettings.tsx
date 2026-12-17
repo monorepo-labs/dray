@@ -5,7 +5,8 @@ import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import SettingRow from "@/components/settings/SettingRow";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
-import { GlobeIcon, UserIcon } from "@/components/DrayIcons";
+import { GlobeIcon } from "@/components/DrayIcons";
+import ProfileAvatar from "@/components/browser/ProfileAvatar";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -73,12 +74,12 @@ export default function BrowserSettings() {
           aria-label="Copy from"
           className="max-w-44 shrink-0 gap-1 px-2 text-ui text-muted-foreground"
         >
-          <Copy className="size-3.5 shrink-0" />
+          {source ? <ProfileAvatar id={source.id} size={14} className="size-3.5" /> : <Copy className="size-3.5 shrink-0" />}
           <span className="truncate">{source ? `Copy of ${source.name}` : "Empty"}</span>
           <ChevronDown className="size-3 shrink-0 opacity-60" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" className="w-auto min-w-40 max-w-64">
         <DropdownMenuLabel className="text-xs text-muted-foreground">Copy from</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={source ? copyFrom : ""} onValueChange={setCopyFrom}>
           <DropdownMenuRadioItem value="" className="text-ui">
@@ -86,6 +87,7 @@ export default function BrowserSettings() {
           </DropdownMenuRadioItem>
           {state.profiles.map((p) => (
             <DropdownMenuRadioItem key={p.id} value={p.id} className="text-ui">
+              <ProfileAvatar id={p.id} size={14} className="size-3.5" />
               <span className="truncate">{p.name}</span>
             </DropdownMenuRadioItem>
           ))}
@@ -148,12 +150,18 @@ export default function BrowserSettings() {
           {state.profiles.map((profile) =>
             naming === profile.id ? (
               <div key={profile.id} className="flex items-center gap-2 p-2">
-                <IconTile><UserIcon /></IconTile>
+                <IconTile>
+                  {/* Wrapped: the tile sizes a bare svg child to an icon's 16px. */}
+                  <span className="flex"><ProfileAvatar id={profile.id} size={20} /></span>
+                </IconTile>
                 {field(profile.id, profile.name)}
               </div>
             ) : (
               <div key={profile.id} className="flex min-h-12 items-center gap-2 p-2">
-                <IconTile><UserIcon /></IconTile>
+                <IconTile>
+                  {/* Wrapped: the tile sizes a bare svg child to an icon's 16px. */}
+                  <span className="flex"><ProfileAvatar id={profile.id} size={20} /></span>
+                </IconTile>
                 <span className="min-w-0 flex-1 truncate pl-1 text-ui font-medium">{profile.name}</span>
                 {confirming === profile.id ? (
                   <ConfirmOrKeep

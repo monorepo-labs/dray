@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import ProfileAvatar from "@/components/browser/ProfileAvatar";
 import { OWN_PROFILE, setSpaceProfile, useBrowserProfiles, type BrowserProfiles } from "@/lib/browser";
 import { serverName, useServers } from "@/lib/servers";
 import { displayPath } from "@/lib/space";
@@ -323,12 +324,12 @@ function SpaceProfile({ space, state }: { space: string; state: BrowserProfiles 
           aria-label={`Browser profile for ${space}`}
           className="max-w-40 shrink-0 gap-1 px-2 text-ui text-muted-foreground"
         >
-          <UserRound className="size-3.5 shrink-0" />
+          {value === "" ? <UserRound className="size-3.5 shrink-0" /> : <ProfileAvatar id={value} size={14} className="size-3.5" />}
           <span className="truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0 opacity-60" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" className="w-auto min-w-40 max-w-64">
         <DropdownMenuRadioGroup
           value={value}
           onValueChange={(next) => void setSpaceProfile(space, next === "" ? null : next).catch(console.error)}
@@ -338,10 +339,12 @@ function SpaceProfile({ space, state }: { space: string; state: BrowserProfiles 
           </DropdownMenuRadioItem>
           {state.profiles.map((p) => (
             <DropdownMenuRadioItem key={p.id} value={p.id} className="text-ui">
+              <ProfileAvatar id={p.id} size={14} className="size-3.5" />
               <span className="truncate">{p.name}</span>
             </DropdownMenuRadioItem>
           ))}
           <DropdownMenuRadioItem value={OWN_PROFILE} className="text-ui">
+            <ProfileAvatar id={OWN_PROFILE} size={14} className="size-3.5" />
             One per task
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>

@@ -18,7 +18,6 @@ import {
   SquareDashedMousePointer,
   Trash2,
   Unplug,
-  UserRound,
   X,
 } from "lucide-react";
 import { DocumentPlusIcon } from "@heroicons/react/16/solid";
@@ -28,6 +27,7 @@ import BotAvatar from "@/components/BotAvatar";
 import Favicon, { hostOf } from "@/components/browser/Favicon";
 import RecordingNotice from "@/components/browser/RecordingNotice";
 import { useTurnNewTab, type TurnKind } from "@/components/layout/ViewTabs";
+import ProfileAvatar from "@/components/browser/ProfileAvatar";
 import Spinner from "@/components/ui/spinner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -719,7 +719,7 @@ function ProfileMenu({ sessionId }: { sessionId: string }) {
               value !== usual && "bg-foreground/10",
             )}
           >
-            <UserRound className="size-3.5" />
+            <ProfileAvatar id={value} size={14} className="size-3.5" />
           </span>
           <select
             aria-label="Profile"
@@ -736,7 +736,9 @@ function ProfileMenu({ sessionId }: { sessionId: string }) {
           </select>
         </div>
       </TooltipTrigger>
-      <TooltipContent side={TIP_SIDE}>Profile</TooltipContent>
+      <TooltipContent side={TIP_SIDE}>
+        {value === OWN_PROFILE ? "This task's own profile" : `Profile: ${state.profiles.find((p) => p.id === value)?.name}`}
+      </TooltipContent>
     </Tooltip>
   );
 }
