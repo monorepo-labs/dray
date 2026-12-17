@@ -44,36 +44,6 @@ pub enum SandboxCommand {
     /// installed and built.
     #[command(subcommand, arg_required_else_help = true)]
     Base(BaseCommand),
-    /// Sandbox providers plugged in as adapters: a folder holding
-    /// adapter.json and the program answering it. The guide to writing one
-    /// is docs/sandbox-adapters.md in Dray's repo.
-    #[command(subcommand, arg_required_else_help = true)]
-    Adapter(AdapterCommand),
-}
-
-#[derive(Subcommand)]
-pub enum AdapterCommand {
-    /// Install an adapter on the server, replacing one with the same id. Then
-    /// `dray sandbox connect <id>` connects it with its key.
-    #[command(after_help = "dray sandbox adapter add ./cubicle\n\
-                            dray sandbox adapter add https://github.com/acme/dray-cubicle.git")]
-    Add(AdapterSource),
-    /// The adapters installed on the server.
-    Ls,
-    /// Take an adapter out. Disconnect its account first.
-    Rm(AdapterId),
-}
-
-#[derive(Args)]
-pub struct AdapterSource {
-    /// A folder holding adapter.json, or a git URL of one.
-    source: String,
-}
-
-#[derive(Args)]
-pub struct AdapterId {
-    /// The adapter's id, as `ls` prints it.
-    id: String,
 }
 
 #[derive(Args)]
@@ -253,8 +223,8 @@ pub struct Wait {
 fn provider_help() -> String {
     let ids: Vec<&str> = dray_proto::SANDBOX_PROVIDERS.iter().map(|p| p.id).collect();
     match ids.split_last() {
-        Some((last, [])) => format!("The provider: {last}, or an adapter's id"),
-        Some((last, rest)) => format!("The provider: {}, {last}, or an adapter's id", rest.join(", ")),
+        Some((last, [])) => format!("The provider: {last}, or a plugin's id"),
+        Some((last, rest)) => format!("The provider: {}, {last}, or a plugin's id", rest.join(", ")),
         None => "The provider".into(),
     }
 }
@@ -321,48 +291,6 @@ pub fn run(sandbox: Sandbox) -> Result<(), String> {
             Ok(())
         }
         SandboxCommand::Base(command) => base(&on, command),
-        SandboxCommand::Adapter(command) => adapter(&on, command),
-    }
-}
-
-fn adapter(on: &On, command: AdapterCommand) -> Result<(), String> {
-    match command {
-        AdapterCommand::Add(a) => {
-            // A folder is copied by the server, which reads this machine's
-            // disk: the socket is local, so its path is this one's.
-            let git = a.source.starts_with("https://") || a.source.starts_with("git@") || a.source.ends_with(".git");
-            let source = if git {
-                a.source
-            } else {
-                std::fs::canonicalize(&a.source).map_err(|e| format!("could not read {}: {e}", a.source))?.display().to_string()
-            };
-            let added = on.ask(SandboxRequest::AdapterAdd { source })?;
-            let id = text(&added["id"]).unwrap_or_default();
-            let name = text(&added["name"]).unwrap_or_else(|| id.clone());
-            eprintln!("Added {name}. `dray sandbox connect {id} --key-file <path>` connects it with its key.");
-            Ok(())
-        }
-        AdapterCommand::Ls => {
-            let all = on.ask(SandboxRequest::AdapterList)?;
-            let all = all.as_array().cloned().unwrap_or_default();
-            if all.is_empty() {
-                eprintln!("No adapters installed. `dray sandbox adapter add <folder or git url>` installs one.");
-            }
-            for a in all {
-                let id = text(&a["id"]).unwrap_or_default();
-                let name = text(&a["name"]).unwrap_or_default();
-                let version = text(&a["version"]).map(|v| format!(" {v}")).unwrap_or_default();
-                let commands = list(&a["commands"]);
-                let extra = if commands.is_empty() { String::new() } else { format!("  ({})", commands.join(", ")) };
-                println!("{id}  {name}{version}{extra}");
-            }
-            Ok(())
-        }
-        AdapterCommand::Rm(a) => {
-            on.ask(SandboxRequest::AdapterRemove { id: a.id.clone() })?;
-            eprintln!("Removed {}.", a.id);
-            Ok(())
-        }
     }
 }
 

@@ -4,7 +4,7 @@
   "id": "cubicle",
   "name": "Cubicle",
   "version": "1.0.0",
-  "run": ["node", "adapter.mjs"],
+  "run": ["node", "plugin.mjs"],
   "keyUrl": "https://cubicle.sh/dashboard",
   "image": "debian-cloud",
   "sizes": [

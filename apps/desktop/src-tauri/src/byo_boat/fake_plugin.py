@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-# A sandbox adapter for Dray's tests (#2247): every box is a folder under
+# A sandbox plugin for Dray's tests (#2247): every box is a folder under
 # ./state, its home inside, so a file one command writes the next reads.
-# Speaks the protocol in docs/sandbox-adapters.md, and answers the optional
-# commands only where adapter.json declares them, as a real one would.
+# Speaks the protocol in docs/sandbox-plugins.md, and answers the optional
+# commands only where plugin.json declares them, as a real one would.
 import json, os, shutil, subprocess, sys, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "state")
 KEY = "fake-key"
-DECLARED = json.load(open(os.path.join(HERE, "adapter.json"))).get("commands", [])
+DECLARED = json.load(open(os.path.join(HERE, "plugin.json"))).get("commands", [])
 
 
 def answer(value):

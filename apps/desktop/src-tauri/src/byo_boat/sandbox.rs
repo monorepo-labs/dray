@@ -12,9 +12,9 @@ use serde_json::Value;
 use std::time::Duration;
 use ts_rs::TS;
 
-/// A built-in provider, or an adapter the reader installed (#2247), by its
-/// id. Spelled on the wire as its id alone, so an older app reading an
-/// adapter's id sees a provider it doesn't know rather than a parse failure.
+/// A built-in provider, or a plugin the reader installed (#2247), by its
+/// id. Spelled on the wire as its id alone, so an older app reading a
+/// plugin's id sees a provider it doesn't know rather than a parse failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[ts(export, export_to = "events.ts", type = "string")]
 pub enum Provider {
@@ -22,7 +22,7 @@ pub enum Provider {
     Instabox,
     Agent37,
     E2b,
-    Adapter(&'static str),
+    Plugin(&'static str),
 }
 
 impl Serialize for Provider {
@@ -58,10 +58,10 @@ pub fn spec_name(vcpu: u32, gb: u32) -> String {
 impl Provider {
     pub const BUILT_IN: [Provider; 4] = [Provider::Boat, Provider::Instabox, Provider::Agent37, Provider::E2b];
 
-    /// The built-in providers, then every adapter installed here.
+    /// The built-in providers, then every plugin installed here.
     pub fn all() -> Vec<Provider> {
-        let adapters = super::adapter::installed().into_iter().map(|a| Provider::Adapter(a.id));
-        Provider::BUILT_IN.into_iter().chain(adapters).collect()
+        let plugins = super::plugin::installed().into_iter().map(|a| Provider::Plugin(a.id));
+        Provider::BUILT_IN.into_iter().chain(plugins).collect()
     }
 
     pub fn id(self) -> &'static str {
@@ -70,7 +70,7 @@ impl Provider {
             Provider::Instabox => "instabox",
             Provider::Agent37 => "agent37",
             Provider::E2b => "e2b",
-            Provider::Adapter(id) => id,
+            Provider::Plugin(id) => id,
         }
     }
 
@@ -80,63 +80,63 @@ impl Provider {
             Provider::Instabox => "Instabox",
             Provider::Agent37 => "Agent37",
             Provider::E2b => "E2B",
-            Provider::Adapter(id) => super::adapter::find(id).map_or(id, |a| a.label),
+            Provider::Plugin(id) => super::plugin::find(id).map_or(id, |a| a.label),
         }
     }
 
-    /// The id analytics carries: an adapter's own id is the reader's to name,
-    /// so it reads as `adapter` alone.
+    /// The id analytics carries: a plugin's own id is the reader's to name,
+    /// so it reads as `plugin` alone.
     pub fn metric(self) -> &'static str {
         match self {
-            Provider::Adapter(_) => "adapter",
+            Provider::Plugin(_) => "plugin",
             p => p.id(),
         }
     }
 
-    /// Settings' order: the built-ins as listed, then adapters by id.
+    /// Settings' order: the built-ins as listed, then plugins by id.
     pub fn order(self) -> (usize, &'static str) {
         match self {
-            Provider::Adapter(id) => (Provider::BUILT_IN.len(), id),
+            Provider::Plugin(id) => (Provider::BUILT_IN.len(), id),
             p => (Provider::BUILT_IN.iter().position(|b| *b == p).unwrap_or(0), ""),
         }
     }
 
-    /// A built-in, or an adapter installed here.
+    /// A built-in, or a plugin installed here.
     pub fn parse(id: &str) -> Option<Provider> {
         Provider::BUILT_IN
             .into_iter()
             .find(|p| p.id() == id)
-            .or_else(|| super::adapter::find(id).map(|a| Provider::Adapter(a.id)))
+            .or_else(|| super::plugin::find(id).map(|a| Provider::Plugin(a.id)))
     }
 
-    /// [`Provider::parse`], and any id an adapter could have where none is
+    /// [`Provider::parse`], and any id a plugin could have where none is
     /// installed under it: a machine's mark or a saved file outlives its
-    /// adapter, and read as Boat's it would send that box's id to Boat.
+    /// plugin, and read as Boat's it would send that box's id to Boat.
     pub fn named(id: &str) -> Option<Provider> {
-        Provider::parse(id).or_else(|| super::adapter::valid_id(id).then(|| Provider::Adapter(super::adapter::intern(id))))
+        Provider::parse(id).or_else(|| super::plugin::valid_id(id).then(|| Provider::Plugin(super::plugin::intern(id))))
     }
 
-    fn adapter(self) -> Option<&'static super::adapter::Adapter> {
+    fn plugin(self) -> Option<&'static super::plugin::Plugin> {
         match self {
-            Provider::Adapter(id) => super::adapter::find(id),
+            Provider::Plugin(id) => super::plugin::find(id),
             _ => None,
         }
     }
 
-    pub fn is_adapter(self) -> bool {
-        matches!(self, Provider::Adapter(_))
+    pub fn is_plugin(self) -> bool {
+        matches!(self, Provider::Plugin(_))
     }
 
-    /// Whether a sandbox on it can be copied: every built-in, an adapter
+    /// Whether a sandbox on it can be copied: every built-in, a plugin
     /// that declares `fork`.
     pub fn forks(self) -> bool {
-        !self.is_adapter() || self.adapter().is_some_and(|a| a.has("fork"))
+        !self.is_plugin() || self.plugin().is_some_and(|a| a.has("fork"))
     }
 
     /// Whether it saves snapshots at all. Where it doesn't, Dray's image is
     /// made on every new sandbox and a base is kept as a stopped sandbox.
     pub fn snapshots(self) -> bool {
-        !self.is_adapter() || self.adapter().is_some_and(|a| a.has("snapshot"))
+        !self.is_plugin() || self.plugin().is_some_and(|a| a.has("snapshot"))
     }
 
     /// The provider and sandbox id a `byo` mark names.
@@ -152,7 +152,7 @@ impl Provider {
             Provider::Instabox => super::instabox::SIZES,
             Provider::Agent37 => super::agent37::SIZES,
             Provider::E2b => super::e2b::SIZES,
-            Provider::Adapter(_) => self.adapter().map_or(&[], |a| a.sizes),
+            Provider::Plugin(_) => self.plugin().map_or(&[], |a| a.sizes),
         }
     }
 
@@ -160,7 +160,7 @@ impl Provider {
     pub fn default_size(self) -> &'static str {
         match self {
             Provider::Boat => "default",
-            Provider::Adapter(_) => self.adapter().map_or("", |a| a.default_size),
+            Provider::Plugin(_) => self.plugin().map_or("", |a| a.default_size),
             _ => "4cpu-8gb",
         }
     }
@@ -172,7 +172,7 @@ impl Provider {
             Provider::Instabox => &["4cpu-8gb"],
             Provider::Agent37 => &["2cpu-4gb", "4cpu-8gb"],
             Provider::E2b => &["4cpu-8gb"],
-            Provider::Adapter(_) => self.adapter().map_or(&[], |a| std::slice::from_ref(&a.default_size)),
+            Provider::Plugin(_) => self.plugin().map_or(&[], |a| std::slice::from_ref(&a.default_size)),
         }
     }
 
@@ -256,9 +256,9 @@ impl Provider {
             Provider::Instabox => id.len() == 28 && id.starts_with("m_") && lower(&id[2..]),
             Provider::Agent37 => id.len() == 10 && lower(id),
             Provider::E2b => (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            // The adapter's to spell; held to what is safe in a mark, a file
+            // The plugin's to spell; held to what is safe in a mark, a file
             // name and a command's argument.
-            Provider::Adapter(_) => {
+            Provider::Plugin(_) => {
                 (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !id.starts_with('.')
             }
         }
@@ -311,7 +311,7 @@ impl Account {
         }
     }
 
-    /// An account whose adapter isn't installed here: a mark outlives it.
+    /// An account whose plugin isn't installed here: a mark outlives it.
     fn lenient(id: &str) -> Option<Account> {
         match id.split_once('-') {
             None => Provider::named(id).map(Account::first),
@@ -328,7 +328,7 @@ impl Account {
     pub fn from_arg(arg: Option<String>) -> Result<Account, String> {
         match arg.as_deref() {
             None | Some("") => Ok(Account::first(Provider::Boat)),
-            // Lenient, so an adapter's id reads before the adapters are
+            // Lenient, so a plugin's id reads before the plugins are
             // loaded; one that isn't installed answers so on its first call.
             Some(id) => Account::parse(id).or_else(|| Account::lenient(id)).ok_or_else(|| format!("{id} isn't a sandbox provider")),
         }
@@ -547,7 +547,7 @@ macro_rules! each {
             Provider::Instabox => super::instabox::$m(&$self.key, $($arg),*).await,
             Provider::Agent37 => super::agent37::$m(&$self.key, $($arg),*).await,
             Provider::E2b => super::e2b::$m(&$self.key, $($arg),*).await,
-            Provider::Adapter(id) => super::adapter::$m(id, &$self.key, $($arg),*).await,
+            Provider::Plugin(id) => super::plugin::$m(id, &$self.key, $($arg),*).await,
         }
     };
 }
@@ -566,8 +566,8 @@ impl Conn {
             Provider::Instabox => super::instabox::verify(key).await?,
             Provider::Agent37 => super::agent37::verify(key).await?,
             Provider::E2b => super::e2b::verify(key).await?,
-            Provider::Adapter(id) => {
-                let (login, org) = super::adapter::verify(id, key).await?;
+            Provider::Plugin(id) => {
+                let (login, org) = super::plugin::verify(id, key).await?;
                 return Ok(Who { login, org });
             }
         };
@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(Account::from_arg(None), Ok(Account::first(Provider::Boat)));
         assert_eq!(Account::from_arg(Some("agent37".into())), Ok(Account::first(Provider::Agent37)));
         assert!(Account::from_arg(Some("not a provider".into())).is_err());
-        assert_eq!(Account::from_arg(Some("vercel".into())), Ok(Account::first(Provider::Adapter("vercel"))), "an adapter's id before it loads");
+        assert_eq!(Account::from_arg(Some("vercel".into())), Ok(Account::first(Provider::Plugin("vercel"))), "a plugin's id before it loads");
     }
 
     #[test]

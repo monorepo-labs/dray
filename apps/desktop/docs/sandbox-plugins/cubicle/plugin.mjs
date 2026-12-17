@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Dray sandbox adapter for Cubicle (https://cubicle.sh), written from
-// ../../sandbox-adapters.md. Node 18 or newer, no dependencies.
+// Dray sandbox plugin for Cubicle (https://cubicle.sh), written from
+// ../../sandbox-plugins.md. Node 18 or newer, no dependencies.
 //
 // One process per command: Dray writes one JSON request on stdin and reads
 // the last JSON line on stdout. Everything Cubicle can say about a box comes
@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 
 const API = process.env.CUBICLE_API ?? "https://api.cubicle.sh/v1";
-const SCRIPTS = ".cache/dray-adapter";
+const SCRIPTS = ".cache/dray-plugin";
 
 class Refusal extends Error {
   constructor(code, message) {
@@ -278,7 +278,7 @@ async function main() {
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
   const request = JSON.parse(input.split("\n").find((l) => l.trim()) ?? "{}");
-  if (request.protocol !== 1) throw new Refusal("protocol", `this adapter speaks protocol 1, not ${request.protocol}`);
+  if (request.protocol !== 1) throw new Refusal("protocol", `this plugin speaks protocol 1, not ${request.protocol}`);
   const handle = commands[request.command];
   if (!handle) throw new Refusal("unknown_command", `no command ${request.command}`);
   return handle(request.key, request.args ?? {});

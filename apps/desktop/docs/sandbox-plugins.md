@@ -1,26 +1,26 @@
-# Sandbox adapters
+# Sandbox plugins
 
-How to plug a sandbox provider into Dray without Dray building it in (#2247). Written so any AI can follow it: read it, read the provider's API docs, write the adapter, test it, add it. Boat, Instabox, Agent37 and E2B stay built in ([byo-boat.md](byo-boat.md)); an adapter then runs the same flow as they do — a sign-ins sandbox, project bases, a fresh sandbox per task, idle stops — and shows wherever they show: Settings › Sandboxes, a project's base, the composer's machine picker, `dray session new --machine <id>`.
+How to plug a sandbox provider into Dray without Dray building it in (#2247). Written so any AI can follow it: read it, read the provider's API docs, write the plugin, test it, add it. Boat, Instabox, Agent37 and E2B stay built in ([byo-boat.md](byo-boat.md)); a plugin then runs the same flow as they do — a sign-ins sandbox, project bases, a fresh sandbox per task, idle stops — and shows wherever they show: Settings › Sandboxes, a project's base, the composer's machine picker, `dray session new --machine <id>`.
 
-[cubicle/](sandbox-adapters/cubicle/) is a complete one, for Cubicle's REST API, written from this page. Copy its shape.
+[cubicle/](sandbox-plugins/cubicle/) is a complete one, for Cubicle's REST API, written from this page. Copy its shape.
 
-## What an adapter is
+## What a plugin is
 
 A folder holding two things:
 
-- **`adapter.json`**, the manifest: who it is, how to run it, what it can do.
+- **`plugin.json`**, the manifest: who it is, how to run it, what it can do.
 - **A program** answering one command per run: it reads one JSON request on stdin and prints one JSON answer on stdout. Any language. It keeps no state between runs that Dray must know about; anything it needs to find again (a snapshot's id behind its name) it looks up from the provider.
 
 Install it on the Dray server that will hold the provider's key, then connect it:
 
 ```bash
-dray sandbox adapter add ./my-provider            # a folder, or a git URL holding adapter.json at its root
+dray plugin add ./my-provider            # a folder, or a git URL holding plugin.json at its root
 dray sandbox connect myprovider --key-file "$file" # the key, from `dray secret request`
-dray sandbox adapter ls
-dray sandbox adapter rm myprovider                # disconnect it first
+dray plugin ls
+dray plugin rm myprovider                # disconnect it first
 ```
 
-`add` copies the folder into the server's config dir (`sandbox-adapters/<id>/`; `~/.dray` on a release), so edit your copy and `add` again to update it. Adding one with an id already installed replaces it.
+`add` copies the folder into the server's config dir (`plugins/<id>/`; `~/.dray` on a release), so edit your copy and `add` again to update it. Adding one with an id already installed replaces it.
 
 ## The manifest
 
@@ -31,7 +31,7 @@ dray sandbox adapter rm myprovider                # disconnect it first
   "id": "myprovider",
   "name": "My Provider",
   "version": "1.0.0",
-  "run": ["node", "adapter.mjs"],
+  "run": ["node", "plugin.mjs"],
   "keyUrl": "https://myprovider.dev/settings/api-keys",
   "image": "ubuntu-24.04",
   "sizes": [
@@ -49,7 +49,7 @@ dray sandbox adapter rm myprovider                # disconnect it first
 | `kind` | `sandbox`. Other kinds (issue trackers) will share this envelope later. |
 | `id` | 2–32 lowercase letters and digits, starting with a letter. No `-`. Not a built-in's (`boat`, `instabox`, `agent37`, `e2b`) or `cloud`, `here`, `local`. |
 | `name` | What Settings shows, up to 40 characters. |
-| `run` | The command line, run in the adapter's folder. A first word with a `/` is a file in the folder (`./adapter`); otherwise it is looked up on `PATH` (`node`, `python3`, `bash`). |
+| `run` | The command line, run in the plugin's folder. A first word with a `/` is a file in the folder (`./plugin`); otherwise it is looked up on `PATH` (`node`, `python3`, `bash`). |
 | `keyUrl` | Optional. Where the reader makes an API key; Connect opens it. |
 | `image` | The provider's stock Linux image or template. Dray installs itself on it once and saves that as a snapshot named `dray-image` (or on every box, without `snapshot`). Debian or Ubuntu with `sudo`, `curl` and `bash`. |
 | `sizes` | Every size the provider has, smallest first, by its own id. `--size 4cpu-8gb` picks by vCPUs and memory. |
@@ -98,7 +98,7 @@ Each command has a deadline: reads (`whoami`, `get`, `sizes`, `snapshot_get`, `k
 | `resume` | `{"id"}` | `{}` | Starts a stopped box. One already running is not an error. |
 | `delete` | `{"id"}` | `{}` | Deletes it for good. Already gone is `not_found`. A refusal the provider lifts on its own, such as a snapshot still uploading, is waited out here: Dray tries a few times over 20 seconds, then leaves the box. |
 
-**Secrets go through `exec`**: a serve token, an agent's API key, a base's env values. Where the provider records commands (argv, env or output) for others to read, don't pass `script` or `env` that way: upload them as a file only the box's user can read, run the file, and delete it, as [cubicle/adapter.mjs](sandbox-adapters/cubicle/adapter.mjs) does.
+**Secrets go through `exec`**: a serve token, an agent's API key, a base's env values. Where the provider records commands (argv, env or output) for others to read, don't pass `script` or `env` that way: upload them as a file only the box's user can read, run the file, and delete it, as [cubicle/plugin.mjs](sandbox-plugins/cubicle/plugin.mjs) does.
 
 ### Optional commands
 
@@ -134,17 +134,17 @@ Run each command by hand before adding it:
 ```bash
 cd my-provider
 key=$(cat "$file")  # the key from `dray secret request`
-ask() { printf '{"protocol":1,"command":"%s","key":"%s","args":%s}\n' "$1" "$key" "$2" | node adapter.mjs; }
+ask() { printf '{"protocol":1,"command":"%s","key":"%s","args":%s}\n' "$1" "$key" "$2" | node plugin.mjs; }
 ask whoami '{}'
-ask create '{"name":"adapter test","size":"small","from":{"image":"ubuntu-24.04"}}'
+ask create '{"name":"plugin test","size":"small","from":{"image":"ubuntu-24.04"}}'
 ask get '{"id":"<id>"}'
 ask exec '{"id":"<id>","script":"echo \"$A\"; exit 3","env":{"A":"it works"},"timeout":30}'
 ask stop '{"id":"<id>"}'; ask resume '{"id":"<id>"}'
 ask delete '{"id":"<id>"}'
 ```
 
-Expect `{"ok":{"exit":3,"stdout":"it works\n"}}` from the `exec`. Then `dray sandbox adapter add`, `dray sandbox connect`, and in Settings › Sandboxes sign in and build a base: that runs every command it declares. **Delete every box you make while testing**; a box left running bills the reader.
+Expect `{"ok":{"exit":3,"stdout":"it works\n"}}` from the `exec`. Then `dray plugin add`, `dray sandbox connect`, and in Settings › Sandboxes sign in and build a base: that runs every command it declares. **Delete every box you make while testing**; a box left running bills the reader.
 
 ## Dray's side
 
-[adapter.rs](../src-tauri/src/byo_boat/adapter.rs) loads each folder, checks its manifest, runs commands and reads the answers; it answers [`Conn`](../src-tauri/src/byo_boat/sandbox.rs)'s calls as each built-in provider's module does, so nothing in [byo_boat.rs](../src-tauri/src/byo_boat/byo_boat.rs) knows an adapter from a built-in. `Provider::Adapter` carries the id, and is spelled on the wire as the id alone. An adapter's id that isn't installed still parses (a machine's mark outlives its adapter), so its calls say it isn't installed rather than reading as Boat's. Analytics names every adapter `adapter`, never its id. The app lists each server's adapters (`sandbox_adapters`) and keeps an adapter's key on a server that has it installed. The contract test runs a fake adapter ([fake_adapter.py](../src-tauri/src/byo_boat/fake_adapter.py)) through the seam, once with every optional command and once with none.
+[plugin.rs](../src-tauri/src/byo_boat/plugin.rs) loads each folder, checks its manifest, runs commands and reads the answers; it answers [`Conn`](../src-tauri/src/byo_boat/sandbox.rs)'s calls as each built-in provider's module does, so nothing in [byo_boat.rs](../src-tauri/src/byo_boat/byo_boat.rs) knows a plugin from a built-in. `Provider::Plugin` carries the id, and is spelled on the wire as the id alone. A plugin's id that isn't installed still parses (a machine's mark outlives its plugin), so its calls say it isn't installed rather than reading as Boat's. Analytics names every plugin `plugin`, never its id. The app lists each server's plugins (`sandbox_plugins`) and keeps a plugin's key on a server that has it installed. The contract test runs a fake plugin ([fake_plugin.py](../src-tauri/src/byo_boat/fake_plugin.py)) through the seam, once with every optional command and once with none.

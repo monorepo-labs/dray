@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpFromLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Eye, EyeOff, Lock, Minimize2, MoreHorizontal, Plus, Repeat, Search, Trash2 } from "lucide-react";
+import { ArrowUpFromLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Eye, EyeOff, Lock, Minimize2, MoreHorizontal, Plug, Plus, Repeat, Search, Trash2 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
@@ -31,7 +31,7 @@ import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
 import {
-  adapterOf,
+  pluginOf,
   providerLabel,
   providerOf,
   useSandboxProviders,
@@ -88,6 +88,36 @@ function useSandbox() {
   const id = useContext(SandboxContext);
   const provider = providerOf(id);
   return { id, provider, api: sandboxApi(id), label: providerLabel(provider) };
+}
+
+/// What Copy prompt puts on the clipboard: a brief for the reader's own AI to
+/// write, test and add a plugin for a provider Dray has none for (#2247).
+const PLUGIN_PROMPT = `Build a Dray sandbox plugin for <my sandbox provider>.
+
+Follow https://www.drayhq.com/docs/plugins/sandboxes, with Cubicle's plugin there as the example.
+
+Test it against the provider's real API, then add it to Dray with \`dray plugin add <plugin folder>\`.`;
+
+/// The Add sandbox menu's first row. The row itself copies, and stays open to
+/// say so: a separate button inside a menu is one the arrow keys never reach.
+function PluginPromptItem() {
+  const [copied, copy] = useCopied();
+  return (
+    <DropdownMenuItem
+      className="gap-2 whitespace-nowrap text-ui [&>svg]:size-3.5"
+      onSelect={(e) => {
+        e.preventDefault();
+        void copy(PLUGIN_PROMPT);
+      }}
+    >
+      <Plug />
+      Plug in any sandbox
+      <span className="ml-auto flex items-center gap-1 pl-4 text-muted-foreground [&>svg]:size-3.5">
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied" : "Copy prompt"}
+      </span>
+    </DropdownMenuItem>
+  );
 }
 
 /// Where a repo's base is edited or watched: on which account, and which repo.
@@ -155,7 +185,9 @@ export default function SandboxesSettings({
                 Add sandbox
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
+            <DropdownMenuContent align="end" className="w-auto min-w-44">
+              <PluginPromptItem />
+              <DropdownMenuSeparator />
               {providers.map((p) => (
                 <DropdownMenuItem key={p} className="gap-2 text-ui [&>svg]:size-3.5" onSelect={() => setAdding(p)}>
                   <SandboxIcon provider={p} />
@@ -809,7 +841,7 @@ function UpdateChip({ label, onClick }: { label: string; onClick: () => void }) 
 /// since calls took an account.
 const since = (id: SandboxId) => (id === "boat" ? SINCE.boat : id.includes("-") ? SINCE.sandboxAccounts : SINCE.sandboxes);
 
-/// Where each provider makes an API key: an adapter's says in its manifest,
+/// Where each provider makes an API key: a plugin's says in its manifest,
 /// or nowhere.
 const KEYS: Record<string, string> = {
   boat: "https://boat.dev/dashboard?tab=api-keys",
@@ -818,7 +850,7 @@ const KEYS: Record<string, string> = {
   e2b: "https://e2b.dev/dashboard?tab=keys",
 };
 
-const keyPage = (p: SandboxProvider): string | null => KEYS[p] ?? adapterOf(p)?.keyUrl ?? null;
+const keyPage = (p: SandboxProvider): string | null => KEYS[p] ?? pluginOf(p)?.keyUrl ?? null;
 
 /// Connecting a provider: open it to make a key, or paste one, kept on the server
 /// picked — This Mac, or one a bot lives on.
@@ -838,8 +870,8 @@ function ConnectDialog({
   add?: boolean;
 }) {
   const { id: account, provider, api, label } = useSandbox();
-  // An adapter is a server's own, so its key goes on a server holding it.
-  const holding = adapterOf(provider)?.servers;
+  // A plugin is a server's own, so its key goes on a server holding it.
+  const holding = pluginOf(provider)?.servers;
   const servers = useServers().filter((s) => !s.cloud && !s.via && s.status === "connected" && (!holding || holding.includes(s.id)));
   const page = keyPage(provider);
   const first = page ? "choose" : "key";
