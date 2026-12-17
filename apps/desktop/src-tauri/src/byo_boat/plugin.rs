@@ -106,7 +106,7 @@ pub struct SandboxPlugin {
     pub key_url: Option<String>,
     pub version: Option<String>,
     pub commands: Vec<String>,
-    /// The marketplace commit it was installed from, which Settings › Plugins
+    /// The marketplace commit it was installed from, which Settings › Sandboxes
     /// compares with the listing's to offer an update.
     pub listed: Option<String>,
 }

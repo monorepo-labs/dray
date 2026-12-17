@@ -2053,7 +2053,7 @@ behavior: PermissionBehavior, };
 export type PermissionOptionKind = "once" | "always_rule" | "always_directory" | "switch_mode" | "deny";
 
 /**
- * One plugin in the marketplace, as Settings › Plugins draws it.
+ * One plugin in the marketplace, as Settings draws it on its kind's page.
  */
 export type PluginListing = { 
 /**
@@ -2595,7 +2595,7 @@ id: string, provider: Provider, account: BoatAccount, };
  */
 export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, 
 /**
- * The marketplace commit it was installed from, which Settings › Plugins
+ * The marketplace commit it was installed from, which Settings › Sandboxes
  * compares with the listing's to offer an update.
  */
 listed: string | null, };

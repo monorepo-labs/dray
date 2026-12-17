@@ -28,7 +28,7 @@ export default async function Plugins() {
           <div className="lg:ml-[102px] lg:max-w-[756px]">
             <h1 className={H1}>Plugins</h1>
             <p className={`mt-4 leading-6 tracking-[-0.01em] ${LEDE}`}>
-              Install one from Settings › Plugins, or copy its command.
+              Install one from its page in Settings, Sandboxes for a sandbox, or copy its command.
             </p>
           </div>
           <div className="mt-16 grid gap-[2px] sm:grid-cols-2 lg:grid-cols-3">

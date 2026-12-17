@@ -18,7 +18,7 @@ const INDEX: &str = "https://monorepo-labs.github.io/dray-plugins/index.json";
 const FRESH: Duration = Duration::from_secs(5 * 60);
 const ICON_MAX: usize = 100 * 1024;
 
-/// One plugin in the marketplace, as Settings › Plugins draws it.
+/// One plugin in the marketplace, as Settings draws it on its kind's page.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]

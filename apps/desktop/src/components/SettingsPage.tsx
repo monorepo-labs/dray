@@ -45,7 +45,6 @@ import {
   PaletteIcon,
   PanelSideIcon,
   PlayIcon,
-  PluginIcon,
   PointerIcon,
   PromptIcon,
   RefreshIcon,
@@ -98,7 +97,6 @@ import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
 import { SettingsHeaderSlot, SettingsOwnTitle } from "@/components/settings/headerAction";
 import ProjectsSettings from "@/components/settings/ProjectsSettings";
-import PluginsSettings from "@/components/settings/PluginsSettings";
 import SandboxesSettings from "@/components/settings/SandboxesSettings";
 import type { BaseFix } from "@/lib/baseFix";
 import ServersSettings from "@/components/settings/ServersSettings";
@@ -293,7 +291,6 @@ export default function SettingsPage({
         ),
         servers: <ServersSettings />,
         sandboxes: <SandboxesSettings projects={projects} channel={updateChannel} onFix={onFixBaseApp} />,
-        plugins: <PluginsSettings onConnect={() => goTo("sandboxes")} />,
         projects: <ProjectsSettings projects={projects} onSetRunsOn={onSetProjectRunsOn} />,
         accounts: <AccountsSettings cwd={cwd} />,
         // Cloud is for bots alone while Cloud for tasks is on hold (#1862).
@@ -1839,7 +1836,6 @@ const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }
   spaces: { label: "Spaces", Icon: SpacesIcon },
   servers: { label: "Servers", Icon: ServersIcon },
   sandboxes: { label: "Sandboxes", Icon: BoatIcon },
-  plugins: { label: "Plugins", Icon: PluginIcon },
   projects: { label: "Projects", Icon: FolderIcon },
   accounts: { label: "Agents", Icon: AgentsIcon },
   cloud: { label: "Cloud", Icon: CloudIcon },

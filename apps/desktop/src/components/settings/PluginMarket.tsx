@@ -1,14 +1,14 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpRight, Check, ChevronDown, ShieldAlert, Trash2 } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, Search, ShieldAlert, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { CheckIcon, PluginIcon, RefreshIcon } from "@/components/DrayIcons";
-import SettingsHeaderAction from "@/components/settings/headerAction";
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSandboxAccounts, useSandboxPlugins, type InstalledPlugin } from "@/lib/byoBoat";
@@ -17,10 +17,11 @@ import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, type ServerId } from "@/lib/transport";
 import type { PluginListing } from "@/types/events";
 
-/// Settings › Plugins (#2257): the marketplace, read from
-/// monorepo-labs/dray-plugins, and what is installed on one server. A
-/// plugin is a server's own, so the page is about one server at a time.
-export default function PluginsSettings({ onConnect }: { onConnect: () => void }) {
+/// The marketplace on the page for its kind of plugin (#2257), read from
+/// monorepo-labs/dray-plugins: install, update and remove on one server,
+/// the reader's own pick once there are two. Draws nothing until there is a
+/// listing to show.
+export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id: string) => void }) {
   const servers = useServers();
   const options: ServerId[] = [LOCAL, ...servers.filter((s) => s.on && !s.cloud && !s.via && s.status === "connected").map((s) => s.id)];
   const [server, setServer] = useState<ServerId>(LOCAL);
@@ -29,63 +30,67 @@ export default function PluginsSettings({ onConnect }: { onConnect: () => void }
   const plugins = useSandboxPlugins().filter((p) => p.servers.includes(on));
   const connected = new Set(useSandboxAccounts().map((a) => a.provider));
   const [asking, setAsking] = useState<PluginListing | null>(null);
+  const [query, setQuery] = useState("");
 
   useEffect(() => void loadPluginMarket(on), [on]);
 
-  const listed = market.listings ?? [];
-  const elsewhere = plugins.filter((p) => !listed.some((l) => l.name === p.id));
+  const listed = (market.listings ?? []).filter((l) => l.kind === kind);
+  const words = query.trim().toLowerCase();
+  const shown = words
+    ? listed.filter((l) => [l.name, l.title, l.description, l.author].some((f) => f.toLowerCase().includes(words)))
+    : listed;
+  const failed = !market.listings && market.error;
+  if (!listed.length && !failed) return null;
 
   return (
-    <>
-      <SettingsHeaderAction>
-        <div className="flex items-center gap-2">
+    <SettingsSection
+      title="Marketplace"
+      action={
+        <div className="flex items-center gap-1">
+          {listed.length > 0 && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                aria-label="Search plugins"
+                placeholder="Search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="h-7 w-40 pl-7 text-ui"
+              />
+            </div>
+          )}
           {options.length > 1 && <ServerPick value={on} options={options} onPick={setServer} />}
           <Button variant="ghost" size="sm" onClick={() => void openUrl(REGISTRY_URL)}>
             List yours
             <ArrowUpRight />
           </Button>
         </div>
-      </SettingsHeaderAction>
-      {(listed.length > 0 || (!market.listings && (market.loading || market.error))) && (
-        <SettingsSection title="Marketplace">
-          <SettingsCard>
-            {listed.map((l) => (
-              <ListingRow
-                key={l.name}
-                listing={l}
-                server={on}
-                installed={plugins.find((p) => p.id === l.name) ?? null}
-                connected={connected.has(l.name)}
-                onInstall={() => setAsking(l)}
-                onConnect={onConnect}
-              />
-            ))}
-            {!market.listings && market.loading && (
-              <CardRow title="Marketplace" dim>
-                <Spinner />
-              </CardRow>
-            )}
-            {market.error && !market.listings && (
-              <CardRow title="Couldn't load the marketplace" detail={market.error}>
-                <Button size="sm" variant="outline" onClick={() => void loadPluginMarket(on, true)}>
-                  Retry
-                </Button>
-              </CardRow>
-            )}
-          </SettingsCard>
-        </SettingsSection>
-      )}
-      {elsewhere.length > 0 && (
-        <SettingsSection title="Installed from a folder or git">
-          <SettingsCard>
-            {elsewhere.map((p) => (
-              <InstalledRow key={p.id} plugin={p} server={on} connected={connected.has(p.id)} />
-            ))}
-          </SettingsCard>
-        </SettingsSection>
+      }
+    >
+      {(shown.length > 0 || failed) && (
+        <SettingsCard>
+          {shown.map((l) => (
+            <ListingRow
+              key={l.name}
+              listing={l}
+              server={on}
+              installed={plugins.find((p) => p.id === l.name) ?? null}
+              connected={connected.has(l.name)}
+              onInstall={() => setAsking(l)}
+              onConnect={() => onConnect(l.name)}
+            />
+          ))}
+          {failed && (
+            <CardRow title="Couldn't load the marketplace" detail={market.error}>
+              <Button size="sm" variant="outline" onClick={() => void loadPluginMarket(on, true)}>
+                Retry
+              </Button>
+            </CardRow>
+          )}
+        </SettingsCard>
       )}
       {asking && <InstallDialog listing={asking} server={on} onClose={() => setAsking(null)} />}
-    </>
+    </SettingsSection>
   );
 }
 
@@ -175,42 +180,6 @@ function ListingRow({
             <TooltipContent>Installed on {serverName(server)}</TooltipContent>
           </Tooltip>
         </>
-      )}
-    </CardRow>
-  );
-}
-
-/// A plugin installed from a folder or a git URL, which the marketplace
-/// doesn't list: remove is all there is.
-function InstalledRow({ plugin, server, connected }: { plugin: InstalledPlugin; server: ServerId; connected: boolean }) {
-  const [removing, setRemoving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <CardRow
-      icon={
-        <IconTile>
-          <PluginIcon />
-        </IconTile>
-      }
-      title={plugin.name}
-      detail={plugin.version ?? undefined}
-      below={error && <span className="text-destructive">{error}</span>}
-    >
-      {removing ? (
-        <ConfirmOrKeep
-          size="sm"
-          confirmLabel={`Remove ${plugin.name}`}
-          keepLabel={`Keep ${plugin.name}`}
-          onConfirm={() => {
-            setRemoving(false);
-            removePlugin(plugin.id, server).catch((e) => setError(String(e)));
-          }}
-          onKeep={() => setRemoving(false)}
-        />
-      ) : (
-        <IconButton tip={connected ? "Remove (disconnect it first)" : "Remove"} onClick={() => setRemoving(true)}>
-          <Trash2 />
-        </IconButton>
       )}
     </CardRow>
   );

@@ -9,6 +9,7 @@ import SandboxIcon from "@/components/SandboxIcon";
 import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
 import { AppRow, Field, Heading, MachineSizeRow, MASK, PasteEnv } from "@/components/settings/CloudSettings";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import { PluginMarket } from "@/components/settings/PluginMarket";
 import { keyReady, NO_KEY, SignInChoice, useSignInChoices, type KeyPick } from "@/components/settings/SignInMethod";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
@@ -246,6 +247,7 @@ export default function SandboxesSettings({
           </SettingsCard>
         </SettingsSection>
       )}
+      <PluginMarket kind="sandbox" onConnect={setAdding} />
       {adding && (
         <SandboxContext.Provider value={adding}>
           <ConnectDialog
