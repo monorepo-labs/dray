@@ -254,12 +254,13 @@ struct BotAttachments: View {
 }
 
 /// AVKit's own full screen player over whatever is up, closed by its X: the transcript's full screen.
+/// It takes the chat's player where the chat holds this video, rather than fetching it again from the start.
 @MainActor func playFullScreen(_ url: URL) {
     let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
     guard var top = scene?.keyWindow?.rootViewController else { return }
     while let next = top.presentedViewController { top = next }
     let controller = AVPlayerViewController()
-    controller.player = AVPlayer(url: url)
+    controller.player = heldPlayers.object(forKey: url.absoluteString as NSString) ?? AVPlayer(url: url)
     controller.modalPresentationStyle = .fullScreen
     top.present(controller, animated: true) { controller.player?.play() }
 }
