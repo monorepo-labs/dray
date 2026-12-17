@@ -80,6 +80,11 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
     fun start() {
         scope.launch {
             val key = task.start()
+            if (key == null && task.harness.startsWith("acp:")) server?.let { s ->
+                acpSignInAgain(s, task.harness)
+                task.forget(task.harness)
+                task.load()
+            }
             if (key != null) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 started(key)
@@ -95,7 +100,14 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
         start = ::start,
         picks = { edit ->
             // Open while any machine is up: a draft pinned to one that went down still needs a way to move elsewhere.
-            Picks(task, server?.let { store.name(it) }, edit) { if (task.connected.isNotEmpty()) picking = true }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Dray.Space.s)) {
+                AttachHeld(task)
+                acpSignInDue(server, task.harness, task.available)?.let { agent ->
+                    // Read again once acted on: a sign-in brings the agent's models with it.
+                    AcpSignInCard(server!!, agent) { task.forget(agent.harness); scope.launch { task.load() } }
+                }
+                Picks(task, server?.let { store.name(it) }, edit) { if (task.connected.isNotEmpty()) picking = true }
+            }
         },
         // Dim while nothing is connected: the screen above says why.
         modifier = modifier.alpha(if (server == null) 0.3f else 1f),

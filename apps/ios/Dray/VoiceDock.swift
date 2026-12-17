@@ -246,7 +246,7 @@ struct VoiceDock: View {
 
     /// The machine pick, or the sandbox a task here starts on and how far its machine has got.
     private var whereLabel: String {
-        let sandbox = task.sandbox.map(Sandbox.label)
+        let sandbox = task.sandbox.map(task.sandboxes.label)
         switch task.placing {
         case .starting?: return "Starting \(sandbox ?? "")".trimmingCharacters(in: .whitespaces)
         case .cloning?: return "Cloning"

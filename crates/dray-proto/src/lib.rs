@@ -448,6 +448,9 @@ pub enum PluginRequest {
     /// The plugins installed on the server.
     List,
     Remove { id: String },
+    /// A marketplace listing (#2257), read fresh: who made it and where it
+    /// comes from, which `add` shows before installing it.
+    Listing { name: String },
 }
 
 /// What `dray sandbox base set` changes; anything `None` stays.

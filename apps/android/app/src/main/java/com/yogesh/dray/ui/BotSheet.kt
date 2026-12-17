@@ -128,7 +128,9 @@ fun BotSheet(editing: Pair<String, Bot>?, close: () -> Unit, started: (SessionKe
     // The agents up on the bot's machine, then the picked one's models, each read checked against the pick it was for.
     LaunchedEffect(target) {
         target ?: return@LaunchedEffect
-        agents = runCatching { store.call(target, "agent_availability").arr }.getOrDefault(emptyList()).mapNotNull {
+        val read = runCatching { store.call(target, "agent_availability").arr }.getOrDefault(emptyList())
+        Picks.learn(read.mapNotNull { com.yogesh.dray.wire.decodeOrNull<com.yogesh.dray.model.AgentAvailability>(it) })
+        agents = read.mapNotNull {
             Agent(it["harness"].str ?: return@mapNotNull null, it["label"].str ?: "", it["available"].bool ?: false)
         }
         if (agents.none { it.harness == harness && it.available }) agents.firstOrNull { it.available }?.let { harness = it.harness; modelId = "" }
@@ -245,7 +247,7 @@ fun BotSheet(editing: Pair<String, Bot>?, close: () -> Unit, started: (SessionKe
                 }
                 val shown = if (allModels) models else models.filter { it.secondary != true || it.id == modelId }
                 BotPickRow("Model", note = pickNote(editing, chatOf, harness, modelId)) {
-                    if (Picks.defaultModel[harness] == "") BotPickChip("Default", modelId.isEmpty()) { modelId = "" }
+                    if (Picks.offersDefault(harness)) BotPickChip("Default", modelId.isEmpty()) { modelId = "" }
                     for (m in shown) BotPickChip(m.label, m.id == modelId) { modelId = m.id; effort = null }
                     if (!allModels && models.any { it.secondary == true }) BotPickChip("More models", false) { allModels = true }
                 }

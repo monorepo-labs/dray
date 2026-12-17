@@ -9,7 +9,7 @@ import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
 import { nameProviders, remoteServers, serverConnected, subscribeServers } from "@/lib/servers";
 import { invokeNewer, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
-import { invoke, LOCAL, type ServerId } from "@/lib/transport";
+import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import type {
   AutoRebuild,
   BoatAccount,
@@ -47,7 +47,9 @@ export const providerLabel = (p: SandboxProvider): string => LABELS[p] ?? plugin
 
 /// An installed plugin, and the servers holding it: a plugin is a
 /// server's own, so its key can be kept only on one of those.
-export type InstalledPlugin = SandboxPlugin & { servers: ServerId[] };
+/// A plugin by id across servers, with each server's own copy, since two
+/// servers can hold different commits of it.
+export type InstalledPlugin = SandboxPlugin & { servers: ServerId[]; copies: Partial<Record<ServerId, SandboxPlugin>> };
 
 let plugins: InstalledPlugin[] = [];
 
@@ -146,12 +148,18 @@ async function findSandboxes(): Promise<ConnectedSandbox[]> {
   candidates.forEach((server, i) => {
     for (const a of installed[i]) {
       const had = byId.get(a.id);
-      byId.set(a.id, had ? { ...had, servers: [...had.servers, server] } : { ...a, servers: [server] });
+      byId.set(
+        a.id,
+        had
+          ? { ...had, servers: [...had.servers, server], copies: { ...had.copies, [server]: a } }
+          : { ...a, servers: [server], copies: { [server]: a } },
+      );
     }
   });
   plugins = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
   providers = [...PROVIDERS, ...plugins.map((a) => a.id)];
   nameProviders(Object.fromEntries(plugins.map((a) => [a.id, a.name])));
+  heldOn = Object.fromEntries(candidates.map((server, i) => [server, [...new Set(held[i].map((a) => a.provider))]]));
   const found = new Map<SandboxId, ConnectedSandbox>();
   candidates.forEach((key, i) => {
     for (const a of held[i]) {
@@ -229,6 +237,8 @@ function subscribe(listener: () => void): () => void {
     };
     subscribeServers(ask);
     ask();
+    // `dray plugin add` and `rm` change a server's plugins behind the app.
+    void listen("plugins_changed", () => void refreshSandboxes()).catch(() => {});
   }
   return changed.subscribe(listener);
 }
@@ -249,6 +259,15 @@ export function useSandboxesRead(): boolean {
 /// The built-in providers and every plugin a server here has installed.
 export function useSandboxProviders(): SandboxProvider[] {
   return useSyncExternalStore(subscribe, () => providers);
+}
+
+let heldOn: Partial<Record<ServerId, SandboxProvider[]>> = {};
+const NO_PROVIDERS: SandboxProvider[] = [];
+
+/// The providers `server` itself holds a key for, never another server's,
+/// for a page about one server's plugins.
+export function useProvidersOn(server: ServerId): SandboxProvider[] {
+  return useSyncExternalStore(subscribe, () => heldOn[server] ?? NO_PROVIDERS);
 }
 
 export function useSandboxPlugins(): InstalledPlugin[] {

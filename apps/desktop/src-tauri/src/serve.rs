@@ -2792,6 +2792,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_account(provider: Option<String>) => ok(crate::byo_boat::boat_account(provider).await);
         sandbox_accounts() => ok(crate::byo_boat::sandbox_accounts().await);
         sandbox_plugins() => ok(crate::byo_boat::sandbox_plugins().await);
+        plugin_listings(fresh: bool) => crate::byo_boat::plugin_listings(fresh).await;
+        plugin_add(source: String) => crate::byo_boat::plugin_add(source).await;
+        plugin_remove(id: String) => crate::byo_boat::plugin_remove(id).await;
         boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
         sandbox_add(key: String, provider: String) => crate::byo_boat::sandbox_add(key, provider).await;
         boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;

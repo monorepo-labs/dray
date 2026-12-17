@@ -803,11 +803,13 @@ pub fn child_path(extra: Vec<PathBuf>) -> String {
     with_dirs(&inherited, dirs)
 }
 
-/// `inherited` with each of `extra` appended once, in order.
+/// `inherited` with each of `extra` appended, every dir once, in order. A
+/// repeat in `inherited` goes too: a shell profile sourced twice doubles the
+/// server's own `PATH`, and only the first copy is ever searched.
 fn with_dirs(inherited: &std::ffi::OsStr, extra: Vec<PathBuf>) -> String {
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(inherited).collect();
+    let mut dirs: Vec<PathBuf> = Vec::new();
 
-    for dir in extra {
+    for dir in std::env::split_paths(inherited).chain(extra) {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -1137,7 +1139,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_resolved_bin_dir_comes_after_inherited_and_before_known() {
-        let launchd = std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin");
+        let launchd = std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin:/usr/bin");
         let nvm_bin = PathBuf::from("/home/u/.nvm/versions/node/v25.2.1/bin");
         let volta = PathBuf::from("/home/u/.volta/bin");
 
