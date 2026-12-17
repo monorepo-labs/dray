@@ -566,7 +566,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 if let bot, composer.voiceOn { composer.voice.arm(key, bot) }
                 if await composer.send(flashing: false) {
                     // A bot's face stays up, small, through its turn and its spoken reply; anyone else's send closes.
-                    guard bot != nil, composer.voice.waitingKey != nil || composer.voice.state != .idle else { return composer.hide() }
+                    // With bubbles on, the face in the reply's bubble group does the talking instead.
+                    guard bot != nil, !composer.bubblesOn, composer.voice.waitingKey != nil || composer.voice.state != .idle else { return composer.hide() }
                     voiceOpened = true
                 } else {
                     // A failed send's draft and notice come back on the panel, the one time it shows.
@@ -587,10 +588,11 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 
     /// A reply read aloud puts the panel up on its bot, drawn as recording is, and
-    /// takes it down after. Never key: it lands while the reader works elsewhere.
+    /// takes it down after; with bubbles on, the face by its bubble talks instead.
+    /// Never key: it lands while the reader works elsewhere.
     private func voiceChanged() {
         guard let composer, let panel else { return }
-        if composer.voice.state != .idle, let key = composer.voice.key {
+        if composer.voice.state != .idle, let key = composer.voice.key, !composer.bubblesOn {
             // The next reply in the queue is another bot's: its face takes over, unless the reader is talking.
             if composer.shown, voiceOpened, !composer.holding, composer.dictation == .idle, composer.key != key {
                 composer.target = .session(key)

@@ -122,7 +122,7 @@ import SwiftUI
 struct BubblesView: View {
     @Bindable var composer: Composer
     var bubbles: Bubbles { composer.bubbles }
-    static let face: CGFloat = 64
+    static let face: CGFloat = 56
     static let gutter: CGFloat = 8
 
     /// Groups grow away from the island: down from the notch, up from above the Dock.
@@ -135,15 +135,25 @@ struct BubblesView: View {
         return island + (composer.placement == .notch ? 8 : 20)
     }
 
+    /// This bot's reply is being read aloud now.
+    private func speaking(_ m: Bubbles.Message) -> Bool {
+        composer.voice.state == .speaking && !composer.voice.paused && composer.voice.bot?.id == m.bot.id && composer.voice.key?.server == m.key.server
+    }
+
     var body: some View {
         let groups = bubbles.shown
         VStack(alignment: .leading, spacing: 14) {
             ForEach(upward ? groups.reversed() : groups, id: \.first!.bot.id) { group in
-                HStack(alignment: .top, spacing: Self.gutter) {
-                    BotFace(bot: group[0].bot, size: Self.face)
+                let talking = speaking(group[0])
+                HStack(alignment: .firstBubble, spacing: Self.gutter) {
+                    // The face the island draws while it talks, so a reply read aloud moves it here.
+                    ListeningFace(bot: group[0].bot, size: Self.face,
+                                  level: talking ? composer.voice.level : 0, state: talking ? .recording : .idle)
+                        .alignmentGuide(.firstBubble) { $0[VerticalAlignment.center] }
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(group) { m in
                             Bubble(text: m.text)
+                                .modifier(FirstBubbleGuide(on: m.id == group[0].id))
                                 .offset(x: bubbles.offsets[m.id] ?? 0)
                                 .opacity(1 - min(abs(bubbles.offsets[m.id] ?? 0) / 400, 0.6))
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bubbles.frames[m.id] = $0 }
@@ -152,6 +162,8 @@ struct BubblesView: View {
                                 // Its clock starts once it is on screen, not while it waited for room.
                                 .task(id: m.id) {
                                     try? await Task.sleep(for: m.lasts)
+                                    // Never gone while it is still being read out.
+                                    while speaking(m), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
                                     withAnimation(.easeOut(duration: 0.4)) { bubbles.clear(m.id) }
                                 }
                                 .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
@@ -192,5 +204,21 @@ private struct Bubble: View {
                     .shadow(color: .black.opacity(0.3), radius: 10, y: 3)
             }
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+private extension VerticalAlignment {
+    /// A bot's face and its first bubble, centre to centre.
+    enum FirstBubble: AlignmentID {
+        static func defaultValue(in d: ViewDimensions) -> CGFloat { d[.top] }
+    }
+    static let firstBubble = VerticalAlignment(FirstBubble.self)
+}
+
+/// Only the group's first bubble names the line its face centres on.
+private struct FirstBubbleGuide: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.alignmentGuide(.firstBubble) { $0[VerticalAlignment.center] } } else { content }
     }
 }
