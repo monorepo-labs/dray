@@ -69,6 +69,54 @@ signsInElsewhere: boolean, };
 export type AccountState = "logged_in" | "logged_out" | "unknown";
 
 /**
+ * One added agent, as the list file holds it.
+ */
+export type AcpAgent = { 
+/**
+ * `[a-z0-9._-]`, the part after `acp:` in the harness's wire name.
+ */
+id: string, label: string, 
+/**
+ * The program: an absolute path for one Dray installed, a name looked up
+ * on `PATH` for one the reader typed.
+ */
+command: string, args: Array<string>, 
+/**
+ * `NAME=value` words typed ahead of a custom command.
+ */
+env: { [key in string]: string }, 
+/**
+ * The registry's version, `None` for a custom command.
+ */
+version: string | null, 
+/**
+ * Whether it came from the registry, which is what Remove also uninstalls.
+ */
+fromRegistry: boolean, 
+/**
+ * The registry's icon, kept inline as a `data:` URL so it draws offline
+ * and on any client.
+ */
+icon: string | null, };
+
+/**
+ * What the app draws for an agent added over ACP.
+ */
+export type AcpInfo = { 
+/**
+ * The registry's icon as a `data:` URL.
+ */
+icon: string | null, 
+/**
+ * The command a custom agent runs, as typed.
+ */
+command: string | null, version: string | null, 
+/**
+ * The stances it can honour, read off the modes it offers.
+ */
+stances: Array<ApprovalPolicy>, };
+
+/**
  * One harness's whole answer: can it run here, who is it, and what may be added.
  */
 export type AgentAccounts = { harness: Harness, label: string, 
@@ -119,7 +167,11 @@ loginCommand: string,
  * What is left to do once `login_command` has run, for a harness whose
  * command is not the whole cure. `None` for the two whose command is.
  */
-loginHint: string | null, };
+loginHint: string | null, 
+/**
+ * Set for an agent added over ACP, `None` for a built-in.
+ */
+acp: AcpInfo | null, };
 
 /**
  * One agent's answer. `update` is `None` where it is current or not installed.
@@ -1350,7 +1402,7 @@ path: string | null, };
  *
  * [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
  */
-export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity";
+export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
 
@@ -2462,6 +2514,11 @@ issues: Array<IssueRef>,
  * it back, as its logged event draws nothing either.
  */
 hidden?: boolean, };
+
+/**
+ * A registry row as Add agent draws it.
+ */
+export type RegistryAgent = { id: string, label: string, version: string, icon: string | null, };
 
 /**
  * What the This Mac row draws. No token: it is asked for on Copy, and never

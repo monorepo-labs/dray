@@ -20,6 +20,7 @@ import {
 import { DownloadIcon, KeyIcon, UserIcon } from "@/components/DrayIcons";
 
 import AgentIcon from "@/components/AgentIcon";
+import { AcpAgentSections, AddAcpAgent } from "@/components/settings/AcpAgents";
 import GitHubIcon from "@/components/GitHubIcon";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
@@ -557,6 +558,7 @@ export default function AccountsSettings({
   const [confirming, setConfirming] = useState<string | null>(null);
 
   const agent = agents?.find((a) => a.harness === signingIn?.harness) ?? null;
+  const [acpError, setAcpError] = useState<string | null>(null);
   const enabledAgents = useEnabledAgents();
   const { auto: autoUpdate } = useAgentUpdates();
   const formOpen = signingIn !== null;
@@ -616,6 +618,7 @@ export default function AccountsSettings({
               }}
             />
           )}
+          {!only && <AddAcpAgent server={server} onError={setAcpError} />}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -649,6 +652,7 @@ export default function AccountsSettings({
       {!signingIn && !only && <BotAutoMerge />}
 
       {!away && error && <p className="px-1 text-ui text-destructive">{error}</p>}
+      {!signingIn && acpError && <p className="px-1 text-ui text-destructive">{acpError}</p>}
       {wake.error && <p className="px-1 text-ui text-destructive">{wake.error}</p>}
 
       {away ? (
@@ -689,7 +693,7 @@ export default function AccountsSettings({
         />
       ) : (
         agents.filter((agent) => !only || agent.installed).map((agent) => {
-          const on = only !== undefined || enabledAgents.includes(agent.harness);
+          const on = only !== undefined || (enabledAgents as Harness[]).includes(agent.harness);
           // pi's rows are the providers it is *configured* for, and its own
           // list is a seed rather than a catalogue — a name this build never
           // heard of is still one `pi auth check` can answer for, so there is
@@ -812,6 +816,8 @@ export default function AccountsSettings({
           );
         })
       )}
+
+      {!signingIn && !away && !only && <AcpAgentSections server={server} onError={setAcpError} />}
 
       {!signingIn && !away && (only ? github.account || github.error : github.account !== null || github.error) && (
         <SettingsSection icon={<GitHubIcon />} title="GitHub">

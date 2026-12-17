@@ -1113,7 +1113,7 @@ class Store(private val context: Context) {
     private suspend fun switchAgent(
         c: Connection, key: SessionKey, item: SessionItem, harness: String, model: String, effort: String?, stance: String?, fast: Boolean?,
     ) {
-        val name = Picks.agentLabels[harness] ?: harness
+        val name = Picks.label(harness)
         // The switch stops the agent, which would cut its turn off.
         if (item.busy) throw DrayError("Wait for this turn to finish before switching to $name.")
         try {

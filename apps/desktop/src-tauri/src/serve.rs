@@ -2637,7 +2637,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         get_session_since(session_id: String, after: Vec<String>) => store::get_session_since(&session_id, after).await;
 
         // Agents and models.
-        agent_availability() => ok(crate::agent_availability().await);
+        agent_availability() => ok(crate::agent_availability(sink).await);
         list_models(harness: Option<Harness>) => ok(crate::list_models(sink, harness).await);
         refresh_models() => ok(crate::refresh_models().await);
         set_fx_provider(provider: String) => crate::set_fx_provider(provider).await;
@@ -2654,6 +2654,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         update_agent(harness: Harness) => crate::agent_updates::update_agent(harness).await;
         install_agent(harness: Harness) => crate::agent_updates::install_agent(harness).await;
         recheck_agent(harness: Harness) => ok(crate::agent_updates::recheck_agent(harness).await);
+        acp_registry() => crate::acp_registry().await;
+        acp_agent_add(id: String) => crate::acp_agent_add(sink, id).await;
+        acp_agent_add_custom(command: String) => crate::acp_agent_add_custom(sink, command).await;
+        acp_agent_remove(id: String) => crate::acp_agent_remove(sink, id).await;
 
         // Projects and settings.
         list_projects() => crate::projects::list_projects().await;

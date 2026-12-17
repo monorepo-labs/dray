@@ -40,7 +40,7 @@ import { isWindowFocused, onFocusChange } from "@/lib/focus";
 import { setShownChats, viewedElsewhere } from "@/lib/presence";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
-import { AGENT_LABELS, DEFAULT_MODEL_FOR, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
+import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
@@ -991,7 +991,7 @@ const handleSendMsg = async (
   const moving = !!selected && harness !== recorded;
   const switching = moving && isBotPath(selected.cwd);
   if (moving && statusOf(selected.sessionId) === "in_progress") {
-    setError(`Wait for this turn to finish before switching to ${AGENT_LABELS[harness]}.`);
+    setError(`Wait for this turn to finish before switching to ${agentLabel(harness)}.`);
     return false;
   }
   if (switching) unsentPicks.current.delete(selected.sessionId);
@@ -1601,7 +1601,7 @@ const restoreSessionControls = (
   // own harness, since a model belongs to exactly one — and for a harness that
   // names no default the sentinel stands, which is what the picker reads as
   // "not chosen yet".
-  const restored = isUnsetModel(item.model) ? DEFAULT_MODEL_FOR[item.harness] : item.model;
+  const restored = isUnsetModel(item.model) ? defaultModelFor(item.harness) : item.model;
   setModelId(restored);
   // The index stores one model/effort pair, so it can only seed that model's
   // entry; the rest comes from the reader's defaults. Rebuilt from prefs rather

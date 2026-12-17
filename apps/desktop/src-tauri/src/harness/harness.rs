@@ -28,6 +28,9 @@ pub mod rpc;
 
 pub mod acp;
 
+#[path = "acp_agent/acp_agent.rs"]
+pub mod acp_agent;
+
 pub mod warm;
 
 use serde::{Deserialize, Serialize};
@@ -611,20 +614,27 @@ use ts_rs::TS;
 ///
 /// [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
-#[ts(export, export_to = "events.ts")]
-#[serde(rename_all = "snake_case", into = "String")]
+#[ts(
+    export,
+    export_to = "events.ts",
+    type = r#""claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`"#
+)]
+// Serialized through `wire_name` alone, so no variant attribute renames it.
+#[serde(into = "String")]
 pub enum Harness {
     ClaudeCode,
     Codex,
     Pi,
     Fx,
     Grok,
-    /// One word on the wire, as the CLI spells itself — `snake_case` would
-    /// make it `open_code` in the generated TS.
-    #[serde(rename = "opencode")]
+    /// One word on the wire, as the CLI spells itself.
     OpenCode,
     /// Google's Antigravity CLI, `agy`.
     Antigravity,
+    /// An agent the reader added that speaks ACP, from the registry or as a
+    /// command of their own, by its id in [`acp_agent`]'s list. `acp:<id>` on
+    /// the wire, so no id can shadow a built-in. Interned like `Other`.
+    Acp(&'static str),
     /// A harness some other build named and this one has never heard of, with
     /// its spelling kept so a round trip does not lose it.
     ///
@@ -632,8 +642,6 @@ pub enum Harness {
     /// this type stays `Copy`. It is passed by value through most of
     /// `session.rs`, and a `String` here put a `.clone()` on 44 call sites —
     /// permanent reader load on the hot path, to carry a tag.
-    #[serde(skip)]
-    #[ts(skip)]
     Other(&'static str),
 }
 
@@ -643,10 +651,13 @@ pub enum Harness {
 /// [`Harness::Other`] stay `Copy`. Bounded by the number of *distinct* harness
 /// names any build ever writes — one or two in practice — so this is a fixed
 /// cost, not a leak that grows with use.
+/// What marks an added ACP agent's wire name.
+pub const ACP_PREFIX: &str = "acp:";
+
 static UNKNOWN_NAMES: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> =
     std::sync::Mutex::new(None);
 
-fn intern(name: &str) -> &'static str {
+pub(crate) fn intern(name: &str) -> &'static str {
     let mut guard = UNKNOWN_NAMES.lock().unwrap_or_else(|e| e.into_inner());
     let names = guard.get_or_insert_with(Default::default);
 
@@ -709,13 +720,27 @@ impl Harness {
             Harness::Grok => "grok".to_string(),
             Harness::OpenCode => "opencode".to_string(),
             Harness::Antigravity => "antigravity".to_string(),
+            Harness::Acp(id) => format!("{ACP_PREFIX}{id}"),
             Harness::Other(name) => name.to_string(),
         }
     }
 
-    /// The harness that spelling names, if this build has one.
+    /// The harness that spelling names, if this build has one. An `acp:` name
+    /// always does, whether or not this machine has that agent added: a send
+    /// to one it lacks is refused at spawn with a sentence that says so.
     pub fn from_wire_name(name: &str) -> Option<Harness> {
+        if let Some(id) = name.strip_prefix(ACP_PREFIX) {
+            return acp_agent::valid_id(id).then(|| Harness::Acp(intern(id)));
+        }
         Harness::ALL.into_iter().find(|h| h.wire_name() == name)
+    }
+
+    /// The added agent's id, where this is one.
+    pub fn acp_id(self) -> Option<&'static str> {
+        match self {
+            Harness::Acp(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// Whether this build has a CLI to spawn for it.
@@ -999,6 +1024,20 @@ impl Harness {
                 forkable: true,
                 fork_needs_cli: true,
             },
+            // Plain ACP, driven by what the agent says on the wire: model and
+            // level are config options (or the older `session/set_model`), the
+            // stance is its own mode or Dray answering its asks. No fork: ACP's
+            // `session/fork` is unstable and few agents carry it.
+            Harness::Acp(_) => Capabilities {
+                creates_own_worktree: false,
+                applies_model_in_place: true,
+                applies_effort_in_place: true,
+                applies_permission_in_place: true,
+                fast_mode: FastMode::Unsupported,
+                expands_at_mentions: false,
+                forkable: false,
+                fork_needs_cli: false,
+            },
             // A session some other build wrote and this one cannot run. `false`
             // throughout: the row still draws, so the reader can see the session
             // is there and read its transcript, and `names_a_cli` is what stops
@@ -1028,6 +1067,7 @@ impl Harness {
             Harness::Grok => "Grok Build",
             Harness::OpenCode => "OpenCode",
             Harness::Antigravity => "Antigravity",
+            Harness::Acp(id) => acp_agent::label_of(id),
             // Its own spelling, the only thing known about it — and the honest
             // thing to put in a sentence, since the name a newer build wrote is
             // the one its reader will recognise.
@@ -1070,6 +1110,8 @@ impl Harness {
             Harness::OpenCode => "curl -fsSL https://opencode.ai/v2/install | bash",
             // Installs to `~/.local/bin/agy`, and agy updates itself from there.
             Harness::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            // Installed from Settings, from the registry's own listing.
+            Harness::Acp(_) => "",
             // Empty, because there is nothing to install: the CLI is not what
             // is missing, this build is. A command guessed from the name would
             // be the one thing worse than no command.
@@ -1090,7 +1132,7 @@ impl Harness {
             Harness::Grok => "irm https://x.ai/cli/install.ps1 | iex",
             Harness::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
             Harness::OpenCode => OPENCODE_WINDOWS_INSTALL,
-            Harness::Fx | Harness::Other(_) => "",
+            Harness::Fx | Harness::Acp(_) | Harness::Other(_) => "",
         }
     }
 
@@ -1124,6 +1166,7 @@ impl Harness {
             Harness::Grok => "https://docs.x.ai/build/quickstart",
             Harness::OpenCode => "https://opencode.ai/docs/",
             Harness::Antigravity => "https://antigravity.google/docs/cli/overview",
+            Harness::Acp(_) => "",
             // Empty, so the notice draws no link rather than a wrong one: the
             // cure here is a newer Dray, not a CLI to install.
             Harness::Other(_) => "",
@@ -1157,6 +1200,8 @@ impl Harness {
             // agy has no login subcommand: run bare, it signs in before anything
             // else, and `/login` there switches account.
             Harness::Antigravity => "agy",
+            // Its own business, done in its own CLI.
+            Harness::Acp(_) => "",
             // Nothing to log in to, for the same reason there is nothing to
             // install: this build cannot name the CLI, let alone drive it.
             Harness::Other(_) => "",
@@ -1179,7 +1224,7 @@ impl Harness {
             Harness::Grok => &["login"],
             Harness::OpenCode => &["auth", "login"],
             Harness::Antigravity => &[],
-            Harness::Other(_) => &[],
+            Harness::Acp(_) | Harness::Other(_) => &[],
         }
     }
 
@@ -1203,7 +1248,7 @@ impl Harness {
             // login says nothing about fx: it keeps its own store.
             Harness::Fx | Harness::OpenCode => Some("and pick the provider it asks for"),
             Harness::Antigravity => Some("and sign in with Google"),
-            Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::Other(_) => None,
+            Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::Acp(_) | Harness::Other(_) => None,
         }
     }
 }

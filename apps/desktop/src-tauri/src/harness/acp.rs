@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufRead, Lines};
 
 /// An ACP content block. Only text is drawn; anything else is kept from failing
 /// the line and drawn as nothing.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text {

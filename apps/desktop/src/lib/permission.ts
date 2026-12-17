@@ -1,3 +1,4 @@
+import { acpStances, isAcpHarness } from "@/lib/acpAgents";
 import type { ApprovalPolicy, Harness } from "@/types/events";
 
 /// The stances a harness can actually honour, for one that cannot honour them
@@ -67,7 +68,7 @@ const FALLBACK: Partial<Record<Harness, (mode: ApprovalPolicy) => ApprovalPolicy
 
 /// Whether this harness honours this stance.
 export function honoursMode(harness: Harness, mode: ApprovalPolicy): boolean {
-  const honoured = HONOURED[harness];
+  const honoured = isAcpHarness(harness) ? acpStances(harness) : HONOURED[harness];
   return !honoured || honoured.includes(mode);
 }
 
@@ -87,6 +88,8 @@ export function honoursMode(harness: Harness, mode: ApprovalPolicy): boolean {
 /// to be wrong in.
 export function stanceFor(harness: Harness, mode: ApprovalPolicy): ApprovalPolicy {
   if (honoursMode(harness, mode)) return mode;
+  // An added agent's narrowest stance is Ask, which it always has.
+  if (isAcpHarness(harness)) return "manual";
   return FALLBACK[harness]?.(mode) ?? "bypassPermissions";
 }
 

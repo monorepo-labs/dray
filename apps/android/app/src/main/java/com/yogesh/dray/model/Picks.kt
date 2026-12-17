@@ -41,6 +41,8 @@ object Picks {
         "claude_code" to "Claude Code", "codex" to "Codex", "pi" to "pi", "fx" to "fx", "grok" to "Grok",
         "opencode" to "OpenCode", "antigravity" to "Antigravity",
     )
+    /** An agent added on the server (`acp:<id>`) is named by its id here; the server's own label rides `agent_availability`. */
+    fun label(harness: String): String = agentLabels[harness] ?: harness.removePrefix("acp:")
     val effortLabels = mapOf("low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "Extra High", "max" to "Max", "ultra" to "Ultra")
     val stances = listOf("bypassPermissions" to "Bypass permissions", "manual" to "Ask every time", "plan" to "Plan", "auto" to "Auto")
 

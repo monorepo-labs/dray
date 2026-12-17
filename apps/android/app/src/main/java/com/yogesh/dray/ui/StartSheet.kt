@@ -288,7 +288,7 @@ fun StartBox(
             val usable = agents.filter { it.available }
             if (usable.size > 1) {
                 PickDivider()
-                PickMenu("Agent", Picks.agentLabels[harness] ?: harness, usable.map { it.harness to it.label }, harness, pick = { pickHarness(it) })
+                PickMenu("Agent", Picks.label(harness), usable.map { it.harness to it.label }, harness, pick = { pickHarness(it) })
             }
             if (models.isNotEmpty()) {
                 PickDivider()

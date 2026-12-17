@@ -371,7 +371,7 @@ fn update_args(harness: Harness) -> &'static [&'static str] {
         Harness::Grok => &["update"],
         Harness::OpenCode => &["upgrade"],
         Harness::Antigravity => &["update"],
-        Harness::Other(_) => &[],
+        Harness::Acp(_) | Harness::Other(_) => &[],
     }
 }
 

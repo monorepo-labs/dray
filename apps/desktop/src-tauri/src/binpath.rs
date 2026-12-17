@@ -166,7 +166,7 @@ pub async fn forget_agent(harness: Harness) {
         Harness::Grok => &GROK_PATH,
         Harness::OpenCode => &OPENCODE_PATH,
         Harness::Antigravity => &AGY_PATH,
-        Harness::Other(_) => return,
+        Harness::Acp(_) | Harness::Other(_) => return,
     };
     // Waits out a resolve already running, or its pre-install miss lands after this.
     let _resolving = slot.resolving.lock().await;
@@ -458,6 +458,14 @@ pub async fn agent_binary(harness: Harness) -> PathBuf {
         // here rather than by falling back to Claude Code, which would run the
         // wrong agent in somebody's session.
         Harness::Other(name) => PathBuf::from(name),
+        // Read off this server's list each time: an agent is added and removed
+        // while the app runs, and the read is one small file.
+        Harness::Acp(id) => match crate::harness::acp_agent::find(id).await {
+            Ok(agent) => crate::harness::acp_agent::resolve(&agent.command)
+                .await
+                .unwrap_or_else(|| PathBuf::from(agent.command)),
+            Err(_) => PathBuf::from(id),
+        },
     }
 }
 

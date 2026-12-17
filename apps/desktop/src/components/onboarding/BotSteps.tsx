@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import AgentIcon, { ProviderIcon } from "@/components/AgentIcon";
 import BotAvatar from "@/components/BotAvatar";
 import { COLOURS, SHAPES, colourOf, shapeOf, withColour } from "@/lib/botAvatar";
-import { AGENT_LABELS } from "@/lib/model";
+import { agentLabel } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar, Harness, Model, ModelId } from "@/types/events";
 
@@ -458,7 +458,7 @@ export function HarnessStep({
                 <span className={cn("flex size-16 items-center justify-center rounded-2xl text-white transition-colors", picked && "bg-white/10")}>
                   <AgentIcon harness={h} brand className={cn("size-7 transition-opacity", !picked && "opacity-45")} />
                 </span>
-                <span className={cn("text-[13px] leading-[18px]", picked ? "text-white" : "text-white/40")}>{AGENT_LABELS[h]}</span>
+                <span className={cn("text-[13px] leading-[18px]", picked ? "text-white" : "text-white/40")}>{agentLabel(h)}</span>
               </button>
             );
           })}

@@ -10,7 +10,7 @@ import { readComposerPrefs } from "@/hooks/useComposerPrefs";
 import { useQuitAtOnce } from "@/hooks/useQuitAtOnce";
 import { trackOnboarding } from "@/lib/analytics";
 import { DEFAULT_AVATAR } from "@/lib/botAvatar";
-import { DEFAULT_MODEL_FOR, FX_PROVIDERS, rememberedModel, UNSET_MODEL, usableModel } from "@/lib/model";
+import { defaultModelFor, FX_PROVIDERS, rememberedModel, UNSET_MODEL, usableModel } from "@/lib/model";
 import { readerName } from "@/lib/readerName";
 import { byProvider, seedShortlist, shortlist } from "@/lib/starredModels";
 import { invoke, LOCAL } from "@/lib/transport";
@@ -289,7 +289,7 @@ function useHarnessChoice(ready: Harness[]) {
   let choice: HarnessChoice | null = null;
   if (harness) {
     const list = lists[harness] ?? [];
-    const model = picks[harness] ?? DEFAULT_MODEL_FOR[harness];
+    const model = picks[harness] ?? defaultModelFor(harness);
     const providers = harness === "fx" ? FX_PROVIDERS.map((p) => p.id) : byProvider(list).map((g) => g.provider);
     const provider =
       harness === "fx" ? (fxProvider ?? list[0]?.provider ?? null) : (list.find((m) => m.id === model)?.provider ?? providers[0] ?? null);

@@ -361,6 +361,7 @@ async function core(cmd: string, a: Record<string, unknown>, server: string): Pr
           docsUrl: acc.installed ? null : "https://example.com/docs",
           loginCommand: "",
           loginHint: null,
+          acp: null,
         }),
       );
     case "agent_auth_options":

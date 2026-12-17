@@ -130,7 +130,7 @@ import WindowControls from "@/components/layout/WindowControls";
 import { offersFast } from "@/lib/fastMode";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { nextEffort } from "@/components/composer/ModelSelector";
-import { AGENT_LABELS, HARNESS_ORDER, isUnsetModel, nextHarness } from "@/lib/model";
+import { agentLabel as labelOfAgent, HARNESS_ORDER, isUnsetModel, nextHarness } from "@/lib/model";
 import { cycledModels } from "@/lib/starredModels";
 import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
 import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
@@ -282,7 +282,8 @@ import {
   SPACE_LIST_KEY,
 } from "@/lib/space";
 import { worktreeNoticeDetail } from "@/lib/worktree";
-import { useEnabledAgents } from "@/hooks/useEnabledAgents";
+import { useEnabledAgents, usePickerAgents } from "@/hooks/useEnabledAgents";
+import { isAcpHarness } from "@/lib/acpAgents";
 import { useHandoffConfig } from "@/hooks/useHandoffConfig";
 import { buildTranscript, canOpenTab, hiddenInBotChat, opensTab, runningRuns, sessionMedia } from "@/lib/transcript";
 import SubagentView from "@/components/SubagentView";
@@ -3804,17 +3805,20 @@ function App() {
   // Steps the picker's own row in its own order, rather than toggling between
   // two — a toggle written when there were two silently never reached pi.
   const enabledAgents = useEnabledAgents();
+  const pickerAgents = usePickerAgents(activeServer);
   const agentTurnRunning = (agent: Harness) =>
     turnRunningOn(agent, statusBySession, sessionIndexItems, (id) => serverOfSession(id) === LOCAL);
   useAutoUpdateAgents(enabledAgents, agentTurnRunning);
   // In a session too, where the pick moves it at the next send (#1414).
-  useHotkey("harness.next", () => setHarness(nextHarness(harness, enabledAgents)), {
+  useHotkey("harness.next", () => setHarness(nextHarness(harness, pickerAgents)), {
     enabled: !pageOpen && (!selectedSessionId || !busy),
   });
   // A new session never starts on an agent the reader switched off. Only the
   // composer moves: a session already on one keeps it.
   useEffect(() => {
-    if (composingNewSession && !enabledAgents.includes(harness)) setHarness(enabledAgents[0]);
+    // An added agent is judged on its own switch, never on whether this
+    // server has answered yet: availability lands a beat after the composer.
+    if (composingNewSession && !isAcpHarness(harness) && !enabledAgents.includes(harness)) setHarness(enabledAgents[0]);
   }, [composingNewSession, enabledAgents, harness, setHarness]);
   useHotkey("worktree.toggle", () => setUseWorktree((v) => !v), {
     // A worktree has nothing to fork from until a project is picked, which is
@@ -5162,7 +5166,7 @@ function App() {
               <div className="mb-2 flex min-h-7 items-center gap-2 px-1">
                 <AgentIcon harness={harness} brand className="size-3.5 shrink-0" />
                 <p className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
-                  Your next message goes to {AGENT_LABELS[harness]}
+                  Your next message goes to {labelOfAgent(harness)}
                 </p>
               </div>
             ) : selectedItem?.continueAt && (

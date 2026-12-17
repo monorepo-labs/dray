@@ -2462,6 +2462,13 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
         (Harness::OpenCode, A::DontAsk) => A::Auto,
         // antigravity.rs runs `dontAsk` as Auto; Plan is agy's `plan` mode.
         (Harness::Antigravity, A::DontAsk) => A::Auto,
+        // An added agent keeps a stance its modes honour, else falls to Ask.
+        (Harness::Acp(id), _) => {
+            let honoured = crate::harness::acp_agent::options::known(id)
+                .map(|o| crate::harness::acp_agent::options::stances(&o))
+                .unwrap_or_else(|| vec![A::Manual, A::BypassPermissions]);
+            if honoured.contains(&mode) { mode } else { A::Manual }
+        }
         _ => mode,
     }
 }
@@ -2897,7 +2904,8 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
     // session under an unattached repo is already reachable — while
     // `add_project` bumps `last_selected` and resorts the list, which would
     // let an agent's call quietly reorder the user's project picker.
-    let harness = resolve_harness(create.harness.as_deref(), parent.as_ref())?;
+    let added = added_agent_ids().await;
+    let harness = resolve_harness(create.harness.as_deref(), parent.as_ref(), &added)?;
     let model = resolve_model(create.model.as_deref(), parent.as_ref(), harness).await?;
 
     let effort = resolve_effort(create.effort.as_deref(), parent.as_ref(), harness)?;
@@ -3004,7 +3012,8 @@ async fn create_draft(create: CreateDraft, caller: Option<&Caller>, app: &Sink) 
     let project_path = project_from(create.project_path.as_deref(), parent.as_ref())
         .context("no project — run this inside a git repo or pass --project")?;
     refuse_bot_folder(&project_path).await?;
-    let harness = resolve_harness(create.harness.as_deref(), parent.as_ref())?;
+    let added = added_agent_ids().await;
+    let harness = resolve_harness(create.harness.as_deref(), parent.as_ref(), &added)?;
     // Checked now so a typo fails here rather than when the reader starts it;
     // stored as written, and resolved again at the start.
     if let Some(base) = create.base.as_deref() {
@@ -4233,10 +4242,24 @@ async fn sender(from_session_id: Option<&str>) -> Option<MessageSender> {
 }
 
 /// The caller's pick, else the parent's, else Claude Code.
-fn resolve_harness(requested: Option<&str>, parent: Option<&SessionIndexItem>) -> Result<Harness> {
+/// `added` is the ACP agents added on this machine, each also reachable by its
+/// bare id (`--harness omp`).
+fn resolve_harness(
+    requested: Option<&str>,
+    parent: Option<&SessionIndexItem>,
+    added: &[String],
+) -> Result<Harness> {
     let Some(requested) = requested else {
         return Ok(parent.map(|p| p.harness).unwrap_or(Harness::ClaudeCode));
     };
+    let bare = requested.strip_prefix(crate::harness::ACP_PREFIX).unwrap_or(requested);
+    if added.iter().any(|id| id == bare) {
+        return Ok(Harness::from_wire_name(&format!("{}{bare}", crate::harness::ACP_PREFIX))
+            .context("bad agent id")?);
+    }
+    if requested.starts_with(crate::harness::ACP_PREFIX) {
+        bail!("{bare} isn't added on this machine. Add it in Settings › Accounts");
+    }
 
     // Named outright, so it has to resolve to something this build offers. The
     // tolerant `Deserialize` is for values read *off the index*, and reusing it
@@ -4245,9 +4268,14 @@ fn resolve_harness(requested: Option<&str>, parent: Option<&SessionIndexItem>) -
         // Named from the table rather than listed here, or the sentence goes
         // on offering two of three — which is exactly how `pi` came to be
         // refused by an app that could already run it.
-        let known: Vec<_> = Harness::ALL.into_iter().map(Harness::wire_name).collect();
+        let mut known: Vec<_> = Harness::ALL.into_iter().map(Harness::wire_name).collect();
+        known.extend(added.iter().cloned());
         format!("unknown harness {requested:?} — try {}", known.join(", "))
     })
+}
+
+async fn added_agent_ids() -> Vec<String> {
+    crate::harness::acp_agent::list().await.into_iter().map(|a| a.id).collect()
 }
 
 /// A bot's folder is its own notes, not a place to work, and a task there
@@ -4765,7 +4793,7 @@ mod tests {
         for harness in Harness::ALL {
             let name = harness.wire_name();
             assert_eq!(
-                resolve_harness(Some(&name), None).unwrap(),
+                resolve_harness(Some(&name), None, &[]).unwrap(),
                 harness,
                 "{name} is not reachable from the CLI"
             );
@@ -4775,11 +4803,23 @@ mod tests {
     /// And an unknown one is refused with every name it could have taken.
     #[test]
     fn an_unknown_harness_is_refused_by_naming_the_real_ones() {
-        let err = resolve_harness(Some("nope"), None).unwrap_err().to_string();
+        let err = resolve_harness(Some("nope"), None, &[]).unwrap_err().to_string();
 
         for harness in Harness::ALL {
             assert!(err.contains(&harness.wire_name()), "{err} omits a harness");
         }
+    }
+
+    /// An added agent answers to its bare id and its `acp:` name; one not
+    /// added is refused by name rather than spawned and failed.
+    #[test]
+    fn an_added_agent_is_asked_for_by_its_id() {
+        let added = vec!["omp".to_string()];
+        let by_id = resolve_harness(Some("omp"), None, &added).unwrap();
+        assert_eq!(by_id.acp_id(), Some("omp"));
+        assert_eq!(resolve_harness(Some("acp:omp"), None, &added).unwrap(), by_id);
+        let err = resolve_harness(Some("acp:goose"), None, &added).unwrap_err().to_string();
+        assert!(err.contains("isn't added"), "{err}");
     }
 
     /// A private dir of its own per test, short enough for a socket path's

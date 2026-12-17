@@ -35,8 +35,9 @@ import {
 import { invoke, type ServerId } from "@/lib/transport";
 import { fastRetired, offersFast } from "@/lib/fastMode";
 import { lockedMidTurn } from "@/lib/liveControls";
-import { AGENT_LABELS, FX_PROVIDERS, isUnsetModel } from "@/lib/model";
-import { useEnabledAgents } from "@/hooks/useEnabledAgents";
+import { agentLabel, FX_PROVIDERS, isUnsetModel } from "@/lib/model";
+import { usePickerAgents } from "@/hooks/useEnabledAgents";
+import { isAcpHarness } from "@/lib/acpAgents";
 import type { Effort, Harness, Model, ModelId } from "@/types/events";
 
 const EFFORT_LABELS: Record<Effort, string> = {
@@ -308,8 +309,11 @@ export default function ModelSelector({
   const providerGroups = useMemo(() => byProvider(listed), [listed]);
 
   const selected = models.find((m) => m.id === modelId) ?? null;
-  const enabledAgents = useEnabledAgents();
-  const agents = enabledAgents.map((id) => ({ id, label: AGENT_LABELS[id] }));
+  const pickerAgents = usePickerAgents(server);
+  // A session already on an added agent this server no longer offers still
+  // shows its own mark, so the thumb has somewhere to sit.
+  const agentIds = pickerAgents.includes(harness) || !isAcpHarness(harness) ? pickerAgents : [...pickerAgents, harness];
+  const agents = agentIds.map((id) => ({ id, label: agentLabel(id) }));
   const activeAgent = agents.findIndex((a) => a.id === harness);
   // fx lists one provider at a time, so every row shares its provider — the
   // active one, which is what the segmented control marks. A pending switch

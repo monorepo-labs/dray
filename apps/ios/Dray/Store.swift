@@ -1524,7 +1524,7 @@ final class Store {
             store(key, item)
             let moving = harness.map { $0 != item.harness } ?? false
             let agent = harness ?? item.harness
-            let label = Picks.agentLabels[agent] ?? agent
+            let label = Picks.label(agent)
             // The desktop's rule: the old agent's turn would be cut off by the switch.
             if moving, item.busy { throw DrayError("Wait for this turn to finish before switching to \(label).") }
             let inBot = bot(key) != nil
