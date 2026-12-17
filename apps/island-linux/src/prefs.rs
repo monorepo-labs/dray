@@ -108,6 +108,17 @@ pub fn set(name: &str, value: impl serde::Serialize) {
     }
 }
 
+/// Labs, off until turned on in Dray's Settings, which writes `on` or `off`
+/// under the Mac's names: `hold`, `voice`, `bubbles`.
+pub fn lab(name: &str) -> bool {
+    get::<String>(name).as_deref() == Some("on")
+}
+
+/// The Phonon voice Settings picked, as its download names the file.
+pub fn phonon_voice() -> String {
+    get::<String>("phononVoice").filter(|v| !v.is_empty()).unwrap_or_else(|| "zoey".into())
+}
+
 pub fn set_placement(placement: Placement) {
     set("placement", placement);
 }

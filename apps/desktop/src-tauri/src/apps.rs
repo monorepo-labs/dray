@@ -844,7 +844,7 @@ fn island_pref_valid(name: &str, value: &str) -> bool {
         "island.mode" => matches!(value, "compact" | "expanded"),
         "island.transcript" => matches!(value, "shown" | "hidden"),
         "island.tap" => matches!(value, "single" | "double"),
-        // Labs, the Mac island's alone.
+        // Labs.
         "island.hold" | "island.voice" | "island.bubbles" => matches!(value, "on" | "off"),
         // A voice file's name in Phonon's model folder, as the download writes them.
         "island.phononVoice" => !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
@@ -931,10 +931,23 @@ mod island_pref_tests {
         assert!(island_pref_valid("island.phononVoice", "elodie-rose"));
         assert!(!island_pref_valid("island.phononVoice", "../zoey"));
     }
+
+    #[test]
+    fn the_download_takes_english_voices_by_name() {
+        let catalog = r#"{"filename": "voices/a.safetensors", "name": "Zoey", "locale": "en-us"}
+{"filename": "voices/b.safetensors", "name": "Elodie-Rose", "locale": "en-gb"}
+{"filename": "voices/c.safetensors", "name": "Amélie", "locale": "fr-fr"}
+{"filename": "voices/d.safetensors", "name": "../up", "locale": "en-us"}"#;
+        assert_eq!(
+            super::english_voices(catalog),
+            [("voices/a.safetensors".to_string(), "zoey".to_string()), ("voices/b.safetensors".into(), "elodie-rose".into())]
+        );
+    }
 }
 
-/// Labs' Voice replies model: Phonon 31m, its English voices and the venv it
-/// runs in, under the island's cache, where `Voice.swift` looks for it.
+/// Labs' Voice replies model: Phonon 31m and its English voices, under the
+/// island's cache, where `Voice.swift` looks for it on a Mac (with the venv
+/// it runs in) and `voice.rs` in the Linux and Windows island.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct IslandVoiceModel {
@@ -948,14 +961,39 @@ pub struct IslandVoiceModel {
 /// 0 idle, 1 downloading, 2 the last try failed.
 static VOICE_DOWNLOAD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+#[cfg(target_os = "macos")]
 fn voice_dir() -> Option<PathBuf> {
     Some(std::env::home_dir()?.join("Library/Caches/DrayIsland/phonon"))
 }
 
-/// `.done` is written last, so a download cut off partway never reads as ready.
-fn voice_installed(dir: &Path) -> bool {
-    ["model/model.q8.gguf", ".venv/bin/python", ".done"].iter().all(|f| dir.join(f).exists())
+/// The island's own cache, `voice::dir` in `apps/island-linux`.
+#[cfg(not(target_os = "macos"))]
+fn voice_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|h| h.join(".cache")));
+    Some(base?.join("dray-island").join("phonon"))
 }
+
+/// What a whole install holds. `.done` is written last, so a download cut off
+/// partway never reads as ready. The Mac runs the model in Python; Linux and
+/// Windows link Phonon's Rust engine into the island, which reads the
+/// tokenizer's JSON and needs no venv.
+#[cfg(target_os = "macos")]
+const VOICE_FILES: [&str; 3] = ["model/model.q8.gguf", ".venv/bin/python", ".done"];
+#[cfg(not(target_os = "macos"))]
+const VOICE_FILES: [&str; 4] = ["model/model.q8.gguf", "model/tokenizer.json", "model/config.json", ".done"];
+
+fn voice_installed(dir: &Path) -> bool {
+    VOICE_FILES.iter().all(|f| dir.join(f).exists())
+}
+
+/// A whole install measured on disk: the model and its voices, and on a Mac the venv.
+const VOICE_TOTAL: u64 = if cfg!(target_os = "macos") { 118_000_000 } else { 72_800_000 };
 
 /// Every byte under `dir`, partial downloads included.
 fn bytes_under(dir: &Path) -> u64 {
@@ -974,8 +1012,7 @@ fn bytes_under(dir: &Path) -> u64 {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn island_voice_model() -> IslandVoiceModel {
     use std::sync::atomic::Ordering;
-    // A whole install measured on disk: the venv, the model and its voices.
-    const TOTAL: u64 = 118_000_000;
+    const TOTAL: u64 = VOICE_TOTAL;
     let at = |state, done| IslandVoiceModel { state, done, total: TOTAL };
     let Some(dir) = voice_dir() else { return at("failed", 0) };
     match VOICE_DOWNLOAD.load(Ordering::SeqCst) {
@@ -1004,10 +1041,10 @@ pub async fn delete_island_voice_model() -> Result<(), String> {
 }
 
 /// Fetches the model in the background, each piece skipped where already there:
-/// a venv with `ptts` through `uv`, the weights and the English voices. A login
-/// shell, for a `uv` on the reader's own `PATH`, else one fetched into the
-/// voice's own folder, which deleting it takes too; its output goes to the
-/// voice's own log. Phonon 31m and its voice catalog are Apache-2.0, where every
+/// the weights and the English voices, and on a Mac a venv with `ptts` through
+/// `uv`. There a login shell runs it, for a `uv` on the reader's own `PATH`,
+/// else one fetched into the voice's own folder, which deleting it takes too;
+/// its output goes to the voice's own log, as a failure does elsewhere. Phonon 31m and its voice catalog are Apache-2.0, where every
 /// other Phonon model is CC BY-NC; both pinned, so a voice's name always names the same voice.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn download_island_voice_model() -> Result<(), String> {
@@ -1022,6 +1059,23 @@ pub async fn download_island_voice_model() -> Result<(), String> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent).ok();
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tokio::spawn(async move {
+            let got = fetch_voice(&dir).await;
+            if let Err(err) = &got {
+                eprintln!("[island] voice download failed: {err:#}");
+                if let Some(mut f) = log.and_then(|l| std::fs::OpenOptions::new().create(true).append(true).open(l).ok()) {
+                    use std::io::Write as _;
+                    let _ = writeln!(f, "[download] {err:#}");
+                }
+            }
+            let ok = got.is_ok() && voice_installed(&dir);
+            VOICE_DOWNLOAD.store(if ok { 0 } else { 2 }, Ordering::SeqCst);
+        });
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
     tokio::spawn(async move {
         let script = r#"set -e
 D="$HOME/Library/Caches/DrayIsland/phonon"
@@ -1053,7 +1107,67 @@ touch .done"#;
         let ok = cmd.status().await.is_ok_and(|s| s.success()) && voice_dir().is_some_and(|d| voice_installed(&d));
         VOICE_DOWNLOAD.store(if ok { 0 } else { 2 }, Ordering::SeqCst);
     });
+    #[cfg(target_os = "macos")]
     Ok(())
+}
+
+/// Phonon 31m and its US and UK English voices, pinned, each skipped where
+/// already there: what the Mac's script fetches, less the venv, since the
+/// Linux and Windows island link the engine. The weights are checked against
+/// their size and hash, where a cut-off file would load into garbage.
+#[cfg(not(target_os = "macos"))]
+async fn fetch_voice(dir: &Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    const MODEL: &str = "https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49";
+    const VOICES: &str = "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36";
+    let model = dir.join("model");
+    tokio::fs::create_dir_all(model.join("voices")).await.context("could not make the voice's folder")?;
+    let weights = model.join("model.q8.gguf");
+    if !weights.exists() {
+        let part = weights.with_extension("gguf.part");
+        let sha = "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae";
+        crate::download::download_verified(&format!("{MODEL}/model.q8.gguf"), &part, 64_512_352, sha, || false, |_| {}).await?;
+        tokio::fs::rename(&part, &weights).await.context("could not put the weights in place")?;
+    }
+    for f in ["config.json", "tokenizer.json", "default-voice.safetensors"] {
+        fetch_small(&format!("{MODEL}/{f}"), &model.join(f)).await?;
+    }
+    let catalog = crate::http().get(format!("{VOICES}/voices.jsonl")).send().await?.error_for_status()?.text().await?;
+    for (file, name) in english_voices(&catalog) {
+        fetch_small(&format!("{VOICES}/{file}"), &model.join("voices").join(format!("{name}.safetensors"))).await?;
+    }
+    tokio::fs::write(dir.join(".done"), b"").await.context("could not finish the voice")?;
+    Ok(())
+}
+
+/// One small file, whole or not at all: written beside, then moved in.
+#[cfg(not(target_os = "macos"))]
+async fn fetch_small(url: &str, to: &Path) -> anyhow::Result<()> {
+    if to.exists() {
+        return Ok(());
+    }
+    let bytes = crate::http().get(url).send().await?.error_for_status()?.bytes().await?;
+    let part = to.with_extension("part");
+    tokio::fs::write(&part, &bytes).await?;
+    tokio::fs::rename(&part, to).await?;
+    Ok(())
+}
+
+/// The catalog's US and UK English voices, each as its file and the name
+/// Settings stores, lower-cased, as the Mac's download names them.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn english_voices(catalog: &str) -> Vec<(String, String)> {
+    catalog
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| matches!(v["locale"].as_str(), Some("en-us" | "en-gb")))
+        .filter_map(|v| {
+            let name = v["name"].as_str()?.to_lowercase();
+            // The name becomes a file name: nothing that could leave the folder.
+            let safe = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+            Some((v["filename"].as_str()?.to_string(), name)).filter(|_| safe)
+        })
+        .collect()
 }
 
 /// Terminal.app, and never the terminal the reader picked in the panel beside

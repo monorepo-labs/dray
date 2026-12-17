@@ -190,6 +190,54 @@ binary with `win.rs` where Linux has `x11.rs` (see [Windows](#windows)).
   at every connect. Hello carries `client: "island"`. Lenient decoding: a
   renamed field costs that field.
 
+## Labs
+
+The Mac's Labs (#2254), here since #2261: three switches in Dray's Settings,
+each off until turned on. Settings writes them to `island.json` (`hold`,
+`voice`, `bubbles`, `phononVoice`) and sends `labs` down the pipe, which
+re-reads them without showing the panel.
+
+- **Voice replies run Phonon 31m in the island itself**, through Phonon's
+  own Rust engine (`ptts`, MIT OR Apache-2.0) on `xn`, the crates the Mac's
+  Python package wraps: the same q8 weights and English voices, on the CPU,
+  with no interpreter, venv or ONNX export to ship. Phonon publishes Linux
+  and Windows builds of that engine, and only the 31m English model and its
+  voice catalog are Apache-2.0, so English only. A worker thread holds the
+  model, warm between replies (~0.2s to load, ~230 MB) and dropped after ten
+  quiet minutes; the first sound comes 65–250 ms after a reply on this
+  box's CPU, about five times faster than speech. `cpal` plays it, through
+  PulseAudio or PipeWire where their socket answers, as the app's dictation
+  captures, and WASAPI on Windows. `ptts` and `xn` build optimised even in a
+  dev build, where they ran slower than speech.
+- **Settings downloads the model** to `~/.cache/dray-island/phonon`
+  (`%LOCALAPPDATA%\dray-island\phonon` on Windows), 73 MB, the weights
+  checked against their size and hash, `.done` written last. Its voice samples
+  play as Opus here, since WebKitGTK decodes AAC only beside gst-libav.
+- **Replies queue and read whole**, as on the Mac: in the order their turns
+  ended, the text cleaned as `speak.py` cleans it (`speech.rs`, its checks
+  ported). A hold pauses the voice and the queue; Dray coming to the front
+  quiets what is queued, bar a held send's answer. Without bubbles, the panel
+  comes up unkeyed on the bot, its face moving with the voice; a click on it
+  quiets it.
+- **Message bubbles** sit top right, across 55–85% of the width from a fifth
+  of the way down, grouped beside each bot's face, a task's under its title:
+  three a bot and four on screen, each up for its reading time (0.3s a word
+  plus 4, 6 to 60), held while still read aloud, in the user bubble's blue.
+  A drag or a trackpad swipe throws one away and its voice with it; a click
+  opens its chat in Dray. One clear window spans the screen's width and lets
+  the mouse through but over a bubble, read off the pointer every 50ms.
+  Without a compositor the window is the bubble column alone, opaque.
+- **Who hears what** is the Mac's rule: a task a bot started, any session with
+  a parent, an adopted task or a routine run shows nothing at all, and
+  nothing shows while Dray is in front except the answer to a held send. A
+  reply drawn or read stands for its Done, which waits up to 3s for it.
+- **Hold to talk** is the island's key held alone past a tap (0.4s): the
+  panel comes up without the keys, as the face alone, listening to the chat
+  Dray has open when Dray is in front, else the island's pick. Letting go
+  after 0.6s sends with no Sent; shorter, or a key, click or scroll
+  meanwhile, throws the words away. A bot's face then waits small for its
+  reply. On Windows a held Alt or Win is masked on release, as a tap is.
+
 ## Stages
 
 Each its own PR.
@@ -226,8 +274,9 @@ The ones the Mac doesn't share are tracked in #868.
   the bar's step-through chords (⌘⇧A and the rest).
 - **A shot sees one screen.** The overlay covers GPUI's primary display, and
   the still is the whole root window.
-- **Settings → Island shows the switch, key, position and layout.** The tap
-  pick, the screenshot key and the transcript switch are the Mac's alone.
+- **Settings → Island shows the switch, key, Hold to talk, position and
+  layout.** The tap pick, the screenshot key and the transcript switch are the
+  Mac's alone.
 - **Another machine's waiting task has no Merge.** Its repo is
   `dray://<machine>/<path>`, which this computer's server cannot merge in, and
   the island reaches no other server; the card opens the task in Dray.

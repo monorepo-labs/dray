@@ -7,6 +7,7 @@
 
 mod asks;
 mod bots;
+mod bubbles;
 mod capture;
 mod draft;
 mod fluid;
@@ -19,7 +20,9 @@ mod panel;
 mod prefs;
 mod server;
 mod sound;
+mod speech;
 mod tap;
+mod voice;
 #[cfg(target_os = "linux")]
 #[path = "x11.rs"]
 mod sys;
@@ -87,7 +90,12 @@ impl log::Log for StderrLog {
 }
 
 enum Msg {
-    Tap,
+    /// The reader's key alone: tapped, or pressed and held, or broken by a chord.
+    Key(tap::Edge),
+    /// The voice's worker: a reply sounded, ended or never will.
+    Voice(voice::Event),
+    /// Dray's Settings changed a Labs switch: read them again, showing nothing.
+    Labs,
     /// The screenshot key.
     Capture,
     /// Shift alone held, or let go: the pen armed while dictating.
@@ -228,6 +236,68 @@ pub struct Island {
     /// The panel stepped aside for a screenshot and comes back after it: not
     /// a close the reader made, so what it covered is neither shown nor spent.
     stepped_aside: bool,
+    /// The panel took the keyboard when it opened; a held key's or a voice's visit never does.
+    keyed: bool,
+    /// Labs' switches, as Dray's Settings last wrote them.
+    pub labs: Labs,
+    /// Bots' replies read aloud; made at start, so always `Some` after.
+    pub voice: Option<voice::Voice>,
+    /// Finished replies on screen, and their window.
+    pub bubbles: bubbles::Bubbles,
+    bubbles_window: Option<(WindowHandle<bubbles::BubblesView>, Option<sys::Wid>)>,
+    /// Each bubble's place on the screen, in GPUI pixels, and whether the window takes the mouse.
+    pub bubble_rects: Vec<Bounds<Pixels>>,
+    bubbles_mouse: bool,
+    /// When a turn's reply last became a bubble or a voice, so Dray's Done for
+    /// that turn is not shown twice.
+    replied: std::collections::HashMap<String, std::time::Instant>,
+    /// The reader's key went down alone, counted, so a hold's timer fires
+    /// only for the press it was started by.
+    key_down: Option<u64>,
+    key_clock: u64,
+    /// A hold under way.
+    hold: Option<HoldRun>,
+    /// The next send pinned is a held key's.
+    quiet_next: bool,
+    /// The hold opened the panel, so letting go of nothing puts it away again.
+    hold_opened: bool,
+    /// A held key's visit: listening, transcribing and sending draw on the
+    /// face alone, never the panel. Cleared by the next open.
+    pub holding: bool,
+    /// The panel is up only for the voice: a held send's turn, or its reply read aloud.
+    voice_opened: bool,
+    /// Dray was in front at the last look while the voice had something to say.
+    dray_front: bool,
+    voice_watch: bool,
+}
+
+/// Labs, each off until turned on in Dray's Settings.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Labs {
+    pub hold: bool,
+    pub voice: bool,
+    pub bubbles: bool,
+}
+
+impl Labs {
+    fn read() -> Self {
+        Self { hold: prefs::lab("hold"), voice: prefs::lab("voice"), bubbles: prefs::lab("bubbles") }
+    }
+}
+
+/// A hold under way: when the key went down, whether its setup — the panel,
+/// Dray's open chat, the microphone — has run, and how it ended, which waits
+/// on the setup.
+struct HoldRun {
+    start: std::time::Instant,
+    set_up: bool,
+    ended: Option<HoldEnd>,
+}
+
+#[derive(Clone, Copy)]
+enum HoldEnd {
+    Released(Duration),
+    Cancelled,
 }
 
 /// A bot's waiting notice as Dray writes it down the pipe.
@@ -316,6 +386,34 @@ impl Island {
         self.bots.iter().find(|b| &b.path == cwd)
     }
 
+    /// A bot's reply will be read aloud, which says it is done as the done pill would.
+    pub fn speaks(&self) -> bool {
+        self.labs.voice && voice::installed()
+    }
+
+    /// The picked chat's bot is reading its reply aloud, which the panel draws as it draws recording.
+    pub fn speaking(&self) -> bool {
+        let Some(v) = &self.voice else { return false };
+        v.state() != voice::State::Idle && !v.paused && v.front().map(|r| r.key.as_str()) == self.draft().session()
+    }
+
+    /// A held send's turn is running in the picked chat: the face waits, small, for the reply.
+    pub fn awaiting(&self) -> bool {
+        let waiting = self.voice.as_ref().and_then(|v| v.waiting_key());
+        waiting.is_some() && waiting == self.draft().session() && !self.speaking() && self.draft().dictation == orb::Dictation::Idle
+    }
+
+    /// The panel is the face alone: a hold under way, or a reply being read
+    /// out or waited on. A card waiting on the reader, or a draft they are
+    /// writing, is never hidden behind it.
+    pub fn avatar_only(&self, cx: &App) -> bool {
+        if self.current().is_some() && !self.holding {
+            return false;
+        }
+        let d = self.draft();
+        self.holding || ((self.speaking() || self.awaiting()) && d.rows.is_empty() && d.typing.read(cx).text().is_empty())
+    }
+
     /// Drops the notes and rows of sessions no longer in `done`, so a later
     /// plain finish cannot bring an old notice back.
     fn prune_done(&mut self) {
@@ -379,6 +477,8 @@ impl Island {
                 self.asks.set_tasks(&session_id, count, busy);
             }
             Update::Bots(list) => self.bots = list,
+            // Read in `heard`, which needs the app.
+            Update::Turn { .. } => {}
             Update::BotsChanged => {
                 if let Some(server) = &self.server {
                     server.list_bots();
@@ -431,6 +531,7 @@ fn main() {
                         }
                     },
                     _ if line.trim() == "prefs" => Msg::Prefs,
+                    _ if line.trim() == "labs" => Msg::Labs,
                     _ => continue,
                 };
                 let _ = tx.unbounded_send(msg);
@@ -438,10 +539,10 @@ fn main() {
             let _ = tx.unbounded_send(Msg::Quit);
         });
     }
-    let (taps, shots, shift, keys_tx) = (tx.clone(), tx.clone(), tx.clone(), tx.clone());
+    let (taps, shots, shift, keys_tx, voice_tx) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx.clone());
     sys::watch_taps(
-        move || {
-            let _ = taps.unbounded_send(Msg::Tap);
+        move |edge| {
+            let _ = taps.unbounded_send(Msg::Key(edge));
         },
         move || {
             let _ = shots.unbounded_send(Msg::Capture);
@@ -465,12 +566,19 @@ fn main() {
             server: Some(server),
             draft: Some(draft),
             tx: Some(keys_tx),
+            labs: Labs::read(),
+            voice: Some(voice::Voice::new(move |e| {
+                let _ = voice_tx.unbounded_send(Msg::Voice(e));
+            })),
             ..Default::default()
         });
         cx.spawn(async move |cx| {
             while let Some(msg) = rx.next().await {
                 cx.update(|cx| match msg {
-                    Msg::Tap => toggle(&island, cx),
+                    Msg::Key(edge) => key_edge(&island, edge, cx),
+                    Msg::Voice(event) => voice_event(&island, event, cx),
+                    Msg::Labs => labs_changed(&island, cx),
+                    Msg::Server(Update::Turn { session_id, turn }) => heard(&island, session_id, turn, cx),
                     Msg::Capture => start_capture(&island, cx),
                     Msg::Shift(armed) => set_armed(&island, armed, cx),
                     Msg::Server(update) => {
@@ -478,7 +586,7 @@ fn main() {
                         let fresh = island.update(cx, |island, _| island.apply(update));
                         asks_changed(&island, fresh, had_cards, cx);
                     }
-                    Msg::Done { id, note, rows } => finished(&island, id, note, rows, 0, cx),
+                    Msg::Done { id, note, rows } => finished(&island, id, note, rows, 0, false, cx),
                     Msg::Prefs => prefs_changed(&island, cx),
                     Msg::DoneKey(key) => done_key(&island, key, cx),
                     Msg::Quit => {
@@ -829,7 +937,9 @@ fn pin(island: &Entity<Island>, awaiting_words: bool, cx: &mut App) -> bool {
         let d = island.draft_mut();
         let rows: Vec<u64> = d.rows.iter().map(|r| r.id).collect();
         let (target, picked_at) = (d.target.clone(), d.target_picks);
-        let p = d.pinned.get_or_insert(Pinned { target, rows: Vec::new(), awaiting_words: false, picked_at });
+        let quiet = std::mem::take(&mut island.quiet_next);
+        let d = island.draft_mut();
+        let p = d.pinned.get_or_insert(Pinned { target, rows: Vec::new(), awaiting_words: false, picked_at, quiet });
         let fresh: Vec<u64> = rows.into_iter().filter(|id| !p.rows.contains(id)).collect();
         p.rows.extend(fresh);
         p.awaiting_words |= awaiting_words;
@@ -907,9 +1017,10 @@ fn transcribe(island: &Entity<Island>, cmd: &str, args: serde_json::Value, then_
                 placed
             });
             if then_send {
+                let quiet = island.read(cx).draft().pinned.as_ref().is_some_and(|p| p.quiet);
                 // A failed run keeps the draft open, its notice and Retry
                 // with it, so the send waits for the reader again.
-                island.update(cx, |island, _| {
+                let empty = island.update(cx, |island, _| {
                     let d = island.draft_mut();
                     if !placed {
                         d.pinned = None;
@@ -917,7 +1028,11 @@ fn transcribe(island: &Entity<Island>, cmd: &str, args: serde_json::Value, then_
                         p.rows.extend(row);
                         p.awaiting_words = false;
                     }
+                    d.pinned.as_ref().is_some_and(|p| p.rows.is_empty())
                 });
+                if quiet && (!placed || empty) {
+                    hold_said_nothing(&island, placed, cx);
+                }
                 release_send(&island, cx);
             }
         });
@@ -1068,9 +1183,19 @@ fn settle_target(island: &Entity<Island>, cx: &mut App) {
 }
 
 fn show(island: &Entity<Island>, cx: &mut App) {
+    show_as(island, true, cx);
+}
+
+/// `keyed` false leaves the keys with the app beneath: a held key's visit
+/// talks, and a reply read aloud lands while the reader works elsewhere.
+fn show_as(island: &Entity<Island>, keyed: bool, cx: &mut App) {
     if island.read(cx).window.is_some() {
         return;
     }
+    island.update(cx, |island, _| {
+        island.holding = false;
+        island.voice_opened = false;
+    });
     // The panel covers the done pill: what it already showed is spent. Not
     // on coming back from a screenshot, which covered nothing new.
     if !island.update(cx, |island, _| std::mem::take(&mut island.stepped_aside)) {
@@ -1098,7 +1223,7 @@ fn show(island: &Entity<Island>, cx: &mut App) {
             // moves nor focuses it, and it sits over every managed window.
             // A topmost tool window on Windows, off the taskbar and Alt+Tab.
             kind: WindowKind::PopUp,
-            focus: true,
+            focus: keyed,
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -1119,12 +1244,13 @@ fn show(island: &Entity<Island>, cx: &mut App) {
         eprintln!("island: could not open the panel");
         return;
     };
-    let ours = wid_of(&handle, true, cx);
-    let focus = ours.and_then(|ours| Some((ours, sys::take_focus(ours)?)));
+    let ours = wid_of(&handle, keyed, cx);
+    let focus = if keyed { ours.and_then(|ours| Some((ours, sys::take_focus(ours)?))) } else { None };
     island.update(cx, |island, cx| {
         island.window = Some(handle);
         island.wid = ours;
         island.focus = focus;
+        island.keyed = keyed;
         island.menu = false;
         let field = if island.card_up(cx).is_some() { Field::Panel } else { Field::Typing };
         island.draft_mut().want_focus = Some(field);
@@ -1150,6 +1276,8 @@ pub fn close(island: &Entity<Island>, cx: &mut App) {
         island.ask_tab = None;
         island.wid = None;
         island.cards_first = false;
+        island.voice_opened = false;
+        island.keyed = false;
         let draft = island.draft_mut();
         draft.list_shown = false;
         draft.menu = None;
@@ -1664,6 +1792,7 @@ fn send_to_target(island: &Entity<Island>, pinned: Option<Pinned>, cx: &mut App)
         typing_box.update(cx, |t, cx| t.clear(cx));
     }
     let picked_at = pinned.as_ref().map_or(island.read(cx).draft().target_picks, |p| p.picked_at);
+    let quiet = pinned.as_ref().is_some_and(|p| p.quiet);
     let clock = island.update(cx, |island, cx| {
         // A waiting send goes on its own, often as another fails; that
         // failure's notice is the reader's to read, not this send's to clear.
@@ -1676,12 +1805,20 @@ fn send_to_target(island: &Entity<Island>, pinned: Option<Pinned>, cx: &mut App)
         draft.list_shown = false;
         draft.menu = None;
         cx.notify();
-        start_flash(island, "Sent")
+        // A held key's send says nothing: the face stays, or the panel goes, by `hold_sent`.
+        if quiet {
+            sound::send();
+            None
+        } else {
+            Some(start_flash(island, "Sent"))
+        }
     });
     // The panel closes on Sent's own clock while the request runs behind
     // it; a failure brings the draft back up.
-    let flashing = island.clone();
-    cx.spawn(async move |cx| after_flash(&flashing, clock, cx).await).detach();
+    if let Some(clock) = clock {
+        let flashing = island.clone();
+        cx.spawn(async move |cx| after_flash(&flashing, clock, cx).await).detach();
+    }
     let island = island.clone();
     let server = |cx: &mut App, cmd: &str, args: serde_json::Value| island.read(cx).server.as_ref().map(|s| s.call(cmd, args));
     let fresh = match &target {
@@ -1745,12 +1882,25 @@ fn send_to_target(island: &Entity<Island>, pinned: Option<Pinned>, cx: &mut App)
                     // A pick made while the request ran is the reader's, and outranks this
                     // one: a new task picked again since is a new one, not this.
                     if state.read(cx).draft().target_picks == picked_at {
-                        pick_target(&state, Target::Session(id), cx);
+                        pick_target(&state, Target::Session(id.clone()), cx);
                     } else {
                         prefs::set("lastSession", &id);
                     }
+                    if quiet {
+                        hold_sent(&state, &id, cx);
+                    }
                 }
-                Err(why) => restore(&state, rows, typing, target, why, cx),
+                Err(why) => {
+                    if quiet {
+                        state.update(cx, |island, _| {
+                            if let Some(v) = island.voice.as_mut() {
+                                v.disarm();
+                            }
+                            island.holding = false;
+                        });
+                    }
+                    restore(&state, rows, typing, target, why, cx)
+                }
             }
             // A send that came ready while this one ran goes now.
             release_send(&state, cx);
@@ -1797,6 +1947,8 @@ fn restore(island: &Entity<Island>, rows: Vec<draft::RowData>, typing: String, t
     });
     if island.read(cx).window.is_none() {
         show(island, cx);
+    } else {
+        take_keys(island, cx);
     }
     // Last: opening the panel clears it.
     island.update(cx, |island, cx| {
@@ -2376,17 +2528,45 @@ const DONE_FOR: Duration = Duration::from_secs(6);
 /// Dray says `id` finished where its banner would have, or with `note` what
 /// a bot's tasks wait on. One this island has not read yet waits for the
 /// index a while, then is dropped: a pill keyed to a guess opens nothing.
-fn finished(island: &Entity<Island>, id: String, note: Option<String>, rows: Vec<bots::WaitingTask>, tries: u32, cx: &mut App) {
+fn finished(island: &Entity<Island>, id: String, note: Option<String>, rows: Vec<bots::WaitingTask>, tries: u32, waited: bool, cx: &mut App) {
     if island.read(cx).session(&id).is_none() {
         if tries < 20 {
             let island = island.clone();
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                cx.update(|cx| finished(&island, id, note, rows, tries + 1, cx));
+                cx.update(|cx| finished(&island, id, note, rows, tries + 1, waited, cx));
             })
             .detach();
         }
         return;
+    }
+    if note.is_none() {
+        let i = island.read(cx);
+        // One meant for a bot is nothing here.
+        if i.session(&id).is_some_and(Session::reports_to_bot) {
+            return;
+        }
+        // A reply is its own bubble, or a bot's read aloud. Dray's word and the
+        // turn's own event race, so Done waits a little for the bubble and shows
+        // where none came: a turn with no words, a failed one, or one missed.
+        if !waited && (i.labs.bubbles || (i.speaks() && i.bot(&id).is_some())) {
+            let island = island.clone();
+            cx.spawn(async move |cx| {
+                for _ in 0..10 {
+                    // Taken, so a later turn with no words of its own still gets its Done.
+                    let taken = cx.update(|cx| {
+                        island.update(cx, |i, _| i.replied.remove(&id).is_some_and(|at| at.elapsed() < Duration::from_secs(15)))
+                    });
+                    if taken {
+                        return;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                }
+                cx.update(|cx| finished(&island, id, None, rows, 0, true, cx));
+            })
+            .detach();
+            return;
+        }
     }
     let shown = island.read(cx).window.is_some();
     let covered = shown || !island.read(cx).asks.attention().is_empty();
@@ -2661,4 +2841,447 @@ fn prefs_changed(island: &Entity<Island>, cx: &mut App) {
         sync_pill(island, cx);
         open(island, cx);
     }
+}
+
+/// The top of the work area in GPUI pixels: under a panel bar that reserves the top edge.
+fn work_top(cx: &App) -> f32 {
+    sys::work_area().map_or(0., |(_, y, _, _)| y as f32 / scale(cx))
+}
+
+/// The reader's key alone. A tap is what it always was; with Hold to talk
+/// on, the key held past a tap's length alone is push-to-talk, and a key,
+/// click or scroll meanwhile cancels it.
+fn key_edge(island: &Entity<Island>, edge: tap::Edge, cx: &mut App) {
+    match edge {
+        tap::Edge::Down => {
+            let clock = island.update(cx, |i, _| {
+                i.key_clock += 1;
+                i.key_down = Some(i.key_clock);
+                i.key_clock
+            });
+            let island = island.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(tap::TAP).await;
+                cx.update(|cx| {
+                    // Read at every press, so Settings' switch lands without a restart.
+                    if island.read(cx).key_down == Some(clock) && prefs::lab("hold") {
+                        hold_began(&island, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        tap::Edge::Tap => {
+            island.update(cx, |i, _| i.key_down = None);
+            toggle(island, cx);
+        }
+        tap::Edge::Held | tap::Edge::Broken => {
+            island.update(cx, |i, _| i.key_down = None);
+            let end = match edge {
+                tap::Edge::Held => {
+                    let Some(start) = island.read(cx).hold.as_ref().map(|h| h.start) else { return };
+                    // Timed at the release, not after the microphone's start, which can run long.
+                    HoldEnd::Released(start.elapsed())
+                }
+                _ => HoldEnd::Cancelled,
+            };
+            let set_up = island.update(cx, |i, _| {
+                let h = i.hold.as_mut()?;
+                h.ended.get_or_insert(end);
+                Some(h.set_up)
+            });
+            if set_up == Some(true) {
+                finish_hold(island, cx);
+            }
+        }
+    }
+}
+
+/// The key held: push-to-talk to the chat Dray has open when it is in
+/// front, else to the session the island has picked. It pauses a reply being
+/// read aloud and opens the panel listening, as the face alone, without
+/// taking the keys.
+fn hold_began(island: &Entity<Island>, cx: &mut App) {
+    let (busy, opened) = {
+        let i = island.read(cx);
+        let busy = i.hold.is_some() || i.shot.is_some() || !matches!(i.draft().dictation, orb::Dictation::Idle | orb::Dictation::Recording);
+        (busy, i.window.is_none())
+    };
+    if busy {
+        return;
+    }
+    island.update(cx, |i, _| {
+        if let Some(v) = i.voice.as_mut() {
+            v.pause();
+        }
+        // The key went down when a press became a hold, a tap's length before this.
+        i.hold = Some(HoldRun { start: std::time::Instant::now() - tap::TAP, set_up: false, ended: None });
+        i.hold_opened = opened;
+    });
+    // Over Dray, the chat its window has open; elsewhere, the island's own pick.
+    let ask = (opened && sys::dray_in_front()).then(|| call(island, "selected_session", json!({}), cx)).flatten();
+    let island = island.clone();
+    cx.spawn(async move |cx| {
+        let picked = match ask {
+            Some(reply) => {
+                let timer = cx.background_executor().timer(Duration::from_millis(500));
+                match futures::future::select(reply, Box::pin(timer)).await {
+                    futures::future::Either::Left((Ok(Ok(serde_json::Value::String(id))), _)) => Some(id),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        cx.update(|cx| {
+            if let Some(id) = picked.filter(|id| island.read(cx).session(id).is_some()) {
+                pick_target(&island, Target::Session(id), cx);
+            }
+            if island.read(cx).hold.as_ref().is_some_and(|h| h.ended.is_none()) {
+                show_as(&island, false, cx);
+                // After the show, which clears it, so no frame draws the draft.
+                island.update(cx, |i, cx| {
+                    i.holding = true;
+                    cx.notify();
+                });
+                if island.read(cx).draft().dictation == orb::Dictation::Idle {
+                    start_dictation(&island, cx);
+                }
+            }
+            let ended = island.update(cx, |i, _| {
+                let h = i.hold.as_mut()?;
+                h.set_up = true;
+                Some(h.ended.is_some())
+            });
+            if ended == Some(true) {
+                finish_hold(&island, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// The hold is over and its setup has run: a release long enough to hold
+/// words sends them, a bot's answer read aloud after; anything shorter, or
+/// a chord, throws them away. Speech the hold paused carries on either way.
+fn finish_hold(island: &Entity<Island>, cx: &mut App) {
+    let Some(end) = island.read(cx).hold.as_ref().and_then(|h| h.ended) else { return };
+    // The microphone is still opening: the words are its once it is.
+    if island.read(cx).draft().dictation == orb::Dictation::Starting {
+        let island = island.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            cx.update(|cx| finish_hold(&island, cx));
+        })
+        .detach();
+        return;
+    }
+    island.update(cx, |i, _| {
+        i.hold = None;
+        if let Some(v) = i.voice.as_mut() {
+            v.resume();
+        }
+    });
+    let length = match end {
+        HoldEnd::Cancelled => return drop_hold(island, cx),
+        HoldEnd::Released(length) => length,
+    };
+    // Too short to hold words.
+    if length <= Duration::from_millis(600) {
+        return drop_hold(island, cx);
+    }
+    let key = island.read(cx).draft().session().map(str::to_string);
+    let recording = island.read(cx).draft().dictation == orb::Dictation::Recording;
+    // A new task's draft keeps the words, shown: a hold never starts a task.
+    // A microphone that never opened leaves its reason on the panel.
+    let Some(key) = key.filter(|_| recording) else {
+        stop_dictation(island, false, cx);
+        island.update(cx, |i, cx| {
+            i.holding = false;
+            cx.notify();
+        });
+        return take_keys(island, cx);
+    };
+    island.update(cx, |i, _| {
+        let bot = i.bot(&key).is_some();
+        let arm = bot && (i.speaks() || i.labs.bubbles);
+        if let Some(v) = i.voice.as_mut().filter(|_| arm) {
+            v.arm(&key);
+        }
+        i.quiet_next = true;
+    });
+    stop_dictation(island, true, cx);
+    voice_changed(island, cx);
+}
+
+/// A hold that said nothing: its words thrown away, and the panel it opened put away.
+fn drop_hold(island: &Entity<Island>, cx: &mut App) {
+    throw_away(island, cx);
+    if island.read(cx).hold_opened {
+        close(island, cx);
+    } else {
+        island.update(cx, |i, cx| {
+            i.holding = false;
+            cx.notify();
+        });
+    }
+    voice_changed(island, cx);
+}
+
+/// A held send's words did not become a message: a failed run shows its
+/// draft and notice, the one time the panel shows them; nothing heard closes
+/// as a short hold does.
+fn hold_said_nothing(island: &Entity<Island>, placed: bool, cx: &mut App) {
+    island.update(cx, |i, _| {
+        if let Some(v) = i.voice.as_mut() {
+            v.disarm();
+        }
+        i.draft_mut().pinned = None;
+    });
+    let kept = {
+        let d = island.read(cx).draft();
+        !d.rows.is_empty() || !d.typing.read(cx).text().trim().is_empty()
+    };
+    if placed && !kept && island.read(cx).hold_opened {
+        close(island, cx);
+    } else {
+        island.update(cx, |i, cx| {
+            i.holding = false;
+            cx.notify();
+        });
+        take_keys(island, cx);
+    }
+    voice_changed(island, cx);
+}
+
+/// A held send went: a bot's face stays up, small, through its turn and its
+/// spoken reply; anyone else's send closes. With bubbles on, the face by the
+/// reply's bubble does the talking instead.
+fn hold_sent(island: &Entity<Island>, id: &str, cx: &mut App) {
+    let keep = {
+        let i = island.read(cx);
+        let waiting = i.voice.as_ref().is_some_and(|v| v.waiting_key().is_some() || v.state() != voice::State::Idle);
+        i.bot(id).is_some() && !i.labs.bubbles && waiting
+    };
+    if keep {
+        island.update(cx, |i, cx| {
+            i.voice_opened = true;
+            cx.notify();
+        });
+    } else {
+        close(island, cx);
+    }
+}
+
+/// The panel up without the keys takes them now: the reader has a draft to write.
+fn take_keys(island: &Entity<Island>, cx: &mut App) {
+    let (wid, keyed) = {
+        let i = island.read(cx);
+        (i.wid, i.keyed)
+    };
+    let Some(wid) = wid.filter(|_| !keyed) else { return };
+    let before = sys::take_focus(wid);
+    island.update(cx, |i, cx| {
+        i.keyed = true;
+        i.holding = false;
+        i.voice_opened = false;
+        i.focus = before.map(|b| (wid, b));
+        i.draft_mut().want_focus = Some(Field::Typing);
+        cx.notify();
+    });
+}
+
+/// Every main-thread turn's prompt, words and end, from every session: a
+/// turn ending, however it was asked, is read aloud or drawn as a bubble in
+/// place of the done pill. Not while Dray is in front, where the reader
+/// already reads it, unless a held send asked for it.
+fn heard(island: &Entity<Island>, key: String, turn: server::Turn, cx: &mut App) {
+    let (text, asked) = island.update(cx, |i, _| {
+        let v = i.voice.as_mut();
+        let asked = match (&turn, v) {
+            (server::Turn::Prompt { typed: true, .. }, Some(v)) => {
+                v.landed(&key);
+                false
+            }
+            (server::Turn::Ended { .. }, Some(v)) => v.answered(&key),
+            _ => false,
+        };
+        (i.bubbles.finished(&key, &turn), asked)
+    });
+    let ok = {
+        let i = island.read(cx);
+        text.is_some() && (asked || !sys::dray_in_front()) && !i.session(&key).is_some_and(Session::reports_to_bot)
+    };
+    if let (true, Some(text)) = (ok, text) {
+        let title = island.read(cx).title(&key);
+        island.update(cx, |i, _| {
+            let bot = i.bot(&key).map(|b| b.id.clone());
+            // A bot's reply read aloud shows its bubble with its first sound.
+            if let Some(bot) = bot.as_deref().filter(|_| i.speaks()) {
+                let voice = prefs::phonon_voice();
+                if let Some(v) = i.voice.as_mut() {
+                    v.say(&text, bot, &key, asked, &voice);
+                }
+                i.replied.insert(key.clone(), std::time::Instant::now());
+            } else if i.labs.bubbles {
+                i.bubbles.add(&key, bot.as_deref(), &title, &text);
+                i.replied.insert(key.clone(), std::time::Instant::now());
+            }
+        });
+        bubbles::sync(island, cx);
+    }
+    voice_changed(island, cx);
+}
+
+/// The voice's worker: a reply's first sound puts its bubble up.
+fn voice_event(island: &Entity<Island>, event: voice::Event, cx: &mut App) {
+    let shown = island.update(cx, |i, _| i.voice.as_mut().and_then(|v| v.event(event)));
+    if let Some(r) = shown {
+        show_bubbles(island, vec![r], cx);
+    }
+    voice_changed(island, cx);
+}
+
+/// Replies the voice is done with, or never got to, as bubbles where those are on.
+fn show_bubbles(island: &Entity<Island>, replies: Vec<voice::Reply>, cx: &mut App) {
+    if replies.is_empty() || !island.read(cx).labs.bubbles {
+        return;
+    }
+    island.update(cx, |i, _| {
+        for r in replies {
+            let title = i.title(&r.key);
+            i.bubbles.add(&r.key, Some(&r.bot), &title, &r.text);
+        }
+    });
+    bubbles::sync(island, cx);
+}
+
+/// A reply read aloud puts the panel up on its bot, drawn as recording is,
+/// and takes it down after; with bubbles on, the face by its bubble talks
+/// instead. Never keyed: it lands while the reader works elsewhere.
+fn voice_changed(island: &Entity<Island>, cx: &mut App) {
+    watch_dray(island, cx);
+    let (state, key, waiting, bubbles_on, shown, opened, holding, idle, target) = {
+        let i = island.read(cx);
+        let v = i.voice.as_ref();
+        (
+            v.map_or(voice::State::Idle, voice::Voice::state),
+            v.and_then(|v| v.front().map(|r| r.key.clone())),
+            v.is_some_and(|v| v.waiting_key().is_some()),
+            i.labs.bubbles,
+            i.window.is_some(),
+            i.voice_opened,
+            i.holding,
+            i.draft().dictation == orb::Dictation::Idle,
+            i.draft().session().map(str::to_string),
+        )
+    };
+    match key {
+        Some(key) if state != voice::State::Idle && !bubbles_on => {
+            // The next reply is another bot's: its face takes over, unless the reader is talking.
+            if shown && opened && !holding && idle && target.as_deref() != Some(&key) {
+                pick_target(island, Target::Session(key.clone()), cx);
+            }
+            if !shown {
+                pick_target(island, Target::Session(key), cx);
+                show_as(island, false, cx);
+                island.update(cx, |i, _| i.voice_opened = true);
+            }
+        }
+        _ if state == voice::State::Idle && !waiting && opened => {
+            island.update(cx, |i, _| i.voice_opened = false);
+            if shown && idle && !holding {
+                close(island, cx);
+            }
+        }
+        _ => {}
+    }
+    island.update(cx, |_, cx| cx.notify());
+}
+
+/// While the voice has something to say: Dray coming to the front quiets
+/// it, bubbles and all, bar a held send's answer.
+fn watch_dray(island: &Entity<Island>, cx: &mut App) {
+    let start = island.update(cx, |i, _| {
+        let busy = i.voice.as_ref().is_some_and(|v| v.front().is_some());
+        let start = busy && !i.voice_watch;
+        if start {
+            i.voice_watch = true;
+            i.dray_front = sys::dray_in_front();
+        }
+        start
+    });
+    if !start {
+        return;
+    }
+    let island = island.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let front = sys::dray_in_front();
+            let go_on = cx.update(|cx| {
+                let came = island.update(cx, |i, _| {
+                    let came = front && !i.dray_front;
+                    i.dray_front = front;
+                    if came && let Some(v) = i.voice.as_mut() {
+                        v.dray_seen();
+                    }
+                    came
+                });
+                if came {
+                    voice_changed(&island, cx);
+                }
+                island.update(cx, |i, _| {
+                    let busy = i.voice.as_ref().is_some_and(|v| v.front().is_some());
+                    i.voice_watch = busy;
+                    busy
+                })
+            });
+            if !go_on {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// A bubble let go: clicked, Dray opens on its chat; thrown, it goes. Either
+/// way its reply's voice goes with it.
+pub fn bubble_released(island: &Entity<Island>, release: bubbles::Release, cx: &mut App) {
+    let (m, open) = match release {
+        bubbles::Release::Clicked(m) => (m, true),
+        bubbles::Release::Thrown(m) => (m, false),
+    };
+    island.update(cx, |i, _| {
+        if let Some(v) = i.voice.as_mut() {
+            v.skip(&m.key, &m.text);
+        }
+    });
+    if open {
+        show_in_app(island, m.key.clone(), cx);
+    }
+    bubbles::sync(island, cx);
+    voice_changed(island, cx);
+}
+
+/// Dray's Settings turned a Labs switch: off, bubbles go at once and the
+/// voice goes quiet and lets go of its model.
+fn labs_changed(island: &Entity<Island>, cx: &mut App) {
+    let labs = Labs::read();
+    let replies = island.update(cx, |i, _| {
+        let was = std::mem::replace(&mut i.labs, labs);
+        if was.bubbles && !labs.bubbles {
+            i.bubbles.clear_all();
+        }
+        if was.voice && !labs.voice { i.voice.as_mut().map(voice::Voice::unload).unwrap_or_default() } else { Vec::new() }
+    });
+    show_bubbles(island, replies, cx);
+    bubbles::sync(island, cx);
+    voice_changed(island, cx);
+}
+
+/// The panel's orb or face clicked while a reply is read aloud: quiet.
+pub fn stop_voice(island: &Entity<Island>, cx: &mut App) {
+    let replies = island.update(cx, |i, _| i.voice.as_mut().map(voice::Voice::stop).unwrap_or_default());
+    show_bubbles(island, replies, cx);
+    voice_changed(island, cx);
 }
