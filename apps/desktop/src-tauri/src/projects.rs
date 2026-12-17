@@ -413,6 +413,57 @@ pub async fn github_repos() -> Result<Vec<GithubRepo>, PrUnavailable> {
     Ok(repos)
 }
 
+/// Whether this machine's own `gh` can reach a repository, which is what
+/// cloning it here needs. Never an error: the composer reads each answer as a
+/// line under it, and `Unknown` sends anyway, leaving the clone to say why.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RepoAccess {
+    Ok,
+    NoCli,
+    NotAuthenticated,
+    /// Signed in, and GitHub answers 404: a private repo this account can't see
+    /// reads the same as one that does not exist.
+    NoAccess,
+    Unknown { detail: String },
+}
+
+/// Bounds the one `gh api` call, since the composer is waiting on it.
+const ACCESS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One `gh api repos/<slug>` with this machine's sign-in, about 300ms.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn github_repo_access(slug: String) -> RepoAccess {
+    if repo_name(&slug).is_none() {
+        return RepoAccess::Unknown { detail: format!("not a GitHub repository: {slug}") };
+    }
+    let Ok(home) = home() else {
+        return RepoAccess::Unknown { detail: "no home directory".into() };
+    };
+    let route = format!("repos/{slug}");
+    let home = home.to_string_lossy();
+    let args = ["api", route.as_str(), "--jq", ".full_name"];
+    let asked = github::gh(&home, &args);
+    match tokio::time::timeout(ACCESS_WAIT, asked).await {
+        Err(_) => RepoAccess::Unknown { detail: "GitHub took too long to answer".into() },
+        Ok(Ok(_)) => RepoAccess::Ok,
+        Ok(Err(message)) => access_of(message),
+    }
+}
+
+fn access_of(message: String) -> RepoAccess {
+    match github::unavailable(message) {
+        PrUnavailable::NoCli => RepoAccess::NoCli,
+        PrUnavailable::NotAuthenticated => RepoAccess::NotAuthenticated,
+        PrUnavailable::Other(m) if m.contains("HTTP 404") => RepoAccess::NoAccess,
+        // A token revoked on github.com: gh still thinks it is signed in.
+        PrUnavailable::Other(m) if m.contains("HTTP 401") => RepoAccess::NotAuthenticated,
+        PrUnavailable::Other(detail) => RepoAccess::Unknown { detail },
+        other => RepoAccess::Unknown { detail: format!("{other:?}") },
+    }
+}
+
 /// Lowercased `owner/name` → where that repo already lives here. Attached
 /// projects are read first and win, being the copy the reader chose.
 async fn local_copies(home: &Path) -> HashMap<String, String> {
@@ -659,6 +710,19 @@ fn basename(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each sentence as `gh` 2.106 prints it, captured live.
+    #[test]
+    fn repo_access_reads_ghs_own_sentences() {
+        assert_eq!(access_of("gh: Not Found (HTTP 404)".into()), RepoAccess::NoAccess);
+        assert_eq!(access_of("gh: Bad credentials (HTTP 401)".into()), RepoAccess::NotAuthenticated);
+        assert_eq!(
+            access_of("To get started with GitHub CLI, please run:  gh auth login".into()),
+            RepoAccess::NotAuthenticated
+        );
+        assert_eq!(access_of(github::NO_CLI.into()), RepoAccess::NoCli);
+        assert!(matches!(access_of("dial tcp: i/o timeout".into()), RepoAccess::Unknown { .. }));
+    }
 
     #[test]
     fn a_list_takes_each_projects_remote_and_none_for_a_path_not_read() {

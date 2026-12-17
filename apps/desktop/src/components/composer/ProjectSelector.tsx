@@ -2,6 +2,7 @@ import { Folder, FolderPlus } from "lucide-react";
 import { useState } from "react";
 
 import AttachProjectDialog from "@/components/composer/AttachProjectDialog";
+import { attachRemote } from "@/lib/attachPick";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -56,7 +57,8 @@ export default function ProjectSelector({
   // `MachineSelector` beside this is where that is changed.
   useServers();
   const groups = groupProjects(projects);
-  const group = groups.find((g) => g.checkouts.some((p) => p.path === value));
+  const remote = attachRemote(value);
+  const group = groups.find((g) => (remote ? g.key === remote : g.checkouts.some((p) => p.path === value)));
 
   const projectless = isNoProjectPick(value);
   // `MachineSelector` names an attached project's machine, so this is only for

@@ -45,8 +45,10 @@ import {
   useCloudAccount,
 } from "@/lib/cloudAccount";
 import OrgBadge from "@/components/settings/OrgBadge";
+import { attachPick, isAttachPick } from "@/lib/attachPick";
 import { basename } from "@/lib/format";
-import { checkoutsOf, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
+import { checkoutsOf, lastUsedCheckout, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
+import { repoAccess } from "@/lib/repoAccess";
 import { cloudServer, serverConnected, serverName, useServers } from "@/lib/servers";
 import { isNoProjectPick, NO_PROJECT_LABEL, noProjectPick } from "@/lib/scratch";
 import { displayPath, LOCAL, serverOfPath } from "@/lib/transport";
@@ -84,6 +86,9 @@ const machineIcon = (server: string, className = "size-3.5 shrink-0") =>
 /// credit greys it out (Paper v2 · P7); a repo two orgs claim opens a list of
 /// both, the pick kept per repo (v2 · P6); a sole org's sizes open from the
 /// row. A machine of a task already on Cloud is never listed: each is one task's.
+///
+/// A GitHub project lists every machine of the reader's, held or not: one
+/// without a checkout is an attach pick, cloned there on send.
 export default function MachineSelector({
   projects,
   value,
@@ -109,15 +114,25 @@ export default function MachineSelector({
     : value
       ? checkoutsOf(projects, value)
       : [];
-  const current = all.find((p) => p.path === value);
+  // Every other machine the reader could hand the task to, the No project list's own.
+  const remote = all.find((p) => p.remote)?.remote;
+  const held = new Set(all.map((p) => serverOfPath(p.path)));
+  const missing: Project[] =
+    !isNoProjectPick(value) && githubSlug(remote)
+      ? [LOCAL, ...servers.filter((s) => !s.cloud && !s.cloudBot && !s.via).map((s) => s.id)]
+          .filter((server) => !held.has(server))
+          .map((server) => ({ path: attachPick(remote!, server), name: all[0].name, remote, space: null, lastSelected: "" }))
+      : [];
+  const current = all.find((p) => p.path === value) ?? missing.find((p) => p.path === value);
   const slug = githubSlug(current?.remote);
   const { orgs } = useCloudAccount(CLOUD_TASKS && !!slug);
   if (!current) return null;
   const checkouts = all.filter((p) => !cloudServer(serverOfPath(p.path)));
+  const rows = [...checkouts, ...missing];
   // A draft or a session's project can still point at a cloud task's checkout.
   // It is named but not listed, so the reader can move off it and never onto one.
-  const stranded = !checkouts.includes(current);
-  if (stranded && !checkouts.length) return null;
+  const stranded = !rows.includes(current);
+  if (stranded && !rows.length) return null;
 
   const claimants = CLOUD_TASKS && slug && orgs ? claimingOrgs(orgs, slug) : [];
   const offersCloud = claimants.length > 0;
@@ -129,7 +144,7 @@ export default function MachineSelector({
   const offersBoat = offered.length > 0;
   const sandbox = sandboxPicked(projectKey(current));
   const on = sandbox && offered.includes(sandbox) ? sandbox : null;
-  const only = !stranded && checkouts.length === 1 && !offersCloud && !offersBoat;
+  const only = !stranded && rows.length === 1 && !offersCloud && !offersBoat;
   if (only && serverOfPath(current.path) === LOCAL) return null;
   const org = pick.kind === "org" ? pick.org : null;
   const sole = claimants.length === 1 ? claimants[0] : null;
@@ -145,6 +160,9 @@ export default function MachineSelector({
     setCloudPick(projectKey(current), next === CLOUD);
     setSandboxPick(projectKey(current), account);
     if (next !== CLOUD && !account) onSelect(next);
+    // Cloud and a sandbox place from a real checkout's remote, which a pick
+    // still on a machine without one would never reach.
+    else if (isAttachPick(current.path) && checkouts.length) onSelect(lastUsedCheckout(checkouts).path);
   };
   const chooseCloudOrg = (id: string) => {
     if (!slug) return;
@@ -159,6 +177,9 @@ export default function MachineSelector({
         setMenuOpen(opened);
         if (opened && offersCloud) void refreshCloudAccount();
         if (opened) for (const p of offered) void refreshBoatSizes(p);
+        // Asked ahead, so the line under the composer has its answer on the pick.
+        if (opened && slug)
+          for (const row of missing) if (serverConnected(serverOfPath(row.path))) void repoAccess(serverOfPath(row.path), slug);
       }}
     >
       <Tooltip>
@@ -183,7 +204,7 @@ export default function MachineSelector({
               ) : picked ? (
                 <SizeLabel label="Cloud" size={pickedSize} />
               ) : (
-                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud || offersBoat, basename)}</span>
+                <span className="truncate">{checkoutLabel(current, stranded ? all : rows, offersCloud || offersBoat, basename)}</span>
               )}
             </Button>
           </DropdownMenuTrigger>
@@ -252,20 +273,25 @@ export default function MachineSelector({
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           )}
-          {checkouts.map((checkout) => {
+          {rows.map((checkout) => {
             const server = serverOfPath(checkout.path);
             const reachable = serverConnected(server);
+            const elsewhere = isAttachPick(checkout.path);
             return (
               <DropdownMenuRadioItem
                 key={checkout.path}
                 value={checkout.path}
-                title={isNoProjectPick(checkout.path) ? undefined : displayPath(checkout.path)}
+                title={isNoProjectPick(checkout.path) || elsewhere ? undefined : displayPath(checkout.path)}
                 disabled={!reachable}
                 className="gap-2 text-ui"
               >
                 <span className="text-muted-foreground">{machineIcon(server)}</span>
-                <span className="truncate">{checkoutLabel(checkout, checkouts, offersCloud || offersBoat, (path) => path)}</span>
-                {!reachable && <span className="ml-auto shrink-0 pl-3 opacity-70">disconnected</span>}
+                <span className="truncate">{checkoutLabel(checkout, rows, offersCloud || offersBoat, (path) => path)}</span>
+                {!reachable ? (
+                  <span className="ml-auto shrink-0 pl-3 opacity-70">disconnected</span>
+                ) : (
+                  elsewhere && <span className="ml-auto shrink-0 pl-3 text-muted-foreground">not added</span>
+                )}
               </DropdownMenuRadioItem>
             );
           })}

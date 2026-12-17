@@ -207,6 +207,9 @@ import AgentUpdateLine from "@/components/composer/AgentUpdateLine";
 import { useAgentUpdates, useAutoUpdateAgents } from "@/hooks/useAgentUpdates";
 import { overwritesInPlace, turnRunningOn } from "@/lib/agentUpdates";
 import LoginExpiredNotice from "@/components/composer/LoginExpiredNotice";
+import AttachLine from "@/components/composer/AttachLine";
+import { isAttachPick } from "@/lib/attachPick";
+import { attachSlug, blocksClone, useRepoAccess } from "@/lib/repoAccess";
 import AutoContinueNotice from "@/components/composer/AutoContinueNotice";
 import type { Attachment, Bot, BotPreview, CloneProgress, Harness, IssueRef, MergeMethod, PrMark, Project, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
@@ -612,6 +615,11 @@ function App() {
   // Stopped or waking, which a send can do something about, unlike offline.
   const sleepingBoat = allServers.find((s) => s.id === activeServer && boatAsleep(s) && !s.cloud);
   const placing = usePlacing();
+  // A new task on a machine without the project: cloned there on send, or held
+  // while that machine's GitHub can't reach the repo.
+  const attachingTo = !selectedSessionId && isAttachPick(projectPath) ? projectPath : null;
+  const attachName = (attachingTo && checkoutsOf(projects, attachingTo)[0]?.name) || "the project";
+  const attachBlocked = blocksClone(useRepoAccess(attachingTo && serverOfPath(attachingTo), attachSlug(attachingTo)));
   const cloudFailure = useCloudFailure();
   useCloud();
   useCloudPicks();
@@ -3358,7 +3366,9 @@ function App() {
       projectPath &&
       !botAt(bots, projectPath) &&
       !isProjectless(projectPath) &&
-      !spaceProjects.some((p) => p.path === projectPath)
+      !(isAttachPick(projectPath)
+        ? checkoutsOf(spaceProjects, projectPath).length
+        : spaceProjects.some((p) => p.path === projectPath))
     ) {
       handleSelectProject(spaceProjects[0]?.path ?? null);
     }
@@ -5178,6 +5188,8 @@ function App() {
             )
           }
           held={sendHeld}
+          machineLine={attachingTo && <AttachLine pick={attachingTo} name={attachName} />}
+          machineBlocked={attachBlocked}
           draftHint={
             openDraftId ? (
               <span className={cn("transition-colors duration-300", draftNudge && "text-foreground")}>

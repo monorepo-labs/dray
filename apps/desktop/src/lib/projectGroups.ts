@@ -1,3 +1,4 @@
+import { attachRemote } from "@/lib/attachPick";
 import { isProjectless, NO_PROJECT_KEY } from "@/lib/scratch";
 import { cloudServer, serverConnected } from "@/lib/servers";
 import { serverOfPath, type ServerId } from "@/lib/transport";
@@ -28,7 +29,7 @@ export function keyOfPath(projects: Project[], path: string): string {
   // Every scratch folder, on every machine, is the one No project.
   if (isProjectless(path)) return NO_PROJECT_KEY;
   const project = projects.find((p) => p.path === path);
-  return project ? projectKey(project) : path;
+  return project ? projectKey(project) : (attachRemote(path) ?? path);
 }
 
 /// Every checkout of the project `path` belongs to, which for a path nobody

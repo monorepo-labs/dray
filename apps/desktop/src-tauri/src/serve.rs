@@ -2660,6 +2660,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         new_scratch_dir(hint: String) => crate::scratch::new_dir(&hint).await.map_err(crate::Fail::from);
         add_project(path: String) => crate::projects::add_project(&path).await;
         github_repos() => crate::projects::github_repos().await;
+        github_repo_access(slug: String) => ok(crate::projects::github_repo_access(slug).await);
         work_suggestions(cwd: String) => ok(crate::git::work_suggestions(cwd).await);
         clone_github_repo(slug: String) => crate::projects::clone_github_repo(slug, sink).await;
         remove_project(path: String) => crate::projects::remove_project(&path).await;
