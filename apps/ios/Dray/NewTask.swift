@@ -46,7 +46,8 @@ final class NewTask {
         get { basePick?.place == place ? basePick?.branch : nil }
         set { basePick = newValue.map { (place, $0) } }
     }
-    /// The sandbox provider each project's new tasks go to, by project name; none is the machine picked.
+    /// The sandbox account each project's new tasks go to, by project name; none is the machine picked.
+    /// A pick from before several accounts names a provider, which is its first account's id.
     private var sandboxPicks = Prefs.map("sandboxes")
     /// Where a sandbox placement is while Start waits on it.
     private(set) var placing: Sandboxes.Step?
@@ -107,14 +108,14 @@ final class NewTask {
 
     /// The picked project's GitHub repo: a sandbox clones it, so a project with none gets no sandbox.
     var slug: String? { bot != nil ? nil : Sandbox.slug(held.first { $0.path == cwd }?.remote) }
-    /// Providers a task here could start on: a GitHub project, and a key on some paired server.
+    /// Accounts a task here could start on: a GitHub project, and a key on some paired server.
     var sandboxChoices: [String] { slug == nil ? [] : sandboxes.connected }
-    /// The provider this project's next task starts on, or nil for the picked machine.
+    /// The account this project's next task starts on, or nil for the picked machine.
     var sandbox: String? { project.flatMap { sandboxPicks[$0] }.flatMap { sandboxChoices.contains($0) ? $0 : nil } }
 
-    func pickSandbox(_ provider: String?) {
+    func pickSandbox(_ account: String?) {
         guard let project else { return }
-        sandboxPicks[project] = provider
+        sandboxPicks[project] = account
         Prefs.set(sandboxPicks, "sandboxes")
     }
 

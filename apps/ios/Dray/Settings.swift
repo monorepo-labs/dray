@@ -48,7 +48,7 @@ struct SettingsView: View {
                         }
                         RowDivider(inset: 48)
                         NavigationLink(value: SettingsPage.sandboxes) {
-                            SettingsRow("Sandboxes", icon: "cloud", value: sandboxes.connected.isEmpty ? "Off" : sandboxes.connected.map(Sandbox.label).joined(separator: ", "))
+                            SettingsRow("Sandboxes", icon: "cloud", value: sandboxes.connected.isEmpty ? "Off" : Sandbox.providers.filter { p in sandboxes.connected.contains { Sandbox.provider(of: $0) == p } }.map(Sandbox.label).joined(separator: ", "))
                         }
                         if !store.allBots.isEmpty || !launchBot.isEmpty {
                             RowDivider(inset: 48)
@@ -93,7 +93,7 @@ struct SettingsView: View {
                 case .notifications: NotificationSettings()
                 case .secrets: SecretsSettings()
                 case .sandboxes: SandboxesSettings()
-                case .sandbox(let provider): SandboxProviderPage(provider: provider)
+                case .sandbox(let id): SandboxAccountPage(account: id)
                 }
             }
             .task { await Releases.shared.refresh() }
