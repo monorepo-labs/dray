@@ -257,10 +257,24 @@ struct BotAttachments: View {
 /// It takes the chat's player where the chat holds this video, rather than fetching it again from the start.
 @MainActor func playFullScreen(_ url: URL) {
     guard let top = topController() else { return }
-    let controller = AVPlayerViewController()
-    controller.player = heldPlayers.object(forKey: url.absoluteString as NSString) ?? AVPlayer(url: url)
+    let controller = ClosingPlayerController()
+    let player = heldPlayers.object(forKey: url.absoluteString as NSString) ?? AVPlayer(url: url)
+    // A clip the chat already played to its end would open on its last frame, as `play()` there does nothing.
+    if let item = player.currentItem, item.duration.isNumeric, item.currentTime() >= item.duration {
+        player.seek(to: .zero)
+    }
+    controller.player = player
     controller.modalPresentationStyle = .fullScreen
-    top.present(controller, animated: true) { controller.player?.play() }
+    top.present(controller, animated: true) { player.play() }
+}
+
+/// Stops its player on close. The More panel or Library it closes back to shows no player, and
+/// a player shared with the chat outlives the controller, so it would play on unseen.
+private final class ClosingPlayerController: AVPlayerViewController {
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isBeingDismissed { player?.pause() }
+    }
 }
 
 /// Whether full screen is showing `player`: the chat it came from goes off screen under it,
