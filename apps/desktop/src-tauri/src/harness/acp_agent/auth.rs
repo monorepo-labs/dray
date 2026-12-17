@@ -121,16 +121,22 @@ pub fn watch(agent: String, sink: crate::sink::Sink) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let Ok(offered) = super::driver::probe(&agent).await else { continue };
             if offered.model.as_ref().is_some_and(|m| !m.choices.is_empty()) {
-                mark_signed_in(&agent);
-                super::options::forget(&agent);
-                super::options::remember(&agent, offered);
-                super::notify_changed(&sink);
-                let _ = sink.emit("models_changed", ());
+                landed(&agent, offered, &sink);
                 break;
             }
         }
         WATCHING.lock().expect("acp auth poisoned").remove(&agent);
     });
+}
+
+/// A sign-in that went through: the list read signed out is dropped for
+/// `offered`, and the picker told to read it again.
+pub fn landed(agent: &str, offered: super::options::Offered, sink: &crate::sink::Sink) {
+    mark_signed_in(agent);
+    super::options::forget(agent);
+    super::options::remember(agent, offered);
+    super::notify_changed(sink);
+    let _ = sink.emit("models_changed", ());
 }
 
 /// Whether a JSON-RPC error says the agent needs signing in: ACP's

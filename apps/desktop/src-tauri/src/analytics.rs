@@ -986,7 +986,8 @@ static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Nothing is kept while analytics is off, so turning it back on never sends
 /// what was counted meanwhile.
 async fn add_daily(file: &'static str, props: Value, n: u64, at: String) {
-    let Value::Object(props) = props else { return };
+    // Kept on disk until the day is sent, so an added agent's id never lands.
+    let Value::Object(props) = without_acp_ids(props) else { return };
     let _held = DAILY.lock().await;
     let Ok(home) = crate::store::get_home_app_dir().await else { return };
     let path = home.join(file);
@@ -1703,6 +1704,7 @@ async fn send_batch(events: Vec<(&'static str, Value, Option<String>)>) {
     };
     let mut batch = Vec::with_capacity(events.len());
     for (event, properties, at) in events {
+        let properties = without_acp_ids(properties);
         let mut props = event_properties(with_sign_in(event, properties).await);
         props.insert("distinct_id".into(), distinct_id.clone().into());
         let mut one = json!({ "event": event, "properties": props });

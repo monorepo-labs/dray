@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/tooltip";
 import { honoursMode, stanceFor } from "@/lib/permission";
 import { cn } from "@/lib/utils";
+import type { ServerId } from "@/lib/transport";
 import type { ApprovalPolicy, Harness } from "@/types/events";
 
 /// Listed top-down as the menu renders them, which puts `auto` — the default and
@@ -59,8 +60,11 @@ export default function PermissionSelector({
   value,
   onChange,
   locked = false,
+  server,
 }: {
   harness: Harness;
+  /// Where the task runs: an added agent's modes are that machine's.
+  server?: ServerId;
   value: ApprovalPolicy;
   onChange: (mode: ApprovalPolicy) => void;
   /// A turn is running and this harness cannot change stance under it.
@@ -68,7 +72,7 @@ export default function PermissionSelector({
 }) {
   // Hidden rather than disabled: a dead entry in a four-item menu reads as a
   // bug, where a shorter menu reads as this harness having fewer stances.
-  const modes = MODES.filter((m) => honoursMode(harness, m.id));
+  const modes = MODES.filter((m) => honoursMode(harness, m.id, server));
   // The stance that will actually be applied, not the one the composer happens
   // to hold. The pref is global and defaults to `auto`, so a reader arriving
   // from Claude Code carries `auto` into a pi session — which honours no such
@@ -79,7 +83,7 @@ export default function PermissionSelector({
   //
   // The radio group reads it too, or the menu opens with nothing checked
   // underneath a trigger that just named a stance.
-  const stance = stanceFor(harness, value);
+  const stance = stanceFor(harness, value, server);
   const [open, setOpen] = useState(false);
   // Closed for good rather than hidden, or it reopens by itself when the turn
   // ends and the lock lifts.

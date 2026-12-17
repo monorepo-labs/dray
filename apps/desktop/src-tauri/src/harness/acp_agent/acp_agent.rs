@@ -274,6 +274,10 @@ fn split_words(line: &str) -> Result<Vec<String>> {
 /// looked up here.
 pub async fn adopt(agent: AcpAgent) -> Result<AcpAgent> {
     if let Some(have) = list().await.into_iter().find(|a| a.id == agent.id) {
+        // Ids are picked per machine, so one may already name another agent.
+        if !same_agent(&have, &agent) {
+            bail!("{} names another agent on this machine; remove it there, or add this one under another name", agent.id);
+        }
         return Ok(have);
     }
     let agent = if agent.from_registry {
@@ -287,6 +291,17 @@ pub async fn adopt(agent: AcpAgent) -> Result<AcpAgent> {
     save(agent.clone()).await?;
     options::forget(&agent.id);
     Ok(agent)
+}
+
+/// Whether `a` and `b` are one agent added on two machines: one registry
+/// entry, or one command with the same arguments and environment. A custom
+/// command's folder may differ by machine, so its file name is compared.
+pub fn same_agent(a: &AcpAgent, b: &AcpAgent) -> bool {
+    if a.from_registry || b.from_registry {
+        return a.from_registry == b.from_registry;
+    }
+    let name = |c: &str| std::path::Path::new(c).file_name().map(|n| n.to_os_string());
+    name(&a.command) == name(&b.command) && a.args == b.args && a.env == b.env
 }
 
 pub fn custom_id(program: &str, taken: &[AcpAgent]) -> String {
@@ -318,7 +333,9 @@ pub async fn installed(agent: &AcpAgent) -> bool {
 }
 
 /// The program as an absolute path: as written where it already is one, else
-/// looked up on the `PATH` an agent's children get.
+/// looked up on the `PATH` an agent's children get, then where every other
+/// agent is looked for: version managers' folders and a login shell, which a
+/// bundled app launched from the Dock needs.
 pub async fn resolve(program: &str) -> Option<PathBuf> {
     let path = std::path::Path::new(program);
     if path.is_absolute() {
@@ -328,9 +345,25 @@ pub async fn resolve(program: &str) -> Option<PathBuf> {
         return None;
     }
     let search = crate::harness::agent_path(std::path::Path::new(program));
-    std::env::split_paths(&search)
+    let found = std::env::split_paths(&search)
         .map(|dir| dir.join(program))
-        .find(|candidate| is_executable(candidate))
+        .find(|candidate| is_executable(candidate));
+    if found.is_some() {
+        return found;
+    }
+    // A login shell per availability read is too dear, so a miss stands 10s,
+    // as binpath's do.
+    static MISSED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+        std::sync::LazyLock::new(Default::default);
+    let fresh = |at: &std::time::Instant| at.elapsed() < std::time::Duration::from_secs(10);
+    if MISSED.lock().unwrap().get(program).is_some_and(fresh) {
+        return None;
+    }
+    let found = crate::binpath::find(program).await.filter(|p| p.is_absolute());
+    if found.is_none() {
+        MISSED.lock().unwrap().insert(program.to_string(), std::time::Instant::now());
+    }
+    found
 }
 
 fn is_executable(path: &std::path::Path) -> bool {

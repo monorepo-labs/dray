@@ -114,26 +114,36 @@ fn legacy(block: &Value, list: &str, key: &str, current: &str) -> Option<Setting
     })
 }
 
+impl Offered {
+    /// The same choices with no current value, for a session yet to say its own.
+    pub fn choices_only(mut self) -> Offered {
+        for setting in [&mut self.model, &mut self.level, &mut self.mode].into_iter().flatten() {
+            setting.current = None;
+        }
+        self
+    }
+}
+
+/// Lays `update`'s blocks over `into`'s, leaving the blocks it lacks alone.
+pub fn merge(into: &mut Offered, update: Offered) {
+    if update.model.is_some() {
+        into.model = update.model;
+    }
+    if update.level.is_some() {
+        into.level = update.level;
+    }
+    if update.mode.is_some() {
+        into.mode = update.mode;
+    }
+}
+
 /// Records what a session was just told, over what the agent offered before.
 /// The first answer seen also fixes which mode is the agent's own default.
 pub fn remember(id: &str, update: Offered) {
-    let mut all = OFFERED.lock().unwrap();
-    let entry = all.entry(id.to_string()).or_default();
-    if update.model.is_some() {
-        entry.model = update.model;
+    if let Some(current) = update.mode.as_ref().and_then(|m| m.current.clone()) {
+        DEFAULT_MODE.lock().unwrap().entry(id.to_string()).or_insert(current);
     }
-    if update.level.is_some() {
-        entry.level = update.level;
-    }
-    if let Some(mode) = update.mode {
-        let default = DEFAULT_MODE.lock().unwrap().get(id).cloned();
-        if default.is_none() {
-            if let Some(current) = &mode.current {
-                DEFAULT_MODE.lock().unwrap().insert(id.to_string(), current.clone());
-            }
-        }
-        entry.mode = Some(mode);
-    }
+    merge(OFFERED.lock().unwrap().entry(id.to_string()).or_default(), update);
 }
 
 /// The mode a fresh session opened on, the agent's own default, which is

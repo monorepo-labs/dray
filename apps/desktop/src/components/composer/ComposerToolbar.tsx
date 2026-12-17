@@ -265,6 +265,7 @@ export default function ComposerToolbar({
           value={permissionMode}
           onChange={onPermissionModeChange}
           locked={lockedMidTurn(harness, "stance", busy)}
+          server={server}
         />
       )}
 

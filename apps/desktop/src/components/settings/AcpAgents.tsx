@@ -1,5 +1,5 @@
 import { SquareTerminal, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
 import AddAgentMenu from "@/components/settings/AddAgentMenu";
@@ -24,8 +24,13 @@ function message(err: unknown): string {
 /// on `server`, or a command of the reader's own that speaks ACP.
 export function AddAcpAgent({ server, onError }: { server: ServerId; onError: (error: string | null) => void }) {
   const availability = useAgentAvailability(server);
-  const [registry, setRegistry] = useState<RegistryAgent[] | null>(null);
+  // Each machine lists what installs on it, so a list is kept with its server
+  // and a reply for one no longer picked is dropped.
+  const [read, setRead] = useState<{ server: ServerId; list: RegistryAgent[] } | null>(null);
+  const registry = read?.server === server ? read.list : null;
   const [registryError, setRegistryError] = useState<string | null>(null);
+  const current = useRef(server);
+  current.current = server;
   const [adding, setAdding] = useState(false);
   const [custom, setCustom] = useState(false);
   const added = new Set((availability ?? []).filter((a) => a.acp).map((a) => a.harness));
@@ -33,9 +38,10 @@ export function AddAcpAgent({ server, onError }: { server: ServerId; onError: (e
   const load = (open: boolean) => {
     if (!open || registry) return;
     setRegistryError(null);
-    invoke<RegistryAgent[]>("acp_registry", {}, server)
-      .then(setRegistry)
-      .catch((err) => setRegistryError(message(err)));
+    const asked = server;
+    invoke<RegistryAgent[]>("acp_registry", {}, asked)
+      .then((list) => current.current === asked && setRead({ server: asked, list }))
+      .catch((err) => current.current === asked && setRegistryError(message(err)));
   };
 
   const add = async (command: string, args: Record<string, unknown>) => {

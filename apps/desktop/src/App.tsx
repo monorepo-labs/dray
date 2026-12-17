@@ -283,7 +283,7 @@ import {
   SPACE_LIST_KEY,
 } from "@/lib/space";
 import { worktreeNoticeDetail } from "@/lib/worktree";
-import { useEnabledAgents, usePickerAgents } from "@/hooks/useEnabledAgents";
+import { useEnabledAgents, useOff, usePickerAgents } from "@/hooks/useEnabledAgents";
 import { isAcpHarness } from "@/lib/acpAgents";
 import { useHandoffConfig } from "@/hooks/useHandoffConfig";
 import { buildTranscript, canOpenTab, hiddenInBotChat, opensTab, runningRuns, sessionMedia } from "@/lib/transcript";
@@ -3829,11 +3829,13 @@ function App() {
   });
   // A new session never starts on an agent the reader switched off. Only the
   // composer moves: a session already on one keeps it.
+  const agentsOff = useOff();
   useEffect(() => {
     // An added agent is judged on its own switch, never on whether this
     // server has answered yet: availability lands a beat after the composer.
-    if (composingNewSession && !isAcpHarness(harness) && !enabledAgents.includes(harness)) setHarness(enabledAgents[0]);
-  }, [composingNewSession, enabledAgents, harness, setHarness]);
+    const off = isAcpHarness(harness) ? agentsOff.includes(harness) : !enabledAgents.includes(harness);
+    if (composingNewSession && off) setHarness(enabledAgents[0]);
+  }, [composingNewSession, enabledAgents, agentsOff, harness, setHarness]);
   useHotkey("worktree.toggle", () => setUseWorktree((v) => !v), {
     // A worktree has nothing to fork from until a project is picked, which is
     // the same condition the toggle itself is drawn under.

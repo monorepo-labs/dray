@@ -1087,7 +1087,7 @@ const handleSendMsg = async (
   // A bot's folder is no project, and its chat runs in the folder itself. A
   // cloud task always gets a worktree, whatever the saved toggle says.
   const worktree = (useWorktree || placed !== null) && !isBotPath(cwd) && scratch === null;
-  const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode);
+  const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode, serverOfPath(cwd));
   if (!sessionId) {
     sessionId = crypto.randomUUID();
     // Before the selection moves, so the composer reads this server's models

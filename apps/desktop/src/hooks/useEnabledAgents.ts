@@ -42,7 +42,8 @@ export function useEnabledAgents(): BuiltinHarness[] {
   return useSyncExternalStore(changed.subscribe, () => enabled, () => enabled);
 }
 
-function useOff(): Harness[] {
+/// The agents switched off, added ones included.
+export function useOff(): Harness[] {
   return useSyncExternalStore(changed.subscribe, () => off, () => off);
 }
 

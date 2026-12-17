@@ -11,7 +11,7 @@
 //! answered allow from the read loop rather than drawn.
 
 use super::mapper::{self, AcpEvent, UpdateNotification};
-use super::options::{self, Offered, Setter};
+use super::options::{self, Offered, Setter, Setting};
 use super::AcpAgent;
 use crate::attachments::PreparedImage;
 use crate::events::{AgentEventPayload, ApprovalPolicy};
@@ -51,6 +51,9 @@ pub struct AcpSession {
     rules: Arc<std::sync::Mutex<Option<String>>>,
     /// Whether the read loop answers every ask itself.
     bypass: Arc<AtomicBool>,
+    /// This session's own settings. The agent-wide cache in `options` holds
+    /// what the agent offers; a current value there is another session's.
+    offered: Arc<std::sync::Mutex<Offered>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -125,6 +128,7 @@ pub async fn init(
         prompt_id: Default::default(),
         rules: Arc::new(std::sync::Mutex::new((!opened.reopened).then_some(rules))),
         bypass: Arc::new(AtomicBool::new(permission_mode == ApprovalPolicy::BypassPermissions)),
+        offered: Arc::new(std::sync::Mutex::new(opened.offered)),
     };
     let _ = reader.ready.send(session.clone());
     Ok(Session {
@@ -183,6 +187,7 @@ pub async fn spawn(agent: &AcpAgent, dir: &str, dray_id: &str) -> Result<(Child,
 struct Opened {
     id: String,
     effort: Option<Effort>,
+    offered: Offered,
     /// Whether an existing conversation was reopened, which already holds
     /// Dray's rules.
     reopened: bool,
@@ -216,12 +221,24 @@ async fn new_session(client: &RpcClient, agent_id: &str, params: Value) -> Resul
         }
         Err(err) => {
             let text = format!("{err:#}");
+            // An agent may name its sign-ins here rather than at `initialize`.
+            if let Some(refused) = err.downcast_ref::<crate::harness::rpc::Refused<crate::harness::codex::rpc::RpcError>>() {
+                remember_offered(agent_id, refused.error.data.as_ref());
+            }
             if text.contains("(code -32000)") || super::auth::is_auth_error(None, &text) {
                 super::auth::mark_signed_out(agent_id, true);
                 return Err(SignedOut.into());
             }
             Err(err)
         }
+    }
+}
+
+/// Takes in the sign-in methods an error's `data` lists, where it lists any.
+fn remember_offered(agent_id: &str, data: Option<&Value>) {
+    let methods = super::auth::read(data.and_then(|d| d.get("authMethods")));
+    if !methods.is_empty() {
+        super::auth::remember(agent_id, methods);
     }
 }
 
@@ -285,19 +302,25 @@ async fn open_session(
             store::set_session_thread_id(session_id, &id).await?;
         }
     }
-    options::remember(agent_id, options::read(&answer));
-    let offered = options::known(agent_id).unwrap_or_default();
+    let read = options::read(&answer);
+    options::remember(agent_id, read.clone());
+    // The agent's choices where this answer left a block out, never another
+    // session's current value.
+    let mut offered = options::known(agent_id).unwrap_or_default().choices_only();
+    options::merge(&mut offered, read);
 
     if let Some(model) = model {
-        apply_model(client, agent_id, &id, &offered, &model.arg).await?;
+        let moved = apply_model(client, agent_id, &id, &offered, &model.arg).await?;
+        options::merge(&mut offered, moved);
     }
-    let offered = options::known(agent_id).unwrap_or_default();
     let effort = effort.filter(|level| options::levels(&offered).contains(level));
     if let Some(level) = effort {
-        apply_level(client, agent_id, &id, &offered, level).await?;
+        let moved = apply_level(client, agent_id, &id, &offered, level).await?;
+        options::merge(&mut offered, moved);
     }
-    apply_mode(client, agent_id, &id, &offered, mode).await?;
-    Ok(Opened { id, effort, reopened })
+    let moved = apply_mode(client, agent_id, &id, &offered, mode).await?;
+    options::merge(&mut offered, moved);
+    Ok(Opened { id, effort, offered, reopened })
 }
 
 fn minted_id(answer: &Value) -> Result<String> {
@@ -308,10 +331,21 @@ fn minted_id(answer: &Value) -> Result<String> {
         .context("the agent answered session/new with no session id")
 }
 
-/// Moves one setting, by whichever route the agent offered it, and keeps
-/// what the agent answers back.
-async fn set(client: &RpcClient, agent_id: &str, session: &str, setter: &Setter, method: &str, key: &str, value: &str) -> Result<()> {
-    let answer = match setter {
+/// Moves one setting, by whichever route the agent offered it, and answers
+/// what changed: the agent's reply, the setting moved to `value` where the
+/// reply left it out (the older methods answer `{}`).
+#[allow(clippy::too_many_arguments)]
+async fn set(
+    client: &RpcClient,
+    agent_id: &str,
+    session: &str,
+    setting: &Setting,
+    slot: fn(&mut Offered) -> &mut Option<Setting>,
+    method: &str,
+    key: &str,
+    value: &str,
+) -> Result<Offered> {
+    let answer = match &setting.setter {
         Setter::Config(config) => {
             client
                 .request("session/set_config_option", json!({"sessionId": session, "configId": config, "value": value}))
@@ -319,57 +353,73 @@ async fn set(client: &RpcClient, agent_id: &str, session: &str, setter: &Setter,
         }
         Setter::Method => client.request(method, json!({"sessionId": session, key: value})).await?,
     };
-    options::remember(agent_id, options::read(&answer));
-    Ok(())
-}
-
-async fn apply_model(client: &RpcClient, agent_id: &str, session: &str, offered: &Offered, arg: &str) -> Result<()> {
-    let Some(setting) = &offered.model else { return Ok(()) };
-    if setting.current.as_deref() == Some(arg) || !setting.choices.iter().any(|c| c.value == arg) {
-        return Ok(());
+    let mut moved = options::read(&answer);
+    options::remember(agent_id, moved.clone());
+    let own = slot(&mut moved);
+    if own.is_none() {
+        *own = Some(Setting { current: Some(value.to_string()), ..setting.clone() });
     }
-    set(client, agent_id, session, &setting.setter, "session/set_model", "modelId", arg).await
+    Ok(moved)
 }
 
-async fn apply_level(client: &RpcClient, agent_id: &str, session: &str, offered: &Offered, level: Effort) -> Result<()> {
-    let Some(setting) = &offered.level else { return Ok(()) };
+/// A model the agent didn't list is sent all the same: the agent judges what
+/// it runs, and one refused says so rather than running on its default.
+async fn apply_model(client: &RpcClient, agent_id: &str, session: &str, offered: &Offered, arg: &str) -> Result<Offered> {
+    let Some(setting) = &offered.model else { return Ok(Offered::default()) };
+    if setting.current.as_deref() == Some(arg) {
+        return Ok(Offered::default());
+    }
+    set(client, agent_id, session, setting, |o| &mut o.model, "session/set_model", "modelId", arg).await
+}
+
+async fn apply_level(client: &RpcClient, agent_id: &str, session: &str, offered: &Offered, level: Effort) -> Result<Offered> {
+    let Some(setting) = &offered.level else { return Ok(Offered::default()) };
     if setting.current.as_deref() == Some(level.as_arg()) {
-        return Ok(());
+        return Ok(Offered::default());
     }
-    set(client, agent_id, session, &setting.setter, "", "", level.as_arg()).await
+    set(client, agent_id, session, setting, |o| &mut o.level, "", "", level.as_arg()).await
 }
 
-async fn apply_mode(client: &RpcClient, agent_id: &str, session: &str, offered: &Offered, stance: ApprovalPolicy) -> Result<()> {
-    let Some(setting) = &offered.mode else { return Ok(()) };
-    let Some(wanted) = options::mode_for(agent_id, offered, stance) else { return Ok(()) };
+async fn apply_mode(client: &RpcClient, agent_id: &str, session: &str, offered: &Offered, stance: ApprovalPolicy) -> Result<Offered> {
+    let Some(setting) = &offered.mode else { return Ok(Offered::default()) };
+    let Some(wanted) = options::mode_for(agent_id, offered, stance) else { return Ok(Offered::default()) };
     if setting.current.as_deref() == Some(wanted.as_str()) {
-        return Ok(());
+        return Ok(Offered::default());
     }
-    set(client, agent_id, session, &setting.setter, "session/set_mode", "modeId", &wanted).await
+    set(client, agent_id, session, setting, |o| &mut o.mode, "session/set_mode", "modeId", &wanted).await
+}
+
+impl AcpSession {
+    fn offered(&self) -> Offered {
+        self.offered.lock().expect("acp offered poisoned").clone()
+    }
+
+    fn take(&self, moved: Offered) {
+        options::merge(&mut self.offered.lock().expect("acp offered poisoned"), moved);
+    }
 }
 
 /// Moves a live session onto another model, sending the level again where
 /// the agent dropped it.
 pub async fn set_model(session: &AcpSession, model: &Model, effort: Option<Effort>) -> Result<Option<Effort>> {
-    let offered = options::known(session.agent).unwrap_or_default();
-    apply_model(&session.client, session.agent, &session.id, &offered, &model.arg).await?;
-    let offered = options::known(session.agent).unwrap_or_default();
+    session.take(apply_model(&session.client, session.agent, &session.id, &session.offered(), &model.arg).await?);
+    let offered = session.offered();
     let effort = effort.filter(|level| options::levels(&offered).contains(level));
     if let Some(level) = effort {
-        apply_level(&session.client, session.agent, &session.id, &offered, level).await?;
+        session.take(apply_level(&session.client, session.agent, &session.id, &offered, level).await?);
     }
     Ok(effort)
 }
 
 pub async fn set_effort(session: &AcpSession, effort: Effort) -> Result<()> {
-    let offered = options::known(session.agent).unwrap_or_default();
-    apply_level(&session.client, session.agent, &session.id, &offered, effort).await
+    session.take(apply_level(&session.client, session.agent, &session.id, &session.offered(), effort).await?);
+    Ok(())
 }
 
 pub async fn set_permission_mode(session: &AcpSession, mode: ApprovalPolicy) -> Result<()> {
     session.bypass.store(mode == ApprovalPolicy::BypassPermissions, Ordering::SeqCst);
-    let offered = options::known(session.agent).unwrap_or_default();
-    apply_mode(&session.client, session.agent, &session.id, &offered, mode).await
+    session.take(apply_mode(&session.client, session.agent, &session.id, &session.offered(), mode).await?);
+    Ok(())
 }
 
 /// Opens a turn. Sent with no waiter: the answer is the turn's end, which the
@@ -441,15 +491,18 @@ pub async fn authenticate(agent: &AcpAgent, method_id: &str) -> Result<()> {
     let id = agent.id.clone();
     let done = async {
         handshake(&client, &id).await?;
-        client.request("authenticate", json!({"methodId": method_id})).await
+        // A browser sign-in waits on the reader, so it gets a few minutes
+        // where every other request gets the client's usual bound.
+        client.request_within("authenticate", json!({"methodId": method_id}), SIGN_IN_WAIT).await
     };
-    // A browser sign-in waits on the reader, so it gets a few minutes.
-    let answer = tokio::time::timeout(Duration::from_secs(300), done).await;
+    let answer = tokio::time::timeout(SIGN_IN_WAIT + Duration::from_secs(30), done).await;
     kill_tree(&mut child).await;
     reader.abort();
     answer.map_err(|_| anyhow::anyhow!("{} didn't finish signing in", agent.label))??;
     Ok(())
 }
+
+const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
 /// Opens a throwaway session to learn what the agent offers, for a picker
 /// drawn before any session exists. Runs in the agent's own install folder.
@@ -623,7 +676,9 @@ async fn read_stdout(
                     }
                     match &note.update {
                         mapper::Update::ConfigOptionUpdate { config_options } => {
-                            options::remember(session.agent, options::read(&json!({"configOptions": config_options})));
+                            let moved = options::read(&json!({"configOptions": config_options}));
+                            options::remember(session.agent, moved.clone());
+                            session.take(moved);
                             continue;
                         }
                         mapper::Update::SessionInfoUpdate { title: Some(title) } => {
@@ -736,6 +791,7 @@ fn prompt_answer(session: &AcpSession, line: &str, label: &str) -> Option<AcpEve
     *running = None;
 
     if let Some(error) = value.get("error") {
+        remember_offered(session.agent, error.get("data"));
         let message = super::auth::error_text(error).unwrap_or_else(|| format!("{label} could not run this prompt"));
         let auth = super::auth::is_auth_error(error.get("code").and_then(Value::as_i64), &message);
         return Some(AcpEvent::PromptFailed { message, auth });

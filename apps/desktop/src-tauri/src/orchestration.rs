@@ -1091,11 +1091,18 @@ pub(crate) mod elsewhere {
         let there = machines::call(&saved, "acp_agents", json!({})).await.map_err(|e| {
             anyhow!("{machine} can't run agents added over ACP yet — update its Dray ({e})")
         })?;
-        let held = there.as_array().is_some_and(|list| list.iter().any(|a| a["id"] == id));
-        if !held {
-            machines::call(&saved, "acp_agent_adopt", json!({ "agent": agent }))
-                .await
-                .map_err(|e| anyhow!("couldn't add {} on {machine}: {e}", agent.label))?;
+        let held = there.as_array().and_then(|list| list.iter().find(|a| a["id"] == id)).cloned();
+        let same = held
+            .and_then(|a| serde_json::from_value::<crate::harness::acp_agent::AcpAgent>(a).ok())
+            .map(|have| crate::harness::acp_agent::same_agent(&have, &agent));
+        match same {
+            Some(true) => {}
+            Some(false) => bail!("{id} names another agent on {machine}; remove it there, or add this one under another name"),
+            None => {
+                machines::call(&saved, "acp_agent_adopt", json!({ "agent": agent }))
+                    .await
+                    .map_err(|e| anyhow!("couldn't add {} on {machine}: {e}", agent.label))?;
+            }
         }
         Ok(())
     }
@@ -4283,6 +4290,12 @@ fn resolve_harness(
         return Ok(parent.map(|p| p.harness).unwrap_or(Harness::ClaudeCode));
     };
     let bare = requested.strip_prefix(crate::harness::ACP_PREFIX).unwrap_or(requested);
+    // A built-in name wins over an added id spelled the same; that agent is
+    // still `acp:<id>`.
+    let explicit = requested.starts_with(crate::harness::ACP_PREFIX);
+    if let Some(builtin) = Harness::from_wire_name(requested).filter(|h| !explicit && h.acp_id().is_none()) {
+        return Ok(builtin);
+    }
     if added.iter().any(|id| id == bare) {
         return Ok(Harness::from_wire_name(&format!("{}{bare}", crate::harness::ACP_PREFIX))
             .context("bad agent id")?);
@@ -4850,6 +4863,10 @@ mod tests {
         assert_eq!(resolve_harness(Some("acp:omp"), None, &added).unwrap(), by_id);
         let err = resolve_harness(Some("acp:goose"), None, &added).unwrap_err().to_string();
         assert!(err.contains("isn't added"), "{err}");
+        // An added `opencode` leaves the built-in where it was.
+        let added = vec!["opencode".to_string()];
+        assert_eq!(resolve_harness(Some("opencode"), None, &added).unwrap(), Harness::OpenCode);
+        assert_eq!(resolve_harness(Some("acp:opencode"), None, &added).unwrap().acp_id(), Some("opencode"));
     }
 
     /// A private dir of its own per test, short enough for a socket path's

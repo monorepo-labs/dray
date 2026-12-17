@@ -149,6 +149,11 @@ fn route(dist: &Distribution) -> Option<Route<'_>> {
     dist.uvx.as_ref().map(Route::Uvx)
 }
 
+/// One plain path component: no separator, no `.` or `..`, nothing hidden.
+fn safe_component(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+}
+
 /// Installs `id` from the registry and answers the agent to save.
 pub async fn install(id: &str) -> Result<AcpAgent> {
     let listings = CACHE.get_or_probe("", fetch).await?;
@@ -157,8 +162,12 @@ pub async fn install(id: &str) -> Result<AcpAgent> {
         .find(|l| l.id == id)
         .with_context(|| format!("{id} isn't in the ACP registry"))?;
     let route = route(&listing.distribution).with_context(|| format!("{} has no build for this machine", listing.name))?;
-    let root = install_root().await?.join(id);
+    // Both name a folder that is emptied before the install, so neither may
+    // reach outside the agent's own.
+    anyhow::ensure!(super::valid_id(id), "{id} isn't an agent id Dray can install");
     let version = if listing.version.is_empty() { "latest" } else { &listing.version };
+    anyhow::ensure!(safe_component(version), "{} lists a version Dray can't install under: {version}", listing.name);
+    let root = install_root().await?.join(id);
     let dir = root.join(version);
 
     let (command, args, env) = match route {
@@ -410,5 +419,14 @@ mod tests {
         let npm_only: Distribution = serde_json::from_value(serde_json::json!({"npx": {"package": "a@1"}})).unwrap();
         assert!(matches!(route(&npm_only), Some(Route::Npx(_))));
         assert!(route(&Distribution::default()).is_none());
+    }
+
+    #[test]
+    fn a_version_names_one_folder() {
+        assert!(safe_component("0.0.36"));
+        assert!(safe_component("1.2.3-beta+4"));
+        for bad in ["", "..", ".", "../x", "/abs", "a/b", ".hidden"] {
+            assert!(!safe_component(bad), "{bad}");
+        }
     }
 }

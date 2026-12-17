@@ -43,7 +43,7 @@ function settle(server: ServerId, ask: Promise<AgentAvailability[]>) {
   inFlight.add(server);
   ask
     .then((next) => {
-      noteAcpAgents(next);
+      noteAcpAgents(server, next);
       answers.set(server, next);
       changed.emit();
     })

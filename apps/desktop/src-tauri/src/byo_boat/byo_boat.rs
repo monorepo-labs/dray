@@ -646,7 +646,7 @@ impl SignIns {
     /// run its tasks (Yogesh: "connect gh and at least one agent").
     fn ready_for_bases(&self) -> bool {
         let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.opencode, &self.antigravity];
-        self.github.is_some() && agent.iter().any(|a| a.is_some())
+        self.github.is_some() && (agent.iter().any(|a| a.is_some()) || !self.acp.is_empty())
     }
 }
 

@@ -528,6 +528,12 @@ pub async fn shell_dray() -> Option<PathBuf> {
     login_shell_which("dray").await
 }
 
+/// [`resolve`] for a program no harness names: an added agent's command, or
+/// `npm` and `uvx` for a registry install. Not cached: a miss is looked for again.
+pub async fn find(bin: &str) -> Option<PathBuf> {
+    resolve(bin).await
+}
+
 /// Looks for `bin` on the inherited `PATH`, then in the usual install
 /// locations, then by asking a login shell. Ordered by cost: the first two are
 /// filesystem checks, the last spawns a shell that reads the user's rc files.

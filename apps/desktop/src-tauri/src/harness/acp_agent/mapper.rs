@@ -7,8 +7,8 @@
 //! two sides are renamed to the ones the transcript's rows read.
 
 use crate::events::{
-    usage::ContextWindow, AgentEvent, AgentEventPayload, BlockType, DeltaEvent, SessionInfo, ToolResult, ToolType,
-    TurnStatus, Usage,
+    usage::ContextWindow, AgentEvent, AgentEventPayload, BlockType, DeltaEvent, FileChange, FileEdit, SessionInfo,
+    ToolResult, ToolType, TurnStatus, Usage,
 };
 use crate::harness::acp::{block_ref, ContentBlock, OpenBlock, ToolKind, ToolStatus};
 use crate::harness::{null_as_default, Harness};
@@ -156,6 +156,10 @@ pub struct PromptUsage {
 struct Call {
     merged: ToolCall,
     drawn: bool,
+    /// Whether the row's input already carries the diff. A row drawn first
+    /// (for a permission card) gets a late one as `FileEdits`, since a drawn
+    /// row's input never changes.
+    diffed: bool,
 }
 
 pub struct Mapper {
@@ -257,6 +261,7 @@ impl Mapper {
                 ..Default::default()
             },
             drawn: false,
+            diffed: false,
         });
         merge(&mut entry.merged, call);
         let status = entry.merged.status;
@@ -273,9 +278,17 @@ impl Mapper {
                 || matches!(status, Some(ToolStatus::InProgress | ToolStatus::Completed | ToolStatus::Failed))
         };
 
+        let has_diff = entry.merged.content.iter().flatten().any(|c| matches!(c, ToolContent::Diff { .. }));
+        let late = (entry.drawn && !entry.diffed && has_diff).then(|| file_edits(&entry.merged));
+        entry.diffed |= late.is_some();
         let mut out = Vec::new();
+        if let Some(edits) = late {
+            out.push(self.event(AgentEventPayload::FileEdits { call_id: Some(id.clone()), edits }));
+        }
+        let Some(entry) = self.calls.get_mut(&id) else { return out };
         if !entry.drawn && ready {
             entry.drawn = true;
+            entry.diffed = has_diff;
             let merged = entry.merged.clone();
             out.extend(self.ensure_turn());
             out.extend(self.close_open());
@@ -581,6 +594,28 @@ pub fn tool_input(call: &ToolCall) -> Value {
     Value::Object(map)
 }
 
+/// A call's diffs as whole-hunk unified diffs: every old line out, every new
+/// line in. The fragments an edit carries are small, so no line matching.
+fn file_edits(call: &ToolCall) -> Vec<FileEdit> {
+    call.content
+        .iter()
+        .flatten()
+        .filter_map(|content| {
+            let ToolContent::Diff { path, old_text, new_text } = content else { return None };
+            let lines = |text: &str, mark: char| text.lines().map(|l| format!("{mark}{l}")).collect::<Vec<_>>();
+            let old = old_text.as_deref().map(|t| lines(t, '-')).unwrap_or_default();
+            let new = lines(new_text.as_deref().unwrap_or_default(), '+');
+            let head = format!("@@ -{},{} +{},{} @@", usize::from(!old.is_empty()), old.len(), usize::from(!new.is_empty()), new.len());
+            let diff = std::iter::once(head).chain(old).chain(new).collect::<Vec<_>>().join("\n");
+            Some(FileEdit {
+                path: path.clone(),
+                change: if old_text.is_none() { FileChange::Add } else { FileChange::Update },
+                unified_diff: Some(diff),
+            })
+        })
+        .collect()
+}
+
 /// What a finished call reports: an edit's diff is drawn from its input, so
 /// it reports nothing; anything else its output text.
 fn result_text(call: &ToolCall) -> String {
@@ -723,6 +758,29 @@ mod tests {
         assert_eq!(input["file_path"], "/a/b.rs");
         assert_eq!(input["old_string"], "x");
         assert_eq!(input["new_string"], "y");
+    }
+
+    /// A row drawn for its permission card before the diff came still shows
+    /// the diff, as `FileEdits` on its call, ahead of its result.
+    #[test]
+    fn a_late_diff_reaches_a_drawn_row() {
+        let mut mapper = Mapper::new("s".into(), Harness::Acp("x"), Arc::new(AtomicU64::new(0)));
+        let asked: ToolCall = serde_json::from_value(json!({"toolCallId": "t", "title": "Edit", "kind": "edit"})).unwrap();
+        assert!(mapper.draw_for_card(asked).iter().any(|e| matches!(e.payload, P::ToolCallStarted { .. })));
+        let done: ToolCall = serde_json::from_value(json!({
+            "toolCallId": "t",
+            "status": "completed",
+            "content": [{"type": "diff", "path": "/a/b.rs", "oldText": "x\ny", "newText": "z"}]
+        }))
+        .unwrap();
+        let out = mapper.map(AcpEvent::Update(Update::ToolCallUpdate(done)));
+        let edits = out.iter().position(|e| matches!(e.payload, P::FileEdits { .. })).expect("no edits");
+        let result = out.iter().position(|e| matches!(e.payload, P::ToolCallCompleted { .. })).unwrap();
+        assert!(edits < result);
+        let P::FileEdits { call_id, edits } = &out[edits].payload else { unreachable!() };
+        assert_eq!(call_id.as_deref(), Some("t"));
+        assert_eq!(edits[0].path, "/a/b.rs");
+        assert_eq!(edits[0].unified_diff.as_deref(), Some("@@ -1,2 +1,1 @@\n-x\n-y\n+z"));
     }
 
     #[test]

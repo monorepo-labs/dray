@@ -712,8 +712,9 @@ async fn acp_agent_sign_in(
         return Ok(AcpSignIn { command: Some(line) });
     }
     harness::acp_agent::driver::authenticate(&agent, &found.id).await?;
-    harness::acp_agent::auth::mark_signed_in(&id);
-    harness::acp_agent::notify_changed(&sink);
+    // The models read signed out may be none; read them again now.
+    let offered = harness::acp_agent::driver::probe(&id).await.unwrap_or_default();
+    harness::acp_agent::auth::landed(&id, offered, &sink);
     Ok(AcpSignIn { command: None })
 }
 

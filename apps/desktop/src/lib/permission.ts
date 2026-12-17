@@ -1,5 +1,6 @@
 import { acpStances, isAcpHarness } from "@/lib/acpAgents";
 import type { ApprovalPolicy, Harness } from "@/types/events";
+import type { ServerId } from "@/lib/transport";
 
 /// The stances a harness can actually honour, for one that cannot honour them
 /// all. Absent means every stance in the picker applies.
@@ -67,8 +68,8 @@ const FALLBACK: Partial<Record<Harness, (mode: ApprovalPolicy) => ApprovalPolicy
 };
 
 /// Whether this harness honours this stance.
-export function honoursMode(harness: Harness, mode: ApprovalPolicy): boolean {
-  const honoured = isAcpHarness(harness) ? acpStances(harness) : HONOURED[harness];
+export function honoursMode(harness: Harness, mode: ApprovalPolicy, server?: ServerId): boolean {
+  const honoured = isAcpHarness(harness) ? acpStances(harness, server) : HONOURED[harness];
   return !honoured || honoured.includes(mode);
 }
 
@@ -86,8 +87,8 @@ export function honoursMode(harness: Harness, mode: ApprovalPolicy): boolean {
 /// what the CLI will do. A session recorded `plan` that is not passed `--tools`
 /// would be the same lie pointed the other way, and the more alarming direction
 /// to be wrong in.
-export function stanceFor(harness: Harness, mode: ApprovalPolicy): ApprovalPolicy {
-  if (honoursMode(harness, mode)) return mode;
+export function stanceFor(harness: Harness, mode: ApprovalPolicy, server?: ServerId): ApprovalPolicy {
+  if (honoursMode(harness, mode, server)) return mode;
   // An added agent's narrowest stance is Ask, which it always has.
   if (isAcpHarness(harness)) return "manual";
   return FALLBACK[harness]?.(mode) ?? "bypassPermissions";
@@ -98,6 +99,6 @@ export function stanceFor(harness: Harness, mode: ApprovalPolicy): ApprovalPolic
 /// `plan` task, which must not come out able to write. A new pi task never
 /// takes `plan` from the saved default, since pi draws no stance control to
 /// leave it by.
-export function taskStance(harness: Harness, mode: ApprovalPolicy): ApprovalPolicy {
-  return harness === "pi" && mode === "plan" ? "plan" : stanceFor(harness, mode);
+export function taskStance(harness: Harness, mode: ApprovalPolicy, server?: ServerId): ApprovalPolicy {
+  return harness === "pi" && mode === "plan" ? "plan" : stanceFor(harness, mode, server);
 }
