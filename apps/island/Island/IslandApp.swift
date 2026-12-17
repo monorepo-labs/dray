@@ -98,6 +98,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private var panel: IslandPanel?
     /// The pills' own window, beside the panel and never key; see `PillsView`.
     private var pills: NSPanel?
+    /// Bots' replies; see `BubblesView`. Never key, and clicks on its clear part go through.
+    private var bubbles: NSPanel?
     private var composer: Composer?
     private var hotkey: ModifierTap?
     private var keys: Any?
@@ -241,12 +243,25 @@ final class Delegate: NSObject, NSApplicationDelegate {
         pills.hasShadow = false
         pills.contentView = FirstClickHostingView(rootView: PillsView(composer: composer).environment(composer.store))
         self.pills = pills
+        let bubbles = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size),
+                              styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        // Under the island's own windows, which it can sit beside.
+        bubbles.level = .mainMenu
+        bubbles.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        bubbles.isOpaque = false
+        bubbles.backgroundColor = .clear
+        bubbles.hasShadow = false
+        bubbles.contentView = FirstClickHostingView(rootView: BubblesView(composer: composer).environment(composer.store))
+        self.bubbles = bubbles
+        composer.bubbles.changed = { [weak self] in self?.showBubbles() }
         // Waking strands a window without moving the reader off their Space.
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak panel, weak pills] _ in
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak panel, weak pills, weak bubbles] _ in
                 MainActor.assumeIsolated {
                     panel?.rejoinAllSpacesIfLost()
                     pills?.rejoinAllSpacesIfLost()
+                    bubbles?.rejoinAllSpacesIfLost()
                 }
             }
         }
@@ -331,6 +346,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
         // the fingers went: left for the next. Its momentum is swallowed too.
         swipes = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self, weak composer] e in
             guard let self, let composer else { return e }
+            if let w = e.window, w === self.bubbles {
+                composer.bubbles.scroll(e, at: CGPoint(x: e.locationInWindow.x, y: w.frame.height - e.locationInWindow.y))
+                return nil
+            }
             guard composer.viewing != nil else { return Self.sidewaysGoesSomewhere(e) ? e : nil }
             if e.phase == .began { swiped = 0; swipeStepped = false }
             guard e.phase == .changed, !swipeStepped, abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) else { return nil }
@@ -345,7 +364,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
         hotkey = ModifierTap({ [weak self] in self?.pressed() }, hold: { [weak self] in self?.held($0) })
         composer.voice.changed = { [weak self] in self?.voiceChanged() }
-        composer.store.onAgentEvent = { [weak composer] key, e in composer?.voice.heard(key, e) }
+        composer.store.onAgentEvent = { [weak composer] key, e in composer?.heard(key, e) }
         // One chord to remember: mid-recording it throws the speech away, and
         // the next press closes the panel.
         closeKey = HotKey(key: kVK_Escape, mods: cmdKey) { [weak composer] in
@@ -538,7 +557,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 let bot = composer.store.bot(key)
-                if let bot { composer.voice.arm(key, bot) }
+                if let bot, composer.voiceOn { composer.voice.arm(key, bot) }
                 if await composer.send(flashing: false) {
                     // A bot's face stays up, small, through its turn and its spoken reply; anyone else's send closes.
                     guard bot != nil, composer.voice.waitingKey != nil || composer.voice.state != .idle else { return composer.hide() }
@@ -663,6 +682,21 @@ final class Delegate: NSObject, NSApplicationDelegate {
         closeKey?.held = true
         openKey?.held = false
         dismissKey?.held = false
+    }
+
+    /// The bubbles' window up while there is a bubble, and away after the last one's exit.
+    private func showBubbles() {
+        guard let bubbles, let composer else { return }
+        if !composer.bubbles.queues.isEmpty {
+            if !bubbles.isVisible { place() }
+            bubbles.orderFrontRegardless()
+            bubbles.rejoinAllSpacesIfLost()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, let composer = self.composer, composer.bubbles.queues.isEmpty else { return }
+                self.bubbles?.orderOut(nil)
+            }
+        }
     }
 
     /// Takes the window down once the close animation has run, unless
@@ -798,6 +832,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
         composer.notchHeight = composer.placement == .notch ? screen.safeAreaInsets.top : 0
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         pills?.setFrame(NSRect(origin: origin, size: size), display: true)
+        composer.barHeight = max(composer.notchHeight, screen.frame.maxY - screen.visibleFrame.maxY)
+        // A strip as tall as the screen, the bubbles padded inside it, so the island moving moves them on a spring.
+        let wide = BubblesView.width + 24, vf = screen.visibleFrame
+        let strip = switch (composer.bubblePlace, composer.placement) {
+        case (.corner, _): NSRect(x: vf.maxX - wide, y: vf.minY, width: wide, height: vf.height)
+        case (.island, .notch): NSRect(x: screen.frame.midX - wide / 2, y: screen.frame.minY, width: wide, height: screen.frame.height)
+        case (.island, .bottom):
+            NSRect(x: vf.midX - wide / 2, y: vf.minY + Self.hiddenDock(screen), width: wide, height: screen.frame.maxY - vf.minY - Self.hiddenDock(screen))
+        }
+        bubbles?.setFrame(strip, display: true)
     }
 
     /// A Dock that hides itself reserves nothing in `visibleFrame`, so the panel

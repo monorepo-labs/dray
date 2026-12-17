@@ -61,6 +61,40 @@ final class Composer {
     let server: UUID
     /// The selected bot's reply read aloud after a held-⌃ send.
     let voice = Voice()
+    let bubbles = Bubbles()
+    /// A bot's finished reply drawn as a bubble, in place of the Done pill.
+    var bubblesOn = UserDefaults.standard.object(forKey: "island.bubbles") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(bubblesOn, forKey: "island.bubbles")
+            if !bubblesOn { bubbles.clearAll() }
+        }
+    }
+    var bubblePlace = Bubbles.Place(rawValue: UserDefaults.standard.string(forKey: "island.bubblePlace") ?? "") ?? .corner {
+        didSet {
+            UserDefaults.standard.set(bubblePlace.rawValue, forKey: "island.bubblePlace")
+            reposition()
+        }
+    }
+    /// A held-⌃ send's reply read aloud.
+    var voiceOn = UserDefaults.standard.object(forKey: "island.voice") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(voiceOn, forKey: "island.voice")
+            if !voiceOn { voice.disarm(); voice.stop() }
+        }
+    }
+    /// The open panel's cards, from the screen's edge, and the menu bar or notch while it is shut: what bubbles by the island keep clear of.
+    var cardHeight: CGFloat = 0
+    var barHeight: CGFloat = 0
+
+    /// Every event of every session: a bot's turn ending puts its reply up, unless Dray is in front, where the reader already reads it, or the reply is being read aloud.
+    func heard(_ key: SessionKey, _ e: AgentEvent) {
+        let text = bubbles.finished(key, e)
+        if let text, bubblesOn, let bot = store.bot(key),
+           !Self.drayInFront || voice.waitingKey == key {
+            bubbles.add(key, bot, text)
+        }
+        voice.heard(key, e)
+    }
     /// The picked bot is reading its reply aloud, which the panel draws as it draws recording.
     var speaking: Bool { voice.state != .idle && voice.key != nil && voice.key == key }
     /// A held-⌃ visit: listening, transcribing and sending draw on the face alone, never the panel.
@@ -493,6 +527,8 @@ final class Composer {
             }
             return
         }
+        // A bot's reply is its own bubble.
+        if note == nil, bubblesOn, store.bot(key) != nil { return }
         // A bot's turn ending beside its waiting notice must not turn the notice into "Done".
         let kept = note ?? notes[key]
         let keptRows = rows ?? waiting[key]
