@@ -30,6 +30,7 @@
     "@xterm/xterm": "^6.0.0",
     "@yogesharc/thinking-orbs": "^0.1.2",
     "border-beam": "1.4.1",
+    "boring-avatars": "2.0.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.78.0",

@@ -13,6 +13,7 @@ export const ALL_SETTINGS_TABS = [
   "appearance",
   "spaces",
   "integrations",
+  "browser",
   "shortcuts",
   "island",
   "composer",

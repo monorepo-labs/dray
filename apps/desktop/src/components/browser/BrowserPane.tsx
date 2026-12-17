@@ -27,6 +27,7 @@ import BotAvatar from "@/components/BotAvatar";
 import Favicon, { hostOf } from "@/components/browser/Favicon";
 import RecordingNotice from "@/components/browser/RecordingNotice";
 import { useTurnNewTab, type TurnKind } from "@/components/layout/ViewTabs";
+import ProfileAvatar from "@/components/browser/ProfileAvatar";
 import Spinner from "@/components/ui/spinner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -75,6 +76,12 @@ import {
   recordingStart,
   useViewport,
   VIEWPORT_PRESETS,
+  OWN_PROFILE,
+  pickProfile,
+  profileOf,
+  usualProfile,
+  useBrowserProfiles,
+  useSessionSpace,
   type Snapshot as BrowserSnapshot,
   type BrowserTab,
   type Device,
@@ -588,6 +595,7 @@ function Chrome({
             </TooltipContent>
           </Tooltip>
         )}
+        {!pinned && <ProfileMenu sessionId={sessionId} />}
         {!pinned && <DeviceMenu sessionId={sessionId} disabled={!current} />}
         <Button
           variant="ghost"
@@ -684,6 +692,53 @@ function DeviceMenu({ sessionId, disabled }: { sessionId: string; disabled: bool
         </div>
       </TooltipTrigger>
       <TooltipContent side={TIP_SIDE}>Device size</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// Which profile this session's tabs use, picked the way `DeviceMenu` picks a
+/// size and for its reason: a native menu draws over the page's view. Lit
+/// where the session is off what its space or the setting would give it.
+/// Open tabs move over and reload.
+function ProfileMenu({ sessionId }: { sessionId: string }) {
+  const state = useBrowserProfiles();
+  const space = useSessionSpace(sessionId);
+  if (!state) return null;
+  const value = profileOf(state, sessionId, space);
+  const usual = usualProfile(state, space);
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <div className="group/profile relative">
+          <span
+            aria-hidden
+            className={cn(
+              buttonVariants({ variant: "ghost", size: "icon-sm" }),
+              "group-hover/profile:bg-foreground/10",
+              value !== usual && "bg-foreground/10",
+            )}
+          >
+            <ProfileAvatar id={value} size={14} className="size-3.5" />
+          </span>
+          <select
+            aria-label="Profile"
+            value={value}
+            onChange={(e) => void pickProfile(sessionId, e.target.value)}
+            className="absolute inset-0 cursor-default appearance-none opacity-0"
+          >
+            {state.profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+            <option value={OWN_PROFILE}>This task</option>
+          </select>
+        </div>
+      </TooltipTrigger>
+      <TooltipContent side={TIP_SIDE}>
+        {value === OWN_PROFILE ? "This task's own profile" : `Profile: ${state.profiles.find((p) => p.id === value)?.name}`}
+      </TooltipContent>
     </Tooltip>
   );
 }

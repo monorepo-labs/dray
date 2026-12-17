@@ -84,6 +84,7 @@ import {
   useTerminalTabs,
 } from "@/lib/terminal";
 import { NewTaskIcon } from "@/components/icons/SidebarIcons";
+import { lightNewTaskBrowser, useNewTaskBrowser } from "@/lib/newTaskBrowser";
 import {
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -1526,8 +1527,9 @@ function useTerminalMachines(): ServerId[] {
 }
 
 /// The New task page's row: the page itself, then a terminal at the home
-/// folder of any machine the reader picks from +. Terminal is all + offers
-/// here, since nothing else has a task to belong to yet.
+/// folder of any machine the reader picks from +, and browser pages. The
+/// pages are the coming task's (`newTaskBrowser.ts`); Diff and Files have no
+/// task to belong to yet.
 export function NewTaskTabs({
   alignX = 0,
   afterToggle = false,
@@ -1541,10 +1543,27 @@ export function NewTaskTabs({
   const machines = useTerminalMachines();
   const machineLabel = useMachineLabel();
   const { tabs, lit } = useTerminalTabs(NEW_TASK_ROW);
+  const browser = useNewTaskBrowser();
+  // The menu hands focus to a terminal as it closes; a browser pick keeps it
+  // for the URL bar instead.
+  const browserPicked = useRef(false);
+  const pages = useBrowserTabs(browser.id) ?? [];
+  const pending = usePendingTab(browser.id);
   const open = (server: ServerId) => {
+    lightNewTaskBrowser(false);
     openTerminal(NEW_TASK_ROW, newTerminal(NEW_TASK_ROW, server, true));
     onChange?.();
   };
+  const showBrowser = () => {
+    unlightTerminal(NEW_TASK_ROW);
+    lightNewTaskBrowser(true);
+    onChange?.();
+  };
+  const newTab = () => {
+    setPendingTab(browser.id, true);
+    showBrowser();
+  };
+  useHotkey("browser.newTab", newTab);
   const align = afterToggle
     ? { marginLeft: "calc(-0.25rem - 13px)", paddingLeft: "13px" }
     : {
@@ -1562,24 +1581,51 @@ export function NewTaskTabs({
       <ItemTab
         icon={<NewTaskIcon className="size-4 shrink-0 text-muted-foreground" />}
         label="New task"
-        active={lit === null}
+        active={lit === null && !browser.lit}
         // The width a task's or bot's first tab takes, not its label's.
         strip
         onPick={() => {
           unlightTerminal(NEW_TASK_ROW);
+          lightNewTaskBrowser(false);
           onChange?.();
         }}
       />
+      {pages.map((page) => (
+        <ItemTab
+          key={`page:${page.id}`}
+          icon={<Favicon tab={page} />}
+          label={pageLabel(page, browser.id)}
+          active={browser.lit && page.active && !pending}
+          strip
+          onPick={() => {
+            setPendingTab(browser.id, false);
+            if (!page.active) void activateTab(browser.id, page.id);
+            showBrowser();
+          }}
+          onClose={() => void closeTab(browser.id, page.id)}
+        />
+      ))}
+      {pending && (
+        <ItemTab
+          icon={<GlobeFilledIcon className={MARK} />}
+          label="New tab"
+          active={browser.lit}
+          strip
+          onPick={showBrowser}
+          onClose={() => setPendingTab(browser.id, false)}
+        />
+      )}
       {tabs.map((t) => (
         <ItemTab
           key={t.key}
           icon={TERMINAL}
           label={terminalLabel(t)}
           machine={t.server !== LOCAL ? serverName(t.server) : undefined}
-          active={lit === t.key}
+          active={lit === t.key && !browser.lit}
           fixed
           strip
           onPick={() => {
+            lightNewTaskBrowser(false);
             lightTerminal(NEW_TASK_ROW, t.key);
             onChange?.();
           }}
@@ -1602,9 +1648,19 @@ export function NewTaskTabs({
           // Into the terminal just opened; handed back to +, a space reopens this.
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            focusTerminal(NEW_TASK_ROW);
+            if (!browserPicked.current) focusTerminal(NEW_TASK_ROW);
+            browserPicked.current = false;
           }}
         >
+          <DropdownMenuItem
+            onSelect={() => {
+              browserPicked.current = true;
+              newTab();
+            }}
+          >
+            <GlobeFilledIcon className={MARK} />
+            Browser
+          </DropdownMenuItem>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               {TERMINAL}
