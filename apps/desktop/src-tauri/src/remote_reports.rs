@@ -128,6 +128,23 @@ pub async fn disown(child: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `real`, a canonical path, is a video or picture a report waiting
+/// here names, so `/file` serves it to the bot's server collecting the report
+/// (#2265): `read_file` is the older route and answers pictures to 5 MB alone.
+/// Widens nothing a token holder lacks, since `read_file` reads any file here.
+pub async fn names_proof(real: &std::path::Path) -> bool {
+    let Ok(path) = outbox_path().await else { return false };
+    let outbox: Outbox = store::read_json(&path).await.unwrap_or_default();
+    for report in &outbox.pending {
+        for proof in proof_paths(&report.text, &report.id) {
+            if crate::platform::canonicalize(proof.path).await.is_ok_and(|p| p == real) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// How long a report waits for collecting. A bot's server that removed this
 /// machine, or never came back, says nothing, so nothing else clears its share.
 const KEEP_FOR: u64 = 7 * 24 * 60 * 60;
@@ -260,27 +277,60 @@ fn report_mark(id: &str) -> String {
     format!("\"report\":\"{id}\"")
 }
 
-/// The videos and screenshots a report names: what the chat draws inline
-/// (`RECORDING` and `SCREENSHOT` in Markdown.tsx), a `.mp4`, `.png` or `.jpg`
-/// one folder under a `browser/recordings` or `browser-dev/recordings`. Each
-/// answered as written and as its (folder, file), names neither starting with
-/// `.` so a copy made from them stays inside this machine's recordings.
-fn proof_paths(text: &str) -> Vec<(&str, &str, &str)> {
-    let mut found = Vec::new();
+/// A video or picture a report names, and what its copy here is called.
+#[derive(Debug, PartialEq)]
+struct Proof<'a> {
+    /// As the report writes it, which the copy's path replaces.
+    path: &'a str,
+    /// A file name in the chat's recordings folder.
+    name: String,
+}
+
+/// What a report can name that the chat draws: a recording, and a picture
+/// either as a bare screenshot path or a markdown image.
+const PROOF_EXTS: [&str; 6] = [".mp4", ".png", ".jpg", ".jpeg", ".gif", ".webp"];
+
+/// The videos and pictures report `id` names by absolute path, anywhere on
+/// the task's machine: a recording, or a screenshot the task saved in its home.
+///
+/// A copy is named `<stem>-<hash>.<ext>`, the hash over the report and the far
+/// path: a task re-shooting `/home/user/shot.png` each turn gets a new copy per
+/// report, and a report delivered twice finds the copy it made. The stem keeps
+/// only safe characters and never starts with `.`, so a copy stays inside
+/// the chat's folder and a `.part` file is never taken for proof. `.jpeg`
+/// lands as `.jpg`, the one spelling every client draws.
+fn proof_paths<'a>(text: &'a str, id: &str) -> Vec<Proof<'a>> {
+    use sha2::{Digest, Sha256};
+    let mut found: Vec<Proof> = Vec::new();
     for token in text.split(|c: char| c.is_whitespace() || "\"'`()<>".contains(c)) {
         let Some(start) = token.find('/') else { continue };
-        let ends = [".mp4", ".png", ".jpg"].iter().filter_map(|ext| token.rfind(ext).map(|i| i + ext.len()));
-        let Some(end) = ends.max() else { continue };
-        let Some(path) = token.get(start..end) else { continue };
-        let Some((_, tail)) = path.split_once("/browser/recordings/").or_else(|| path.split_once("/browser-dev/recordings/"))
-        else {
+        // `docs/a.png`, `./a.png` and `~/a.png` lean on a folder only the task
+        // knows; `https://…` and `file://…` name no file on its machine.
+        if token[..start].chars().any(|c| !"[]=:*,;".contains(c)) || token[start..].starts_with("//") {
             continue;
-        };
-        let Some((folder, file)) = tail.split_once('/') else { continue };
-        let named = |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains('/');
-        if named(folder) && named(file) && !found.iter().any(|(p, _, _)| *p == path) {
-            found.push((path, folder, file));
         }
+        let lower = token.to_ascii_lowercase();
+        let ends = PROOF_EXTS.iter().filter_map(|ext| lower.rfind(ext).map(|i| (i + ext.len(), *ext)));
+        let Some((end, ext)) = ends.max_by_key(|(end, _)| *end) else { continue };
+        // `a.png.bak` is another file.
+        if end <= start || token[end..].chars().any(|c| c.is_alphanumeric() || "/_-".contains(c)) {
+            continue;
+        }
+        let path = &token[start..end];
+        let file = path.rsplit('/').next().unwrap_or_default();
+        let stem = &file[..file.len() - ext.len()];
+        if stem.is_empty() || stem.starts_with('.') || found.iter().any(|p| p.path == path) {
+            continue;
+        }
+        let stem: String = stem
+            .chars()
+            .take(60)
+            .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
+            .collect();
+        let hash = Sha256::digest(format!("{id}\0{path}"));
+        let hash: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+        let ext = if ext == ".jpeg" { ".jpg" } else { ext };
+        found.push(Proof { path, name: format!("{stem}-{hash}{ext}") });
     }
     found
 }
@@ -666,7 +716,7 @@ mod collect {
                     // Into the chat this server tracked the task under, never
                     // one the answer names: that machine holds no token here,
                     // so it must not pick which chat runs a turn.
-                    let text = fetch_proof(saved, to, &report.text).await;
+                    let text = fetch_proof(saved, &report.id, to, &report.text).await;
                     let chat = chat_of(to).await;
                     let from = log_len(&chat).await;
                     if deliver(&report, text, to, &saved.name, app).await {
@@ -803,14 +853,15 @@ mod collect {
     }
 
     /// A report's videos and screenshots sit on the task's machine, where the
-    /// bot's chat cannot draw them, so each is copied here and the report names the copy.
-    /// One that fails to copy keeps its far path: the bot can still say where it is.
+    /// bot's chat cannot draw them and where a deleted sandbox takes them, so
+    /// each is copied here and the report names the copy. One that fails to
+    /// copy keeps its far path: the bot can still say where it is.
     ///
     /// The copies go under the bot chat's own recordings, deleted with it, and
     /// the far machine's text picks what is fetched, so a report copies at
     /// most [`MAX_FILES`] and a chat holds at most [`CHAT_BUDGET`] bytes of them.
-    async fn fetch_proof(saved: &machines::Saved, parent: &str, text: &str) -> String {
-        let files = proof_paths(text);
+    async fn fetch_proof(saved: &machines::Saved, report: &str, parent: &str, text: &str) -> String {
+        let files = proof_paths(text, report);
         if files.is_empty() {
             return text.to_string();
         }
@@ -830,12 +881,11 @@ mod collect {
         };
         let mut left = CHAT_BUDGET.saturating_sub(dir_size(&dir).await);
         let mut out = text.to_string();
-        for (path, folder, file) in files.into_iter().take(MAX_FILES) {
-            // The far folder in the name: two tasks can each film a `demo.mp4`.
-            let local = dir.join(format!("{folder}-{file}"));
-            match fetch_file(&base, &token, path, &local, &mut left).await {
-                Ok(()) => out = out.replace(path, &local.to_string_lossy()),
-                Err(e) => eprintln!("[remote reports proof err] {}: {path}: {e:#}", saved.name),
+        for proof in files.into_iter().take(MAX_FILES) {
+            let local = dir.join(&proof.name);
+            match fetch_any(saved, &base, &token, proof.path, &local, &mut left).await {
+                Ok(()) => out = out.replace(proof.path, &local.to_string_lossy()),
+                Err(e) => eprintln!("[remote reports proof err] {}: {}: {e:#}", saved.name, proof.path),
             }
         }
         out
@@ -852,16 +902,58 @@ mod collect {
         size
     }
 
-    /// Copies `path` on the far machine to `local`, spending from `left`. A
-    /// copy already there is a report delivered twice, and costs nothing.
+    /// Copies `path` on `saved` to `local`, through `/file`, which serves what
+    /// a waiting report names ([`names_proof`]). A server from before that
+    /// serves recordings, attachments and shots alone, so a file anywhere else
+    /// goes through `read_file`, the Files view's route since #416: a picture's
+    /// bytes inline, to 5 MB, and a video admitted to `/file` by that read.
+    async fn fetch_any(
+        saved: &machines::Saved,
+        base: &str,
+        token: &str,
+        path: &str,
+        local: &Path,
+        left: &mut u64,
+    ) -> anyhow::Result<()> {
+        if tokio::fs::try_exists(local).await.unwrap_or(false) {
+            return Ok(());
+        }
+        // Only a far refusal tries the older route: a local write or the
+        // budget would fail the same way again, after a second download.
+        let served = match fetch_file(base, token, path, local, left).await {
+            Ok(()) => return Ok(()),
+            Err(e) if refused(&e) => e,
+            Err(e) => return Err(e),
+        };
+        let read = tokio::time::timeout(VIDEO_FETCH, machines::call(saved, "read_file", json!({ "path": path })))
+            .await
+            .map_err(|_| anyhow::anyhow!("read_file did not answer in time"))?
+            .map_err(|e| anyhow::anyhow!("{e}, and /file: {served:#}"))?;
+        match read["kind"].as_str() {
+            Some("video") => fetch_file(base, token, read["path"].as_str().context("no path")?, local, left).await,
+            Some("image") => {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let encoded = read["dataUrl"].as_str().and_then(|u| u.split_once(";base64,")).context("no picture")?.1;
+                let bytes = STANDARD.decode(encoded)?;
+                land(local, left, futures_util::stream::iter([Ok::<_, std::convert::Infallible>(bytes)])).await
+            }
+            other => anyhow::bail!("not a picture or video there: {other:?}"),
+        }
+    }
+
+    /// The far `/file` answered 4xx: a server from before `names_proof`, or a
+    /// file it does not hold.
+    fn refused(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<reqwest::Error>().and_then(|e| e.status()).is_some_and(|s| s.is_client_error())
+    }
+
+    /// Copies `path` on the far machine to `local` through its `/file`,
+    /// spending from `left`. A copy already there costs nothing.
     async fn fetch_file(base: &str, token: &str, path: &str, local: &Path, left: &mut u64) -> anyhow::Result<()> {
         if tokio::fs::try_exists(local).await.unwrap_or(false) {
             return Ok(());
         }
-        let dir = local.parent().context("no folder")?;
-        let file = local.file_name().context("no name")?.to_string_lossy();
-        tokio::fs::create_dir_all(dir).await?;
-        let mut response = crate::http()
+        let response = crate::http()
             .get(format!("{base}/file"))
             .query(&[("path", path)])
             .bearer_auth(token)
@@ -869,6 +961,19 @@ mod collect {
             .send()
             .await?
             .error_for_status()?;
+        land(local, left, response.bytes_stream()).await
+    }
+
+    /// Writes `body` to `local`, spending from `left`.
+    async fn land<B: AsRef<[u8]>, E: std::error::Error + Send + Sync + 'static>(
+        local: &Path,
+        left: &mut u64,
+        mut body: impl futures_util::Stream<Item = Result<B, E>> + Unpin,
+    ) -> anyhow::Result<()> {
+        use futures_util::StreamExt;
+        let dir = local.parent().context("no folder")?;
+        let file = local.file_name().context("no name")?.to_string_lossy();
+        tokio::fs::create_dir_all(dir).await?;
         // Built under a hidden name, which the player never matches, so a cut
         // download leaves no player on half a video. Its own per download: two
         // tasks reporting one clip copy it at once, and the rename is atomic.
@@ -877,10 +982,12 @@ mod collect {
         let written: anyhow::Result<u64> = async {
             let mut out = tokio::fs::File::create(&part).await?;
             let mut size = 0u64;
-            while let Some(chunk) = response.chunk().await? {
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk?;
+                let chunk = chunk.as_ref();
                 size += chunk.len() as u64;
                 anyhow::ensure!(size <= budget, "over the chat's {} MB of copied proof", CHAT_BUDGET >> 20);
-                tokio::io::AsyncWriteExt::write_all(&mut out, &chunk).await?;
+                tokio::io::AsyncWriteExt::write_all(&mut out, chunk).await?;
             }
             tokio::io::AsyncWriteExt::flush(&mut out).await?;
             tokio::fs::rename(&part, local).await?;
@@ -1077,6 +1184,10 @@ mod tests {
         assert_eq!(serde_json::from_value::<Taken>(wire).unwrap(), taken);
     }
 
+    fn proof_of<'a>(text: &'a str) -> Vec<&'a str> {
+        proof_paths(text, "r1").into_iter().map(|p| p.path).collect()
+    }
+
     #[test]
     fn a_report_names_the_proof_the_chat_draws() {
         let text = "Done. Video: `/home/u/.dray/browser/recordings/s1/demo.mp4`.\n\
@@ -1084,27 +1195,54 @@ mod tests {
             [dev](/x/.dray-dev/browser-dev/recordings/s2/b.mp4). \
             Before /h/browser/recordings/s1/before.png, after /h/browser/recordings/s1/after.jpg.";
         assert_eq!(
-            proof_paths(text),
-            vec![
-                ("/home/u/.dray/browser/recordings/s1/demo.mp4", "s1", "demo.mp4"),
-                ("/x/.dray-dev/browser-dev/recordings/s2/b.mp4", "s2", "b.mp4"),
-                ("/h/browser/recordings/s1/before.png", "s1", "before.png"),
-                ("/h/browser/recordings/s1/after.jpg", "s1", "after.jpg"),
+            proof_of(text),
+            [
+                "/home/u/.dray/browser/recordings/s1/demo.mp4",
+                "/x/.dray-dev/browser-dev/recordings/s2/b.mp4",
+                "/h/browser/recordings/s1/before.png",
+                "/h/browser/recordings/s1/after.jpg",
             ]
         );
     }
 
     #[test]
-    fn a_path_that_could_leave_recordings_is_no_proof() {
+    fn a_report_names_proof_anywhere_on_its_machine() {
+        let text = "Recorded /home/user/demo.mp4 and saved ![shot](/home/user/out/Shot.PNG).\n\
+            Also **/tmp/a b.jpeg**? no: /tmp/c.jpeg, [x](/srv/d.webp) and /srv/e.gif;";
+        assert_eq!(
+            proof_of(text),
+            ["/home/user/demo.mp4", "/home/user/out/Shot.PNG", "/tmp/c.jpeg", "/srv/d.webp", "/srv/e.gif"]
+        );
+    }
+
+    #[test]
+    fn what_names_no_file_on_its_machine_is_no_proof() {
         for text in [
-            "/h/browser/recordings/../x.mp4",
+            "https://example.com/a.png",
+            "file:///home/u/a.png",
+            "docs/a.png",
+            "./a.png",
+            "~/a.png",
             "/h/browser/recordings/s/.part.mp4",
-            "/h/browser/recordings/s/t/deep.mp4",
-            "/h/browser/recordings/flat.mp4",
-            "/h/shots/s/a.mp4",
-            "/h/browser/recordings/s/a.mov",
+            "/h/a.png.bak",
+            "/h/a.png/",
+            "/h/a.mov",
+            "/h/.png",
         ] {
-            assert!(proof_paths(text).is_empty(), "{text}");
+            assert!(proof_of(text).is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_copy_name_stays_in_the_chat_folder_and_is_one_per_report() {
+        let named = |text: &str, id: &str| proof_paths(text, id).remove(0).name;
+        let shot = named("/home/user/shot.png", "r1");
+        assert!(shot.starts_with("shot-") && shot.ends_with(".png"), "{shot}");
+        assert_eq!(shot, named("/home/user/shot.png", "r1"));
+        assert_ne!(shot, named("/home/user/shot.png", "r2"));
+        assert_ne!(shot, named("/tmp/shot.png", "r1"));
+        let odd = named("/h/../we?ird#na+me%.jpeg", "r1");
+        assert!(odd.starts_with("we_ird_na_me_-") && odd.ends_with(".jpg"), "{odd}");
+        assert!(!named("/h/x..y.mp4", "r1").contains('/'));
     }
 }

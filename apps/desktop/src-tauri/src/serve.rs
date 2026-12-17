@@ -1702,7 +1702,8 @@ async fn upload(stream: TcpStream, token: &str) -> Result<()> {
 /// `<img>` cannot set a header, hence the token in the query; a client that
 /// can sends `Authorization: Bearer …` instead and leaves it out of the URL.
 ///
-/// Confined to those three directories, plus videos `read_file` handed out, by
+/// Confined to those three directories, plus videos `read_file` handed out
+/// and media a report waiting for its bot's server names, by
 /// **canonical** path, so neither `..` nor a symlink inside one reaches
 /// anything else.
 ///
@@ -1816,8 +1817,10 @@ async fn servable(path: &str) -> Option<PathBuf> {
         return Some(real);
     }
     let real = crate::platform::canonicalize(path).await.ok()?;
-    let opened = OPENED_VIDEOS.lock().unwrap_or_else(|e| e.into_inner());
-    opened.contains(&real).then_some(real)
+    if OPENED_VIDEOS.lock().unwrap_or_else(|e| e.into_inner()).contains(&real) {
+        return Some(real);
+    }
+    (real.is_file() && crate::remote_reports::names_proof(&real).await).then_some(real)
 }
 
 /// Videos the Files view opened, by canonical path — the desktop app's
