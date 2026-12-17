@@ -476,33 +476,57 @@ pub async fn kill_tree(child: &mut Child) {
 }
 
 /// The shell line that runs `method`, a terminal sign-in, on this machine:
-/// the agent's own program with the method's args, under the `PATH` and env
-/// its spawns get, since a terminal's shell carries neither.
+/// the agent's own command and args with the method's after them, and the
+/// dirs its spawns put on `PATH` ahead of the shell's own, since a terminal's
+/// shell may lack them.
 pub async fn sign_in_line(agent: &AcpAgent, method: &super::auth::AuthMethod) -> Result<String> {
     let bin = super::resolve(&agent.command)
         .await
         .with_context(|| format!("Couldn't find {} on this machine", agent.command))?;
-    let mut words = vec![bin.to_string_lossy().into_owned()];
-    words.extend(method.args.iter().cloned());
-    let path = format!("PATH={}", crate::harness::agent_path(&bin));
+    let words = sign_in_words(&bin, agent, method);
+    let path = path_word(&crate::harness::agent_dirs(&bin));
     if agent.env.is_empty() && method.env.is_empty() {
-        let line = [vec!["env".to_string(), path], words].concat();
-        return Ok(super::auth::shell_line(&line));
+        let line = super::auth::shell_line(&words);
+        return Ok(match path {
+            Some(path) => format!("env PATH={path} {line}"),
+            None => line,
+        });
     }
     // An env value may be a key. Typed into the shell it would sit in its
     // history and the terminal's replay, so it goes in an owner-only script
     // that deletes itself as it starts, and only the script's path is typed.
-    let env = std::iter::once(("PATH", &path["PATH=".len()..]))
-        .chain(agent.env.iter().chain(method.env.iter()).map(|(k, v)| (k.as_str(), v.as_str())));
-    let script = launcher(env, &words)?;
+    let env = agent.env.iter().chain(method.env.iter()).map(|(k, v)| (k.as_str(), v.as_str()));
+    let script = launcher(path.as_deref(), env, &words)?;
     let file = super::install_root().await?.join(format!("sign-in-{}.sh", uuid::Uuid::new_v4().simple()));
     write_private(&file, &script).await?;
     Ok(super::auth::shell_line(&["sh".to_string(), file.to_string_lossy().into_owned()]))
 }
 
-/// A script that deletes itself, sets `env` and runs `words`.
-fn launcher<'a>(env: impl Iterator<Item = (&'a str, &'a str)>, words: &[String]) -> Result<String> {
+/// What a terminal sign-in runs: `bin`, the agent's own args, then the
+/// method's. An agent run as `node agent.js` signs in as
+/// `node agent.js --login`, never `node --login`.
+fn sign_in_words(bin: &std::path::Path, agent: &AcpAgent, method: &super::auth::AuthMethod) -> Vec<String> {
+    std::iter::once(bin.to_string_lossy().into_owned())
+        .chain(agent.args.iter().cloned())
+        .chain(method.args.iter().cloned())
+        .collect()
+}
+
+/// `dirs` ahead of the shell's own `$PATH`, as one shell word, or `None` with
+/// none to add. The shell's `PATH` is expanded where the line runs rather
+/// than copied in, which kept the server's whole `PATH` in every line.
+fn path_word(dirs: &[std::path::PathBuf]) -> Option<String> {
+    let joined = std::env::join_paths(dirs).ok().filter(|j| !j.is_empty())?;
+    Some(format!("{}:\"$PATH\"", super::auth::shell_line(&[joined.to_string_lossy().into_owned()])))
+}
+
+/// A script that deletes itself, puts `path` (a [`path_word`]) ahead of
+/// `PATH`, sets `env` and runs `words`.
+fn launcher<'a>(path: Option<&str>, env: impl Iterator<Item = (&'a str, &'a str)>, words: &[String]) -> Result<String> {
     let mut script = String::from("rm -f -- \"$0\"\n");
+    if let Some(path) = path {
+        script.push_str(&format!("export PATH={path}\n"));
+    }
     for (k, v) in env {
         anyhow::ensure!(k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{k} isn't a variable name");
         script.push_str(&format!("export {k}={}\n", super::auth::shell_line(&[v.to_string()])));
@@ -1014,12 +1038,51 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("go.sh");
         let words = vec!["sh".to_string(), "-c".to_string(), "printf %s \"$KEY\"".to_string()];
-        let script = launcher([("KEY", "it's s3cret")].into_iter(), &words).unwrap();
+        let script = launcher(None, [("KEY", "it's s3cret")].into_iter(), &words).unwrap();
         std::fs::write(&file, script).unwrap();
         let out = std::process::Command::new("sh").arg(&file).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "it's s3cret");
         assert!(!file.exists());
-        assert!(launcher([("A;B", "x")].into_iter(), &words).is_err());
+        assert!(launcher(None, [("A;B", "x")].into_iter(), &words).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #2264: an agent run as `node agent.js` signed in as `node --login`.
+    #[test]
+    fn a_sign_in_keeps_the_agents_own_args() {
+        let agent = AcpAgent {
+            id: "stub".into(),
+            label: "Stub".into(),
+            command: "node".into(),
+            args: vec!["/opt/stub/agent.js".into(), "--acp".into()],
+            env: Default::default(),
+            version: None,
+            from_registry: false,
+            icon: None,
+        };
+        let method = super::super::auth::read(Some(&serde_json::json!([
+            {"type": "terminal", "id": "login", "name": "Log in", "args": ["--login"]}
+        ])))
+        .remove(0);
+        let words = sign_in_words(std::path::Path::new("/usr/bin/node"), &agent, &method);
+        assert_eq!(words, ["/usr/bin/node", "/opt/stub/agent.js", "--acp", "--login"]);
+    }
+
+    /// The line adds the agent's dirs ahead of the shell's own `PATH`, which
+    /// it expands where it runs instead of carrying the server's.
+    #[test]
+    #[cfg(unix)]
+    fn a_sign_in_path_leads_the_shells_own() {
+        let dirs = [std::path::PathBuf::from("/a b/bin"), std::path::PathBuf::from("/c/bin")];
+        let word = path_word(&dirs).unwrap();
+        assert_eq!(word, r#"'/a b/bin:/c/bin':"$PATH""#);
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("env PATH={word} /bin/sh -c 'printf %s \"$PATH\"'"))
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/a b/bin:/c/bin:/usr/bin:/bin");
+        assert_eq!(path_word(&[]), None);
     }
 }
