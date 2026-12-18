@@ -26,7 +26,7 @@ use anyhow::{bail, Context, Result};
 use dray_proto::{CancelSecret, RequestSecret, Response, SecretAsked, SecretSummary};
 use serde::{Deserialize, Serialize};
 
-use crate::events::{AgentEvent, AgentEventPayload, SecretOutcome};
+use crate::events::{AgentEvent, AgentEventPayload, SecretOutcome, SignIn};
 use crate::{session::manager, sink::Sink, store, vault, Fail};
 
 /// How long a grant reads, one-time or saved.
@@ -599,7 +599,8 @@ fn closed(request_id: &str, name: &str, outcome: SecretOutcome, task: Option<cra
         auto: false,
         task,
         from: None,
-                machine: None,
+        machine: None,
+        sign_in: None,
     }
 }
 
@@ -654,16 +655,27 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
     let chat = store::get_session_index_item(&ask.session_id)
         .await?
         .with_context(|| format!("no session {}", ask.session_id))?;
-    let label = tidy(ask.label.clone());
+    let mut label = tidy(ask.label.clone());
+    let sign_in = ask.sign_in.clone().map(|s| SignIn {
+        service: s.service.trim().to_string(),
+        code: s.code.map(|c| c.trim().to_string()),
+        paste: s.paste,
+    });
+    if let Some(sign_in) = &sign_in {
+        check_sign_in(sign_in, url.as_deref(), names.len())?;
+        // The heading a client that knows no sign-ins draws, code and all.
+        label = Some(sign_in_heading(sign_in));
+    }
     let group = (names.len() > 1).then(|| uuid::Uuid::new_v4().to_string());
-    let card = Card { label, reason, url, group };
+    let card = Card { label, reason, url, group, sign_in };
     if bot_root(&chat).await.is_some() {
         return Ok(asked(ask_bot(chat, names, card, app).await?, true, false));
     }
 
     let _held = LOCK.lock().await;
     let mut open = read_pending().await?;
-    if needs_unlock(&names).await {
+    // A sign-in reads nothing saved, so a locked vault never holds one up.
+    if card.sign_in.is_none() && needs_unlock(&names).await {
         let request_id = unlock_card(&mut open, &chat, &names, app).await?;
         write_pending(open).await?;
         let mut waiting = read_waiting().await;
@@ -677,7 +689,11 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
     let mut out = Vec::new();
     let posted = async {
         for name in names {
-            let resolved = resolve(&name, &saved).await;
+            // A sign-in hands nothing saved over, and offers nothing saved.
+            let (saved, resolved) = match card.sign_in {
+                Some(_) => (Vec::new(), None),
+                None => (saved.clone(), resolve(&name, &saved).await),
+            };
             let auto = match &resolved {
                 Some(r) if always.contains(r) => Some(r.clone()),
                 _ => None,
@@ -693,7 +709,8 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
                     auto: true,
                     task: None,
                     from: Some(used.clone()).filter(|r| *r != name),
-                machine: None,
+                    machine: None,
+                    sign_in: None,
                 };
                 manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
                 let grant = Some(grant(&name, Held::Saved(used)));
@@ -714,6 +731,7 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
                 bot: false,
                 task: None,
                 group: card.group.clone(),
+                sign_in: card.sign_in.clone(),
             };
             open.push(manager().log_event(&chat.session_id, chat.harness, payload, app).await?);
             out.push((request_id, SecretAsked { name, replaced, ..Default::default() }));
@@ -733,6 +751,42 @@ struct Card {
     reason: String,
     url: Option<String>,
     group: Option<String>,
+    sign_in: Option<SignIn>,
+}
+
+/// "Sign in to GitHub with code 2F14-494A": a sign-in's label, for the
+/// clients that draw it as a secret card and show no code of their own.
+fn sign_in_heading(sign_in: &SignIn) -> String {
+    match &sign_in.code {
+        Some(code) => format!("Sign in to {} with code {code}", sign_in.service),
+        None => format!("Sign in to {}", sign_in.service),
+    }
+}
+
+/// The longest device code a card shows: GitHub's is nine characters.
+const MAX_CODE: usize = 32;
+
+/// A sign-in card asks one thing, at a link, with at most a short code.
+fn check_sign_in(sign_in: &SignIn, url: Option<&str>, names: usize) -> Result<()> {
+    if names > 1 {
+        bail!("ask for one sign-in at a time");
+    }
+    let service = sign_in.service.trim();
+    if service.is_empty() || service.chars().count() > 60 {
+        bail!("name the service to sign in to, like GitHub");
+    }
+    if url.is_none() {
+        bail!("give the page to sign in at");
+    }
+    if sign_in.paste && sign_in.code.is_some() {
+        bail!("a card shows a code or takes one pasted back, not both");
+    }
+    if let Some(code) = sign_in.code.as_deref().map(str::trim) {
+        if code.is_empty() || code.len() > MAX_CODE || !code.chars().all(|c| c.is_ascii_graphic()) {
+            bail!("--code takes the short code the page asks for, like 2F14-494A");
+        }
+    }
+    Ok(())
 }
 
 /// The CLI's answer: one name the way it always was, several as a list.
@@ -914,6 +968,29 @@ fn saved_prompt(name: &str, grant: &str, kept: bool, always: bool) -> String {
     )
 }
 
+/// What the agent is told once the reader answered its sign-in card: Done,
+/// the code they pasted (`grant`), or a decline. `bot` where the card was in
+/// its bot's chat on another machine.
+fn sign_in_prompt(sign_in: &SignIn, outcome: SecretOutcome, grant: Option<&str>, bot: bool) -> String {
+    let service = &sign_in.service;
+    let whence = if bot { "in your bot's chat" } else { "through Dray's sign-in card" };
+    match (outcome, grant) {
+        (SecretOutcome::SignedIn, _) => format!(
+            "The user says they finished signing in to {service} {whence}. Check that it took, for example with the CLI's own status command, \
+             then carry on with what you needed it for. If it did not take, ask again with `dray secret signin`."
+        ),
+        (SecretOutcome::Saved, Some(grant)) => format!(
+            "The user pasted the code from {service}'s sign-in page {whence}. Read it with `dray secret get {grant}`: it reads for 24 hours, \
+             or until this machine's server restarts. Give it to the login waiting for it straight from there: dray secret get {grant} | <command>, \
+             or type it into the waiting prompt, like tmux send-keys -t <pane> \"$(dray secret get {grant})\" Enter. \
+             Never print, echo or log it, never copy it into a file, and never ask the user for it in chat. Carry on with what you needed it for."
+        ),
+        _ => format!(
+            "The user declined to sign in to {service}. Don't ask them in chat. Carry on without it, or say what you can't do without it and stop."
+        ),
+    }
+}
+
 fn declined_prompt(name: &str) -> String {
     format!(
         "The user declined the secret card for {name}. Don't ask for it in chat. Carry on without it, or say what you can't do without it and stop."
@@ -944,6 +1021,9 @@ pub struct SecretReply {
     /// That machine, as the reader's app names it.
     #[serde(default)]
     pub machine: Option<String>,
+    /// A sign-in card's Done: the reader says they signed in.
+    #[serde(default)]
+    pub done: bool,
 }
 
 /// The reader asked to use a secret saved on another machine for the card
@@ -1061,14 +1141,14 @@ pub async fn answer_secret_requests(
     let mut open = read_pending().await?;
     let mut cards = Vec::new();
     for reply in answers {
-        let Some(AgentEventPayload::SecretRequested { name, task, .. }) = open
+        let Some(AgentEventPayload::SecretRequested { name, task, sign_in, .. }) = open
             .iter()
             .find(|e| e.session_id == session_id && card_of(e).is_some_and(|(id, _)| id == reply.request_id))
             .map(|e| &e.payload)
         else {
             return Err(anyhow::anyhow!("this card is already closed").into());
         };
-        cards.push(Answered { name: name.clone(), task: task.clone(), reply });
+        cards.push(Answered { name: name.clone(), task: task.clone(), sign_in: sign_in.clone(), reply });
     }
     let mut closed = Vec::new();
     let answered = answer_cards(&session_id, cards, passphrase.as_deref(), &mut closed, &sink).await;
@@ -1091,6 +1171,7 @@ pub async fn answer_secret_requests(
 struct Answered {
     name: String,
     task: Option<crate::events::SecretTask>,
+    sign_in: Option<SignIn>,
     reply: SecretReply,
 }
 
@@ -1191,7 +1272,10 @@ fn drop_grants(handed: &[Handed]) {
 }
 
 /// A card answered on this machine for a chat here.
-async fn answer_here(item: &store::SessionIndexItem, cards: Vec<Answered>, sink: &Sink) -> Result<()> {
+async fn answer_here(item: &store::SessionIndexItem, mut cards: Vec<Answered>, sink: &Sink) -> Result<()> {
+    if let [Answered { sign_in: Some(_), .. }] = cards.as_slice() {
+        return answer_sign_in_here(item, cards.remove(0), sink).await;
+    }
     let several = cards.len() > 1;
     // Every field checked before any is saved, so one wrong leaves the card as it was.
     let mut checked = Vec::new();
@@ -1270,6 +1354,7 @@ async fn answer_here(item: &store::SessionIndexItem, cards: Vec<Answered>, sink:
             always: h.always,
             auto: false,
             task: None,
+            sign_in: None,
         };
         manager().log_event(&item.session_id, item.harness, payload, sink).await?;
     }
@@ -1277,6 +1362,66 @@ async fn answer_here(item: &store::SessionIndexItem, cards: Vec<Answered>, sink:
         sink.emit(SECRETS_CHANGED, ()).ok();
     }
     Ok(())
+}
+
+/// A sign-in card answered here: Done, a pasted code to a one-time grant, or
+/// a decline. Nothing is ever kept or saved.
+async fn answer_sign_in_here(item: &store::SessionIndexItem, card: Answered, sink: &Sink) -> Result<()> {
+    let Answered { name, sign_in: Some(sign_in), reply, .. } = card else { bail!("not a sign-in card") };
+    let (outcome, value) = sign_in_answer(&name, &sign_in, &reply)?;
+    let granted = value.map(|value| pasted_grant(&name, value));
+    let prompt = sign_in_prompt(&sign_in, outcome, granted.as_deref(), false);
+    // Told before the card closes, so a send that fails leaves it open to retry.
+    if let Err(e) = crate::orchestration::send_review(item.session_id.clone(), prompt, sink.clone()).await {
+        if let Some(granted) = granted {
+            grants(|g| g.remove(&granted));
+        }
+        return Err(e);
+    }
+    let payload = sign_in_answered(reply.request_id, name, outcome, &sign_in, None);
+    manager().log_event(&item.session_id, item.harness, payload, sink).await?;
+    Ok(())
+}
+
+/// What a sign-in card's answer comes to: Done, a pasted code, or a decline.
+fn sign_in_answer(name: &str, sign_in: &SignIn, reply: &SecretReply) -> Result<(SecretOutcome, Option<String>)> {
+    // A client that draws a sign-in as a secret card has no Done, only a
+    // field: anything shared there on a card that takes no code means done.
+    if !sign_in.paste && (reply.done || reply.value.is_some()) {
+        return Ok((SecretOutcome::SignedIn, None));
+    }
+    match &reply.value {
+        Some(value) if sign_in.paste => Ok((SecretOutcome::Saved, Some(checked_value(value, name, false)?))),
+        _ => Ok((SecretOutcome::Declined, None)),
+    }
+}
+
+/// A pasted sign-in code as a one-time grant, masked from here on like any
+/// value handed over.
+fn pasted_grant(name: &str, value: String) -> String {
+    remember(&value);
+    grant(name, Held::Once(value))
+}
+
+fn sign_in_answered(
+    request_id: String,
+    name: String,
+    outcome: SecretOutcome,
+    sign_in: &SignIn,
+    task: Option<crate::events::SecretTask>,
+) -> AgentEventPayload {
+    AgentEventPayload::SecretAnswered {
+        request_id,
+        name,
+        outcome,
+        kept: false,
+        always: false,
+        auto: false,
+        task,
+        from: None,
+        machine: None,
+        sign_in: Some(sign_in.service.clone()),
+    }
 }
 
 /// What the agent is told of a card that asked for several names, answered
@@ -1433,7 +1578,7 @@ pub async fn delete_secret(name: String, sink: Sink) -> Result<(), Fail> {
     Ok(())
 }
 
-/// `dray secret path` from a CLI before v48, which the version check stops
+/// `dray secret path` from a CLI before v49, which the version check stops
 /// first; answered in words should one get through.
 pub fn path_gone() -> Result<Response> {
     bail!("secrets are no longer files. Run `dray update`, then read one with `dray secret get NAME`.")
@@ -1481,6 +1626,7 @@ async fn ask_bot(chat: store::SessionIndexItem, names: Vec<String>, card: Card, 
                 bot: true,
                 task: None,
                 group: card.group.clone(),
+                sign_in: card.sign_in.clone(),
             };
             open.push(manager().log_event(&chat.session_id, chat.harness, payload, app).await?);
             out.push((request_id, SecretAsked { name, replaced, ..Default::default() }));
@@ -1512,6 +1658,8 @@ pub struct BotAsk {
     /// The names asked together share it, and share a card in the bot's chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignIn>,
 }
 
 /// The open asks under `children`, for `parent_reports`.
@@ -1519,10 +1667,12 @@ pub async fn asks_for(children: &[String]) -> Vec<BotAsk> {
     let mut out = Vec::new();
     let cards: Vec<AgentEvent> = OPEN.lock().unwrap().clone();
     for event in cards.into_iter().filter(asks_bot) {
-        let AgentEventPayload::SecretRequested { request_id, name, label, reason, url, group, .. } = event.payload else { continue };
+        let AgentEventPayload::SecretRequested { request_id, name, label, reason, url, group, sign_in, .. } = event.payload else {
+            continue;
+        };
         let Ok(Some(item)) = store::get_session_index_item(&event.session_id).await else { continue };
         let Some(child) = bot_root(&item).await.filter(|c| children.contains(c)) else { continue };
-        out.push(BotAsk { request_id, session_id: event.session_id, child, title: item.title, name, label, reason, url, group });
+        out.push(BotAsk { request_id, session_id: event.session_id, child, title: item.title, name, label, reason, url, group, sign_in });
     }
     out
 }
@@ -1538,13 +1688,17 @@ pub struct Delivery {
     /// the bot's machine carries it unopened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<vault::transfer::Sealed>,
+    /// A sign-in card's Done. Only a server that knows sign-ins asks for one,
+    /// so only one that reads this is ever sent it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
 /// The bot's server answering a task's ask here: `value` becomes a one-time
 /// grant on this machine and the task is told it, or with `None` that the
 /// user declined. An ask already closed answers Ok, so a retry is safe.
 pub async fn deliver(session_id: String, request_id: String, value: Option<String>, sink: Sink) -> Result<(), Fail> {
-    deliver_many(session_id, vec![Delivery { request_id, value, sealed: None }], sink).await
+    deliver_many(session_id, vec![Delivery { request_id, value, sealed: None, done: false }], sink).await
 }
 
 /// [`deliver`] for a card that asked for several: one prompt tells the task
@@ -1553,8 +1707,24 @@ pub async fn deliver(session_id: String, request_id: String, value: Option<Strin
 pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: Sink) -> Result<(), Fail> {
     let _held = LOCK.lock().await;
     let mut open = read_pending().await?;
+    if let [Delivery { request_id, .. }] = deliveries.as_slice() {
+        let request_id = request_id.clone();
+        let sign_in = open.iter().filter(|e| e.session_id == session_id && asks_bot(e)).find_map(|e| match &e.payload {
+            AgentEventPayload::SecretRequested { request_id: id, name, sign_in: Some(s), .. } if *id == request_id => {
+                Some((name.clone(), s.clone()))
+            }
+            _ => None,
+        });
+        if let Some((name, sign_in)) = sign_in {
+            let delivery = deliveries.into_iter().next().context("one delivery")?;
+            deliver_sign_in(&session_id, name, sign_in, delivery, &sink).await?;
+            open.retain(|e| !(e.session_id == session_id && card_of(e).is_some_and(|(id, _)| id == request_id)));
+            write_pending(open).await?;
+            return Ok(());
+        }
+    }
     let mut handed = Vec::new();
-    for Delivery { request_id, value, sealed } in deliveries {
+    for Delivery { request_id, value, sealed, .. } in deliveries {
         let Some(name) = open
             .iter()
             .filter(|e| e.session_id == session_id && asks_bot(e))
@@ -1612,12 +1782,32 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: S
             auto: false,
             task: None,
             from: None,
-                machine: None,
+            machine: None,
+            sign_in: None,
         };
         manager().log_event(&session_id, item.harness, payload, &sink).await?;
     }
     open.retain(|e| !(e.session_id == session_id && card_of(e).is_some_and(|(id, _)| ids.iter().any(|c| c == id))));
     write_pending(open).await?;
+    Ok(())
+}
+
+/// A bot's answer to this task's sign-in card: the task is told, and the
+/// task's own line closes.
+async fn deliver_sign_in(session_id: &str, name: String, sign_in: SignIn, delivery: Delivery, sink: &Sink) -> Result<(), Fail> {
+    let reply = SecretReply { request_id: delivery.request_id.clone(), value: delivery.value, done: delivery.done, ..Default::default() };
+    let (outcome, value) = sign_in_answer(&name, &sign_in, &reply)?;
+    let item = store::get_session_index_item(session_id).await?.context("no such session")?;
+    let granted = value.map(|value| pasted_grant(&name, value));
+    let prompt = sign_in_prompt(&sign_in, outcome, granted.as_deref(), true);
+    if let Err(e) = crate::orchestration::send_review(session_id.to_string(), prompt, sink.clone()).await {
+        if let Some(granted) = granted {
+            grants(|g| g.remove(&granted));
+        }
+        return Err(e.into());
+    }
+    let payload = sign_in_answered(delivery.request_id, name, outcome, &sign_in, None);
+    manager().log_event(session_id, item.harness, payload, sink).await?;
     Ok(())
 }
 
@@ -1664,12 +1854,18 @@ async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app:
     // The task's server is the other side's word: a name becomes a path under
     // the vault and the link is opened, so both are held to what `request`
     // takes. Declined back, or the ask comes round again on every collect.
-    if let Err(e) = check_name(&ask.name).and_then(|()| check_url(ask.url.as_deref())) {
+    let checked = check_name(&ask.name).and_then(|()| check_url(ask.url.as_deref())).and_then(|()| match &ask.sign_in {
+        Some(sign_in) => check_sign_in(sign_in, ask.url.as_deref(), 1),
+        None => Ok(()),
+    });
+    if let Err(e) = checked {
         let _ = send_to_task(&task, None).await;
         return Err(e.context(format!("refused an ask from {}", saved.name)));
     }
     let chat_item = store::get_session_index_item(chat).await?.with_context(|| format!("no session {chat}"))?;
-    if needs_unlock(std::slice::from_ref(&ask.name)).await {
+    // A sign-in hands nothing saved over, offers nothing saved, and so
+    // never waits on the vault.
+    if ask.sign_in.is_none() && needs_unlock(std::slice::from_ref(&ask.name)).await {
         let before = open.len();
         unlock_card(&mut open, &chat_item, std::slice::from_ref(&ask.name), app).await?;
         if open.len() != before {
@@ -1677,8 +1873,8 @@ async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app:
         }
         return Ok(());
     }
-    let names = saved_names().await;
-    let resolved = resolve(&ask.name, &names).await;
+    let names = if ask.sign_in.is_some() { Vec::new() } else { saved_names().await };
+    let resolved = if ask.sign_in.is_some() { None } else { resolve(&ask.name, &names).await };
     let auto = match &resolved {
         Some(r) if read_always().await.contains(r) => Some(r.clone()),
         _ => None,
@@ -1700,6 +1896,7 @@ async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app:
                 always: true,
                 auto: true,
                 task: Some(task),
+                sign_in: None,
             };
             manager().log_event(&chat_item.session_id, chat_item.harness, payload, app).await?;
             return Ok(());
@@ -1717,6 +1914,7 @@ async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app:
         bot: false,
         task: Some(task),
         group: ask.group,
+        sign_in: ask.sign_in,
     };
     let event = manager().log_event(&chat_item.session_id, chat_item.harness, payload, app).await?;
     open.push(event);
@@ -1754,7 +1952,7 @@ pub async fn withdraw_relayed(saved: &crate::machines::Saved, asks: &[BotAsk], a
 /// Sends a relayed card's answer to the task's machine, encrypted in transit.
 #[cfg(any(feature = "serve", feature = "desktop"))]
 async fn send_to_task(task: &crate::events::SecretTask, value: Option<String>) -> Result<(), String> {
-    let deliveries = vec![Delivery { request_id: task.request_id.clone(), value, sealed: None }];
+    let deliveries = vec![Delivery { request_id: task.request_id.clone(), value, sealed: None, done: false }];
     send_many_to_task(task, deliveries, false).await.map_err(Undelivered::said)
 }
 
@@ -1817,9 +2015,10 @@ async fn send_many_to_task(task: &crate::events::SecretTask, deliveries: Vec<Del
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
 async fn send_to_machine(saved: &crate::machines::Saved, session_id: &str, mut deliveries: Vec<Delivery>, wake: bool) -> Result<(), String> {
-    // `secret_deliver` takes no sealed value, so one goes as a list of one.
+    // `secret_deliver` takes no sealed value and no sign-in's Done, so either
+    // goes as a list of one.
     let (command, args) = match deliveries.len() {
-        1 if deliveries[0].sealed.is_none() => {
+        1 if deliveries[0].sealed.is_none() && !deliveries[0].done => {
             let Delivery { request_id, value, .. } = deliveries.remove(0);
             ("secret_deliver", serde_json::json!({ "sessionId": session_id, "requestId": request_id, "value": value }))
         }
@@ -1886,7 +2085,8 @@ pub async fn flush_held(saved: &crate::machines::Saved) -> Vec<String> {
     let mine: Vec<HeldDecline> = read_held().await.into_iter().filter(|h| h.machine_id == saved.id).collect();
     let mut done = Vec::new();
     for h in mine {
-        let deliveries = h.request_ids.iter().map(|id| Delivery { request_id: id.clone(), value: None, sealed: None }).collect();
+        let deliveries =
+            h.request_ids.iter().map(|id| Delivery { request_id: id.clone(), value: None, sealed: None, done: false }).collect();
         if let Err(e) = send_to_machine(saved, &h.session_id, deliveries, false).await {
             eprintln!("[secrets] {} refused a held decline, dropped: {e}", saved.name);
         }
@@ -1920,14 +2120,46 @@ fn keep_held_on(held: Vec<HeldDecline>, machines: &std::collections::HashSet<Str
     held.into_iter().filter(|h| machines.contains(&h.machine_id)).collect()
 }
 
+/// A task's sign-in card answered in its bot's chat: Done, the pasted code or
+/// a decline goes to the task's machine, and nothing is kept here.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+async fn answer_sign_in_relayed(chat: &str, card: Answered, sink: &Sink) -> Result<()> {
+    let Answered { name, task: Some(task), sign_in: Some(sign_in), reply } = card else { return Ok(()) };
+    let (outcome, value) = if !sign_in.paste && (reply.done || reply.value.is_some()) {
+        (SecretOutcome::SignedIn, None)
+    } else if let (true, Some(value)) = (sign_in.paste, &reply.value) {
+        (SecretOutcome::Saved, Some(checked_value(value, &name, false)?))
+    } else {
+        (SecretOutcome::Declined, None)
+    };
+    let declined = outcome == SecretOutcome::Declined;
+    let delivery =
+        Delivery { request_id: task.request_id.clone(), value: value.clone(), sealed: None, done: outcome == SecretOutcome::SignedIn };
+    // A decline closes the card even with the machine down, as a secret's does.
+    let sent = send_many_to_task(&task, vec![delivery], !declined).await;
+    if after_send(declined, sent).map_err(anyhow::Error::msg)? == Sent::Held {
+        hold_decline(&task, vec![task.request_id.clone()]).await?;
+    }
+    if let Some(value) = &value {
+        remember(value);
+    }
+    let item = store::get_session_index_item(chat).await?.context("no such session")?;
+    let payload = sign_in_answered(reply.request_id, name, outcome, &sign_in, Some(task));
+    manager().log_event(chat, item.harness, payload, sink).await?;
+    Ok(())
+}
+
 /// The reader answered `cards`, all relayed into this chat from one task on
 /// another machine: values are kept here where asked (this is the bot's
 /// machine, its vault), and sent to the task's machine as one-time grants.
 #[cfg(any(feature = "serve", feature = "desktop"))]
-async fn answer_relayed(chat: &str, cards: Vec<Answered>, sink: &Sink) -> Result<()> {
+async fn answer_relayed(chat: &str, mut cards: Vec<Answered>, sink: &Sink) -> Result<()> {
+    if let [Answered { sign_in: Some(_), .. }] = cards.as_slice() {
+        return answer_sign_in_relayed(chat, cards.remove(0), sink).await;
+    }
     let several = cards.len() > 1;
     let mut sent = Vec::new();
-    for Answered { name, task, reply } in cards {
+    for Answered { name, task, reply, .. } in cards {
         let Some(task) = task else { continue };
         let used = reply.from.clone().unwrap_or_else(|| name.clone());
         let (value, outcome) = if reply.sealed.is_some() {
@@ -1953,6 +2185,7 @@ async fn answer_relayed(chat: &str, cards: Vec<Answered>, sink: &Sink) -> Result
             request_id: task.request_id.clone(),
             value: value.clone(),
             sealed: reply.sealed.clone(),
+            done: false,
         })
         .collect();
     // Sent before anything is kept or logged, so a value that cannot get
@@ -2001,6 +2234,7 @@ async fn answer_relayed(chat: &str, cards: Vec<Answered>, sink: &Sink) -> Result
             always,
             auto: false,
             task: Some(task),
+            sign_in: None,
         };
         manager().log_event(chat, item.harness, payload, sink).await?;
     }
@@ -2057,6 +2291,7 @@ mod tests {
                 bot: false,
                 task,
                 group: None,
+                sign_in: None,
             },
         }
     }
@@ -2093,6 +2328,7 @@ mod tests {
             reason: "why".into(),
             url: None,
             group: None,
+            sign_in: None,
         };
         let relayed = card("bot", "GH_TOKEN", Some(task("m1", "t1")));
         assert!(!relay_withdrawn(&relayed, "m1", &[ask("t1")]), "still asking");
@@ -2146,6 +2382,52 @@ mod tests {
         assert!(declined_prompt("GH_TOKEN").contains("Don't ask for it in chat"));
         let after_unlock = granted_prompt(&[("NPM_TOKEN".into(), "NPM_TOKEN-2".into())]);
         assert!(after_unlock.contains("`dray secret get NPM_TOKEN-2`"));
+    }
+
+    fn sign_in(code: Option<&str>, paste: bool) -> SignIn {
+        SignIn { service: "GitHub".into(), code: code.map(Into::into), paste }
+    }
+
+    #[test]
+    fn a_sign_in_card_asks_one_thing_at_a_link() {
+        let url = Some("https://github.com/login/device");
+        assert!(check_sign_in(&sign_in(Some("2F14-494A"), false), url, 1).is_ok());
+        assert!(check_sign_in(&sign_in(None, true), url, 1).is_ok());
+        assert!(check_sign_in(&sign_in(None, false), None, 1).is_err(), "no link");
+        assert!(check_sign_in(&sign_in(None, false), url, 2).is_err(), "several names");
+        assert!(check_sign_in(&sign_in(Some("2F14"), true), url, 1).is_err(), "a code and a paste");
+        assert!(check_sign_in(&sign_in(Some("2F14 494A"), false), url, 1).is_err(), "a space in the code");
+        assert!(check_sign_in(&sign_in(Some(&"A".repeat(MAX_CODE + 1)), false), url, 1).is_err());
+        let blank = SignIn { service: " ".into(), ..sign_in(None, false) };
+        assert!(check_sign_in(&blank, url, 1).is_err());
+    }
+
+    #[test]
+    fn a_sign_in_answer_says_done_hands_a_code_by_grant_or_declines() {
+        let done = sign_in_prompt(&sign_in(None, false), SecretOutcome::SignedIn, None, false);
+        assert!(done.contains("finished signing in to GitHub") && done.contains("Check that it took"));
+        let pasted = sign_in_prompt(&sign_in(None, true), SecretOutcome::Saved, Some("CLAUDE_SIGNIN-1"), true);
+        assert!(pasted.contains("dray secret get CLAUDE_SIGNIN-1 | <command>") && pasted.contains("in your bot's chat"));
+        assert!(pasted.contains("Never print") && !pasted.contains("cat "), "no file to read");
+        let declined = sign_in_prompt(&sign_in(None, false), SecretOutcome::Declined, None, false);
+        assert!(declined.contains("declined to sign in to GitHub"));
+    }
+
+    #[test]
+    fn done_answers_only_a_card_without_a_field() {
+        let reply = |done: bool, value: Option<&str>| SecretReply { done, value: value.map(Into::into), ..Default::default() };
+        let (outcome, value) = sign_in_answer("GITHUB_SIGNIN", &sign_in(Some("C"), false), &reply(true, None)).unwrap();
+        assert_eq!((outcome, value), (SecretOutcome::SignedIn, None));
+        // A secret card's Share on a card that takes no code is its Done, never a value.
+        let (outcome, value) = sign_in_answer("GITHUB_SIGNIN", &sign_in(None, false), &reply(false, Some("done"))).unwrap();
+        assert_eq!((outcome, value), (SecretOutcome::SignedIn, None));
+        let (outcome, value) = sign_in_answer("CLAUDE_SIGNIN", &sign_in(None, true), &reply(false, Some("abc123"))).unwrap();
+        assert_eq!((outcome, value.as_deref()), (SecretOutcome::Saved, Some("abc123")));
+        let (outcome, _) = sign_in_answer("GITHUB_SIGNIN", &sign_in(None, false), &reply(false, None)).unwrap();
+        assert_eq!(outcome, SecretOutcome::Declined);
+        assert_eq!(sign_in_heading(&sign_in(Some("2F14-494A"), false)), "Sign in to GitHub with code 2F14-494A");
+        let (outcome, _) = sign_in_answer("CLAUDE_SIGNIN", &sign_in(None, true), &reply(true, None)).unwrap();
+        assert_eq!(outcome, SecretOutcome::Declined, "Done on a paste card sends nothing");
     }
 
     fn handed(name: &str, grant: Option<&str>, kept: bool, always: bool) -> Handed {
