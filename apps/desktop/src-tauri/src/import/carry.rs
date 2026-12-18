@@ -8,8 +8,10 @@
 //! Paths move. Each project lands on Onto's folder of the same `origin`, else
 //! the same path, else an attached project of the same name, and every `cwd`
 //! the native files hold follows it, since that is where each agent resumes.
+//! OpenCode keeps no files of its own to carry, so its sessions cross as
+//! OpenCode's own export and land through its import, in the new folder.
 
-use super::{import_found, known_for, known_ids, pick, Found, Known, Picked, Roots, IMPORTING};
+use super::{import_found, known_for, known_ids, opencode, pick, Found, Known, Picked, Roots, IMPORTING};
 use crate::harness::Harness;
 use crate::projects::basename as basename_of;
 use crate::Fail;
@@ -71,6 +73,9 @@ enum Agent {
     Codex,
     Pi,
     Omp,
+    /// Sent only to a machine whose [`Known`] says it takes them, since an
+    /// older reader fails the whole manifest on a name it cannot spell.
+    Opencode,
 }
 
 impl Agent {
@@ -79,16 +84,29 @@ impl Agent {
             Harness::ClaudeCode => Self::Claude,
             Harness::Codex => Self::Codex,
             Harness::Pi => Self::Pi,
+            Harness::OpenCode => Self::Opencode,
             _ => Self::Omp,
         }
     }
 
-    fn root<'a>(self, roots: &'a Roots) -> &'a Path {
+    fn harness(self) -> Harness {
         match self {
-            Self::Claude => &roots.claude,
-            Self::Codex => &roots.codex,
-            Self::Pi => &roots.pi,
-            Self::Omp => &roots.omp,
+            Self::Claude => Harness::ClaudeCode,
+            Self::Codex => Harness::Codex,
+            Self::Pi => Harness::Pi,
+            Self::Omp => Harness::Omp,
+            Self::Opencode => Harness::OpenCode,
+        }
+    }
+
+    /// The folder its files sit under, `None` for OpenCode, which keeps none.
+    fn root(self, roots: &Roots) -> Option<&Path> {
+        match self {
+            Self::Claude => Some(&roots.claude),
+            Self::Codex => Some(&roots.codex),
+            Self::Pi => Some(&roots.pi),
+            Self::Omp => Some(&roots.omp),
+            Self::Opencode => None,
         }
     }
 }
@@ -109,15 +127,30 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
     let picked = pick(projects, roots.clone(), known_for(onto).await?).await?;
     let mut manifest = Manifest { format: FORMAT, projects: Vec::new(), sessions: Vec::new() };
     let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let exports = std::env::temp_dir().join(format!("dray-import-out-{}", uuid::Uuid::now_v7().simple()));
     for (project, found) in picked {
         if !manifest.projects.iter().any(|p| p.path == project) {
             let remote = origin(Path::new(&project)).await;
             manifest.projects.push(PackedProject { name: basename_of(&project), path: project.clone(), remote });
         }
         let agent = Agent::of(found.harness);
-        let root = agent.root(&roots);
-        let Ok(rel) = found.path.strip_prefix(root) else { continue };
-        let rel = rel.to_string_lossy().replace('\\', "/");
+        let index = manifest.sessions.len();
+        let (rel, path) = match agent.root(&roots) {
+            Some(root) => {
+                let Ok(rel) = found.path.strip_prefix(root) else { continue };
+                (rel.to_string_lossy().replace('\\', "/"), found.path.clone())
+            }
+            None => {
+                let rel = format!("{}.json", found.id);
+                let path = exports.join(index.to_string()).join(&rel);
+                std::fs::create_dir_all(path.parent().context("an export has a folder")?).context("could not make the exports' folder")?;
+                if let Err(e) = opencode::export_to(&found, &path).await {
+                    eprintln!("[import] could not export OpenCode session {}: {e:#}", found.id);
+                    continue;
+                }
+                (rel, path)
+            }
+        };
         let mut list = vec![rel.clone()];
         // Claude Code keeps a session's subagents and big tool results in a
         // folder named for it beside the transcript.
@@ -126,8 +159,10 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
             let stem = rel.trim_end_matches(".jsonl");
             list.extend(crate::archive::walk(&folder)?.into_iter().map(|f| format!("{stem}/{f}")));
         }
-        let index = manifest.sessions.len();
-        files.extend(list.iter().map(|f| (format!("{index}/{f}"), root.join(f))));
+        files.push((format!("{index}/{rel}"), path));
+        if let Some(root) = agent.root(&roots) {
+            files.extend(list[1..].iter().map(|f| (format!("{index}/{f}"), root.join(f))));
+        }
         let cwd = dunce::canonicalize(&found.cwd).unwrap_or_else(|_| PathBuf::from(&found.cwd));
         let within = cwd.strip_prefix(&project).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
         manifest.sessions.push(PackedSession {
@@ -150,7 +185,9 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
     let path = dir.join(format!("{token}.tgz"));
     let sessions = manifest.sessions.len() as u32;
     let written = path.clone();
-    tokio::task::spawn_blocking(move || write_pack(&manifest, files, &written)).await.context("the packer stopped")??;
+    let packed = tokio::task::spawn_blocking(move || write_pack(&manifest, files, &written)).await.context("the packer stopped");
+    let _ = std::fs::remove_dir_all(&exports);
+    packed??;
     let bytes = std::fs::metadata(&path).context("the pack is gone")?.len();
     Ok(ImportPack { token, bytes, sessions })
 }
@@ -260,16 +297,14 @@ async fn place_all(manifest: Manifest, staging: &Path, sink: &crate::sink::Sink)
             continue;
         }
         let Some(Some(project)) = lands.get(&s.project) else { continue };
-        let harness = match s.agent {
-            Agent::Claude => Harness::ClaudeCode,
-            Agent::Codex => Harness::Codex,
-            Agent::Pi => Harness::Pi,
-            Agent::Omp => Harness::Omp,
-        };
+        let harness = s.agent.harness();
         let cwd = Some(Path::new(project).join(&s.within)).filter(|p| !s.within.is_empty() && p.is_dir()).unwrap_or_else(|| PathBuf::from(project));
         let cwd = cwd.to_string_lossy().into_owned();
-        let root = s.agent.root(&roots);
-        match put(&s, index, staging, root, &cwd) {
+        let placed = match s.agent.root(&roots) {
+            Some(root) => put(&s, index, staging, root, &cwd),
+            None => take_in(&s, index, staging, &cwd).await,
+        };
+        match placed {
             Ok(path) => {
                 let modified = SystemTime::UNIX_EPOCH + Duration::from_millis(s.modified);
                 picked.push((project.clone(), Found { harness, id: s.id, path, cwd, modified }));
@@ -337,6 +372,22 @@ fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) 
         transcript.get_or_insert(dest);
     }
     transcript.context("the pack holds no transcript")
+}
+
+/// Takes one OpenCode session's export into OpenCode here, in `cwd`,
+/// answering the export, which the import then reads. Refuses one OpenCode
+/// here already holds, as [`put`] does.
+async fn take_in(s: &PackedSession, index: usize, staging: &Path, cwd: &str) -> Result<PathBuf> {
+    let rel = s.files.first().context("the pack holds no export")?;
+    if !crate::archive::safe_name(rel) {
+        bail!("the pack names a path outside its store: {rel}");
+    }
+    if opencode::holds(&s.id).await {
+        bail!("OpenCode already holds {}", s.id);
+    }
+    let export = staging.join(index.to_string()).join(rel);
+    opencode::take_in(&export, cwd).await?;
+    Ok(export)
 }
 
 /// `body` with every line's `cwd` (and Codex's `payload.cwd`) that read `from`

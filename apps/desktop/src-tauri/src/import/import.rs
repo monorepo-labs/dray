@@ -1,16 +1,19 @@
-//! Brings sessions the reader ran in Claude Code, Codex, pi and omp into Dray
-//! (#2294), so they carry on here.
+//! Brings sessions the reader ran in Claude Code, Codex, pi, omp and OpenCode
+//! into Dray (#2294, #2319), so they carry on here.
 //!
 //! An import is an ordinary session: its log is the native transcript mapped
 //! onto Dray's events, and its index row points at the agent's own session, so
 //! the next send resumes it — `claude --resume`, Codex `thread/resume`, pi's
-//! `--session <file>`, omp's `--session-id`. The Dray id *is* the native
-//! id, which is what makes a second import a no-op: an id already on the
-//! index, or already some session's `claudeId`/`threadId`, is never offered.
+//! `--session <file>`, omp's `--session-id`, OpenCode's `session/resume`. The
+//! Dray id *is* the native id, bar OpenCode's, which is no UUID and rides
+//! `threadId` alone. That is what makes a second import a no-op: an id already
+//! on the index, or already some session's `claudeId`/`threadId`, is never
+//! offered.
 
 mod carry;
 mod claude;
 mod codex;
+mod opencode;
 mod pi;
 
 pub use carry::{import_pack, import_read, import_receive, import_unpack, ImportPack};
@@ -54,6 +57,8 @@ pub(crate) struct Converted {
     pub first_prompt: Option<String>,
     pub created: Option<String>,
     pub model: Option<String>,
+    /// Where the agent records it; only OpenCode does.
+    pub effort: Option<crate::models::Effort>,
     pub branch: Option<String>,
 }
 
@@ -219,22 +224,37 @@ impl Roots {
 
 /// Every native session on this machine, newest first, bar the ones Dray
 /// itself started: those sit in the same stores and are no one's to import.
-fn scan_all(roots: &Roots, known: &Known) -> Vec<Found> {
+/// OpenCode's only where the machine they land on can resume them.
+async fn scan_all(roots: Roots, known: Known) -> Result<(Vec<Found>, Known)> {
+    let opencode = if known.opencode { opencode::scan().await } else { Vec::new() };
+    tokio::task::spawn_blocking(move || {
+        let mut found = scan_files(&roots);
+        found.extend(opencode);
+        found.retain(|f| !known.dray.contains(&f.id));
+        found.sort_by(|a, b| b.modified.cmp(&a.modified));
+        (found, known)
+    })
+    .await
+    .context("the scan stopped")
+}
+
+/// Every session the agents keep in files of their own.
+fn scan_files(roots: &Roots) -> Vec<Found> {
     let mut found = Vec::new();
     found.extend(claude::scan(&roots.claude));
     found.extend(codex::scan(&roots.codex));
     found.extend(pi::scan(&roots.pi, Harness::Pi));
     // Dray's own omp sessions live in its own folder, never here.
     found.extend(pi::scan(&roots.omp, Harness::Omp));
-    found.retain(|f| !known.dray.contains(&f.id));
-    found.sort_by(|a, b| b.modified.cmp(&a.modified));
     found
 }
 
-fn convert(found: &Found) -> Result<Converted> {
+/// `export` is OpenCode's, which it answers through its server, not a file.
+fn convert(found: &Found, export: Option<serde_json::Value>) -> Result<Converted> {
     match found.harness {
         Harness::ClaudeCode => claude::convert(&found.path),
         Harness::Codex => codex::convert(&found.path),
+        Harness::OpenCode => opencode::convert(&export.context("no OpenCode export")?),
         harness => pi::convert(&found.path, harness),
     }
 }
@@ -246,10 +266,15 @@ fn convert(found: &Found) -> Result<Converted> {
 pub struct Known {
     dray: HashSet<String>,
     imported: HashSet<String>,
+    /// The machine runs an OpenCode that can take sessions in and resume
+    /// them. Defaulted, so a machine from before OpenCode imports is offered
+    /// none: its pack reader cannot spell the agent.
+    #[serde(default)]
+    opencode: bool,
 }
 
 async fn known_ids() -> Result<Known> {
-    let mut known = Known::default();
+    let mut known = Known { opencode: opencode::available().await, ..Default::default() };
     for item in crate::store::read_index().await? {
         let set = if item.imported { &mut known.imported } else { &mut known.dray };
         set.extend(item.claude_id);
@@ -267,6 +292,7 @@ async fn known_for(onto: Option<Known>) -> Result<Known> {
     if let Some(onto) = onto {
         here.dray.extend(onto.dray);
         here.imported = onto.imported;
+        here.opencode &= onto.opencode;
     }
     Ok(here)
 }
@@ -354,7 +380,8 @@ pub async fn import_scan(onto: Option<Known>) -> Result<Vec<ImportProject>, Fail
     let known = known_for(onto).await?;
     let attached: HashSet<String> =
         crate::projects::read_projects().await.unwrap_or_default().into_iter().map(|p| p.path).collect();
-    let groups = tokio::task::spawn_blocking(move || offered(scan_all(&roots, &known), &known)).await.context("the scan stopped")?;
+    let (found, known) = scan_all(roots, known).await?;
+    let groups = offered(found, &known);
 
     let mut projects: Vec<(SystemTime, ImportProject)> = groups
         .into_iter()
@@ -398,17 +425,14 @@ type Picked = (String, Found);
 /// What [`import_scan`] offers in `projects`, newest first.
 async fn pick(projects: Vec<String>, roots: Roots, known: Known) -> Result<Vec<Picked>> {
     let wanted: HashSet<String> = projects.into_iter().collect();
-    tokio::task::spawn_blocking(move || {
-        let mut picked: Vec<Picked> = offered(scan_all(&roots, &known), &known)
-            .into_iter()
-            .filter(|(path, _)| wanted.contains(path))
-            .flat_map(|(path, sessions)| sessions.into_iter().map(move |f| (path.clone(), f)))
-            .collect();
-        picked.sort_by(|a, b| b.1.modified.cmp(&a.1.modified));
-        picked
-    })
-    .await
-    .context("the scan stopped")
+    let (found, known) = scan_all(roots, known).await?;
+    let mut picked: Vec<Picked> = offered(found, &known)
+        .into_iter()
+        .filter(|(path, _)| wanted.contains(path))
+        .flat_map(|(path, sessions)| sessions.into_iter().map(move |f| (path.clone(), f)))
+        .collect();
+    picked.sort_by(|a, b| b.1.modified.cmp(&a.1.modified));
+    Ok(picked)
 }
 
 /// Converts and writes each of `picked`, attaches their projects and tells
@@ -425,7 +449,17 @@ async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, 
     let mut projects_seen = Vec::new();
     for (rank, (project, found)) in picked.into_iter().enumerate() {
         let path = found.path.clone();
-        let converted = match tokio::task::spawn_blocking(move || convert(&found).map(|c| (found, c))).await {
+        let export = match found.harness {
+            Harness::OpenCode => match opencode::export(&found).await {
+                Ok(export) => Some(export),
+                Err(e) => {
+                    eprintln!("[import] skipped OpenCode session {}: {e:#}", found.id);
+                    continue;
+                }
+            },
+            _ => None,
+        };
+        let converted = match tokio::task::spawn_blocking(move || convert(&found, export).map(|c| (found, c))).await {
             Ok(Ok(pair)) => pair,
             Ok(Err(e)) => {
                 eprintln!("[import] skipped {}: {e:#}", path.display());
@@ -441,7 +475,8 @@ async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, 
             continue;
         }
         let modified = (now - chrono::Duration::seconds(rank as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let dray_id = if carried { uuid::Uuid::now_v7().to_string() } else { found.id.clone() };
+        // Dray ids are UUIDs, which OpenCode's `ses_…` is not.
+        let dray_id = if carried || found.harness == Harness::OpenCode { uuid::Uuid::now_v7().to_string() } else { found.id.clone() };
         match write_one(&found, &dray_id, &converted, &project, modified).await {
             Ok(item) => {
                 if !projects_seen.contains(&project) {
@@ -506,7 +541,7 @@ async fn write_one(
         converted.branch.as_deref(),
         converted.first_prompt.as_deref().unwrap_or_default(),
         model,
-        None,
+        converted.effort,
         Default::default(),
         false,
         None,
@@ -596,8 +631,9 @@ fn model_for(harness: Harness, native: Option<&str>) -> ModelId {
         Harness::Codex => crate::models::id_for_arg(native, harness)
             .or_else(|| crate::models::find_model(&ModelId::new(native)).map(|_| ModelId::new(native)))
             .unwrap_or_else(fallback),
-        // pi and omp record `provider/model`, the spelling their `--model` takes.
-        Harness::Pi | Harness::Omp => ModelId::new(native),
+        // pi, omp and OpenCode record `provider/model`, the spelling their
+        // `--model` takes.
+        Harness::Pi | Harness::Omp | Harness::OpenCode => ModelId::new(native),
         _ => fallback(),
     }
 }

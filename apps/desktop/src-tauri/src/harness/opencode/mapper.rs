@@ -571,10 +571,11 @@ impl Mapper {
 const SUBAGENT_LABEL: &str = "Subagent";
 
 /// OpenCode's tool name onto Dray's row type, ACP's kind as the fallback —
-/// which calls `task` `think`, so it is named here.
-fn tool_type(name: &str, kind: ToolKind) -> ToolType {
+/// which calls `task` `think`, so it is named here. Session import reads a
+/// stored call by name alone, with [`ToolKind::Other`].
+pub(crate) fn tool_type(name: &str, kind: ToolKind) -> ToolType {
     match name {
-        "bash" => ToolType::Shell,
+        "bash" | "shell" => ToolType::Shell,
         "read" => ToolType::FileRead,
         "edit" | "write" | "patch" | "multiedit" => ToolType::FileEdit,
         "glob" | "grep" | "list" => ToolType::Search,
@@ -630,7 +631,7 @@ fn task_report(output: &str, status: ToolStatus) -> (String, String) {
 /// frontend's diff and summary readers take Claude Code's snake spelling, so
 /// the four that matter are renamed here once rather than taught to every
 /// reader.
-fn tool_input(raw: Option<Value>) -> Value {
+pub(crate) fn tool_input(raw: Option<Value>) -> Value {
     const RENAMES: [(&str, &str); 4] = [
         ("filePath", "file_path"),
         ("oldString", "old_string"),
@@ -654,7 +655,7 @@ fn tool_input(raw: Option<Value>) -> Value {
 /// (`metadata.files[].{file, patch, status}`), the only place its diff is, the
 /// input being patch text. The diff opens on an `Index:` banner the row would
 /// draw as two stray lines, so it starts at the first hunk.
-fn file_edits(raw: &RawOutput) -> Vec<FileEdit> {
+pub(crate) fn file_edits(raw: &RawOutput) -> Vec<FileEdit> {
     let Some(files) = raw.metadata.as_ref().and_then(|m| m.get("files")).and_then(Value::as_array) else {
         return Vec::new();
     };
