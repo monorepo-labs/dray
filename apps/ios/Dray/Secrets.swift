@@ -211,6 +211,7 @@ private func secretLifeLine(keeps: Bool?, task: SecretTask?) -> String {
 private struct SecretHead: View {
     @Environment(\.openTask) private var openTask
     let who: SecretParty?
+    var icon = "key.fill"
     let title: String
     let reason: String
     let url: String?
@@ -238,7 +239,7 @@ private struct SecretHead: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Image(systemName: "key.fill").imageScale(.small)
+                        Image(systemName: icon).imageScale(.small)
                         Text(title).fontWeight(.semibold)
                     }
                     .font(Theme.Font.subhead)
@@ -278,6 +279,227 @@ private struct SecretHead: View {
     private func host(_ url: URL) -> String {
         guard let h = url.host() else { return url.absoluteString }
         return url.path() == "/" || url.path().isEmpty ? h : h + url.path()
+    }
+}
+
+// MARK: Sign in
+
+/// An agent asking the reader to sign in somewhere with `dray secret signin` (desktop
+/// `SignInRequest.tsx`): the secret card's shell with Open and Done in place of a field.
+/// A device code sits big in a tile, copied by a tap on it or Copy; a page that shows a
+/// code to paste back gets two steps instead, Open then paste and Send.
+struct SignInAsk: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openURL) private var openURL
+    let key: SessionKey
+    let request: SecretRequest
+    let signIn: SignIn
+    let asker: SecretParty?
+
+    private enum Answer { case done, send, decline }
+
+    @State private var value = ""
+    @State private var sending: Answer?
+    @State private var error: String?
+    @State private var copied = false
+
+    private var who: SecretParty? { asker ?? request.task.map { store.secretParty($0, chat: key.server) } }
+    private var url: URL? { request.url.flatMap(URL.init(string:)) }
+    private var host: String { url?.host()?.replacing(/^www\./, with: "") ?? request.url ?? "" }
+    private var busy: Bool { sending != nil }
+    private var pasted: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SecretHead(who: who, icon: "arrow.right.to.line", title: "Sign in to \(signIn.service)",
+                       reason: request.reason, url: nil) { send(.decline) }
+            if signIn.paste == true {
+                steps
+            } else if let code = signIn.code {
+                VStack(spacing: Theme.Space.m) { codeTile(code); actions }
+            } else {
+                actions
+            }
+            if let error {
+                Text(error).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
+                    .padding(.horizontal, signIn.paste == true ? Theme.Space.m : 0)
+                    .padding(.bottom, signIn.paste == true ? Theme.Space.m : 0)
+                    .padding(.top, signIn.paste == true ? -6 : 0)
+            }
+        }
+        .padding(.top, 14)
+        .padding(.horizontal, Theme.Space.l)
+        // The steps tile sits as far off the card's foot as off its sides.
+        .padding(.bottom, signIn.paste == true ? Theme.Space.l - Theme.Space.m : Theme.Space.l)
+        .background(Theme.well, in: .rect(cornerRadius: Theme.Radius.group, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.group, style: .continuous).strokeBorder(Theme.hairline))
+        .disabled(busy)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Open and Done sharing the row, half each; a host too long for half the phone's
+    /// width puts Done under Open rather than cutting the host short.
+    private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            Halves { open(whole: true); doneButton }
+            VStack(spacing: Theme.Space.s) { open(whole: false); doneButton }
+        }
+    }
+
+    /// `whole` refuses to cut the host short, so the row gives way to the stack.
+    private func open(whole: Bool) -> some View {
+        Button(action: openLink) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.right").imageScale(.small)
+                Text("Open \(host)").lineLimit(1).truncationMode(.middle).fixedSize(horizontal: whole, vertical: false)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(FilledStyle(fill: Theme.raised, ink: Theme.text))
+    }
+
+    private var doneButton: some View {
+        Button { send(.done) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark")
+                Text(sending == .done ? "Done…" : "Done")
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(FilledStyle())
+    }
+
+    private func codeTile(_ code: String) -> some View {
+        HStack(spacing: Theme.Space.s) {
+            // Holds the code centred against Copy on the other side.
+            Color.clear.frame(width: 40, height: 40)
+            Button { copy(code) } label: {
+                Text(code)
+                    .font(.system(size: 22, weight: .medium).monospacedDigit())
+                    .tracking(1.3)
+                    .foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(RowButtonStyle())
+            .accessibilityLabel("Copy \(code)")
+            Button { copy(code) } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
+                .buttonStyle(FilledStyle(width: 40, fill: Theme.raised, ink: Theme.text))
+                .accessibilityLabel(copied ? "Copied" : "Copy")
+        }
+        .padding(Theme.Space.s)
+        .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.lg, style: .continuous))
+    }
+
+    /// Two rows on one tile 4pt in from the card's edge, as the grouped secret card's are.
+    private var steps: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: Theme.Space.s) {
+                step(1)
+                Text(host).font(Theme.Font.subhead).foregroundStyle(Theme.text)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: openLink) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.right").imageScale(.small)
+                        Text("Open")
+                    }
+                }
+                .buttonStyle(FilledStyle(fill: Theme.raised, ink: Theme.text))
+            }
+            .padding(Theme.Space.s)
+            .padding(.leading, Theme.Space.xs)
+            Theme.well.frame(height: 1)
+            HStack(spacing: Theme.Space.s) {
+                step(2)
+                TextField("", text: $value, prompt: Text("Paste the code").foregroundStyle(Theme.tertiary))
+                    .textContentType(.oneTimeCode)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.send)
+                    .onSubmit { send(.send) }
+                    .font(Theme.Font.body)
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, Theme.Space.m)
+                    .frame(height: 40)
+                    .background(Theme.well, in: .rect(cornerRadius: Theme.Radius.md, style: .continuous))
+                    .accessibilityLabel("Code from \(signIn.service)")
+                Button { send(.send) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark")
+                        Text(sending == .send ? "Sending…" : "Send")
+                    }
+                }
+                .buttonStyle(FilledStyle())
+                .disabled(pasted.isEmpty)
+            }
+            .padding(Theme.Space.s)
+            .padding(.leading, Theme.Space.xs)
+        }
+        .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .padding(.horizontal, -Theme.Space.m)
+    }
+
+    /// A step's number: greys, no white.
+    private func step(_ n: Int) -> some View {
+        Text("\(n)")
+            .font(Theme.Font.footnoteMedium)
+            .foregroundStyle(Theme.secondary)
+            .frame(width: 20, height: 20)
+            .background(Theme.text.opacity(0.08), in: Circle())
+            .accessibilityHidden(true)
+    }
+
+    /// The system browser: the session's own could be driven by the agent.
+    private func openLink() {
+        if let url { openURL(url) } else { error = "Couldn't open \(host)" }
+    }
+
+    private func copy(_ code: String) {
+        UIPasteboard.general.string = code
+        Haptic.tap()
+        withAnimation(Theme.motion) { copied = true }
+    }
+
+    private func send(_ answer: Answer) {
+        guard sending == nil, answer != .send || !pasted.isEmpty else { return }
+        sending = answer
+        error = nil
+        var reply: [String: JSON] = ["requestId": .string(request.requestId)]
+        if answer == .done { reply["done"] = .bool(true) }
+        if answer == .send { reply["value"] = .string(pasted) }
+        Task {
+            do {
+                try await store.answerSecrets(key, [reply])
+                value = ""
+                answer == .decline ? Haptic.tap() : Haptic.success()
+            } catch let e {
+                error = sentence(e.localizedDescription)
+                sending = nil
+            }
+        }
+    }
+}
+
+/// Two views side by side at half the width each, never narrower than the wider one
+/// wants: that asks for more than it is offered, so `ViewThatFits` passes it by.
+private struct Halves: Layout {
+    var spacing = Theme.Space.s
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified) }
+        let half = ideal.map(\.width).max() ?? 0
+        let need = half * CGFloat(subviews.count) + spacing * CGFloat(max(subviews.count - 1, 0))
+        return CGSize(width: max(proposal.width ?? need, need), height: ideal.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let n = CGFloat(subviews.count)
+        let w = (bounds.width - spacing * (n - 1)) / n
+        for (i, v) in subviews.enumerated() {
+            v.place(at: CGPoint(x: bounds.minX + CGFloat(i) * (w + spacing), y: bounds.minY),
+                    proposal: ProposedViewSize(width: w, height: bounds.height))
+        }
     }
 }
 
@@ -622,14 +844,17 @@ private struct FilledStyle: ButtonStyle {
     var leading = Theme.Radius.md
     var trailing = Theme.Radius.md
     var width: CGFloat?
+    /// `Theme.raised` and `Theme.text` for the sign-in card's Open, its second action.
+    var fill = Theme.primary
+    var ink = Theme.onPrimary
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Theme.Font.pill)
-            .foregroundStyle(Theme.onPrimary)
+            .foregroundStyle(ink)
             .padding(.horizontal, width == nil ? 14 : 0)
             .frame(width: width, height: 40)
-            .background(Theme.primary, in: UnevenRoundedRectangle(
+            .background(fill, in: UnevenRoundedRectangle(
                 topLeadingRadius: leading, bottomLeadingRadius: leading,
                 bottomTrailingRadius: trailing, topTrailingRadius: trailing, style: .continuous))
             .contentShape(.rect)
@@ -663,7 +888,7 @@ struct SecretLine: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "key.fill").imageScale(.small)
+            Image(systemName: signIn == nil ? "key.fill" : "arrow.right.to.line").imageScale(.small)
             words
         }
         .font(Theme.Font.subhead)
@@ -671,11 +896,23 @@ struct SecretLine: View {
         .lineLimit(1)
     }
 
+    private var signIn: String? {
+        switch event.payload {
+        case .secretAnswered(let a): a.signIn
+        case .secretRequested(let r): r.signIn?.service
+        default: nil
+        }
+    }
+
     @ViewBuilder private var words: some View {
         switch event.payload {
         case .secretAnswered(let a):
             let chip = a.task.map { store.secretParty($0, chat: key.server) }
-            if a.outcome == "declined" {
+            if let service = a.signIn {
+                Text(a.outcome == "declined" ? "Declined to sign in to \(service)\(chip == nil ? "" : " for")"
+                     : a.outcome == "signed_in" ? "Signed in to \(service)\(chip == nil ? "" : " for")"
+                     : "Sent the \(service) sign-in code\(chip == nil ? "" : " to")")
+            } else if a.outcome == "declined" {
                 Text("Declined ") + Text(a.name).monospaced() + Text(chip == nil ? "" : " for")
             } else if chip != nil {
                 Text("Sent ") + Text(a.name).monospaced() + Text(" to")
@@ -701,7 +938,11 @@ struct SecretLine: View {
             } else {
                 Text("its bot")
             }
-            Text("for ") + Text(r.name).monospaced()
+            if let service = r.signIn?.service {
+                Text("to sign in to \(service)")
+            } else {
+                Text("for ") + Text(r.name).monospaced()
+            }
         default:
             EmptyView()
         }

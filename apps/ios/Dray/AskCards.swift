@@ -15,7 +15,9 @@ struct AskCard: View {
         // as one card where the group's first stands, keyed on the group so a field leaving keeps the rest.
         if case .secretRequested(let r) = event.payload {
             let group = store.secretCard(key, r)
-            if group.count > 1 {
+            if let signIn = r.signIn {
+                SignInAsk(key: key, request: r, signIn: signIn, asker: asker).id(event.id).transition(.opacity)
+            } else if group.count > 1 {
                 SecretGroupAsk(key: key, asks: group, asker: asker).id(r.group ?? event.id).transition(.opacity)
             } else if !group.isEmpty {
                 SecretAsk(key: key, request: r, asker: asker).id(event.id).transition(.opacity)
