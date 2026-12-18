@@ -465,9 +465,6 @@ const WAYS: { value: Way; label: string; Icon: typeof RemoteIcon }[] = [
   { value: "relay", label: "Dray relay", Icon: RemoteIcon },
 ];
 
-/// Remote, Share servers once Remote is on, and the QR that connects a
-/// device: the same three controls on This Mac and on every server that
-/// answers Remote access.
 /// The lock on a server's row while its vault is locked, which opens the
 /// unlock fields under the row.
 function VaultLock({ server, connected, open, onToggle }: { server: ServerId; connected: boolean; open: boolean; onToggle: () => void }) {
@@ -488,6 +485,9 @@ function VaultUnlockLine({ server, open }: { server: ServerId; open: boolean }) 
   return <UnlockVaultForm server={server} autoFocus className="max-w-sm" />;
 }
 
+/// Remote, Share servers once Remote is on, and the QR that connects a
+/// device: the same three controls on This Mac and on every server that
+/// answers Remote access.
 function RemoteControls({
   server,
   connected,
