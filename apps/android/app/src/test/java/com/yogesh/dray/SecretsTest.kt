@@ -6,11 +6,14 @@ import com.yogesh.dray.model.matchSecrets
 import com.yogesh.dray.model.secretCard
 import com.yogesh.dray.model.secretCardReady
 import com.yogesh.dray.model.secretReply
+import com.yogesh.dray.model.signInHost
+import com.yogesh.dray.model.signInReply
 import com.yogesh.dray.wire.AgentEvent
 import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.wireJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,5 +82,39 @@ class SecretsTest {
         val close = SecretField.fresh(request(ask("r2", "GH_TOKEN", closest = "GITHUB_TOKEN")))
         assertFalse(close.pasting)
         assertEquals("GITHUB_TOKEN", close.pick)
+    }
+
+    private fun event(payload: String) = AgentEvent.decode(wireJson.parseToJsonElement("""{"id":"e","sessionId":"s","payload":$payload}"""))!!.payload
+
+    @Test fun aSignInCardReadsEachKind() {
+        val code = event("""{"type":"secret_requested","requestId":"r1","name":"GITHUB_SIGNIN","reason":"r","url":"https://github.com/login/device","signIn":{"service":"GitHub","code":"2F14-494A"}}""")
+        val signIn = (code as Payload.SecretRequested).request.signIn!!
+        assertEquals("GitHub", signIn.service)
+        assertEquals("2F14-494A", signIn.code)
+        assertFalse(signIn.paste)
+        val paste = event("""{"type":"secret_requested","requestId":"r2","name":"CLAUDE_SIGNIN","url":"https://claude.ai/oauth","signIn":{"service":"Claude","paste":true}}""")
+        assertTrue((paste as Payload.SecretRequested).request.signIn!!.paste)
+        // A secret card carries none.
+        assertNull(request(ask("r3", "A")).signIn)
+    }
+
+    @Test fun aSignInLineDrawsEveryOutcome() {
+        fun answered(outcome: String) =
+            (event("""{"type":"secret_answered","requestId":"r","name":"GITHUB_SIGNIN","outcome":"$outcome","signIn":"GitHub"}""") as Payload.SecretAnswered).answer
+        assertEquals("GitHub", answered("signed_in").signIn)
+        assertTrue(answered("signed_in").draws && answered("saved").draws && answered("declined").draws)
+        assertFalse(answered("withdrawn").draws)
+    }
+
+    @Test fun aSignInAnswersDoneCodeOrDecline() {
+        assertEquals(mapOf("requestId" to "r", "done" to true), signInReply("r", done = true))
+        assertEquals(mapOf("requestId" to "r", "value" to "abc"), signInReply("r", done = false, code = " abc "))
+        assertEquals(mapOf("requestId" to "r"), signInReply("r", done = false))
+    }
+
+    @Test fun aSignInButtonNamesTheHost() {
+        assertEquals("github.com", signInHost("https://www.github.com/login/device"))
+        assertEquals("claude.ai", signInHost("https://claude.ai/oauth/authorize?x=1&y=2"))
+        assertEquals("not a url", signInHost("not a url"))
     }
 }

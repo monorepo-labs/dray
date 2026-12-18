@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTranscript, canOpenTab, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
+import { buildTranscript, canOpenTab, drawsSecretAnswer, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
 import type { AgentEvent, AgentEventPayload, ToolResult } from "@/types/events";
 
 /// Only the envelope fields `buildTranscript` orders and keys by are filled;
@@ -702,6 +702,19 @@ describe("a call whose background task the child still holds", () => {
     expect(subagentById.get("c2")?.background).toBe(false);
   });
 
+  /// omp keeps a finished subagent idle and the model can message it back to
+  /// work under the same id, which starts the run again.
+  it("runs again when a finished run starts again", () => {
+    const ended = (seq: number, callId: string, taskId: string): AgentEvent => ({
+      ...event(seq, { type: "subagent_completed", agentId: taskId, status: "aborted", summary: null, usage: null } as AgentEventPayload),
+      subagent: { id: callId, label: "task" },
+    });
+    const events = [callStarted(0, "c1"), spawn(1, "c1", "t1"), ended(2, "c1", "t1")];
+    expect(buildTranscript(events, true, new Set()).subagentById.get("c1")?.done).toBe(true);
+    const again = [...events, spawn(3, "c1", "t1")];
+    expect(buildTranscript(again, true, new Set(["t1"])).subagentById.get("c1")?.done).toBe(false);
+  });
+
   /// A Claude Code subagent numbers its events from 0 again, so its newest
   /// call sorts ahead of every later prompt on the main thread. That prompt
   /// says nothing about it: the call is open for as long as its run is.
@@ -974,6 +987,15 @@ describe("a secret card", () => {
     // One field answered from a phone leaves the card; the rest stay up as one.
     expect(cards([...events, answered(4, "a", "saved")])).toEqual([["b", "c"], ["alone"]]);
   });
+
+  it("waits behind an Unlock vault card that closes silently once unlocked", () => {
+    const locked = event(1, { type: "vault_unlock_requested", requestId: "v", names: ["GH_TOKEN"] });
+    expect(pending([prompt(0, "log in", false), locked, completed(2)], false)).toEqual(["v"]);
+    const unlocked = event(3, { type: "secret_answered", requestId: "v", name: "GH_TOKEN", outcome: "unlocked" });
+    const after = buildTranscript([prompt(0, "log in", false), locked, completed(2), unlocked], false);
+    expect(after.pendingAsks).toEqual([]);
+    expect(drawsSecretAnswer("unlocked")).toBe(false);
+  });
 });
 
 describe("drawsSameTurn", () => {
@@ -1169,5 +1191,14 @@ describe("segmentMedia", () => {
       { image: mine, byYou: true },
     ]);
     expect(hidden.map((m) => ("video" in m ? m.video : m.image.path))).toEqual([unnamed, "/shots/tool.png"]);
+  });
+});
+
+describe("a compaction", () => {
+  const compacted = (aborted?: boolean) =>
+    event(0, { type: "context_compacted", trigger: "manual", preTokens: null, postTokens: null, durationMs: null, aborted });
+
+  it("draws a row when it landed and none when it stopped short", () => {
+    expect([rendersRow(compacted()), rendersRow(compacted(true))]).toEqual([true, false]);
   });
 });

@@ -84,13 +84,13 @@ enum Picks {
     /// `DEFAULT_MODEL_FOR`. Empty is "let the harness decide", which pi and fx
     /// answer from their own settings.
     static let defaultModel = [
-        "claude_code": "opus", "codex": "gpt-6.2-sol", "pi": "", "fx": "", "grok": "grok-4.7",
+        "claude_code": "opus", "codex": "gpt-6.2-sol", "pi": "", "omp": "", "fx": "", "grok": "grok-4.7",
         "opencode": "", "antigravity": "gemini-4-hydrogen",
     ]
     static let defaultEffort = "high"
     /// `AGENT_LABELS`.
     static let agentLabels = [
-        "claude_code": "Claude Code", "codex": "Codex", "pi": "pi", "fx": "fx", "grok": "Grok",
+        "claude_code": "Claude Code", "codex": "Codex", "pi": "pi", "omp": "omp", "fx": "fx", "grok": "Grok",
         "opencode": "OpenCode", "antigravity": "Antigravity",
     ]
     /// An agent added on the server (`acp:<id>`) is named by its id here; the
@@ -105,6 +105,7 @@ enum Picks {
     private static let honoured: [String: [String]] = [
         "codex": ["bypassPermissions", "manual", "auto"],
         "pi": [],
+        "omp": ["manual", "auto", "plan", "bypassPermissions"],
         "fx": ["manual", "auto", "bypassPermissions"],
         "grok": ["manual", "auto", "bypassPermissions"],
         "opencode": ["manual", "auto", "plan", "bypassPermissions"],
@@ -142,7 +143,7 @@ enum Picks {
     /// Stated a third time beside the desktop and `send_msg`'s gate; change all three together.
     private static let live: [String: Set<String>] = [
         "claude_code": ["model", "stance", "fast"], "grok": ["model", "effort", "fast"],
-        "pi": ["model", "effort"], "fx": ["model", "effort", "stance", "fast"], "codex": [],
+        "pi": ["model", "effort"], "omp": ["model", "effort"], "fx": ["model", "effort", "stance", "fast"], "codex": [],
         "opencode": ["model", "effort"], "antigravity": ["model", "effort"],
     ]
 

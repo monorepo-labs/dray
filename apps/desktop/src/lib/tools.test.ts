@@ -109,6 +109,18 @@ describe("isRoutineError", () => {
   });
 });
 
+describe("MCP labels", () => {
+  it("name an MCP call as its row does, never by wire id", () => {
+    expect(groupLabel("mcp__computer__click", 2, false)).toBe("MCP Computer Click 2 calls");
+    expect(streamingLabel("mcp__computer__get_window_state")).toBe("MCP Computer Get Window State");
+    expect(toolLabel("mcp__linear-server__save_issue", true)).toBe("MCP Linear Server Save Issue");
+  });
+
+  it("leave other unlisted tools named as sent", () => {
+    expect(groupLabel("ToolSearch", 4, false)).toBe("ToolSearch 4 calls");
+  });
+});
+
 describe("mcpCall", () => {
   // Both harnesses spell the same call for a machine, and drawn raw the row
   // said the wire id twice — once as its label, again as its summary.

@@ -86,8 +86,9 @@ const READ_FIELDS = [...SUMMARY_FIELDS, "offset", "limit"];
 const SKILL_FIELDS = [...SUMMARY_FIELDS, "skill", "args"];
 
 // The checklist above the body is the whole call, and `merge` is grok's own
-// bookkeeping about how it wrote the list rather than anything in it.
-const TODO_FIELDS = [...SUMMARY_FIELDS, "todos", "merge"];
+// bookkeeping about how it wrote the list rather than anything in it. omp's
+// call is an edit to the list (`op`, `list`, `task`), drawn as the list after.
+const TODO_FIELDS = [...SUMMARY_FIELDS, "todos", "merge", "op", "list", "task", "phase", "items"];
 
 // Long results are the norm — reads come back in the thousands of characters —
 // so expanding shows a head and the rest scrolls rather than pushing the
@@ -261,7 +262,7 @@ export default function ToolCall({
   // row asking only "does this draw a checklist" expanded onto its own JSON.
   // Whether it draws one is the second, answered below.
   const todoCall = isTodoCall(name);
-  const todos = rawInput ? null : todoList(name, input);
+  const todos = rawInput ? null : todoList(name, input, result?.structured);
 
   // A namespaced tool id, drawn as two coloured halves rather than as one wire
   // string. The MCP reading wins where the row is already typed as one; grok

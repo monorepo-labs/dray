@@ -217,10 +217,11 @@ describe("nextHarness", () => {
   /// Toggling between two was written when there were two, and silently never
   /// reached the third. The chord steps the picker's own row instead.
   it("steps through every harness in the picker's order and wraps", () => {
-    expect(HARNESS_ORDER).toEqual(["claude_code", "codex", "pi", "fx", "grok", "opencode", "antigravity"]);
+    expect(HARNESS_ORDER).toEqual(["claude_code", "codex", "pi", "omp", "fx", "grok", "opencode", "antigravity"]);
     expect(nextHarness("claude_code")).toBe("codex");
     expect(nextHarness("codex")).toBe("pi");
-    expect(nextHarness("pi")).toBe("fx");
+    expect(nextHarness("pi")).toBe("omp");
+    expect(nextHarness("omp")).toBe("fx");
     expect(nextHarness("fx")).toBe("grok");
     expect(nextHarness("grok")).toBe("opencode");
     expect(nextHarness("opencode")).toBe("antigravity");

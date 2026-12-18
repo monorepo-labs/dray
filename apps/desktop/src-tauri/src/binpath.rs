@@ -162,6 +162,7 @@ pub async fn forget_agent(harness: Harness) {
         Harness::ClaudeCode => &CLAUDE_PATH,
         Harness::Codex => &CODEX_PATH,
         Harness::Pi => &PI_PATH,
+        Harness::Omp => &OMP_PATH,
         Harness::Fx => &FX_PATH,
         Harness::Grok => &GROK_PATH,
         Harness::OpenCode => &OPENCODE_PATH,
@@ -293,6 +294,14 @@ static PI_PATH: Slot = Slot::new();
 /// constant here would be a second thing to keep true.
 pub async fn pi() -> PathBuf {
     cached(&PI_PATH, or_bare("pi")).await
+}
+
+static OMP_PATH: Slot = Slot::new();
+
+/// Where `omp` is, or the bare name as a last resort — [`claude`]'s shape.
+/// Its installer puts it in `~/.local/bin`, one of the known dirs.
+pub async fn omp() -> PathBuf {
+    cached(&OMP_PATH, or_bare("omp")).await
 }
 
 static FX_PATH: Slot = Slot::new();
@@ -449,6 +458,7 @@ pub async fn agent_binary(harness: Harness) -> PathBuf {
         Harness::ClaudeCode => claude().await,
         Harness::Codex => codex().await,
         Harness::Pi => pi().await,
+        Harness::Omp => omp().await,
         Harness::Fx => fx().await,
         Harness::Grok => grok().await,
         Harness::OpenCode => opencode().await,
@@ -766,7 +776,7 @@ fn known_dirs() -> Vec<PathBuf> {
 pub fn resolved_bin_dirs() -> Vec<PathBuf> {
     // Read, never probed: this runs on the spawn path, and `gh`'s slot is the
     // one here that can be empty because nothing has asked yet.
-    [&CLAUDE_PATH, &CODEX_PATH, &PI_PATH, &FX_PATH, &GROK_PATH, &AGY_PATH]
+    [&CLAUDE_PATH, &CODEX_PATH, &PI_PATH, &OMP_PATH, &FX_PATH, &GROK_PATH, &AGY_PATH]
         .into_iter()
         .filter_map(Slot::get)
         .chain(GH_PATH.held())

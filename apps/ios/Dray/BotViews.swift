@@ -308,13 +308,18 @@ private struct BotRowView: View {
             switch item {
             case .user(_, let text, let images, let reaction, _, let replyTo):
                 UserBubble(text: text, from: nil, images: images, reaction: reaction, replyTo: replyTo)
-            case .assistant(let id, let text, let reaction, let sessionId, _):
+            case .assistant(let id, let text, let reaction, let sessionId, _, let repliedTo):
                 // The session it was said in, which an earlier one of the chat's still holds.
                 let said = SessionKey(server: key.server, id: sessionId)
                 // A routine's run sits in its bot's folder and draws as its chat, but the server refuses a reaction there.
                 let closed = store.items[said].map { $0.archived == true || $0.routineRun != nil } ?? false
-                ReplyBubble(text: text, reaction: reaction, react: closed ? nil : { emoji in Task { await store.react(said, id, emoji) } },
-                            eventId: id, reply: reply.map { r in { r(ReplyRef(eventId: id, text: text)) } })
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    // Passed back to the bot that asked, so not said to the reader.
+                    ForEach(repliedTo, id: \.botId) { to in line("Replied to") { botChip(id: to.botId, name: to.title) } }
+                    ReplyBubble(text: text, reaction: reaction, react: closed ? nil : { emoji in Task { await store.react(said, id, emoji) } },
+                                eventId: id, reply: reply.map { r in { r(ReplyRef(eventId: id, text: text)) } })
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             case .notice(_, let text, _):
                 FailureRow(text: text)
             case .card(_, let card, _):

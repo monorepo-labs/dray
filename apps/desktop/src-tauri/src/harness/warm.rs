@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::Mutex;
 
-use super::{claude_code, codex, fx, grok, opencode, pi};
+use super::{claude_code, codex, fx, grok, omp, opencode, pi};
 
 /// How long a spare waits unasked before it is stopped. A composer still in
 /// use asks every 30s, and drops its spare itself a minute after the last
@@ -83,6 +83,7 @@ pub fn warms(harness: Harness) -> bool {
         // Not yet: a spare's unprompted conversation would need deleting.
         Harness::Antigravity => false,
         Harness::Pi => pi::warm::WARMS,
+        Harness::Omp => omp::warm::WARMS,
         Harness::Acp(_) | Harness::Other(_) => false,
     }
 }
@@ -95,6 +96,7 @@ enum Parked {
     Grok(grok::warm::Parked),
     OpenCode(opencode::warm::Parked),
     Pi(pi::warm::Parked),
+    Omp(omp::warm::Parked),
 }
 
 impl Parked {
@@ -106,6 +108,7 @@ impl Parked {
             Parked::Grok(p) => p.child(),
             Parked::OpenCode(p) => p.child(),
             Parked::Pi(p) => p.child(),
+            Parked::Omp(p) => p.child(),
         }
     }
 
@@ -117,6 +120,7 @@ impl Parked {
             Parked::Grok(p) => p.discard(),
             Parked::OpenCode(p) => p.discard(),
             Parked::Pi(p) => p.discard(),
+            Parked::Omp(p) => p.discard(),
         }
     }
 }
@@ -177,6 +181,7 @@ impl Spare {
             Parked::Grok(p) => grok::warm::start(p, session_id, app).await,
             Parked::OpenCode(p) => opencode::warm::start(p, session_id, app).await,
             Parked::Pi(p) => pi::warm::start(p, session_id, app).await,
+            Parked::Omp(p) => omp::warm::start(p, session_id, app).await,
         }
     }
 }
@@ -318,6 +323,7 @@ async fn ensure(picks: Picks) -> Result<()> {
         Harness::Grok => grok::warm::park(&picks, &alias).await.map(Parked::Grok),
         Harness::OpenCode => opencode::warm::park(&picks, &alias).await.map(Parked::OpenCode),
         Harness::Pi => pi::warm::park(&picks, &alias).await.map(Parked::Pi),
+        Harness::Omp => omp::warm::park(&picks, &alias).await.map(Parked::Omp),
         Harness::Antigravity | Harness::Acp(_) | Harness::Other(_) => Err(anyhow::anyhow!("no warm start for this agent")),
     };
 

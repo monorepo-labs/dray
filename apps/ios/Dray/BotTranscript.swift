@@ -6,7 +6,8 @@ enum BotItem: Identifiable {
     /// `reaction`: the bot's emoji on it, the newest where it reacted twice. `replyTo`: what it answers.
     case user(id: String, text: String, images: [ImageRef], reaction: String?, ts: String?, replyTo: ReplyRef? = nil)
     /// `reaction`: the reader's emoji on it. `sessionId`: the session of the chat it was said in, which a reaction names.
-    case assistant(id: String, text: String, reaction: String?, sessionId: String, ts: String?)
+    /// `repliedTo`: the bots whose `--ask` it answers, which Dray passes it back to.
+    case assistant(id: String, text: String, reaction: String?, sessionId: String, ts: String?, repliedTo: [AskingBot] = [])
     /// A failed turn's sentence, or an error the harness raised.
     case notice(id: String, text: String, ts: String?)
     case card(id: String, MergeCard, ts: String?)
@@ -28,7 +29,7 @@ enum BotItem: Identifiable {
 
     var id: String {
         switch self {
-        case .user(let id, _, _, _, _, _), .assistant(let id, _, _, _, _), .notice(let id, _, _), .card(let id, _, _),
+        case .user(let id, _, _, _, _, _), .assistant(let id, _, _, _, _, _), .notice(let id, _, _), .card(let id, _, _),
              .issues(let id, _, _, _, _), .task(let id, _, _, _), .sent(let id, _, _), .botMessage(let id, _, _, _, _), .botSent(let id, _, _, _),
              .learned(let id, _, _, _, _, _): id
         case .secret(let e): e.id
@@ -37,12 +38,18 @@ enum BotItem: Identifiable {
 
     var ts: String? {
         switch self {
-        case .user(_, _, _, _, let ts, _), .assistant(_, _, _, _, let ts), .notice(_, _, let ts), .card(_, _, let ts),
+        case .user(_, _, _, _, let ts, _), .assistant(_, _, _, _, let ts, _), .notice(_, _, let ts), .card(_, _, let ts),
              .issues(_, _, _, _, let ts), .task(_, _, _, let ts), .sent(_, _, let ts), .botMessage(_, _, _, _, let ts), .botSent(_, _, _, let ts),
              .learned(_, _, _, _, _, let ts): ts
         case .secret(let e): e.ts
         }
     }
+}
+
+/// A bot that asked this one something with `dray bot send --ask`.
+struct AskingBot: Equatable {
+    let botId: String
+    let title: String
 }
 
 /// A drawn row: an item, or a run of sends folded into one "Messaged" line.
@@ -89,10 +96,14 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
     var starts = Set<String>()
     var sends: [String: [(target: String, bot: Bool)]] = [:]
     var review = false
+    // Asks this turn will answer, where each landed and the asking chat's session: the server passes the
+    // turn's last reply back unless the bot wrote to the asker itself, by bot or into that chat by id.
+    var asks: [(bot: AskingBot, at: Int, chat: String)] = []
     for e in main {
         switch e.payload {
-        case .userMessage(let text, let fromTitle, let fromId, _, let images, let kickoff, let fromBot, let replyTo, _):
+        case .userMessage(let text, let fromTitle, let fromId, _, let images, let kickoff, let fromBot, let replyTo, _, let ask):
             review = kickoff && text.hasPrefix("Review:")
+            if let fromBot, ask { asks.append((AskingBot(botId: fromBot, title: fromTitle ?? ""), items.count, (fromId ?? "").lowercased())) }
             if let fromBot {
                 items.append(.botMessage(id: e.id, botId: fromBot, title: fromTitle ?? "",
                                          text: stripSender(text, title: fromTitle, id: fromId, bot: true), ts: e.ts))
@@ -123,10 +134,17 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
         case .turnCompleted(let failed, let finalText):
             // A review ends with its turn: a hand-back's turn logs no prompt (#2239).
             review = false
+            let replyAt = items.lastIndex { if case .assistant = $0 { true } else { false } }
+            let answered = replyAt.map { l in asks.filter { $0.at <= l }.map { $0.bot } } ?? []
+            asks = []
+            if !failed, let replyAt, !answered.isEmpty,
+               case .assistant(let id, let text, let reaction, let sessionId, let ts, _) = items[replyAt] {
+                items[replyAt] = .assistant(id: id, text: text, reaction: reaction, sessionId: sessionId, ts: ts, repliedTo: answered)
+            }
             guard failed else { continue }
             let said = finalText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             // The harness says a failure twice; the red row wins.
-            if !said.isEmpty, case .assistant(_, let last, _, _, _)? = items.last,
+            if !said.isEmpty, case .assistant(_, let last, _, _, _, _)? = items.last,
                last.trimmingCharacters(in: .whitespacesAndNewlines) == said {
                 items.removeLast()
             }
@@ -146,8 +164,11 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
             for (i, s) in (sends[callId] ?? []).enumerated() {
                 let key = "\(callId):\(i)"
                 if s.bot {
-                    items.append(.botSent(id: key, name: s.target, botId: botIds.isEmpty ? nil : botIds.removeFirst(), ts: e.ts))
+                    let botId = botIds.isEmpty ? nil : botIds.removeFirst()
+                    asks.removeAll { $0.bot.botId == botId || $0.bot.botId == s.target || $0.bot.title.lowercased() == s.target.lowercased() }
+                    items.append(.botSent(id: key, name: s.target, botId: botId, ts: e.ts))
                 } else {
+                    asks.removeAll { $0.chat.hasPrefix(s.target.lowercased()) }
                     items.append(.sent(id: key, target: s.target, ts: e.ts))
                 }
             }
@@ -182,7 +203,7 @@ func firstUnread(_ items: [BotItem]) -> String? {
     for item in items {
         switch item {
         case .user: mark = nil
-        case .assistant(let id, _, _, _, _) where mark == nil: mark = id
+        case .assistant(let id, _, _, _, _, _) where mark == nil: mark = id
         default: break
         }
     }
@@ -222,7 +243,7 @@ func currentTool(_ events: [AgentEvent]) -> String? {
 func inReviewTurn(_ events: [AgentEvent]) -> Bool {
     for e in events.reversed() where e.subagent == nil {
         if case .turnCompleted = e.payload { return false }
-        if case .userMessage(let text, _, _, _, _, let kickoff, _, _, _) = e.payload { return kickoff && text.hasPrefix("Review:") }
+        if case .userMessage(let text, _, _, _, _, let kickoff, _, _, _, _) = e.payload { return kickoff && text.hasPrefix("Review:") }
     }
     return false
 }

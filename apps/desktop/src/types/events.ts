@@ -487,7 +487,7 @@ closest?: string,
 bot?: boolean, 
 /**
  * Set on the bot's side: the card answers this task on another
- * machine, which gets the value as a one-time file there.
+ * machine, which gets the value as a one-time grant there.
  */
 task?: SecretTask, 
 /**
@@ -524,9 +524,14 @@ task?: SecretTask,
  */
 from?: string, 
 /**
+ * The machine it came from, as the reader's app names it, where it
+ * was saved on another than this one: kept here in memory alone.
+ */
+machine?: string, 
+/**
  * The service a sign-in card named, so its line reads "Signed in to GitHub".
  */
-signIn?: string, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
+signIn?: string, } | { "type": "vault_unlock_requested", requestId: string, names?: Array<string>, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
 /**
  * The event reacted to, always in this same session: a `user_message`,
  * or with `by_user` an `assistant_text`.
@@ -557,7 +562,12 @@ message: string | null, } | { "type": "context_compacted",
 /**
  * `manual` or `auto`.
  */
-trigger: string | null, preTokens: number | null, postTokens: number | null, durationMs: number | null, } | { "type": "error", source: ErrorSource, message: string, fatal: boolean, } | { "type": "unrecognized" };
+trigger: string | null, preTokens: number | null, postTokens: number | null, durationMs: number | null, 
+/**
+ * Closes the indicator for a compaction that stopped short, which
+ * draws no row: nothing was compacted.
+ */
+aborted?: boolean, } | { "type": "error", source: ErrorSource, message: string, fatal: boolean, } | { "type": "unrecognized" };
 
 export type AgentUpdate = { harness: Harness, label: string, current: string, latest: string, };
 
@@ -1469,7 +1479,7 @@ path: string | null, };
  *
  * [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
  */
-export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
+export type Harness = "claude_code" | "codex" | "pi" | "omp" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
 
@@ -1815,6 +1825,11 @@ export type IssueUnavailable = { "kind": "not_connected" } | { "kind": "unauthor
  * The payload of [`ISSUES_CHANGED`].
  */
 export type IssuesChangedEvent = { sessionId: string, issues: Array<IssueRef>, };
+
+/**
+ * Where the vault's key lives.
+ */
+export type Keeper = "keychain" | "credential_manager" | "secret_service" | "file" | "passphrase";
 
 /**
  * One file of a "Learned" row, before and after, for View diff.
@@ -2768,7 +2783,7 @@ ownerIsOrg: boolean, mark: PrMark, };
  * How a secret card closed. `Other` reads an outcome a later build adds, so
  * the line still parses and the card still closes.
  */
-export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "signed_in" | "other";
+export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "unlocked" | "signed_in" | "other";
 
 /**
  * The task on another machine a bot's secret card answers.
@@ -3816,6 +3831,13 @@ reasoningTokens: number | null, totalTokens: number | null, costUsd: number | nu
  * and every event that doesn't report one. See [`ModelUsage`].
  */
 perModel: Array<ModelUsage>, };
+
+/**
+ * Whether the vault can be read now.
+ */
+export type VaultState = "open" | "locked" | "no_passphrase";
+
+export type VaultStatus = { keeper: Keeper, state: VaultState, };
 
 /**
  * What the composer's action row needs to decide which buttons it has, in one

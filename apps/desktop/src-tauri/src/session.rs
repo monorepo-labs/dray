@@ -310,6 +310,7 @@ pub struct SendOutcome {
 pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Model>> {
     Ok(match harness {
         Harness::Pi => crate::harness::pi::models::find(model).await,
+        Harness::Omp => crate::harness::omp::models::find(model).await,
         Harness::Fx => crate::harness::fx::models::find(model).await,
         Harness::Grok => crate::harness::grok::models::find(model).await,
         Harness::OpenCode => crate::harness::opencode::models::find(model).await,
@@ -339,7 +340,7 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
     let spec = model_spec(harness, model).await?;
     let runnable = match harness {
         Harness::Codex | Harness::Acp(_) => spec.is_some(),
-        Harness::Pi => spec.is_some() || runs_on(model, harness),
+        Harness::Pi | Harness::Omp => spec.is_some() || runs_on(model, harness),
         _ => runs_on(model, harness),
     };
     if !model.is_unset() && !runnable {
@@ -673,6 +674,18 @@ impl StatusTracker {
         self.epoch += 1;
         self.quiet_since = Some(Instant::now());
         self.set(SessionStatus::InProgress)
+    }
+
+    /// [`Self::on_send`] for a prompt written while the epoch stood at `since`.
+    /// A turn that opened and closed for it before the caller got here — omp
+    /// ending a prompt its extension took (`prompt_result`, `agentInvoked:
+    /// false`), a child dying on the write — has settled it already, and
+    /// reopening would leave the session running with nothing left to close it.
+    pub fn on_send_since(&mut self, since: u64) -> Option<SessionStatus> {
+        if self.epoch != since && self.status != SessionStatus::InProgress {
+            return None;
+        }
+        self.on_send()
     }
 
     /// Moves on every turn opening or closing.
@@ -2228,7 +2241,7 @@ impl SessionManager {
             let applied = !turn_in_flight
                 || matches!(
                     s.harness,
-                    Harness::ClaudeCode | Harness::Grok | Harness::Pi | Harness::OpenCode | Harness::Antigravity
+                    Harness::ClaudeCode | Harness::Grok | Harness::Pi | Harness::Omp | Harness::OpenCode | Harness::Antigravity
                 );
             if applied {
                 apply_live_controls(s, session_id, &model, model_spec.as_ref(), effort, permission_mode, fast, app)
@@ -2564,10 +2577,27 @@ impl SessionManager {
         // `thread/fork` and `session recover` both name the parent's own id, so
         // a Codex or fx parent that never got one has nothing to fork — refused
         // before a row exists.
-        if matches!(parent.harness, Harness::Codex | Harness::Fx | Harness::OpenCode | Harness::Antigravity)
+        if matches!(parent.harness, Harness::Codex | Harness::Fx | Harness::OpenCode | Harness::Antigravity | Harness::Acp(_))
             && parent.thread_id.is_none()
         {
             bail!("this {} session has no conversation to fork yet", parent.harness.label());
+        }
+
+        // ACP's `session/fork` is unstable, so an added agent forks only where
+        // its own `initialize` says it can, and only in place: omp cancels a
+        // fork naming another folder (19.8, measured), and nothing on the wire
+        // says which agents would take one.
+        if let Harness::Acp(id) = parent.harness {
+            if !crate::harness::acp_agent::driver::forks(id).await {
+                bail!("{} can't fork a conversation", parent.harness.label());
+            }
+            if worktree {
+                bail!(
+                    "{} keeps a conversation in the folder it started in, so a fork can't move to a new \
+                     worktree. Fork it in place instead.",
+                    parent.harness.label()
+                );
+            }
         }
 
         // OpenCode files a session under the folder it was made in, and a fork
@@ -2616,6 +2646,10 @@ impl SessionManager {
         if parent.harness == Harness::Pi {
             crate::store::copy_pi_session_file(session_id, fork_id).await?;
         }
+        // omp's the same way, its session being a directory keyed by the id.
+        if parent.harness == Harness::Omp {
+            crate::store::copy_omp_session(session_id, fork_id).await?;
+        }
 
         // fx's copy is made here, like pi's, since `session recover` needs no
         // child: the first send then resumes the copy in the fork's directory.
@@ -2632,7 +2666,7 @@ impl SessionManager {
         // first send: a parent deleted in between would otherwise leave a fork
         // that fails every send. Safe while `fork_from` stands, since that is
         // what makes the first spawn fork this thread instead of resuming it.
-        if matches!(parent.harness, Harness::Codex | Harness::OpenCode | Harness::Antigravity) {
+        if matches!(parent.harness, Harness::Codex | Harness::OpenCode | Harness::Antigravity | Harness::Acp(_)) {
             item.thread_id = parent.thread_id.clone();
         }
         append_session_index_item(item.clone()).await?;
@@ -3076,6 +3110,9 @@ async fn sweep_deleted(session_id: &str, item: Option<SessionIndexItem>) {
     if let Err(e) = crate::store::delete_pi_session_file(session_id).await {
         eprintln!("could not delete pi's session file for {session_id}: {e}");
     }
+    if let Err(e) = crate::store::delete_omp_session(session_id).await {
+        eprintln!("could not delete omp's session for {session_id}: {e}");
+    }
 }
 
 impl SessionManager {
@@ -3171,17 +3208,28 @@ impl Transport {
     /// OpenCode is here for fx's reason: a second `session/prompt` is refused,
     /// and 1 has no interject. 2's `_session/steering` is [`Self::steers`].
     pub fn one_prompt_per_turn(&self) -> bool {
-        // An added agent too: ACP's prompt blocks for the turn, and nothing
-        // says whether a second one would steer it or be refused.
+        // An added agent too: ACP's prompt blocks for the turn. One that
+        // advertises `_session/steering` is [`Self::steers`] instead.
         matches!(self, Transport::Fx(_) | Transport::OpenCode(_) | Transport::Acp(_))
     }
 
     /// Whether a prompt sent mid-turn goes into the running turn rather than
-    /// Dray's queue: pi and grok always, OpenCode from 2.
+    /// Dray's queue: pi and grok always, OpenCode from 2, an added agent where
+    /// it advertises `_session/steering`.
+    /// Whether the child left the stance Dray last set on its own, which only
+    /// an added ACP agent reports (`current_mode_update`).
+    fn stance_drifted(&self, stance: ApprovalPolicy) -> bool {
+        match self {
+            Transport::Acp(session) => session.mode_drifted(stance),
+            _ => false,
+        }
+    }
+
     pub fn steers(&self) -> bool {
         match self {
             Transport::Pi(_) | Transport::Grok(_) | Transport::Antigravity(_) => true,
             Transport::OpenCode(session) => session.steers,
+            Transport::Acp(session) => session.steers,
             _ => false,
         }
     }
@@ -3403,6 +3451,17 @@ impl Session {
                 )
                 .await
             }
+            Harness::Omp => {
+                // pi's two refusals, for pi's reasons: no `-w`, and a fork is
+                // the copied session directory.
+                if worktree_name.is_some() {
+                    bail!("omp cannot create a worktree — it has to be made first");
+                }
+                if fork_from.is_some() {
+                    bail!("an omp fork is the copied session — there is nothing to resume from");
+                }
+                crate::harness::omp::init(session_id, model, effort, permission_mode, cwd, session_cwd, app).await
+            }
             Harness::Fx => {
                 // Same two refusals as pi's, for the same reasons: fx has no
                 // `-w`, so the tree is made before this; and its fork was made
@@ -3513,6 +3572,7 @@ impl Session {
                     cwd,
                     session_cwd,
                     is_new_session,
+                    fork_from,
                     app,
                 )
                 .await
@@ -3554,6 +3614,7 @@ impl Session {
                 publish_queue(&self.id, &self.queued, app).await;
             }
         }
+        let since = self.status.lock().await.epoch();
         let (_, runs) = deliver_prompt(
             &self.id,
             self.harness,
@@ -3574,7 +3635,7 @@ impl Session {
 
         // After the write: a prompt that never reached the child starts
         // nothing, and the command's error is what the frontend acts on.
-        let mut next = self.status.lock().await.on_send();
+        let mut next = self.status.lock().await.on_send_since(since);
 
         // A prompt pi handled itself starts no run, so nothing will ever close
         // the turn the send just opened — and the composer, already busy
@@ -3735,7 +3796,9 @@ impl Session {
             // turn's range in two and credit it with only the work that
             // followed this prompt.
             None,
-            false,
+            // Folded into the running turn, which is what `queued` tells the
+            // transcript: no new turn, and the tools still running stay live.
+            true,
             crate::harness::pi::Delivery::Steer,
             true,
             from,
@@ -4071,6 +4134,15 @@ impl Session {
         if let Transport::Grok(session) = &self.stdin {
             return crate::harness::grok::stop_task(session, task_id).await;
         }
+        // An omp subagent, by the id its lifecycle named.
+        if let Transport::Pi(client) = &self.stdin {
+            if client.dialect() == crate::harness::pi::rpc::Dialect::Omp {
+                client
+                    .request("cancel_subagent", serde_json::json!({"subagentId": task_id}))
+                    .await?;
+                return Ok(());
+            }
+        }
 
         write_line(
             self.stdin.lines()?,
@@ -4314,6 +4386,12 @@ impl Session {
             // own field keys, held on the entry when the card was raised.
             (Transport::OpenCode(session), Reply::Rpc(rpc_id)) => {
                 let result = crate::harness::opencode::questions::answer(&pending.input, &answers);
+                session.client.respond(*rpc_id, result)?;
+            }
+            // An added agent's `elicitation/create`, answered on the form's
+            // own keys the same way.
+            (Transport::Acp(session), Reply::Rpc(rpc_id)) => {
+                let result = crate::harness::acp_agent::elicitation::answer(&pending.input, &answers);
                 session.client.respond(*rpc_id, result)?;
             }
             _ => {
@@ -4798,6 +4876,19 @@ async fn deliver_prompt(
             .context(Undelivered)?;
         if !injected {
             crate::harness::opencode::start_turn(session, &given, &prepared.images)
+                .await
+                .context(Undelivered)?;
+        }
+        handover.sent();
+        return Ok((given, true));
+    }
+    // An added agent's `_session/steering`, OpenCode 2's shape.
+    if let (Transport::Acp(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
+        let injected = crate::harness::acp_agent::driver::steer(session, &given, &prepared.images)
+            .await
+            .context(Undelivered)?;
+        if !injected {
+            crate::harness::acp_agent::driver::start_turn(session, &given, &prepared.images)
                 .await
                 .context(Undelivered)?;
         }
@@ -5437,7 +5528,8 @@ async fn apply_live_controls(
     // A stance the child cannot take is left for the respawn at the next idle
     // send, which `settings_changed` sees only while `s.permission_mode` still
     // names the old one.
-    if s.permission_mode != permission_mode && stance_in_place(s.harness, s.launch_stance, permission_mode) {
+    let stance_moved = s.permission_mode != permission_mode || s.stdin.stance_drifted(permission_mode);
+    if stance_moved && stance_in_place(s.harness, s.launch_stance, permission_mode) {
         s.set_permission_mode(permission_mode).await?;
     }
     if caps.fast_mode == FastMode::InPlace && s.fast != fast {
@@ -6779,6 +6871,30 @@ mod tests {
             Some(SessionStatus::Completed)
         );
         assert!(!tracker.turn_in_flight());
+    }
+
+    /// omp's read loop can close a prompt's turn before `send_msg` gets to mark
+    /// the send, and that send must not reopen it.
+    #[test]
+    fn a_send_already_settled_does_not_reopen_the_turn() {
+        let done = AgentEventPayload::TurnCompleted {
+            status: TurnStatus::Success,
+            stop_reason: None,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: false,
+        };
+        let mut tracker = StatusTracker::default();
+        let since = tracker.epoch();
+        tracker.on_event(&done);
+        assert_eq!(tracker.on_send_since(since), None);
+        assert_eq!(tracker.status(), SessionStatus::Completed);
+        assert!(!tracker.turn_in_flight());
+
+        let since = tracker.epoch();
+        assert_eq!(tracker.on_send_since(since), Some(SessionStatus::InProgress));
     }
 
     /// What Stop's watchdog reads: the epoch moves on a send and on every turn

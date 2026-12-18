@@ -25,7 +25,7 @@ const HOME = os.homedir();
 
 const SCENARIOS = {
   projects: "three projects, sessions with history: tool calls, an image, a failed turn, pinned and settled",
-  bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question, set aside and idle on subtasks, with replies",
+  bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question, set aside and idle on subtasks, with replies, and a second bot asking it something with --ask",
   machines: "an unreachable machine, one turned off and a stopped Boat sandbox",
   pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray, or the one --pr <number> names (needs gh)",
   pictures: "three chats full of 2880×1800 screenshots, 30 turns each: proof shots, markdown pictures read through read_file with galleries, and a bot's chat",
@@ -332,6 +332,9 @@ function attachImage(sessionId) {
 
 const BOT_ID = sid(2, 0xb07);
 const CHAT_ID = sid(2, 1);
+/// A second bot, which asks Seed Bot something with `--ask` and is answered.
+const OPS_ID = sid(2, 0xb08);
+const OPS_CHAT = sid(2, 2);
 
 function seedProjects() {
   const web = REPOS.web();
@@ -398,6 +401,9 @@ function seedProjects() {
   return "projects acme-web, acme-api, notes; 5 sessions (one unread, one failed turn, one pinned, one settled, one idle on a hidden working tester)";
 }
 
+const OPS_QUESTION = "Is 1.4 ready to tag?";
+const OPS_ANSWER = "Not yet: CSV export is still in progress. Dependencies and release notes are done.";
+
 function seedBot() {
   const web = REPOS.web();
   attachProjects([web]);
@@ -408,8 +414,14 @@ function seedBot() {
   fs.writeFileSync(path.join(dir, "AGENTS.md"), "Developer for acme-web.\n\nYou start tasks for the reader's requests and report back.\n");
   fs.writeFileSync(path.join(dir, ".gitignore"), "/CLAUDE.md\n");
   const botPath = fs.realpathSync(dir);
-  const bots = readJson(P.bots, []).filter((b) => b.id !== BOT_ID);
+  const opsDir = P.botDir(OPS_ID);
+  fs.mkdirSync(path.join(opsDir, "memory"), { recursive: true });
+  fs.writeFileSync(path.join(opsDir, "AGENTS.md"), "Release manager for acme-web.\n");
+  fs.writeFileSync(path.join(opsDir, ".gitignore"), "/CLAUDE.md\n");
+  const opsPath = fs.realpathSync(opsDir);
+  const bots = readJson(P.bots, []).filter((b) => b.id !== BOT_ID && b.id !== OPS_ID);
   bots.push({ id: BOT_ID, name: "Seed Bot", path: botPath, created: ago(600), avatar: { shape: "nub", hue: 30 } });
+  bots.push({ id: OPS_ID, name: "Ops Bot", path: opsPath, created: ago(500), avatar: { shape: "hexagon", hue: 200 } });
   writeJson(P.bots, bots);
 
   const task = (n, title, minutesAgo, turns, extra = {}) =>
@@ -501,6 +513,13 @@ function seedBot() {
     report(unread, "Release notes are in RELEASE.md."),
     said("Release notes for 1.4 are ready in `RELEASE.md`."),
     { done: true },
+    // Ops Bot asks with `--ask`: the turn's last words go back to it, drawn "Replied to".
+    {
+      user: `[message from the Dray bot "Ops Bot" (${OPS_CHAT}); it asks for an answer: end your turn with it, written for that bot, and Dray passes it back]\n\n${OPS_QUESTION}`,
+      from: { sessionId: OPS_CHAT, title: "Ops Bot", machine: null, botId: OPS_ID, chain: sid(2, 0xc4a), hop: 1, ask: true },
+    },
+    said(OPS_ANSWER),
+    { done: true },
   ];
   const chat = session({ id: CHAT_ID, title: "Seed Bot", cwd: botPath, project: botPath, minutesAgo: 2, branch: null, turns: chatTurns });
   // A reply quoting the bot's message and its reaction to it, added once the ids exist.
@@ -514,7 +533,23 @@ function seedBot() {
   chat.events.push(ev(chat, { type: "turn_completed", status: "success", stopReason: null, finalText: "Got it, same columns as the PDF. I'll tell the export task.", usage: null, durationMs: 4000 }));
   chat.item.modified = chat.events.at(-1).ts;
 
-  writeSessions([chat, ...tasks]);
+  const opsChat = session({
+    id: OPS_CHAT, title: "Ops Bot", cwd: opsPath, project: opsPath, minutesAgo: 4, branch: null,
+    turns: [
+      { user: "Check with Seed Bot whether 1.4 is ready to tag." },
+      { tool: ["Bash", "shell", { command: `dray bot send --ask "Seed Bot" "${OPS_QUESTION}"` }, `Sent to bot "Seed Bot" (${BOT_ID}). Its answer comes back to you.`] },
+      said("Asked Seed Bot. I'll tell you once it answers."),
+      { done: true },
+      {
+        user: `[reply from the Dray bot "Seed Bot" (${CHAT_ID}) to your question, passed back by Dray; it needs no answer]\n\n${OPS_ANSWER}`,
+        from: { sessionId: CHAT_ID, title: "Seed Bot", machine: null, botId: BOT_ID, chain: sid(2, 0xc4a), hop: 2, reply: true },
+      },
+      said("Not yet: Seed Bot says CSV export is still in progress. I'll hold the tag."),
+      { done: true },
+    ],
+  });
+
+  writeSessions([chat, opsChat, ...tasks]);
   markNudged(tasks.map((t) => t.item));
 
   const questions = readJson(P.questions, { open: [] });
@@ -526,7 +561,7 @@ function seedBot() {
   );
   writeJson(P.questions, questions);
 
-  return "bot Seed Bot: 8 tasks (working, idle, done unread, waiting on you, open question, set aside, two idle on subtasks: one working, one idle), replies and a reaction";
+  return "bot Seed Bot: 8 tasks (working, idle, done unread, waiting on you, open question, set aside, two idle on subtasks: one working, one idle), replies and a reaction; Ops Bot asking it with --ask";
 }
 
 /** Appends one event after a scripted log, numbered on from it. */

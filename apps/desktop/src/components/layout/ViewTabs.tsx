@@ -4,7 +4,7 @@ import {
   DocumentPlusIcon,
 } from "@heroicons/react/16/solid";
 import { Folder, Plus, Server, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 
 import AgentBeam from "@/components/browser/AgentBeam";
 import BotAvatar from "@/components/BotAvatar";
@@ -82,6 +82,7 @@ import {
   terminalLabel,
   unlightTerminal,
   useTerminalTabs,
+  type TermTab,
 } from "@/lib/terminal";
 import { NewTaskIcon } from "@/components/icons/SidebarIcons";
 import { lightNewTaskBrowser, useNewTaskBrowser } from "@/lib/newTaskBrowser";
@@ -157,31 +158,57 @@ export function closeActiveTab(): boolean {
 
 export type TurnKind = "changes" | "files" | "terminal";
 
+/// Where the new-tab page's Terminal card can open a shell, the places +'s
+/// Terminal submenu lists: the row's own folder, each task tab open in a bot's
+/// row, then the home folder of every other machine.
+export type TerminalPlace =
+  | { kind: "own"; server: ServerId }
+  | { kind: "task"; server: ServerId; sessionId: string; title: string; working: boolean }
+  | { kind: "machine"; server: ServerId };
+
 /// What the new-tab page may turn its blank into, set by the row since the
 /// row's order and its Diff/Files state live here. Keyed on the browser it
-/// lists, `kinds` comma-joined so the snapshot only moves when they do.
+/// lists; `shape` is `kinds` and `places` as one string, so the snapshot only
+/// moves when they do.
 // ponytail: one row mounted, one slot, same as `closeActive`.
-let turnSlot: { browserId: string; kinds: string; turn: (kind: TurnKind) => void } | null = null;
+let turnSlot: {
+  browserId: string;
+  shape: string;
+  turn: (kind: TurnKind, place?: TerminalPlace) => void;
+} | null = null;
 const turnListeners = new Set<() => void>();
-function setTurnSlot(next: typeof turnSlot) {
-  const moved = next?.browserId !== turnSlot?.browserId || next?.kinds !== turnSlot?.kinds;
-  turnSlot = next;
+function setTurnSlot(
+  next: { browserId: string; kinds: string; places: TerminalPlace[]; turn: (kind: TurnKind, place?: TerminalPlace) => void } | null,
+) {
+  const shape = next ? JSON.stringify([next.kinds, next.places]) : "";
+  const moved = next?.browserId !== turnSlot?.browserId || shape !== (turnSlot?.shape ?? "");
+  turnSlot = next && { browserId: next.browserId, shape, turn: next.turn };
   if (moved) for (const l of turnListeners) l();
 }
 
-/// The views a blank tab of `browserId`'s can become, and the call that
-/// turns the one on screen into one of them in its own slot.
-export function useTurnNewTab(browserId: string): { kinds: TurnKind[]; turn: (kind: TurnKind) => void } {
-  const kinds = useSyncExternalStore(
+/// The views a blank tab of `browserId`'s can become, where its terminal can
+/// open, and the call that turns the one on screen into one of them in its
+/// own slot.
+export function useTurnNewTab(browserId: string): {
+  kinds: TurnKind[];
+  places: TerminalPlace[];
+  turn: (kind: TurnKind, place?: TerminalPlace) => void;
+} {
+  const shape = useSyncExternalStore(
     (l) => {
       turnListeners.add(l);
       return () => turnListeners.delete(l);
     },
-    () => (turnSlot?.browserId === browserId ? turnSlot.kinds : ""),
+    () => (turnSlot?.browserId === browserId ? turnSlot.shape : ""),
+  );
+  const [kinds, places] = useMemo(
+    () => (shape ? (JSON.parse(shape) as [string, TerminalPlace[]]) : ["", []]),
+    [shape],
   );
   return {
     kinds: kinds ? (kinds.split(",") as TurnKind[]) : [],
-    turn: (kind) => turnSlot?.turn(kind),
+    places,
+    turn: (kind, place) => turnSlot?.turn(kind, place),
   };
 }
 
@@ -348,8 +375,10 @@ export default function ViewTabs({
   const rowServer = serverOfSession(sessionId);
   const terminalOpened = useRef(false);
   // Every pick is a new shell, numbered after the row's others on that machine.
-  const addTerminal = (server: ServerId, home: boolean) => {
-    const tab = newTerminal(sessionId, server, home);
+  // `task`: a bot's task open in its row, whose own folder and machine it is,
+  // which may be a machine only the bot's server reaches.
+  const addTerminal = (server: ServerId, home: boolean, task?: string) => {
+    const tab = newTerminal(sessionId, server, home, task);
     terminalOpened.current = true;
     openTerminal(sessionId, tab);
     onChange("terminal");
@@ -481,7 +510,7 @@ export default function ViewTabs({
     ...terminals.tabs.map((t) => ({
       key: t.key,
       icon: TERMINAL,
-      label: terminalLabel(t),
+      label: taskTerminalLabel(t, tasks?.items),
       active: own === "terminal" && terminals.lit === t.key,
       pick: () => {
         lightTerminal(sessionId, t.key);
@@ -864,12 +893,13 @@ export default function ViewTabs({
   // The new-tab page's Diff and Files cards. The blank on screen becomes the
   // view in its own slot; a view the row already holds is lit instead of
   // doubled, and the blank simply goes.
-  const turn = (kind: TurnKind) => {
+  const turn = (kind: TurnKind, place?: TerminalPlace) => {
     const blank = blanks.active;
     if (blank === null) return;
     let key: TabKey | null = null;
     if (kind === "terminal") {
-      key = addTerminal(rowServer, false).key;
+      const at = place ?? { kind: "own", server: rowServer };
+      key = addTerminal(at.server, at.kind === "machine", at.kind === "task" ? at.sessionId : undefined).key;
     } else if (picks) {
       const id = picks.onAdd(kind);
       if (!id) return;
@@ -889,7 +919,18 @@ export default function ViewTabs({
     bump();
   };
   const turnKinds = picks && !picks.canDiff ? "files,terminal" : "changes,files,terminal";
-  useEffect(() => setTurnSlot({ browserId, kinds: turnKinds, turn }));
+  const terminalPlaces: TerminalPlace[] = [
+    { kind: "own", server: rowServer },
+    ...(tasks?.items ?? []).map((t): TerminalPlace => ({
+      kind: "task",
+      server: t.machine,
+      sessionId: t.sessionId,
+      title: t.title,
+      working: t.working,
+    })),
+    ...machines.filter((m) => m !== rowServer).map((server): TerminalPlace => ({ kind: "machine", server })),
+  ];
+  useEffect(() => setTurnSlot({ browserId, kinds: turnKinds, places: terminalPlaces, turn }));
   useEffect(() => () => setTurnSlot(null), []);
 
   // What + can still add. With Diff and Files both in the row it is a plain
@@ -930,10 +971,14 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
-  // A terminal in the task's own folder on its own machine. Its row also
-  // opens one at home on any other machine this desktop reaches, which the
-  // task's own machine may not.
+  // A terminal in the row's own folder on its own machine. Its row also
+  // opens one at home on any other machine this desktop reaches, which that
+  // machine may not, and, in a bot's row, one for each task tab open there.
+  // In a bot's row the Default stays the bot's whichever tab is in front, by
+  // design (#2291): a menu that changed with the front tab read as opening
+  // the wrong shell, so each task has its own entry instead.
   const elsewhere = machines.filter((m) => m !== rowServer);
+  const taskTerminals = tasks?.items ?? [];
   const terminalItem = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
   const [plusOpen, setPlusOpen] = useState(false);
   const openOwnTerminal = () => {
@@ -1031,7 +1076,7 @@ export default function ViewTabs({
               {o.label}
             </DropdownMenuItem>
           ))}
-          {elsewhere.length > 0 ? (
+          {elsewhere.length > 0 || taskTerminals.length > 0 ? (
             <DropdownMenuSub>
               {/* A button as well: a click or Enter opens the task's own
                   terminal, hover or → the other machines. */}
@@ -1055,6 +1100,20 @@ export default function ViewTabs({
                   {machineLabel(rowServer)}
                   <span className="ml-auto pl-4 text-muted-foreground">Default</span>
                 </DropdownMenuItem>
+                {taskTerminals.map((task) => (
+                  <DropdownMenuItem
+                    key={`task:${task.sessionId}`}
+                    onSelect={() => addTerminal(task.machine, false, task.sessionId)}
+                  >
+                    <BotAvatar
+                      seed={task.sessionId}
+                      avatar={seededAvatar(task.sessionId)}
+                      className="block size-4 shrink-0"
+                    />
+                    <span className="max-w-32 truncate">{task.title}</span>
+                    <span className="ml-auto shrink-0 pl-4 text-muted-foreground">{machineLabel(task.machine)}</span>
+                  </DropdownMenuItem>
+                ))}
                 {elsewhere.map((server) => (
                   <DropdownMenuItem key={server} onSelect={() => addTerminal(server, true)}>
                     <Server className="size-3.5 shrink-0 text-muted-foreground" />
@@ -1503,7 +1562,7 @@ let hostName: Promise<string> | null = null;
 
 /// A machine as the Terminal submenus list it: this computer by its own name,
 /// as its org's server list names it, and `serverName` until that is read.
-function useMachineLabel(): (server: ServerId) => string {
+export function useMachineLabel(): (server: ServerId) => string {
   const [host, setHost] = useState<string | null>(null);
   useEffect(() => {
     hostName ??= invoke<string>("machine_name", {}).catch(() => "");
@@ -1518,6 +1577,14 @@ function useMachineLabel(): (server: ServerId) => string {
 
 /// Machines a terminal can open at home on: this one and every connected
 /// server. A cloud task's machine is reached through its task, never from here.
+/// A terminal tab's name, with its task's title where it is a task's own held
+/// in its bot's row, which also holds the bot's own.
+function taskTerminalLabel(tab: TermTab, tasks: { sessionId: string; title: string }[] | undefined): string {
+  if (!tab.session) return terminalLabel(tab);
+  const title = tasks?.find((t) => t.sessionId === tab.session)?.title;
+  return title ? `${terminalLabel(tab)} · ${title}` : terminalLabel(tab);
+}
+
 function useTerminalMachines(): ServerId[] {
   const servers = useServers();
   return [

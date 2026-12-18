@@ -18,6 +18,8 @@ const LIVE: Record<BuiltinHarness, readonly Control[]> = {
   claude_code: ["model", "stance", "fast"],
   grok: ["model", "effort", "fast"],
   pi: ["model", "effort"],
+  // pi's, and its stance is `--approval-mode`, fixed at spawn.
+  omp: ["model", "effort"],
   fx: ["model", "effort", "stance", "fast"],
   codex: [],
   opencode: ["model", "effort"],

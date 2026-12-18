@@ -323,7 +323,7 @@ export function verbName(name: string, toolType: string, input: JsonValue): stri
 
 export function toolLabel(name: string, pending: boolean): string {
   const verbs = TOOL_VERBS[name];
-  if (!verbs) return name;
+  if (!verbs) return mcpLabel(name) ?? name;
   return pending ? verbs[0] : verbs[1];
 }
 
@@ -368,7 +368,15 @@ export function groupVerb(name: string, pending: boolean): string {
   const override = GROUP_VERBS[name];
   if (override) return override[pending ? 0 : 1];
   const verbs = TOOL_VERBS[name];
-  return verbs ? verbs[pending ? 0 : 1] : name;
+  return verbs ? verbs[pending ? 0 : 1] : (mcpLabel(name) ?? name);
+}
+
+/// A Claude Code MCP call as its row reads, "MCP Computer Click", for the labels
+/// that otherwise fall back to the tool's wire id `mcp__computer__click`.
+function mcpLabel(name: string): string | null {
+  if (!name.startsWith("mcp__")) return null;
+  const { server, label } = mcpCall(name, null);
+  return server ? `MCP ${server} ${label}` : `MCP ${label}`;
 }
 
 /// Labels a collapsed run: "Reading 4 files" live, "Read 4 files" once settled.

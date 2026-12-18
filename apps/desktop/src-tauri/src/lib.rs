@@ -93,6 +93,7 @@ pub mod push;
 pub mod remote_reports;
 pub mod remote_asks;
 pub mod secrets;
+pub mod vault;
 pub mod held_flags;
 pub mod library;
 pub mod routines;
@@ -798,6 +799,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
     // harness still gets the list it always got.
     match harness.unwrap_or(harness::Harness::ClaudeCode) {
         harness::Harness::Pi => harness::pi::models::list().await,
+        harness::Harness::Omp => harness::omp::models::list().await,
         harness::Harness::Fx => {
             harness::fx::models::check_table(&sink).await;
             harness::fx::models::list().await
@@ -822,6 +824,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn refresh_models() {
     harness::pi::models::forget();
+    harness::omp::models::forget();
     // Not just `forget`: fx serves the subscription providers from static
     // tables, so dropping the cache alone would still answer from a table. A
     // manual Refresh means "ask fx again", so probe the active provider now.
@@ -898,6 +901,7 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
     Ok(match harness {
         Harness::ClaudeCode => harness::claude_code::commands::list_commands(cwd).await?,
         Harness::Pi => harness::pi::commands::list_commands(cwd).await,
+        Harness::Omp => harness::omp::commands::list_commands(cwd).await,
         Harness::Codex => harness::codex::commands::list_commands(cwd).await,
         Harness::Fx => harness::fx::commands::list_commands(cwd).await,
         // grok's list is the *wire's* — its own built-ins plus every skill it
@@ -912,7 +916,9 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
         // Published with a session's first prompt, so borrowed from the last
         // folder that published until this one has.
         Harness::Antigravity => harness::antigravity::commands::list_commands(cwd).await?,
-        Harness::Acp(_) | Harness::Other(_) => Vec::new(),
+        // The wire's list once a session opens, probed for a folder with none.
+        Harness::Acp(id) => harness::acp_agent::commands::list_commands(id, cwd).await?,
+        Harness::Other(_) => Vec::new(),
     })
 }
 

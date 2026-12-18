@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   Bug,
+  ChevronDown,
   Folder,
   SquareTerminal,
   ExternalLink,
@@ -26,7 +27,14 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import BotAvatar from "@/components/BotAvatar";
 import Favicon, { hostOf } from "@/components/browser/Favicon";
 import RecordingNotice from "@/components/browser/RecordingNotice";
-import { useTurnNewTab, type TurnKind } from "@/components/layout/ViewTabs";
+import { useMachineLabel, useTurnNewTab, type TerminalPlace, type TurnKind } from "@/components/layout/ViewTabs";
+import SessionAvatar from "@/components/SessionAvatar";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import ProfileAvatar from "@/components/browser/ProfileAvatar";
 import Spinner from "@/components/ui/spinner";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -91,6 +99,7 @@ import {
   tint,
 } from "@/lib/browser";
 import { seededAvatar } from "@/lib/botAvatar";
+import { botAt, useBots } from "@/lib/bots";
 import { chromiumBusy, chromiumPercent, describeChromium } from "@/lib/chromium";
 import { bareUrl, matchHistory, type BrowserVisit } from "@/lib/history";
 import { useWindowFocused } from "@/lib/focus";
@@ -273,7 +282,7 @@ export default function BrowserPane({
             This page was closed.
           </div>
         ) : empty ? (
-          <EmptyState sessionId={sessionId} active={active} tasks={tasks} />
+          <EmptyState sessionId={sessionId} active={active} tasks={tasks} own={own} />
         ) : stopped ? (
           // Keyed on the tab, so another tab's ask in flight never shows here.
           <StoppedPage
@@ -950,20 +959,22 @@ function EmptyState({
   sessionId,
   active,
   tasks,
+  own,
 }: {
   sessionId: string;
   active: boolean;
+  own?: SessionIndexItem;
   tasks?: readonly SessionIndexItem[];
 }) {
   const chromium = useChromium();
   // Nothing to open pages with yet: the download stands where the page would.
   // Diff and Files need no Chromium, so the cards stay above it.
   if (chromium && chromium.state !== "ready") {
-    return <ChromiumState status={chromium} cards={<TurnCards sessionId={sessionId} />} />;
+    return <ChromiumState status={chromium} cards={<TurnCards sessionId={sessionId} own={own} />} />;
   }
   // Keyed, so one session's servers and its share in flight are never drawn
   // under another: the list is read on a timer and a failed read keeps the old.
-  return <Servers key={sessionId} sessionId={sessionId} active={active} tasks={tasks} />;
+  return <Servers key={sessionId} sessionId={sessionId} active={active} tasks={tasks} own={own} />;
 }
 
 /// Chromium is fetched after install (see chromium.rs), and this is where the
@@ -1003,27 +1014,138 @@ const TURN_CARDS: { kind: TurnKind; label: string; icon: React.ReactNode }[] = [
   { kind: "terminal", label: "Terminal", icon: <SquareTerminal className="size-4 shrink-0 text-muted-foreground" /> },
 ];
 
+const CARD =
+  "flex flex-col items-start gap-1.5 rounded-lg border border-border px-3 py-2.5 text-left transition-colors hover:bg-foreground/5";
+
 /// Diff, Files and Terminal, for a new tab that wanted a view rather than a page.
-/// Clicking one turns this tab into it, in the same slot of the row.
-function TurnCards({ sessionId }: { sessionId: string }) {
-  const { kinds, turn } = useTurnNewTab(sessionId);
+/// Clicking one turns this tab into it, in the same slot of the row. The
+/// Terminal card's body opens the row's own terminal; its chevron lists every
+/// place +'s Terminal submenu does.
+function TurnCards({ sessionId, own }: { sessionId: string; own?: SessionIndexItem }) {
+  const { kinds, places, turn } = useTurnNewTab(sessionId);
   const cards = TURN_CARDS.filter((c) => kinds.includes(c.kind));
   if (cards.length === 0) return null;
   return (
     <section className={cn("grid gap-2", cards.length === 2 && "grid-cols-2", cards.length > 2 && "grid-cols-3")}>
-      {cards.map((c) => (
-        <button
-          key={c.kind}
-          type="button"
-          onClick={() => turn(c.kind)}
-          className="flex flex-col items-start gap-1.5 rounded-lg border border-border px-3 py-2.5 text-left transition-colors hover:bg-foreground/5"
-        >
-          {/* The two marks differ in size; one box keeps the labels level. */}
-          <span className="flex size-4 items-center justify-center">{c.icon}</span>
-          {c.label}
-        </button>
-      ))}
+      {cards.map((c) =>
+        c.kind === "terminal" && places.length > 1 ? (
+          <TerminalCard key={c.kind} card={c} places={places} own={own} turn={turn} />
+        ) : (
+          <button key={c.kind} type="button" onClick={() => turn(c.kind)} className={CARD}>
+            {/* The two marks differ in size; one box keeps the labels level. */}
+            <span className="flex size-4 items-center justify-center">{c.icon}</span>
+            {c.label}
+          </button>
+        ),
+      )}
     </section>
+  );
+}
+
+/// The Terminal card where a terminal can open in more than one place. The
+/// whole card is the menu's trigger, so the menu hangs off the card, but only
+/// the chevron (or ↓) opens it; a click or Enter anywhere else opens the
+/// row's own terminal, as the card alone did.
+function TerminalCard({
+  card,
+  places,
+  own,
+  turn,
+}: {
+  card: (typeof TURN_CARDS)[number];
+  places: TerminalPlace[];
+  own?: SessionIndexItem;
+  turn: (kind: TurnKind, place?: TerminalPlace) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const picked = useRef(false);
+  const machineLabel = useMachineLabel();
+  const bots = useBots();
+  const bot = own ? botAt(bots, own.cwd) : undefined;
+  const onChevron = (e: React.SyntheticEvent) => (e.target as Element).closest("[data-where]") !== null;
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
+      <DropdownMenuTrigger asChild>
+        <div
+          role="button"
+          tabIndex={0}
+          onPointerDown={(e) => {
+            if (!onChevron(e)) e.preventDefault();
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            if (onChevron(e)) return;
+            e.preventDefault();
+            turn("terminal");
+          }}
+          onClick={(e) => {
+            if (!onChevron(e)) turn("terminal");
+          }}
+          className={cn(CARD, "relative cursor-default")}
+        >
+          <span className="flex size-4 items-center justify-center">{card.icon}</span>
+          {card.label}
+          <Button
+            data-where=""
+            variant="ghost"
+            size="icon-xs"
+            tabIndex={-1}
+            aria-label="Where"
+            className="absolute top-2 right-2 bg-foreground/10 text-muted-foreground"
+          >
+            <ChevronDown />
+          </Button>
+        </div>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-auto min-w-40"
+        // The new terminal takes focus; handed back to a card already gone it
+        // would land on the page instead.
+        // The card outlives the blank it stood on, so the flag is spent here.
+        onCloseAutoFocus={(e) => {
+          if (picked.current) e.preventDefault();
+          picked.current = false;
+        }}
+      >
+        {places.map((place) => (
+          <DropdownMenuItem
+            key={place.kind === "task" ? `task:${place.sessionId}` : `${place.kind}:${place.server}`}
+            onSelect={() => {
+              picked.current = true;
+              turn("terminal", place);
+            }}
+          >
+            {place.kind === "own" && bot ? (
+              <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-4 shrink-0" />
+            ) : place.kind === "own" && own ? (
+              <SessionAvatar sessionId={own.sessionId} />
+            ) : place.kind === "task" ? (
+              <BotAvatar
+                seed={place.sessionId}
+                avatar={seededAvatar(place.sessionId)}
+                state={place.working ? "working" : undefined}
+                className="block size-4 shrink-0"
+              />
+            ) : (
+              <span className="flex size-4 shrink-0 items-center justify-center">
+                <Server className="size-3.5 text-muted-foreground" />
+              </span>
+            )}
+            <span className="max-w-32 truncate">
+              {place.kind === "own"
+                ? (bot?.name ?? own?.title ?? machineLabel(place.server))
+                : place.kind === "task"
+                  ? place.title
+                  : machineLabel(place.server)}
+            </span>
+            {place.kind === "task" && place.server !== LOCAL && (
+              <span className="ml-auto shrink-0 pl-4 text-muted-foreground">{machineLabel(place.server)}</span>
+            )}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -1086,9 +1208,11 @@ function Servers({
   sessionId,
   active,
   tasks,
+  own,
 }: {
   sessionId: string;
   active: boolean;
+  own?: SessionIndexItem;
   tasks?: readonly SessionIndexItem[];
 }) {
   const owners = ownersOf(sessionId, tasks);
@@ -1102,7 +1226,7 @@ function Servers({
     // scrolls from its first heading instead of clipping it.
     <div className="flex h-full overflow-y-auto p-8 text-ui">
       <div className="m-auto flex w-full max-w-sm flex-col gap-4">
-        <TurnCards sessionId={sessionId} />
+        <TurnCards sessionId={sessionId} own={own} />
         <ServerGroups sessionId={sessionId} owners={owners} servers={servers} reread={reread} />
         {recent.length > 0 && (
           <section className="flex flex-col gap-0.5">

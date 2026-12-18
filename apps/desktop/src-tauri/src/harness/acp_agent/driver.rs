@@ -10,13 +10,14 @@
 //! Bypass is Dray's to keep: where the agent has no mode for it, every ask is
 //! answered allow from the read loop rather than drawn.
 
+use super::elicitation;
 use super::mapper::{self, AcpEvent, UpdateNotification};
 use super::options::{self, Offered, Setter, Setting};
 use super::AcpAgent;
 use crate::attachments::PreparedImage;
 use crate::events::{AgentEventPayload, ApprovalPolicy};
 use crate::harness::acp::{self, PermissionChoice};
-use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
+use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions, PendingRequest, Reply};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness};
 use crate::models::{Effort, Model};
@@ -57,6 +58,10 @@ pub struct AcpSession {
     /// This session's own settings. The agent-wide cache in `options` holds
     /// what the agent offers; a current value there is another session's.
     offered: Arc<std::sync::Mutex<Offered>>,
+    /// Whether a prompt sent mid-turn joins the running turn through
+    /// `_session/steering`, which the agent advertises as
+    /// `_meta.steering.supported` on `initialize` (omp, OpenCode 2).
+    pub steers: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -64,6 +69,8 @@ pub struct AcpSession {
 struct InitAnswer {
     #[serde(default)]
     agent_capabilities: AgentCaps,
+    #[serde(default, rename = "_meta")]
+    meta: Value,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -73,6 +80,9 @@ struct AgentCaps {
     load_session: bool,
     #[serde(default)]
     session_capabilities: Value,
+    /// Read off `_meta` beside the capabilities, not inside them.
+    #[serde(skip)]
+    steers: bool,
 }
 
 impl AgentCaps {
@@ -82,6 +92,26 @@ impl AgentCaps {
     fn closes(&self) -> bool {
         self.session_capabilities.get("close").is_some_and(|v| !v.is_null())
     }
+    /// `session/fork`, still unstable in ACP, so only where advertised.
+    fn forks(&self) -> bool {
+        self.session_capabilities.get("fork").is_some_and(|v| !v.is_null())
+    }
+}
+
+/// Whether each agent forks, as its last `initialize` said.
+static FORKS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Whether the agent can fork a conversation, asking it on a throwaway
+/// connection where no handshake this run has said.
+pub async fn forks(agent_id: &str) -> bool {
+    if let Some(known) = FORKS.lock().unwrap().get(agent_id) {
+        return *known;
+    }
+    if let Err(err) = probe(agent_id).await {
+        eprintln!("[acp agent {agent_id} probe] {err:#}");
+    }
+    FORKS.lock().unwrap().get(agent_id).copied().unwrap_or(false)
 }
 
 /// Spawns a session's agent, opens or reopens its conversation and puts it on
@@ -96,6 +126,8 @@ pub async fn init(
     cwd: &str,
     session_cwd: &str,
     is_new_session: bool,
+    // On a fork's first send: its index entry already holds the parent's id.
+    fork_from: Option<&str>,
     app: &Sink,
 ) -> Result<Session> {
     let agent_id = harness.acp_id().context("not an added agent")?;
@@ -112,7 +144,12 @@ pub async fn init(
     let (mut child, client, stdout) = spawn(&agent, dir, session_id).await?;
     let reader = Reader::start(BufReader::new(stdout).lines(), &client, harness, session_id, session_cwd, seq_start, app);
 
-    let opened = open_session(&client, agent_id, Some(session_id), session_cwd, recorded, model, effort, permission_mode).await;
+    let reopen = match (recorded, fork_from) {
+        (Some(id), Some(_)) => Reopen::Fork(id),
+        (Some(id), None) => Reopen::Resume(id),
+        (None, _) => Reopen::New,
+    };
+    let opened = open_session(&client, agent_id, Some(session_id), session_cwd, reopen, model, effort, permission_mode).await;
     let opened = match opened {
         Ok(opened) => opened,
         Err(error) => {
@@ -133,6 +170,7 @@ pub async fn init(
         riding: Default::default(),
         bypass: Arc::new(AtomicBool::new(permission_mode == ApprovalPolicy::BypassPermissions)),
         offered: Arc::new(std::sync::Mutex::new(opened.offered)),
+        steers: opened.steers,
     };
     let _ = reader.ready.send(session.clone());
     Ok(Session {
@@ -195,6 +233,16 @@ struct Opened {
     /// Whether an existing conversation was reopened, which already holds
     /// Dray's rules.
     reopened: bool,
+    steers: bool,
+}
+
+/// How a spawn reaches its conversation.
+enum Reopen {
+    New,
+    /// The recorded conversation, carried on.
+    Resume(String),
+    /// A fork's first send: a copy of the parent's recorded conversation.
+    Fork(String),
 }
 
 async fn handshake(client: &RpcClient, agent_id: &str) -> Result<AgentCaps> {
@@ -206,13 +254,20 @@ async fn handshake(client: &RpcClient, agent_id: &str) -> Result<AgentCaps> {
                 // No `fs` and no `terminal`: the agent uses its own tools.
                 // `auth.terminal` is apart from them: Dray can run an agent's
                 // terminal sign-in, and omp offers its own only when told so.
-                "clientCapabilities": {"auth": {"terminal": true}},
+                // `elicitation.form` is what lets an agent ask the reader at
+                // all: without it omp's ask tool, confirms and plan approval
+                // answer themselves.
+                "clientCapabilities": {"auth": {"terminal": true}, "elicitation": {"form": {}}},
                 "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
             }),
         )
         .await?;
     super::auth::remember(agent_id, super::auth::read(answer.get("authMethods")));
-    Ok(serde_json::from_value::<InitAnswer>(answer).unwrap_or_default().agent_capabilities)
+    let init = serde_json::from_value::<InitAnswer>(answer).unwrap_or_default();
+    let mut caps = init.agent_capabilities;
+    caps.steers = init.meta.pointer("/steering/supported").and_then(Value::as_bool) == Some(true);
+    FORKS.lock().unwrap().insert(agent_id.to_string(), caps.forks());
+    Ok(caps)
 }
 
 /// `session/new`, marking the agent signed out where it refuses for want of
@@ -266,7 +321,7 @@ async fn open_session(
     agent_id: &str,
     record: Option<&str>,
     session_cwd: &str,
-    recorded: Option<String>,
+    reopen: Reopen,
     model: Option<&Model>,
     effort: Option<Effort>,
     mode: ApprovalPolicy,
@@ -280,13 +335,30 @@ async fn open_session(
         params
     };
 
-    let reopen = match recorded.as_deref() {
-        Some(id) if caps.resumes() => Some(("session/resume", id)),
-        Some(id) if caps.load_session => Some(("session/load", id)),
+    let recorded = match &reopen {
+        Reopen::Resume(id) | Reopen::Fork(id) => Some(id.clone()),
+        Reopen::New => None,
+    };
+    let method = match &reopen {
+        // The copy opens already holding the parent's conversation, rules and
+        // all. ACP's fork may replay that history ahead of its answer, which
+        // the read loop drops: nothing is drawn before the session is handed
+        // over, and Dray's own copied log is the transcript.
+        Reopen::Fork(_) if caps.forks() => Some("session/fork"),
+        Reopen::Fork(_) => anyhow::bail!("this agent can't fork a conversation"),
+        Reopen::Resume(_) if caps.resumes() => Some("session/resume"),
+        Reopen::Resume(_) if caps.load_session => Some("session/load"),
         _ => None,
     };
-    let (id, answer, reopened) = match reopen {
-        Some((method, id)) => match client.request(method, params(Some(id))).await {
+    let (id, answer, reopened) = match (method, recorded.as_deref()) {
+        (Some("session/fork"), Some(parent)) => {
+            let answer = client
+                .request("session/fork", params(Some(parent)))
+                .await
+                .with_context(|| format!("couldn't fork conversation {parent}"))?;
+            (minted_id(&answer)?, answer, true)
+        }
+        (Some(method), Some(id)) => match client.request(method, params(Some(id))).await {
             Ok(answer) => (id.to_string(), answer, true),
             // A conversation the agent lost is started over rather than left
             // unsendable; the transcript still shows what came before.
@@ -296,7 +368,7 @@ async fn open_session(
                 (minted_id(&answer)?, answer, false)
             }
         },
-        None => {
+        _ => {
             let answer = new_session(client, agent_id, params(None)).await?;
             (minted_id(&answer)?, answer, false)
         }
@@ -324,7 +396,7 @@ async fn open_session(
     }
     let moved = apply_mode(client, agent_id, &id, &offered, mode).await?;
     options::merge(&mut offered, moved);
-    Ok(Opened { id, effort, offered, reopened })
+    Ok(Opened { id, effort, offered, reopened, steers: caps.steers })
 }
 
 fn minted_id(answer: &Value) -> Result<String> {
@@ -408,6 +480,20 @@ impl AcpSession {
     fn take(&self, moved: Offered) {
         options::merge(&mut self.offered.lock().expect("acp offered poisoned"), moved);
     }
+
+    /// The agent moved its own mode — omp leaves plan once a plan is approved
+    /// — so the next stance change is compared against where it really is.
+    fn mode_moved(&self, current: &str) {
+        if let Some(mode) = self.offered.lock().expect("acp offered poisoned").mode.as_mut() {
+            mode.current = Some(current.to_string());
+        }
+    }
+
+    /// Whether the agent sits on another mode than `stance` asks for, as after
+    /// omp leaves plan on its own, so a send repeating the pick still sets it.
+    pub fn mode_drifted(&self, stance: ApprovalPolicy) -> bool {
+        options::drifted(self.agent, &self.offered(), stance)
+    }
 }
 
 /// Moves a live session onto another model, sending the level again where
@@ -437,17 +523,17 @@ pub async fn set_permission_mode(session: &AcpSession, mode: ApprovalPolicy) -> 
 /// read loop settles on the id kept here.
 pub async fn start_turn(session: &AcpSession, text: &str, images: &[PreparedImage]) -> Result<()> {
     let mut running = session.prompt_id.lock().expect("acp prompt id poisoned");
-    let rules = session.rules.lock().expect("acp rules poisoned").take();
+    // A slash command is one only at the prompt's start, so the rules wait for
+    // the next prompt rather than going ahead of it.
+    let rules = match is_command(text) {
+        true => None,
+        false => session.rules.lock().expect("acp rules poisoned").take(),
+    };
     let text = match &rules {
         Some(rules) => format!("<dray-instructions>\n{rules}\n</dray-instructions>\n\n{text}"),
         None => text.to_string(),
     };
-    let mut prompt = vec![json!({"type": "text", "text": text})];
-    prompt.extend(
-        images
-            .iter()
-            .map(|image| json!({"type": "image", "mimeType": image.mime_type, "data": image.data})),
-    );
+    let prompt = prompt_blocks(&text, images);
     let sent = session.client.request_detached("session/prompt", json!({"sessionId": session.id, "prompt": prompt}));
     match sent {
         Ok(id) => {
@@ -459,6 +545,38 @@ pub async fn start_turn(session: &AcpSession, text: &str, images: &[PreparedImag
             session.give_back_rules(rules);
             Err(err)
         }
+    }
+}
+
+fn is_command(text: &str) -> bool {
+    text.trim_start().strip_prefix('/').is_some_and(|rest| rest.starts_with(|c: char| c.is_alphanumeric()))
+}
+
+fn prompt_blocks(text: &str, images: &[PreparedImage]) -> Vec<Value> {
+    let mut prompt = vec![json!({"type": "text", "text": text})];
+    prompt.extend(
+        images
+            .iter()
+            .map(|image| json!({"type": "image", "mimeType": image.mime_type, "data": image.data})),
+    );
+    prompt
+}
+
+/// Hands a prompt to the running turn through `_session/steering`, which the
+/// agent reads at the turn's next step. `false` where the turn had already
+/// ended ("promptRequired"), which leaves the prompt to open the next turn.
+pub async fn steer(session: &AcpSession, text: &str, images: &[PreparedImage]) -> Result<bool> {
+    let answer = session
+        .client
+        .request("_session/steering", json!({"sessionId": session.id, "prompt": prompt_blocks(text, images)}))
+        .await?;
+    match answer.get("outcome").and_then(Value::as_str) {
+        Some("injected") => Ok(true),
+        Some("failed") => {
+            let reason = answer.get("reason").and_then(Value::as_str).unwrap_or("no reason given");
+            anyhow::bail!("the agent couldn't take this message into its turn: {reason}")
+        }
+        _ => Ok(false),
     }
 }
 
@@ -580,19 +698,55 @@ const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 /// Opens a throwaway session to learn what the agent offers, for a picker
 /// drawn before any session exists. Runs in the agent's own install folder.
 pub async fn probe(agent_id: &str) -> Result<Offered> {
-    let agent = super::find(agent_id).await?;
     let dir = super::install_root().await?.join(agent_id).join("probe");
     tokio::fs::create_dir_all(&dir).await?;
-    let dir_str = dir.to_string_lossy().into_owned();
-    let (mut child, client, stdout) = spawn(&agent, &dir_str, "probe").await?;
+    let (offered, commands) = throwaway(agent_id, &dir.to_string_lossy(), None).await?;
+    super::commands::remember(agent_id, &dir.to_string_lossy(), &commands);
+    Ok(offered)
+}
+
+/// The commands a session in `cwd` is offered. Opened there only where the
+/// agent can close it again (omp drops a closed session never prompted), so a
+/// probe leaves no conversation in the reader's own list; else in the
+/// agent's install folder, whose list holds its built-ins all the same.
+pub async fn probe_commands(agent_id: &str, cwd: &str) -> Result<Vec<Value>> {
+    // One at a time: the picker asks on every keystroke's re-render.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let dir = super::install_root().await?.join(agent_id).join("probe");
+    tokio::fs::create_dir_all(&dir).await?;
+    let (offered, commands) = throwaway(agent_id, &dir.to_string_lossy(), Some(cwd)).await?;
+    options::remember(agent_id, offered);
+    Ok(commands)
+}
+
+/// Spawns the agent in `dir`, opens a session (in `cwd` where given and the
+/// agent closes sessions, else in `dir`), and answers its options and the
+/// commands it published, closing the session where it can.
+async fn throwaway(agent_id: &str, dir: &str, cwd: Option<&str>) -> Result<(Offered, Vec<Value>)> {
+    let agent = super::find(agent_id).await?;
+    let (mut child, client, stdout) = spawn(&agent, dir, "probe").await?;
+    let published: Arc<std::sync::Mutex<Option<Vec<Value>>>> = Default::default();
+    let landed = Arc::new(tokio::sync::Notify::new());
     let reader = tokio::spawn({
-        let client = client.clone();
+        let (client, published, landed) = (client.clone(), published.clone(), landed.clone());
         async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let line = crate::harness::antigravity::parser::numeric_request_id(&line).unwrap_or(line);
-                if let Incoming::Request { id, .. } = client.accept(&line).await {
-                    let _ = client.respond_err(id, -32601, "This client cannot answer that request yet.");
+                match client.accept(&line).await {
+                    Incoming::Request { id, .. } => {
+                        let _ = client.respond_err(id, -32601, "This client cannot answer that request yet.");
+                    }
+                    Incoming::Notification { params, .. } => {
+                        let update = params.get("update");
+                        if update.and_then(|u| u.get("sessionUpdate")).and_then(Value::as_str) == Some("available_commands_update") {
+                            let list = update.and_then(|u| u.get("availableCommands")).and_then(Value::as_array).cloned();
+                            *published.lock().unwrap() = Some(list.unwrap_or_default());
+                            landed.notify_one();
+                        }
+                    }
+                    _ => {}
                 }
             }
             client.fail_pending();
@@ -600,7 +754,12 @@ pub async fn probe(agent_id: &str) -> Result<Offered> {
     });
     let asked = tokio::time::timeout(Duration::from_secs(45), async {
         let caps = handshake(&client, agent_id).await?;
-        let answer = new_session(&client, agent_id, json!({"cwd": dir_str, "mcpServers": []})).await?;
+        let at = cwd.filter(|_| caps.closes()).unwrap_or(dir);
+        let answer = new_session(&client, agent_id, json!({"cwd": at, "mcpServers": []})).await?;
+        // The list follows the answer, if the agent sends one at all.
+        if cwd.is_some() && published.lock().unwrap().is_none() {
+            let _ = tokio::time::timeout(Duration::from_secs(3), landed.notified()).await;
+        }
         if caps.closes() {
             if let Some(id) = answer.get("sessionId").and_then(Value::as_str) {
                 let _ = tokio::time::timeout(Duration::from_secs(3), client.request("session/close", json!({"sessionId": id}))).await;
@@ -611,7 +770,9 @@ pub async fn probe(agent_id: &str) -> Result<Offered> {
     .await;
     kill_tree(&mut child).await;
     reader.abort();
-    asked.context("the agent took too long to answer")?
+    let offered = asked.context("the agent took too long to answer")??;
+    let commands = published.lock().unwrap().take().unwrap_or_default();
+    Ok((offered, commands))
 }
 
 struct Reader {
@@ -732,6 +893,17 @@ async fn read_stdout(
             Some(done) => done,
             None => match handles.client.accept(&line).await {
                 Incoming::Notification { method, params } => {
+                    if method == acp::CANCEL_REQUEST {
+                        // The agent took an open card back, a Stop mid-ask.
+                        if let Some(decided) = acp::withdraw(&handles.pending, &params) {
+                            let _ = handles.app.emit("agent_event", &mapper.synthesize(decided));
+                        }
+                        continue;
+                    }
+                    // URL-mode elicitation's close, which Dray never offers.
+                    if method == "elicitation/complete" {
+                        continue;
+                    }
                     if method != "session/update" {
                         record_failure(handles.harness, &handles.session_id, "unknown_method", &method, &line).await;
                         continue;
@@ -743,6 +915,15 @@ async fn read_stdout(
                             continue;
                         }
                     };
+                    // Published just after `session/new` answers, ahead of the
+                    // session reaching this loop, so read before that check. A
+                    // child hosts one conversation, so any id's list is its.
+                    if let mapper::Update::AvailableCommandsUpdate { available_commands } = &note.update {
+                        if let Some(agent) = handles.harness.acp_id() {
+                            super::commands::remember(agent, &handles.session_cwd, available_commands);
+                        }
+                        continue;
+                    }
                     let Some(session) = &session else { continue };
                     if note.session_id != session.id {
                         continue;
@@ -756,6 +937,10 @@ async fn read_stdout(
                         }
                         mapper::Update::SessionInfoUpdate { title: Some(title) } => {
                             note_title(&handles, title).await;
+                            continue;
+                        }
+                        mapper::Update::CurrentModeUpdate { current_mode_id } if !current_mode_id.is_empty() => {
+                            session.mode_moved(current_mode_id);
                             continue;
                         }
                         mapper::Update::Unknown => {
@@ -901,6 +1086,14 @@ async fn answer_request(
     params: Value,
     line: &str,
 ) {
+    if method == "elicitation/create" {
+        if let Err(why) = raise_question(handles, mapper, rpc_id, &params, line) {
+            record_unsupported_request(handles.harness, &handles.session_id, method, &why.to_string(), line).await;
+            // `cancel` is the reader dismissing the form: the turn moves on.
+            let _ = handles.client.respond(rpc_id, json!({"action": "cancel"}));
+        }
+        return;
+    }
     if method != "session/request_permission" {
         record_unsupported_request(handles.harness, &handles.session_id, method, "", line).await;
         let _ = handles.client.respond_err(rpc_id, -32601, "This client cannot answer that request yet.");
@@ -970,6 +1163,34 @@ async fn answer_request(
     });
     // Emitted, never logged: only the child that asked can answer.
     let _ = handles.app.emit("agent_event", &event);
+}
+
+/// Holds an elicitation form and draws the question card. Asked under Bypass
+/// too: a question is the reader's to answer, never a permission to grant.
+/// The pending entry's `input` is what [`elicitation::answer`] maps the
+/// answers back with.
+fn raise_question(handles: &ReaderHandles, mapper: &mapper::Mapper, rpc_id: i64, params: &Value, line: &str) -> Result<()> {
+    let (questions, lookup) = elicitation::read(params, line).context("a form the question card cannot draw")?;
+    let tool_use_id = params.get("toolCallId").and_then(Value::as_str).unwrap_or_default().to_string();
+    let request_id = rpc_request_id();
+    handles.pending.lock().expect("pending permissions mutex poisoned").insert(
+        request_id.clone(),
+        PendingRequest {
+            tool_use_id: tool_use_id.clone(),
+            tool_name: "question".to_string(),
+            input: lookup,
+            options: Default::default(),
+            reply: Reply::Rpc(rpc_id),
+        },
+    );
+    let event = mapper.synthesize(AgentEventPayload::QuestionsAsked {
+        request_id,
+        tool_use_id,
+        questions,
+    });
+    // Emitted, never logged: only the child that asked can answer.
+    handles.app.emit("agent_event", &event)?;
+    Ok(())
 }
 
 /// Checks a typed command speaks ACP and answers the agent to save, named as

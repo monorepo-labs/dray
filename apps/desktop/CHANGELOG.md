@@ -34,6 +34,78 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.50.0 · 2026-12-18 · notify
+
+### New
+
+- **Run any agent that speaks ACP, even your own.** Add one from the ACP
+  registry or as your own command, like omp, and give it tasks like any
+  other agent.
+  ![The logos of the 44 ACP agents Dray runs, from Amp, Cursor and Gemini CLI to OpenCode, Grok Build and fx](changelog/acp-agent-logos.png)
+  <!-- highlight: desktop · action: Open Agents settings → settings/accounts -->
+- **Plug in any sandbox provider.** A plugin brings a provider in beside
+  Boat, and tasks run on it the same way. Cubicle is the first.
+  ![Boat, Instabox, Agent37 and E2B, Cubicle plugged in, and an empty slot for yours](changelog/sandbox-plugins.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Browser profiles keep you signed in.** Select different profiles per
+  workspace.
+  ![Three browser profiles, each with its own face: Default for every task, Work for a space, Personal](changelog/browser-profiles.png)
+  <!-- highlight: desktop · action: Open Browser settings → settings/browser -->
+- **Hear your bot, see its messages on any screen you're on.** Turn on
+  Labs to hear bot replies read aloud and see them pop up as message
+  bubbles. Hold the island's key to talk, let go to send.
+  ![A bot's face with its replies beside it in blue message bubbles, and Hold to talk and Read aloud under them](changelog/island-labs.png)
+  <!-- highlight: desktop · action: Open Labs settings → settings/labs -->
+- **A task can ask you to sign in.** It shows a link to open, a device
+  code to copy, or a box to paste a code back into, instead of a secret
+  card you type "done" into. On Android too.
+- **A plugin marketplace.** Settings › Sandboxes lists plugins to install,
+  update and remove, and `dray plugin add <name>` installs one from the
+  command line.
+
+### Improved
+
+- Agents added through ACP list their own commands in the `/` menu, can
+  be forked, take a message mid-turn where the agent allows it, and ask
+  their questions and plan approvals on the question card.
+- The machine picker lists every machine for a GitHub project. Pick one
+  without the project and Dray clones it there when you send. On iPhone
+  and Android too.
+- iPhone lists every connected sandbox account in Settings and New task,
+  two on one provider included.
+- Dray Island on Linux and Windows gets Labs too: voice replies, message
+  bubbles and hold to talk. It draws bot faces as the Mac island does.
+- In a bot's row, + → Terminal lists the bot's open task tabs, so you can
+  open a terminal on any of them.
+- A bot whose `AGENTS.md` grows past its limit tidies it itself instead
+  of asking. Each change shows as a Learned row you can undo.
+- Screenshots and videos from a bot's task on another machine are copied
+  into the bot's chat, so they play at once and outlast the sandbox.
+- Videos in chat seek faster, and Linux recordings run at a steady 30 fps.
+- A sandbox base build that runs out of memory moves up a size and runs
+  the step again. A Rust project's base also compiles its tests, so a
+  task's first `cargo test` starts warm.
+
+### Fixed
+
+- Clicking a link in a terminal opens it in Dray's browser, with no
+  dialog. ⌘-click (Ctrl-click on Linux and Windows) opens your own browser.
+- A terminal for a bot's task runs on the task's machine, in its worktree,
+  not in the bot's folder.
+- A bot's task on another machine keeps reporting after that machine
+  comes back on a new address.
+- A bot's reply no longer goes missing from a turn opened by a subagent
+  reporting back.
+- Sandbox base builds longer than 30 minutes are no longer stopped
+  halfway.
+- A Boat sign-in stays up while it waits for your code. One that can't
+  finish says it expired and offers Start again.
+- Starting a task on Boat no longer fails after six minutes with "wrong
+  token".
+- A fresh Boat sandbox no longer comes up on a login screen.
+- Signing in an ACP agent run through a command like `node agent.js`
+  works from the terminal.
+
 ## 0.49.2 · 2026-12-16
 
 ### Fixed
