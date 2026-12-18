@@ -182,6 +182,8 @@ pub async fn start(sink: Sink) {
     vault::start().await;
     if vault::is_open() {
         opened().await;
+        // Asks held on a run whose keystore did not answer go ahead now.
+        tokio::spawn(async move { resume(&sink).await });
     } else {
         // Still plain until a passphrase is set or the vault unlocks; masked meanwhile.
         for (_, value) in read_legacy().await {
@@ -679,6 +681,9 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
         let request_id = unlock_card(&mut open, &chat, &names, app).await?;
         write_pending(open).await?;
         let mut waiting = read_waiting().await;
+        // Asked again while held: the latest ask stands, or each copy would
+        // be granted and prompt the agent once the vault opens.
+        drop_held(&mut waiting, &chat.session_id, &names);
         waiting.push(RequestSecret { name: names[0].clone(), more: names[1..].to_vec(), ..ask });
         write_waiting(&waiting).await?;
         let out = names.into_iter().map(|name| (request_id.clone(), SecretAsked { name, ..Default::default() })).collect();
@@ -827,23 +832,22 @@ pub async fn cancel(cancel: CancelSecret, app: &Sink) -> Result<Response> {
         .with_context(|| format!("no session {}", cancel.session_id))?;
     let _held = LOCK.lock().await;
     let mut waiting = read_waiting().await;
-    let mut dropped = false;
-    for ask in waiting.iter_mut().filter(|a| a.session_id == chat.session_id) {
-        let before = 1 + ask.more.len();
-        let mut names: Vec<String> = std::iter::once(ask.name.clone()).chain(ask.more.drain(..)).filter(|n| *n != name).collect();
-        dropped |= names.len() != before;
-        if names.is_empty() {
-            ask.name.clear();
-        } else {
-            ask.name = names.remove(0);
-            ask.more = names;
+    let dropped = drop_held(&mut waiting, &chat.session_id, std::slice::from_ref(&name));
+    let mut open = read_pending().await?;
+    if dropped {
+        write_waiting(&waiting).await?;
+        // The Unlock card goes with the last ask held behind it.
+        let unlock = open.iter().enumerate().find_map(|(at, e)| match &e.payload {
+            AgentEventPayload::VaultUnlockRequested { request_id, .. } if e.session_id == chat.session_id => Some((at, request_id.clone())),
+            _ => None,
+        });
+        if let Some((at, request_id)) = unlock.filter(|_| !waiting.iter().any(|a| a.session_id == chat.session_id)) {
+            let payload = closed(&request_id, &name, SecretOutcome::Withdrawn, None);
+            manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
+            open.remove(at);
+            write_pending(open.clone()).await?;
         }
     }
-    if dropped {
-        waiting.retain(|a| !a.name.is_empty());
-        write_waiting(&waiting).await?;
-    }
-    let mut open = read_pending().await?;
     let Some(at) = open.iter().position(|e| own_card(e, &chat.session_id, &name)) else {
         return Ok(Response::SecretCancelled { name, withdrawn: dropped });
     };
@@ -853,6 +857,24 @@ pub async fn cancel(cancel: CancelSecret, app: &Sink) -> Result<Response> {
     open.remove(at);
     write_pending(open).await?;
     Ok(Response::SecretCancelled { name, withdrawn: true })
+}
+
+/// Takes `names` out of `session_id`'s asks held behind the vault, dropping
+/// any ask left with none. Whether anything went.
+fn drop_held(waiting: &mut Vec<RequestSecret>, session_id: &str, names: &[String]) -> bool {
+    let mut dropped = false;
+    for ask in waiting.iter_mut().filter(|a| a.session_id == session_id) {
+        let before = 1 + ask.more.len();
+        let mut left: Vec<String> =
+            std::iter::once(std::mem::take(&mut ask.name)).chain(ask.more.drain(..)).filter(|n| !names.contains(n)).collect();
+        dropped |= left.len() != before;
+        if !left.is_empty() {
+            ask.name = left.remove(0);
+            ask.more = left;
+        }
+    }
+    waiting.retain(|a| !a.name.is_empty());
+    dropped
 }
 
 /// `session_id`'s own open card for `name`: never a card relayed into it.
@@ -2386,6 +2408,21 @@ mod tests {
 
     fn sign_in(code: Option<&str>, paste: bool) -> SignIn {
         SignIn { service: "GitHub".into(), code: code.map(Into::into), paste }
+    }
+
+    #[test]
+    fn asking_again_while_held_replaces_the_held_ask() {
+        let held = |session: &str, name: &str, more: &[&str]| RequestSecret {
+            session_id: session.into(),
+            name: name.into(),
+            more: more.iter().map(|m| m.to_string()).collect(),
+            ..Default::default()
+        };
+        let mut waiting = vec![held("s", "GH_TOKEN", &[]), held("s", "NPM_TOKEN", &["GH_TOKEN"]), held("other", "GH_TOKEN", &[])];
+        assert!(drop_held(&mut waiting, "s", &["GH_TOKEN".into()]));
+        let left: Vec<(&str, &str, usize)> = waiting.iter().map(|a| (a.session_id.as_str(), a.name.as_str(), a.more.len())).collect();
+        assert_eq!(left, [("s", "NPM_TOKEN", 0), ("other", "GH_TOKEN", 0)], "another chat's ask stays");
+        assert!(!drop_held(&mut waiting, "s", &["AWS_KEY".into()]));
     }
 
     #[test]
