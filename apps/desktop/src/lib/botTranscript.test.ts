@@ -212,10 +212,11 @@ describe("botItems", () => {
   });
 
   it("marks the reply Dray passes back to a bot that asked, and no other", () => {
+    const CHAT = "01a2bb00-0000-7000-8000-00000000c4a7";
     const asked = (botId: string, title: string, ask = true) =>
       ev({
-        type: "user_message", text: `[message from the Dray bot "${title}" (s1)]\n\nstatus?`, images: [], issues: [],
-        baseline: null, queued: false, from: { sessionId: "s1", title, machine: null, botId, ask: ask || undefined },
+        type: "user_message", text: `[message from the Dray bot "${title}" (${CHAT})]\n\nstatus?`, images: [], issues: [],
+        baseline: null, queued: false, from: { sessionId: CHAT, title, machine: null, botId, ask: ask || undefined },
         cwd: null, kickoff: false,
       } as unknown as AgentEventPayload);
     const items = botItems([
@@ -236,6 +237,12 @@ describe("botItems", () => {
       result("a", `Sent to bot "Keeper" (${ID}).`),
       said("Told Keeper"),
       done(),
+      // Or into the asker's chat by its id, which the server counts the same.
+      asked("b1", "Ops"),
+      call("b", `dray session send ${CHAT.slice(0, 8)} "green"`),
+      result("b", "sent"),
+      said("Told Ops"),
+      done(),
     ]);
     const replies = items.filter((i) => i.kind === "assistant");
     expect(replies.map((i) => [i.event.payload.type === "assistant_text" && i.event.payload.text, i.repliedTo])).toEqual([
@@ -244,6 +251,7 @@ describe("botItems", () => {
       ["Fine", undefined],
       ["Noted", undefined],
       ["Told Keeper", undefined],
+      ["Told Ops", undefined],
     ]);
   });
 

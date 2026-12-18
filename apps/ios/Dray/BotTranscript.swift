@@ -96,14 +96,14 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
     var starts = Set<String>()
     var sends: [String: [(target: String, bot: Bool)]] = [:]
     var review = false
-    // Asks this turn will answer, and where each landed: the server passes the turn's last reply back
-    // unless the bot wrote to the asker itself.
-    var asks: [(bot: AskingBot, at: Int)] = []
+    // Asks this turn will answer, where each landed and the asking chat's session: the server passes the
+    // turn's last reply back unless the bot wrote to the asker itself, by bot or into that chat by id.
+    var asks: [(bot: AskingBot, at: Int, chat: String)] = []
     for e in main {
         switch e.payload {
         case .userMessage(let text, let fromTitle, let fromId, _, let images, let kickoff, let fromBot, let replyTo, _, let ask):
             review = kickoff && text.hasPrefix("Review:")
-            if let fromBot, ask { asks.append((AskingBot(botId: fromBot, title: fromTitle ?? ""), items.count)) }
+            if let fromBot, ask { asks.append((AskingBot(botId: fromBot, title: fromTitle ?? ""), items.count, (fromId ?? "").lowercased())) }
             if let fromBot {
                 items.append(.botMessage(id: e.id, botId: fromBot, title: fromTitle ?? "",
                                          text: stripSender(text, title: fromTitle, id: fromId, bot: true), ts: e.ts))
@@ -168,6 +168,7 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
                     asks.removeAll { $0.bot.botId == botId || $0.bot.botId == s.target || $0.bot.title.lowercased() == s.target.lowercased() }
                     items.append(.botSent(id: key, name: s.target, botId: botId, ts: e.ts))
                 } else {
+                    asks.removeAll { $0.chat.hasPrefix(s.target.lowercased()) }
                     items.append(.sent(id: key, target: s.target, ts: e.ts))
                 }
             }

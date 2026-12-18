@@ -108,14 +108,15 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
     val starts = mutableSetOf<String>()
     val sends = mutableMapOf<String, List<SentTo>>()
     var review = false
-    // Asks this turn will answer, and where each landed: the server passes the turn's last reply back
-    // unless the bot wrote to the asker itself.
-    val asks = mutableListOf<Pair<AskingBot, Int>>()
+    // Asks this turn will answer, where each landed and the asking chat's session: the server passes the
+    // turn's last reply back unless the bot wrote to the asker itself, by bot or into that chat by id.
+    data class Ask(val bot: AskingBot, val at: Int, val chat: String)
+    val asks = mutableListOf<Ask>()
     for (e in main) {
         when (val p = e.payload) {
             is Payload.UserMessage -> {
                 review = p.kickoff && p.text.startsWith("Review:")
-                if (p.fromBot != null && p.fromAsk) asks += AskingBot(p.fromBot, p.fromTitle ?: "") to items.size
+                if (p.fromBot != null && p.fromAsk) asks += Ask(AskingBot(p.fromBot, p.fromTitle ?: ""), items.size, p.fromId.orEmpty().lowercase())
                 when {
                     p.fromBot != null -> items += BotItem.BotMessage(
                         e.id, p.fromBot, p.fromTitle ?: "", stripSender(p.text, p.fromTitle, p.fromId, bot = true), e.ts,
@@ -137,7 +138,7 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
                 // A review ends with its turn: a hand-back's turn logs no prompt (#2239).
                 review = false
                 val replyAt = items.indexOfLast { it is BotItem.Assistant }
-                val answered = asks.filter { it.second <= replyAt }.map { it.first }
+                val answered = asks.filter { it.at <= replyAt }.map { it.bot }
                 asks.clear()
                 if (!p.failed) {
                     if (answered.isNotEmpty()) items[replyAt] = (items[replyAt] as BotItem.Assistant).copy(repliedTo = answered)
@@ -167,9 +168,10 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
                     val key = "${p.callId}:$i"
                     if (s.bot) {
                         val botId = botIds.removeFirstOrNull()
-                        asks.removeAll { (a, _) -> a.botId == botId || a.botId == s.target || a.title.equals(s.target, ignoreCase = true) }
+                        asks.removeAll { it.bot.botId == botId || it.bot.botId == s.target || it.bot.title.equals(s.target, ignoreCase = true) }
                         items += BotItem.BotSent(key, s.target, botId, e.ts)
                     } else {
+                        asks.removeAll { it.chat.startsWith(s.target.lowercase()) }
                         items += BotItem.Sent(key, s.target, e.ts)
                     }
                 }

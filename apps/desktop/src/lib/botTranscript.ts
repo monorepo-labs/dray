@@ -358,14 +358,17 @@ export function botItems(events: readonly AgentEvent[]): BotItem[] {
   // that turn, since a hand-back's turn logs no prompt to end it (#2239).
   let review = false;
   // Asks this turn will answer, and where each landed: the server passes the
-  // turn's last reply back unless the bot wrote to the asker itself.
-  let asks: (AskingBot & { at: number })[] = [];
+  // turn's last reply back unless the bot wrote to the asker itself, by bot
+  // or into its chat by session id (`talk::answered`).
+  let asks: (AskingBot & { at: number; chat: string })[] = [];
   for (const event of events) {
     if (event.subagent) continue;
     const p = event.payload;
     if (p.type === "user_message") {
       review = !!p.kickoff && p.text.startsWith(REVIEW);
-      if (p.from?.botId && p.from.ask) asks.push({ botId: p.from.botId, title: p.from.title, at: items.length });
+      if (p.from?.botId && p.from.ask) {
+        asks.push({ botId: p.from.botId, title: p.from.title, at: items.length, chat: p.from.sessionId.toLowerCase() });
+      }
       // A task's report-back is the bot's input, not the reader's: the bot's
       // reply carries what it said, so the chat names who wrote and folds the rest.
       if (p.from?.botId) items.push({ kind: "botMessage", event, botId: p.from.botId, title: p.from.title });
@@ -432,6 +435,7 @@ export function botItems(events: readonly AgentEvent[]): BotItem[] {
           asks = asks.filter((a) => a.botId !== botId && a.botId !== target && a.title.toLowerCase() !== to);
           items.push({ kind: "botSent", key, bot: target, botId, text, ts: event.ts });
         } else {
+          asks = asks.filter((a) => !a.chat.startsWith(target.toLowerCase()));
           items.push({ kind: "sent", key, target, text, ts: event.ts });
         }
       });
