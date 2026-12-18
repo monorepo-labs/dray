@@ -109,7 +109,7 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
     let picked = pick(projects, roots.clone(), known_for(onto).await?).await?;
     let mut manifest = Manifest { format: FORMAT, projects: Vec::new(), sessions: Vec::new() };
     let mut files: Vec<(String, PathBuf)> = Vec::new();
-    for (project, found, _) in picked {
+    for (project, found) in picked {
         if !manifest.projects.iter().any(|p| p.path == project) {
             let remote = origin(Path::new(&project)).await;
             manifest.projects.push(PackedProject { name: basename_of(&project), path: project.clone(), remote });
@@ -271,9 +271,8 @@ async fn place_all(manifest: Manifest, staging: &Path, sink: &crate::sink::Sink)
         let root = s.agent.root(&roots);
         match put(&s, index, staging, root, &cwd) {
             Ok(path) => {
-                let worktree = super::place(&cwd).and_then(|(_, wt)| wt);
                 let modified = SystemTime::UNIX_EPOCH + Duration::from_millis(s.modified);
-                picked.push((project.clone(), Found { harness, id: s.id, path, cwd, modified }, worktree));
+                picked.push((project.clone(), Found { harness, id: s.id, path, cwd, modified }));
             }
             Err(e) => eprintln!("[import] could not place {}: {e:#}", s.id),
         }

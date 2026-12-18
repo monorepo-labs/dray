@@ -278,45 +278,38 @@ pub async fn import_known() -> Result<Known, Fail> {
 
 /// [`group`], less what an earlier import brought: those still count toward
 /// the newest 20, so an import never reaches past them to older sessions.
-fn offered(found: Vec<Found>, known: &Known) -> BTreeMap<String, Vec<(Found, Option<String>)>> {
+fn offered(found: Vec<Found>, known: &Known) -> BTreeMap<String, Vec<Found>> {
     let mut groups = group(found);
     for sessions in groups.values_mut() {
-        sessions.retain(|(f, _)| !known.imported.contains(&f.id));
+        sessions.retain(|f| !known.imported.contains(&f.id));
     }
     groups.retain(|_, sessions| !sessions.is_empty());
     groups
 }
 
-/// Where a session's cwd puts it: its project, and the worktree inside it
-/// where `claude -w` made one. None for a folder gone from disk, which no
-/// resume could run in.
-fn place(cwd: &str) -> Option<(String, Option<String>)> {
+/// The project a session's cwd belongs to, a worktree's being its repo. None
+/// for a folder gone from disk, which no resume could run in.
+fn place(cwd: &str) -> Option<String> {
     let cwd = dunce::canonicalize(cwd).ok()?;
     if !cwd.is_dir() {
         return None;
     }
     let cwd = cwd.to_string_lossy().into_owned();
-    match crate::store::worktree_root_of(&cwd) {
-        Some(root) => {
-            let name = cwd[root.len()..].rsplit(['/', '\\']).next().map(str::to_string);
-            Some((root.to_string(), name))
-        }
-        None => Some((cwd, None)),
-    }
+    Some(crate::store::worktree_root_of(&cwd).map(str::to_string).unwrap_or(cwd))
 }
 
 /// The newest [`PER_AGENT`] per agent per project, keyed by project.
-fn group(found: Vec<Found>) -> BTreeMap<String, Vec<(Found, Option<String>)>> {
-    let mut groups: BTreeMap<String, Vec<(Found, Option<String>)>> = BTreeMap::new();
+fn group(found: Vec<Found>) -> BTreeMap<String, Vec<Found>> {
+    let mut groups: BTreeMap<String, Vec<Found>> = BTreeMap::new();
     let mut counts: std::collections::HashMap<(String, Harness), usize> = Default::default();
     for f in found {
-        let Some((project, worktree)) = place(&f.cwd) else { continue };
+        let Some(project) = place(&f.cwd) else { continue };
         let count = counts.entry((project.clone(), f.harness)).or_default();
         if *count >= PER_AGENT {
             continue;
         }
         *count += 1;
-        groups.entry(project).or_default().push((f, worktree));
+        groups.entry(project).or_default().push(f);
     }
     groups
 }
@@ -366,9 +359,9 @@ pub async fn import_scan(onto: Option<Known>) -> Result<Vec<ImportProject>, Fail
     let mut projects: Vec<(SystemTime, ImportProject)> = groups
         .into_iter()
         .map(|(path, sessions)| {
-            let newest = sessions.iter().map(|(f, _)| f.modified).max().unwrap_or(SystemTime::UNIX_EPOCH);
+            let newest = sessions.iter().map(|f| f.modified).max().unwrap_or(SystemTime::UNIX_EPOCH);
             let mut counts: Vec<ImportCount> = Vec::new();
-            for (f, _) in &sessions {
+            for f in &sessions {
                 match counts.iter_mut().find(|c| c.harness == f.harness) {
                     Some(c) => c.count += 1,
                     None => counts.push(ImportCount { harness: f.harness, count: 1 }),
@@ -399,8 +392,8 @@ pub async fn import_sessions(projects: Vec<String>, sink: crate::sink::Sink) -> 
 /// One import at a time, so two cannot both pass the check for an id.
 static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A session to import: its project, itself, and its worktree's name.
-type Picked = (String, Found, Option<String>);
+/// A session to import and the project it lands in.
+type Picked = (String, Found);
 
 /// What [`import_scan`] offers in `projects`, newest first.
 async fn pick(projects: Vec<String>, roots: Roots, known: Known) -> Result<Vec<Picked>> {
@@ -409,7 +402,7 @@ async fn pick(projects: Vec<String>, roots: Roots, known: Known) -> Result<Vec<P
         let mut picked: Vec<Picked> = offered(scan_all(&roots, &known), &known)
             .into_iter()
             .filter(|(path, _)| wanted.contains(path))
-            .flat_map(|(path, sessions)| sessions.into_iter().map(move |(f, wt)| (path.clone(), f, wt)))
+            .flat_map(|(path, sessions)| sessions.into_iter().map(move |f| (path.clone(), f)))
             .collect();
         picked.sort_by(|a, b| b.1.modified.cmp(&a.1.modified));
         picked
@@ -430,7 +423,7 @@ async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, 
     let now = chrono::Utc::now();
     let mut items = Vec::new();
     let mut projects_seen = Vec::new();
-    for (rank, (project, found, _)) in picked.into_iter().enumerate() {
+    for (rank, (project, found)) in picked.into_iter().enumerate() {
         let path = found.path.clone();
         let converted = match tokio::task::spawn_blocking(move || convert(&found).map(|c| (found, c))).await {
             Ok(Ok(pair)) => pair,

@@ -194,9 +194,9 @@ fn only_the_newest_twenty_per_agent_per_project_are_kept() {
     let groups = group(all);
     assert_eq!(groups.len(), 1, "a folder gone from disk is no project");
     let sessions = &groups[&project];
-    assert_eq!(sessions.iter().filter(|(f, _)| f.harness == Harness::ClaudeCode).count(), 20);
-    assert_eq!(sessions.iter().filter(|(f, _)| f.harness == Harness::Codex).count(), 3);
-    assert!(sessions.iter().all(|(f, _)| f.id != "ClaudeCode-24"), "the oldest are left");
+    assert_eq!(sessions.iter().filter(|f| f.harness == Harness::ClaudeCode).count(), 20);
+    assert_eq!(sessions.iter().filter(|f| f.harness == Harness::Codex).count(), 3);
+    assert!(sessions.iter().all(|f| f.id != "ClaudeCode-24"), "the oldest are left");
 }
 
 #[test]
@@ -204,9 +204,7 @@ fn a_claude_worktree_session_lands_under_its_repo() {
     let s = Scratch::new();
     let tree = s.0.join(".claude").join("worktrees").join("calm-owl");
     std::fs::create_dir_all(&tree).unwrap();
-    let (project, worktree) = place(&tree.to_string_lossy()).unwrap();
-    assert_eq!(project, s.0.to_string_lossy());
-    assert_eq!(worktree.as_deref(), Some("calm-owl"));
+    assert_eq!(place(&tree.to_string_lossy()).unwrap(), s.0.to_string_lossy());
 }
 
 #[test]
