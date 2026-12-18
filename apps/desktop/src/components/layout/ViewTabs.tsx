@@ -347,14 +347,12 @@ export default function ViewTabs({
   // The session's own terminal runs on its machine; a home one on this
   // desktop's, or on the task's server where that is another machine.
   const rowServer = serverOfSession(sessionId);
-  // A bot's task lit in its row is what + opens a terminal for: its own folder
-  // on its own machine, which may be one only the bot's server reaches.
-  const litTask = tasks?.lit ? tasks.items.find((t) => t.sessionId === tasks.lit) : undefined;
-  const termServer = litTask?.machine ?? rowServer;
   const terminalOpened = useRef(false);
   // Every pick is a new shell, numbered after the row's others on that machine.
-  const addTerminal = (server: ServerId, home: boolean) => {
-    const tab = newTerminal(sessionId, server, home, litTask?.sessionId);
+  // `task`: a bot's task open in its row, whose own folder and machine it is,
+  // which may be a machine only the bot's server reaches.
+  const addTerminal = (server: ServerId, home: boolean, task?: string) => {
+    const tab = newTerminal(sessionId, server, home, task);
     terminalOpened.current = true;
     openTerminal(sessionId, tab);
     onChange("terminal");
@@ -874,7 +872,7 @@ export default function ViewTabs({
     if (blank === null) return;
     let key: TabKey | null = null;
     if (kind === "terminal") {
-      key = addTerminal(termServer, false).key;
+      key = addTerminal(rowServer, false).key;
     } else if (picks) {
       const id = picks.onAdd(kind);
       if (!id) return;
@@ -937,12 +935,14 @@ export default function ViewTabs({
   ].filter((o) => !!o);
   // A terminal in the task's own folder on its own machine. Its row also
   // opens one at home on any other machine this desktop reaches, which the
-  // task's own machine may not.
-  const elsewhere = machines.filter((m) => m !== termServer);
-  const terminalItem = termServer === LOCAL ? "Terminal" : `Terminal on ${serverName(termServer)}`;
+  // task's own machine may not, and, in a bot's row, one for each task tab
+  // open there, whichever tab is in front.
+  const elsewhere = machines.filter((m) => m !== rowServer);
+  const taskTerminals = tasks?.items ?? [];
+  const terminalItem = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
   const [plusOpen, setPlusOpen] = useState(false);
   const openOwnTerminal = () => {
-    addTerminal(termServer, false);
+    addTerminal(rowServer, false);
     setPlusOpen(false);
   };
   const plusClass =
@@ -1036,7 +1036,7 @@ export default function ViewTabs({
               {o.label}
             </DropdownMenuItem>
           ))}
-          {elsewhere.length > 0 ? (
+          {elsewhere.length > 0 || taskTerminals.length > 0 ? (
             <DropdownMenuSub>
               {/* A button as well: a click or Enter opens the task's own
                   terminal, hover or → the other machines. */}
@@ -1055,11 +1055,26 @@ export default function ViewTabs({
                 {terminalItem}
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-40">
-                <DropdownMenuItem onSelect={() => addTerminal(termServer, false)}>
+                <DropdownMenuItem onSelect={() => addTerminal(rowServer, false)}>
                   <Server className="size-3.5 shrink-0 text-muted-foreground" />
-                  {machineLabel(termServer)}
+                  {machineLabel(rowServer)}
                   <span className="ml-auto pl-4 text-muted-foreground">Default</span>
                 </DropdownMenuItem>
+                {taskTerminals.map((task) => (
+                  <DropdownMenuItem
+                    key={`task:${task.sessionId}`}
+                    onSelect={() => addTerminal(task.machine, false, task.sessionId)}
+                  >
+                    <span className="shrink-0">Terminal on</span>
+                    <BotAvatar
+                      seed={task.sessionId}
+                      avatar={seededAvatar(task.sessionId)}
+                      className="block size-4 shrink-0"
+                    />
+                    <span className="max-w-32 truncate">{task.title}</span>
+                    <span className="ml-auto shrink-0 pl-4 text-muted-foreground">{machineLabel(task.machine)}</span>
+                  </DropdownMenuItem>
+                ))}
                 {elsewhere.map((server) => (
                   <DropdownMenuItem key={server} onSelect={() => addTerminal(server, true)}>
                     <Server className="size-3.5 shrink-0 text-muted-foreground" />
@@ -1069,7 +1084,7 @@ export default function ViewTabs({
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           ) : (
-            <DropdownMenuItem onSelect={() => addTerminal(termServer, false)}>
+            <DropdownMenuItem onSelect={() => addTerminal(rowServer, false)}>
               {TERMINAL}
               {terminalItem}
             </DropdownMenuItem>
