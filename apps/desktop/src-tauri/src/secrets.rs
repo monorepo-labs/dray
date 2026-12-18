@@ -976,7 +976,15 @@ async fn relayed_delivery_key(task: &crate::events::SecretTask) -> Result<String
         .find(|m| m.id == task.machine_id)
         .ok_or_else(|| anyhow::anyhow!("{} is no longer one of this machine's machines", task.machine))?;
     let args = serde_json::json!({ "sessionId": task.session_id, "requestId": task.request_id });
-    let key = crate::machines::call_private(saved, "secret_delivery_key", args).await.map_err(|e| {
+    // A stopped sandbox is woken as a pasted value's delivery wakes it: the
+    // key is minted on that machine, so nothing goes ahead without it.
+    let key = match crate::machines::call_private(saved, "secret_delivery_key", args.clone()).await {
+        Err(_) if crate::byo_boat::wake_if_stopped(saved).await => {
+            crate::machines::call_private(saved, "secret_delivery_key", args).await
+        }
+        answer => answer,
+    };
+    let key = key.map_err(|e| {
         let e = if e.contains("unknown command") { format!("{} needs updating to take a secret from another machine", task.machine) } else { e };
         anyhow::anyhow!(e)
     })?;
