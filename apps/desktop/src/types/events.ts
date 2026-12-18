@@ -1434,7 +1434,7 @@ path: string | null, };
  *
  * [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
  */
-export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
+export type Harness = "claude_code" | "codex" | "pi" | "omp" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
 

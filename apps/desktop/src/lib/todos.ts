@@ -9,14 +9,37 @@ export type Todo = {
 };
 
 /// Whether a call is a task list write at all. Claude Code's `TodoWrite`,
-/// grok's `todo_write` and OpenCode's `todowrite` are one tool, three spellings.
+/// grok's `todo_write`, OpenCode's `todowrite` and omp's `todo` are one tool,
+/// four spellings.
 ///
 /// Asked separately from reading the list, because a *merge* update carries no
 /// item text at all — so "is this a todo call" and "does this call draw a
 /// checklist" are two questions, and the row's arguments have to be dropped on
 /// the first rather than the second or a merge expands onto its own JSON.
 export function isTodoCall(toolName: string): boolean {
-  return toolName === "TodoWrite" || toolName === "todo_write" || toolName === "todowrite";
+  return toolName === "TodoWrite" || toolName === "todo_write" || toolName === "todowrite" || toolName === "todo";
+}
+
+/// The list omp's `todo` answers with, whole, in phases.
+///
+/// omp's arguments are edits (`{op: "done", task}`), not the list, so the list
+/// is read off the result's `details.phases` instead, which is every phase's
+/// tasks after the edit. An abandoned task is dropped: it is neither work left
+/// nor work done.
+function phased(structured: unknown): Todo[] | null {
+  const details = (structured as { details?: { phases?: unknown } } | null | undefined)?.details;
+  if (!details || !Array.isArray(details.phases)) return null;
+  const list = details.phases.flatMap((phase: unknown): Todo[] => {
+    const tasks = (phase as { tasks?: unknown } | null)?.tasks;
+    if (!Array.isArray(tasks)) return [];
+    return tasks.flatMap((raw: unknown): Todo[] => {
+      const task = raw as { content?: unknown; status?: unknown } | null;
+      if (!task || typeof task.content !== "string" || !task.content || task.status === "abandoned") return [];
+      const status = task.status === "completed" || task.status === "in_progress" ? task.status : "pending";
+      return [{ content: task.content, status }];
+    });
+  });
+  return list.length > 0 ? list : null;
 }
 
 type Written = { merge: boolean; items: { id?: string; content?: string; status: Todo["status"] }[] };
@@ -48,9 +71,10 @@ function written(input: unknown): Written | null {
 /// This is the *row's* reading, so it answers for a call in isolation: a merge
 /// update naming ids and statuses and no text has nothing to draw, and says so
 /// rather than inventing rows. The panel reads the whole log instead — see
-/// `currentTodos`.
-export function todoList(toolName: string, input: unknown): Todo[] | null {
+/// `currentTodos`. `structured` is the call's result, where omp's list is.
+export function todoList(toolName: string, input: unknown, structured?: unknown): Todo[] | null {
   if (!isTodoCall(toolName)) return null;
+  if (toolName === "todo") return phased(structured);
   const call = written(input);
   if (!call) return null;
 
@@ -128,6 +152,8 @@ export function startsNewList(previous: Todo[] | null, next: Todo[]): boolean {
 /// actually did, which is worth as much as the list of what is left.
 export function currentTodos(events: AgentEvent[]): Todo[] | null {
   let list: Todo[] | null = null;
+  // omp's `todo` calls, whose list arrives with their result.
+  const phasedCalls = new Set<string>();
   for (const event of events) {
     // A child runs its own context and keeps its own list, so folding its
     // writes in here lets a subagent replace what the conversation is tracking
@@ -135,8 +161,16 @@ export function currentTodos(events: AgentEvent[]): Todo[] | null {
     // somebody else's work. `subagent` is `null` for the main thread.
     if (event.subagent) continue;
     const payload = event.payload;
+    if (payload.type === "tool_call_completed" && phasedCalls.has(payload.callId)) {
+      list = phased(payload.result.structured) ?? list;
+      continue;
+    }
     if (payload.type !== "tool_call_started") continue;
     if (!isTodoCall(payload.name)) continue;
+    if (payload.name === "todo") {
+      phasedCalls.add(payload.callId);
+      continue;
+    }
     const call = written(payload.input);
     if (call) list = fold(list, call);
   }

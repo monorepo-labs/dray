@@ -51,11 +51,11 @@ fn has_tool(name: &str) -> bool {
 }
 
 /// Whether curl has to be installed before this agent's installer can run:
-/// pi's and OpenCode's fetch with curl inside, and the rest fall back to wget,
+/// pi's, omp's and OpenCode's fetch with curl inside, and the rest fall back to wget,
 /// so they need it only where wget is missing too.
 #[cfg(target_os = "linux")]
 fn needs_curl(harness: Harness) -> bool {
-    !has_tool("curl") && (matches!(harness, Harness::Pi | Harness::OpenCode) || !has_tool("wget"))
+    !has_tool("curl") && (matches!(harness, Harness::Pi | Harness::Omp | Harness::OpenCode) || !has_tool("wget"))
 }
 
 /// `script` fetched with wget where there is no curl: fresh Ubuntu desktops
@@ -367,6 +367,7 @@ fn update_args(harness: Harness) -> &'static [&'static str] {
         Harness::ClaudeCode => &["update"],
         Harness::Codex => &["update"],
         Harness::Pi => &["update", "--self"],
+        Harness::Omp => &["update"],
         Harness::Fx => &["upgrade"],
         Harness::Grok => &["update"],
         Harness::OpenCode => &["upgrade"],
@@ -444,6 +445,8 @@ async fn versions(harness: Harness, bin: &std::path::Path) -> Option<(String, St
         }
         Harness::Codex => json_version("https://registry.npmjs.org/@openai/codex/latest").await?,
         Harness::Pi => json_version("https://pi.dev/api/latest-version").await?,
+        // omp's installer and `omp update` both follow this package.
+        Harness::Omp => json_version("https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/latest").await?,
         Harness::Fx => get("https://releases.fx.sh/latest.txt").await?,
         // `opencode-ai` is OpenCode 1 alone; 2 ships as `@opencode/cli`. Read
         // off the one running, so 2 is never told to "update" to 1.19.

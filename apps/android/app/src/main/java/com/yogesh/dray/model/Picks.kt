@@ -45,14 +45,14 @@ data class CloneProgress(val slug: String, val line: String = "")
 object Picks {
     /** `DEFAULT_MODEL_FOR`. Empty is "let the harness decide". */
     val defaultModel = mapOf(
-        "claude_code" to "opus", "codex" to "gpt-6.2-sol", "pi" to "", "fx" to "", "grok" to "grok-4.7",
+        "claude_code" to "opus", "codex" to "gpt-6.2-sol", "pi" to "", "omp" to "", "fx" to "", "grok" to "grok-4.7",
         "opencode" to "", "antigravity" to "gemini-4-hydrogen",
     )
     /** Whether the agent runs a default of its own with no model named, so Default is a choice: an added agent always does, as on the desktop. */
     fun offersDefault(harness: String): Boolean = defaultModel[harness] == "" || harness.startsWith("acp:")
     const val DEFAULT_EFFORT = "high"
     val agentLabels = mapOf(
-        "claude_code" to "Claude Code", "codex" to "Codex", "pi" to "pi", "fx" to "fx", "grok" to "Grok",
+        "claude_code" to "Claude Code", "codex" to "Codex", "pi" to "pi", "omp" to "omp", "fx" to "fx", "grok" to "Grok",
         "opencode" to "OpenCode", "antigravity" to "Antigravity",
     )
     /** An agent added on the server (`acp:<id>`) is named by its id here; the server's own label rides `agent_availability`. */
@@ -64,6 +64,7 @@ object Picks {
     private val honoured = mapOf(
         "codex" to listOf("bypassPermissions", "manual", "auto"),
         "pi" to emptyList(),
+        "omp" to listOf("manual", "auto", "plan", "bypassPermissions"),
         "fx" to listOf("manual", "auto", "bypassPermissions"),
         "grok" to listOf("manual", "auto", "bypassPermissions"),
         "opencode" to listOf("manual", "auto", "plan", "bypassPermissions"),
@@ -108,7 +109,7 @@ object Picks {
     /** What each harness carries onto a prompt sent while a turn runs; `send_msg`'s gate states it too. */
     private val live = mapOf(
         "claude_code" to setOf("model", "stance", "fast"), "grok" to setOf("model", "effort", "fast"),
-        "pi" to setOf("model", "effort"), "fx" to setOf("model", "effort", "stance", "fast"), "codex" to emptySet(),
+        "pi" to setOf("model", "effort"), "omp" to setOf("model", "effort"), "fx" to setOf("model", "effort", "stance", "fast"), "codex" to emptySet(),
         "opencode" to setOf("model", "effort"), "antigravity" to setOf("model", "effort"),
     )
 

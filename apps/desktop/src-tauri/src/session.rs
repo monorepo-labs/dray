@@ -310,6 +310,7 @@ pub struct SendOutcome {
 pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Model>> {
     Ok(match harness {
         Harness::Pi => crate::harness::pi::models::find(model).await,
+        Harness::Omp => crate::harness::omp::models::find(model).await,
         Harness::Fx => crate::harness::fx::models::find(model).await,
         Harness::Grok => crate::harness::grok::models::find(model).await,
         Harness::OpenCode => crate::harness::opencode::models::find(model).await,
@@ -339,7 +340,7 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
     let spec = model_spec(harness, model).await?;
     let runnable = match harness {
         Harness::Codex | Harness::Acp(_) => spec.is_some(),
-        Harness::Pi => spec.is_some() || runs_on(model, harness),
+        Harness::Pi | Harness::Omp => spec.is_some() || runs_on(model, harness),
         _ => runs_on(model, harness),
     };
     if !model.is_unset() && !runnable {
@@ -2228,7 +2229,7 @@ impl SessionManager {
             let applied = !turn_in_flight
                 || matches!(
                     s.harness,
-                    Harness::ClaudeCode | Harness::Grok | Harness::Pi | Harness::OpenCode | Harness::Antigravity
+                    Harness::ClaudeCode | Harness::Grok | Harness::Pi | Harness::Omp | Harness::OpenCode | Harness::Antigravity
                 );
             if applied {
                 apply_live_controls(s, session_id, &model, model_spec.as_ref(), effort, permission_mode, fast, app)
@@ -2615,6 +2616,10 @@ impl SessionManager {
         // CLI and has no transcript of its own here.
         if parent.harness == Harness::Pi {
             crate::store::copy_pi_session_file(session_id, fork_id).await?;
+        }
+        // omp's the same way, its session being a directory keyed by the id.
+        if parent.harness == Harness::Omp {
+            crate::store::copy_omp_session(session_id, fork_id).await?;
         }
 
         // fx's copy is made here, like pi's, since `session recover` needs no
@@ -3076,6 +3081,9 @@ async fn sweep_deleted(session_id: &str, item: Option<SessionIndexItem>) {
     if let Err(e) = crate::store::delete_pi_session_file(session_id).await {
         eprintln!("could not delete pi's session file for {session_id}: {e}");
     }
+    if let Err(e) = crate::store::delete_omp_session(session_id).await {
+        eprintln!("could not delete omp's session for {session_id}: {e}");
+    }
 }
 
 impl SessionManager {
@@ -3402,6 +3410,17 @@ impl Session {
                     app,
                 )
                 .await
+            }
+            Harness::Omp => {
+                // pi's two refusals, for pi's reasons: no `-w`, and a fork is
+                // the copied session directory.
+                if worktree_name.is_some() {
+                    bail!("omp cannot create a worktree — it has to be made first");
+                }
+                if fork_from.is_some() {
+                    bail!("an omp fork is the copied session — there is nothing to resume from");
+                }
+                crate::harness::omp::init(session_id, model, effort, permission_mode, cwd, session_cwd, app).await
             }
             Harness::Fx => {
                 // Same two refusals as pi's, for the same reasons: fx has no

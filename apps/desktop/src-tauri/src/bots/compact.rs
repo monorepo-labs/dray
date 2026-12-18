@@ -62,6 +62,7 @@ pub fn compacts(harness: Harness) -> bool {
         Harness::ClaudeCode
             | Harness::Codex
             | Harness::Pi
+            | Harness::Omp
             | Harness::Grok
             | Harness::OpenCode
             | Harness::Fx

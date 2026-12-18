@@ -325,7 +325,7 @@ async fn one(harness: Harness, cwd: &str) -> AgentAccounts {
         installed,
         accounts,
         providers: providers_of(harness),
-        provider_freeform: harness == Harness::Pi,
+        provider_freeform: matches!(harness, Harness::Pi | Harness::Omp),
         login_hint: harness.login_hint().map(str::to_string),
         error,
     }
@@ -355,10 +355,12 @@ pub fn providers_of(harness: Harness) -> Vec<ProviderChoice> {
             .collect(),
         // One credential, so there is nothing to pick between. OpenCode serves
         // dozens of providers and its own login asks which.
+        // omp's own login lists its hundred-odd providers and asks.
         Harness::ClaudeCode
         | Harness::Codex
         | Harness::Grok
         | Harness::OpenCode
+        | Harness::Omp
         | Harness::Antigravity
         | Harness::Acp(_)
         | Harness::Other(_) => Vec::new(),
@@ -527,6 +529,19 @@ fn options(harness: Harness, provider: Option<&str>, headless: bool) -> Vec<Auth
         // agy has no login subcommand: run bare, it signs in before anything
         // else. Over SSH it prints a link and takes the code back.
         Harness::Antigravity => vec![option("oauth", "Google account", Some("agy"), None)],
+        // `omp login` asks for the provider where none is named, and takes a
+        // key or opens a sign-in by what that provider wants. A pasted key
+        // goes in through `omp auth import`, for a provider the reader names.
+        Harness::Omp => {
+            let command = match provider.filter(|provider| plausible_provider(provider)) {
+                Some(provider) => format!("omp login {provider}"),
+                None => "omp login".to_string(),
+            };
+            vec![
+                option("oauth", "Sign in", Some(&command), Some("omp asks for a key or opens a sign-in.")),
+                option("api_key", "API key", None, None),
+            ]
+        }
         Harness::Acp(_) | Harness::Other(_) => Vec::new(),
     }
 }
@@ -536,6 +551,7 @@ async fn probe(harness: Harness, cwd: &str) -> anyhow::Result<Vec<Account>> {
         Harness::ClaudeCode => claude(cwd).await,
         Harness::Codex => codex(cwd).await,
         Harness::Pi => pi(cwd).await,
+        Harness::Omp => crate::harness::omp::accounts::rows().await,
         Harness::Fx => fx(cwd).await,
         Harness::Grok => grok().await,
         Harness::OpenCode => opencode().await,
@@ -1188,6 +1204,10 @@ pub async fn add_agent_account(
             crate::harness::opencode::models::forget();
             Ok(())
         }
+        Harness::Omp => {
+            let provider = provider.ok_or("Name the provider first.")?;
+            crate::harness::omp::accounts::set_key(&provider, &key).await.map_err(|err| format!("{err:#}"))
+        }
         _ => Err(format!("{} cannot take a key here.", harness.label())),
     }
 }
@@ -1792,6 +1812,14 @@ pub async fn sign_out_agent(harness: Harness, provider: Option<String>) -> Resul
             return Ok(());
         }
         Harness::OpenCode => return Err("Sign out in a terminal: opencode auth logout".to_string()),
+        // Over omp's RPC, since its store is an encrypted database.
+        Harness::Omp => {
+            let provider = provider.as_deref().ok_or("Which provider?")?;
+            if !plausible_provider(provider) {
+                return Err(format!("{provider} is not a provider name."));
+            }
+            return crate::harness::omp::accounts::sign_out(provider).await.map_err(|err| format!("{err:#}"));
+        }
         // `/logout` lives inside agy's own TUI alone; `can_sign_out` is false.
         Harness::Antigravity => return Err("Sign out in a terminal: run agy and type /logout".to_string()),
         Harness::Acp(_) => return Err("Sign out with the agent's own CLI.".to_string()),
@@ -2413,7 +2441,7 @@ mod tests {
                 // or the field is drawn over a route that ends in a refusal.
                 if options.iter().any(|o| o.needs_key) {
                     assert!(
-                        matches!(harness, Harness::ClaudeCode | Harness::Codex | Harness::Pi),
+                        matches!(harness, Harness::ClaudeCode | Harness::Codex | Harness::Pi | Harness::Omp),
                         "{} offers a key field it cannot honour",
                         harness.label()
                     );

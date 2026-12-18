@@ -70,7 +70,7 @@ const STATE_LABELS: Record<AccountState, string> = {
 /// could sign into from the row in front of them. pi publishes no provider list
 /// at all, which is what leaves a name only the reader can supply; OpenCode
 /// lists hundreds, and only the signed-in ones are rows.
-const MULTI_ACCOUNT: Harness[] = ["pi", "opencode"];
+const MULTI_ACCOUNT: Harness[] = ["pi", "omp", "opencode"];
 
 /// The picker row that swaps the list for a text field. Not a provider id, and
 /// it never reaches Rust: `effectiveProvider` resolves it to whatever was typed.

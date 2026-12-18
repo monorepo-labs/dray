@@ -105,7 +105,7 @@ export const harnessOfSignIn = (agent: SignInAgent): Harness | null =>
   agent === "gh" ? null : agent === "claude" ? "claude_code" : agent;
 
 /// The sign-in an agent is signed in through.
-export const signInOf = (harness: BuiltinHarness): Exclude<SignInAgent, "gh"> => (harness === "claude_code" ? "claude" : harness);
+export const signInOf = (harness: Exclude<BuiltinHarness, "omp">): Exclude<SignInAgent, "gh"> => (harness === "claude_code" ? "claude" : harness);
 
 /// A sign-in's name: its agent's own, as the picker has it.
 export const signInLabel = (agent: SignInAgent): string => {

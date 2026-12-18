@@ -52,13 +52,37 @@ pub const BLOCKING: [&str; 4] = ["select", "confirm", "input", "editor"];
 /// stated. Getting it wrong is quiet in both directions: a blocking method
 /// treated as an announcement hangs the turn, and an announcement treated as
 /// blocking answers a question nobody asked.
-pub const ANNOUNCEMENTS: [&str; 5] = [
+pub const ANNOUNCEMENTS: [&str; 6] = [
     "notify",
     "setStatus",
     "setWidget",
     "setTitle",
     "set_editor_text",
+    // omp's, sent by a host-issued `login`, which Dray never issues.
+    "open_url",
 ];
+
+/// omp's one blocking method pi lacks: the `ask` tool's whole HTML form,
+/// drawn as the question card by [`crate::harness::omp::form`].
+const FORM: &str = "form";
+
+/// omp's way of taking a dialog back: it timed out, or the run that raised
+/// it was aborted. A later answer to it is ignored.
+const TAKEN_BACK: &str = "cancel";
+
+/// The dialog a `cancel` line takes back, where this is one.
+pub fn taken_back(event: &PiEvent) -> Option<&str> {
+    match event {
+        PiEvent::ExtensionUiRequest { method, target_id, .. } if method == TAKEN_BACK => target_id.as_deref(),
+        _ => None,
+    }
+}
+
+/// Whether the read loop owes this line nothing: an announcement, or omp
+/// taking a dialog back, which [`taken_back`] reads.
+pub fn needs_no_answer(method: &str) -> bool {
+    ANNOUNCEMENTS.contains(&method) || method == TAKEN_BACK
+}
 
 /// pi's own wording for a yes/no. `confirm` carries no labels on the wire — it
 /// resolves to a boolean — so these are Dray's, and they are what maps back.
@@ -78,10 +102,27 @@ pub fn for_request(event: &PiEvent) -> Option<(String, PendingRequest, Vec<Quest
         title,
         message,
         options,
+        tool_call_id,
+        html,
+        ..
     } = event
     else {
         return None;
     };
+
+    if method == FORM {
+        let fields = crate::harness::omp::form::parse(html.as_deref()?)?;
+        let pending = PendingRequest {
+            // No call id rides the form, and it arrives before the `ask`
+            // call's own start line, so the card stands on its own.
+            tool_use_id: id.clone(),
+            tool_name: method.clone(),
+            input: serde_json::to_value(&fields).ok()?,
+            options: HashMap::new(),
+            reply: Reply::PiDialog(method.clone()),
+        };
+        return Some((id.clone(), pending, crate::harness::omp::form::questions(&fields)));
+    }
 
     if !BLOCKING.contains(&method.as_str()) {
         return None;
@@ -140,8 +181,9 @@ pub fn for_request(event: &PiEvent) -> Option<(String, PendingRequest, Vec<Quest
         // No tool call to hang this off: an extension may ask from a
         // `tool_call` hook, from a command, or from nothing at all, and the
         // wire carries no correlation to one. The dialog's own id stands in, so
-        // the retiring `PermissionDecided` still names something real.
-        tool_use_id: id.clone(),
+        // the retiring `PermissionDecided` still names something real. omp's
+        // tool approvals are the exception and name the call they gate.
+        tool_use_id: tool_call_id.clone().unwrap_or_else(|| id.clone()),
         tool_name: method.clone(),
         input: Value::Null,
         options: HashMap::new(),
@@ -173,7 +215,22 @@ pub fn for_request(event: &PiEvent) -> Option<(String, PendingRequest, Vec<Quest
 /// default it was constructed with. That is the truthful answer to a skip: the
 /// alternative is sending an empty string, which `confirm` would read as `false`
 /// and `select` would hand its extension as a choice nobody made.
-pub fn response(method: &str, id: &str, answers: &HashMap<String, String>) -> Value {
+pub fn response(method: &str, id: &str, answers: &HashMap<String, String>, input: &Value) -> Value {
+    if method == FORM {
+        // Skipped whole is the reader dismissing the form, which omp answers
+        // with the form's defaults rather than failing the call.
+        if answers.is_empty() {
+            return cancel(id);
+        }
+        let fields: Vec<crate::harness::omp::form::Field> =
+            serde_json::from_value(input.clone()).unwrap_or_default();
+        return json!({
+            "type": "extension_ui_response",
+            "id": id,
+            "data": crate::harness::omp::form::data(&fields, answers),
+        });
+    }
+
     let Some(answer) = answers.values().next() else {
         return cancel(id);
     };
@@ -200,6 +257,10 @@ mod tests {
 
     fn request(method: &str, title: Option<&str>, options: Option<Vec<&str>>) -> PiEvent {
         PiEvent::ExtensionUiRequest {
+            approval: None,
+            tool_call_id: None,
+            html: None,
+            target_id: None,
             id: "d-1".to_string(),
             method: method.to_string(),
             title: title.map(str::to_string),
@@ -243,7 +304,7 @@ mod tests {
     /// The answer is the label, which is what `ctx.ui.select` resolves to.
     #[test]
     fn a_select_answers_with_the_label_that_was_picked() {
-        let sent = response("select", "d-1", &answers("Allow always", "Allow probe_tool?"));
+        let sent = response("select", "d-1", &answers("Allow always", "Allow probe_tool?"), &Value::Null);
 
         assert_eq!(
             sent,
@@ -265,11 +326,11 @@ mod tests {
         assert_eq!(labels, [YES, NO], "pi sends no labels, so these are ours");
 
         assert_eq!(
-            response("confirm", "d-1", &answers(YES, "Confirm?")),
+            response("confirm", "d-1", &answers(YES, "Confirm?"), &Value::Null),
             json!({"type": "extension_ui_response", "id": "d-1", "confirmed": true})
         );
         assert_eq!(
-            response("confirm", "d-1", &answers(NO, "Confirm?")),
+            response("confirm", "d-1", &answers(NO, "Confirm?"), &Value::Null),
             json!({"type": "extension_ui_response", "id": "d-1", "confirmed": false})
         );
     }
@@ -283,6 +344,10 @@ mod tests {
     #[test]
     fn both_halves_of_a_confirm_reach_the_reader() {
         let event = PiEvent::ExtensionUiRequest {
+            approval: None,
+            tool_call_id: None,
+            html: None,
+            target_id: None,
             id: "d-1".to_string(),
             method: "confirm".to_string(),
             title: Some("Overwrite?".to_string()),
@@ -317,7 +382,7 @@ mod tests {
         assert_eq!(pending.reply.dialog_method(), Some("editor"));
 
         assert_eq!(
-            response("editor", "d-1", &answers("rewritten", "Edit the message")),
+            response("editor", "d-1", &answers("rewritten", "Edit the message"), &Value::Null),
             json!({"type": "extension_ui_response", "id": "d-1", "value": "rewritten"})
         );
     }
@@ -370,7 +435,7 @@ mod tests {
         assert!(questions[0].free_text);
 
         assert_eq!(
-            response("input", "d-1", &answers("typed by dray", "Name it")),
+            response("input", "d-1", &answers("typed by dray", "Name it"), &Value::Null),
             json!({"type": "extension_ui_response", "id": "d-1", "value": "typed by dray"})
         );
     }
@@ -383,7 +448,7 @@ mod tests {
     fn a_skipped_dialog_is_cancelled_rather_than_answered_emptily() {
         for method in BLOCKING {
             assert_eq!(
-                response(method, "d-1", &HashMap::new()),
+                response(method, "d-1", &HashMap::new(), &Value::Null),
                 json!({"type": "extension_ui_response", "id": "d-1", "cancelled": true}),
                 "{method} left unanswered has to unblock the turn"
             );
