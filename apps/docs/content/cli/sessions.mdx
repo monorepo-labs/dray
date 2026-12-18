@@ -34,7 +34,7 @@ Write the prompt for someone who has not read your conversation. The new session
 
 | Flag | What it does | Default |
 |---|---|---|
-| `--project <path>` | The repo to run in. With `--no-worktree`, any folder. | The git repo you are in, then the calling session's project. |
+| `--project <path>` | The repo to run in. With `--no-worktree`, any folder. With `--machine boat` or another sandbox, also a GitHub repo, like `owner/repo`. See [In a sandbox](#in-a-sandbox). | The git repo you are in, then the calling session's project. |
 | `--no-worktree` | Run in the project folder as it is, with no worktree or branch. See [Worktree or not](#worktree-or-not). | Off. |
 | `--model <alias>` | A model the agent knows, like `opus`, `sonnet`, `fable` or `haiku` on Claude Code, or a `provider/model` id on pi. | The calling session's model, if the agent is the same. Otherwise the agent's own default. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. | The calling session's effort, if the agent is the same. Otherwise the model's default. |
@@ -269,9 +269,12 @@ A session on another machine can message you back only if its machine has added 
 
 ```bash
 dray --machine boat session new "Build and test the app" --size 8cpu-16gb
+dray --machine boat session new --project owner/repo "Fix the flaky login test"
 ```
 
-`--machine boat` starts the task in a fresh sandbox on your own Boat account, from the project's base where it has one. `instabox`, `agent37` and `e2b` do the same on those providers. `--size` picks the sandbox's size by spec; without it the task gets the provider's default, `4cpu-8gb`:
+`--machine boat` starts the task in a fresh sandbox on your own Boat account, from the project's base where it has one, and clones the repo there. `instabox`, `agent37` and `e2b` do the same on those providers.
+
+The repo is the project's GitHub remote. `--project` can also name the repo itself, so you need no checkout on the machine you start from: `owner/repo`, `github.com/owner/repo` or `https://github.com/owner/repo`, with or without `.git`. Without a sandbox machine, `--project` is always a folder. `--size` picks the sandbox's size by spec; without it the task gets the provider's default, `4cpu-8gb`:
 
 | Provider | Sizes |
 |---|---|

@@ -4,7 +4,7 @@ import type { AgentUpdate, Harness, SessionIndexItem, SessionStatus } from "@/ty
 /// three install beside the running binary, so only these wait on a turn and
 /// hold Send. `opencode upgrade` rewrites its one binary in `~/.opencode/bin`.
 export function overwritesInPlace(harness: Harness): boolean {
-  return harness === "pi" || harness === "fx" || harness === "opencode";
+  return harness === "pi" || harness === "omp" || harness === "fx" || harness === "opencode";
 }
 
 /// Whether a turn may be running on this agent.

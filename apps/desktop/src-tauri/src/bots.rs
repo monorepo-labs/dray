@@ -1219,9 +1219,9 @@ async fn since_switch(id: &str, agent: Harness) -> (Option<(Harness, bool)>, boo
 
 /// Whether the agent a task runs on now holds a conversation under its id, so
 /// a switch back to it can resume. An unspawned fork holds none of its own,
-/// bar pi's, whose session file was copied whole at the fork.
+/// bar pi's and omp's, whose sessions were copied whole at the fork.
 pub async fn agent_joined(item: &SessionIndexItem) -> bool {
-    (item.fork_from.is_none() || item.harness == Harness::Pi) && since_switch(&item.session_id, item.harness).await.1
+    (item.fork_from.is_none() || matches!(item.harness, Harness::Pi | Harness::Omp)) && since_switch(&item.session_id, item.harness).await.1
 }
 
 /// How every hand-over ends, right before the reader's own words. Dropped

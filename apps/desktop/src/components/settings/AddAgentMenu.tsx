@@ -14,8 +14,9 @@ import {
 import Spinner from "@/components/ui/spinner";
 import type { BuiltinHarness } from "@/lib/acpAgents";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
+import { olderThan, SINCE } from "@/lib/serverUpdate";
 import { cn } from "@/lib/utils";
-import type { RegistryAgent } from "@/types/events";
+import type { RegistryAgent, ServerInfo } from "@/types/events";
 
 export type MoreAgent = { id: Exclude<BuiltinHarness, "claude_code" | "codex">; label: string; icon: ReactNode };
 
@@ -26,6 +27,11 @@ export const MORE_AGENTS: MoreAgent[] = HARNESS_ORDER.filter((h) => h !== "claud
   label: AGENT_LABELS[h],
   icon: <AgentIcon harness={h} brand className="size-4" />,
 }));
+
+/// [`MORE_AGENTS`] a server can sign in: one older than omp's release
+/// refuses it as no agent, which reads as a failure, not an update to take.
+export const moreAgentsOn = (server: Pick<ServerInfo, "id" | "release"> | null | undefined) =>
+  olderThan(server, SINCE.omp) ? MORE_AGENTS.filter((a) => a.id !== "omp") : MORE_AGENTS;
 
 /// The ACP half of the menu: the registry's agents, and a command of the
 /// reader's own. `null` registry is still loading.

@@ -44,7 +44,7 @@ Options:
 
 | flag | meaning |
 |---|---|
-| `--project <path>` | Repo to run in. Defaults to the current session's, or the repo you are in. With `--no-worktree`, any folder. |
+| `--project <path>` | Repo to run in. Defaults to the current session's, or the repo you are in. With `--no-worktree`, any folder. With `--machine boat` or another sandbox, also a GitHub repo: `owner/repo` or its URL. |
 | `--no-worktree` | Run in the `--project` folder as it is, with no worktree or branch — see *Work outside a worktree*. |
 | `--no-project` | Run in a fresh scratch folder with no project, repo or worktree — see *Work that belongs to no project*. |
 | `--model <alias>` | `opus`, `sonnet`, `fable`, `haiku` on Claude Code; a `provider/model` id on pi. Defaults to the current session's model — see *Model and effort*. |
@@ -841,8 +841,10 @@ machine can only see once it is pushed. Model, effort, agent and fast mode
 inherit from you as they do here.
 
 `--machine boat` starts the session in a fresh sandbox of its own on the
-user's Boat account, made from the project's base; `--machine here` starts it
-on this machine. A bot's task with no `--machine` starts on its project's
+user's Boat account, made from the project's base, the repo cloned in;
+`--machine here` starts it on this machine. On a sandbox `--project` can name
+the GitHub repo itself, `owner/repo` or its URL, so no checkout is needed here:
+`dray --machine boat session new --project owner/repo "<brief>"`. A bot's task with no `--machine` starts on its project's
 default machine, which the user picks; anyone else's starts here.
 `dray machine ls` names each machine's OS and whether it is a sandbox, so work
 only a Mac can do (Xcode, iOS simulators) goes to a Mac.

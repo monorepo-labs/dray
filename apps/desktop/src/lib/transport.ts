@@ -413,9 +413,14 @@ function deliver(event: string, payload: unknown, server: ServerId): void {
 
 /// Every server's `event`, local and remote, with `server` on each.
 export async function listen<T>(event: string, handler: ServerEventCallback<T>): Promise<UnlistenFn> {
+  // Its own entry per call: a Set holds one function once, so the same
+  // callback listened twice — StrictMode's double effect, or an effect
+  // re-run whose cleanup lands after the new listen — was removed for both by
+  // the first unlisten, and the event went unheard from then on.
+  const entry: Handler = (e) => (handler as Handler)(e);
   const set = handlers.get(event) ?? new Set();
   handlers.set(event, set);
-  set.add(handler as Handler);
+  set.add(entry);
   if (browser) {
     // Not awaited: Tauri's `listen` never fails for a server being down, and a
     // failed open retries on its own while a listener is registered.
@@ -428,12 +433,14 @@ export async function listen<T>(event: string, handler: ServerEventCallback<T>):
     await remoteEvents;
   }
   const local = browser ? null : await tauriListen(event, ({ payload }) => {
-    if (set.has(handler as Handler)) (handler as Handler)({ event, id: 0, payload, server: LOCAL });
+    if (set.has(entry)) entry({ event, id: 0, payload, server: LOCAL });
   });
   return () => {
     local?.();
-    set.delete(handler as Handler);
-    if (set.size === 0) handlers.delete(event);
+    set.delete(entry);
+    // Only the set this call joined: a newer one under the same name belongs
+    // to listeners registered since.
+    if (set.size === 0 && handlers.get(event) === set) handlers.delete(event);
   };
 }
 

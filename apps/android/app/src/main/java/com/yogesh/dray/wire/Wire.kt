@@ -340,6 +340,8 @@ sealed interface Payload {
         val text: String, val fromTitle: String?, val fromId: String?, val queued: Boolean,
         val images: List<ImageRef>, val kickoff: Boolean, val fromBot: String?,
         val replyTo: ReplyRef? = null, val fromRoutine: Boolean = false,
+        /** Sent with `--ask`: Dray passes the reply back to the bot that asked. */
+        val fromAsk: Boolean = false,
     ) : Payload
     data class AssistantText(val text: String) : Payload
     data class ToolStarted(val callId: String, val name: String, val toolType: String, val input: JsonElement, val title: String?) : Payload
@@ -405,6 +407,7 @@ sealed interface Payload {
                     kickoff = o["kickoff"].bool ?: false, fromBot = from["botId"].str,
                     replyTo = decodeOrNull<ReplyRef>(o["replyTo"]),
                     fromRoutine = from["routine"].bool ?: false,
+                    fromAsk = from["ask"].bool ?: false,
                 )
             }
             "assistant_text" -> AssistantText(o["text"].str ?: return null)

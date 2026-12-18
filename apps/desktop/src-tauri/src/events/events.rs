@@ -665,6 +665,10 @@ pub enum AgentEventPayload {
         pre_tokens: Option<u64>,
         post_tokens: Option<u64>,
         duration_ms: Option<u64>,
+        /// Closes the indicator for a compaction that stopped short, which
+        /// draws no row: nothing was compacted.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        aborted: bool,
     },
     Error {
         source: ErrorSource,

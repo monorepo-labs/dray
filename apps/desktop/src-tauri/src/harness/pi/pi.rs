@@ -44,7 +44,7 @@ use tokio::{
     sync::Mutex,
 };
 
-use rpc::{Incoming, PiClient, HANDSHAKE_TIMEOUT};
+use rpc::{Dialect, Incoming, PiClient, HANDSHAKE_TIMEOUT};
 
 /// Appended to pi's own system prompt, never replacing it.
 ///
@@ -203,7 +203,7 @@ impl Launch<'_> {
 /// handshakes. `warm_file` is a spare's own name for the session file, removed
 /// once the child exits.
 async fn attach(
-    mut child: Child,
+    child: Child,
     session_id: &str,
     session_cwd: &str,
     launch: &Launch<'_>,
@@ -211,11 +211,37 @@ async fn attach(
     app: &Sink,
 ) -> Result<Session> {
     let Launch { model, effort, permission_mode } = *launch;
+    let picks = Picks { model, effort, permission_mode };
+    attach_as(Dialect::Pi, child, session_id, session_cwd, picks, warm_file, app).await
+}
+
+/// What a pi-family child was started on, for the [`Session`] it becomes.
+#[derive(Clone, Copy)]
+pub(crate) struct Picks<'a> {
+    pub model: Option<&'a Model>,
+    pub effort: Option<Effort>,
+    pub permission_mode: ApprovalPolicy,
+}
+
+/// [`attach`] for any member of the pi family: reads `child` as `session_id`'s,
+/// handshakes in `dialect`, and answers the session.
+pub(crate) async fn attach_as(
+    dialect: Dialect,
+    mut child: Child,
+    session_id: &str,
+    session_cwd: &str,
+    picks: Picks<'_>,
+    warm_file: Option<std::path::PathBuf>,
+    app: &Sink,
+) -> Result<Session> {
+    let Picks { model, effort, permission_mode } = picks;
+    let harness = dialect.harness();
+    let label = dialect.label();
     let stdin = child.stdin.take().context("failed to take stdin")?;
     let stdout = child.stdout.take().context("failed to take stdout")?;
     let stderr = child.stderr.take().context("failed to take stderr")?;
 
-    let client = PiClient::new(stdin);
+    let client = PiClient::with_dialect(stdin, dialect);
 
     // Off the log even for a new conversation: one an agent switch starts
     // (#1414) carries on this session's log, and a new session's has none.
@@ -272,7 +298,7 @@ async fn attach(
             )
             .await
             {
-                eprintln!("Failed to read pi stdout: {error}");
+                eprintln!("Failed to read {label} stdout: {error}");
             }
 
             // The reader ending is the one signal that covers every way a pi can
@@ -290,15 +316,20 @@ async fn attach(
             // pi writes through the name it was spawned on, so a spare's stays
             // until it exits. Left behind, it would keep the conversation on
             // disk after the session's own file was deleted.
+            // omp's spare is a session directory rather than a file.
             if let Some(file) = warm_file {
-                let _ = tokio::fs::remove_file(file).await;
+                if file.is_dir() {
+                    let _ = tokio::fs::remove_dir_all(file).await;
+                } else {
+                    let _ = tokio::fs::remove_file(file).await;
+                }
             }
         }
     });
 
     tokio::spawn(async move {
-        if let Err(error) = read_stderr(Pi, stderr).await {
-            eprintln!("Failed to read pi stderr: {error}");
+        if let Err(error) = read_stderr(harness, stderr).await {
+            eprintln!("Failed to read {label} stderr: {error}");
         }
     });
 
@@ -306,9 +337,7 @@ async fn attach(
     // is the only thing that proves the child is alive and speaking. On its own
     // bound, wider than an ordinary command's: a stale `auth.json.lock` holds a
     // start ~30s, and a bound under that fails a session that was only slow.
-    let state = client
-        .request_within("get_state", Value::Null, HANDSHAKE_TIMEOUT)
-        .await;
+    let state = handshake(&client).await;
 
     let state = match state {
         Ok(state) => state,
@@ -327,8 +356,8 @@ async fn attach(
             shutdown(&mut child, &client).await;
 
             return Err(error).with_context(|| match died {
-                Some(status) => format!("pi exited during the handshake ({status})"),
-                None => "pi did not answer the handshake".to_string(),
+                Some(status) => format!("{label} exited during the handshake ({status})"),
+                None => format!("{label} did not answer the handshake"),
             });
         }
     };
@@ -345,7 +374,7 @@ async fn attach(
         id: session_id.to_string(),
         child,
         stdin: Transport::Pi(client),
-        harness: Pi,
+        harness,
         // The unset sentinel where pi chose for itself, which is what
         // `models.rs` documents it for.
         model: model.map(|m| m.id.clone()).unwrap_or_default(),
@@ -360,6 +389,32 @@ async fn attach(
         pending_permissions: pending,
         queued,
     })
+}
+
+/// Proves the child is alive and speaking, and answers its state.
+///
+/// omp opens with a `ready` line and offers protocol 2, whose chunked frames
+/// carry an object of any size where 1 cuts one down; asked for first, since
+/// it applies to every line after its answer. An omp too old to know the
+/// command refuses it and stays on 1, which still works.
+async fn handshake(client: &PiClient) -> Result<Value> {
+    if client.dialect() == Dialect::Omp {
+        if let Err(error) = client
+            .request_within("negotiate_protocol", json!({"protocolVersion": 2}), HANDSHAKE_TIMEOUT)
+            .await
+        {
+            eprintln!("[omp] staying on protocol 1: {error:#}");
+        }
+        // Off by default: without it a `task` subagent is a call that answers
+        // "Spawned agent" and nothing more, and the panel never hears of it.
+        if let Err(error) = client
+            .request_within("set_subagent_subscription", json!({"level": "events"}), HANDSHAKE_TIMEOUT)
+            .await
+        {
+            eprintln!("[omp] no subagent events: {error:#}");
+        }
+    }
+    client.request_within("get_state", Value::Null, HANDSHAKE_TIMEOUT).await
 }
 
 /// Where a prompt sent into a running turn lands.
@@ -474,7 +529,9 @@ pub async fn send_prompt(
     let answer = client
         .request("prompt", prompt_request(text, delivery, images))
         .await?;
-    Ok(answer["disposition"] != "handled")
+    // omp says the same as `agentInvoked: false`, for a built-in command that
+    // finished on the spot.
+    Ok(answer["disposition"] != "handled" && answer["agentInvoked"] != false)
 }
 
 /// Compacts the conversation. pi answers once the summary is written and
@@ -613,6 +670,13 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
 /// Neither is fatal on its own. A clear that fails still leaves the abort worth
 /// sending, and an abort that fails is what the caller is told about.
 pub async fn interrupt(client: &PiClient) -> Result<()> {
+    // omp has no `clear_queue`, and a plain `abort` there requeues stranded
+    // steers into a fresh turn. Its Esc does both halves in one step.
+    if client.dialect() == Dialect::Omp {
+        client.request("abort_and_restore_queue", Value::Null).await?;
+        return Ok(());
+    }
+
     if let Err(error) = client.request("clear_queue", Value::Null).await {
         eprintln!("[pi] could not clear the queue: {error:#}");
     }
@@ -671,7 +735,11 @@ async fn read_stdout(
     // `U+2029` are legal inside JSON strings, so a reader treating them as line
     // breaks would corrupt any record containing one.
     let mut lines = reader.lines();
-    let mut mapper = mapper::Mapper::new(session_id.clone(), seq.clone(), context_window);
+    let dialect = client.dialect();
+    let harness = dialect.harness();
+    let label = dialect.label();
+    let mut mapper = mapper::Mapper::with_dialect(session_id.clone(), seq.clone(), context_window, dialect);
+    let mut chunks = crate::harness::omp::frame::Chunks::default();
     let transport = Transport::Pi(client.clone());
 
     // A read error ends the loop like a closed pipe, never with `?`: either way
@@ -689,23 +757,38 @@ async fn read_stdout(
             continue;
         }
 
+        // pi never chunks; omp does on protocol 2, for an object too large for
+        // one line.
+        let line = if dialect == Dialect::Omp {
+            match chunks.feed(&line) {
+                crate::harness::omp::frame::Framed::Line(line) => line,
+                crate::harness::omp::frame::Framed::Partial => continue,
+                crate::harness::omp::frame::Framed::Broken(reason) => {
+                    record_failure(harness, &session_id, "parse", &reason, "").await;
+                    continue;
+                }
+            }
+        } else {
+            line
+        };
+
         if std::env::var_os("DRAY_PI_TRACE").is_some() {
             // By chars, not bytes: slicing a `String` at a byte offset that
             // lands inside a multi-byte character panics, and this reads lines
             // an agent wrote.
             let head: String = line.chars().take(400).collect();
-            eprintln!("[pi {session_id} <<] {head}");
+            eprintln!("[{label} {session_id} <<] {head}");
         }
 
         let raw = match client.accept(&line).await {
             Incoming::Event(raw) => raw,
             Incoming::Response { matched: true } => continue,
             Incoming::Response { matched: false } => {
-                record_failure(Pi, &session_id, "stray_response", "no caller waiting", &line).await;
+                record_failure(harness, &session_id, "stray_response", "no caller waiting", &line).await;
                 continue;
             }
             Incoming::Malformed => {
-                record_failure(Pi, &session_id, "parse", "not JSON", &line).await;
+                record_failure(harness, &session_id, "parse", "not JSON", &line).await;
                 continue;
             }
         };
@@ -713,7 +796,7 @@ async fn read_stdout(
         let event = match parser::parse_line(&raw) {
             Ok(event) => event,
             Err(err) => {
-                record_failure(Pi, &session_id, "parse", &err.to_string(), &line).await;
+                record_failure(harness, &session_id, "parse", &err.to_string(), &line).await;
                 continue;
             }
         };
@@ -723,7 +806,7 @@ async fn read_stdout(
         // are — it is a coverage gap, and the catch-all only stops it costing
         // the line.
         if matches!(event, parser::PiEvent::Unknown) {
-            record_failure(Pi, &session_id, "unknown_line", &parser::describe_line(&line), &line).await;
+            record_failure(harness, &session_id, "unknown_line", &parser::describe_line(&line), &line).await;
             continue;
         }
 
@@ -767,6 +850,14 @@ async fn read_stdout(
         // `extension_ui_response` carrying this id comes back, and
         // `ctx.ui.confirm` has no timeout, so silence stalls the session with a
         // complete transcript on screen and nothing saying why.
+        // omp taking a dialog back itself, timed out or aborted: the card goes.
+        if let Some(target) = dialog::taken_back(&event) {
+            if let Some(desk) = desk::find(&session_id) {
+                desk.take_back(target, &app);
+            }
+            continue;
+        }
+
         if let parser::PiEvent::ExtensionUiRequest { id, method, title, .. } = &event {
             // Four of the nine block. The five in `ANNOUNCEMENTS` are output:
             // pi mints an id for them and registers no waiter, so a reply is
@@ -774,11 +865,11 @@ async fn read_stdout(
             // quietly is the honest interim. Anything else is a method this
             // build has never seen, which is worth filing.
             let Some((request_id, request, questions)) = dialog::for_request(&event) else {
-                if !dialog::ANNOUNCEMENTS.contains(&method.as_str()) {
+                if !dialog::needs_no_answer(method) {
                     // The title is the extension's own words, so it stays in
                     // the local file and only the method is reported.
                     let asked = title.as_deref().unwrap_or_default();
-                    record_unsupported_request(Pi, &session_id, method, asked, &line).await;
+                    record_unsupported_request(harness, &session_id, method, asked, &line).await;
 
                     // `cancelled` is the one answer every dialog understands,
                     // resolving each to the default it was built with. A refusal
@@ -804,14 +895,14 @@ async fn read_stdout(
             });
 
             if let Err(error) = app.emit("agent_event", &asked) {
-                eprintln!("[pi emit err] {error}");
+                eprintln!("[{label} emit err] {error}");
             }
             continue;
         }
 
         let ingest = crate::session::Ingest {
             session_id: &session_id,
-            harness: Pi,
+            harness,
             session_cwd: &session_cwd,
             status: &status,
             queued: &queued,
@@ -850,7 +941,7 @@ async fn read_stdout(
             // The one sentence that names what happened. `Turn failed` alone is
             // the fallback for an errored turn carrying no text, and this turn
             // has a reason worth reading.
-            final_text: Some("pi stopped before the turn finished".to_string()),
+            final_text: Some(format!("{label} stopped before the turn finished")),
             // A child that went away, which no login fixes.
             auth_failed: false,
             usage: None,
@@ -859,7 +950,7 @@ async fn read_stdout(
         });
 
         if let Err(err) = app.emit("agent_event", &closed) {
-            eprintln!("[pi emit err] {err}");
+            eprintln!("[{label} emit err] {err}");
         }
         // Published as well as tracked: the frontend follows `session_status`
         // alone, so a tracker closed quietly left the row and the composer busy

@@ -151,10 +151,12 @@ pub fn block_ref(id: &str) -> BlockRef {
 
 /// Closes a streaming block, committing its whole text: the deltas were a
 /// preview and this is what the transcript keeps.
+///
+/// The commit goes ahead of the stop, as Claude Code sends them: the frontend
+/// retires the preview inside the commit's own render, while a stop first
+/// retired it alone and left a frame with the block drawn nowhere.
 pub fn commit(block: OpenBlock, mut event: impl FnMut(AgentEventPayload) -> AgentEvent) -> Vec<AgentEvent> {
-    let stop = event(AgentEventPayload::Delta(DeltaEvent::BlockStop {
-        block: block_ref(&block.id),
-    }));
+    let id = block.id.clone();
     let committed = match block.kind {
         BlockType::Thinking => event(AgentEventPayload::Reasoning {
             block: Some(block_ref(&block.id)),
@@ -166,7 +168,8 @@ pub fn commit(block: OpenBlock, mut event: impl FnMut(AgentEventPayload) -> Agen
             text: block.text,
         }),
     };
-    vec![stop, committed]
+    let stop = event(AgentEventPayload::Delta(DeltaEvent::BlockStop { block: block_ref(&id) }));
+    vec![committed, stop]
 }
 
 /// Builds a held `session/request_permission` and its buttons in one pass.

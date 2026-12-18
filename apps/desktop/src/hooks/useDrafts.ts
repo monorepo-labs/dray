@@ -60,8 +60,13 @@ export function useDrafts(onError: (e: unknown) => void) {
     setDrafts(next);
   }, []);
 
+  // Draft id → its writes queued and not yet landed. A read answered ahead of
+  // them cannot know them, so it must not stand over the local copy.
+  const writes = useRef(new Map<string, number>());
+
   /// Answers whether the write landed; a failure is reported here already.
-  const enqueue = useCallback((command: string, args: Record<string, unknown>) => {
+  const enqueue = useCallback((command: string, args: Record<string, unknown>, id: string) => {
+    writes.current.set(id, (writes.current.get(id) ?? 0) + 1);
     const done = queue.current.then(() =>
       invoke<void>(command, args).then(
         () => true,
@@ -71,7 +76,13 @@ export function useDrafts(onError: (e: unknown) => void) {
         },
       ),
     );
-    queue.current = done.then(() => {});
+    // Counted down before the next queued step runs, so a read queued after
+    // this write sees it landed.
+    queue.current = done.then(() => {
+      const left = (writes.current.get(id) ?? 1) - 1;
+      if (left) writes.current.set(id, left);
+      else writes.current.delete(id);
+    });
     return done;
   }, []);
 
@@ -86,30 +97,34 @@ export function useDrafts(onError: (e: unknown) => void) {
 
   /// Takes the file as the list. Read through the write queue, so a save
   /// already on its way is on disk before the read and cannot be dropped by it.
-  /// Only a draft with an autosave still waiting keeps its local copy, being
-  /// newer than the file; one the CLI took away parks it instead, and gets it
-  /// back, written, if the draft returns.
+  /// A listed draft with an autosave still waiting, or a write queued behind
+  /// the read, keeps its local copy, being newer than the file — a save or
+  /// delete made while the read was out otherwise reverted the list until the
+  /// next read. One the CLI took away goes, since the server refuses a removed
+  /// id's saves; with an autosave waiting it parks, and gets it back, written,
+  /// if the draft returns.
   const reload = useCallback(() => {
     const read = queue.current.then(() => invoke<Draft[]>("list_drafts"));
     queue.current = read.then(
       (loaded) => {
+        const writing = (id: string) => writes.current.has(id);
         for (const id of pending.current.keys()) {
           if (loaded.some((d) => d.id === id)) continue;
           const local = ref.current.find((d) => d.id === id);
           if (local) parked.current.set(id, local);
           cancelPending(id);
         }
-        publish(
-          loaded.map((d) => {
-            const back = parked.current.get(d.id);
-            if (back) {
-              parked.current.delete(d.id);
-              void enqueue("save_draft", { draft: back });
-              return back;
-            }
-            return pending.current.has(d.id) ? (ref.current.find((r) => r.id === d.id) ?? d) : d;
-          }),
-        );
+        const listed = loaded.flatMap((d) => {
+          if (writing(d.id)) return ref.current.filter((r) => r.id === d.id);
+          const back = parked.current.get(d.id);
+          if (back) {
+            parked.current.delete(d.id);
+            void enqueue("save_draft", { draft: back }, d.id);
+            return [back];
+          }
+          return [pending.current.has(d.id) ? (ref.current.find((r) => r.id === d.id) ?? d) : d];
+        });
+        publish(listed);
       },
       (e) => errorRef.current(e),
     );
@@ -127,7 +142,7 @@ export function useDrafts(onError: (e: unknown) => void) {
   const save = useCallback(
     async (draft: Draft) => {
       cancelPending(draft.id);
-      if (!(await enqueue("save_draft", { draft }))) return false;
+      if (!(await enqueue("save_draft", { draft }, draft.id))) return false;
       publish([...ref.current.filter((d) => d.id !== draft.id), draft]);
       return true;
     },
@@ -151,7 +166,7 @@ export function useDrafts(onError: (e: unknown) => void) {
           const draft = ref.current.find((d) => d.id === id);
           if (!draft) return;
           setDrafts(ref.current);
-          enqueue("save_draft", { draft });
+          enqueue("save_draft", { draft }, id);
         }, SAVE_DELAY_MS),
       );
     },
@@ -162,7 +177,7 @@ export function useDrafts(onError: (e: unknown) => void) {
     (id: string) => {
       cancelPending(id);
       publish(ref.current.filter((d) => d.id !== id));
-      enqueue("delete_draft", { id });
+      enqueue("delete_draft", { id }, id);
     },
     [publish, enqueue],
   );

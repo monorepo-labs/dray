@@ -8,7 +8,9 @@ import type { JsonValue } from "@/types/serde_json/JsonValue";
 export type BotItem =
   /// `reaction` is the bot's emoji on it, the newest where it reacted twice.
   | { kind: "user"; event: AgentEvent; reaction?: string }
-  | { kind: "assistant"; event: AgentEvent }
+  /// `repliedTo`: the bots whose `--ask` this reply answers, since Dray passes
+  /// a turn's last words back to each (bots/talk.rs).
+  | { kind: "assistant"; event: AgentEvent; repliedTo?: AskingBot[] }
   /// An error, or a turn that failed: drawn as the transcript draws them, since
   /// a bot turn that fails before answering otherwise ends with no word why.
   | { kind: "notice"; event: AgentEvent }
@@ -27,6 +29,9 @@ export type BotItem =
   /// One file a turn changed in the bot's instructions, skills or memory, with
   /// whether the reader has since undone it.
   | { kind: "learned"; key: string; sessionId: string; commit: string; file: LearnedFile; undone: boolean; ts: string };
+
+/// A bot that asked this one something with `dray bot send --ask`.
+export type AskingBot = { botId: string; title: string };
 
 /// One session of a bot's chat. An agent switch starts a new one, and the chat
 /// draws them all in order.
@@ -352,11 +357,18 @@ export function botItems(events: readonly AgentEvent[]): BotItem[] {
   // write no reply, the bot sometimes explains itself anyway. It ends with
   // that turn, since a hand-back's turn logs no prompt to end it (#2239).
   let review = false;
+  // Asks this turn will answer, and where each landed: the server passes the
+  // turn's last reply back unless the bot wrote to the asker itself, by bot
+  // or into its chat by session id (`talk::answered`).
+  let asks: (AskingBot & { at: number; chat: string })[] = [];
   for (const event of events) {
     if (event.subagent) continue;
     const p = event.payload;
     if (p.type === "user_message") {
       review = !!p.kickoff && p.text.startsWith(REVIEW);
+      if (p.from?.botId && p.from.ask) {
+        asks.push({ botId: p.from.botId, title: p.from.title, at: items.length, chat: p.from.sessionId.toLowerCase() });
+      }
       // A task's report-back is the bot's input, not the reader's: the bot's
       // reply carries what it said, so the chat names who wrote and folds the rest.
       if (p.from?.botId) items.push({ kind: "botMessage", event, botId: p.from.botId, title: p.from.title });
@@ -417,14 +429,28 @@ export function botItems(events: readonly AgentEvent[]): BotItem[] {
       const ids = [...p.result.text.matchAll(BOT_SENT)].map((m) => m[1]);
       sends.get(p.callId)?.forEach(({ bot, target, text }, i) => {
         const key = `${p.callId}:${i}`;
-        items.push(
-          bot
-            ? { kind: "botSent", key, bot: target, botId: ids.shift(), text, ts: event.ts }
-            : { kind: "sent", key, target, text, ts: event.ts },
-        );
+        if (bot) {
+          const botId = ids.shift();
+          const to = target.toLowerCase();
+          asks = asks.filter((a) => a.botId !== botId && a.botId !== target && a.title.toLowerCase() !== to);
+          items.push({ kind: "botSent", key, bot: target, botId, text, ts: event.ts });
+        } else {
+          asks = asks.filter((a) => !a.chat.startsWith(target.toLowerCase()));
+          items.push({ kind: "sent", key, target, text, ts: event.ts });
+        }
       });
     }
-    if (p.type === "turn_completed") review = false;
+    if (p.type === "turn_completed") {
+      review = false;
+      let last = items.length - 1;
+      while (last >= 0 && items[last].kind !== "assistant") last--;
+      const reply = items[last];
+      const answered = asks.filter((a) => a.at <= last);
+      if (reply?.kind === "assistant" && answered.length > 0 && !drawsFailure(p)) {
+        items[last] = { ...reply, repliedTo: answered.map(({ botId, title }) => ({ botId, title })) };
+      }
+      asks = [];
+    }
   }
   return items;
 }

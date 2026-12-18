@@ -6,7 +6,7 @@ import AgentSignIn from "@/components/AgentSignIn";
 import BotAvatar from "@/components/BotAvatar";
 import { CloudIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
-import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
+import AddAgentMenu, { moreAgentsOn } from "@/components/settings/AddAgentMenu";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
@@ -70,7 +70,7 @@ export default function CloudBotsSetup({
 
   // The first agent signed in there, in the picker's order: what a new bot's
   // chat runs on.
-  const agent: Harness | null = (who && HARNESS_ORDER.find((h) => who[signInOf(h)])) ?? null;
+  const agent = (who && HARNESS_ORDER.find((h) => !!who[signInOf(h)])) ?? null;
   const ghDone = !!who?.gh || ghSkipped;
 
   return (
@@ -120,7 +120,7 @@ export default function CloudBotsSetup({
                 <AgentIcon harness="codex" brand className="size-3.5" />
                 Codex
               </Button>
-              <AddAgentMenu agents={MORE_AGENTS} onPick={setOpen} label="More" variant="secondary" disabled={!ready || !who} />
+              <AddAgentMenu agents={moreAgentsOn(machine)} onPick={setOpen} label="More" variant="secondary" disabled={!ready || !who} />
             </>
           )}
         </CardRow>

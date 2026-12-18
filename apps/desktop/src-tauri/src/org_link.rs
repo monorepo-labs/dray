@@ -412,15 +412,25 @@ pub(crate) async fn held_token(site: &str) -> Option<String> {
 /// replacing whatever was held and ending any code still waiting.
 pub(crate) async fn adopt(sink: &Sink, body: &Value, site: &str) -> Result<(), String> {
     let held = held_from(body, site).ok_or_else(|| format!("{site} sent a link this server can't read."))?;
-    let _file = FILE.lock().await;
-    write(Some(&held)).await?;
-    {
-        let mut memory = memory();
-        memory.pending = None;
-        memory.error = None;
-        memory.checked = Some(Instant::now());
-    }
+    let replaced = {
+        let _file = FILE.lock().await;
+        let before = read().await;
+        write(Some(&held)).await?;
+        {
+            let mut memory = memory();
+            memory.pending = None;
+            memory.error = None;
+            memory.checked = Some(Instant::now());
+        }
+        before
+    };
     let _ = sink.emit(CHANGED, ());
+    // The sign-in sent the old credential so the site would re-key its row, but
+    // a code claimed meanwhile re-keys that row first, and the site then adds a
+    // second. The one replaced here is held by nobody, so it goes.
+    if let Some(old) = replaced.filter(|old| old.site == held.site && old.server_id != held.server_id) {
+        revoke(&old).await;
+    }
     Ok(())
 }
 
