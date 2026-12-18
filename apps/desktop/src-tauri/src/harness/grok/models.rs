@@ -80,6 +80,11 @@ pub fn is_fast_twin(id: &str) -> bool {
     id.ends_with(FAST_SUFFIX)
 }
 
+/// The model a fast twin is the fast tier of; any other id as it is.
+pub fn without_fast(id: &str) -> &str {
+    id.strip_suffix(FAST_SUFFIX).unwrap_or(id)
+}
+
 /// Every row but the fast twins, which are a **mode** rather than a model.
 ///
 /// Listing both is the same model twice — once as a row and once as a switch —
