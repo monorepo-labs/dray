@@ -5,11 +5,13 @@ import ReactDOM from "react-dom/client";
 import EventRow from "@/components/chat/EventRow";
 import PermissionRequest from "@/components/chat/PermissionRequest";
 import SecretRequest, { SecretGroupRequest } from "@/components/chat/SecretRequest";
+import VaultUnlockCard from "@/components/chat/VaultUnlock";
 import SecretsSettings, { SecretDialog } from "@/components/settings/SecretsSettings";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { SecretPartiesContext, type SecretParties } from "@/hooks/useSecretParties";
+import { noteSession } from "@/lib/transport";
 import type { AgentEvent, ServerInfo } from "@/types/events";
 import "../App.css";
 
@@ -20,6 +22,9 @@ import "../App.css";
 const TASK = "01a21700-demo-task-log-gh-in";
 const BOT_CHAT = "01a21700-demo-bot-chat";
 const REMOTE_TASK = "01a21700-demo-remote-task";
+/// A task on remotebox, whose vault is a passphrase one and starts locked.
+const LOCKED_TASK = "01a21700-demo-locked-task";
+noteSession(LOCKED_TASK, "remotebox");
 const BOT = { id: "01a213f2-8a97-775f-b633-8793b2e29311", title: "Dray Bot", avatar: { shape: "round", hue: 210 } };
 
 const parties: SecretParties = {
@@ -51,6 +56,19 @@ mockIPC(async (cmd, args) => {
       return null;
     case "list_secrets":
       return SAVED[call.server] ?? [];
+    case "vault_status":
+      return { keeper: call.server === "local" ? "keychain" : "passphrase", state: call.server === "local" ? "open" : "locked" };
+    case "unlock_vault":
+      await new Promise((r) => setTimeout(r, 600));
+      // This Mac's vault is the Keychain's: Unlock asks it again, no passphrase.
+      if (call.server === "local") return { keeper: "keychain", state: "open" };
+      if (call.args.passphrase !== "correct horse") throw "wrong passphrase";
+      return { keeper: "passphrase", state: "open" };
+    case "secret_delivery_key":
+      return "demo-public-key";
+    case "seal_secret_for":
+      await new Promise((r) => setTimeout(r, 600));
+      return { ephemeral: "demo-ephemeral", sealed: "demo-sealed" };
     case "answer_secret_request":
     case "answer_secret_requests":
     case "save_secret":
@@ -163,6 +181,14 @@ function Demo() {
               />
               <SecretRequest sessionId={TASK} {...base} name="CLOUDFLARE_API_TOKEN" reason="Deploy with wrangler" url="https://dash.cloudflare.com/profile/api-tokens" autoFocus={false} />
             </div>
+          </Section>
+
+          <Section title="Unlock vault" note="An agent asked while the machine's vault was locked after a restart. The passphrase here is correct horse; anything else is refused.">
+            <VaultUnlockCard sessionId={LOCKED_TASK} names={["GITHUB_TOKEN"]} autoFocus={false} />
+          </Section>
+
+          <Section title="Use from another machine" note="CLOUDFLARE_API_TOKEN is saved on remotebox, not here: one tap sends it here sealed, kept in memory alone.">
+            <SecretRequest sessionId={TASK} {...base} name="CLOUDFLARE_API_TOKEN" reason="Deploy the worker" autoFocus={false} />
           </Section>
 
           <Section title="First ask" note="Nothing saved on the machine. Asked in its own chat, so no name row: × sits beside the title.">

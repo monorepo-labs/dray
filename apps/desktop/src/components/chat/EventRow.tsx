@@ -50,6 +50,7 @@ export function SecretAnswer({
   task,
   kept,
   auto,
+  machine,
   signIn,
 }: {
   name: string;
@@ -57,6 +58,8 @@ export function SecretAnswer({
   task?: SecretTask;
   kept?: boolean;
   auto?: boolean;
+  /// Saved on another machine and kept here in memory alone.
+  machine?: string;
   /// The service a sign-in card named, which the line reads by in place of the name.
   signIn?: string;
 }) {
@@ -85,6 +88,8 @@ export function SecretAnswer({
       chip ? <>Declined {id} for</> : <>Declined {id}</>
     ) : chip ? (
       <>Sent {id} to</>
+    ) : outcome === "used" && machine ? (
+      <>Used {id} from {machine}</>
     ) : outcome === "used" ? (
       <>Used saved {id}{auto ? " without asking" : ""}</>
     ) : (
@@ -278,6 +283,7 @@ export default function EventRow({
           task={payload.task}
           kept={payload.kept}
           auto={payload.auto}
+          machine={payload.machine}
           signIn={payload.signIn}
         />
       ) : null;

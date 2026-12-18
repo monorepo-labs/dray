@@ -82,8 +82,11 @@ pub mod login;
 /// as the only one there is. v47 added `dray plugin`, for v30's reason.
 /// v48 added `sign_in` on a secret request: an older server ignores it and
 /// posts a secret card asking the reader to paste a value, which answers like
-/// success.
-pub const PROTOCOL_VERSION: u32 = 48;
+/// success. v49 added `get_secret` and moved every secret request onto it
+/// (#1876): a value now comes out of the vault through the server, never a
+/// file, so an older CLI would tell the agent to `cat` a path that is no
+/// longer there.
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -185,9 +188,8 @@ impl Request {
             Request::DetachSession(_) => 25,
             Request::AttachSession(_) => 26,
             Request::IssueCard(_) => 27,
-            Request::RequestSecret(ask) if ask.sign_in.is_some() => 48,
-            Request::RequestSecret(ask) if !ask.more.is_empty() => 35,
-            Request::RequestSecret(_) | Request::SecretPath(_) | Request::ListSecrets => 28,
+            Request::RequestSecret(_) | Request::GetSecret(_) => 49,
+            Request::SecretPath(_) | Request::ListSecrets => 28,
             Request::CancelSecret(_) => 30,
             Request::ListTranscription
             | Request::DownloadTranscription(_)
@@ -294,6 +296,10 @@ pub enum Request {
     /// of its org's, asked per repo (#1820). A task's machine answers its own
     /// repo's whatever is named. This machine only.
     GithubRepoToken(GithubRepoToken),
+    /// `dray secret get`: a secret's value, read out of the vault by the
+    /// server, for a grant the user's answer minted or a saved name agents
+    /// may use without asking. This machine only.
+    GetSecret(GetSecret),
     /// `dray ask "<question>"`: pinned in the reader's "Waiting on you" card
     /// until answered or dismissed.
     AskQuestion(AskQuestion),
@@ -536,6 +542,13 @@ pub struct BotMemoryBot {
     pub role: Option<String>,
     #[serde(default)]
     pub files: Vec<BotMemoryFile>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSecret {
+    /// A grant like `GH_TOKEN-3f2a…`, or a saved name.
+    pub grant: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -843,9 +856,13 @@ pub struct SecretAsked {
     pub name: String,
     #[serde(default)]
     pub replaced: bool,
-    /// Set where it went without a card: used without asking, and this is its file.
+    /// Before v49: the file a secret used without asking was in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Set where it went without a card: used without asking, and
+    /// `dray secret get` takes this to read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
 }
 
 /// An agent withdrawing its own open secret card in `session_id`'s chat, by
@@ -1702,23 +1719,35 @@ pub enum Response {
         name: String,
         #[serde(default)]
         replaced: bool,
-        /// Set where no card went up: the saved secret is always allowed,
-        /// and this is its file.
+        /// Before v49: the file of a saved secret that was always allowed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        /// Set where no card went up: the saved secret is always allowed,
+        /// and `dray secret get` takes this to read it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<String>,
         /// The card went to the bot's chat on another machine, whose
         /// secrets this task uses.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bot: bool,
+        /// The vault here is locked: an Unlock vault card went up instead,
+        /// and the ask goes ahead once it is unlocked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        locked: bool,
     },
     /// A request naming several: each name's own answer, in the order asked.
-    /// Those without a `path` share one card.
+    /// Those without a `grant` share one card.
     SecretsRequested {
         secrets: Vec<SecretAsked>,
         /// The card went to the bot's chat on another machine.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bot: bool,
+        /// The vault here is locked: an Unlock vault card went up instead.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        locked: bool,
     },
+    /// A secret's value, for `dray secret get` alone.
+    SecretValue { value: String },
     /// `withdrawn` is false where no card for `name` was open in that chat:
     /// answered, declined, withdrawn already, or never asked there.
     SecretCancelled { name: String, withdrawn: bool },
@@ -2306,19 +2335,19 @@ mod tests {
         assert_eq!(Envelope::new(attach.clone()).v, 26);
         let issues = Request::IssueCard(Default::default());
         assert_eq!(Envelope::new(issues.clone()).v, 27);
-        let secrets = [
-            Request::RequestSecret(Default::default()),
-            Request::SecretPath(Default::default()),
-            Request::ListSecrets,
-        ];
+        let secrets = [Request::SecretPath(Default::default()), Request::ListSecrets];
         for request in &secrets {
             assert_eq!(Envelope::new(request.clone()).v, 28, "{request:?}");
         }
         let cancel = Request::CancelSecret(Default::default());
         assert_eq!(Envelope::new(cancel.clone()).v, 30);
-        // Only an ask naming several needs the app that cards them all.
+        // Every ask needs the server that answers with grants, never paths.
         let several = Request::RequestSecret(RequestSecret { more: vec!["B".into()], ..Default::default() });
-        assert_eq!(Envelope::new(several.clone()).v, 35);
+        assert_eq!(Envelope::new(several.clone()).v, 49);
+        let vaulted = [Request::RequestSecret(Default::default()), Request::GetSecret(Default::default())];
+        for request in &vaulted {
+            assert_eq!(Envelope::new(request.clone()).v, 49, "{request:?}");
+        }
         let transcription = [
             Request::ListTranscription,
             Request::DownloadTranscription(Default::default()),
@@ -2377,8 +2406,9 @@ mod tests {
         assert_eq!(Envelope::new(boat.clone()).v, 41);
         let plugin = Request::Plugin(PluginRequest::Add { source: "/x".into() });
         assert_eq!(Envelope::new(plugin.clone()).v, 47);
+        // A sign-in ask is still a secret ask, so it rides v49 with the rest.
         let sign_in = Request::RequestSecret(RequestSecret { sign_in: Some(Default::default()), ..Default::default() });
-        assert_eq!(Envelope::new(sign_in.clone()).v, 48);
+        assert_eq!(Envelope::new(sign_in.clone()).v, 49);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2400,6 +2430,7 @@ mod tests {
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
             .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &sign_in])
+            .chain(&vaulted)
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

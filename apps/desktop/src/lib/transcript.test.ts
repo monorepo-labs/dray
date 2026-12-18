@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTranscript, canOpenTab, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
+import { buildTranscript, canOpenTab, drawsSecretAnswer, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
 import type { AgentEvent, AgentEventPayload, ToolResult } from "@/types/events";
 
 /// Only the envelope fields `buildTranscript` orders and keys by are filled;
@@ -973,6 +973,15 @@ describe("a secret card", () => {
     expect(cards(events)).toEqual([["a", "b", "c"], ["alone"]]);
     // One field answered from a phone leaves the card; the rest stay up as one.
     expect(cards([...events, answered(4, "a", "saved")])).toEqual([["b", "c"], ["alone"]]);
+  });
+
+  it("waits behind an Unlock vault card that closes silently once unlocked", () => {
+    const locked = event(1, { type: "vault_unlock_requested", requestId: "v", names: ["GH_TOKEN"] });
+    expect(pending([prompt(0, "log in", false), locked, completed(2)], false)).toEqual(["v"]);
+    const unlocked = event(3, { type: "secret_answered", requestId: "v", name: "GH_TOKEN", outcome: "unlocked" });
+    const after = buildTranscript([prompt(0, "log in", false), locked, completed(2), unlocked], false);
+    expect(after.pendingAsks).toEqual([]);
+    expect(drawsSecretAnswer("unlocked")).toBe(false);
   });
 });
 

@@ -521,7 +521,7 @@ pub enum AgentEventPayload {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bot: bool,
         /// Set on the bot's side: the card answers this task on another
-        /// machine, which gets the value as a one-time file there.
+        /// machine, which gets the value as a one-time grant there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         task: Option<SecretTask>,
@@ -562,10 +562,26 @@ pub enum AgentEventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         from: Option<String>,
+        /// The machine it came from, as the reader's app names it, where it
+        /// was saved on another than this one: kept here in memory alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        machine: Option<String>,
         /// The service a sign-in card named, so its line reads "Signed in to GitHub".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         sign_in: Option<String>,
+    },
+
+    /// An agent needed a saved secret while this machine's vault was locked:
+    /// the chat draws an Unlock vault card until a
+    /// [`SecretAnswered`](Self::SecretAnswered) with this `request_id` and
+    /// outcome `unlocked` retires it, and the asks behind it go ahead then.
+    /// `names` are what was asked, which the card reads out.
+    VaultUnlockRequested {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        names: Vec<String>,
     },
 
     /// What a bot's turn changed in its instructions, skills or memory, read
@@ -764,6 +780,8 @@ pub enum SecretOutcome {
     /// The agent took the card back with `dray secret cancel`. Draws no
     /// row, like `Replaced`: the agent says why in its own words.
     Withdrawn,
+    /// An Unlock vault card closed by the vault opening. Draws no row.
+    Unlocked,
     /// The reader said they finished a sign-in card's sign-in.
     SignedIn,
     #[serde(other)]

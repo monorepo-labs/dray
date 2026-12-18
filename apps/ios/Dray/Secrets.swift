@@ -201,9 +201,9 @@ struct SecretAsk: View {
 /// "Out of chat and logs" and no more: the agent can read the file, so it could print it.
 private func secretLifeLine(keeps: Bool?, task: SecretTask?) -> String {
     let out = "Kept out of chat and logs."
-    if let task { return "\(out) On \(task.machine) for 24 hours." }
-    guard let keeps else { return "\(out) Unsaved ones deleted in 24 hours." }
-    return keeps ? "\(out) Saved on this machine." : "\(out) Deleted in 24 hours."
+    if let task { return "\(out) On \(task.machine) for 24 hours or until it restarts." }
+    guard let keeps else { return "\(out) Unsaved ones go in 24 hours or on a restart." }
+    return keeps ? "\(out) Saved on this machine." : "\(out) Gone in 24 hours or on a restart."
 }
 
 /// A secret card's top: who asks where it sits in someone else's chat, the title

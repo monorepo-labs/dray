@@ -1,7 +1,9 @@
 import { KeyIcon } from "@/components/DrayIcons";
-import { ChevronDown, EyeOff, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronDown, EyeOff, Lock, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
+import { NewPassphrase, UnlockVaultForm } from "@/components/chat/VaultUnlock";
+import { passphraseProblem, useVault } from "@/lib/serverVault";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
@@ -20,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
+import { MASKED_INPUT_TYPE } from "@/lib/utils";
 
 type SecretSummary = { name: string; modified: string; always?: boolean };
 
@@ -42,6 +45,9 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
   const [error, setError] = useState<string | null>(null);
   // The dialog open: `{}` adds, a secret replaces that one.
   const [editing, setEditing] = useState<{ secret?: SecretSummary } | null>(null);
+  const vault = useVault(server);
+  // A locked vault refuses a save, and its Unlock form sits behind the dialog.
+  const locked = vault?.state === "locked";
 
   const read = useCallback(() => {
     invoke<SecretSummary[]>("list_secrets", {}, server)
@@ -89,12 +95,21 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button variant="secondary" size="sm" onClick={() => setEditing({})}>
+        <Button variant="secondary" size="sm" disabled={locked} onClick={() => setEditing({})}>
           <Plus />
           Add secret
         </Button>
         </div>
       </SettingsHeaderAction>
+      {vault?.state === "locked" && (
+        <SettingsCard>
+          <CardRow
+            icon={<IconTile><Lock /></IconTile>}
+            title="Vault locked"
+            below={<UnlockVaultForm server={server} className="max-w-sm" />}
+          />
+        </SettingsCard>
+      )}
       {error ? (
         <p className="px-1 text-ui text-destructive">{error}</p>
       ) : secrets === null ? null : (
@@ -102,7 +117,7 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
           {secrets.length === 0 ? (
             <CardRow icon={<IconTile dim><KeyIcon /></IconTile>} title="None saved yet" dim />
           ) : (
-            secrets.map((s) => <SecretRow key={s.name} server={server} secret={s} onReplace={() => setEditing({ secret: s })} />)
+            secrets.map((s) => <SecretRow key={s.name} server={server} secret={s} locked={locked} onReplace={() => setEditing({ secret: s })} />)
           )}
         </SettingsCard>
       )}
@@ -117,7 +132,17 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
   );
 }
 
-function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: SecretSummary; onReplace: () => void }) {
+function SecretRow({
+  server,
+  secret,
+  locked,
+  onReplace,
+}: {
+  server: ServerId;
+  secret: SecretSummary;
+  locked: boolean;
+  onReplace: () => void;
+}) {
   const [mode, setMode] = useState<"idle" | "delete">("idle");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,7 +180,9 @@ function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: Se
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-36">
-                <DropdownMenuItem onSelect={onReplace}>Replace</DropdownMenuItem>
+                <DropdownMenuItem disabled={locked} onSelect={onReplace}>
+                  Replace
+                </DropdownMenuItem>
                 <DropdownMenuItem variant="destructive" onSelect={() => setMode("delete")}>
                   Delete
                 </DropdownMenuItem>
@@ -192,15 +219,19 @@ export function SecretDialog({
   const nameOk = NAME.test(name);
   // Adding under a saved name overwrites it, which the reader should know.
   const existing = saved.find((s) => s.name === name);
+  // A server vault's first save sets its passphrase.
+  const needsPassphrase = useVault(server)?.state === "no_passphrase";
+  const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
+  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const value = valueRef.current?.value.trim() ?? "";
-    if (!nameOk || !value || busy) return;
+    if (!nameOk || !value || busy || !passReady) return;
     setBusy(true);
     setError(null);
     try {
-      await invoke("save_secret", { name, value }, server);
+      await invoke("save_secret", { name, value, passphrase: needsPassphrase ? newPass.passphrase : null }, server);
       if (valueRef.current) valueRef.current.value = "";
       if (auto !== !!existing?.always) await invoke("set_secret_always", { name, on: auto }, server);
       onClose();
@@ -258,7 +289,7 @@ export function SecretDialog({
               ref={valueRef}
               // Masked text rather than a password field, so no password
               // manager offers to save it or fill it in.
-              type="text"
+              type={MASKED_INPUT_TYPE}
               name={`dray-secret-${secret?.name ?? "new"}`}
               placeholder="Paste the value"
               className="[-webkit-text-security:disc]"
@@ -278,12 +309,13 @@ export function SecretDialog({
             <Switch checked={auto} onCheckedChange={setAuto} disabled={busy} />
             Let agents use it without asking you
           </label>
+          {needsPassphrase && <NewPassphrase value={newPass} onChange={setNewPass} disabled={busy} />}
           {error && <p className="text-ui text-destructive">{error}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy || !filled || !nameOk}>
+            <Button type="submit" disabled={busy || !filled || !nameOk || !passReady}>
               {busy ? "Saving…" : replacing ? "Replace" : "Save"}
             </Button>
           </div>

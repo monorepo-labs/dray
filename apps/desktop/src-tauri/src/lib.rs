@@ -93,6 +93,7 @@ pub mod push;
 pub mod remote_reports;
 pub mod remote_asks;
 pub mod secrets;
+pub mod vault;
 pub mod held_flags;
 pub mod library;
 pub mod routines;

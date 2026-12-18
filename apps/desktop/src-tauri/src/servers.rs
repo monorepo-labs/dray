@@ -2746,6 +2746,26 @@ pub fn server_cancel(ticket: String) {
     }
 }
 
+/// Whether `url` carries a call in plain text across a network: `ws://` to a
+/// host that is neither this machine nor a Tailscale peer, whose WireGuard
+/// link is encrypted. An SSH tunnel's address is loopback.
+fn in_the_clear(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("ws://") else { return false };
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.rsplit_once(':').map_or(authority, |(host, _)| host),
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".ts.net") {
+        return false;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => !(ip.is_loopback() || (ip.octets()[0] == 100 && ip.octets()[1] & 0xC0 == 64)),
+        Ok(std::net::IpAddr::V6(ip)) => !(ip.is_loopback() || ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0]),
+        Err(_) => true,
+    }
+}
+
 /// `invoke` on a remote server: the same command, the same arguments, and the
 /// answer or rejection as the server gave it.
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -2784,6 +2804,12 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
         let Some(outgoing) = &conn.outgoing else {
             return Err(json!(format!("{} is not connected", conn.saved.name)));
         };
+        if !args["passphrase"].is_null() && conn.live.as_ref().is_some_and(|(url, _)| in_the_clear(url)) {
+            return Err(json!(format!(
+                "{} is reached over an unencrypted address, so its vault passphrase can't be sent. Connect over SSH, Tailscale or Remote access.",
+                conn.saved.name
+            )));
+        }
         let ticket = match ticket {
             Some(ticket) => match Ticket::claim(ticket, &server, call) {
                 Some(claimed) => Some(claimed),
@@ -3522,6 +3548,24 @@ pub async fn carry_bot(from: String, to: String, path: String) -> Result<String,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_passphrase_never_crosses_a_network_in_plain_text() {
+        use super::in_the_clear;
+        assert!(in_the_clear("ws://192.168.1.20:7317"));
+        assert!(in_the_clear("ws://example.com:7317/"));
+        for safe in [
+            "ws://127.0.0.1:7317",
+            "ws://localhost:7317",
+            "ws://[::1]:7317",
+            "ws://100.101.2.3:7317",
+            "ws://box.tail1234.ts.net:7317",
+            "ws://[fd7a:115c:a1e0::1]:7317",
+            "wss://x.relay.drayhq.com",
+        ] {
+            assert!(!in_the_clear(safe), "{safe}");
+        }
+    }
+
     use super::*;
 
     /// Settings' gh sign-in asks for `workflow`, or an agent's push to CI
