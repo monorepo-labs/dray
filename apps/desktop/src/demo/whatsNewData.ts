@@ -12,8 +12,10 @@ const card = (title: string, body: string, url: string, alt: string, action: Cha
 
 /// A picture drawn in code, still in demo/whats-new/.
 const drawn = (art: string) => `/demo/whats-new/${art}-white.png`;
-/// A picture already in apps/web/public/changelog/, at the URL the feed gives it.
-const site = (file: string) => `https://www.drayhq.com/changelog/${file}.png`;
+/// A picture already in apps/web/public/changelog/, read from the checkout so
+/// the demo draws it before the site deploys or offline; the release's feed
+/// gives it as https://www.drayhq.com/changelog/<file>.png.
+const site = (file: string) => new URL(`../../../web/public/changelog/${file}.png`, import.meta.url).href;
 
 const SANDBOXES = { label: "Open Sandboxes settings", target: "settings/sandboxes" };
 
