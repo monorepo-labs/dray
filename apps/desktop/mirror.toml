@@ -1,0 +1,24 @@
+[project]
+name = "dray"
+frames = "src/frames"
+
+[components]
+include = []
+ui = ["src/components/ui"]
+exclude = []
+
+[routes]
+include = []
+urls = []
+
+[dev]
+command = "node_modules/.bin/vite --port {port} --strictPort"
+
+[tokens]
+css = ["src/App.css"]
+fonts = []
+tailwind_config = ""
+
+[check]
+allow_imports = ["react", "lucide-react", "@heroicons/react/16/solid", "@/lib/botAvatar", "radix-ui", "@/lib/browser", "@/types/events", "./_ipc", "./_panes/BrowserPaneMenu", "./_panes/BrowserPaneList", "./_panes/BrowserPaneCards"]
+allow_tags = ["div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "section", "header", "footer", "main", "nav", "aside", "article", "ul", "ol", "li", "img", "a", "form", "strong", "em", "small", "br", "hr", "svg", "path"]
