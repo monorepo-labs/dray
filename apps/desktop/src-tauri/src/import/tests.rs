@@ -312,6 +312,7 @@ fn an_opencode_export_reads_with_its_calls_model_and_effort() {
         _ => None,
     }).collect();
     assert_eq!(failed, [(Some(0), false), (Some(1), true)]);
+    assert!(!c.events.iter().any(|(_, p)| matches!(p, P::FileEdits { .. })), "an edit draws its diff off its input alone");
     assert_eq!(model_for(Harness::OpenCode, c.model.as_deref()).as_str(), "opencode/deepseek-v4.1-flash-free");
     assert_eq!(c.effort, Some(crate::models::Effort::Low));
     assert!(c.created.as_deref().is_some_and(|t| t.starts_with("2026-12-18")));

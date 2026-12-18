@@ -190,7 +190,7 @@ fn tool(t: &mut Transcript, at: Option<String>, part: &Value) {
     }
     t.push(
         at.clone(),
-        AgentEventPayload::ToolCallStarted { call_id: call_id.clone(), tool_type, name, input, raw_input: None, title: None },
+        AgentEventPayload::ToolCallStarted { call_id: call_id.clone(), tool_type, name: name.clone(), input, raw_input: None, title: None },
     );
     let status = state.get("status").and_then(Value::as_str);
     if !matches!(status, Some("completed" | "error")) {
@@ -209,8 +209,9 @@ fn tool(t: &mut Transcript, at: Option<String>, part: &Value) {
     } else {
         t.result(done.clone(), call_id.clone(), text, status == Some("error"), None);
     }
-    // A `patch`'s input is patch text, so its diff lives only here.
-    let edits = file_edits(&RawOutput { output: None, metadata: metadata.cloned() });
+    // A `patch`'s input is patch text, so its diff lives only here. `edit`
+    // and `write` draw theirs off the input, and would draw it twice.
+    let edits = if name == "patch" { file_edits(&RawOutput { output: None, metadata: metadata.cloned() }) } else { Vec::new() };
     if !edits.is_empty() {
         t.push(done, AgentEventPayload::FileEdits { call_id: Some(call_id), edits });
     }
