@@ -2555,6 +2555,8 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
         // pi.rs still runs a `plan` session read-only.
         (Harness::Pi, A::Plan) => A::Plan,
         (Harness::Pi, _) => A::BypassPermissions,
+        // omp.rs runs `dontAsk` as `yolo`, which is Bypass.
+        (Harness::Omp, A::DontAsk) => A::BypassPermissions,
         (Harness::Codex | Harness::Fx | Harness::Grok, A::Plan) => A::Manual,
         (Harness::Codex | Harness::Fx, A::DontAsk) => A::Auto,
         (Harness::Grok, A::DontAsk) => A::BypassPermissions,
@@ -2576,9 +2578,10 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
 /// Whether `harness` has said which models it serves: Claude Code's are a
 /// table, the rest a probe that lists nothing until it answers.
 async fn lists_models(harness: Harness) -> bool {
-    use crate::harness::{antigravity, codex, fx, grok, opencode, pi};
+    use crate::harness::{antigravity, codex, fx, grok, omp, opencode, pi};
     match harness {
         Harness::Pi => !pi::models::list().await.is_empty(),
+        Harness::Omp => !omp::models::list().await.is_empty(),
         Harness::Fx => !fx::models::list().await.is_empty(),
         Harness::Grok => !grok::models::list().await.is_empty(),
         Harness::OpenCode => !opencode::models::list().await.is_empty(),
@@ -4952,10 +4955,10 @@ mod tests {
     /// added is refused by name rather than spawned and failed.
     #[test]
     fn an_added_agent_is_asked_for_by_its_id() {
-        let added = vec!["omp".to_string()];
-        let by_id = resolve_harness(Some("omp"), None, &added).unwrap();
-        assert_eq!(by_id.acp_id(), Some("omp"));
-        assert_eq!(resolve_harness(Some("acp:omp"), None, &added).unwrap(), by_id);
+        let added = vec!["kiro".to_string()];
+        let by_id = resolve_harness(Some("kiro"), None, &added).unwrap();
+        assert_eq!(by_id.acp_id(), Some("kiro"));
+        assert_eq!(resolve_harness(Some("acp:kiro"), None, &added).unwrap(), by_id);
         let err = resolve_harness(Some("acp:goose"), None, &added).unwrap_err().to_string();
         assert!(err.contains("isn't added"), "{err}");
         // An added `opencode` leaves the built-in where it was.

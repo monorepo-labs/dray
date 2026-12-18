@@ -70,7 +70,7 @@ const STATE_LABELS: Record<AccountState, string> = {
 /// could sign into from the row in front of them. pi publishes no provider list
 /// at all, which is what leaves a name only the reader can supply; OpenCode
 /// lists hundreds, and only the signed-in ones are rows.
-const MULTI_ACCOUNT: Harness[] = ["pi", "opencode"];
+const MULTI_ACCOUNT: Harness[] = ["pi", "omp", "opencode"];
 
 /// The picker row that swaps the list for a text field. Not a provider id, and
 /// it never reaches Rust: `effectiveProvider` resolves it to whatever was typed.
@@ -306,7 +306,10 @@ function SignInForm({
   // was drawn always, which put two ways to answer one question on screen at
   // once and left a reader who had picked from the menu looking at an empty box
   // asking them to pick again.
-  const custom = provider === CUSTOM_PROVIDER;
+  // omp publishes no provider list it can give before one is signed in, so a
+  // key there takes the provider's name typed, with omp deciding if it exists.
+  const nameOnly = agent.providerFreeform && !needsProvider;
+  const custom = provider === CUSTOM_PROVIDER || nameOnly;
   const effectiveProvider = custom ? typed.trim() || null : provider;
   const options = useAuthOptions(agent.harness, effectiveProvider, server);
   const picked = options.find((option) => option.id === auth) ?? null;
@@ -325,7 +328,9 @@ function SignInForm({
   }, [options, currentAuth]);
 
   const ready =
-    picked && (!needsProvider || !!effectiveProvider) && (!picked.needsKey || key.trim().length > 0);
+    picked &&
+    (!needsProvider || !!effectiveProvider) &&
+    (!picked.needsKey || (key.trim().length > 0 && (!nameOnly || !!effectiveProvider)));
   // Reauthorizing is doing again what is already in place — a token that
   // expired, an account that changed underneath. Saying "sign in" there reads
   // as offering a second account the CLI cannot hold. Moving *off* the method
@@ -394,6 +399,20 @@ function SignInForm({
 
       {/* The field appears with the method that takes one, so a key can never
           be typed into a form that is really a command to copy. */}
+      {nameOnly && picked?.needsKey && (
+        <label className={cn(FIELD, "@md:items-center")}>
+          <span className={FIELD_LABEL}>Provider</span>
+          <input
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            placeholder={`as ${agent.label} spells it — openrouter, vercel-ai-gateway`}
+            aria-label="Provider name"
+            className={cn(inputClassName, "min-w-0 flex-1")}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+      )}
       {picked?.needsKey && (
         <KeyField
           value={key}

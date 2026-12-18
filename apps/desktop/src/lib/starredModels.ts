@@ -70,7 +70,7 @@ const FX_DEFAULT_STARS: Record<string, string[]> = {
 export function defaultStars(harness: Harness, provider: string, models: Model[]): ModelId[] {
   // OpenCode's list is the reader's providers', as pi's is, and so is an
   // added agent's.
-  if (harness === "pi" || harness === "opencode" || isAcpHarness(harness)) return [];
+  if (harness === "pi" || harness === "omp" || harness === "opencode" || isAcpHarness(harness)) return [];
   if (harness !== "fx") return models.filter((m) => !m.secondary).map((m) => m.id);
   const needles = FX_DEFAULT_STARS[provider] ?? [];
   return models

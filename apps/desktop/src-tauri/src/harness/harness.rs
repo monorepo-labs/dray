@@ -12,6 +12,9 @@ pub mod codex;
 #[path = "pi/pi.rs"]
 pub mod pi;
 
+#[path = "omp/omp.rs"]
+pub mod omp;
+
 #[path = "fx/fx.rs"]
 pub mod fx;
 
@@ -393,7 +396,7 @@ mod wire_tests {
     /// recognise — the worse half of this failure, not a lesser one.
     #[test]
     fn an_unknown_name_survives_a_round_trip() {
-        for name in ["some_future_agent", "claude_code", "codex", "pi", "fx", "opencode"] {
+        for name in ["some_future_agent", "claude_code", "codex", "pi", "omp", "fx", "opencode"] {
             let json = format!("\"{name}\"");
             let parsed: Harness = serde_json::from_str(&json).expect("parses");
 
@@ -467,8 +470,15 @@ mod capability_tests {
     /// change on a harness whose wire cannot carry it.
     #[test]
     fn only_harnesses_with_an_effort_request_apply_it_in_place() {
-        const IN_PLACE: [Harness; 6] =
-            [Harness::Codex, Harness::Fx, Harness::Grok, Harness::Pi, Harness::OpenCode, Harness::Antigravity];
+        const IN_PLACE: [Harness; 7] = [
+            Harness::Codex,
+            Harness::Fx,
+            Harness::Grok,
+            Harness::Pi,
+            Harness::Omp,
+            Harness::OpenCode,
+            Harness::Antigravity,
+        ];
 
         for harness in Harness::ALL {
             assert_eq!(
@@ -631,7 +641,7 @@ use ts_rs::TS;
 #[ts(
     export,
     export_to = "events.ts",
-    type = r#""claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`"#
+    type = r#""claude_code" | "codex" | "pi" | "omp" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`"#
 )]
 // Serialized through `wire_name` alone, so no variant attribute renames it.
 #[serde(into = "String")]
@@ -639,6 +649,8 @@ pub enum Harness {
     ClaudeCode,
     Codex,
     Pi,
+    /// oh-my-pi, a fork of pi driven over its own dialect of pi's RPC.
+    Omp,
     Fx,
     Grok,
     /// One word on the wire, as the CLI spells itself.
@@ -704,10 +716,11 @@ impl Harness {
     /// [`Harness::Other`] is deliberately absent: it is a value read off disk,
     /// never one to pick, so a picker or an availability read built from this
     /// cannot offer it.
-    pub const ALL: [Harness; 7] = [
+    pub const ALL: [Harness; 8] = [
         Harness::ClaudeCode,
         Harness::Codex,
         Harness::Pi,
+        Harness::Omp,
         Harness::Fx,
         Harness::Grok,
         Harness::OpenCode,
@@ -730,6 +743,7 @@ impl Harness {
             Harness::ClaudeCode => "claude_code".to_string(),
             Harness::Codex => "codex".to_string(),
             Harness::Pi => "pi".to_string(),
+            Harness::Omp => "omp".to_string(),
             Harness::Fx => "fx".to_string(),
             Harness::Grok => "grok".to_string(),
             Harness::OpenCode => "opencode".to_string(),
@@ -936,6 +950,20 @@ impl Harness {
                 forkable: true,
                 fork_needs_cli: false,
             },
+            // pi's, measured on omp 19.8: `set_model` and `set_thinking_level`
+            // land mid-run, and the stance is `--approval-mode` (or `--tools`
+            // for Plan), fixed at spawn. Forked by copying its session folder
+            // under a new id, which `--session-id` then opens.
+            Harness::Omp => Capabilities {
+                creates_own_worktree: false,
+                applies_model_in_place: true,
+                applies_effort_in_place: true,
+                applies_permission_in_place: false,
+                fast_mode: FastMode::Unsupported,
+                expands_at_mentions: false,
+                forkable: true,
+                fork_needs_cli: false,
+            },
             // ACP carries all four as session settings —
             // `session/set_config_option` for model, effort and fast,
             // `session/set_mode` for the stance — each verified live to move
@@ -1077,6 +1105,7 @@ impl Harness {
             Harness::ClaudeCode => "Claude Code",
             Harness::Codex => "Codex",
             Harness::Pi => "pi",
+            Harness::Omp => "omp",
             Harness::Fx => "fx",
             // xAI's own name for the product, which is what its docs and its
             // installer call it — `grok` alone is the chat assistant.
@@ -1118,6 +1147,8 @@ impl Harness {
             // anyone who wants it. This is the one that needs nothing already
             // installed, which is the rule the other two follow.
             Harness::Pi => "curl -fsSL https://pi.dev/install.sh | sh",
+            // The prebuilt binary to `~/.local/bin/omp`, checksum-verified.
+            Harness::Omp => "curl -fsSL https://omp.sh/install | sh",
             // Vercel's own installer, off fx.sh/docs/getting-started/installation.
             Harness::Fx => "curl -fsSL https://fx.sh/setup.sh | bash",
             Harness::Grok => "curl -fsSL https://x.ai/cli/install.sh | bash",
@@ -1145,6 +1176,7 @@ impl Harness {
             Harness::ClaudeCode => "irm https://claude.ai/install.ps1 | iex",
             Harness::Codex => "irm https://chatgpt.com/codex/install.ps1 | iex",
             Harness::Pi => "irm https://pi.dev/install.ps1 | iex",
+            Harness::Omp => "irm https://omp.sh/install.ps1 | iex",
             Harness::Grok => "irm https://x.ai/cli/install.ps1 | iex",
             Harness::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
             Harness::OpenCode => OPENCODE_WINDOWS_INSTALL,
@@ -1178,6 +1210,7 @@ impl Harness {
             Harness::ClaudeCode => "https://code.claude.com/docs/en/quickstart",
             Harness::Codex => "https://learn.chatgpt.com/docs/codex/cli",
             Harness::Pi => "https://pi.dev/docs/latest",
+            Harness::Omp => "https://github.com/can1357/oh-my-pi#install",
             Harness::Fx => "https://fx.sh/docs/getting-started/installation",
             Harness::Grok => "https://docs.x.ai/build/quickstart",
             Harness::OpenCode => "https://opencode.ai/docs/",
@@ -1205,6 +1238,8 @@ impl Harness {
             // `/login` there. The Accounts tab knows the provider and uses
             // `pi auth login <provider>`.
             Harness::Pi => "pi",
+            // `omp login` asks which provider, then runs its sign-in.
+            Harness::Omp => "omp login",
             // `fx login [vercel|codex|grok]` — bare, it asks which. Verified
             // against `fx --help`.
             Harness::Fx => "fx login",
@@ -1236,6 +1271,7 @@ impl Harness {
             Harness::ClaudeCode => &["auth", "login"],
             Harness::Codex => &["login"],
             Harness::Pi => &[],
+            Harness::Omp => &["login"],
             Harness::Fx => &["login"],
             Harness::Grok => &["login"],
             Harness::OpenCode => &["auth", "login"],
@@ -1262,7 +1298,7 @@ impl Harness {
             Harness::Pi => Some("then type /login and pick the provider"),
             // Per provider too, and the command asks which. A working Codex
             // login says nothing about fx: it keeps its own store.
-            Harness::Fx | Harness::OpenCode => Some("and pick the provider it asks for"),
+            Harness::Fx | Harness::OpenCode | Harness::Omp => Some("and pick the provider it asks for"),
             Harness::Antigravity => Some("and sign in with Google"),
             Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::Acp(_) | Harness::Other(_) => None,
         }
@@ -1325,6 +1361,7 @@ mod prompt_tests {
             include_str!("fx/system_prompt.md"),
             include_str!("grok/system_prompt.md"),
             include_str!("pi/system_prompt.md"),
+            include_str!("omp/system_prompt.md"),
             include_str!("opencode/system_prompt.md"),
             include_str!("antigravity/system_prompt.md"),
         ] {
@@ -1343,6 +1380,7 @@ mod prompt_tests {
             include_str!("fx/system_prompt.md"),
             include_str!("grok/system_prompt.md"),
             include_str!("pi/system_prompt.md"),
+            include_str!("omp/system_prompt.md"),
             include_str!("opencode/system_prompt.md"),
             include_str!("antigravity/system_prompt.md"),
             include_str!("../../../../cli/skill/SKILL.md"),

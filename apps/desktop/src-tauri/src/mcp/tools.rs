@@ -68,7 +68,7 @@ fn catalog() -> Vec<(bool, Value)> {
             "inputSchema": { "type": "object", "properties": {
                 "prompt": { "type": "string", "description": "The task, written as you would brief an engineer." },
                 "project": { "type": "string", "description": "Project name or path from list_projects. May be left out when there is only one." },
-                "harness": { "type": "string", "description": "Which agent: claude_code, codex, pi, fx or grok. The machine's default when left out." },
+                "harness": { "type": "string", "description": "Which agent: claude_code, codex, pi, omp, fx or grok. The machine's default when left out." },
                 "model": { "type": "string", "description": "A model the harness takes. Its default when left out." },
                 "title": { "type": "string", "description": "A short title for the sidebar. Generated when left out." },
             }, "required": ["prompt"] },

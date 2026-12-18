@@ -147,6 +147,7 @@ impl Mapper {
             pre_tokens: before.filter(|_| landed),
             post_tokens: after.filter(|_| landed),
             duration_ms: Some(at.elapsed().as_millis() as u64),
+            aborted: false,
         })]
     }
 

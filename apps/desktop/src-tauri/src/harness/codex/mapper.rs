@@ -676,6 +676,7 @@ impl Mapper {
                     pre_tokens: None,
                     post_tokens: None,
                     duration_ms: None,
+                    aborted: false,
                 })]
             }
         }

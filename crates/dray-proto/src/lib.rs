@@ -1953,7 +1953,7 @@ pub struct Agent {
     pub login: &'static str,
 }
 
-pub const AGENTS: [Agent; 7] = [
+pub const AGENTS: [Agent; 8] = [
     Agent {
         id: "claude_code",
         name: "Claude Code",
@@ -1980,6 +1980,15 @@ pub const AGENTS: [Agent; 7] = [
         install_windows: "irm https://pi.dev/install.ps1 | iex",
         docs: "https://pi.dev/docs/latest",
         login: "pi",
+    },
+    Agent {
+        id: "omp",
+        name: "omp",
+        bin: "omp",
+        install: "curl -fsSL https://omp.sh/install | sh",
+        install_windows: "irm https://omp.sh/install.ps1 | iex",
+        docs: "https://github.com/can1357/oh-my-pi#install",
+        login: "omp login",
     },
     Agent {
         id: "fx",

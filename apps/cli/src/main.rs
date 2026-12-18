@@ -335,7 +335,7 @@ struct New {
     #[arg(long)]
     effort: Option<String>,
 
-    /// Which agent runs it: claude_code, codex, pi, fx, grok, opencode or antigravity.
+    /// Which agent runs it: claude_code, codex, pi, omp, fx, grok, opencode or antigravity.
     #[arg(long)]
     harness: Option<String>,
 
