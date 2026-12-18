@@ -209,6 +209,23 @@ pub(crate) fn repo_key(url: &str) -> String {
     }
 }
 
+/// A GitHub repository named outright rather than by a checkout: `owner/repo`,
+/// `github.com/owner/repo` or its URL, keyed as [`origin`] keys a remote. A
+/// path (`/x/y`, `./y`, `~/y`) or anything with more segments is `None`.
+pub(crate) fn github_repo_named(spec: &str) -> Option<String> {
+    let spec = spec.trim();
+    let key = match spec.contains("://") || spec.contains('@') || spec.starts_with("github.com/") {
+        true => repo_key(spec),
+        false => format!("github.com/{}", spec.trim_end_matches('/').trim_end_matches(".git").to_lowercase()),
+    };
+    let (owner, repo) = key.strip_prefix("github.com/")?.split_once('/')?;
+    let owner_ok = !owner.is_empty() && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let repo_ok = !repo.is_empty()
+        && !repo.starts_with('.')
+        && repo.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    (owner_ok && repo_ok).then_some(key)
+}
+
 /// `host` with any `:port` taken off, a bracketed IPv6 address left whole:
 /// `[::1]:8929` is `[::1]`, where splitting on the first colon left `[`.
 pub(crate) fn without_port(host: &str) -> &str {
@@ -2427,6 +2444,38 @@ mod tests {
             "ssh://git@github.com/monorepo-labs/dray.git",
         ] {
             assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
+        }
+    }
+
+    /// `--project` on a sandbox names a repo however it is written; a path never does.
+    #[test]
+    fn a_repo_named_outright_keys_as_its_remote_would() {
+        for spec in [
+            "yogesharc/yogesh",
+            "Yogesharc/Yogesh.git",
+            "github.com/yogesharc/yogesh",
+            "https://github.com/yogesharc/yogesh",
+            "https://github.com/yogesharc/yogesh.git",
+            "https://github.com/yogesharc/yogesh/",
+            "http://www.github.com/yogesharc/yogesh",
+            "git@github.com:yogesharc/yogesh.git",
+        ] {
+            assert_eq!(github_repo_named(spec).as_deref(), Some("github.com/yogesharc/yogesh"), "{spec}");
+        }
+        for spec in [
+            "/home/me/yogesh",
+            "./yogesh",
+            "~/code/yogesh",
+            "~",
+            "yogesh",
+            "a/b/c",
+            "../x",
+            "owner/..",
+            "https://gitlab.com/a/b",
+            "https://github.com/a/b/tree/main",
+            "C:\\code\\b",
+        ] {
+            assert_eq!(github_repo_named(spec), None, "{spec}");
         }
     }
 
