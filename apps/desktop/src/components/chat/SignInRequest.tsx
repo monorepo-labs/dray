@@ -102,15 +102,15 @@ export default function SignInRequest({
       <TooltipContent side="top">Decline</TooltipContent>
     </Tooltip>
   );
-  // Open and Done share the row: each half is a target big enough to hit
-  // without a full-width button.
+  // Open and Done share the row, each half a target big enough to hit, at
+  // the secret card's own control size: the Paper finals drew them a size up.
   const actions = (
     <div className="flex gap-2">
-      <Button type="button" variant="secondary" className="h-9 min-w-0 flex-1 rounded-xl px-4" disabled={busy} onClick={open}>
+      <Button type="button" variant="secondary" size="sm" className="h-8 min-w-0 flex-1" disabled={busy} onClick={open}>
         <ArrowTopRightOnSquareIcon aria-hidden />
         <span className="truncate">Open {host}</span>
       </Button>
-      <Button type="submit" className="h-9 min-w-0 flex-1 rounded-xl px-4 disabled:opacity-100" disabled={busy}>
+      <Button type="submit" size="sm" className="h-8 min-w-0 flex-1 disabled:opacity-100" disabled={busy}>
         <CheckIcon aria-hidden />
         {sending === "done" ? "Done…" : "Done"}
       </Button>
@@ -123,15 +123,15 @@ export default function SignInRequest({
       // Runs nearly the card's width, 4px in, as the grouped secret card's
       // tile does, its content still on the card's text line.
       <div className="-mx-3 flex flex-col divide-y divide-[var(--permission-card,var(--card))] rounded-[16px] bg-(--veil-raised)">
-        <div className="flex min-w-0 items-center gap-2 p-3">
+        <div className="flex min-w-0 items-center gap-2 px-3 py-2">
           <Step n={1} />
           <span className="min-w-0 flex-1 truncate text-sm leading-5">{host}</span>
-          <Button type="button" variant="secondary" className="h-8 shrink-0 rounded-[10px]" disabled={busy} onClick={open}>
+          <Button type="button" variant="secondary" size="sm" className="h-8 shrink-0" disabled={busy} onClick={open}>
             <ArrowTopRightOnSquareIcon aria-hidden />
             Open
           </Button>
         </div>
-        <div className="flex min-w-0 items-center gap-2 p-3">
+        <div className="flex min-w-0 items-center gap-2 px-3 py-2">
           <Step n={2} />
           <Input
             ref={inputRef}
@@ -139,7 +139,7 @@ export default function SignInRequest({
             name={`dray-signin-${ask.requestId}`}
             aria-label={`Code from ${signIn.service}`}
             placeholder="Paste the code"
-            className="h-8 rounded-[10px] bg-(--permission-card,var(--card)) px-2.5 text-sm md:text-sm"
+            className="h-8 rounded-lg bg-(--permission-card,var(--card)) px-2.5 text-sm md:text-sm"
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="off"
@@ -152,7 +152,7 @@ export default function SignInRequest({
             aria-invalid={error !== null || undefined}
             onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
           />
-          <ShareButton type="submit" icon={CheckIcon} className="rounded-[10px]" disabled={busy || !filled}>
+          <ShareButton type="submit" icon={CheckIcon} disabled={busy || !filled}>
             {sending === "send" ? "Sending…" : "Send"}
           </ShareButton>
         </div>
@@ -162,14 +162,14 @@ export default function SignInRequest({
     const code = signIn.code;
     body = (
       <div className="flex flex-col gap-3">
-        <div className="flex items-center gap-2 rounded-[16px] bg-(--veil-raised) p-3">
+        <div className="flex items-center gap-2 rounded-[16px] bg-(--veil-raised) px-3 py-2">
           {/* Holds the code centred against Copy on the other side. */}
-          <span className="size-8 shrink-0" aria-hidden />
+          <span className="size-7 shrink-0" aria-hidden />
           <button
             type="button"
             aria-label={`Copy ${code}`}
             onClick={() => void copy(code)}
-            className="min-w-0 flex-1 cursor-pointer text-center text-[28px] leading-9 font-medium tracking-[0.06em] tabular-nums wrap-anywhere"
+            className="min-w-0 flex-1 cursor-pointer text-center text-xl leading-7 font-medium tracking-[0.06em] tabular-nums wrap-anywhere"
           >
             {code}
           </button>
@@ -178,9 +178,9 @@ export default function SignInRequest({
               <Button
                 type="button"
                 variant="secondary"
-                size="icon"
+                size="icon-sm"
                 aria-label="Copy"
-                className="shrink-0 rounded-[10px]"
+                className="shrink-0"
                 onClick={() => void copy(code)}
               >
                 {copied === code ? <CheckIcon aria-hidden /> : <DocumentDuplicateIcon aria-hidden />}
