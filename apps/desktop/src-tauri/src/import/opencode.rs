@@ -171,7 +171,7 @@ pub(super) fn convert(export: &Value) -> Result<Converted> {
         if let (Some(provider), Some(id)) = (field("providerID"), field("id")) {
             out.model = Some(format!("{provider}/{id}"));
         }
-        out.effort = field("variant").and_then(crate::models::Effort::from_arg);
+        out.effort = field("variant").map(str::to_string);
     }
     Ok(out)
 }
