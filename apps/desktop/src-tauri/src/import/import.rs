@@ -239,7 +239,7 @@ fn scan_all(roots: &Roots, known: &Known) -> Vec<Found> {
     // Dray's own grok sessions sit here too, under their Dray ids.
     found.extend(grok::scan(&roots.grok));
     found.extend(fx::scan(&roots.fx));
-    found.retain(|f| !known.dray.contains(&f.id));
+    found.retain(|f| !known.dray.contains(&f.id) && known.lands(f.harness));
     found.sort_by(|a, b| b.modified.cmp(&a.modified));
     found
 }
@@ -261,10 +261,26 @@ fn convert(found: &Found) -> Result<Converted> {
 pub struct Known {
     dray: HashSet<String>,
     imported: HashSet<String>,
+    /// The agents the machine's import reads, by [`carry`]'s wire names, so
+    /// another machine packs nothing it would refuse: a pack is read whole,
+    /// and one name it cannot spell loses every session in it. A machine from
+    /// before fx and Grok import sends none and reads [`carry::FIRST`].
+    #[serde(default)]
+    agents: Option<HashSet<String>>,
+}
+
+impl Known {
+    /// Whether the machine the import lands on reads `harness`'s sessions.
+    fn lands(&self, harness: Harness) -> bool {
+        match &self.agents {
+            None => true,
+            Some(agents) => carry::wire_name(harness).is_some_and(|name| agents.contains(name)),
+        }
+    }
 }
 
 async fn known_ids() -> Result<Known> {
-    let mut known = Known::default();
+    let mut known = Known { agents: Some(carry::AGENTS.iter().map(|a| a.to_string()).collect()), ..Known::default() };
     for item in crate::store::read_index().await? {
         let set = if item.imported { &mut known.imported } else { &mut known.dray };
         set.extend(item.claude_id);
@@ -278,12 +294,20 @@ async fn known_ids() -> Result<Known> {
 /// own sessions still, but only what `onto` already imported, since this
 /// machine's imports are not there.
 async fn known_for(onto: Option<Known>) -> Result<Known> {
-    let mut here = known_ids().await?;
-    if let Some(onto) = onto {
-        here.dray.extend(onto.dray);
-        here.imported = onto.imported;
+    Ok(landing_on(known_ids().await?, onto))
+}
+
+/// `here`'s ids joined with `onto`'s, offering only what `onto` lands.
+fn landing_on(mut here: Known, onto: Option<Known>) -> Known {
+    match onto {
+        Some(onto) => {
+            here.dray.extend(onto.dray);
+            here.imported = onto.imported;
+            here.agents = Some(onto.agents.unwrap_or_else(|| carry::FIRST.iter().map(|a| a.to_string()).collect()));
+        }
+        None => here.agents = None,
     }
-    Ok(here)
+    here
 }
 
 /// This machine's ids, for a scan on another machine importing onto this one.

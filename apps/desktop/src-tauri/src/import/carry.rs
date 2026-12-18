@@ -62,6 +62,25 @@ struct PackedSession {
     files: Vec<String>,
 }
 
+/// Every agent this build packs and lands, by its wire name below.
+pub(super) const AGENTS: [&str; 6] = ["claude", "codex", "pi", "omp", "grok", "fx"];
+/// What a machine from before Grok and fx import lands; anything else in its
+/// pack fails the whole manifest there.
+pub(super) const FIRST: [&str; 4] = ["claude", "codex", "pi", "omp"];
+
+/// `harness`'s wire name in a pack, where import reads it at all.
+pub(super) fn wire_name(harness: Harness) -> Option<&'static str> {
+    Some(match harness {
+        Harness::ClaudeCode => "claude",
+        Harness::Codex => "codex",
+        Harness::Pi => "pi",
+        Harness::Omp => "omp",
+        Harness::Grok => "grok",
+        Harness::Fx => "fx",
+        _ => return None,
+    })
+}
+
 /// The agent by name rather than [`Harness`], so the manifest's wire names stay
 /// fixed whatever `Harness` serializes as.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -73,6 +92,19 @@ enum Agent {
     Omp,
     Grok,
     Fx,
+}
+
+impl From<Agent> for Harness {
+    fn from(agent: Agent) -> Self {
+        match agent {
+            Agent::Claude => Harness::ClaudeCode,
+            Agent::Codex => Harness::Codex,
+            Agent::Pi => Harness::Pi,
+            Agent::Omp => Harness::Omp,
+            Agent::Grok => Harness::Grok,
+            Agent::Fx => Harness::Fx,
+        }
+    }
 }
 
 impl Agent {
@@ -284,14 +316,7 @@ async fn place_all(manifest: Manifest, staging: &Path, sink: &crate::sink::Sink)
             continue;
         }
         let Some(Some(project)) = lands.get(&s.project) else { continue };
-        let harness = match s.agent {
-            Agent::Claude => Harness::ClaudeCode,
-            Agent::Codex => Harness::Codex,
-            Agent::Pi => Harness::Pi,
-            Agent::Omp => Harness::Omp,
-            Agent::Grok => Harness::Grok,
-            Agent::Fx => Harness::Fx,
-        };
+        let harness = Harness::from(s.agent);
         let cwd = Some(Path::new(project).join(&s.within)).filter(|p| !s.within.is_empty() && p.is_dir()).unwrap_or_else(|| PathBuf::from(project));
         let cwd = cwd.to_string_lossy().into_owned();
         let root = s.agent.root(&roots);
@@ -546,6 +571,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(store.join("T1/blobs/ab")).unwrap(), "blob");
         assert!(put(&s, 0, &staging, &store, "/b/q").is_err(), "a session already here stays");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn every_agent_named_is_one_a_pack_spells() {
+        for name in AGENTS {
+            let agent: Agent = serde_json::from_value(Value::String(name.into())).unwrap();
+            assert_eq!(wire_name(Harness::from(agent)), Some(name));
+        }
+        assert!(FIRST.iter().all(|f| AGENTS.contains(f)));
     }
 
     #[test]
