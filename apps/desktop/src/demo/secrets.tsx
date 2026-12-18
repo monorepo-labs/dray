@@ -94,7 +94,14 @@ const event = (sessionId: string, payload: unknown): AgentEvent =>
     payload,
   }) as AgentEvent;
 
-const remote = { sessionId: REMOTE_TASK, title: "Deploy the worker", machine: "remotebox", machineId: "remotebox", requestId: "r1" };
+const remote = {
+  sessionId: REMOTE_TASK,
+  title: "Deploy the worker",
+  machine: "remotebox",
+  machineId: "remotebox",
+  requestId: "r1",
+  keeps: true,
+};
 const answered = (sessionId: string, outcome: string, extra: Record<string, unknown> = {}) =>
   event(sessionId, { type: "secret_answered", requestId: `a${seq}`, name: "GITHUB_TOKEN", outcome, ...extra });
 
@@ -287,6 +294,18 @@ function Demo() {
               reason="Deploy with wrangler"
               url="https://dash.cloudflare.com/profile/api-tokens"
               task={remote}
+              autoFocus={false}
+            />
+          </Section>
+          <Section title="Saved on the task's machine" note="remotebox has NPM_TOKEN saved, and the task looks there before the bot's machine: Use saved reads it on remotebox.">
+            <SecretRequest
+              sessionId={BOT_CHAT}
+              requestId="q-there"
+              name="NPM_TOKEN"
+              reason="Publish the package"
+              savedNames={["NPM_TOKEN"]}
+              closest="NPM_TOKEN"
+              task={{ ...remote, requestId: "r-there", savedThere: true }}
               autoFocus={false}
             />
           </Section>

@@ -8,6 +8,7 @@ import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
 import SignInRequest from "@/components/chat/SignInRequest";
+import { useVaultPick, VaultMachinePicker } from "@/components/chat/VaultMachinePicker";
 import { NewPassphrase } from "@/components/chat/VaultUnlock";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
 import MachineMark from "@/components/MachineMark";
@@ -88,9 +89,12 @@ export default function SecretRequest({
   const offersElsewhere = !closest && elsewhere !== null;
   const fromElsewhere = offersElsewhere && !chosePaste;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
-  // A first save on a server vault with no passphrase sets one in the same answer.
+  const vault = useVaultPick(sessionId, task);
+  const hereUnset = useVault(serverOfSession(sessionId))?.state === "no_passphrase";
+  // A first save on a server vault with no passphrase sets one in the same answer:
+  // the picked machine's for a paste, this one's for a saved one read here.
   const needsPassphrase =
-    useVault(serverOfSession(sessionId))?.state === "no_passphrase" && !fromElsewhere && (!pasting || keep || auto);
+    !fromElsewhere && (pasting ? (keep || auto) && vault.noPassphrase : !task?.savedThere && hereUnset);
   const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
 
   useEffect(() => {
@@ -116,6 +120,7 @@ export default function SecretRequest({
         requestId,
         value,
         keep: answer === "paste" && (keep || auto),
+        keepOnTask: answer === "paste" && (keep || auto) && vault.onTask,
         useSaved: answer === "saved",
         always: answer !== "decline" && auto,
         from: answer === "saved" ? pick : null,
@@ -300,10 +305,13 @@ export default function SecretRequest({
           {!fromElsewhere && (
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground">
               {pasting && (
-                <label htmlFor={keepId} className="flex items-center gap-2">
-                  <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
-                  Save to Vault
-                </label>
+                <div className="flex min-w-0 items-center gap-2">
+                  <label htmlFor={keepId} className="flex shrink-0 items-center gap-2">
+                    <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
+                    Save to Vault
+                  </label>
+                  {keeps && <VaultMachinePicker choices={vault.choices} current={vault.current} onPick={vault.pick} disabled={busy} />}
+                </div>
               )}
               <label htmlFor={autoId} className="flex items-center gap-2">
                 <Switch id={autoId} checked={auto} onCheckedChange={setAuto} disabled={busy} />
@@ -321,7 +329,9 @@ export default function SecretRequest({
           )}
         </div>
       </form>
-      {pasting && !fromElsewhere && <p className="px-[15px] text-ui text-muted-foreground">{lifeLine(keeps, task)}</p>}
+      {pasting && !fromElsewhere && (
+        <p className="px-[15px] text-ui text-muted-foreground">{lifeLine(keeps, task, vault.current.label)}</p>
+      )}
       {picking && (
         <SecretPicker
           names={savedNames}
@@ -342,15 +352,16 @@ function machineOf(sessionId: string): string {
   return server === LOCAL ? "this machine" : serverName(server);
 }
 
-/// What happens to a pasted value, as the server does it: a file deleted after
-/// a day unless saved, and a relayed task always gets that day-long copy on its
-/// own machine, whatever this one keeps. "Out of chat and logs" and no more:
-/// the agent can read the file, so it could still print it.
-function lifeLine(keeps: boolean | "some", task?: SecretTask): string {
+/// What happens to a pasted value, as the server does it: gone after a day
+/// unless saved, on the machine Save to Vault names, and a relayed task gets
+/// that day-long copy on its own machine where nothing keeps it. "Out of chat
+/// and logs" and no more: the agent can read it, so it could still print it.
+function lifeLine(keeps: boolean | "some", task: SecretTask | undefined, vault: string): string {
   const out = "Kept out of chat and logs.";
+  if (keeps === true) return `${out} Saved on ${vault}.`;
   if (task) return `${out} On ${task.machine} for 24 hours or until it restarts.`;
   if (keeps === "some") return `${out} Unsaved ones go in 24 hours or on a restart.`;
-  return keeps ? `${out} Saved on this machine.` : `${out} Gone in 24 hours or on a restart.`;
+  return `${out} Gone in 24 hours or on a restart.`;
 }
 
 /// The card's main answer: the light button with a solid icon. `icon` is
@@ -481,10 +492,13 @@ export function SecretGroupRequest({
   // A declined row goes out with Share, so every row declined leaves nothing to share.
   const kept = pasted.filter((a) => fieldOf(a).keep || fieldOf(a).auto).length;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
-  // A first save on a server vault with no passphrase sets one in the same answer.
+  const vault = useVaultPick(sessionId, task);
+  const hereUnset = useVault(serverOfSession(sessionId))?.state === "no_passphrase";
+  // A first save on a server vault with no passphrase sets one in the same answer:
+  // the picked machine's for a paste, this one's for a saved one read here.
   const needsPassphrase =
-    useVault(serverOfSession(sessionId))?.state === "no_passphrase" &&
-    (kept > 0 || open.some((a) => !fieldOf(a).pasting && !fromOf(a)));
+    (kept > 0 && vault.noPassphrase) ||
+    (hereUnset && !task?.savedThere && open.some((a) => !fieldOf(a).pasting && !fromOf(a)));
   const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
   const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled) && passReady;
 
@@ -510,7 +524,8 @@ export function SecretGroupRequest({
           if (decline || field.declined) return { requestId: ask.requestId };
           if (from) return sealFrom(sessionId, ask.requestId, ask.name, from);
           if (!field.pasting) return { requestId: ask.requestId, useSaved: true, always: field.auto, from: field.pick };
-          return { requestId: ask.requestId, value: valueOf(ask), keep: field.keep || field.auto, always: field.auto };
+          const keep = field.keep || field.auto;
+          return { requestId: ask.requestId, value: valueOf(ask), keep, always: field.auto, keepOnTask: keep && vault.onTask };
         }),
       );
       const declined = answers.every((a) => Object.keys(a).length === 1);
@@ -760,7 +775,12 @@ export function SecretGroupRequest({
           );
         })}
       </div>
-      <div className="flex">{share()}</div>
+      <div className="flex min-w-0 items-center gap-2">
+        {share()}
+        {kept > 0 && (
+          <VaultMachinePicker choices={vault.choices} current={vault.current} onPick={vault.pick} disabled={busy} />
+        )}
+      </div>
     </div>
   );
 
@@ -824,7 +844,7 @@ export function SecretGroupRequest({
       </form>
       {pasted.length > 0 && (
         <p className="px-[15px] text-ui text-muted-foreground">
-          {lifeLine(kept === 0 ? false : kept === pasted.length ? true : "some", task)}
+          {lifeLine(kept === 0 ? false : kept === pasted.length ? true : "some", task, vault.current.label)}
         </p>
       )}
       {picking && (

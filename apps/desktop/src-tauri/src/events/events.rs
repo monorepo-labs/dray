@@ -735,7 +735,7 @@ pub enum PermissionOptionKind {
 }
 
 /// The task on another machine a bot's secret card answers.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct SecretTask {
@@ -747,6 +747,17 @@ pub struct SecretTask {
     pub machine_id: String,
     /// The task's own request there.
     pub request_id: String,
+    /// The task's machine can keep a pasted value in its own vault, so Save to
+    /// Vault offers it beside the bot's. A task's server from before says nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps: bool,
+    /// The card's `closest` and `saved_names` are the task's machine's, looked
+    /// in before the bot's: Use saved reads it there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved_there: bool,
+    /// The task's machine has no vault passphrase yet, so a save there sets one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_passphrase: bool,
 }
 
 /// What a sign-in card shows beside its link.

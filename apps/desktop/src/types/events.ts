@@ -2771,7 +2771,21 @@ machineId: string,
 /**
  * The task's own request there.
  */
-requestId: string, };
+requestId: string, 
+/**
+ * The task's machine can keep a pasted value in its own vault, so Save to
+ * Vault offers it beside the bot's. A task's server from before says nothing.
+ */
+keeps?: boolean, 
+/**
+ * The card's `closest` and `saved_names` are the task's machine's, looked
+ * in before the bot's: Use saved reads it there.
+ */
+savedThere?: boolean, 
+/**
+ * The task's machine has no vault passphrase yet, so a save there sets one.
+ */
+noPassphrase?: boolean, };
 
 /**
  * What a send did. The two fields are mutually exclusive in practice — a
