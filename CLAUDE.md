@@ -409,7 +409,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [sandbox-plugins.md](apps/desktop/docs/sandbox-plugins.md) — Sandbox plugins: any provider as a folder with a manifest and a JSON-command program, `dray plugin`, the guide an AI follows to write one, Cubicle's as the example, and the marketplace: the dray-plugins listing, its check, pinned installs.
 - [byo-boat.md](apps/desktop/docs/byo-boat.md) — Bring your own Boat: the key on the device, one sandbox per task from a base, its machine size, sign-ins on the base, the idle stop; Instabox, Agent37 and E2B behind the same seam.
 - [test-setups.md](apps/desktop/docs/test-setups.md) — `pnpm seed`: scenarios, how seeding reaches every client, reset, adding one.
-- [import-sessions.md](apps/desktop/docs/import-sessions.md) — Importing sessions from Claude Code, Codex, pi, omp and Grok: the formats, ids as resume handles, no duplicates, omp through its ACP agent.
+- [import-sessions.md](apps/desktop/docs/import-sessions.md) — Importing sessions from Claude Code, Codex, pi, omp, Grok and fx: the formats, ids as resume handles, no duplicates, omp through its ACP agent, fx's crc'd log carried byte for byte.
 - [csp.md](apps/desktop/docs/csp.md) — The webview's CSP: why each source is there, styles' `unsafe-inline`, dev's `<meta>` copy, adding a host.
 
 ## Known issues
