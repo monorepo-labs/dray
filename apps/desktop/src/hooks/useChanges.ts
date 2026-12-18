@@ -131,6 +131,16 @@ export function useChanges(
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // Only the newest request may commit anything — state, cache, or the spinner.
+  //
+  // A key-change guard is not enough: two reads for the *same* key can overlap
+  // (a slow one crossing the next debounced one, or a manual refresh), and the
+  // last to *arrive* is not the last to have *snapshotted*. Without a counter an
+  // older working-tree reading can overwrite a newer one and then sit in the
+  // cache until something else triggers a refresh.
+  const issued = useRef(0);
+  const inFlight = useRef(false);
+
   // Re-seed synchronously when the range changes, rather than in an effect: an
   // effect would paint one frame of the *previous* turn's files under the new
   // turn's heading before correcting itself.
@@ -143,20 +153,14 @@ export function useChanges(
     // here made every turn's end flash "Reading the working tree…".
     setChanges((prev) => seed() ?? (baseline && prev && prev.base === baseline ? prev : null));
     setError(null);
-    // A read still running belongs to the old range and will be discarded by
-    // the counter, so its spinner has to go with it.
+    // A read still running belongs to the old range: bumping the counter is
+    // what discards it, and clearing `inFlight` lets the new range read at once
+    // rather than wait on an answer that will never be used.
+    issued.current++;
+    inFlight.current = false;
     setLoading(false);
   }
 
-  // Only the newest request may commit anything — state, cache, or the spinner.
-  //
-  // A key-change guard is not enough: two reads for the *same* key can overlap
-  // (a slow one crossing the next debounced one, or a manual refresh), and the
-  // last to *arrive* is not the last to have *snapshotted*. Without a counter an
-  // older working-tree reading can overwrite a newer one and then sit in the
-  // cache until something else triggers a refresh.
-  const issued = useRef(0);
-  const inFlight = useRef(false);
   const lastRead = useRef(0);
   // The key and revision the last read was issued for. Equal to the current
   // pair means nothing that could move the answer has happened since, so a

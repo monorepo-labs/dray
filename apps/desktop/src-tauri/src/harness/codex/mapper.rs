@@ -454,12 +454,15 @@ impl Mapper {
         match done.item {
             ThreadItem::Other => Vec::new(),
 
+            // The commit goes ahead of the stop, as Claude Code sends them: the
+            // frontend retires the preview inside the commit's own render, and
+            // a stop first left a frame with the block drawn nowhere.
             ThreadItem::AgentMessage { id, text, .. } => {
-                let mut out = self.close_block(&id);
-                out.push(self.event(AgentEventPayload::AssistantText {
+                let mut out = vec![self.event(AgentEventPayload::AssistantText {
                     block: Some(block_ref(&id)),
                     text,
-                }));
+                })];
+                out.extend(self.close_block(&id));
                 out
             }
 
@@ -468,7 +471,6 @@ impl Mapper {
                 summary,
                 content,
             } => {
-                let mut out = self.close_block(&id);
                 // Summaries where the model emits them, raw blocks where it
                 // does not. A reader cannot tell the two apart and shouldn't.
                 let text = if summary.is_empty() {
@@ -476,14 +478,15 @@ impl Mapper {
                 } else {
                     summary.join("\n\n")
                 };
-                out.push(self.event(AgentEventPayload::Reasoning {
+                let mut out = vec![self.event(AgentEventPayload::Reasoning {
                     block: Some(block_ref(&id)),
                     // `encrypted` is the existing "reasoning happened, there is
                     // nothing to show" flag. Claude never sets it; a Codex model
                     // that reasons without emitting a summary is what it was for.
                     encrypted: text.is_empty(),
                     text,
-                }));
+                })];
+                out.extend(self.close_block(&id));
                 out
             }
 
@@ -1443,17 +1446,18 @@ mod tests {
             "item/completed",
             json!({"threadId": "t", "item": {"type": "agentMessage", "id": "msg_1", "text": "ok"}}),
         );
-        assert!(matches!(
-            done[0].payload,
-            AgentEventPayload::Delta(DeltaEvent::BlockStop { .. })
-        ));
-        match &done[1].payload {
+        // Commit before stop, or the preview retires a frame before the text lands.
+        match &done[0].payload {
             AgentEventPayload::AssistantText { block, text } => {
                 assert_eq!(text, "ok");
                 assert_eq!(block.as_ref().unwrap().message_id, "msg_1");
             }
             other => panic!("expected committed text, got {other:?}"),
         }
+        assert!(matches!(
+            done[1].payload,
+            AgentEventPayload::Delta(DeltaEvent::BlockStop { .. })
+        ));
     }
 
     /// A delta for a block that never opened would draw text under no header.

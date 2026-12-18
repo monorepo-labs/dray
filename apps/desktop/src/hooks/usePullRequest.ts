@@ -61,16 +61,23 @@ const latest = new Map<string, number>();
 /// Reads in flight per branch, counted rather than flagged: a forced read may
 /// start over one still out, and the first to land must not clear the other.
 const reading = new Map<string, number>();
+/// The sequence of the newest read issued per branch. Behind [latest] once a
+/// change passed it over, and then it no longer stands in for a fresh read.
+const issuedSeq = new Map<string, number>();
 
 // The sidebar's read saw this branch change. Every cwd's stamp for it under
 // that repo goes, not just the selected one: the marks are keyed by repo root
 // and the panel by cwd, which differ for a worktree session, and a stale stamp
 // anywhere is a stale panel the next time that session is opened. The rows
-// stay — a dropped stamp means "re-read on next look", never "blank".
+// stay — a dropped stamp means "re-read on next look", never "blank". A read
+// already out was asked before the change, so its sequence is passed too, or
+// it lands and stamps the old answer fresh.
 branchChanged.subscribe(({ repo, branch }) => {
-  for (const key of fetchedAt.keys()) {
+  for (const key of new Set([...fetchedAt.keys(), ...latest.keys()])) {
     const parts = partsOf(key);
-    if (parts.branch === branch && inRepo(parts.cwd, repo)) fetchedAt.delete(key);
+    if (parts.branch !== branch || !inRepo(parts.cwd, repo)) continue;
+    fetchedAt.delete(key);
+    if (reading.get(key)) latest.set(key, (latest.get(key) ?? 0) + 1);
   }
 });
 
@@ -189,13 +196,14 @@ export function usePullRequest(
       }
       // A switch runs two effects that both ask, and each started a `gh` of
       // its own for the one answer — out of a budget every agent shares.
-      if (!force && reading.get(key)) return;
+      if (!force && reading.get(key) && issuedSeq.get(key) === latest.get(key)) return;
 
       commit(key, (prev) => ({ ...prev, loading: true }));
       reading.set(key, (reading.get(key) ?? 0) + 1);
 
       const seq = (latest.get(key) ?? 0) + 1;
       latest.set(key, seq);
+      issuedSeq.set(key, seq);
 
       try {
         const prs = await invoke<PullRequest[]>("prs_for_branch", { cwd, branch });
