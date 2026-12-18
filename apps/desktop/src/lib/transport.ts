@@ -140,6 +140,9 @@ const QUALIFIED = new Set([
   "create_bot",
   "start_bot",
   "import_bot",
+  "import_scan",
+  "import_sessions",
+  "import_unpack",
 ]);
 
 /// Events whose payload names paths, and how to qualify it.
@@ -147,6 +150,7 @@ const QUALIFIED_EVENTS: Record<string, (payload: unknown, server: ServerId) => u
   session_created: qualifyRecord,
   session_changed: qualifyRecord,
   session_model_changed: qualifyRecord,
+  projects_changed: qualifyPaths,
   doc_changed: (payload, server) => (typeof payload === "string" ? qualify(payload, server) : payload),
 };
 

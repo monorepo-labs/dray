@@ -448,7 +448,7 @@ fn dir_holding(root: &Path, child: &str) -> Result<Option<String>> {
 
 /// Every regular file under `dir`, as `/`-joined paths relative to it. A
 /// missing `dir` is none.
-fn walk(dir: &Path) -> Result<Vec<String>> {
+pub(crate) fn walk(dir: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), String::new())];
     while let Some((path, prefix)) = stack.pop() {
@@ -773,13 +773,13 @@ fn private_dirs(dir: &Path) -> Result<()> {
 }
 
 /// One path component, never a way out of the folder it is joined onto.
-fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 /// Claude Code's folder for a cwd under `~/.claude/projects`: every character
 /// but a letter or digit becomes `-`.
-fn claude_dir(cwd: &str) -> String {
+pub(crate) fn claude_dir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 

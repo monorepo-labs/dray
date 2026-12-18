@@ -6,7 +6,10 @@
 // flow ends on is printed under the page. `&account=<name>` signs a Dray
 // account in by that name, which the greeting takes over GitHub's.
 // `&hue=<deg>` gives the bot a bare hue in no palette slot, as `dray bot new`
-// can.
+// can. `?step=import` opens on the import offer (#2294), whose scan finds
+// sessions in three folders; `&imports=0` finds none, which skips the page.
+// An import that brings one in ends the flow (`onStart` in the log) with no
+// first-task page; Not now goes on to it.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import React, { useState } from "react";
@@ -23,6 +26,12 @@ const step = (query.get("step") ?? "face") as BotStep;
 const account = query.get("account");
 const agents = Number(query.get("agents") ?? 3);
 const quiet = query.get("issues") === "0";
+const imports = query.get("imports") !== "0";
+const IMPORTS = [
+  { path: "/Users/demo/code/pennant", name: "pennant", attached: true, agents: [{ harness: "claude_code", count: 20 }, { harness: "codex", count: 6 }] },
+  { path: "/Users/demo/code/ledger-api", name: "ledger-api", attached: false, agents: [{ harness: "claude_code", count: 12 }, { harness: "pi", count: 3 }] },
+  { path: "/Users/demo/code/invoice-pdf", name: "invoice-pdf", attached: false, agents: [{ harness: "codex", count: 2 }] },
+];
 const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
 
 const model = (id: string, label: string, provider: string, secondary = false) => ({
@@ -83,6 +92,8 @@ const ANSWERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     viewer: "maya-k", orgs: [], failed: [],
     prs: quiet ? [] : [pr(244, "Stream the CSV export instead of building it in memory", "FAILING", null), pr(239, "Retry failed payments on a backoff schedule", "CLEAR", "REVIEW_REQUIRED")],
   }),
+  import_scan: () => (imports ? IMPORTS : []),
+  import_sessions: (args) => ({ imported: 1, projects: [], missing: [], picked: args.projects }),
   work_suggestions: () => [
     { title: "Finish the csv streaming work", detail: "csv-streaming", at: Date.now() / 1000 - 2 * 86_400, prompt: "Finish the work on the csv-streaming branch." },
     { title: "Test the latest change: Retry failed payments on a schedule", detail: "main", at: Date.now() / 1000 - 86_400, prompt: "Test the latest change on main." },
@@ -96,6 +107,7 @@ mockIPC(
     const call = cmd === "server_invoke" ? (args as { cmd: string; args: Record<string, unknown> }) : { cmd, args: args as Record<string, unknown> };
     if (call.cmd === "greet_next") log(`greet_next: ${JSON.stringify(call.args.messages)}`);
     if (call.cmd === "add_project") log(`add_project: ${call.args.path}`);
+    if (call.cmd === "import_sessions") log(`import_sessions: ${JSON.stringify(call.args.projects)}`);
     return ANSWERS[call.cmd]?.(call.args) ?? null;
   },
   { shouldMockEvents: true },

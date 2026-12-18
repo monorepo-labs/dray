@@ -225,6 +225,12 @@ pub struct SessionIndexItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(skip)]
     pub switched: bool,
+    /// Brought in from another agent's own store (#2294), so its native
+    /// session still counts toward an import's newest 20 and the older ones
+    /// behind it are never offered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub imported: bool,
     /// Every key this build does not know, carried through untouched.
     ///
     /// The index is rewritten **whole**, and `INDEX_LOCK` is an in-process
@@ -534,7 +540,7 @@ pub async fn copy_omp_session(from: &str, to: &str) -> Result<()> {
 
 /// Points the copy's `session` header at the fork's id; every other line,
 /// the conversation, stays as it was.
-fn rename_omp_session(text: &str, from: &str, to: &str) -> String {
+pub(crate) fn rename_omp_session(text: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut renamed = false;
     for line in text.split_inclusive('\n') {
@@ -793,7 +799,7 @@ fn project_root_of(project_path: &str) -> &str {
 /// writes with `/` everywhere. Still a split rather than `Path::components`:
 /// the first `.claude/worktrees/` segment is what names the outermost repo,
 /// and the name after it must be a direct child.
-fn worktree_root_of(path: &str) -> Option<&str> {
+pub(crate) fn worktree_root_of(path: &str) -> Option<&str> {
     let at = [path.find("/.claude/worktrees/"), path.find("\\.claude\\worktrees\\")].into_iter().flatten().min()?;
     let (root, name) = (&path[..at], &path[at + "/.claude/worktrees/".len()..]);
     let name = name.trim_end_matches(['/', '\\']);
@@ -862,6 +868,7 @@ impl SessionIndexItem {
             routine_run: None,
             other_agents: Vec::new(),
             switched: false,
+            imported: false,
             unknown: Default::default(),
         }
     }
@@ -965,6 +972,7 @@ impl SessionIndexItem {
             routine_run: None,
             other_agents: Vec::new(),
             switched: self.switched,
+            imported: false,
             unknown: Default::default(),
         }
     }
@@ -1175,7 +1183,7 @@ fn random_worktree_name() -> String {
 }
 
 /// Char-based so a multi-byte prompt can't panic on a byte-index slice.
-fn title_from_prompt(prompt: &str) -> String {
+pub(crate) fn title_from_prompt(prompt: &str) -> String {
     const MAX: usize = 60;
     let title = prompt.trim().replace('\n', " ");
 
@@ -1198,6 +1206,25 @@ pub async fn append_session_index_item(session: SessionIndexItem) -> Result<()> 
     sessions.push(session);
 
     write_session_index(sessions).await
+}
+
+/// Adds imported rows in one rewrite, skipping any id the index already has,
+/// so two imports racing cannot list a session twice. Answers what was added.
+pub async fn append_session_index_items(items: Vec<SessionIndexItem>) -> Result<Vec<SessionIndexItem>> {
+    let _guard = INDEX_LOCK.lock().await;
+    let mut sessions = read_index().await?;
+    let mut added = Vec::new();
+    for item in items {
+        if sessions.iter().any(|s| s.session_id == item.session_id) {
+            continue;
+        }
+        sessions.push(item.clone());
+        added.push(item);
+    }
+    if !added.is_empty() {
+        write_session_index(sessions).await?;
+    }
+    Ok(added)
 }
 
 /// Every folder a session was recorded in on a task machine, one per line.

@@ -4175,6 +4175,16 @@ useEffect(() => {
   };
 }, []);
 
+// An import attached projects (#2294): merged without moving the composer's pick.
+useEffect(() => {
+  const listenerPromise = listen<Project[]>("projects_changed", ({ payload, server }) => {
+    setProjects((prev) => mergeFrom(prev, server, payload, pathOfProject));
+  });
+  return () => {
+    listenerPromise.then((unlisten) => unlisten());
+  };
+}, []);
+
 // Another client deleted a session: a phone's row menu, or `dray`.
 const forgetDeletedRef = useRef(forgetDeleted);
 forgetDeletedRef.current = forgetDeleted;

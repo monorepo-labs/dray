@@ -35,7 +35,8 @@ export type OnboardingStep =
   | "git_install"
   | "github_install"
   | "github_sign_in"
-  | "bot";
+  | "bot"
+  | "import";
 
 export type OnboardingFailure =
   | "cancelled"
