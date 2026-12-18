@@ -347,9 +347,9 @@ function machineOf(sessionId: string): string {
 /// the agent can read the file, so it could still print it.
 function lifeLine(keeps: boolean | "some", task?: SecretTask): string {
   const out = "Kept out of chat and logs.";
-  if (task) return `${out} On ${task.machine} for 24 hours.`;
-  if (keeps === "some") return `${out} Unsaved ones deleted in 24 hours.`;
-  return keeps ? `${out} Saved on this machine.` : `${out} Deleted in 24 hours.`;
+  if (task) return `${out} On ${task.machine} for 24 hours or until it restarts.`;
+  if (keeps === "some") return `${out} Unsaved ones go in 24 hours or on a restart.`;
+  return keeps ? `${out} Saved on this machine.` : `${out} Gone in 24 hours or on a restart.`;
 }
 
 /// The card's main answer: the light button with a solid icon. `icon` is

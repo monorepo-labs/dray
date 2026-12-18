@@ -706,9 +706,9 @@ private fun SecretPicker(names: List<String>, pick: String, asked: String, machi
  */
 private fun lifeLine(keeps: Boolean, task: SecretTask?, some: Boolean = false): String {
     val out = "Kept out of chat and logs."
-    if (task != null) return "$out On ${task.machine} for 24 hours."
-    if (some) return "$out Unsaved ones deleted in 24 hours."
-    return if (keeps) "$out Saved on this machine." else "$out Deleted in 24 hours."
+    if (task != null) return "$out On ${task.machine} for 24 hours or until it restarts."
+    if (some) return "$out Unsaved ones go in 24 hours or on a restart."
+    return if (keeps) "$out Saved on this machine." else "$out Gone in 24 hours or on a restart."
 }
 
 /** The card's light button. Disabled, it keeps its strength and only stops answering. */
