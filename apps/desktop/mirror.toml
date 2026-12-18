@@ -1,0 +1,15 @@
+[project]
+name = "dray"
+frames = "src/frames"
+
+[components]
+ui = ["src/components/ui"]
+
+[dev]
+command = "node_modules/.bin/vite --port {port} --strictPort"
+
+[tokens]
+css = ["src/App.css"]
+
+[check]
+allow_imports = ["react", "lucide-react", "@/components/DrayIcons"]
