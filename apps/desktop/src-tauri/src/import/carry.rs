@@ -1,0 +1,472 @@
+//! Importing from another machine. The From machine packs the native files of
+//! the sessions it offers ([`import_pack`]), the app carries the pack across
+//! in chunks ([`import_read`], [`import_receive`]), and the Onto machine puts
+//! the files in its own agents' stores and imports them as its own
+//! ([`import_unpack`]). No machine reaches another: the app holds both
+//! connections, and a chunk is small enough for any frame limit on the way.
+//!
+//! Paths move. Each project lands on Onto's folder of the same `origin`, else
+//! the same path, else an attached project of the same name, and every `cwd`
+//! the native files hold follows it, since that is where each agent resumes.
+
+use super::{import_found, known_for, known_ids, pick, Found, Known, Picked, Roots, IMPORTING};
+use crate::harness::Harness;
+use crate::projects::basename as basename_of;
+use crate::Fail;
+use anyhow::{bail, Context, Result};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const FORMAT: u32 = 1;
+const MANIFEST: &str = "import.json";
+/// Well under the 16 MiB frame a websocket reader takes by default, once
+/// base64 has grown it by a third.
+const CHUNK: usize = 3 << 20;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    format: u32,
+    projects: Vec<PackedProject>,
+    sessions: Vec<PackedSession>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackedProject {
+    path: String,
+    name: String,
+    /// `origin`'s URL, which is how the same repo is found under another path.
+    remote: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackedSession {
+    agent: Agent,
+    id: String,
+    project: String,
+    /// As the native files spell it, which is what gets rewritten.
+    cwd: String,
+    /// Where `cwd` sits inside the project, `""` at its root.
+    within: String,
+    /// Unix ms, so Onto orders them as this machine did.
+    modified: u64,
+    /// Relative to the agent's store, the transcript first. Each sits in the
+    /// pack under `<index>/`.
+    files: Vec<String>,
+}
+
+/// The agent by name rather than [`Harness`]: omp is an ACP agent whose id is
+/// each machine's own.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Agent {
+    Claude,
+    Codex,
+    Pi,
+    Omp,
+}
+
+impl Agent {
+    fn of(harness: Harness) -> Self {
+        match harness {
+            Harness::ClaudeCode => Self::Claude,
+            Harness::Codex => Self::Codex,
+            Harness::Pi => Self::Pi,
+            _ => Self::Omp,
+        }
+    }
+
+    fn root<'a>(self, roots: &'a Roots) -> &'a Path {
+        match self {
+            Self::Claude => &roots.claude,
+            Self::Codex => &roots.codex,
+            Self::Pi => &roots.pi,
+            Self::Omp => &roots.omp,
+        }
+    }
+}
+
+/// What [`import_pack`] answers: the pack waiting to be read.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPack {
+    pub token: String,
+    pub bytes: u64,
+    pub sessions: u32,
+}
+
+/// Packs what [`super::import_scan`] offers in `projects` for an import onto
+/// another machine, whose [`super::import_known`] is `onto`.
+pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<ImportPack, Fail> {
+    let roots = Roots::here().await?;
+    let picked = pick(projects, roots.clone(), known_for(onto).await?).await?;
+    let mut manifest = Manifest { format: FORMAT, projects: Vec::new(), sessions: Vec::new() };
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for (project, found, _) in picked {
+        if !manifest.projects.iter().any(|p| p.path == project) {
+            let remote = origin(Path::new(&project)).await;
+            manifest.projects.push(PackedProject { name: basename_of(&project), path: project.clone(), remote });
+        }
+        let agent = Agent::of(found.harness);
+        let root = agent.root(&roots);
+        let Ok(rel) = found.path.strip_prefix(root) else { continue };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        let mut list = vec![rel.clone()];
+        // Claude Code keeps a session's subagents and big tool results in a
+        // folder named for it beside the transcript.
+        let folder = found.path.with_extension("");
+        if agent == Agent::Claude && folder.is_dir() {
+            let stem = rel.trim_end_matches(".jsonl");
+            list.extend(crate::archive::walk(&folder)?.into_iter().map(|f| format!("{stem}/{f}")));
+        }
+        let index = manifest.sessions.len();
+        files.extend(list.iter().map(|f| (format!("{index}/{f}"), root.join(f))));
+        let cwd = dunce::canonicalize(&found.cwd).unwrap_or_else(|_| PathBuf::from(&found.cwd));
+        let within = cwd.strip_prefix(&project).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        manifest.sessions.push(PackedSession {
+            agent,
+            id: found.id,
+            project,
+            cwd: found.cwd,
+            within,
+            modified: found.modified.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+            files: list,
+        });
+    }
+
+    // One pack at a time per machine: a new one clears whatever an import
+    // that never finished left.
+    let dir = pack_dir("out").await?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).context("could not make the pack's folder")?;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let path = dir.join(format!("{token}.tgz"));
+    let sessions = manifest.sessions.len() as u32;
+    let written = path.clone();
+    tokio::task::spawn_blocking(move || write_pack(&manifest, files, &written)).await.context("the packer stopped")??;
+    let bytes = std::fs::metadata(&path).context("the pack is gone")?.len();
+    Ok(ImportPack { token, bytes, sessions })
+}
+
+/// Up to [`CHUNK`] bytes of pack `token` from `offset`, base64. The read that
+/// reaches the end deletes the pack.
+pub async fn import_read(token: String, offset: u64) -> Result<String, Fail> {
+    let path = pack_dir("out").await?.join(pack_name(&token)?);
+    let chunk = tokio::task::spawn_blocking(move || -> Result<String> {
+        let mut file = std::fs::File::open(&path).context("no such import pack")?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(offset))?;
+        let mut buf = Vec::with_capacity(CHUNK);
+        Read::by_ref(&mut file).take(CHUNK as u64).read_to_end(&mut buf)?;
+        if offset + buf.len() as u64 >= len {
+            let _ = std::fs::remove_file(&path);
+        }
+        Ok(base64::engine::general_purpose::STANDARD.encode(buf))
+    })
+    .await
+    .context("the reader stopped")??;
+    Ok(chunk)
+}
+
+/// Writes a chunk of pack `token` at `offset`; offset 0 starts it afresh.
+pub async fn import_receive(token: String, offset: u64, data: String) -> Result<u64, Fail> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).context("not base64")?;
+    let dir = pack_dir("in").await?;
+    let path = dir.join(pack_name(&token)?);
+    let len = tokio::task::spawn_blocking(move || -> Result<u64> {
+        if offset == 0 {
+            // An abandoned pack is a day old at most.
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let old = entry.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(86_400));
+                if old.unwrap_or(false) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).write(true).truncate(offset == 0).open(&path)?;
+        if file.metadata()?.len() != offset {
+            bail!("the import pack arrived out of order");
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        file.write_all(&bytes)?;
+        Ok(offset + bytes.len() as u64)
+    })
+    .await
+    .context("the writer stopped")??;
+    Ok(len)
+}
+
+/// Imports pack `token`, received whole, onto this machine.
+pub async fn import_unpack(token: String, sink: crate::sink::Sink) -> Result<super::ImportResult, Fail> {
+    let _importing = IMPORTING.lock().await;
+    let pack = pack_dir("in").await?.join(pack_name(&token)?);
+    let staging = std::env::temp_dir().join(format!("dray-import-{token}"));
+    let _ = std::fs::remove_dir_all(&staging);
+    let unpacked = {
+        let (pack, staging) = (pack.clone(), staging.clone());
+        tokio::task::spawn_blocking(move || -> Result<Manifest> {
+            let file = std::fs::File::open(&pack).context("no such import pack")?;
+            crate::archive::unpack(file, &staging)?;
+            let manifest: Manifest = serde_json::from_slice(&std::fs::read(staging.join(MANIFEST)).context("no manifest")?)
+                .context("not an import pack this build reads")?;
+            if manifest.format > FORMAT {
+                bail!("the import pack is newer than this machine reads; update it");
+            }
+            Ok(manifest)
+        })
+        .await
+        .context("the unpacker stopped")?
+    };
+    let _ = std::fs::remove_file(&pack);
+    let result = match unpacked {
+        Ok(manifest) => place_all(manifest, &staging, &sink).await,
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(result?)
+}
+
+async fn place_all(manifest: Manifest, staging: &Path, sink: &crate::sink::Sink) -> Result<super::ImportResult> {
+    let roots = Roots::here().await?;
+    let known = known_ids().await?;
+    let attached: Vec<(String, Option<String>)> = {
+        let mut out = Vec::new();
+        for project in crate::projects::read_projects().await.unwrap_or_default() {
+            let remote = origin(Path::new(&project.path)).await;
+            out.push((project.path, remote));
+        }
+        out
+    };
+    let mut lands: HashMap<String, Option<String>> = HashMap::new();
+    let mut missing = Vec::new();
+    for p in &manifest.projects {
+        let land = landing(p, &attached);
+        if land.is_none() {
+            missing.push(p.name.clone());
+        }
+        lands.insert(p.path.clone(), land);
+    }
+
+    let mut picked: Vec<Picked> = Vec::new();
+    for (index, s) in manifest.sessions.into_iter().enumerate() {
+        if known.dray.contains(&s.id) || known.imported.contains(&s.id) {
+            continue;
+        }
+        let Some(Some(project)) = lands.get(&s.project) else { continue };
+        let harness = match s.agent {
+            Agent::Claude => Harness::ClaudeCode,
+            Agent::Codex => Harness::Codex,
+            Agent::Pi => Harness::Pi,
+            Agent::Omp => match roots.omp_agent {
+                Some(id) => Harness::Acp(id),
+                None => continue,
+            },
+        };
+        let cwd = Some(Path::new(project).join(&s.within)).filter(|p| !s.within.is_empty() && p.is_dir()).unwrap_or_else(|| PathBuf::from(project));
+        let cwd = cwd.to_string_lossy().into_owned();
+        let root = s.agent.root(&roots);
+        match put(&s, index, staging, root, &cwd) {
+            Ok(path) => {
+                let worktree = super::place(&cwd).and_then(|(_, wt)| wt);
+                let modified = SystemTime::UNIX_EPOCH + Duration::from_millis(s.modified);
+                picked.push((project.clone(), Found { harness, id: s.id, path, cwd, modified }, worktree));
+            }
+            Err(e) => eprintln!("[import] could not place {}: {e:#}", s.id),
+        }
+    }
+    picked.sort_by(|a, b| b.1.modified.cmp(&a.1.modified));
+    import_found(picked, missing, true, sink).await
+}
+
+/// Where a project from another machine lands here: the attached project
+/// with its `origin`, else the folder at its path, else the attached project
+/// of its name.
+fn landing(p: &PackedProject, attached: &[(String, Option<String>)]) -> Option<String> {
+    if let Some(remote) = p.remote.as_deref().map(same_remote) {
+        if let Some((path, _)) = attached.iter().find(|(_, r)| r.as_deref().map(same_remote).as_deref() == Some(&remote)) {
+            return Some(path.clone());
+        }
+    }
+    if let Ok(here) = dunce::canonicalize(&p.path) {
+        if here.is_dir() {
+            return Some(here.to_string_lossy().into_owned());
+        }
+    }
+    attached.iter().find(|(path, _)| basename_of(path) == p.name).map(|(path, _)| path.clone())
+}
+
+/// A remote URL as host and path, so `git@github.com:a/b.git` and
+/// `https://github.com/a/b` match.
+fn same_remote(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let url = url.rsplit_once('@').map_or(url, |(_, rest)| rest);
+    url.replacen(':', "/", 1).to_lowercase()
+}
+
+/// Writes one session's files into this machine's store, each `cwd` in them
+/// moved to `cwd`, answering where its transcript went. Refuses a transcript
+/// already there: this machine has that session natively.
+fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) -> Result<PathBuf> {
+    let mut transcript = None;
+    for rel in &s.files {
+        if !rel.split('/').all(crate::archive::safe_name) {
+            bail!("the pack names a path outside its store: {rel}");
+        }
+        // Claude Code finds a session in its cwd's own folder.
+        let dest_rel = match (s.agent, rel.split_once('/')) {
+            (Agent::Claude, Some((_, rest))) => format!("{}/{rest}", crate::archive::claude_dir(cwd)),
+            _ => rel.clone(),
+        };
+        let dest = root.join(&dest_rel);
+        if transcript.is_none() && dest.exists() {
+            bail!("{} is already here", dest.display());
+        }
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let from = staging.join(index.to_string()).join(rel);
+        if rel.ends_with(".jsonl") {
+            std::fs::write(&dest, moved(&std::fs::read_to_string(&from)?, &s.cwd, cwd))?;
+        } else {
+            std::fs::copy(&from, &dest)?;
+        }
+        transcript.get_or_insert(dest);
+    }
+    transcript.context("the pack holds no transcript")
+}
+
+/// `body` with every line's `cwd` (and Codex's `payload.cwd`) that read `from`
+/// reading `to`. Other lines are left byte for byte.
+fn moved(body: &str, from: &str, to: &str) -> String {
+    if from == to {
+        return body.to_string();
+    }
+    let mut out = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\n', '\r']);
+        let mut value: Value = match serde_json::from_str(text) {
+            Ok(v) if text.contains(from) => v,
+            _ => {
+                out.push_str(line);
+                continue;
+            }
+        };
+        let mut changed = false;
+        for holder in [None, Some("payload")] {
+            let holder = match holder {
+                None => Some(&mut value),
+                Some(key) => value.get_mut(key),
+            };
+            if let Some(slot) = holder.and_then(|h| h.get_mut("cwd")).filter(|c| c.as_str() == Some(from)) {
+                *slot = Value::String(to.to_string());
+                changed = true;
+            }
+        }
+        if changed {
+            out.push_str(&serde_json::to_string(&value).unwrap_or_else(|_| text.to_string()));
+            out.push_str(&line[text.len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn write_pack(manifest: &Manifest, files: Vec<(String, PathBuf)>, path: &Path) -> Result<()> {
+    let out = std::fs::File::create(path)?;
+    let gz = flate2::write::GzEncoder::new(out, flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    let body = serde_json::to_vec(manifest)?;
+    let mut header = tar::Header::new_gnu();
+    header.set_size(body.len() as u64);
+    header.set_mode(0o600);
+    header.set_cksum();
+    tar.append_data(&mut header, MANIFEST, body.as_slice())?;
+    for (name, file) in files {
+        let mut f = std::fs::File::open(&file).with_context(|| format!("could not read {}", file.display()))?;
+        tar.append_file(&name, &mut f).with_context(|| format!("could not pack {}", file.display()))?;
+    }
+    tar.into_inner()?.finish()?.flush()?;
+    Ok(())
+}
+
+async fn pack_dir(side: &str) -> Result<PathBuf> {
+    let dir = crate::store::get_home_app_dir().await?.join("import").join(side);
+    tokio::fs::create_dir_all(&dir).await?;
+    Ok(dir)
+}
+
+fn pack_name(token: &str) -> Result<String> {
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
+        bail!("not an import pack: {token}");
+    }
+    Ok(format!("{token}.tgz"))
+}
+
+async fn origin(dir: &Path) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .args(["remote", "get-url", "origin"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    let url = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !url.is_empty()).then_some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_matches_however_it_is_spelled() {
+        assert_eq!(same_remote("git@github.com:Acme/Pennant.git"), same_remote("https://github.com/acme/pennant"));
+        assert_eq!(same_remote("ssh://git@github.com/acme/pennant.git/"), "github.com/acme/pennant");
+        assert_ne!(same_remote("https://github.com/acme/pennant"), same_remote("https://github.com/acme/ledger"));
+    }
+
+    #[test]
+    fn a_moved_transcript_names_its_new_folder_and_nothing_else() {
+        let body = concat!(
+            "{\"type\":\"user\",\"cwd\":\"/a/p\",\"message\":{\"content\":\"read /a/p/x\"}}\n",
+            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/a/p\"}}\n",
+            "not json /a/p\n",
+            "{\"type\":\"x\",\"cwd\":\"/a/other\"}\n",
+        );
+        let out = moved(body, "/a/p", "/b/q");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].contains("\"cwd\":\"/b/q\"") && lines[0].contains("read /a/p/x"));
+        let meta: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(meta["payload"]["cwd"], "/b/q");
+        assert_eq!(lines[2], "not json /a/p");
+        assert_eq!(lines[3], "{\"type\":\"x\",\"cwd\":\"/a/other\"}");
+    }
+
+    #[test]
+    fn a_project_lands_on_its_origin_before_its_path_or_name() {
+        let p = PackedProject { path: "/nowhere/pennant".into(), name: "pennant".into(), remote: Some("git@github.com:acme/pennant.git".into()) };
+        let attached = vec![
+            ("/srv/pennant".to_string(), None),
+            ("/srv/code/pn".to_string(), Some("https://github.com/acme/pennant".to_string())),
+        ];
+        assert_eq!(landing(&p, &attached).as_deref(), Some("/srv/code/pn"));
+        assert_eq!(landing(&p, &attached[..1]).as_deref(), Some("/srv/pennant"));
+        assert_eq!(landing(&p, &[]), None);
+    }
+
+    #[test]
+    fn a_pack_name_is_a_token_and_nothing_more() {
+        assert!(pack_name("abc123").is_ok());
+        assert!(pack_name("../x").is_err());
+        assert!(pack_name("").is_err());
+    }
+}

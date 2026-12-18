@@ -91,7 +91,7 @@ const ANSWERS: Record<string, (args: Record<string, unknown>) => unknown> = {
     prs: quiet ? [] : [pr(244, "Stream the CSV export instead of building it in memory", "FAILING", null), pr(239, "Retry failed payments on a backoff schedule", "CLEAR", "REVIEW_REQUIRED")],
   }),
   import_scan: () => (imports ? IMPORTS : []),
-  import_sessions: (args) => ({ imported: 1, projects: [], picked: args.projects }),
+  import_sessions: (args) => ({ imported: 1, projects: [], missing: [], picked: args.projects }),
   work_suggestions: () => [
     { title: "Finish the csv streaming work", detail: "csv-streaming", at: Date.now() / 1000 - 2 * 86_400, prompt: "Finish the work on the csv-streaming branch." },
     { title: "Test the latest change: Retry failed payments on a schedule", detail: "main", at: Date.now() / 1000 - 86_400, prompt: "Test the latest change on main." },

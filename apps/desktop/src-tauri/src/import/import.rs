@@ -8,9 +8,12 @@
 //! id, which is what makes a second import a no-op: an id already on the
 //! index, or already some session's `claudeId`/`threadId`, is never offered.
 
+mod carry;
 mod claude;
 mod codex;
 mod pi;
+
+pub use carry::{import_pack, import_read, import_receive, import_unpack, ImportPack};
 
 use crate::events::{now_rfc3339, AgentEvent, AgentEventPayload, ToolResult, TurnStatus};
 use crate::harness::Harness;
@@ -19,7 +22,7 @@ use crate::projects::Project;
 use crate::store::SessionIndexItem;
 use crate::Fail;
 use anyhow::{Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -218,9 +221,10 @@ fn convert(found: &Found) -> Result<Converted> {
 }
 
 /// Every id a session already in Dray answers to, settled ones included,
-/// split by whether an import brought it.
-#[derive(Default)]
-struct Known {
+/// split by whether an import brought it. Also the wire shape another
+/// machine's ids cross in, for an import landing there.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Known {
     dray: HashSet<String>,
     imported: HashSet<String>,
 }
@@ -234,6 +238,23 @@ async fn known_ids() -> Result<Known> {
         set.insert(item.session_id);
     }
     Ok(known)
+}
+
+/// What to leave out when importing onto `onto`, another machine: this one's
+/// own sessions still, but only what `onto` already imported, since this
+/// machine's imports are not there.
+async fn known_for(onto: Option<Known>) -> Result<Known> {
+    let mut here = known_ids().await?;
+    if let Some(onto) = onto {
+        here.dray.extend(onto.dray);
+        here.imported = onto.imported;
+    }
+    Ok(here)
+}
+
+/// This machine's ids, for a scan on another machine importing onto this one.
+pub async fn import_known() -> Result<Known, Fail> {
+    Ok(known_ids().await?)
 }
 
 /// [`group`], less what an earlier import brought: those still count toward
@@ -309,14 +330,16 @@ pub struct ImportResult {
     pub imported: u32,
     /// The project list after any were added.
     pub projects: Vec<Project>,
+    /// Projects from another machine with no folder here to land in.
+    pub missing: Vec<String>,
 }
 
 /// The projects holding sessions not yet in Dray, the most recently active
 /// first, each with how many sessions per agent an import would bring.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn import_scan() -> Result<Vec<ImportProject>, Fail> {
+/// `onto` is another machine's [`import_known`], where the import lands there.
+pub async fn import_scan(onto: Option<Known>) -> Result<Vec<ImportProject>, Fail> {
     let roots = Roots::here().await?;
-    let known = known_ids().await?;
+    let known = known_for(onto).await?;
     let attached: HashSet<String> =
         crate::projects::read_projects().await.unwrap_or_default().into_iter().map(|p| p.path).collect();
     let groups = tokio::task::spawn_blocking(move || offered(scan_all(&roots, &known), &known)).await.context("the scan stopped")?;
@@ -349,22 +372,40 @@ pub async fn import_scan() -> Result<Vec<ImportProject>, Fail> {
 /// project not yet in Dray. Sessions already imported are skipped, so running
 /// it twice brings nothing the second time.
 pub async fn import_sessions(projects: Vec<String>, sink: crate::sink::Sink) -> Result<ImportResult, Fail> {
-    static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _importing = IMPORTING.lock().await;
+    let picked = pick(projects, Roots::here().await?, known_ids().await?).await?;
+    Ok(import_found(picked, Vec::new(), false, &sink).await?)
+}
 
-    let roots = Roots::here().await?;
-    let known = known_ids().await?;
+/// One import at a time, so two cannot both pass the check for an id.
+static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A session to import: its project, itself, and its worktree's name.
+type Picked = (String, Found, Option<String>);
+
+/// What [`import_scan`] offers in `projects`, newest first.
+async fn pick(projects: Vec<String>, roots: Roots, known: Known) -> Result<Vec<Picked>> {
     let wanted: HashSet<String> = projects.into_iter().collect();
-    let picked: Vec<(String, Found, Option<String>)> = tokio::task::spawn_blocking(move || {
-        offered(scan_all(&roots, &known), &known)
+    tokio::task::spawn_blocking(move || {
+        let mut picked: Vec<Picked> = offered(scan_all(&roots, &known), &known)
             .into_iter()
             .filter(|(path, _)| wanted.contains(path))
             .flat_map(|(path, sessions)| sessions.into_iter().map(move |(f, wt)| (path.clone(), f, wt)))
-            .collect()
+            .collect();
+        picked.sort_by(|a, b| b.1.modified.cmp(&a.1.modified));
+        picked
     })
     .await
-    .context("the scan stopped")?;
+    .context("the scan stopped")
+}
 
+/// Converts and writes each of `picked`, attaches their projects and tells
+/// every client. A session that fails to convert is skipped, not fatal.
+/// `carried` sessions came from another machine, where Dray may hold the same
+/// session under its native id, so here each takes an id of its own: the app
+/// routes a session by its id, and two machines answering to one sent every
+/// message to whichever it noted first.
+async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, sink: &crate::sink::Sink) -> Result<ImportResult> {
     // Newest first on screen: each is stamped a second older than the one
     // before, all of it now, so none reads as set aside for its age.
     let now = chrono::Utc::now();
@@ -388,7 +429,8 @@ pub async fn import_sessions(projects: Vec<String>, sink: crate::sink::Sink) -> 
             continue;
         }
         let modified = (now - chrono::Duration::seconds(rank as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        match write_one(&found, &converted, &project, worktree.as_deref(), modified).await {
+        let dray_id = if carried { uuid::Uuid::now_v7().to_string() } else { found.id.clone() };
+        match write_one(&found, &dray_id, &converted, &project, worktree.as_deref(), modified).await {
             Ok(item) => {
                 if !projects_seen.contains(&project) {
                     projects_seen.push(project);
@@ -414,18 +456,19 @@ pub async fn import_sessions(projects: Vec<String>, sink: crate::sink::Sink) -> 
     for item in &items {
         sink.emit(crate::orchestration::SESSION_CREATED, item).ok();
     }
-    Ok(ImportResult { imported: items.len() as u32, projects })
+    Ok(ImportResult { imported: items.len() as u32, projects, missing })
 }
 
 /// Writes one session's log and resume handle, answering its index row.
 async fn write_one(
     found: &Found,
+    dray_id: &str,
     converted: &Converted,
     project: &str,
     worktree: Option<&str>,
     modified: String,
 ) -> Result<SessionIndexItem> {
-    let id = &found.id;
+    let id = &dray_id.to_string();
     let cwd = crate::platform::canonicalize(&found.cwd).await?.to_string_lossy().into_owned();
     let mut item = SessionIndexItem::new(
         id,
@@ -448,8 +491,11 @@ async fn write_one(
     item.modified = modified;
     item.imported = true;
     match found.harness {
-        Harness::ClaudeCode | Harness::Pi => {}
-        _ => item.thread_id = Some(id.clone()),
+        // The native id is the resume handle where the two differ, and what
+        // keeps the next import from offering it again.
+        Harness::ClaudeCode => item.claude_id = (found.id != *id).then(|| found.id.clone()),
+        Harness::Pi => item.thread_id = (found.id != *id).then(|| found.id.clone()),
+        _ => item.thread_id = Some(found.id.clone()),
     }
     if found.harness == Harness::Pi {
         link_pi_session(&found.path, id).await?;

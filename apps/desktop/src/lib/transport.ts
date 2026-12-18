@@ -142,6 +142,7 @@ const QUALIFIED = new Set([
   "import_bot",
   "import_scan",
   "import_sessions",
+  "import_unpack",
 ]);
 
 /// Events whose payload names paths, and how to qualify it.

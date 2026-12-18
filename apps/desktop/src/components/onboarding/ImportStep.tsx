@@ -1,19 +1,18 @@
-import { FolderPlus } from "lucide-react";
 import { useState } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
 import { FolderIcon } from "@/components/DrayIcons";
-import { Face, Keys, useKeys, wrap } from "@/components/onboarding/BotSteps";
+import { Face, Headline, Keys, StepBody, useKeys, wrap } from "@/components/onboarding/BotSteps";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { agentsIn, sessionsIn, type useImportSessions } from "@/lib/importSessions";
+import { sessionsIn, totalOf, type useImportSessions } from "@/lib/importSessions";
 import { agentLabel } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 
 /// Onboarding's offer to bring in the reader's sessions from other agents
-/// (#2294), shown only where some were found: each folder on a switch, all on.
-/// `onDone` follows the import, or Not now.
+/// (#2294), shown only where some were found: each folder on a switch, all on,
+/// with the total picked in the headline. `onDone` follows the import, or Not now.
 export function ImportStep({
   avatar,
   imports,
@@ -39,17 +38,13 @@ export function ImportStep({
     Enter: () => void go(),
     Escape: () => !busy && onDone(),
   });
-  const agents = agentsIn(list).map(agentLabel);
-  const from = agents.length > 1 ? `${agents.slice(0, -1).join(", ")} and ${agents[agents.length - 1]}` : agents[0];
 
   return (
     <>
-      <div className="ob-in flex flex-col items-center pt-16">
+      <StepBody>
         <div className="flex h-10 w-[min(960px,calc(100%-48px))] items-center gap-4">
           <Face avatar={avatar} size={40} />
-          <h1 className="min-w-0 truncate text-[clamp(24px,3.6vw,36px)] leading-10 font-light tracking-[-0.03em]">
-            Import sessions {from && <span className="text-white/40">from {from}</span>}
-          </h1>
+          <Headline lead="Import sessions" rest={totalOf(list, picked)} />
         </div>
         <div className="mt-12 flex max-h-[320px] w-[min(960px,calc(100%-48px))] flex-col overflow-y-auto">
           {list.map((p, i) => {
@@ -62,7 +57,7 @@ export function ImportStep({
                 className={cn("flex h-10 w-full shrink-0 cursor-pointer items-center gap-4 transition-opacity", i !== at && "opacity-55")}
               >
                 <span className="flex w-12 shrink-0 justify-center text-white/40 [&>svg]:size-5">
-                  {p.attached ? <FolderIcon /> : <FolderPlus strokeWidth={1.75} />}
+                  <FolderIcon />
                 </span>
                 <span title={p.path} className={cn("min-w-0 flex-1 truncate text-[20px] leading-7", on ? "text-white" : "text-white/40")}>
                   {p.name}
@@ -71,7 +66,7 @@ export function ImportStep({
                   {p.agents.map((a) => (
                     <span key={a.harness} className="flex items-center gap-1 tabular-nums" aria-label={agentLabel(a.harness)}>
                       <AgentIcon harness={a.harness} className="size-4" />
-                      {a.count}
+                      {a.count > 1 && a.count}
                     </span>
                   ))}
                 </span>
@@ -88,14 +83,14 @@ export function ImportStep({
           })}
         </div>
         {error && <p className="mt-4 text-[13px] leading-[18px] text-[#e84447]">{error}</p>}
-      </div>
+      </StepBody>
       <Keys
         keys={[
           { caps: ["↑", "↓"], label: "Pick" },
           { caps: ["space"], label: "Switch" },
           busy
             ? { caps: ["↵"], label: "Importing" }
-            : { caps: ["↵"], label: count ? `Import ${count}` : "Done", onClick: () => void go() },
+            : { caps: ["↵"], label: count ? "Import" : "Done", onClick: () => void go() },
           { caps: ["esc"], label: "Not now", bright: true, onClick: () => !busy && onDone() },
         ]}
       />

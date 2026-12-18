@@ -1417,7 +1417,11 @@ export type ImportResult = { imported: number,
 /**
  * The project list after any were added.
  */
-projects: Array<Project>, };
+projects: Array<Project>, 
+/**
+ * Projects from another machine with no folder here to land in.
+ */
+missing: Array<string>, };
 
 /**
  * Whether this machine's own `gh` can reach a repository, which is what

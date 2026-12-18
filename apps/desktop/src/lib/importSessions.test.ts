@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { agentsIn, sessionsIn } from "@/lib/importSessions";
+import { carryImport, sessionsIn, totalOf } from "@/lib/importSessions";
 import type { ImportProject } from "@/types/events";
 
 const projects: ImportProject[] = [
@@ -15,7 +15,43 @@ describe("import sessions", () => {
     expect(sessionsIn(projects, new Set())).toBe(0);
   });
 
-  it("names each agent once, in first-seen order", () => {
-    expect(agentsIn(projects)).toEqual(["claude_code", "codex", "pi"]);
+  it("says the picked total as projects and sessions", () => {
+    expect(totalOf(projects, new Set(["/a", "/b"]))).toBe("2 projects · 26 sessions");
+    expect(totalOf(projects, new Set(["/b"]))).toBe("1 project · 4 sessions");
+    expect(totalOf(projects, new Set())).toBe("0 projects · 0 sessions");
+  });
+
+  it("carries a pack from one machine to the other a chunk at a time", async () => {
+    const pack = "abcdefghij";
+    const calls: string[] = [];
+    let received = "";
+    const call = async <T,>(cmd: string, args: Record<string, unknown>, server: string): Promise<T> => {
+      calls.push(`${server}:${cmd}`);
+      switch (cmd) {
+        case "import_known":
+          return { dray: ["x"], imported: [] } as T;
+        case "import_pack":
+          expect(args).toEqual({ projects: ["/a"], onto: { dray: ["x"], imported: [] } });
+          return { token: "t1", bytes: pack.length, sessions: 2 } as T;
+        case "import_read":
+          return pack.slice(args.offset as number, (args.offset as number) + 4) as T;
+        case "import_receive":
+          expect(args.offset).toBe(received.length);
+          received += args.data as string;
+          return received.length as T;
+        case "import_unpack":
+          return { imported: 2, projects: [], missing: [] } as T;
+      }
+      throw new Error(cmd);
+    };
+    const shares: number[] = [];
+    const result = await carryImport("vps", "local", ["/a"], call, (s) => shares.push(s));
+    expect(received).toBe(pack);
+    expect(result.imported).toBe(2);
+    expect(shares.at(-1)).toBe(1);
+    expect(calls[0]).toBe("local:import_known");
+    expect(calls[1]).toBe("vps:import_pack");
+    expect(calls.filter((c) => c === "vps:import_read")).toHaveLength(3);
+    expect(calls.at(-1)).toBe("local:import_unpack");
   });
 });

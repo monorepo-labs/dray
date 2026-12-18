@@ -1,6 +1,6 @@
 # Importing sessions
 
-Sessions the reader ran in Claude Code, Codex, pi and omp come into Dray as ordinary sessions, and carry on in the same agent (#2294). Code: [import/](../src-tauri/src/import/import.rs), with one reader per format. UI: [ImportSessions](../src/components/settings/ImportSessions.tsx) under Settings › Projects, and [ImportStep](../src/components/onboarding/ImportStep.tsx) in the bot onboarding, between the agent and the first task. It shows only where the scan found something, and it runs once, like the rest of that flow.
+Sessions the reader ran in Claude Code, Codex, pi and omp come into Dray as ordinary sessions, and carry on in the same agent (#2294). Code: [import/](../src-tauri/src/import/import.rs), with one reader per format. UI: Settings › Import ([ImportSettings](../src/components/settings/ImportSettings.tsx)), from any connected machine onto any other, and [ImportStep](../src/components/onboarding/ImportStep.tsx) in the bot onboarding, between the agent and the first task, on this machine alone. The step shows only where the scan found something, and it runs once, like the rest of that flow.
 
 **The Dray id is the native id.** A Claude Code session resumes with `--resume <id>`, so it needs no `claudeId`. Codex and omp keep it on `threadId` as well, which is what `thread/resume` and ACP `session/resume` read. So a second import is a no-op by construction. `known_ids` is every index row's `sessionId`, `claudeId` and `threadId`, settled rows included, and nothing in it is offered. That set also keeps a session Dray itself started from coming back. Dray's Claude Code and Codex sessions write into the same stores the scan reads.
 
@@ -16,6 +16,13 @@ Sessions the reader ran in Claude Code, Codex, pi and omp come into Dray as ordi
 
 **Which sessions.** The newest 20 per agent per project, by file mtime. A project is the folder the session ran in. A `claude -w` worktree lands under its repo, with the tree as `cwd`. A folder gone from disk is not offered, since nothing could resume there. A session with no prompt of the reader's own is never offered. Imported rows are stamped `modified` now, a second apart in order, so they land in the active list and not set aside for their age. `created` keeps the first prompt's time. The model is the one the session ran on where Dray spells it the same: Claude's family alias, a Codex id in its list, pi's `provider/model`. Otherwise it is the harness default.
 
-**Projects.** Picked folders not yet attached are attached. `projects_changed` carries the new list to every client, so onboarding, which holds no answer, still updates the picker. A folder not yet a project draws a folder with a plus.
+**Projects.** Picked folders not yet attached are attached. `projects_changed` carries the new list to every client, so onboarding, which holds no answer, still updates the picker.
 
-**This machine only.** The scan reads the server's own home, and both commands go to `LOCAL`.
+**From one machine onto another** ([carry.rs](../src-tauri/src/import/carry.rs)). Each scan reads its own server's home, so the native files have to move. Machines never reach each other; the app holds both connections and carries the files:
+
+1. `import_known` on Onto, handed to `import_scan` and `import_pack` on From as `onto`. From still leaves out its own Dray sessions, but counts only what Onto imported, since From's imports are not on Onto.
+2. `import_pack` on From: a gzipped tar of each offered session's native files (Claude Code's subagent folder too) and a manifest naming its project, the project's `origin`, and where its cwd sits inside it.
+3. `import_read` on From and `import_receive` on Onto, 3 MiB at a time: base64 grows it a third, still well under the 16 MiB frame a websocket reader takes.
+4. `import_unpack` on Onto lands each project on its attached project with the same `origin` (`git@host:a/b.git` matches `https://host/a/b`), else the folder at the same path, else the attached project of the same name. One with none is skipped and named in `missing`. Each file goes into Onto's own store with every `cwd` line rewritten to where it landed: Claude Code under its new cwd's folder, which is where `--resume` looks; Codex, pi and omp at the same relative path, since Codex finds a rollout by id in its name, omp's ACP agent falls back to a by-id scan, and pi resumes through Dray's own link. A worktree that does not exist on Onto lands on the project root. Then it imports them as Onto's own, through the same path a local import takes.
+
+A transcript already in Onto's store is Onto's own session and is skipped. omp sessions need an omp ACP agent on Onto too.
