@@ -345,12 +345,12 @@ features = [
   "Win32_UI_WindowsAndMessaging",
 ]
 
-# Unconditional, not CEF's alone: the composer's paste reads NSPasteboard
-# (attachments.rs). tao already compiles all three, so this costs no build.
 # The vault's key in the login Keychain (vault.rs). Already in the lock.
 [target.'cfg(target_os = "macos")'.dependencies.security-framework]
 version = "3"
 
+# Unconditional, not CEF's alone: the composer's paste reads NSPasteboard
+# (attachments.rs). tao already compiles all three, so this costs no build.
 [target.'cfg(target_os = "macos")'.dependencies.objc2]
 version = "0.6"
 
