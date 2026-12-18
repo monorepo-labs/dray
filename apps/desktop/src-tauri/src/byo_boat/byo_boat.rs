@@ -3238,12 +3238,40 @@ async fn dray_on(c: &Conn, id: &str) -> Option<String> {
     ran.stdout.lines().last().and_then(release_of)
 }
 
+/// The `dray-cloud` helper as this build's cloud-image.sh writes it, its
+/// desktop size left as `__SCREEN__`.
+fn cloud_helper() -> &'static str {
+    let body = CLOUD_IMAGE_SH.split_once("<<'HELPER'\n").map_or("", |(_, rest)| rest);
+    body.split_once("\nHELPER\n").map_or("", |(helper, _)| helper)
+}
+
+/// Swaps the image's helper for [`cloud_helper`], keeping the machine's
+/// desktop size. A move, never a write in place: bash reads a running script
+/// as it goes, and `dray-cloud desktop` runs for the machine's life.
+const HELPER_SH: &str = r#"h="$HOME/.local/bin/dray-cloud"; new="$HOME/.cache/dray-cloud.new"
+if [ -f "$h" ] && [ -s "$new" ]; then
+  screen=$(sed -n 's/^SCREEN="\([0-9x]*\)"$/\1/p' "$h")
+  sed "s/__SCREEN__/${screen:-1920x1080}/" "$new" >"$h.tmp" && chmod 755 "$h.tmp" && mv "$h.tmp" "$h"
+fi
+rm -f "$new""#;
+
+/// Brings the image's `dray-cloud` helper on sandbox `id` up to this build's,
+/// so a base gets a fix to it (#2096) at its next save rather than waiting on
+/// a re-save of Dray's shared image. Nothing to do where the disk is not
+/// Dray's image.
+async fn refresh_helper(c: &Conn, id: &str) -> Result<(), String> {
+    c.put_file(id, ".cache/dray-cloud.new", &format!("{}\n", cloud_helper())).await?;
+    exec(c, id, HELPER_SH, json!({}), 30).await?;
+    Ok(())
+}
+
 /// Seals sandbox `id` and saves it as `repo`'s base: a saved snapshot where
 /// the plan keeps them, else the sandbox itself, stopped. The base before it
 /// goes once the new one is saved.
 async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> Result<(), String> {
     let p = c.account;
     let dray = dray_on(c, id).await;
+    refresh_helper(c, id).await?;
     let sealed = exec(c, id, SEAL_SH, json!({}), 120).await?;
     if !sealed.stdout.contains("sealed") {
         return Err("Couldn't ready the base to save.".into());
@@ -5106,6 +5134,33 @@ BUILD FAILED in 41s\n\
         assert_eq!(status("kill -9 $$"), "oom", "killed outright: 137");
         // cargo passes a compiler's kill on as its own exit 101.
         assert_eq!(status("echo 'process didn'\''t exit successfully: `rustc` (signal: 9, SIGKILL: kill)'; exit 101"), "oom");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_save_swaps_in_this_builds_helper_and_keeps_the_screen() {
+        let helper = cloud_helper();
+        assert!(helper.starts_with("#!/usr/bin/env bash\n"));
+        assert!(helper.trim_end().ends_with("esac"));
+        assert!(helper.contains("SCREEN=\"__SCREEN__\"") && helper.contains("display_manager && exec sleep infinity"));
+
+        let home = std::env::temp_dir().join(format!("dray-helper-sh-{}", uuid::Uuid::new_v4().simple()));
+        let run = |old: Option<&str>| {
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+            std::fs::create_dir_all(home.join(".cache")).unwrap();
+            if let Some(old) = old {
+                std::fs::write(home.join(".local/bin/dray-cloud"), old).unwrap();
+            }
+            std::fs::write(home.join(".cache/dray-cloud.new"), format!("{helper}\n")).unwrap();
+            let ran = std::process::Command::new("bash").arg("-c").arg(HELPER_SH).env("HOME", &home).status().unwrap();
+            assert!(ran.success());
+            assert!(!home.join(".cache/dray-cloud.new").exists());
+            std::fs::read_to_string(home.join(".local/bin/dray-cloud")).ok()
+        };
+        let now = run(Some("#!/usr/bin/env bash\nSCREEN=\"1280x800\"\nold\n")).unwrap();
+        assert!(now.contains("SCREEN=\"1280x800\"") && now.contains("display_manager"));
+        assert!(run(None).is_none(), "a disk that is not Dray's image gets no helper");
         let _ = std::fs::remove_dir_all(home);
     }
 

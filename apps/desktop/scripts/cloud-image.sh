@@ -210,8 +210,15 @@ environment
 # Init alone is not enough: the user manager must answer (not on E2B).
 systemd() { [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; }
 x_up() { xdpyinfo >/dev/null 2>&1; }
+# Boat's lightdm owns :0 and its autologin session owns the window manager,
+# ending when that exits. An openbox started here in the second between
+# lightdm writing the cookie and the session's own openbox ended the session,
+# and lightdm put its login screen up on a new X server whose cookie no user
+# holds (#2096). An Xvfb here would take :0 from it outright.
+display_manager() { [ -d /run/systemd/system ] && systemctl is-enabled --quiet display-manager.service 2>/dev/null; }
 
 desktop() {
+  display_manager && exec sleep infinity
   if ! systemd && [ ! -S "$XDG_RUNTIME_DIR/bus" ]; then
     mkdir -p -m 700 "$XDG_RUNTIME_DIR"
     dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile &
