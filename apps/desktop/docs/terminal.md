@@ -111,7 +111,7 @@ Measured on the Linux box, release `dray-serve`, a debug app:
 
 ## The emulator
 
-xterm.js with the WebGL and fit add-ons, named in
+xterm.js with the WebGL, fit and web-links add-ons, named in
 [terminalEngine.ts](../src/lib/terminalEngine.ts) alone, so ghostty-web
 (xterm.js's API over Ghostty) swaps in there. One emulator per terminal lives
 in a module map and is moved into the pane on mount, so switching tabs keeps
@@ -123,6 +123,18 @@ draws a transparent grid black on WebKitGTK. `themeFor` lays
 `--background`, `--surface-frame` and `--surface-sheet` on a canvas the way
 the page lays them, and the pane wears the same colour so its padding draws
 no seam. Under real vibrancy on a Mac this can differ by a shade.
+
+**A link opens through `openLink`, as a transcript's does** (#2279): a
+click lands in the session's browser, ⌘-click (Ctrl elsewhere) in the system
+one. Both kinds go there: OSC 8 hyperlinks a CLI prints around its text
+(`linkHandler`), and bare URLs read off the screen, a soft-wrapped one joined
+across its rows (the web-links add-on). xterm's own OSC 8 handler asked
+`confirm()` and then called `window.open`, which a webview drops. A loopback
+link is forwarded off the terminal's own machine (`from`), not the selected
+session's, since a task's + opens terminals on others. Only a primary click
+opens one: xterm activates on any button's mouseup. Settings' sandbox sign-in
+terminal sends every link to the system browser (`outside`), as no session's
+browser is on screen there.
 
 **Cmd+W closes the terminal tab on screen**, the New task page's included.
 On Linux and Windows Ctrl+W inside the terminal is the shell's delete-word,

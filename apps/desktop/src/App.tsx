@@ -3037,9 +3037,11 @@ function App() {
   // page lands in the bot's browser and the bot's chat is lit to show it.
   // ⌘-click, or no session to hold one, goes to the system browser.
   useEffect(() => {
-    setLinkOpener((url, { external }) => {
+    setLinkOpener((url, { external, from }) => {
       if (!selectedSessionId || !browserSession) {
-        void openUrl(url).catch(console.error);
+        void reachableUrl(null, url, from ?? LOCAL)
+          .then((reached) => openUrl(reached))
+          .catch(console.error);
         return;
       }
       // The session is named outright: the read lands after an await, and by
@@ -3050,7 +3052,7 @@ function App() {
       const gen = navGen.current;
       // Forwarded off the clicked session's machine, which a bot's task need
       // not share with the bot.
-      void reachableUrl(sessionId, url).then(
+      void reachableUrl(sessionId, url, from ?? serverOfSession(sessionId)).then(
         (reached) => {
           if (external) return void openUrl(reached).catch(console.error);
           void openInBrowser(browser, reached, true)

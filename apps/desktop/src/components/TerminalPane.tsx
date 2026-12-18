@@ -5,7 +5,8 @@ import type { ServerId } from "@/lib/transport";
 
 /// Puts the terminal's emulator in `box`, waking it where it slept, and
 /// draws the server's screen into a fresh one.
-function show(live: Live, box: HTMLDivElement) {
+function show(live: Live, box: HTMLDivElement, outside: boolean) {
+  live.outside = outside;
   const engine = wake(live, themeFor(box));
   if (engine.el.parentElement !== box) box.replaceChildren(engine.el);
   // Sized before the attach, so a new shell starts at the box's size.
@@ -23,6 +24,7 @@ export function TerminalPane({
   home,
   n,
   active,
+  outside = false,
 }: {
   server: ServerId;
   /// The session whose terminal this is.
@@ -31,6 +33,8 @@ export function TerminalPane({
   /// Which of the row's terminals of its kind on that machine.
   n: number;
   active: boolean;
+  /// Links open in the system browser, for a pane no session's browser sits beside.
+  outside?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
 
@@ -66,7 +70,7 @@ export function TerminalPane({
     if (!el) return;
     const live = liveFor(server, row, home, n);
     if (!active) return rest(live);
-    const engine = show(live, el);
+    const engine = show(live, el, outside);
     engine.focus();
     releaseKeys(row, live);
     // Again once the view is drawn, should anything take it during the switch:
@@ -76,7 +80,7 @@ export function TerminalPane({
       cancelAnimationFrame(frame);
       rest(live);
     };
-  }, [active, server, row, home, n]);
+  }, [active, server, row, home, n, outside]);
 
   return <div ref={box} className="min-h-0 flex-1 overflow-hidden rounded-b-[8px] px-3 py-2 text-foreground" />;
 }

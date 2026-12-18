@@ -154,8 +154,21 @@ fn settings_view(file: &serde_json::Map<String, serde_json::Value>) -> std::coll
     if let Some(m) = field("mode") {
         out.insert("island.mode".into(), m);
     }
+    for (name, setting) in LABS {
+        if let Some(v) = field(name) {
+            out.insert(setting.into(), v);
+        }
+    }
     out
 }
+
+/// Labs' picks, as `island.json` names them and as Settings does.
+const LABS: [(&str, &str); 4] = [
+    ("hold", "island.hold"),
+    ("voice", "island.voice"),
+    ("bubbles", "island.bubbles"),
+    ("phononVoice", "island.phononVoice"),
+];
 
 /// Writes a Settings pick the Linux island reads, and has a running one show
 /// it, as the Mac's does: placement and layout are only judged on screen.
@@ -164,7 +177,8 @@ pub fn set_pref(name: &str, value: &str) -> Result<(), String> {
         return Err(format!("not an island setting here: {name} = {value}"));
     };
     write_field(field, value).map_err(|err| format!("could not save the island setting: {err}"))?;
-    send("prefs");
+    // Placement and layout are only judged on screen, so those show the panel; Labs' switches show nothing.
+    send(if LABS.iter().any(|(f, _)| *f == field) { "labs" } else { "prefs" });
     Ok(())
 }
 
@@ -175,7 +189,7 @@ fn file_field<'a>(name: &str, value: &'a str) -> Option<(&'static str, &'a str)>
         ("island.placement", "notch") => Some(("placement", "top")),
         ("island.placement", "bottom") => Some(("placement", "bottom")),
         ("island.mode", "expanded" | "compact") => Some(("mode", value)),
-        _ => None,
+        (name, _) => LABS.iter().find(|(_, setting)| *setting == name).map(|(field, _)| (*field, value)),
     }
 }
 
@@ -224,13 +238,16 @@ mod tests {
     fn settings_names_map_onto_the_islands_file_and_back() {
         assert_eq!(file_field("island.placement", "notch"), Some(("placement", "top")));
         assert_eq!(file_field("island.mode", "compact"), Some(("mode", "compact")));
+        assert_eq!(file_field("island.voice", "on"), Some(("voice", "on")));
+        assert_eq!(file_field("island.phononVoice", "elodie-rose"), Some(("phononVoice", "elodie-rose")));
         // The Mac's alone: the Linux island has no such pick.
         assert_eq!(file_field("island.tap", "double"), None);
         assert_eq!(file_field("island.transcript", "hidden"), None);
-        let file = serde_json::json!({ "placement": "top", "mode": "compact", "key": "option" });
+        let file = serde_json::json!({ "placement": "top", "mode": "compact", "key": "option", "bubbles": "on" });
         let view = settings_view(file.as_object().unwrap());
         assert_eq!(view.get("island.placement").map(String::as_str), Some("notch"));
         assert_eq!(view.get("island.mode").map(String::as_str), Some("compact"));
-        assert_eq!(view.len(), 2);
+        assert_eq!(view.get("island.bubbles").map(String::as_str), Some("on"));
+        assert_eq!(view.len(), 3);
     }
 }

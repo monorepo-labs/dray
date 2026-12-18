@@ -1359,7 +1359,7 @@ function AcpSignInDialog({ server, agent, onClose }: { server: ServerId; agent: 
                     Sign in below, then press Done. Every new task on {label} starts with this sign-in.
                   </p>
                   <div className="flex h-90 flex-col overflow-hidden rounded-lg border border-border/60">
-                    <TerminalPane server={tab.server} row={ACP_SIGN_IN_ROW} home n={tab.n} active={step === "terminal"} />
+                    <TerminalPane server={tab.server} row={ACP_SIGN_IN_ROW} home n={tab.n} active={step === "terminal"} outside />
                   </div>
                 </>
               ) : (

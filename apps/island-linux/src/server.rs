@@ -42,6 +42,11 @@ pub struct Session {
     pub cwd: String,
     /// A bot task's one line to the reader, written by its bot.
     pub need: Option<Need>,
+    /// Who a task reports to: its parent session, a bot that adopted it, or
+    /// the routine that ran it. Any of them means its words are not the reader's.
+    pub parent_session_id: Option<String>,
+    pub adopted_by: Option<String>,
+    pub routine_run: Option<String>,
 }
 
 /// A bot task's need: drawn only while written after the task last moved.
@@ -53,6 +58,15 @@ pub struct Need {
 }
 
 impl Session {
+    /// A task a bot started, any session started by another, or a bot's
+    /// routine run: what it says goes to whoever started it, never the reader.
+    pub fn reports_to_bot(&self) -> bool {
+        self.hidden == Some(true)
+            || self.routine_run.is_some()
+            || self.adopted_by.is_some()
+            || self.parent_session_id.as_deref().is_some_and(|p| !p.is_empty() && p != self.session_id)
+    }
+
     pub fn project(&self) -> &str {
         Path::new(&self.project_path).file_name().and_then(|n| n.to_str()).unwrap_or("")
     }
@@ -79,6 +93,19 @@ pub enum Update {
     Bots(Vec<Bot>),
     /// A bot was made, renamed or removed: read the list again.
     BotsChanged,
+    /// A main-thread turn's milestone, which voice and bubbles follow.
+    Turn { session_id: String, turn: Turn },
+}
+
+/// What a reply's bubble and voice are made from: the prompt that opened a
+/// turn, the newest words, and its end.
+#[derive(Debug)]
+pub enum Turn {
+    /// `typed` is a prompt the reader wrote, here or anywhere: neither a
+    /// kickoff Dray sent nor one relayed from another session.
+    Prompt { kickoff: bool, typed: bool },
+    Text(String),
+    Ended { failed: bool, final_text: Option<String> },
 }
 
 /// What a call answers: the `ok` value, or the server's own sentence.
@@ -356,6 +383,25 @@ fn agent_event(event: &Value) -> Option<Update> {
             session_id,
             count: payload.get("tasks").and_then(Value::as_array).map_or(0, Vec::len),
         }),
-        _ => None,
+        kind => {
+            // A subagent's words are its own, never the turn's reply.
+            if event.get("subagent").is_some_and(|s| !s.is_null()) {
+                return None;
+            }
+            let turn = match kind {
+                "user_message" => {
+                    let kickoff = payload.get("kickoff").and_then(Value::as_bool).unwrap_or(false);
+                    let relayed = payload.get("from").is_some_and(|f| !f.is_null());
+                    Turn::Prompt { kickoff, typed: !kickoff && !relayed }
+                }
+                "assistant_text" => Turn::Text(payload.get("text")?.as_str()?.to_string()),
+                "turn_completed" => Turn::Ended {
+                    failed: payload.get("status").and_then(Value::as_str) == Some("error"),
+                    final_text: payload.get("finalText").and_then(Value::as_str).map(str::to_string),
+                },
+                _ => return None,
+            };
+            Some(Update::Turn { session_id, turn })
+        }
     }
 }

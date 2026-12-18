@@ -3,7 +3,7 @@
 //! window manager does not manage.
 
 use crate::prefs::{self, Key};
-use crate::tap::{Kind, Pen, Tap};
+use crate::tap::{Edge, Kind, Pen, Tap};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -32,17 +32,17 @@ pub fn adopt(_window: Wid, _takes_keys: bool) {}
 /// XIAllMasterDevices: every keyboard and pointer the reader has, as one.
 const ALL_MASTER: u16 = 1;
 
-/// Watches for the reader's modifier tapped alone and calls `on_tap` from the
-/// watch's own thread. Raw XI2 events on the root window, as #710's click
+/// Watches for the reader's modifier tapped or held alone and calls `on_edge`
+/// from the watch's own thread. Raw XI2 events on the root window, as #710's click
 /// watch reads them: they reach every client whoever has focus, and grab
 /// nothing, so no other app loses a key to the island. A key or a click
 /// between down and up rules the tap out, which is what keeps Ctrl+C and a
 /// Ctrl-click from opening the panel.
-pub fn watch_taps(on_tap: impl Fn() + Send + 'static, on_capture: impl Fn() + Send + 'static, on_shift: impl Fn(bool) + Send + 'static) {
+pub fn watch_taps(on_edge: impl Fn(Edge) + Send + 'static, on_capture: impl Fn() + Send + 'static, on_shift: impl Fn(bool) + Send + 'static) {
     std::thread::Builder::new()
         .name("island-taps".into())
         .spawn(move || {
-            if let Err(err) = run_taps(on_tap, on_capture, on_shift) {
+            if let Err(err) = run_taps(on_edge, on_capture, on_shift) {
                 eprintln!("island: no modifier tap: {err}");
             }
         })
@@ -62,7 +62,7 @@ fn grab_capture_key(conn: &RustConnection, root: u32, keysyms: &Keysyms) -> Opti
     Some(code)
 }
 
-fn run_taps(on_tap: impl Fn(), on_capture: impl Fn(), on_shift: impl Fn(bool)) -> anyhow::Result<()> {
+fn run_taps(on_edge: impl Fn(Edge), on_capture: impl Fn(), on_shift: impl Fn(bool)) -> anyhow::Result<()> {
     // A connection of its own: the loop below blocks on it.
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
@@ -90,14 +90,16 @@ fn run_taps(on_tap: impl Fn(), on_capture: impl Fn(), on_shift: impl Fn(bool)) -
         match conn.wait_for_event()? {
             Event::XinputRawKeyPress(e) => {
                 let repeat = u32::from(e.flags) & u32::from(KeyEventFlags::KEY_REPEAT) != 0;
-                tap.press(e.detail, ours(&keysyms, e.detail), repeat, Instant::now());
+                if let Some(edge) = tap.press(e.detail, ours(&keysyms, e.detail), repeat, Instant::now()) {
+                    on_edge(edge);
+                }
                 if let Some(armed) = pen.press(e.detail, kind(keysyms.of(e.detail))) {
                     on_shift(armed);
                 }
             }
             Event::XinputRawKeyRelease(e) => {
-                if tap.release(e.detail, ours(&keysyms, e.detail), Instant::now()) {
-                    on_tap();
+                if let Some(edge) = tap.release(e.detail, ours(&keysyms, e.detail), Instant::now()) {
+                    on_edge(edge);
                 }
                 if let Some(armed) = pen.release(e.detail) {
                     on_shift(armed);
@@ -109,7 +111,9 @@ fn run_taps(on_tap: impl Fn(), on_capture: impl Fn(), on_shift: impl Fn(bool)) -
             // would stop every tap for half a minute.
             Event::KeyPress(e) => {
                 let code = u32::from(e.detail);
-                tap.press(code, ours(&keysyms, code), false, Instant::now());
+                if let Some(edge) = tap.press(code, ours(&keysyms, code), false, Instant::now()) {
+                    on_edge(edge);
+                }
                 if let Some(armed) = pen.press(code, kind(keysyms.of(code))) {
                     on_shift(armed);
                 }
@@ -119,15 +123,22 @@ fn run_taps(on_tap: impl Fn(), on_capture: impl Fn(), on_shift: impl Fn(bool)) -
             }
             Event::KeyRelease(e) => {
                 let code = u32::from(e.detail);
-                if tap.release(code, ours(&keysyms, code), Instant::now()) {
-                    on_tap();
+                if let Some(edge) = tap.release(code, ours(&keysyms, code), Instant::now()) {
+                    on_edge(edge);
                 }
                 if let Some(armed) = pen.release(code) {
                     on_shift(armed);
                 }
             }
-            Event::XinputRawButtonPress(e) => tap.button(e.detail, true, Instant::now()),
-            Event::XinputRawButtonRelease(e) => tap.button(e.detail, false, Instant::now()),
+            // Scrolls too, as buttons 4 to 7: a scroll spoils a hold as a click does.
+            Event::XinputRawButtonPress(e) => {
+                if let Some(edge) = tap.button(e.detail, true, Instant::now()) {
+                    on_edge(edge);
+                }
+            }
+            Event::XinputRawButtonRelease(e) => {
+                tap.button(e.detail, false, Instant::now());
+            }
             Event::MappingNotify(_) => {
                 keysyms = Keysyms::read(&conn)?;
                 capture_code = grab_capture_key(&conn, root, &keysyms);
@@ -271,6 +282,15 @@ pub fn pass_mouse(window: u32, through: bool) {
     let region: &[Rectangle] = if through { &[] } else { &[Rectangle { x: 0, y: 0, width: u16::MAX, height: u16::MAX }] };
     let _ = shape::rectangles(conn, SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window, 0, 0, region);
     let _ = conn.flush();
+}
+
+/// The pointer on the screen, in X pixels: the bubbles take the mouse only
+/// while it is over one.
+pub fn pointer() -> Option<(i32, i32)> {
+    let (conn, screen) = conn()?;
+    let root = conn.setup().roots[*screen].root;
+    let reply = conn.query_pointer(root).ok()?.reply().ok()?;
+    Some((reply.root_x as i32, reply.root_y as i32))
 }
 
 /// Takes a window of ours off the screen for a moment, as a read of the

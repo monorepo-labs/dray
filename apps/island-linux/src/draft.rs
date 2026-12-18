@@ -118,6 +118,8 @@ pub struct Pinned {
     /// `target_picks` at ⏎, so its answer, however late, outranks no pick
     /// the reader made since.
     pub picked_at: u64,
+    /// A held key's send: no Sent, and the hold decides what the panel does after.
+    pub quiet: bool,
 }
 
 impl Draft {

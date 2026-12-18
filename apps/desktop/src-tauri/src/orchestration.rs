@@ -691,8 +691,14 @@ fn this_machine_only(request: &Request) -> bool {
     )
 }
 
+/// [`reach`] as a [`job`]: its future carries a whole forward, and every
+/// caller would otherwise hold a copy of it on the stack.
+fn on_machine<'a>(machine: &'a str, request: Request, app: &'a Sink) -> Job<'a> {
+    job(move || reach(machine, request, app))
+}
+
 #[cfg(any(feature = "serve", feature = "desktop"))]
-async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<Response> {
+async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Response> {
     if this_machine_only(&request) {
         bail!("`dray machine` and `dray server` act on this machine alone — drop --machine");
     }
@@ -868,7 +874,7 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
 
 /// A build with no serve wire has no client half to reach one with.
 #[cfg(not(any(feature = "serve", feature = "desktop")))]
-async fn on_machine(_machine: &str, _request: Request, _app: &Sink) -> Result<Response> {
+async fn reach(_machine: &str, _request: Request, _app: &Sink) -> Result<Response> {
     bail!("this build reaches no other machines")
 }
 
@@ -950,19 +956,23 @@ pub async fn answer_forward(forward: Forward, app: Sink) -> Response {
             _ => {}
         }
         let caller = forward.caller.as_ref();
-        match request {
-            Request::CreateSession(create) => create_session(create, caller, &app).await,
-            Request::CreateDraft(create) => create_draft(create, caller, &app).await,
-            Request::StartDraft(start) => start_draft(start, caller, &app).await,
-            Request::SendMessage(send) => send_message(send, forward.sender, &app).await,
-            Request::SendToBot(send) => send_to_bot(send, forward.sender, forward.ask, &app).await,
+        let app = &app;
+        // Each a `job`, as `dispatch`'s arms are: this sits under a bot's task
+        // started on this machine from another.
+        let answer = match request {
+            Request::CreateSession(create) => job(move || create_session(create, caller, app)),
+            Request::CreateDraft(create) => job(move || create_draft(create, caller, app)),
+            Request::StartDraft(start) => job(move || start_draft(start, caller, app)),
+            Request::SendMessage(send) => job(move || send_message(send, forward.sender, app)),
+            Request::SendToBot(send) => job(move || send_to_bot(send, forward.sender, forward.ask, app)),
             // A bot's machine handing it a task that runs here (`attach_from_afar`).
-            Request::AttachSession(attach) if caller.is_some_and(|c| c.bot_tree) => {
+            Request::AttachSession(attach) if caller.is_some_and(|c| c.bot_tree) => job(move || async move {
                 let chat = &caller.expect("matched above").session;
-                attach_for_bot_elsewhere(&attach.session_id, &attach.bot, chat, &app).await
-            }
-            other => dispatch(other, &app).await,
-        }
+                attach_for_bot_elsewhere(&attach.session_id, &attach.bot, chat, app).await
+            }),
+            other => dispatch(other, app),
+        };
+        answer.await
     };
     answered.await.unwrap_or_else(|e| Response::error(format!("{e:#}")))
 }
@@ -1528,30 +1538,47 @@ fn assistants(list: Result<Vec<crate::mcp::AssistantSummary>, String>) -> Result
     Ok(Response::Assistants { assistants })
 }
 
-async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
+/// A request's answer on the heap, so whatever awaits it holds a pointer.
+type Job<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response>> + Send + 'a>>;
+
+/// Builds a future in a frame of its own and hands it back on the heap
+/// (#2286). An unoptimized build gives every await's future a stack slot of
+/// its own in the caller, so built inline `dispatch`'s arms made a 640 KB
+/// frame, `route_to` and `route_here` held 540 KB more between them, and a
+/// create took over 1.75 MB of the 2 MiB worker stack.
+#[inline(never)]
+fn job<'a, F: std::future::Future<Output = Result<Response>> + Send + 'a>(make: impl FnOnce() -> F) -> Job<'a> {
+    Box::pin(make())
+}
+
+/// Answers a request on this machine. Each arm is a [`job`], so the match
+/// costs its caller a pointer, whichever arm runs.
+fn dispatch(request: Request, app: &Sink) -> Job<'_> {
     if !dray_proto::REMOTE_MCP
         && matches!(request, Request::PairAssistant(_) | Request::ListAssistants | Request::RevokeAssistant(_))
     {
-        anyhow::bail!("Assistants are not available in this build yet.");
+        return job(|| async { bail!("Assistants are not available in this build yet.") });
     }
     match request {
-        Request::CreateSession(create) => create_session(create, None, app).await,
-        Request::ListSessions(list) => list_sessions(list).await,
-        Request::SendMessage(send) => send_message(send, None, app).await,
-        Request::LinkIssues(link) => link_issues(link, app).await,
-        Request::CreateDraft(create) => create_draft(create, None, app).await,
-        Request::ListDrafts(list) => list_drafts(list).await,
-        Request::RemoveDraft(draft) => remove_draft(&draft.id, app).await,
-        Request::StartDraft(start) => start_draft(start, None, app).await,
-        Request::AddVideo(video) => add_video(video, false).await,
-        Request::AddImage(image) => add_video(image, true).await,
-        Request::MergeCard(card) => post_merge_card(card, app).await,
-        Request::IssueCard(card) => crate::issues::card::post(card, app).await,
-        Request::RequestSecret(ask) => crate::secrets::request(ask, app).await,
-        Request::SecretPath(secret) => crate::secrets::path_of(&secret.name).await,
-        Request::ListSecrets => crate::secrets::list().await,
-        Request::Sandbox(sandbox) => Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await),
-        Request::Plugin(plugin) => {
+        Request::CreateSession(create) => job(move || create_session(create, None, app)),
+        Request::ListSessions(list) => job(move || list_sessions(list)),
+        Request::SendMessage(send) => job(move || send_message(send, None, app)),
+        Request::LinkIssues(link) => job(move || link_issues(link, app)),
+        Request::CreateDraft(create) => job(move || create_draft(create, None, app)),
+        Request::ListDrafts(list) => job(move || list_drafts(list)),
+        Request::RemoveDraft(draft) => job(move || async move { remove_draft(&draft.id, app).await }),
+        Request::StartDraft(start) => job(move || start_draft(start, None, app)),
+        Request::AddVideo(video) => job(move || add_video(video, false)),
+        Request::AddImage(image) => job(move || add_video(image, true)),
+        Request::MergeCard(card) => job(move || post_merge_card(card, app)),
+        Request::IssueCard(card) => job(move || crate::issues::card::post(card, app)),
+        Request::RequestSecret(ask) => job(move || crate::secrets::request(ask, app)),
+        Request::SecretPath(secret) => job(move || async move { crate::secrets::path_of(&secret.name).await }),
+        Request::ListSecrets => job(move || crate::secrets::list()),
+        Request::Sandbox(sandbox) => {
+            job(move || async move { Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await) })
+        }
+        Request::Plugin(plugin) => job(move || async move {
             let changes = !matches!(plugin, PluginRequest::List | PluginRequest::Listing { .. });
             let answer = crate::byo_boat::sandbox_cli::answer_plugin(plugin).await;
             // The app's own installs refresh themselves; the CLI's land behind it.
@@ -1559,20 +1586,24 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
                 app.emit(crate::byo_boat::PLUGINS_CHANGED, ()).ok();
             }
             Ok(answer)
-        }
-        Request::GithubToken => crate::cloud_machine::github_token(None)
-            .await
-            .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
-        Request::GithubRepoToken(ask) => crate::cloud_machine::github_token(Some(ask.repo))
-            .await
-            .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
-        Request::CancelSecret(cancel) => crate::secrets::cancel(cancel, app).await,
+        }),
+        Request::GithubToken => job(move || async move {
+            crate::cloud_machine::github_token(None)
+                .await
+                .map(|(token, expires_at)| Response::GithubToken { token, expires_at })
+        }),
+        Request::GithubRepoToken(ask) => job(move || async move {
+            crate::cloud_machine::github_token(Some(ask.repo))
+                .await
+                .map(|(token, expires_at)| Response::GithubToken { token, expires_at })
+        }),
+        Request::CancelSecret(cancel) => job(move || crate::secrets::cancel(cancel, app)),
         request @ (Request::ListTranscription
         | Request::DownloadTranscription(_)
         | Request::CancelTranscriptionDownload(_)
         | Request::DeleteTranscription(_)
-        | Request::SelectTranscription(_)) => crate::transcription::answer_cli(request, app).await,
-        Request::React(react) => {
+        | Request::SelectTranscription(_)) => job(move || crate::transcription::answer_cli(request, app)),
+        Request::React(react) => job(move || async move {
             let chat = store::get_session_index_item(&react.session_id)
                 .await?
                 .with_context(|| format!("no session {}", react.session_id))?;
@@ -1582,16 +1613,16 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             // turn stays a silent one and raises no Done.
             manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
             Ok(Response::Reacted { emoji })
-        }
-        Request::SetNeed(need) => {
+        }),
+        Request::SetNeed(need) => job(move || async move {
             let text = Some(need.need.trim().to_string()).filter(|t| !t.is_empty());
             crate::store::set_session_need(&need.session_id, text)
                 .await?
                 .with_context(|| format!("no session {}", need.session_id))?;
             announce_change(std::slice::from_ref(&need.session_id), app).await;
             answer_session(&need.session_id).await
-        }
-        Request::AskQuestion(ask) => {
+        }),
+        Request::AskQuestion(ask) => job(move || async move {
             crate::store::get_session_index_item(&ask.session_id)
                 .await?
                 .with_context(|| format!("no session {}", ask.session_id))?;
@@ -1609,8 +1640,8 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             let mut questions = vec![filed.clone()];
             questions.extend(crate::questions::for_session(&ask.session_id).into_iter().filter(|q| q.id != filed.id));
             Ok(Response::Questions { questions: questions.iter().map(crate::questions::summary).collect() })
-        }
-        Request::CloseQuestion(close) => {
+        }),
+        Request::CloseQuestion(close) => job(move || async move {
             let id = close.id.as_deref().context("name the question: dray ask done <id>")?;
             // Already gone is done too: the reader's reply or dismissal closes
             // one before the agent thinks to, and an error there only confuses it.
@@ -1618,8 +1649,8 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Ok(Response::Questions {
                 questions: crate::questions::for_session(&close.session_id).iter().map(crate::questions::summary).collect(),
             })
-        }
-        Request::ReadMessage(read) => {
+        }),
+        Request::ReadMessage(read) => job(move || async move {
             let id = read.id.trim();
             let text = match crate::store::find_message(&read.session_id, id).await? {
                 Some(text) => text,
@@ -1631,57 +1662,60 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
                     .with_context(|| format!("no message {id} in session {}", read.session_id))?,
             };
             Ok(Response::Message { text })
-        }
-        Request::ListQuestions(list) => Ok(Response::Questions {
-            questions: crate::questions::for_session(&list.session_id).iter().map(crate::questions::summary).collect(),
         }),
-        Request::Share(share) => share_port(share).await,
-        Request::ListShares(list) => list_shares(list).await,
-        Request::SetModel(set) => set_model(set, app).await,
-        Request::RenameSession(rename) => {
+        Request::ListQuestions(list) => job(move || async move {
+            let questions = crate::questions::for_session(&list.session_id);
+            Ok(Response::Questions { questions: questions.iter().map(crate::questions::summary).collect() })
+        }),
+        Request::Share(share) => job(move || share_port(share)),
+        Request::ListShares(list) => job(move || list_shares(list)),
+        Request::SetModel(set) => job(move || set_model(set, app)),
+        Request::RenameSession(rename) => job(move || async move {
             crate::rename_session(rename.session_id.clone(), rename.title, app.clone()).await?;
             answer_session(&rename.session_id).await
-        }
-        Request::StopSession(stop) => {
+        }),
+        Request::StopSession(stop) => job(move || async move {
             crate::interrupt_session(&stop.session_id, app.clone()).await?;
             answer_session(&stop.session_id).await
-        }
-        Request::SettleSession(settle) => settle_session(settle, app).await,
-        Request::DetachSession(detach) => detach_session(&detach.session_id, app).await,
-        Request::AttachSession(attach) => match attach_to_bot(&attach.session_id, &attach.bot, app).await? {
-            Attached::Here(item) => Ok(Response::Session { session: summarize(item) }),
-            Attached::There(session) => Ok(Response::Session { session }),
-        },
-        Request::CreateBot(create) => {
+        }),
+        Request::SettleSession(settle) => job(move || settle_session(settle, app)),
+        Request::DetachSession(detach) => job(move || async move { detach_session(&detach.session_id, app).await }),
+        Request::AttachSession(attach) => job(move || async move {
+            match attach_to_bot(&attach.session_id, &attach.bot, app).await? {
+                Attached::Here(item) => Ok(Response::Session { session: summarize(item) }),
+                Attached::There(session) => Ok(Response::Session { session }),
+            }
+        }),
+        Request::CreateBot(create) => job(move || async move {
             let avatar = bots::face(create.shape.as_deref(), create.hue, create.colour.as_deref())?;
             let bot = bots::create_bot(create.name, Some(avatar)).await?;
             crate::analytics::bot_created(None, "cli");
             app.emit(bots::BOTS_CHANGED, ()).ok();
             Ok(Response::Bot { bot: bots::summary(bot).await })
-        }
-        Request::ListBots => {
+        }),
+        Request::ListBots => job(move || async move {
             let items = store::read_index().await?;
             let mut summaries = Vec::new();
             for bot in bots::list_bots().await? {
                 summaries.push(bots::listing(bot, &items).await);
             }
             Ok(Response::Bots { bots: summaries })
-        }
-        Request::RenameBot(rename) => {
+        }),
+        Request::RenameBot(rename) => job(move || async move {
             let bot = bots::rename_bot(&rename.bot, &rename.name, app).await?;
             app.emit(bots::BOTS_CHANGED, ()).ok();
             Ok(Response::Bot { bot: bots::summary(bot).await })
-        }
-        Request::RemoveBot(remove) => {
+        }),
+        Request::RemoveBot(remove) => job(move || async move {
             let bot = bots::find_bot(&remove.bot).await?;
             let summary = bots::summary(bot.clone()).await;
             bots::delete_bot(bot.id, app.clone()).await?;
             app.emit(bots::BOTS_CHANGED, ()).ok();
             Ok(Response::Bot { bot: summary })
-        }
-        Request::SendToBot(send) => send_to_bot(send, None, None, app).await,
-        Request::BotMemory(ask) => bots::recall::answer(ask, app).await,
-        Request::AddRoutine(add) => {
+        }),
+        Request::SendToBot(send) => job(move || send_to_bot(send, None, None, app)),
+        Request::BotMemory(ask) => job(move || bots::recall::answer(ask, app)),
+        Request::AddRoutine(add) => job(move || async move {
             let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
                 .await?
                 .context("pass --bot: this isn't a bot's chat")?;
@@ -1696,37 +1730,37 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             crate::analytics::routine_added(routine.schedule.every_minutes.is_some(), routine.check.is_some());
             app.emit(crate::routines::ROUTINES_CHANGED, ()).ok();
             Ok(Response::Routine { routine: routine_summary(routine).await })
-        }
-        Request::ListRoutines(scope) => {
+        }),
+        Request::ListRoutines(scope) => job(move || async move {
             let bot = crate::routines::bot_for(scope.bot.as_deref(), scope.from_session_id.as_deref()).await?;
             let mut routines = Vec::new();
             for routine in crate::routines::list(bot.as_ref().map(|b| b.id.as_str())).await? {
                 routines.push(routine_summary(routine).await);
             }
             Ok(Response::Routines { routines })
-        }
-        Request::SetRoutinePaused(set) => {
+        }),
+        Request::SetRoutinePaused(set) => job(move || async move {
             let bot = crate::routines::bot_for(None, set.from_session_id.as_deref()).await?;
             let routine =
                 crate::routines::set_paused(&set.routine, bot.as_ref().map(|b| b.id.as_str()), set.paused).await?;
             app.emit(crate::routines::ROUTINES_CHANGED, ()).ok();
             Ok(Response::Routine { routine: routine_summary(routine).await })
-        }
-        Request::RemoveRoutine(remove) => {
+        }),
+        Request::RemoveRoutine(remove) => job(move || async move {
             let bot = crate::routines::bot_for(None, remove.from_session_id.as_deref()).await?;
             let routine = crate::routines::remove(&remove.routine, bot.as_ref().map(|b| b.id.as_str())).await?;
             app.emit(crate::routines::ROUTINES_CHANGED, ()).ok();
             Ok(Response::Routine { routine: routine_summary(routine).await })
-        }
-        Request::AddLibraryItem(add) => {
+        }),
+        Request::AddLibraryItem(add) => job(move || async move {
             let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
                 .await?
                 .context("pass --bot: this isn't a bot's chat")?;
             let item = crate::library::add(&bot, &add.target, add.title.as_deref()).await?;
             app.emit(crate::library::LIBRARY_CHANGED, ()).ok();
             Ok(Response::LibraryItem { item: library_summary(&bot, item) })
-        }
-        Request::ListLibrary(scope) => {
+        }),
+        Request::ListLibrary(scope) => job(move || async move {
             let bot = crate::routines::bot_for(scope.bot.as_deref(), scope.from_session_id.as_deref())
                 .await?
                 .context("pass --bot: this isn't a bot's chat")?;
@@ -1741,34 +1775,34 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             });
             let items = library.items.into_iter().map(|i| library_summary(&bot, i)).chain(docs).collect();
             Ok(Response::LibraryItems { items })
-        }
-        Request::RemoveLibraryItem(remove) => {
+        }),
+        Request::RemoveLibraryItem(remove) => job(move || async move {
             let bot = crate::routines::bot_for(remove.bot.as_deref(), remove.from_session_id.as_deref())
                 .await?
                 .context("pass --bot: this isn't a bot's chat")?;
             let item = crate::library::remove(&bot, &remove.item).await?;
             app.emit(crate::library::LIBRARY_CHANGED, ()).ok();
             Ok(Response::LibraryItem { item: library_summary(&bot, item) })
-        }
-        Request::RunRoutine(run) => {
+        }),
+        Request::RunRoutine(run) => job(move || async move {
             let bot = crate::routines::bot_for(None, run.from_session_id.as_deref()).await?;
             let routine = crate::routines::run_now(&run.routine, bot.as_ref().map(|b| b.id.as_str())).await?;
             Ok(Response::Routine { routine: routine_summary(routine).await })
-        }
+        }),
         #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::SetRemoteAccess(set) => {
+        Request::SetRemoteAccess(set) => job(move || async move {
             let now = crate::remote_access::set_remote_access(app.clone(), set.on, set.tailscale).await.map_err(anyhow::Error::msg)?;
             Ok(Response::RemoteAccess { on: now.on })
-        }
+        }),
         #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::ShareMachines(share) => {
+        Request::ShareMachines(share) => job(move || async move {
             let now = crate::machines::set_sharing(share.on).await.map_err(anyhow::Error::msg)?;
             let names = now["machines"].as_array().into_iter().flatten();
             let machines = names.filter_map(|m| m["name"].as_str().map(str::to_string)).collect();
             Ok(Response::MachinesShared { on: share.on, machines })
-        }
+        }),
         #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::PairAssistant(pair) => {
+        Request::PairAssistant(pair) => job(move || async move {
             let pairing = crate::mcp::pair(app.clone(), pair.read_only, None).await.map_err(anyhow::Error::msg)?;
             Ok(Response::AssistantPairing {
                 url: pairing.url,
@@ -1776,13 +1810,15 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
                 expires_in_secs: pairing.expires_in_secs,
                 read_only: pair.read_only,
             })
+        }),
+        #[cfg(any(feature = "serve", feature = "desktop"))]
+        Request::ListAssistants => job(move || async move { assistants(crate::mcp::assistants().await) }),
+        #[cfg(any(feature = "serve", feature = "desktop"))]
+        Request::RevokeAssistant(revoke) => {
+            job(move || async move { assistants(crate::mcp::revoke(app.clone(), revoke.id).await) })
         }
         #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::ListAssistants => assistants(crate::mcp::assistants().await),
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::RevokeAssistant(revoke) => assistants(crate::mcp::revoke(app.clone(), revoke.id).await),
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::Login => {
+        Request::Login => job(move || async move {
             let pending = crate::org_link::start(app.clone()).await.map_err(anyhow::Error::msg)?;
             Ok(Response::LinkPending {
                 url: pending.url,
@@ -1790,28 +1826,28 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
                 code: pending.code,
                 expires_in_secs: pending.expires_in_secs,
             })
-        }
+        }),
         #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::LinkStatus => {
+        Request::LinkStatus => job(move || async move {
             let state = crate::org_link::state(app).await;
             Ok(Response::LinkStatus {
                 linked: state.linked.map(|l| linked_org(l.org, l.site)),
                 pending: state.pending.is_some(),
                 error: state.error,
             })
-        }
+        }),
         #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::Logout => {
+        Request::Logout => job(move || async move {
             let done = crate::org_link::unlink(app.clone()).await.map_err(anyhow::Error::msg)?;
             Ok(Response::Unlinked { org: linked_org(done.org, done.site), warning: done.warning })
-        }
-        Request::SetAside(aside) => {
+        }),
+        Request::SetAside(aside) => job(move || async move {
             crate::set_session_flags(&aside.session_id, None, None, None, Some(aside.aside), app.clone()).await?;
             answer_session(&aside.session_id).await
-        }
+        }),
         // The shell runs on this server whether or not a window is open.
-        Request::Terminal(step) => crate::terminal::answer_cli(step, app).await,
-        mut on_screen => {
+        Request::Terminal(step) => job(move || crate::terminal::answer_cli(step, app)),
+        mut on_screen => job(move || async move {
             // Resolved here, where the index lives, before the step goes to
             // the app's CEF or a headless Chromium.
             if let Request::Browser(step) = &mut on_screen {
@@ -1822,7 +1858,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
                 return ask_app(on_screen).await;
             }
             answer_on_screen(on_screen).await
-        }
+        }),
     }
 }
 
@@ -2270,7 +2306,12 @@ async fn attach_for_bot_elsewhere(id: &str, bot_name: &str, chat: &SessionIndexI
     if bots::bot_holding(&item.cwd).await.is_some() {
         bail!("session {id} is a bot's own chat, not a task");
     }
-    if bots::in_bot_tree(&item).await {
+    // A task already reporting to a bot elsewhere is handed back as asked:
+    // the bot's server lost track of it (#2278), and a detach first would
+    // throw away the reports it kept meanwhile. A bot's task here, or a
+    // sub-task of a far one, still refuses.
+    let owed = crate::remote_reports::owed(id).await;
+    if bots::bot_chat_of(&item).await.is_some() || (!owed && bots::in_bot_tree(&item).await) {
         bail!("session {id} is already a bot's task — detach it first");
     }
     if item.archived {
@@ -4489,6 +4530,32 @@ mod tests {
         let note = unasked_note(&unasked);
         assert!(note.contains("b-name (could not reach ws://127.0.0.1:9: refused), c-name (c-name did not answer in time)"), "{note}");
         assert!(!note.contains("a-name"), "{note}");
+    }
+
+    /// A create walks `route`, `dispatch` and `create_session` on the socket,
+    /// and `answer_forward` on a bot's far machine, before `send_msg` spawns
+    /// the agent deeper still, so those frames must stay small in a debug
+    /// build (#2286). Inline they took 1.3 MB of the 2 MiB worker stack and
+    /// overflowed this one; an empty prompt is refused before any I/O.
+    #[test]
+    fn a_create_runs_on_a_small_stack() {
+        let create = || Request::CreateSession(CreateSession { prompt: " ".into(), ..Default::default() });
+        let line = serde_json::to_string(&Envelope::new(create())).unwrap();
+        let (local, forwarded) = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+                let app = Sink::new(|_, _| {});
+                let local = runtime.block_on(route(create(), &app));
+                let forward = Forward { line, ..Default::default() };
+                (local, runtime.block_on(answer_forward(forward, app)))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(local.unwrap_err().to_string(), "a session needs a prompt");
+        let refused = matches!(&forwarded, Response::Error { message } if message == "a session needs a prompt");
+        assert!(refused, "{forwarded:?}");
     }
 
     /// A settle forwarded to a task machine stops waiting once the machine is

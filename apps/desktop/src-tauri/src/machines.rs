@@ -579,8 +579,30 @@ pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String
 
 /// [`call`], with the server's welcome beside its answer.
 pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
+    let (answer, met) = call_answered(saved, cmd, args).await?;
+    answer.map(|answer| (answer, met))
+}
+
+/// [`call_met`], keeping the welcome when the command itself fails: Err only
+/// where nothing admitted us, so who refused is known beside the refusal.
+pub async fn call_answered(saved: &Saved, cmd: &str, args: Value) -> Result<(Result<Value, String>, Welcome), String> {
     let (ws, met) = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
-    ask(ws, &saved.name, cmd, args).await.map(|answer| (answer, met))
+    Ok((ask(ws, &saved.name, cmd, args).await, met))
+}
+
+/// Whether a server answering for a machine, by its welcome's `identity`,
+/// is the one that held what `held_by` recorded: any, before one has been
+/// recorded, or where it is too old to say. A stopped sandbox's address can
+/// reach another sandbox made from the same base, its host key and login the
+/// same, whose server holds none of it and would call all of it gone (#2278).
+pub fn same_server<'a>(held_by: impl IntoIterator<Item = Option<&'a str>>, identity: Option<&str>) -> bool {
+    let Some(identity) = identity else { return true };
+    held_by.into_iter().all(|s| s.is_none_or(|s| s == identity))
+}
+
+/// What a collector says of a round [`same_server`] refused: down, not gone.
+pub fn answered_elsewhere(saved: &Saved) -> String {
+    format!("another server answers at {}'s address and holds none of what it was asked for", saved.name)
 }
 
 /// [`call`] on machine `machine` of `parent`, through `parent`'s relay (#1660):
