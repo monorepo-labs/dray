@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import { openLink } from "@/lib/openLink";
+import { openLink, openLinkOutside } from "@/lib/openLink";
 import { onServerConnected, remoteServers } from "@/lib/servers";
 import { pushClosedTab } from "@/lib/tabOrder";
 import { createEngine, type Engine, type EngineTheme } from "@/lib/terminalEngine";
@@ -271,6 +271,9 @@ const liveKey = (server: ServerId, terminal: string) => `${server}|${terminal}`;
 export type Live = {
   /// The emulator, while the tab is on screen or was lately; null asleep.
   engine: Engine | null;
+  /// Links leave for the system browser: the pane sits where no session's
+  /// browser is on screen.
+  outside?: boolean;
   /// Puts it to sleep once the tab has been off screen `SLEEP_AFTER`.
   sleepTimer?: ReturnType<typeof setTimeout>;
   server: ServerId;
@@ -339,7 +342,9 @@ export function liveFor(server: ServerId, row: string, home: boolean, n: number)
 export function wake(live: Live, theme: EngineTheme): Engine {
   clearTimeout(live.sleepTimer);
   if (live.engine) return live.engine;
-  const engine = createEngine(theme, (url, event) => openLink(url, event));
+  const engine = createEngine(theme, (url, event) =>
+    live.outside ? openLinkOutside(url, live.server) : openLink(url, event, live.server),
+  );
   live.engine = engine;
   engine.onData((data) => {
     // A key after the shell exited starts a fresh one, as a terminal app's does.

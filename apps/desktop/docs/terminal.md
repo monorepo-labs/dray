@@ -129,7 +129,12 @@ click lands in the session's browser, ⌘-click (Ctrl elsewhere) in the system
 one. Both kinds go there: OSC 8 hyperlinks a CLI prints around its text
 (`linkHandler`), and bare URLs read off the screen, a soft-wrapped one joined
 across its rows (the web-links add-on). xterm's own OSC 8 handler asked
-`confirm()` and then called `window.open`, which a webview drops.
+`confirm()` and then called `window.open`, which a webview drops. A loopback
+link is forwarded off the terminal's own machine (`from`), not the selected
+session's, since a task's + opens terminals on others. Only a primary click
+opens one: xterm activates on any button's mouseup. Settings' sandbox sign-in
+terminal sends every link to the system browser (`outside`), as no session's
+browser is on screen there.
 
 **Cmd+W closes the terminal tab on screen**, the New task page's included.
 On Linux and Windows Ctrl+W inside the terminal is the shell's delete-word,

@@ -2,8 +2,11 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
+import type { ServerId } from "@/lib/transport";
 
-type Opener = (url: string, opts: { external: boolean }) => void;
+/// `from` is the machine that printed the link, where it is not the selected
+/// session's: a loopback URL is forwarded off that one.
+type Opener = (url: string, opts: { external: boolean; from?: ServerId }) => void;
 
 /// Where a link in the transcript goes. `App` installs one that opens the
 /// selected session's browser; until then, and with no session to open one
@@ -33,8 +36,13 @@ export function usePendingLink(): string | null {
 /// for the system one, the way it means "not here" in every browser's own tab
 /// strip. `LinkDialog` is left mounted but nothing raises it: `askLink` is its
 /// way back in.
-export function openLink(url: string, event?: { metaKey: boolean; ctrlKey: boolean }) {
-  opener(url, { external: !!(event?.metaKey || event?.ctrlKey) });
+export function openLink(url: string, event?: { metaKey: boolean; ctrlKey: boolean }, from?: ServerId) {
+  opener(url, { external: !!(event?.metaKey || event?.ctrlKey), from });
+}
+
+/// Always the system browser, for a surface no session's browser sits beside.
+export function openLinkOutside(url: string, from?: ServerId) {
+  opener(url, { external: true, from });
 }
 
 /// Puts the question to the reader instead — in Dray or outside.

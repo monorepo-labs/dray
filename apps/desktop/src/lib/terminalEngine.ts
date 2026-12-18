@@ -11,6 +11,7 @@ import "@xterm/xterm/css/xterm.css";
 export type EngineTheme = ITheme;
 
 /// What a clicked link is handed: its URL and the click, for its modifier keys.
+/// Only a primary click reaches it.
 export type LinkOpener = (url: string, event: MouseEvent) => void;
 
 export type Engine = {
@@ -49,6 +50,9 @@ function loseContexts(canvases: HTMLCanvasElement[]) {
 
 /// `onLink` answers both kinds of link: OSC 8 hyperlinks, which a CLI prints
 /// around its own text, and bare URLs found in the screen's text.
+/// xterm activates a link on any button's mouseup, so a right-click opened it.
+const primary = (event: MouseEvent) => event.button === 0;
+
 export function createEngine(theme: EngineTheme, onLink: LinkOpener): Engine {
   const el = document.createElement("div");
   el.style.width = "100%";
@@ -63,11 +67,11 @@ export function createEngine(theme: EngineTheme, onLink: LinkOpener): Engine {
     theme,
     // xterm's own handler asks `confirm()` and then `window.open`s, which a
     // webview drops: the reader saw a warning and then nothing.
-    linkHandler: { activate: (event, uri) => onLink(uri, event) },
+    linkHandler: { activate: (event, uri) => primary(event) && onLink(uri, event) },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
-  term.loadAddon(new WebLinksAddon((event, uri) => onLink(uri, event)));
+  term.loadAddon(new WebLinksAddon((event, uri) => primary(event) && onLink(uri, event)));
   let opened = false;
   let webgl: WebglAddon | null = null;
   const gpu = () => {

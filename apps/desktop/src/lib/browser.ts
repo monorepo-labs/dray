@@ -1,4 +1,4 @@
-import { invoke, listen, LOCAL, serverOfSession } from "@/lib/transport";
+import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { IS_MAC } from "@/lib/platform";
 import { useSyncExternalStore, type CSSProperties } from "react";
 
@@ -773,8 +773,15 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "0.0.0.0", "[::1]"]);
 /// `url` as this Mac can reach it. The browser is this Mac's, so a remote
 /// session's loopback URL names a port on its server, reached through one
 /// forwarded over that server's SSH login; anything else is returned as is.
-export async function reachableUrl(sessionId: string, url: string): Promise<string> {
-  const server = serverOfSession(sessionId);
+/// `server` is where the URL was printed, the session's own machine unless a
+/// terminal on another said it; `sessionId` is only recorded as the port's
+/// owner where it runs there.
+export async function reachableUrl(
+  sessionId: string | null,
+  url: string,
+  server: ServerId = sessionId ? serverOfSession(sessionId) : LOCAL,
+): Promise<string> {
+  const owner = sessionId && serverOfSession(sessionId) === server ? sessionId : null;
   let u: URL;
   try {
     u = new URL(url);
@@ -784,11 +791,11 @@ export async function reachableUrl(sessionId: string, url: string): Promise<stri
   if (!LOOPBACK.has(u.hostname) || !/^https?:$/.test(u.protocol)) return url;
   const port = Number(u.port) || (u.protocol === "https:" ? 443 : 80);
   if (server === LOCAL) {
-    servedBy.set(port, { sessionId, port, forwarded: false });
+    if (owner) servedBy.set(port, { sessionId: owner, port, forwarded: false });
     return url;
   }
   const local = await invoke<number>("forward_port", { server, port }, LOCAL);
-  servedBy.set(local, { sessionId, port, forwarded: true });
+  if (owner) servedBy.set(local, { sessionId: owner, port, forwarded: true });
   u.hostname = "localhost";
   u.port = String(local);
   return u.toString();
