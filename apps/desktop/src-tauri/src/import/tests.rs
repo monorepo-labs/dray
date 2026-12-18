@@ -10,6 +10,24 @@ const OMP: &str = include_str!("fixtures/omp.jsonl");
 const FX: &str = include_str!("fixtures/fx.jsonl");
 /// fx 0.0.18 over ACP at effort low, its reasoning in the clear.
 const FX_ACP: &str = include_str!("fixtures/fx_acp.jsonl");
+// Grok Build 1.0.106 against a stand-in model: the files are grok's own, the
+// replies canned. The parent spawned the child as a subagent.
+const GROK: &str = include_str!("fixtures/grok.jsonl");
+const GROK_SUMMARY: &str = include_str!("fixtures/grok_summary.json");
+const GROK_CHILD: &str = include_str!("fixtures/grok_child.jsonl");
+const GROK_CHILD_SUMMARY: &str = include_str!("fixtures/grok_child_summary.json");
+const GROK_ID: &str = "01a28b02-15b6-76c0-b424-c632e5666fdb";
+const GROK_CHILD_ID: &str = "01a28b02-15f7-7a70-82a6-24b9de131a93";
+
+/// grok's store as grok lays it out, the parent and its subagent child.
+fn grok_store(s: &Scratch) -> PathBuf {
+    let group = "grok/%2Fhome%2Fdev%2Falpha";
+    s.write(&format!("{group}/{GROK_CHILD_ID}/updates.jsonl"), GROK_CHILD);
+    s.write(&format!("{group}/{GROK_CHILD_ID}/summary.json"), GROK_CHILD_SUMMARY);
+    s.write(&format!("{group}/{GROK_ID}/summary.json"), GROK_SUMMARY);
+    s.write("grok/session_search.sqlite", "");
+    s.write(&format!("{group}/{GROK_ID}/updates.jsonl"), GROK)
+}
 
 /// A folder of its own under the temp dir, removed on drop.
 struct Scratch(PathBuf);
@@ -120,6 +138,53 @@ fn an_omp_session_reads_through_pis_reader() {
     assert_eq!(calls(&c).len(), 1);
     assert_answered(&c);
     assert!(kinds(&c).contains(&"text"));
+}
+
+#[test]
+fn a_grok_session_reads_through_the_live_mapper() {
+    let s = Scratch::new();
+    let c = grok::convert(&grok_store(&s)).unwrap();
+    assert_eq!(c.first_prompt.as_deref(), Some("SPAWN a helper, and remember the codeword PELICAN-42"));
+    // The turn grok opened itself when the subagent finished is no prompt: its
+    // work stays in the turn before it.
+    let prompts: Vec<_> = c.events.iter().filter_map(|(_, p)| match p { P::UserMessage { text, .. } => Some(text.as_str()), _ => None }).collect();
+    assert_eq!(prompts, ["SPAWN a helper, and remember the codeword PELICAN-42", "What was the codeword?"]);
+    assert_eq!(
+        calls(&c).iter().map(|(n, t, _)| (n.as_str(), *t)).collect::<Vec<_>>(),
+        [("spawn_subagent", ToolType::SubagentSpawn), ("run_terminal_command", ToolType::Shell), ("run_terminal_command", ToolType::Shell)]
+    );
+    assert_answered(&c);
+    assert!(c.events.iter().any(|(_, p)| matches!(p, P::ToolCallCompleted { result, .. } if result.exit_code == Some(0) && result.text.contains(".git"))));
+    assert_eq!(kinds(&c).iter().filter(|k| **k == "done").count(), 2);
+    assert_eq!(kinds(&c).last(), Some(&"done"));
+    assert_eq!(kinds(&c).iter().filter(|k| **k == "other").count(), 0, "no previews, markers or subagent runs");
+    assert_eq!((c.model.as_deref(), c.effort.as_deref()), (Some("grok-4.6"), Some("low")));
+    assert_eq!(c.title.as_deref(), Some("Hello from the stub."));
+    assert!(c.created.as_deref().is_some_and(|t| t.starts_with("2026-12-18T21:14")));
+}
+
+#[test]
+fn a_grok_scan_leaves_out_subagent_children() {
+    let s = Scratch::new();
+    grok_store(&s);
+    let found = grok::scan(&s.0.join("grok"));
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].id.as_str(), found[0].cwd.as_str(), found[0].harness), (GROK_ID, "/home/dev/alpha", Harness::Grok));
+}
+
+#[test]
+fn a_grok_turn_that_was_refused_closes_failed() {
+    let s = Scratch::new();
+    let line = |update: serde_json::Value| serde_json::json!({"method": "session/update", "params": {"sessionId": "g1", "update": update}}).to_string();
+    let body = [
+        line(serde_json::json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "do it"}, "_meta": {"promptIndex": 0}})),
+        line(serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "no"}})),
+        line(serde_json::json!({"sessionUpdate": "turn_completed", "stop_reason": "refusal"})),
+    ]
+    .join("\n");
+    let c = grok::convert(&s.write("g/g1/updates.jsonl", &body)).unwrap();
+    assert!(matches!(c.events.last(), Some((_, P::TurnCompleted { status: TurnStatus::Error, .. }))));
+    assert!(c.events.iter().any(|(_, p)| matches!(p, P::AssistantText { text, .. } if text == "no")));
 }
 
 #[test]
@@ -321,7 +386,8 @@ fn an_fx_session_reads_each_ended_turn_with_its_calls_and_title() {
     let texts: Vec<_> = c.events.iter().filter_map(|(_, p)| match p { P::AssistantText { text, .. } => Some(text.as_str()), _ => None }).collect();
     assert!(texts.contains(&"I’ll run `sleep 20` and then confirm when it finishes."), "a stopped reply keeps what it said");
     assert_eq!(c.model.as_deref(), Some("openai/gpt-5.4-nano"), "the model a call answered on, not the one that failed");
-    assert_eq!(c.effort, None, "`auto` is no rung");
+    assert_eq!(c.effort.as_deref(), Some("auto"));
+    assert_eq!(crate::models::Effort::from_arg("auto"), None, "`auto` is no rung, so the row records none");
 }
 
 #[test]
@@ -340,7 +406,7 @@ fn an_fx_session_carries_its_model_effort_and_reasoning() {
     let s = Scratch::new();
     let c = fx::convert(&s.write("S/log.jsonl", FX_ACP)).unwrap();
     assert_eq!(c.model.as_deref(), Some("openai/gpt-5.4-nano"));
-    assert_eq!(c.effort, Some(crate::models::Effort::Low));
+    assert_eq!(c.effort.as_deref(), Some("low"));
     assert!(!c.fast);
     assert_eq!(kinds(&c)[..3], ["user", "reasoning", "text"]);
     assert_answered(&c);

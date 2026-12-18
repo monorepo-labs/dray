@@ -9,7 +9,6 @@ use crate::events::AgentEventPayload;
 use crate::harness::fx::history::{kind_of, saved_result};
 use crate::harness::fx::mapper::{tool_input, tool_type};
 use crate::harness::Harness;
-use crate::models::Effort;
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -72,7 +71,7 @@ pub(super) fn convert(path: &Path) -> Result<Converted> {
         match (line.get("kind").and_then(Value::as_str), line.get("key").and_then(Value::as_str)) {
             (Some("set"), Some("prefs")) => {
                 prefs_model = value.get("model").and_then(Value::as_str).map(str::to_string);
-                effort = value.get("effort").and_then(Value::as_str).and_then(Effort::from_arg);
+                effort = value.get("effort").and_then(Value::as_str).map(str::to_string);
                 fast = value.get("fast_mode").and_then(Value::as_bool).unwrap_or(false);
             }
             (Some("set"), Some("title")) => title = value.as_str().map(str::to_string),

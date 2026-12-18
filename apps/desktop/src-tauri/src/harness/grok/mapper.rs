@@ -531,6 +531,12 @@ impl Mapper {
         out
     }
 
+    /// Commits the block still streaming. An import reads a prompt as the end
+    /// of the turn before it, where live the reply to `session/prompt` does.
+    pub fn flush(&mut self) -> Vec<AgentEvent> {
+        self.close_open()
+    }
+
     fn close_open(&mut self) -> Vec<AgentEvent> {
         match self.open.take() {
             Some(block) => acp::commit(block, |payload| self.event(payload)),

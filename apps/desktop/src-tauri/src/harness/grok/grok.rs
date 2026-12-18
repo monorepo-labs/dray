@@ -528,7 +528,7 @@ async fn stored_cwd_under(
 /// A stray `%` not followed by two hex digits is kept verbatim rather than
 /// dropped: this names a directory that already exists, so the only useful
 /// failure is one that still round-trips.
-fn decode_store_dir(name: &str) -> String {
+pub(crate) fn decode_store_dir(name: &str) -> String {
     let bytes = name.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

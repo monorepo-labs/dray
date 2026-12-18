@@ -71,6 +71,7 @@ enum Agent {
     Codex,
     Pi,
     Omp,
+    Grok,
     Fx,
 }
 
@@ -80,6 +81,7 @@ impl Agent {
             Harness::ClaudeCode => Self::Claude,
             Harness::Codex => Self::Codex,
             Harness::Pi => Self::Pi,
+            Harness::Grok => Self::Grok,
             Harness::Fx => Self::Fx,
             _ => Self::Omp,
         }
@@ -91,6 +93,7 @@ impl Agent {
             Self::Codex => &roots.codex,
             Self::Pi => &roots.pi,
             Self::Omp => &roots.omp,
+            Self::Grok => &roots.grok,
             Self::Fx => &roots.fx,
         }
     }
@@ -128,6 +131,18 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
         if agent == Agent::Claude && folder.is_dir() {
             let stem = rel.trim_end_matches(".jsonl");
             list.extend(crate::archive::walk(&folder)?.into_iter().map(|f| format!("{stem}/{f}")));
+        }
+        // grok's transcript is one file of a folder its resume reads whole.
+        // Lock files and background shells' output are this machine's alone.
+        if agent == Agent::Grok {
+            if let (Some(dir), Some((stem, _))) = (found.path.parent(), rel.rsplit_once('/')) {
+                list.extend(
+                    crate::archive::walk(dir)?
+                        .into_iter()
+                        .filter(|f| !f.ends_with(".lock") && !f.starts_with("terminal/") && f != "updates.jsonl")
+                        .map(|f| format!("{stem}/{f}")),
+                );
+            }
         }
         // fx's log sits in the session's own folder with its stored results.
         // Its `lock` names the process holding it, so it stays behind.
@@ -274,6 +289,7 @@ async fn place_all(manifest: Manifest, staging: &Path, sink: &crate::sink::Sink)
             Agent::Codex => Harness::Codex,
             Agent::Pi => Harness::Pi,
             Agent::Omp => Harness::Omp,
+            Agent::Grok => Harness::Grok,
             Agent::Fx => Harness::Fx,
         };
         let cwd = Some(Path::new(project).join(&s.within)).filter(|p| !s.within.is_empty() && p.is_dir()).unwrap_or_else(|| PathBuf::from(project));
@@ -326,9 +342,17 @@ fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) 
         if !rel.split('/').all(crate::archive::safe_name) {
             bail!("the pack names a path outside its store: {rel}");
         }
-        // Claude Code finds a session in its cwd's own folder.
+        // Claude Code and grok each find a session in its cwd's own folder.
         let dest_rel = match (s.agent, rel.split_once('/')) {
             (Agent::Claude, Some((_, rest))) => format!("{}/{rest}", crate::archive::claude_dir(cwd)),
+            (Agent::Grok, Some((_, rest))) => {
+                let dir = crate::archive::grok_dir(cwd);
+                // Past that grok names the folder by a hash this build can't make.
+                if dir.len() > 255 {
+                    bail!("{cwd} is too long a path for grok's store");
+                }
+                format!("{dir}/{rest}")
+            }
             _ => rel.clone(),
         };
         let dest = root.join(&dest_rel);
@@ -344,6 +368,8 @@ fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) 
         // handed, whatever its log names, so the log moves byte for byte.
         if rel.ends_with(".jsonl") && s.agent != Agent::Fx {
             std::fs::write(&dest, moved(&std::fs::read_to_string(&from)?, &s.cwd, cwd))?;
+        } else if s.agent == Agent::Grok && rel.ends_with("/summary.json") {
+            std::fs::write(&dest, moved_summary(&std::fs::read(&from)?, &s.cwd, cwd))?;
         } else {
             std::fs::copy(&from, &dest)?;
         }
@@ -393,6 +419,16 @@ fn moved(body: &str, from: &str, to: &str) -> String {
         }
     }
     out
+}
+
+/// grok's `summary.json` with its `info.cwd` reading `to`, where it read `from`.
+fn moved_summary(body: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<Value>(body) else { return body.to_vec() };
+    match value.pointer_mut("/info/cwd") {
+        Some(slot) if slot.as_str() == Some(from) => *slot = Value::String(to.to_string()),
+        _ => return body.to_vec(),
+    }
+    serde_json::to_vec_pretty(&value).unwrap_or_else(|_| body.to_vec())
 }
 
 fn write_pack(manifest: &Manifest, files: Vec<(String, PathBuf)>, path: &Path) -> Result<()> {
@@ -476,6 +512,14 @@ mod tests {
         assert_eq!(landing(&p, &attached).as_deref(), Some("/srv/code/pn"));
         assert_eq!(landing(&p, &attached[..1]).as_deref(), Some("/srv/pennant"));
         assert_eq!(landing(&p, &[]), None);
+    }
+
+    #[test]
+    fn a_moved_grok_summary_names_its_new_folder() {
+        let body = br#"{"info":{"id":"g1","cwd":"/a/p"},"git_root_dir":"/a/p/"}"#;
+        let out: Value = serde_json::from_slice(&moved_summary(body, "/a/p", "/b/q")).unwrap();
+        assert_eq!(out["info"]["cwd"], "/b/q");
+        assert_eq!(moved_summary(body, "/x", "/b/q"), body.to_vec(), "another folder's is left alone");
     }
 
     #[test]
