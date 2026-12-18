@@ -430,8 +430,8 @@ fn an_older_machine_is_offered_only_the_agents_it_reads() {
     let older: Known = serde_json::from_str(r#"{"dray":["d1"],"imported":[]}"#).unwrap();
     let onto = landing_on(Known::default(), Some(older));
     assert!(onto.dray.contains("d1"));
-    assert!(onto.lands(Harness::Codex) && onto.lands(Harness::Omp));
-    assert!(!onto.lands(Harness::Fx) && !onto.lands(Harness::Grok), "a pack holding either fails whole there");
+    assert!(onto.lands(Harness::Codex) && onto.lands(Harness::Grok), "main before fx reads Grok");
+    assert!(!onto.lands(Harness::Fx), "a pack holding fx fails whole there");
 
     let newer: Known = serde_json::from_str(&serde_json::to_string(&Known { agents: Some(["fx".to_string()].into()), ..Known::default() }).unwrap()).unwrap();
     assert!(landing_on(Known::default(), Some(newer)).lands(Harness::Fx));

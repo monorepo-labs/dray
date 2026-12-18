@@ -263,8 +263,8 @@ pub struct Known {
     imported: HashSet<String>,
     /// The agents the machine's import reads, by [`carry`]'s wire names, so
     /// another machine packs nothing it would refuse: a pack is read whole,
-    /// and one name it cannot spell loses every session in it. A machine from
-    /// before fx and Grok import sends none and reads [`carry::FIRST`].
+    /// and one name it cannot spell loses every session in it. A machine that
+    /// sends none reads [`carry::UNLISTED`].
     #[serde(default)]
     agents: Option<HashSet<String>>,
 }
@@ -303,7 +303,7 @@ fn landing_on(mut here: Known, onto: Option<Known>) -> Known {
         Some(onto) => {
             here.dray.extend(onto.dray);
             here.imported = onto.imported;
-            here.agents = Some(onto.agents.unwrap_or_else(|| carry::FIRST.iter().map(|a| a.to_string()).collect()));
+            here.agents = Some(onto.agents.unwrap_or_else(|| carry::UNLISTED.iter().map(|a| a.to_string()).collect()));
         }
         None => here.agents = None,
     }

@@ -64,9 +64,10 @@ struct PackedSession {
 
 /// Every agent this build packs and lands, by its wire name below.
 pub(super) const AGENTS: [&str; 6] = ["claude", "codex", "pi", "omp", "grok", "fx"];
-/// What a machine from before Grok and fx import lands; anything else in its
-/// pack fails the whole manifest there.
-pub(super) const FIRST: [&str; 4] = ["claude", "codex", "pi", "omp"];
+/// What a machine that sends no list lands; anything else in its pack fails
+/// the whole manifest there. Import shipped in no release before the list, so
+/// such a machine is a main build from before fx, which reads these five.
+pub(super) const UNLISTED: [&str; 5] = ["claude", "codex", "pi", "omp", "grok"];
 
 /// `harness`'s wire name in a pack, where import reads it at all.
 pub(super) fn wire_name(harness: Harness) -> Option<&'static str> {
@@ -579,7 +580,7 @@ mod tests {
             let agent: Agent = serde_json::from_value(Value::String(name.into())).unwrap();
             assert_eq!(wire_name(Harness::from(agent)), Some(name));
         }
-        assert!(FIRST.iter().all(|f| AGENTS.contains(f)));
+        assert!(UNLISTED.iter().all(|f| AGENTS.contains(f)));
     }
 
     #[test]
