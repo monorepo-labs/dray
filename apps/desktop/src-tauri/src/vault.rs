@@ -10,7 +10,7 @@
 //! wrapped under it. It holds no secret a disk thief can use without the
 //! keeper.
 
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::{bail, Context, Result};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
@@ -58,6 +58,8 @@ pub const VAULT_CHANGED: &str = "vault_changed";
 type Key = [u8; 32];
 
 static KEY: Mutex<Option<Key>> = Mutex::new(None);
+/// Whether [`KEY`] is set, for whoever waits on the vault opening.
+static OPENED: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
 static KEEPER: Mutex<Option<Keeper>> = Mutex::new(None);
 
 /// Sealed files open with this, so a file from another format reads as one.
@@ -178,7 +180,50 @@ pub async fn start() -> VaultStatus {
 static PASSPHRASE_SET: Mutex<bool> = Mutex::new(false);
 
 fn set_key(key: Option<Key>) {
+    let open = key.is_some();
     *KEY.lock().unwrap() = key;
+    OPENED.send_replace(open);
+}
+
+/// Answers once the vault holds its key, however it came to.
+pub async fn opened() {
+    let _ = OPENED.subscribe().wait_for(|open| *open).await;
+}
+
+/// A keystore read that answered after [`keystore::load`] stopped waiting:
+/// the prompt sat on another Space, say. Its key still opens the vault.
+fn late(keeper: Keeper, key: Key) {
+    if self::keeper() == keeper && !is_open() {
+        set_key(Some(key));
+    }
+}
+
+/// Asks the keystore again for a vault that failed to open, or waits on the
+/// prompt still up from the last ask rather than raising a second one.
+async fn reopen() -> Result<()> {
+    if is_open() {
+        return Ok(());
+    }
+    let keeper = keeper();
+    if keystore::asking() {
+        let mut open = OPENED.subscribe();
+        return match tokio::time::timeout(keystore::WAIT, open.wait_for(|open| *open)).await {
+            Ok(Ok(_)) => Ok(()),
+            _ => bail!("answer the {} prompt to open the vault", keeper_name(keeper)),
+        };
+    }
+    match keystore::load(keeper).await? {
+        Some(key) => set_key(Some(key)),
+        None if crate::secrets::any_sealed().await => {
+            bail!("the vault's key is gone from the {}; saved secrets cannot be read", keeper_name(keeper))
+        }
+        None => {
+            let key = fresh_key();
+            keystore::store(keeper, &key).await?;
+            set_key(Some(key));
+        }
+    }
+    Ok(())
 }
 
 fn fresh_key() -> Key {
@@ -215,10 +260,11 @@ pub fn is_open() -> bool {
 }
 
 /// Sets the passphrase on a vault that has none, or unlocks one that does.
-/// A wrong one costs the Argon2 pass plus a second, so guessing is slow.
+/// A wrong one costs the Argon2 pass plus a second, so guessing is slow. A
+/// keystore's vault takes no passphrase: unlocking asks the keystore again.
 pub async fn unlock(passphrase: &str) -> Result<()> {
     if keeper() != Keeper::Passphrase {
-        bail!("this machine's vault opens with its {} and takes no passphrase", keeper_name(keeper()));
+        return reopen().await;
     }
     let mut file = read_vault_file().await;
     let passphrase = passphrase.to_string();
@@ -427,6 +473,7 @@ pub mod transfer {
 mod keystore {
     use super::{Keeper, Key};
     use anyhow::{bail, Context, Result};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[cfg(any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop")))]
     const SERVICE: &str = "Dray vault";
@@ -457,10 +504,51 @@ mod keystore {
             }
             Keeper::Passphrase => Ok(None),
             other => {
-                let text = patient(tokio::task::spawn_blocking(move || native::read(other, &account))).await?;
-                text.map(|t| decode(t.as_bytes())).transpose()
+                if ASKING.swap(true, Ordering::SeqCst) {
+                    bail!("the {} is still asking", super::keeper_name(other));
+                }
+                let (answer, answered) = tokio::sync::oneshot::channel();
+                // Run to the end whoever still waits, so a prompt answered
+                // past the timeout opens the vault instead of going nowhere.
+                tokio::spawn(async move {
+                    let read = match tokio::task::spawn_blocking(move || read(other, &account)).await {
+                        Ok(read) => read.and_then(|text| text.map(|t| decode(t.as_bytes())).transpose()),
+                        Err(e) => Err(e.into()),
+                    };
+                    ASKING.store(false, Ordering::SeqCst);
+                    if let Err(Ok(Some(key))) = answer.send(read) {
+                        super::late(other, key);
+                    }
+                });
+                tokio::time::timeout(WAIT, answered)
+                    .await
+                    .context("the keystore did not answer")?
+                    .context("the keystore read stopped")?
             }
         }
+    }
+
+    fn read(keeper: Keeper, account: &str) -> Result<Option<String>> {
+        #[cfg(test)]
+        if let Some((delay, key)) = *FAKE.lock().unwrap() {
+            std::thread::sleep(delay);
+            return Ok(Some(encode(&key)));
+        }
+        native::read(keeper, account)
+    }
+
+    /// A keystore that answers with `key` after `delay`, as a prompt does.
+    #[cfg(test)]
+    static FAKE: std::sync::Mutex<Option<(std::time::Duration, Key)>> = std::sync::Mutex::new(None);
+
+    #[cfg(test)]
+    pub(super) fn fake(delay: std::time::Duration, key: Key) {
+        *FAKE.lock().unwrap() = Some((delay, key));
+    }
+
+    /// Whether a keystore read is out, its prompt maybe still on screen.
+    pub fn asking() -> bool {
+        ASKING.load(Ordering::SeqCst)
     }
 
     pub async fn store(keeper: Keeper, key: &Key) -> Result<()> {
@@ -478,8 +566,14 @@ mod keystore {
 
     /// A keyring may raise an unlock prompt nobody answers, so a keystore
     /// gets 20 seconds before the vault carries on without it.
+    pub(super) const WAIT: std::time::Duration =
+        std::time::Duration::from_millis(if cfg!(test) { 200 } else { 20_000 });
+
+    /// One read at a time: a second would stack a second prompt on the first.
+    static ASKING: AtomicBool = AtomicBool::new(false);
+
     async fn patient<T>(work: tokio::task::JoinHandle<Result<T>>) -> Result<T> {
-        tokio::time::timeout(std::time::Duration::from_secs(20), work).await.context("the keystore did not answer")??
+        tokio::time::timeout(WAIT, work).await.context("the keystore did not answer")??
     }
 
     #[cfg(target_os = "macos")]
@@ -635,6 +729,21 @@ mod keystore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Keychain prompt left unanswered past the wait (on another Space,
+    /// say) must not leave the vault locked until a restart: Unlock waits on
+    /// that same prompt rather than raising a second, and its answer opens it.
+    #[tokio::test]
+    async fn a_keychain_prompt_answered_late_still_opens_the_vault() {
+        let key = fresh_key();
+        *KEEPER.lock().unwrap() = Some(Keeper::Keychain);
+        keystore::fake(std::time::Duration::from_millis(300), key);
+        assert!(keystore::load(Keeper::Keychain).await.is_err(), "nobody answered in time");
+        assert!(keystore::asking() && !is_open(), "the prompt is still up");
+        unlock("").await.expect("Unlock waits on the open prompt");
+        assert!(is_open() && *KEY.lock().unwrap() == Some(key));
+        assert!(!keystore::asking());
+    }
 
     #[test]
     fn a_sealed_value_opens_only_under_its_own_name() {

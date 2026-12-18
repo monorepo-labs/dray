@@ -167,7 +167,7 @@ pub fn mask(event: &mut AgentEvent) {
 
 /// Loads the open cards, settles the vault's key, seals what an older build
 /// left in plain files, and keeps ending old grants hourly.
-pub async fn start() {
+pub async fn start(sink: Sink) {
     if let Ok(open) = read_pending().await {
         *OPEN.lock().unwrap() = open;
     }
@@ -187,6 +187,15 @@ pub async fn start() {
         for (_, value) in read_legacy().await {
             remember(&value);
         }
+        // However it opens, a keystore prompt answered late included, what
+        // waited on it goes ahead. `unlock_vault` does the same; both are
+        // safe twice, since each takes what it handles before acting.
+        tokio::spawn(async move {
+            vault::opened().await;
+            opened().await;
+            sink.emit(vault::VAULT_CHANGED, vault::status()).ok();
+            resume(&sink).await;
+        });
     }
     tokio::spawn(async {
         loop {
@@ -809,7 +818,7 @@ fn relay_withdrawn(event: &AgentEvent, machine_id: &str, asks: &[BotAsk]) -> boo
 /// every ask held behind one goes ahead as if asked now.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn unlock_vault(passphrase: String, sink: Sink) -> Result<vault::VaultStatus, Fail> {
-    if passphrase.is_empty() {
+    if passphrase.is_empty() && vault::keeper() == vault::Keeper::Passphrase {
         return Err(anyhow::anyhow!("type the passphrase first").into());
     }
     vault::unlock(&passphrase).await?;

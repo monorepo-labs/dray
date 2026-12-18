@@ -800,7 +800,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     crate::auto_continue::rearm(&sink).await;
 
     crate::remote_asks::forget_unanswered().await;
-    crate::secrets::start().await;
+    crate::secrets::start(sink.clone()).await;
     crate::questions::init().await;
     tokio::spawn(crate::remote_reports::run(sink.clone()));
     tokio::spawn(crate::remote_asks::run(sink.clone()));

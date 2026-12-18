@@ -62,6 +62,8 @@ export function NewPassphrase({
 
 /// The fields and button that unlock `server`'s vault, or set its first
 /// passphrase where it has none. The card and a server's row both draw it.
+/// A vault kept by the OS keystore takes no passphrase: its button asks the
+/// keystore again, or waits on the prompt still open from the last ask.
 export function UnlockVaultForm({
   server,
   autoFocus = false,
@@ -73,6 +75,7 @@ export function UnlockVaultForm({
 }) {
   const vault = useVault(server);
   const setting = vault?.state === "no_passphrase";
+  const keystore = vault != null && vault.keeper !== "passphrase";
   const [fields, setFields] = useState({ passphrase: "", repeat: "" });
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +86,7 @@ export function UnlockVaultForm({
     if (autoFocus && !setting) first.current?.focus({ preventScroll: true });
   }, [autoFocus, setting]);
 
-  const ready = setting ? passphraseProblem(fields.passphrase, fields.repeat) === null : fields.passphrase !== "";
+  const ready = keystore ? true : setting ? passphraseProblem(fields.passphrase, fields.repeat) === null : fields.passphrase !== "";
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!ready || inFlight.current) return;
@@ -91,7 +94,7 @@ export function UnlockVaultForm({
     setSending(true);
     setError(null);
     try {
-      await unlockVault(server, fields.passphrase);
+      await unlockVault(server, keystore ? "" : fields.passphrase);
       setFields({ passphrase: "", repeat: "" });
     } catch (e) {
       setError(String(e));
@@ -109,7 +112,9 @@ export function UnlockVaultForm({
   );
   return (
     <form onSubmit={(e) => void onSubmit(e)} autoComplete="off" className={cn("flex min-w-0 flex-col gap-2", className)}>
-      {setting ? (
+      {keystore ? (
+        <div className="flex">{button}</div>
+      ) : setting ? (
         <>
           <NewPassphrase value={fields} onChange={setFields} disabled={sending} />
           <div className="flex items-center justify-between gap-2">
