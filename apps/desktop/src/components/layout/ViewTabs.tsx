@@ -1065,7 +1065,6 @@ export default function ViewTabs({
                     key={`task:${task.sessionId}`}
                     onSelect={() => addTerminal(task.machine, false, task.sessionId)}
                   >
-                    <span className="shrink-0">Terminal on</span>
                     <BotAvatar
                       seed={task.sessionId}
                       avatar={seededAvatar(task.sessionId)}

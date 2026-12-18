@@ -28,8 +28,8 @@ Two kinds, keyed on the server by a row id:
 row is the bot chat's, so its + once built every tab for that chat: the bot's
 folder on the bot's server, even with a task lit whose machine the app only
 follows through it. Now + → Terminal's submenu lists, beside the bot's own
-machine and the others, "Terminal on" each task tab open in the row, its face,
-title and machine, whichever tab is in front; a pick opens a new shell in that
+machine and the others, each task tab open in the row by its face, title and
+machine, whichever tab is in front; a pick opens a new shell in that
 task's folder on its machine, however many it already has. The tab carries
 `session`, the task, and every call for it names that session on the task's
 server (`shellOf`); its key is `terminal:task:<session>`, numbered after the
