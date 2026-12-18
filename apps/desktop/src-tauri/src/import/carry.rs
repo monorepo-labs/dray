@@ -64,6 +64,27 @@ struct PackedSession {
     files: Vec<String>,
 }
 
+/// Every agent this build packs and lands, by its wire name below.
+pub(super) const AGENTS: [&str; 7] = ["claude", "codex", "pi", "omp", "grok", "fx", "opencode"];
+/// What a machine that sends no list lands; anything else in its pack fails
+/// the whole manifest there. Import shipped in no release before the list, so
+/// such a machine is a main build from before fx, which reads these five.
+pub(super) const UNLISTED: [&str; 5] = ["claude", "codex", "pi", "omp", "grok"];
+
+/// `harness`'s wire name in a pack, where import reads it at all.
+pub(super) fn wire_name(harness: Harness) -> Option<&'static str> {
+    Some(match harness {
+        Harness::ClaudeCode => "claude",
+        Harness::Codex => "codex",
+        Harness::Pi => "pi",
+        Harness::Omp => "omp",
+        Harness::Grok => "grok",
+        Harness::Fx => "fx",
+        Harness::OpenCode => "opencode",
+        _ => return None,
+    })
+}
+
 /// The agent by name rather than [`Harness`], so the manifest's wire names stay
 /// fixed whatever `Harness` serializes as.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -74,9 +95,23 @@ enum Agent {
     Pi,
     Omp,
     Grok,
-    /// Sent only to a machine whose [`Known`] says it takes them, since an
-    /// older reader fails the whole manifest on a name it cannot spell.
+    Fx,
+    /// Keeps no files of its own; its sessions cross as OpenCode's export.
     Opencode,
+}
+
+impl From<Agent> for Harness {
+    fn from(agent: Agent) -> Self {
+        match agent {
+            Agent::Claude => Harness::ClaudeCode,
+            Agent::Codex => Harness::Codex,
+            Agent::Pi => Harness::Pi,
+            Agent::Omp => Harness::Omp,
+            Agent::Grok => Harness::Grok,
+            Agent::Fx => Harness::Fx,
+            Agent::Opencode => Harness::OpenCode,
+        }
+    }
 }
 
 impl Agent {
@@ -86,19 +121,9 @@ impl Agent {
             Harness::Codex => Self::Codex,
             Harness::Pi => Self::Pi,
             Harness::Grok => Self::Grok,
+            Harness::Fx => Self::Fx,
             Harness::OpenCode => Self::Opencode,
             _ => Self::Omp,
-        }
-    }
-
-    fn harness(self) -> Harness {
-        match self {
-            Self::Claude => Harness::ClaudeCode,
-            Self::Codex => Harness::Codex,
-            Self::Pi => Harness::Pi,
-            Self::Omp => Harness::Omp,
-            Self::Grok => Harness::Grok,
-            Self::Opencode => Harness::OpenCode,
         }
     }
 
@@ -110,6 +135,7 @@ impl Agent {
             Self::Pi => Some(&roots.pi),
             Self::Omp => Some(&roots.omp),
             Self::Grok => Some(&roots.grok),
+            Self::Fx => Some(&roots.fx),
             Self::Opencode => None,
         }
     }
@@ -175,6 +201,12 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
                         .map(|f| format!("{stem}/{f}")),
                 );
             }
+        }
+        // fx's log sits in the session's own folder with its stored results.
+        // Its `lock` names the process holding it, so it stays behind.
+        if let (Agent::Fx, Some(dir), Some((id, _))) = (agent, found.path.parent(), rel.split_once('/')) {
+            let rest = crate::archive::walk(dir)?.into_iter().filter(|f| f != "log.jsonl" && f != "lock");
+            list.extend(rest.map(|f| format!("{id}/{f}")));
         }
         files.push((format!("{index}/{rel}"), path));
         if let Some(root) = agent.root(&roots) {
@@ -315,7 +347,7 @@ async fn place_all(manifest: Manifest, staging: &Path, sink: &crate::sink::Sink)
             continue;
         }
         let Some(Some(project)) = lands.get(&s.project) else { continue };
-        let harness = s.agent.harness();
+        let harness = Harness::from(s.agent);
         let cwd = Some(Path::new(project).join(&s.within)).filter(|p| !s.within.is_empty() && p.is_dir()).unwrap_or_else(|| PathBuf::from(project));
         let cwd = cwd.to_string_lossy().into_owned();
         let placed = match s.agent.root(&roots) {
@@ -390,7 +422,10 @@ fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) 
             std::fs::create_dir_all(dir)?;
         }
         let from = staging.join(index.to_string()).join(rel);
-        if rel.ends_with(".jsonl") {
+        // Every fx line ends in a crc over the rest, and fx refuses to load a
+        // session with one wrong. It runs a resumed session in the cwd it is
+        // handed, whatever its log names, so the log moves byte for byte.
+        if rel.ends_with(".jsonl") && s.agent != Agent::Fx {
             std::fs::write(&dest, moved(&std::fs::read_to_string(&from)?, &s.cwd, cwd))?;
         } else if s.agent == Agent::Grok && rel.ends_with("/summary.json") {
             std::fs::write(&dest, moved_summary(&std::fs::read(&from)?, &s.cwd, cwd))?;
@@ -399,7 +434,13 @@ fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) 
         }
         transcript.get_or_insert(dest);
     }
-    transcript.context("the pack holds no transcript")
+    let transcript = transcript.context("the pack holds no transcript")?;
+    // fx opens a session's `lock` without making it, and answers "Session
+    // could not be loaded" where it is missing.
+    if s.agent == Agent::Fx {
+        std::fs::File::create(transcript.with_file_name("lock"))?;
+    }
+    Ok(transcript)
 }
 
 /// Takes one OpenCode session's export into OpenCode here, in `cwd`,
@@ -610,6 +651,41 @@ mod tests {
         let out: Value = serde_json::from_slice(&moved_summary(body, "/a/p", "/b/q")).unwrap();
         assert_eq!(out["info"]["cwd"], "/b/q");
         assert_eq!(moved_summary(body, "/x", "/b/q"), body.to_vec(), "another folder's is left alone");
+    }
+
+    #[test]
+    fn an_fx_session_lands_byte_for_byte_with_a_lock() {
+        let root = std::env::temp_dir().join(format!("dray-carry-{}", uuid::Uuid::now_v7().simple()));
+        let (staging, store) = (root.join("staging"), root.join("v2"));
+        let log = "{\"v\":1,\"seq\":1,\"kind\":\"session_created\",\"id\":\"T1\",\"workspace\":\"/a/p\",\"crc\":\"00\"}\n";
+        std::fs::create_dir_all(staging.join("0/T1/blobs")).unwrap();
+        std::fs::write(staging.join("0/T1/log.jsonl"), log).unwrap();
+        std::fs::write(staging.join("0/T1/blobs/ab"), "blob").unwrap();
+        let s = PackedSession {
+            agent: Agent::Fx,
+            id: "T1".into(),
+            project: "/a/p".into(),
+            cwd: "/a/p".into(),
+            within: String::new(),
+            modified: 0,
+            files: vec!["T1/log.jsonl".into(), "T1/blobs/ab".into()],
+        };
+        let transcript = put(&s, 0, &staging, &store, "/b/q").unwrap();
+        assert_eq!(transcript, store.join("T1/log.jsonl"));
+        assert_eq!(std::fs::read_to_string(&transcript).unwrap(), log, "a rewritten line fails its crc");
+        assert!(store.join("T1/lock").is_file());
+        assert_eq!(std::fs::read_to_string(store.join("T1/blobs/ab")).unwrap(), "blob");
+        assert!(put(&s, 0, &staging, &store, "/b/q").is_err(), "a session already here stays");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn every_agent_named_is_one_a_pack_spells() {
+        for name in AGENTS {
+            let agent: Agent = serde_json::from_value(Value::String(name.into())).unwrap();
+            assert_eq!(wire_name(Harness::from(agent)), Some(name));
+        }
+        assert!(UNLISTED.iter().all(|f| AGENTS.contains(f)));
     }
 
     #[test]
