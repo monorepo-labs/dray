@@ -82,6 +82,7 @@ import {
   terminalLabel,
   unlightTerminal,
   useTerminalTabs,
+  type TermTab,
 } from "@/lib/terminal";
 import { NewTaskIcon } from "@/components/icons/SidebarIcons";
 import { lightNewTaskBrowser, useNewTaskBrowser } from "@/lib/newTaskBrowser";
@@ -348,8 +349,10 @@ export default function ViewTabs({
   const rowServer = serverOfSession(sessionId);
   const terminalOpened = useRef(false);
   // Every pick is a new shell, numbered after the row's others on that machine.
-  const addTerminal = (server: ServerId, home: boolean) => {
-    const tab = newTerminal(sessionId, server, home);
+  // `task`: a bot's task open in its row, whose own folder and machine it is,
+  // which may be a machine only the bot's server reaches.
+  const addTerminal = (server: ServerId, home: boolean, task?: string) => {
+    const tab = newTerminal(sessionId, server, home, task);
     terminalOpened.current = true;
     openTerminal(sessionId, tab);
     onChange("terminal");
@@ -481,7 +484,7 @@ export default function ViewTabs({
     ...terminals.tabs.map((t) => ({
       key: t.key,
       icon: TERMINAL,
-      label: terminalLabel(t),
+      label: taskTerminalLabel(t, tasks?.items),
       active: own === "terminal" && terminals.lit === t.key,
       pick: () => {
         lightTerminal(sessionId, t.key);
@@ -930,10 +933,14 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
-  // A terminal in the task's own folder on its own machine. Its row also
-  // opens one at home on any other machine this desktop reaches, which the
-  // task's own machine may not.
+  // A terminal in the row's own folder on its own machine. Its row also
+  // opens one at home on any other machine this desktop reaches, which that
+  // machine may not, and, in a bot's row, one for each task tab open there.
+  // In a bot's row the Default stays the bot's whichever tab is in front, by
+  // design (#2291): a menu that changed with the front tab read as opening
+  // the wrong shell, so each task has its own entry instead.
   const elsewhere = machines.filter((m) => m !== rowServer);
+  const taskTerminals = tasks?.items ?? [];
   const terminalItem = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
   const [plusOpen, setPlusOpen] = useState(false);
   const openOwnTerminal = () => {
@@ -1031,7 +1038,7 @@ export default function ViewTabs({
               {o.label}
             </DropdownMenuItem>
           ))}
-          {elsewhere.length > 0 ? (
+          {elsewhere.length > 0 || taskTerminals.length > 0 ? (
             <DropdownMenuSub>
               {/* A button as well: a click or Enter opens the task's own
                   terminal, hover or → the other machines. */}
@@ -1055,6 +1062,20 @@ export default function ViewTabs({
                   {machineLabel(rowServer)}
                   <span className="ml-auto pl-4 text-muted-foreground">Default</span>
                 </DropdownMenuItem>
+                {taskTerminals.map((task) => (
+                  <DropdownMenuItem
+                    key={`task:${task.sessionId}`}
+                    onSelect={() => addTerminal(task.machine, false, task.sessionId)}
+                  >
+                    <BotAvatar
+                      seed={task.sessionId}
+                      avatar={seededAvatar(task.sessionId)}
+                      className="block size-4 shrink-0"
+                    />
+                    <span className="max-w-32 truncate">{task.title}</span>
+                    <span className="ml-auto shrink-0 pl-4 text-muted-foreground">{machineLabel(task.machine)}</span>
+                  </DropdownMenuItem>
+                ))}
                 {elsewhere.map((server) => (
                   <DropdownMenuItem key={server} onSelect={() => addTerminal(server, true)}>
                     <Server className="size-3.5 shrink-0 text-muted-foreground" />
@@ -1518,6 +1539,14 @@ function useMachineLabel(): (server: ServerId) => string {
 
 /// Machines a terminal can open at home on: this one and every connected
 /// server. A cloud task's machine is reached through its task, never from here.
+/// A terminal tab's name, with its task's title where it is a task's own held
+/// in its bot's row, which also holds the bot's own.
+function taskTerminalLabel(tab: TermTab, tasks: { sessionId: string; title: string }[] | undefined): string {
+  if (!tab.session) return terminalLabel(tab);
+  const title = tasks?.find((t) => t.sessionId === tab.session)?.title;
+  return title ? `${terminalLabel(tab)} · ${title}` : terminalLabel(tab);
+}
+
 function useTerminalMachines(): ServerId[] {
   const servers = useServers();
   return [
