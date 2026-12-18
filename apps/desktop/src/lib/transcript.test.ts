@@ -931,7 +931,7 @@ describe("a pending ask", () => {
 describe("a secret card", () => {
   const asked = (seq: number, requestId: string) =>
     event(seq, { type: "secret_requested", requestId, name: "GH_TOKEN", reason: "gh login" });
-  type Outcome = "saved" | "declined" | "replaced" | "used" | "withdrawn";
+  type Outcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "signed_in";
   const answered = (seq: number, requestId: string, outcome: Outcome) =>
     event(seq, { type: "secret_answered", requestId, name: "GH_TOKEN", outcome });
   const pending = (events: AgentEvent[], live: boolean) =>
@@ -942,15 +942,15 @@ describe("a secret card", () => {
   });
 
   it("closes on its own answer, whatever the outcome", () => {
-    for (const outcome of ["saved", "declined", "replaced", "used", "withdrawn"] as const) {
+    for (const outcome of ["saved", "declined", "replaced", "used", "withdrawn", "signed_in"] as const) {
       expect(pending([asked(0, "r"), answered(1, "r", outcome)], true)).toEqual([]);
     }
   });
 
-  it("draws a row for a saved or declined answer, none for a replaced or withdrawn one or the ask", () => {
+  it("draws a row for a saved, declined or signed-in answer, none for a replaced or withdrawn one or the ask", () => {
     const draws = (outcome: Outcome) => rendersRow(answered(0, "r", outcome));
-    const rows = [draws("saved"), draws("declined"), draws("used"), draws("replaced"), draws("withdrawn")];
-    expect([...rows, rendersRow(asked(0, "r"))]).toEqual([true, true, true, false, false, false]);
+    const rows = [draws("saved"), draws("declined"), draws("used"), draws("signed_in"), draws("replaced"), draws("withdrawn")];
+    expect([...rows, rendersRow(asked(0, "r"))]).toEqual([true, true, true, true, false, false, false]);
   });
 
   it("draws names asked together as one card, led by the first still open", () => {

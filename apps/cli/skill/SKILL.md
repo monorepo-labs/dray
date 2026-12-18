@@ -513,6 +513,31 @@ secrets, the card shows in the bot's chat, and the value arrives as a one-time
 file on the task's own machine. Its `cancel` closes the card in the bot's chat
 too, within seconds.
 
+## Asking the user to sign in
+
+```bash
+dray secret signin GitHub https://github.com/login/device --code 2F14-494A --reason "So gh can open the PR"
+dray secret signin Vercel https://vercel.com/oauth/device?user_code=XKCD-1234 --reason "So vercel can deploy"
+dray secret signin Claude https://claude.ai/oauth/authorize?... --paste --reason "So Claude Code can run here"
+dray secret cancel GITHUB_SIGNIN  # take it back: the login finished another way
+```
+
+Whenever a login needs the user in a browser, ask this way rather than in chat
+or with a secret card. Start the login yourself (`gh auth login`, `claude
+setup-token`, a CLI's own `login`), then pass the link it prints, and the code
+it shows with `--code`. The card shows the link as Open, the code big with
+Copy, and Done. Where the page shows a code the user must paste back to the
+login, pass `--paste` instead: the card gets a field and Send in place of Done.
+
+Keep the login running in the background, or in tmux for one waiting on a
+pasted code, then end your turn and say you're waiting. The answer reaches you
+as a message: that the user finished signing in, the path of a one-time file
+holding the code they pasted, or that they declined. Check that the login took
+before carrying on. Feed a pasted code to the login from its file, never print
+it. The line the command prints names the card for `dray secret cancel`. A
+bot's task on another machine asks the same way, and its card shows in the
+bot's chat.
+
 ## Saving work for later
 
 ```bash

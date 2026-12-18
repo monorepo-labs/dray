@@ -80,7 +80,10 @@ pub mod login;
 /// v46 let `dray sandbox connect` and `disconnect` name any provider in
 /// [`SANDBOX_PROVIDERS`]: an older server refuses all but Boat, naming Boat
 /// as the only one there is. v47 added `dray plugin`, for v30's reason.
-pub const PROTOCOL_VERSION: u32 = 47;
+/// v48 added `sign_in` on a secret request: an older server ignores it and
+/// posts a secret card asking the reader to paste a value, which answers like
+/// success.
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -182,6 +185,7 @@ impl Request {
             Request::DetachSession(_) => 25,
             Request::AttachSession(_) => 26,
             Request::IssueCard(_) => 27,
+            Request::RequestSecret(ask) if ask.sign_in.is_some() => 48,
             Request::RequestSecret(ask) if !ask.more.is_empty() => 35,
             Request::RequestSecret(_) | Request::SecretPath(_) | Request::ListSecrets => 28,
             Request::CancelSecret(_) => 30,
@@ -812,6 +816,23 @@ pub struct RequestSecret {
     /// Where the user makes or finds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// `dray secret signin`: the card asks the reader to sign in at `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignInAsk>,
+}
+
+/// What a sign-in card shows beside its link.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInAsk {
+    /// The service, for "Sign in to GitHub".
+    pub service: String,
+    /// A device code the page asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The page shows a code the reader pastes back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paste: bool,
 }
 
 /// One name of a request naming several, as [`Response::SecretRequested`]
@@ -2356,6 +2377,8 @@ mod tests {
         assert_eq!(Envelope::new(boat.clone()).v, 41);
         let plugin = Request::Plugin(PluginRequest::Add { source: "/x".into() });
         assert_eq!(Envelope::new(plugin.clone()).v, 47);
+        let sign_in = Request::RequestSecret(RequestSecret { sign_in: Some(Default::default()), ..Default::default() });
+        assert_eq!(Envelope::new(sign_in.clone()).v, 48);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2376,7 +2399,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &sign_in])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

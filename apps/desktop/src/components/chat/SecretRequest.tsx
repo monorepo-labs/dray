@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
+import SignInRequest from "@/components/chat/SignInRequest";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
 import MachineMark from "@/components/MachineMark";
 import { IconToggle } from "@/components/settings/SettingsCard";
@@ -354,6 +355,7 @@ export function SecretCard({
 }) {
   if (asks.length > 1) return <SecretGroupRequest sessionId={sessionId} asks={asks} autoFocus={autoFocus} />;
   const [ask] = asks;
+  if (ask.signIn) return <SignInRequest sessionId={sessionId} ask={ask} autoFocus={autoFocus} />;
   return (
     <SecretRequest
       sessionId={sessionId}
