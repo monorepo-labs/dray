@@ -78,8 +78,10 @@ impl TurnNotes {
 static NOTES: LazyLock<Mutex<HashMap<String, TurnNotes>>> = LazyLock::new(Default::default);
 static LAST_REVIEW: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
 /// The size each bot's instructions were when a tidy was last asked for, by
-/// folder: a review that cut nothing is not asked for again until the file moves.
-static LAST_TIDY: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
+/// folder, and when: a review that cut nothing is not asked for again until
+/// the file moves or a day has passed, so a skipped tidy costs a turn a day.
+static LAST_TIDY: LazyLock<Mutex<HashMap<String, (usize, Instant)>>> = LazyLock::new(Default::default);
+const TIDY_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Notes a prompt as it is logged. `dray` marks Dray's own — a kickoff or a
 /// review — which nobody wrote and so corrects nothing.
@@ -173,7 +175,10 @@ impl Turn {
             }
         }
         reasons.extend(self.oversize.iter().cloned());
-        let tidy = self.tidy.as_ref().filter(|t| LAST_TIDY.lock().unwrap().get(&t.dir) != Some(&t.size));
+        let tidy = self.tidy.as_ref().filter(|t| {
+            let asked = LAST_TIDY.lock().unwrap().get(&t.dir).copied();
+            !asked.is_some_and(|(size, at)| size == t.size && at.elapsed() < TIDY_RETRY)
+        });
         reasons.extend(tidy.map(Tidy::reason));
         if reasons.is_empty() {
             return None;
@@ -184,7 +189,7 @@ impl Turn {
         }
         last.insert(session_id.to_string(), Instant::now());
         if let Some(t) = tidy {
-            LAST_TIDY.lock().unwrap().insert(t.dir.clone(), t.size);
+            LAST_TIDY.lock().unwrap().insert(t.dir.clone(), (t.size, Instant::now()));
         }
         Some(super::fill(REVIEW_PROMPT, &[("reason", &reasons.join(" "))]))
     }
@@ -193,8 +198,18 @@ impl Turn {
 /// What the bot is told when the reader undoes a lesson. Opened like a review,
 /// so it is hidden the same way, its words are dropped, and it may only add
 /// to the instructions it is about.
-pub fn undone_prompt(path: &str, commit: &str) -> String {
+///
+/// An undone tidy took back no rule, only the rewording, so the bot is told to
+/// follow the file as restored rather than to stop following the change.
+pub fn undone_prompt(path: &str, commit: &str, tidy: bool) -> String {
     let short = commit.get(..7).unwrap_or(commit);
+    if tidy {
+        return format!(
+            "{REVIEW} The user undid your tidy of `{path}` in commit {short}: they want the file as it was. \
+             Read `{path}` again and follow it as it now stands, every rule in it included. Don't tidy it again \
+             unless Dray asks. Change nothing, and end your turn without writing a word."
+        );
+    }
     format!(
         "{REVIEW} The user undid what your commit {short} changed in `{path}` (`git show {short}` has it). \
          Stop following what that change said, even where your instructions as you started still hold it, \
@@ -263,9 +278,8 @@ pub async fn keep_rules(dir: &Path, tidying: bool) -> Result<bool> {
     let mut kept = false;
     for path in [INSTRUCTIONS, LEGACY_INSTRUCTIONS] {
         if tidying {
-            let was = show(dir, "HEAD", path).await.chars().count();
-            let now = tokio::fs::read_to_string(dir.join(path)).await.unwrap_or_default().chars().count();
-            if was > FILE_CAP && now < was {
+            let now = tokio::fs::read_to_string(dir.join(path)).await.unwrap_or_default();
+            if tidied(&show(dir, "HEAD", path).await, &now) {
                 continue;
             }
         }
@@ -339,6 +353,20 @@ fn cap(path: &str) -> Option<usize> {
     }
 }
 
+/// Whether an edit to the instructions is a tidy: the file was over its cap
+/// and came out smaller.
+fn tidied(before: &str, now: &str) -> bool {
+    let was = before.chars().count();
+    was > FILE_CAP && now.chars().count() < was
+}
+
+/// Whether `commit` tidied the instructions at `path`, for its undo.
+pub async fn is_tidy(bot: &Bot, commit: &str, path: &str) -> bool {
+    let Ok((commit, path)) = checked(commit, path) else { return false };
+    let dir = Path::new(&bot.path);
+    is_instructions(path) && tidied(&show(dir, &format!("{commit}^"), path).await, &show(dir, commit, path).await)
+}
+
 /// The row's kind and its one line.
 async fn describe(dir: &Path, commit: &str, path: &str, change: &str, before: &str, now: &str) -> (&'static str, String) {
     let text = if change == "removed" { before } else { now };
@@ -349,7 +377,7 @@ async fn describe(dir: &Path, commit: &str, path: &str, change: &str, before: &s
         // A rule over the heading it was filed under, which names no lesson.
         let rule = added.iter().find(|l| !l.is_empty() && !l.starts_with('#')).or(added.iter().find(|l| !l.is_empty()));
         let (was, is) = (before.chars().count(), now.chars().count());
-        if was > FILE_CAP && is < was {
+        if tidied(before, now) {
             return ("instructions", format!("Tidied its instructions from {} to {} characters", thousands(was), thousands(is)));
         }
         let summary = rule.map_or_else(|| "Removed a rule from its instructions".into(), |l| clean(l));
@@ -753,7 +781,10 @@ mod tests {
         assert!(turn.files[0].summary.starts_with("Tidied its instructions from "), "{}", turn.files[0].summary);
         assert!(turn.tidy.is_none());
 
-        undo(&bot, turn.commit.as_deref().unwrap(), INSTRUCTIONS).await.unwrap();
+        let commit = turn.commit.clone().unwrap();
+        assert!(is_tidy(&bot, &commit, INSTRUCTIONS).await);
+        assert!(undone_prompt(INSTRUCTIONS, &commit, true).contains("follow it as it now stands"));
+        undo(&bot, &commit, INSTRUCTIONS).await.unwrap();
         assert_eq!(std::fs::read_to_string(dir.as_path().join(INSTRUCTIONS)).unwrap(), long);
         assert!(tidy_owed(dir.as_path()).await.is_none(), "the user chose the file as it stands");
         std::fs::remove_dir_all(&dir).ok();

@@ -5132,7 +5132,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
                 ask_name = crate::bots::take_name_ask(ctx.session_id).filter(|_| *status == TurnStatus::Success);
                 // Awaited, not spawned: the queued flush below would start the
                 // next turn, which could overwrite this one's notes unsaved.
-                bot_turn = crate::bots::commit_turn(ctx.session_cwd, notes, app).await;
+                bot_turn = crate::bots::commit_turn(ctx.session_cwd, ctx.session_id, notes, app).await;
             }
             AgentEventPayload::PermissionRequested { .. } | AgentEventPayload::QuestionsAsked { .. } => {
                 crate::push::notify(ctx.session_id, &agent_event.payload, None);

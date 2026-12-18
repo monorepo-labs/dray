@@ -2521,9 +2521,16 @@ async fn start_history(bot: &Bot) -> Result<()> {
 /// Commits what a turn of the bot at `cwd` changed in its folder, where `cwd`
 /// is a bot's, and reads back the lessons in it. Dray does it rather than the
 /// bot, which could forget. `None` where `cwd` is no bot's.
-pub async fn commit_turn(cwd: &str, notes: learn::TurnNotes, sink: &Sink) -> Option<learn::Turn> {
+///
+/// Only the bot's chat owes a tidy: a routine's run shares the folder, and a
+/// tidy sent there would land its rows outside the chat.
+pub async fn commit_turn(cwd: &str, session_id: &str, notes: learn::TurnNotes, sink: &Sink) -> Option<learn::Turn> {
     let bot = bot_at(cwd).await?;
-    let turn = commit_bot_turn(&bot, notes).await;
+    let mut turn = commit_bot_turn(&bot, notes).await;
+    let chat = crate::store::get_session_index_item(session_id).await.ok().flatten().is_some_and(|i| is_chat_session(&i));
+    if !chat {
+        turn.tidy = None;
+    }
     if let Some(commit) = &turn.commit {
         learn_user_name(&bot, commit, sink).await;
     }
@@ -2615,9 +2622,10 @@ pub async fn bot_learned_diff(session_id: String, commit: String, path: String) 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn bot_undo_learned(session_id: String, commit: String, path: String, sink: Sink) -> Result<(), Fail> {
     let bot = bot_of_session(&session_id).await?;
+    let tidy = learn::is_tidy(&bot, &commit, &path).await;
     let live = learn::undo(&bot, &commit, &path).await?;
     let item = crate::store::get_session_index_item(&session_id).await?.context("no such session")?;
-    let told = learn::undone_prompt(&live, &commit);
+    let told = learn::undone_prompt(&live, &commit, tidy);
     let payload = crate::events::AgentEventPayload::LearnedUndone { commit, path };
     manager().log_event(&session_id, item.harness, payload, &sink).await?;
     crate::orchestration::send_review(session_id, told, sink).await?;
