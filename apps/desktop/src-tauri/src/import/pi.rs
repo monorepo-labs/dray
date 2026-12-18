@@ -42,7 +42,7 @@ fn prompt_of(entry: &Value) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-pub(super) fn convert(path: &Path) -> Result<Converted> {
+pub(super) fn convert(path: &Path, harness: Harness) -> Result<Converted> {
     let lines = read_lines(path)?;
     let mut title = None;
     let mut by_id: HashMap<&str, &Value> = HashMap::new();
@@ -84,6 +84,13 @@ pub(super) fn convert(path: &Path) -> Result<Converted> {
                 }
             }
             Some("assistant") => {
+                // Read as the live mapper reads them: an `error` stop fails the
+                // turn with its sentence, and omp fails an aborted one too.
+                match message.get("stopReason").and_then(Value::as_str) {
+                    Some("error") => t.failed(message.get("errorMessage").and_then(Value::as_str).map(str::to_string)),
+                    Some("aborted") if harness == Harness::Omp => t.failed(None),
+                    _ => {}
+                }
                 if let (Some(provider), Some(model)) =
                     (message.get("provider").and_then(Value::as_str), message.get("model").and_then(Value::as_str))
                 {

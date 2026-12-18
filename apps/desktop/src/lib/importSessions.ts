@@ -61,7 +61,10 @@ export function useImportSessions(from: ServerId = LOCAL, onto: ServerId = from)
       if (from === onto) return invoke<ImportProject[]>("import_scan", {}, from);
       const known = await invoke<Known>("import_known", {}, onto);
       return invoke<ImportProject[]>("import_scan", { onto: known }, from);
-    })().catch(() => [] as ImportProject[]);
+    })()
+      // A server or demo with no import answers something else, or nothing.
+      .then((list) => (Array.isArray(list) ? list : []))
+      .catch(() => [] as ImportProject[]);
     setProjects(found);
     setPicked(new Set(found.map((p) => p.path)));
     return found;
@@ -135,6 +138,7 @@ export function useImportMachines(onto: ServerId) {
     for (const id of key.split("\n")) {
       (id === onto ? Promise.resolve(null) : known)
         .then((k) => invoke<ImportProject[]>("import_scan", k ? { onto: k } : {}, id))
+        .then((list) => (Array.isArray(list) ? list : []))
         .then((list) => ({ projects: list.length, sessions: sessionsIn(list, new Set(list.map((p) => p.path))) }))
         .catch((e) => (/unknown command/.test(String(e)) ? ("old" as const) : { projects: 0, sessions: 0 }))
         .then((f) => live && setFound((was) => ({ ...was, [id]: f })));

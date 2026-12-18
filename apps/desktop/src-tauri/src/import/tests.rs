@@ -99,7 +99,7 @@ fn a_codex_rollout_keeps_the_prompt_and_drops_codexs_own_context() {
 #[test]
 fn a_pi_session_follows_its_chain_and_names_its_model_as_pi_takes_it() {
     let s = Scratch::new();
-    let c = pi::convert(&s.write("p.jsonl", PI)).unwrap();
+    let c = pi::convert(&s.write("p.jsonl", PI), Harness::Pi).unwrap();
     assert_eq!(c.first_prompt.as_deref(), Some("Read README.md and reply with one short sentence about it."));
     assert_eq!(calls(&c).iter().map(|(n, t, _)| (n.as_str(), *t)).collect::<Vec<_>>(), [("read", ToolType::FileRead)]);
     assert_answered(&c);
@@ -110,7 +110,7 @@ fn a_pi_session_follows_its_chain_and_names_its_model_as_pi_takes_it() {
 #[test]
 fn an_omp_session_reads_through_pis_reader() {
     let s = Scratch::new();
-    let c = pi::convert(&s.write("o.jsonl", OMP)).unwrap();
+    let c = pi::convert(&s.write("o.jsonl", OMP), Harness::Omp).unwrap();
     assert_eq!(c.first_prompt.as_deref(), Some("Read README.md and reply with one short sentence about it."));
     assert_eq!(calls(&c).len(), 1);
     assert_answered(&c);
@@ -127,7 +127,7 @@ fn a_pi_file_with_a_branch_reads_only_the_branch_last_taken() {
         r#"{"type":"message","id":"c","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"kept"}]}}"#,
     ]
     .join("\n");
-    let c = pi::convert(&s.write("b.jsonl", &body)).unwrap();
+    let c = pi::convert(&s.write("b.jsonl", &body), Harness::Pi).unwrap();
     let texts: Vec<_> = c.events.iter().filter_map(|(_, p)| match p { P::AssistantText { text, .. } => Some(text.as_str()), _ => None }).collect();
     assert_eq!(texts, ["kept"]);
 }
@@ -214,7 +214,46 @@ fn model_ids_dray_cannot_spell_fall_back_to_the_default() {
     assert_eq!(model_for(Harness::ClaudeCode, Some("claude-sonnet-5-5")).as_str(), "sonnet");
     assert_eq!(model_for(Harness::ClaudeCode, Some("<synthetic>")).as_str(), "opus");
     assert_eq!(model_for(Harness::Codex, Some("openai/gpt-5-nano")), crate::models::default_model_for(Harness::Codex).unwrap());
-    assert!(model_for(Harness::Acp("omp"), Some("x")).is_unset());
+    assert_eq!(model_for(Harness::Codex, Some("gpt-5.5")).as_str(), "gpt55", "Codex records the CLI's argument, not Dray's id");
+    assert_eq!(model_for(Harness::Omp, Some("vercel-ai-gateway/x")).as_str(), "vercel-ai-gateway/x");
+    assert!(model_for(Harness::Acp("other"), Some("x")).is_unset());
+}
+
+#[test]
+fn a_codex_command_that_failed_reads_as_failed() {
+    let (text, code) = codex::with_exit_code(r#"{"output":"boom","metadata":{"exit_code":2,"duration_seconds":0.1}}"#.into());
+    assert_eq!((text.as_str(), code), ("boom", Some(2)));
+    assert_eq!(codex::with_exit_code("Chunk ID: x\nProcess exited with code 1\nOutput:\nno".into()).1, Some(1));
+    assert_eq!(codex::with_exit_code("Script completed\nOutput:\nnotes.txt\nexit_code=0".into()).1, Some(0));
+    assert_eq!(codex::with_exit_code("just text".into()).1, None);
+
+    // The fixture's code-mode calls all exited 0.
+    let s = Scratch::new();
+    let c = codex::convert(&s.write("c.jsonl", CODEX)).unwrap();
+    assert!(c.events.iter().any(|(_, p)| matches!(p, P::ToolCallCompleted { result, .. } if result.exit_code == Some(0) && !result.is_error)));
+}
+
+#[test]
+fn a_pi_turn_that_errored_closes_failed_with_its_sentence() {
+    let s = Scratch::new();
+    let body = [
+        r#"{"type":"session","version":3,"id":"s1","cwd":"/x"}"#,
+        r#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"first"}}"#,
+        r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"429 rate limited"}}"#,
+        r#"{"type":"message","id":"c","parentId":"b","message":{"role":"user","content":"again"}}"#,
+        r#"{"type":"message","id":"d","parentId":"c","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}"#,
+    ]
+    .join("\n");
+    let c = pi::convert(&s.write("e.jsonl", &body), Harness::Pi).unwrap();
+    let ends: Vec<_> = c
+        .events
+        .iter()
+        .filter_map(|(_, p)| match p {
+            P::TurnCompleted { status, final_text, .. } => Some((*status, final_text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, [(TurnStatus::Error, Some("429 rate limited".into())), (TurnStatus::Success, Some("done".into()))]);
 }
 
 #[test]

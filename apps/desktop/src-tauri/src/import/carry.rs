@@ -62,8 +62,8 @@ struct PackedSession {
     files: Vec<String>,
 }
 
-/// The agent by name rather than [`Harness`]: omp is an ACP agent whose id is
-/// each machine's own.
+/// The agent by name rather than [`Harness`], so the manifest's wire names stay
+/// fixed whatever `Harness` serializes as.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Agent {
@@ -264,10 +264,7 @@ async fn place_all(manifest: Manifest, staging: &Path, sink: &crate::sink::Sink)
             Agent::Claude => Harness::ClaudeCode,
             Agent::Codex => Harness::Codex,
             Agent::Pi => Harness::Pi,
-            Agent::Omp => match roots.omp_agent {
-                Some(id) => Harness::Acp(id),
-                None => continue,
-            },
+            Agent::Omp => Harness::Omp,
         };
         let cwd = Some(Path::new(project).join(&s.within)).filter(|p| !s.within.is_empty() && p.is_dir()).unwrap_or_else(|| PathBuf::from(project));
         let cwd = cwd.to_string_lossy().into_owned();

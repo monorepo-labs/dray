@@ -146,10 +146,34 @@ fn item(t: &mut Transcript, ts: Option<String>, item: &Value) {
                 Some(other) => other.get("content").map(content_text).unwrap_or_else(|| content_text(other)),
                 None => String::new(),
             };
-            t.result(ts, str_of("call_id"), output, false, None);
+            let (output, exit_code) = with_exit_code(output);
+            t.command_result(ts, str_of("call_id"), output, exit_code);
         }
         _ => {}
     }
+}
+
+/// A tool's output and the exit code Codex recorded with it, in any of the
+/// shapes it has used: a JSON envelope with `metadata.exit_code` (older shell
+/// calls), an `Exit code: N` or `Process exited with code N` line, or code
+/// mode's trailing `exit_code=N`.
+pub(super) fn with_exit_code(output: String) -> (String, Option<i32>) {
+    if let Ok(envelope) = serde_json::from_str::<Value>(&output) {
+        if let (Some(text), Some(code)) = (
+            envelope.get("output").and_then(Value::as_str),
+            envelope.pointer("/metadata/exit_code").and_then(Value::as_i64),
+        ) {
+            return (text.to_string(), Some(code as i32));
+        }
+    }
+    let code = output.lines().find_map(|line| {
+        let line = line.trim();
+        ["exit_code=", "Exit code: ", "Process exited with code "]
+            .iter()
+            .find_map(|lead| line.strip_prefix(lead))
+            .and_then(|rest| rest.trim().parse::<i32>().ok())
+    });
+    (output, code)
 }
 
 /// The command a shell tool ran, across the names Codex has given it.

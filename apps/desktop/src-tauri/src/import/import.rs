@@ -4,7 +4,7 @@
 //! An import is an ordinary session: its log is the native transcript mapped
 //! onto Dray's events, and its index row points at the agent's own session, so
 //! the next send resumes it — `claude --resume`, Codex `thread/resume`, pi's
-//! `--session <file>`, omp's ACP `session/resume`. The Dray id *is* the native
+//! `--session <file>`, omp's `--session-id`. The Dray id *is* the native
 //! id, which is what makes a second import a no-op: an id already on the
 //! index, or already some session's `claudeId`/`threadId`, is never offered.
 
@@ -62,6 +62,9 @@ pub(crate) struct Converted {
 pub(crate) struct Transcript {
     out: Converted,
     open: bool,
+    /// How the open turn ended, where the transcript said: an error's own
+    /// sentence, or `None` for a turn that ran to its end.
+    failed: Option<Option<String>>,
 }
 
 impl Transcript {
@@ -103,8 +106,37 @@ impl Transcript {
         self.push(ts, AgentEventPayload::ToolCallCompleted { call_id, result });
     }
 
+    /// A command's result, failed where its exit code says so.
+    pub fn command_result(&mut self, ts: Option<String>, call_id: String, text: String, exit_code: Option<i32>) {
+        let is_error = exit_code.is_some_and(|c| c != 0);
+        let result = ToolResult { text, is_error, structured: None, exit_code, duration_ms: None, images: vec![] };
+        self.push(ts, AgentEventPayload::ToolCallCompleted { call_id, result });
+    }
+
+    /// Marks the open turn failed, with the agent's own sentence where it gave one.
+    pub fn failed(&mut self, error: Option<String>) {
+        if self.open {
+            self.failed = Some(error.filter(|e| !e.trim().is_empty()));
+        }
+    }
+
     fn close(&mut self, ts: Option<String>) {
         if !std::mem::take(&mut self.open) {
+            return;
+        }
+        if let Some(error) = self.failed.take() {
+            self.out.events.push((
+                ts,
+                AgentEventPayload::TurnCompleted {
+                    status: TurnStatus::Error,
+                    stop_reason: Some("error".into()),
+                    final_text: error,
+                    usage: None,
+                    duration_ms: None,
+                    head: None,
+                    auth_failed: false,
+                },
+            ));
             return;
         }
         let final_text = self.out.events.iter().rev().find_map(|(_, p)| match p {
@@ -169,9 +201,6 @@ pub(crate) struct Roots {
     pub codex: PathBuf,
     pub pi: PathBuf,
     pub omp: PathBuf,
-    /// The added ACP agent that runs omp, which is what an omp session resumes
-    /// through. None: omp sessions are not offered.
-    pub omp_agent: Option<&'static str>,
 }
 
 impl Roots {
@@ -184,17 +213,8 @@ impl Roots {
             codex: env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")).join("sessions"),
             pi: env("PI_CODING_AGENT_SESSION_DIR").unwrap_or_else(|| pi_agent.join("sessions")),
             omp: home.join(".omp").join("agent").join("sessions"),
-            omp_agent: omp_agent().await,
         })
     }
-}
-
-/// The id of an added ACP agent whose program is omp.
-async fn omp_agent() -> Option<&'static str> {
-    crate::harness::acp_agent::list().await.into_iter().find_map(|agent| {
-        let program = Path::new(&agent.command).file_stem()?.to_str()?.to_string();
-        (program == "omp" || agent.id == "omp").then(|| crate::harness::intern(&agent.id))
-    })
 }
 
 /// Every native session on this machine, newest first, bar the ones Dray
@@ -204,9 +224,8 @@ fn scan_all(roots: &Roots, known: &Known) -> Vec<Found> {
     found.extend(claude::scan(&roots.claude));
     found.extend(codex::scan(&roots.codex));
     found.extend(pi::scan(&roots.pi, Harness::Pi));
-    if let Some(id) = roots.omp_agent {
-        found.extend(pi::scan(&roots.omp, Harness::Acp(id)));
-    }
+    // Dray's own omp sessions live in its own folder, never here.
+    found.extend(pi::scan(&roots.omp, Harness::Omp));
     found.retain(|f| !known.dray.contains(&f.id));
     found.sort_by(|a, b| b.modified.cmp(&a.modified));
     found
@@ -216,7 +235,7 @@ fn convert(found: &Found) -> Result<Converted> {
     match found.harness {
         Harness::ClaudeCode => claude::convert(&found.path),
         Harness::Codex => codex::convert(&found.path),
-        _ => pi::convert(&found.path),
+        harness => pi::convert(&found.path, harness),
     }
 }
 
@@ -411,7 +430,7 @@ async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, 
     let now = chrono::Utc::now();
     let mut items = Vec::new();
     let mut projects_seen = Vec::new();
-    for (rank, (project, found, worktree)) in picked.into_iter().enumerate() {
+    for (rank, (project, found, _)) in picked.into_iter().enumerate() {
         let path = found.path.clone();
         let converted = match tokio::task::spawn_blocking(move || convert(&found).map(|c| (found, c))).await {
             Ok(Ok(pair)) => pair,
@@ -430,7 +449,7 @@ async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, 
         }
         let modified = (now - chrono::Duration::seconds(rank as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let dray_id = if carried { uuid::Uuid::now_v7().to_string() } else { found.id.clone() };
-        match write_one(&found, &dray_id, &converted, &project, worktree.as_deref(), modified).await {
+        match write_one(&found, &dray_id, &converted, &project, modified).await {
             Ok(item) => {
                 if !projects_seen.contains(&project) {
                     projects_seen.push(project);
@@ -442,7 +461,11 @@ async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, 
     }
 
     let items = crate::store::append_session_index_items(items).await?;
-    for project in &projects_seen {
+    // Only the new ones: attaching one already here marks it last picked,
+    // which moves the project the app opens on.
+    let attached: HashSet<String> =
+        crate::projects::read_projects().await.unwrap_or_default().into_iter().map(|p| p.path).collect();
+    for project in projects_seen.iter().filter(|p| !attached.contains(*p)) {
         if let Err(e) = crate::projects::add_project(project).await {
             eprintln!("[import] could not attach {project}: {e:?}");
         }
@@ -465,20 +488,31 @@ async fn write_one(
     dray_id: &str,
     converted: &Converted,
     project: &str,
-    worktree: Option<&str>,
     modified: String,
 ) -> Result<SessionIndexItem> {
     let id = &dray_id.to_string();
     let cwd = crate::platform::canonicalize(&found.cwd).await?.to_string_lossy().into_owned();
+    // Codex names a model by the argument its CLI takes, which only Codex's
+    // own list, newer than any table here, can turn into Dray's id.
+    let model = match (found.harness, converted.model.as_deref()) {
+        (Harness::Codex, Some(native)) => match crate::harness::codex::models::id_for_arg(native).await {
+            Some(id) => id,
+            None => model_for(found.harness, Some(native)),
+        },
+        (harness, native) => model_for(harness, native),
+    };
+    // No worktree, even for a session that ran in one: a session's worktree is
+    // one Dray made and removes with it, and this one is the reader's, which
+    // another agent may still be working in.
     let mut item = SessionIndexItem::new(
         id,
         found.harness,
         &cwd,
         project,
-        worktree,
+        None,
         converted.branch.as_deref(),
         converted.first_prompt.as_deref().unwrap_or_default(),
-        model_for(found.harness, converted.model.as_deref()),
+        model,
         None,
         Default::default(),
         false,
@@ -494,11 +528,13 @@ async fn write_one(
         // The native id is the resume handle where the two differ, and what
         // keeps the next import from offering it again.
         Harness::ClaudeCode => item.claude_id = (found.id != *id).then(|| found.id.clone()),
-        Harness::Pi => item.thread_id = (found.id != *id).then(|| found.id.clone()),
+        Harness::Pi | Harness::Omp => item.thread_id = (found.id != *id).then(|| found.id.clone()),
         _ => item.thread_id = Some(found.id.clone()),
     }
-    if found.harness == Harness::Pi {
-        link_pi_session(&found.path, id).await?;
+    match found.harness {
+        Harness::Pi => link_pi_session(&found.path, id).await?,
+        Harness::Omp => link_omp_session(&found.path, &found.id, id).await?,
+        _ => {}
     }
 
     let mut body = String::new();
@@ -532,6 +568,27 @@ async fn link_pi_session(source: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// omp opens a session by the id in its file, in the folder Dray names for the
+/// session. Under its own id that is a link to omp's own file, so the
+/// conversation goes on there; under a new one, a copy whose header says it.
+async fn link_omp_session(source: &Path, native: &str, id: &str) -> Result<()> {
+    let dir = crate::store::omp_session_dir(id).await?;
+    let name = source.file_name().context("an omp session file has a name")?.to_string_lossy().replace(native, id);
+    let target = dir.join(name);
+    let _ = tokio::fs::remove_file(&target).await;
+    if native == id {
+        #[cfg(unix)]
+        if tokio::fs::symlink(source, &target).await.is_ok() {
+            return Ok(());
+        }
+        tokio::fs::copy(source, &target).await.with_context(|| format!("could not copy {}", source.display()))?;
+        return Ok(());
+    }
+    let text = tokio::fs::read_to_string(source).await?;
+    tokio::fs::write(&target, crate::store::rename_omp_session(&text, native, id)).await?;
+    Ok(())
+}
+
 /// The model to record: the one the session ran on where Dray spells it the
 /// same, else the harness's default, which a resume moves it onto.
 fn model_for(harness: Harness, native: Option<&str>) -> ModelId {
@@ -543,12 +600,11 @@ fn model_for(harness: Harness, native: Option<&str>) -> ModelId {
             .find(|family| native.contains(family))
             .map(ModelId::new)
             .unwrap_or_else(fallback),
-        Harness::Codex => match crate::models::find_model(&ModelId::new(native)) {
-            Some(_) => ModelId::new(native),
-            None => fallback(),
-        },
-        // pi records `provider/model`, the spelling its `--model` takes.
-        Harness::Pi => ModelId::new(native),
+        Harness::Codex => crate::models::id_for_arg(native, harness)
+            .or_else(|| crate::models::find_model(&ModelId::new(native)).map(|_| ModelId::new(native)))
+            .unwrap_or_else(fallback),
+        // pi and omp record `provider/model`, the spelling their `--model` takes.
+        Harness::Pi | Harness::Omp => ModelId::new(native),
         _ => fallback(),
     }
 }

@@ -35,6 +35,7 @@ const READY: Record<string, unknown> = {
   recheck_gh: installed,
   get_integrations: { linear: null, github: { name: "demo" } },
   list_bots: [],
+  import_scan: [],
 };
 
 mockIPC(

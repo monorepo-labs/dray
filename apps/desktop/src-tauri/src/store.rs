@@ -540,7 +540,7 @@ pub async fn copy_omp_session(from: &str, to: &str) -> Result<()> {
 
 /// Points the copy's `session` header at the fork's id; every other line,
 /// the conversation, stays as it was.
-fn rename_omp_session(text: &str, from: &str, to: &str) -> String {
+pub(crate) fn rename_omp_session(text: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut renamed = false;
     for line in text.split_inclusive('\n') {
