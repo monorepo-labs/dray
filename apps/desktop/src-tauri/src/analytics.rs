@@ -346,6 +346,8 @@ pub enum OnboardingStep {
     GithubInstall,
     GithubSignIn,
     Bot,
+    /// Bringing in sessions from the reader's other agents (#2294).
+    Import,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

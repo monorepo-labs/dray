@@ -1,0 +1,534 @@
+//! Brings sessions the reader ran in Claude Code, Codex, pi and omp into Dray
+//! (#2294), so they carry on here.
+//!
+//! An import is an ordinary session: its log is the native transcript mapped
+//! onto Dray's events, and its index row points at the agent's own session, so
+//! the next send resumes it — `claude --resume`, Codex `thread/resume`, pi's
+//! `--session <file>`, omp's ACP `session/resume`. The Dray id *is* the native
+//! id, which is what makes a second import a no-op: an id already on the
+//! index, or already some session's `claudeId`/`threadId`, is never offered.
+
+mod claude;
+mod codex;
+mod pi;
+
+use crate::events::{now_rfc3339, AgentEvent, AgentEventPayload, ToolResult, TurnStatus};
+use crate::harness::Harness;
+use crate::models::ModelId;
+use crate::projects::Project;
+use crate::store::SessionIndexItem;
+use crate::Fail;
+use anyhow::{Context, Result};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+use ts_rs::TS;
+
+/// The whole project list, after an import attached some.
+pub const PROJECTS_CHANGED: &str = "projects_changed";
+
+/// Only the newest this many per agent per project: an import is a way to
+/// carry on, not an archive of everything ever run.
+const PER_AGENT: usize = 20;
+
+/// One native session, read as far as listing it needs.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    pub harness: Harness,
+    pub id: String,
+    pub path: PathBuf,
+    pub cwd: String,
+    pub modified: SystemTime,
+}
+
+/// One native transcript mapped onto Dray's vocabulary.
+#[derive(Debug, Default)]
+pub(crate) struct Converted {
+    /// Each with the native timestamp where the line carried one.
+    pub events: Vec<(Option<String>, AgentEventPayload)>,
+    pub title: Option<String>,
+    pub first_prompt: Option<String>,
+    pub created: Option<String>,
+    pub model: Option<String>,
+    pub branch: Option<String>,
+}
+
+/// Builds a transcript turn by turn: a prompt opens one and closes the last.
+#[derive(Default)]
+pub(crate) struct Transcript {
+    out: Converted,
+    open: bool,
+}
+
+impl Transcript {
+    pub fn prompt(&mut self, ts: Option<String>, text: String) {
+        self.close(ts.clone());
+        if self.out.first_prompt.is_none() {
+            self.out.first_prompt = Some(text.clone());
+        }
+        if self.out.created.is_none() {
+            self.out.created = ts.clone();
+        }
+        self.out.events.push((ts, user_message(text)));
+        self.open = true;
+    }
+
+    /// Anything the agent did. Dropped before the first prompt, where a
+    /// transcript has nothing to hang it on.
+    pub fn push(&mut self, ts: Option<String>, payload: AgentEventPayload) {
+        if self.open {
+            self.out.events.push((ts, payload));
+        }
+    }
+
+    pub fn text(&mut self, ts: Option<String>, text: String) {
+        if !text.trim().is_empty() {
+            self.push(ts, AgentEventPayload::AssistantText { block: None, text });
+        }
+    }
+
+    pub fn reasoning(&mut self, ts: Option<String>, text: String) {
+        if !text.trim().is_empty() {
+            self.push(ts, AgentEventPayload::Reasoning { block: None, text, encrypted: false });
+        }
+    }
+
+    pub fn result(&mut self, ts: Option<String>, call_id: String, text: String, is_error: bool, structured: Option<serde_json::Value>) {
+        let result = ToolResult { text, is_error, structured, exit_code: None, duration_ms: None, images: vec![] };
+        self.push(ts, AgentEventPayload::ToolCallCompleted { call_id, result });
+    }
+
+    fn close(&mut self, ts: Option<String>) {
+        if !std::mem::take(&mut self.open) {
+            return;
+        }
+        let final_text = self.out.events.iter().rev().find_map(|(_, p)| match p {
+            AgentEventPayload::AssistantText { text, .. } => Some(text.clone()),
+            AgentEventPayload::UserMessage { .. } => Some(String::new()),
+            _ => None,
+        });
+        self.out.events.push((
+            ts,
+            AgentEventPayload::TurnCompleted {
+                status: TurnStatus::Success,
+                stop_reason: None,
+                final_text: final_text.filter(|t| !t.is_empty()),
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+            },
+        ));
+    }
+
+    pub fn finish(mut self) -> Converted {
+        let last = self.out.events.last().and_then(|(ts, _)| ts.clone());
+        self.close(last);
+        self.out
+    }
+
+    pub fn meta(&mut self) -> &mut Converted {
+        &mut self.out
+    }
+}
+
+fn user_message(text: String) -> AgentEventPayload {
+    AgentEventPayload::UserMessage {
+        text,
+        images: vec![],
+        issues: vec![],
+        baseline: None,
+        queued: false,
+        from: None,
+        cwd: None,
+        kickoff: false,
+        reply_to: None,
+    }
+}
+
+/// Where each agent keeps its sessions, honouring each CLI's own override.
+#[derive(Debug, Clone)]
+pub(crate) struct Roots {
+    pub claude: PathBuf,
+    pub codex: PathBuf,
+    pub pi: PathBuf,
+    pub omp: PathBuf,
+    /// The added ACP agent that runs omp, which is what an omp session resumes
+    /// through. None: omp sessions are not offered.
+    pub omp_agent: Option<&'static str>,
+}
+
+impl Roots {
+    async fn here() -> Result<Self> {
+        let home = std::env::home_dir().context("no home directory")?;
+        let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let pi_agent = env("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi").join("agent"));
+        Ok(Self {
+            claude: env("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")).join("projects"),
+            codex: env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")).join("sessions"),
+            pi: env("PI_CODING_AGENT_SESSION_DIR").unwrap_or_else(|| pi_agent.join("sessions")),
+            omp: home.join(".omp").join("agent").join("sessions"),
+            omp_agent: omp_agent().await,
+        })
+    }
+}
+
+/// The id of an added ACP agent whose program is omp.
+async fn omp_agent() -> Option<&'static str> {
+    crate::harness::acp_agent::list().await.into_iter().find_map(|agent| {
+        let program = Path::new(&agent.command).file_stem()?.to_str()?.to_string();
+        (program == "omp" || agent.id == "omp").then(|| crate::harness::intern(&agent.id))
+    })
+}
+
+/// Every native session on this machine, newest first, not yet in Dray.
+fn scan_all(roots: &Roots, known: &HashSet<String>) -> Vec<Found> {
+    let mut found = Vec::new();
+    found.extend(claude::scan(&roots.claude));
+    found.extend(codex::scan(&roots.codex));
+    found.extend(pi::scan(&roots.pi, Harness::Pi));
+    if let Some(id) = roots.omp_agent {
+        found.extend(pi::scan(&roots.omp, Harness::Acp(id)));
+    }
+    found.retain(|f| !known.contains(&f.id));
+    found.sort_by(|a, b| b.modified.cmp(&a.modified));
+    found
+}
+
+fn convert(found: &Found) -> Result<Converted> {
+    match found.harness {
+        Harness::ClaudeCode => claude::convert(&found.path),
+        Harness::Codex => codex::convert(&found.path),
+        _ => pi::convert(&found.path),
+    }
+}
+
+/// Every id a session already in Dray answers to, settled ones included.
+async fn known_ids() -> Result<HashSet<String>> {
+    let mut known = HashSet::new();
+    for item in crate::store::read_index().await? {
+        known.extend(item.claude_id);
+        known.extend(item.thread_id);
+        known.insert(item.session_id);
+    }
+    Ok(known)
+}
+
+/// Where a session's cwd puts it: its project, and the worktree inside it
+/// where `claude -w` made one. None for a folder gone from disk, which no
+/// resume could run in.
+fn place(cwd: &str) -> Option<(String, Option<String>)> {
+    let cwd = dunce::canonicalize(cwd).ok()?;
+    if !cwd.is_dir() {
+        return None;
+    }
+    let cwd = cwd.to_string_lossy().into_owned();
+    match crate::store::worktree_root_of(&cwd) {
+        Some(root) => {
+            let name = cwd[root.len()..].rsplit(['/', '\\']).next().map(str::to_string);
+            Some((root.to_string(), name))
+        }
+        None => Some((cwd, None)),
+    }
+}
+
+/// The newest [`PER_AGENT`] per agent per project, keyed by project.
+fn group(found: Vec<Found>) -> BTreeMap<String, Vec<(Found, Option<String>)>> {
+    let mut groups: BTreeMap<String, Vec<(Found, Option<String>)>> = BTreeMap::new();
+    let mut counts: std::collections::HashMap<(String, Harness), usize> = Default::default();
+    for f in found {
+        let Some((project, worktree)) = place(&f.cwd) else { continue };
+        let count = counts.entry((project.clone(), f.harness)).or_default();
+        if *count >= PER_AGENT {
+            continue;
+        }
+        *count += 1;
+        groups.entry(project).or_default().push((f, worktree));
+    }
+    groups
+}
+
+/// One project the reader can bring sessions in from.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct ImportProject {
+    pub path: String,
+    pub name: String,
+    /// Already a project in Dray.
+    pub attached: bool,
+    pub agents: Vec<ImportCount>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCount {
+    pub harness: Harness,
+    pub count: u32,
+}
+
+/// What [`import_sessions`] answers.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub imported: u32,
+    /// The project list after any were added.
+    pub projects: Vec<Project>,
+}
+
+/// The projects holding sessions not yet in Dray, the most recently active
+/// first, each with how many sessions per agent an import would bring.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn import_scan() -> Result<Vec<ImportProject>, Fail> {
+    let roots = Roots::here().await?;
+    let known = known_ids().await?;
+    let attached: HashSet<String> =
+        crate::projects::read_projects().await.unwrap_or_default().into_iter().map(|p| p.path).collect();
+    let groups = tokio::task::spawn_blocking(move || group(scan_all(&roots, &known))).await.context("the scan stopped")?;
+
+    let mut projects: Vec<(SystemTime, ImportProject)> = groups
+        .into_iter()
+        .map(|(path, sessions)| {
+            let newest = sessions.iter().map(|(f, _)| f.modified).max().unwrap_or(SystemTime::UNIX_EPOCH);
+            let mut counts: Vec<ImportCount> = Vec::new();
+            for (f, _) in &sessions {
+                match counts.iter_mut().find(|c| c.harness == f.harness) {
+                    Some(c) => c.count += 1,
+                    None => counts.push(ImportCount { harness: f.harness, count: 1 }),
+                }
+            }
+            let project = ImportProject {
+                name: crate::projects::basename(&path),
+                attached: attached.contains(&path),
+                path,
+                agents: counts,
+            };
+            (newest, project)
+        })
+        .collect();
+    projects.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(projects.into_iter().map(|(_, p)| p).collect())
+}
+
+/// Imports the sessions [`import_scan`] lists for `projects`, attaching each
+/// project not yet in Dray. Sessions already imported are skipped, so running
+/// it twice brings nothing the second time.
+pub async fn import_sessions(projects: Vec<String>, sink: crate::sink::Sink) -> Result<ImportResult, Fail> {
+    static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _importing = IMPORTING.lock().await;
+
+    let roots = Roots::here().await?;
+    let known = known_ids().await?;
+    let wanted: HashSet<String> = projects.into_iter().collect();
+    let picked: Vec<(String, Found, Option<String>)> = tokio::task::spawn_blocking(move || {
+        group(scan_all(&roots, &known))
+            .into_iter()
+            .filter(|(path, _)| wanted.contains(path))
+            .flat_map(|(path, sessions)| sessions.into_iter().map(move |(f, wt)| (path.clone(), f, wt)))
+            .collect()
+    })
+    .await
+    .context("the scan stopped")?;
+
+    // Newest first on screen: each is stamped a second older than the one
+    // before, all of it now, so none reads as set aside for its age.
+    let now = chrono::Utc::now();
+    let mut items = Vec::new();
+    let mut projects_seen = Vec::new();
+    for (rank, (project, found, worktree)) in picked.into_iter().enumerate() {
+        let path = found.path.clone();
+        let converted = match tokio::task::spawn_blocking(move || convert(&found).map(|c| (found, c))).await {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                eprintln!("[import] skipped {}: {e:#}", path.display());
+                continue;
+            }
+            Err(e) => {
+                eprintln!("[import] skipped {}: {e}", path.display());
+                continue;
+            }
+        };
+        let (found, converted) = converted;
+        if converted.first_prompt.is_none() {
+            continue;
+        }
+        let modified = (now - chrono::Duration::seconds(rank as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        match write_one(&found, &converted, &project, worktree.as_deref(), modified).await {
+            Ok(item) => {
+                if !projects_seen.contains(&project) {
+                    projects_seen.push(project);
+                }
+                items.push(item);
+            }
+            Err(e) => eprintln!("[import] could not import {}: {e:#}", found.path.display()),
+        }
+    }
+
+    let items = crate::store::append_session_index_items(items).await?;
+    for project in &projects_seen {
+        if let Err(e) = crate::projects::add_project(project).await {
+            eprintln!("[import] could not attach {project}: {e:?}");
+        }
+    }
+    if !items.is_empty() {
+        crate::analytics::feature_used("import_sessions");
+    }
+    let projects = crate::projects::list_projects().await?;
+    // Every client's picker, onboarding's included, which holds no answer.
+    sink.emit(PROJECTS_CHANGED, &projects).ok();
+    for item in &items {
+        sink.emit(crate::orchestration::SESSION_CREATED, item).ok();
+    }
+    Ok(ImportResult { imported: items.len() as u32, projects })
+}
+
+/// Writes one session's log and resume handle, answering its index row.
+async fn write_one(
+    found: &Found,
+    converted: &Converted,
+    project: &str,
+    worktree: Option<&str>,
+    modified: String,
+) -> Result<SessionIndexItem> {
+    let id = &found.id;
+    let cwd = crate::platform::canonicalize(&found.cwd).await?.to_string_lossy().into_owned();
+    let mut item = SessionIndexItem::new(
+        id,
+        found.harness,
+        &cwd,
+        project,
+        worktree,
+        converted.branch.as_deref(),
+        converted.first_prompt.as_deref().unwrap_or_default(),
+        model_for(found.harness, converted.model.as_deref()),
+        None,
+        Default::default(),
+        false,
+        None,
+    );
+    if let Some(title) = converted.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        item.title = crate::store::title_from_prompt(title);
+    }
+    item.created = converted.created.clone().unwrap_or_else(now_rfc3339);
+    item.modified = modified;
+    match found.harness {
+        Harness::ClaudeCode | Harness::Pi => {}
+        _ => item.thread_id = Some(id.clone()),
+    }
+    if found.harness == Harness::Pi {
+        link_pi_session(&found.path, id).await?;
+    }
+
+    let mut body = String::new();
+    for (seq, (ts, payload)) in converted.events.iter().enumerate() {
+        let mut event = AgentEvent::mint(id.clone(), found.harness, seq as u64, None, None, payload.clone());
+        if let Some(ts) = ts {
+            event.ts = ts.clone();
+        }
+        crate::secrets::mask(&mut event);
+        body.push_str(&serde_json::to_string(&event)?);
+        body.push('\n');
+    }
+    tokio::fs::write(crate::store::get_session_path(id).await?, body).await?;
+    Ok(item)
+}
+
+/// pi resumes from the file Dray names for the session, so that name points
+/// at pi's own file: the conversation goes on in it, where `pi --resume`
+/// finds it too. A copy where a link can't be made.
+async fn link_pi_session(source: &Path, id: &str) -> Result<()> {
+    let target = crate::store::pi_session_file(id).await?;
+    if let Some(dir) = target.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let _ = tokio::fs::remove_file(&target).await;
+    #[cfg(unix)]
+    if tokio::fs::symlink(source, &target).await.is_ok() {
+        return Ok(());
+    }
+    tokio::fs::copy(source, &target).await.with_context(|| format!("could not copy {}", source.display()))?;
+    Ok(())
+}
+
+/// The model to record: the one the session ran on where Dray spells it the
+/// same, else the harness's default, which a resume moves it onto.
+fn model_for(harness: Harness, native: Option<&str>) -> ModelId {
+    let fallback = || crate::models::default_model_for(harness).unwrap_or_default();
+    let Some(native) = native.filter(|m| !m.is_empty() && !m.starts_with('<')) else { return fallback() };
+    match harness {
+        Harness::ClaudeCode => ["fable", "opus", "sonnet", "haiku"]
+            .into_iter()
+            .find(|family| native.contains(family))
+            .map(ModelId::new)
+            .unwrap_or_else(fallback),
+        Harness::Codex => match crate::models::find_model(&ModelId::new(native)) {
+            Some(_) => ModelId::new(native),
+            None => fallback(),
+        },
+        // pi records `provider/model`, the spelling its `--model` takes.
+        Harness::Pi => ModelId::new(native),
+        _ => fallback(),
+    }
+}
+
+/// Text of a content value that is either a string or an array of blocks
+/// carrying `text`.
+pub(crate) fn content_text(content: &serde_json::Value) -> String {
+    match content {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Reads the head of a file line by line until `stop` says so, bounded so a
+/// huge transcript costs a scan no more than its first lines.
+pub(crate) fn read_head(path: &Path, mut stop: impl FnMut(&serde_json::Value) -> bool) -> Option<()> {
+    use std::io::BufRead;
+    const MAX_LINES: usize = 400;
+    let file = std::fs::File::open(path).ok()?;
+    for line in std::io::BufReader::new(file).lines().take(MAX_LINES) {
+        let Ok(line) = line else { break };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        if stop(&value) {
+            break;
+        }
+    }
+    Some(())
+}
+
+/// Every parseable line of a JSONL file.
+pub(crate) fn read_lines(path: &Path) -> Result<Vec<serde_json::Value>> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
+    Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+}
+
+pub(crate) fn modified(path: &Path) -> SystemTime {
+    std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// Every `*.jsonl` under `dir`, `depth` folders down at most.
+pub(crate) fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() && depth > 0 {
+            out.extend(jsonl_files(&path, depth - 1));
+        } else if kind.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

@@ -135,6 +135,9 @@ pub mod cloud_machine;
 pub mod byo_boat;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod archive;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+#[path = "import/import.rs"]
+pub mod import;
 #[cfg(feature = "desktop")]
 pub mod boat;
 #[cfg(feature = "desktop")]

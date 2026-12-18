@@ -37,7 +37,7 @@ use super::parser::{AssistantEvent, ContentBlock, PiEvent, PiMessage};
 /// extension may register a tool under any name, and a wrong `tool_type` draws
 /// the wrong row — a shell card for a file read, say — where `Other` draws a
 /// plain one that is merely less specific.
-fn tool_type(name: &str) -> ToolType {
+pub(crate) fn tool_type(name: &str) -> ToolType {
     match name {
         "bash" | "shell" | "powershell" => ToolType::Shell,
         "read" | "cat" => ToolType::FileRead,

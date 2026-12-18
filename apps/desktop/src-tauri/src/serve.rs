@@ -2645,6 +2645,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         archive_session(session_id: String, path: String) => crate::archive::archive_session(session_id, path).await;
         restore_session(path: String, project_path: Option<String>) =>
             crate::archive::restore_session(path, project_path, sink).await;
+        // Sessions from the reader's other agents (#2294).
+        import_scan() => crate::import::import_scan().await;
+        import_sessions(projects: Vec<String>) => crate::import::import_sessions(projects, sink).await;
         session_keeps_children(session_id: String) => crate::session_keeps_children(&session_id).await;
         fx_subagent_events(session_id: String, agent: String) =>
             crate::harness::fx::history::fx_subagent_events(session_id, agent).await;

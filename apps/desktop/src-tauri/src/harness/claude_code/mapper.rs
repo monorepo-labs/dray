@@ -1010,7 +1010,7 @@ fn strip_tool_use_error(text: String) -> String {
 /// `content` from computer use. Paper's screenshots put 27.5MB into one log
 /// that way, all of it sent again on every remote load. Hence a walk over the
 /// whole value rather than one shape per tool.
-fn strip_image_bytes(mut structured: Value) -> Value {
+pub(crate) fn strip_image_bytes(mut structured: Value) -> Value {
     fn strip(value: &mut Value) {
         match value {
             Value::Array(items) => items.iter_mut().for_each(strip),
@@ -1069,7 +1069,7 @@ fn subagent(parent_tool_use_id: Option<String>, label: Option<String>) -> Option
 ///
 /// A rendering hint only — which icon and component the UI reaches for — so an
 /// unrecognized name falls back to [`ToolType::Other`] rather than failing.
-fn tool_type(name: &str) -> ToolType {
+pub(crate) fn tool_type(name: &str) -> ToolType {
     match name {
         "Bash" | "BashOutput" | "KillShell" => ToolType::Shell,
         "Read" | "NotebookRead" => ToolType::FileRead,

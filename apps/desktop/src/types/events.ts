@@ -1399,6 +1399,26 @@ export type Fix = { "kind": "copy", command: string, } | { "kind": "trust_host",
  */
 export type FixAsk = { sessionId: string, pr: number, status: string, at: number, };
 
+export type ImportCount = { harness: Harness, count: number, };
+
+/**
+ * One project the reader can bring sessions in from.
+ */
+export type ImportProject = { path: string, name: string, 
+/**
+ * Already a project in Dray.
+ */
+attached: boolean, agents: Array<ImportCount>, };
+
+/**
+ * What [`import_sessions`] answers.
+ */
+export type ImportResult = { imported: number, 
+/**
+ * The project list after any were added.
+ */
+projects: Array<Project>, };
+
 /**
  * Whether this machine's own `gh` can reach a repository, which is what
  * cloning it here needs. Never an error: the composer reads each answer as a

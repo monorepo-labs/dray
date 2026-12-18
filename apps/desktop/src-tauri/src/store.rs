@@ -715,7 +715,7 @@ fn project_root_of(project_path: &str) -> &str {
 /// writes with `/` everywhere. Still a split rather than `Path::components`:
 /// the first `.claude/worktrees/` segment is what names the outermost repo,
 /// and the name after it must be a direct child.
-fn worktree_root_of(path: &str) -> Option<&str> {
+pub(crate) fn worktree_root_of(path: &str) -> Option<&str> {
     let at = [path.find("/.claude/worktrees/"), path.find("\\.claude\\worktrees\\")].into_iter().flatten().min()?;
     let (root, name) = (&path[..at], &path[at + "/.claude/worktrees/".len()..]);
     let name = name.trim_end_matches(['/', '\\']);
@@ -1097,7 +1097,7 @@ fn random_worktree_name() -> String {
 }
 
 /// Char-based so a multi-byte prompt can't panic on a byte-index slice.
-fn title_from_prompt(prompt: &str) -> String {
+pub(crate) fn title_from_prompt(prompt: &str) -> String {
     const MAX: usize = 60;
     let title = prompt.trim().replace('\n', " ");
 
@@ -1120,6 +1120,25 @@ pub async fn append_session_index_item(session: SessionIndexItem) -> Result<()> 
     sessions.push(session);
 
     write_session_index(sessions).await
+}
+
+/// Adds imported rows in one rewrite, skipping any id the index already has,
+/// so two imports racing cannot list a session twice. Answers what was added.
+pub async fn append_session_index_items(items: Vec<SessionIndexItem>) -> Result<Vec<SessionIndexItem>> {
+    let _guard = INDEX_LOCK.lock().await;
+    let mut sessions = read_index().await?;
+    let mut added = Vec::new();
+    for item in items {
+        if sessions.iter().any(|s| s.session_id == item.session_id) {
+            continue;
+        }
+        sessions.push(item.clone());
+        added.push(item);
+    }
+    if !added.is_empty() {
+        write_session_index(sessions).await?;
+    }
+    Ok(added)
 }
 
 /// Every folder a session was recorded in on a task machine, one per line.

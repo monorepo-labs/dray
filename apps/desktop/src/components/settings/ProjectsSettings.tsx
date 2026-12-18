@@ -5,6 +5,7 @@ import { FolderIcon } from "@/components/DrayIcons";
 import SandboxIcon from "@/components/SandboxIcon";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
+import ImportSessions from "@/components/settings/ImportSessions";
 import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
 import { ServerUpdateLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
@@ -97,6 +98,7 @@ export default function ProjectsSettings({
           })
         )}
       </SettingsCard>
+      <ImportSessions />
     </>
   );
 }
