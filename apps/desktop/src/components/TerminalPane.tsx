@@ -21,14 +21,18 @@ function show(live: Live, box: HTMLDivElement, outside: boolean) {
 export function TerminalPane({
   server,
   row,
+  shell = row,
   home,
   n,
   active,
   outside = false,
 }: {
   server: ServerId;
-  /// The session whose terminal this is.
+  /// The row whose tab this is, which takes the keys typed as it opens.
   row: string;
+  /// The session the shell belongs to, where that is not the row: a task's
+  /// own terminal in its bot's row.
+  shell?: string;
   home: boolean;
   /// Which of the row's terminals of its kind on that machine.
   n: number;
@@ -42,7 +46,7 @@ export function TerminalPane({
     const el = box.current;
     if (!el) return;
     // Looked up each time: a terminal that slept comes back as a new one.
-    const live = () => liveFor(server, row, home, n);
+    const live = () => liveFor(server, shell, home, n);
     // The box wears the grid's colour, so its padding and the part-cell left
     // over at the edges draw no seam against it.
     const paint = () => {
@@ -63,12 +67,12 @@ export function TerminalPane({
       gone.engine?.el.remove();
       rest(gone);
     };
-  }, [server, row, home, n]);
+  }, [server, shell, home, n]);
 
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const live = liveFor(server, row, home, n);
+    const live = liveFor(server, shell, home, n);
     if (!active) return rest(live);
     const engine = show(live, el, outside);
     engine.focus();
@@ -80,7 +84,7 @@ export function TerminalPane({
       cancelAnimationFrame(frame);
       rest(live);
     };
-  }, [active, server, row, home, n, outside]);
+  }, [active, server, row, shell, home, n, outside]);
 
   return <div ref={box} className="min-h-0 flex-1 overflow-hidden rounded-b-[8px] px-3 py-2 text-foreground" />;
 }
@@ -97,7 +101,15 @@ export default function TerminalView({ row, active, onEmpty }: { row: string; ac
   if (!tab) return null;
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <TerminalPane key={`${tab.server}|${tab.key}`} server={tab.server} row={row} home={tab.home} n={tab.n} active={active} />
+      <TerminalPane
+        key={`${tab.server}|${tab.key}`}
+        server={tab.server}
+        row={row}
+        shell={tab.session}
+        home={tab.home}
+        n={tab.n}
+        active={active}
+      />
     </div>
   );
 }
