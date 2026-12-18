@@ -1,17 +1,18 @@
-//! Brings sessions the reader ran in Claude Code, Codex, pi, omp and Grok into
-//! Dray (#2294, #2320), so they carry on here.
+//! Brings sessions the reader ran in Claude Code, Codex, pi, omp, Grok and fx
+//! into Dray (#2294, #2320, #2322), so they carry on here.
 //!
 //! An import is an ordinary session: its log is the native transcript mapped
 //! onto Dray's events, and its index row points at the agent's own session, so
 //! the next send resumes it — `claude --resume`, Codex `thread/resume`, pi's
-//! `--session <file>`, omp's `--session-id`, grok's `session/resume`. The Dray
-//! id *is* the native id, which is what makes a second import a no-op: an id
-//! already on the index, or already some session's `claudeId`/`threadId`, is
-//! never offered.
+//! `--session <file>`, omp's `--session-id`, grok's and fx's `session/resume`.
+//! The Dray id *is* the native id where the native id is a UUID, and fx's
+//! rides `threadId`; either way a second import is a no-op: an id already on
+//! the index, or already some session's `claudeId`/`threadId`, is never offered.
 
 mod carry;
 mod claude;
 mod codex;
+mod fx;
 mod grok;
 mod pi;
 
@@ -19,7 +20,7 @@ pub use carry::{import_pack, import_read, import_receive, import_unpack, ImportP
 
 use crate::events::{now_rfc3339, AgentEvent, AgentEventPayload, ToolResult, TurnStatus};
 use crate::harness::Harness;
-use crate::models::ModelId;
+use crate::models::{Effort, ModelId};
 use crate::projects::Project;
 use crate::store::SessionIndexItem;
 use crate::Fail;
@@ -58,6 +59,7 @@ pub(crate) struct Converted {
     pub model: Option<String>,
     /// As the agent spelled it, where it records one.
     pub effort: Option<String>,
+    pub fast: bool,
     pub branch: Option<String>,
 }
 
@@ -206,6 +208,7 @@ pub(crate) struct Roots {
     pub pi: PathBuf,
     pub omp: PathBuf,
     pub grok: PathBuf,
+    pub fx: PathBuf,
 }
 
 impl Roots {
@@ -219,6 +222,7 @@ impl Roots {
             pi: env("PI_CODING_AGENT_SESSION_DIR").unwrap_or_else(|| pi_agent.join("sessions")),
             omp: home.join(".omp").join("agent").join("sessions"),
             grok: env("GROK_HOME").unwrap_or_else(|| home.join(".grok")).join("sessions"),
+            fx: home.join(".fx").join("sessions").join("v2"),
         })
     }
 }
@@ -234,7 +238,8 @@ fn scan_all(roots: &Roots, known: &Known) -> Vec<Found> {
     found.extend(pi::scan(&roots.omp, Harness::Omp));
     // Dray's own grok sessions sit here too, under their Dray ids.
     found.extend(grok::scan(&roots.grok));
-    found.retain(|f| !known.dray.contains(&f.id));
+    found.extend(fx::scan(&roots.fx));
+    found.retain(|f| !known.dray.contains(&f.id) && known.lands(f.harness));
     found.sort_by(|a, b| b.modified.cmp(&a.modified));
     found
 }
@@ -244,6 +249,7 @@ fn convert(found: &Found) -> Result<Converted> {
         Harness::ClaudeCode => claude::convert(&found.path),
         Harness::Codex => codex::convert(&found.path),
         Harness::Grok => grok::convert(&found.path),
+        Harness::Fx => fx::convert(&found.path),
         harness => pi::convert(&found.path, harness),
     }
 }
@@ -255,10 +261,26 @@ fn convert(found: &Found) -> Result<Converted> {
 pub struct Known {
     dray: HashSet<String>,
     imported: HashSet<String>,
+    /// The agents the machine's import reads, by [`carry`]'s wire names, so
+    /// another machine packs nothing it would refuse: a pack is read whole,
+    /// and one name it cannot spell loses every session in it. A machine that
+    /// sends none reads [`carry::UNLISTED`].
+    #[serde(default)]
+    agents: Option<HashSet<String>>,
+}
+
+impl Known {
+    /// Whether the machine the import lands on reads `harness`'s sessions.
+    fn lands(&self, harness: Harness) -> bool {
+        match &self.agents {
+            None => true,
+            Some(agents) => carry::wire_name(harness).is_some_and(|name| agents.contains(name)),
+        }
+    }
 }
 
 async fn known_ids() -> Result<Known> {
-    let mut known = Known::default();
+    let mut known = Known { agents: Some(carry::AGENTS.iter().map(|a| a.to_string()).collect()), ..Known::default() };
     for item in crate::store::read_index().await? {
         let set = if item.imported { &mut known.imported } else { &mut known.dray };
         set.extend(item.claude_id);
@@ -272,12 +294,20 @@ async fn known_ids() -> Result<Known> {
 /// own sessions still, but only what `onto` already imported, since this
 /// machine's imports are not there.
 async fn known_for(onto: Option<Known>) -> Result<Known> {
-    let mut here = known_ids().await?;
-    if let Some(onto) = onto {
-        here.dray.extend(onto.dray);
-        here.imported = onto.imported;
+    Ok(landing_on(known_ids().await?, onto))
+}
+
+/// `here`'s ids joined with `onto`'s, offering only what `onto` lands.
+fn landing_on(mut here: Known, onto: Option<Known>) -> Known {
+    match onto {
+        Some(onto) => {
+            here.dray.extend(onto.dray);
+            here.imported = onto.imported;
+            here.agents = Some(onto.agents.unwrap_or_else(|| carry::UNLISTED.iter().map(|a| a.to_string()).collect()));
+        }
+        None => here.agents = None,
     }
-    Ok(here)
+    here
 }
 
 /// This machine's ids, for a scan on another machine importing onto this one.
@@ -425,7 +455,8 @@ async fn pick(projects: Vec<String>, roots: Roots, known: Known) -> Result<Vec<P
 /// `carried` sessions came from another machine, where Dray may hold the same
 /// session under its native id, so here each takes an id of its own: the app
 /// routes a session by its id, and two machines answering to one sent every
-/// message to whichever it noted first.
+/// message to whichever it noted first. An fx session always does, since fx's
+/// ids are no UUIDs and parts of the app read a UUID as a session's id.
 async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, sink: &crate::sink::Sink) -> Result<ImportResult> {
     // Newest first on screen: each is stamped a second older than the one
     // before, all of it now, so none reads as set aside for its age.
@@ -450,7 +481,8 @@ async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, 
             continue;
         }
         let modified = (now - chrono::Duration::seconds(rank as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let dray_id = if carried { uuid::Uuid::now_v7().to_string() } else { found.id.clone() };
+        let dray_id =
+            if carried || found.harness == Harness::Fx { uuid::Uuid::now_v7().to_string() } else { found.id.clone() };
         match write_one(&found, &dray_id, &converted, &project, modified).await {
             Ok(item) => {
                 if !projects_seen.contains(&project) {
@@ -502,6 +534,9 @@ async fn write_one(
             None => (model_for(found.harness, Some(native)), None, false),
         },
         (Harness::Grok, native) => grok::model_of(native, converted.effort.as_deref()).await,
+        (Harness::Fx, native) => {
+            (model_for(Harness::Fx, native), converted.effort.as_deref().and_then(Effort::from_arg), converted.fast)
+        }
         (harness, native) => (model_for(harness, native), None, false),
     };
     // No worktree, even for a session that ran in one: a session's worktree is
@@ -614,8 +649,9 @@ fn model_for(harness: Harness, native: Option<&str>) -> ModelId {
         Harness::Codex => crate::models::id_for_arg(native, harness)
             .or_else(|| crate::models::find_model(&ModelId::new(native)).map(|_| ModelId::new(native)))
             .unwrap_or_else(fallback),
-        // pi and omp record `provider/model`, the spelling their `--model` takes.
-        Harness::Pi | Harness::Omp => ModelId::new(native),
+        // pi and omp record `provider/model`, the spelling their `--model` takes,
+        // and fx records the id its own model list carries.
+        Harness::Pi | Harness::Omp | Harness::Fx => ModelId::new(native),
         _ => fallback(),
     }
 }
