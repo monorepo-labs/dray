@@ -1102,7 +1102,11 @@ function TerminalCard({
         className="w-auto min-w-40"
         // The new terminal takes focus; handed back to a card already gone it
         // would land on the page instead.
-        onCloseAutoFocus={(e) => picked.current && e.preventDefault()}
+        // The card outlives the blank it stood on, so the flag is spent here.
+        onCloseAutoFocus={(e) => {
+          if (picked.current) e.preventDefault();
+          picked.current = false;
+        }}
       >
         {places.map((place) => (
           <DropdownMenuItem
