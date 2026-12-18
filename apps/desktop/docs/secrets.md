@@ -17,6 +17,16 @@
 - A bot's task asks the same way. `BotAsk` carries the group, so the bot's chat draws one card, and the answer crosses as one `secret_deliver_many`, which tells the task of them all in one prompt. One field alone still goes as `secret_deliver`.
 - A client that knows no groups draws one card per name and answers each on its own, one prompt each. Both phones group.
 
+## Sign-in cards
+
+**`dray secret signin SERVICE URL --reason … [--code CODE | --paste]` asks the reader to sign in somewhere** (#2281), for a CLI's browser or device-code login, in place of a secret card the reader typed "done" into. It is a `secret_requested` like any other, carrying `sign_in` (`service`, `code`, `paste`; protocol v48, since an older server would draw a secret card), under a name the CLI makes of the service (GitHub reads `GITHUB_SIGNIN`), which `cancel` takes and a pasted code's file is named by.
+
+- [SignInRequest.tsx](../src/components/chat/SignInRequest.tsx) draws it from `SecretCard`: "Sign in to SERVICE" on the sign-in glyph, the reason, then one of three bodies, Yogesh's finals in Paper's Sign-in card page. A link alone: Open HOST and Done, sharing a row, each half a big enough target. A device code: the code centred in a tile, copied by a click on it or by Copy beside it, then that row. A code to paste back: two numbered steps in a tile running nearly the card's width, 4px off its sides and foot, Open on the first and the field and Send on the second.
+- Done answers `answer_secret_requests` with `done`, and the agent is told the reader says they signed in and to check it took. A pasted code goes to a one-time file like a secret's, never kept, never offered or saved in the Vault; a sign-in offers nothing saved and nothing is used without asking. Lines read "Signed in to GitHub", "Sent the Claude sign-in code" and "Declined to sign in to Vercel", `sign_in` on `secret_answered` naming the service; `signed_in` is Done's outcome.
+- A bot's task on another machine asks the same way and the card shows in the bot's chat. `BotAsk` carries `sign_in`, and Done crosses as `done` on a `secret_deliver_many` delivery, which `secret_deliver` cannot spell.
+- **Android draws the sign-in card** (#2288, [SignInCard.kt](../../android/app/src/main/java/com/yogesh/dray/ui/SignInCard.kt)) on the secret card's frame and 40dp controls, with the same three bodies and lines, Done as the secret card's light button. Its Open takes the system browser.
+- iOS and older desktops draw a sign-in as a secret card for now. Its label is the heading with the code in it ("Sign in to GitHub with code 2F14-494A"), and anything shared on a card that takes no code counts as Done, so they can still finish one; a pasted code still reaches the agent as a file.
+
 ## Saved, and used without asking
 
 - **A name already saved here** puts `saved` on the card, which then offers Use saved NAME in one click above the paste field. The agent gets the saved file's path in the same hidden prompt.

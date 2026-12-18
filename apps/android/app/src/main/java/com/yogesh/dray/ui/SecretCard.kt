@@ -41,6 +41,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -110,14 +111,14 @@ data class SecretParty(val seed: String, val bot: Bot?, val title: String, val m
 private enum class Answer { Paste, Saved, Decline }
 
 /** The card's buttons and field: one height, the item radius AskCard's rows use. */
-private val CONTROL = 40.dp
+internal val CONTROL = 40.dp
 /** The title's key sits in a small tile of its own, as Yogesh asked. */
-private val KEY_TILE = 28.dp
-private val controlShape = RoundedCornerShape(Dray.Radius.md)
+internal val KEY_TILE = 28.dp
+internal val controlShape = RoundedCornerShape(Dray.Radius.md)
 private val fieldFill = Color.White.copy(alpha = 0.08f)
 /** A grouped card's rows sit on this, 4dp in from the card's 18dp corners. */
-private val TILE_RADIUS = 14.dp
-private val tileFill = Color.White.copy(alpha = 0.04f)
+internal val TILE_RADIUS = 14.dp
+internal val secretTileFill = Color.White.copy(alpha = 0.04f)
 
 /**
  * An agent asking for a token or password with `dray secret request`. The value goes from this
@@ -411,7 +412,7 @@ fun SecretGroupCard(key: SessionKey, asks: List<SecretRequest>, asker: SecretPar
                     val out = 12.dp.roundToPx()
                     val p = m.measure(c.copy(minWidth = c.maxWidth + out * 2, maxWidth = c.maxWidth + out * 2))
                     layout(c.maxWidth, p.height) { p.place(-out, 0) }
-                }.clip(RoundedCornerShape(TILE_RADIUS)).background(tileFill),
+                }.clip(RoundedCornerShape(TILE_RADIUS)).background(secretTileFill),
             ) {
                 asks.forEachIndexed { i, ask ->
                     if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Dray.well))
@@ -578,7 +579,7 @@ private fun NewBotGlyph(tint: Color, size: Dp) {
 
 /** A 36dp × that rides its line, as the single card's Decline does. */
 @Composable
-private fun CloseTarget(label: String, enabled: Boolean, size: Dp = 36.dp, onClick: () -> Unit) {
+internal fun CloseTarget(label: String, enabled: Boolean, size: Dp = 36.dp, onClick: () -> Unit) {
     Box(
         Modifier.size(size).offset(x = 6.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = label },
@@ -587,7 +588,7 @@ private fun CloseTarget(label: String, enabled: Boolean, size: Dp = 36.dp, onCli
 }
 
 @Composable
-private fun AskerRow(party: SecretParty, decline: @Composable () -> Unit) {
+internal fun AskerRow(party: SecretParty, decline: @Composable () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         val open = LocalOpenSession.current
         Row(
@@ -713,7 +714,7 @@ private fun lifeLine(keeps: Boolean, task: SecretTask?, some: Boolean = false): 
 
 /** The card's light button. Disabled, it keeps its strength and only stops answering. */
 @Composable
-private fun FilledButton(
+internal fun FilledButton(
     label: Any,
     enabled: Boolean,
     modifier: Modifier = Modifier,
@@ -759,7 +760,7 @@ private fun MachineMark(machine: String) {
 }
 
 /** Measures whole but takes `line` of height, centred on it, so a larger target rides a text line. */
-private fun Modifier.rideLine(line: Dp) = layout { measurable, constraints ->
+internal fun Modifier.rideLine(line: Dp) = layout { measurable, constraints ->
     val p = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
     val h = line.roundToPx()
     layout(p.width, h) { p.place(0, (h - p.height) / 2) }
@@ -833,18 +834,33 @@ fun SecretItemLine(item: Item.Secret) {
     }
     val name = item.askedName ?: return
     val bot = key?.let { store.botAbove(it) }
-    SecretLine {
+    SecretLine(signIn = item.askedSignIn != null) {
         Text("Asked", style = lineStyle)
         if (bot != null) PartyChip(bot) else Text("its bot", style = lineStyle)
-        Text(nameWords("for ", name), style = lineStyle)
+        if (item.askedSignIn != null) Text("to sign in to ${item.askedSignIn}", style = lineStyle)
+        else Text(nameWords("for ", name), style = lineStyle)
     }
 }
 
-/** "Saved NAME for 24 hours", "Used saved NAME", "Declined NAME", "Sent NAME to <task>": never the value or where it went. */
+/**
+ * "Saved NAME for 24 hours", "Used saved NAME", "Declined NAME", "Sent NAME to <task>": never the
+ * value or where it went. A sign-in card's line reads by its service: "Signed in to GitHub", "Sent
+ * the Claude sign-in code", "Declined to sign in to Vercel".
+ */
 @Composable
 fun SecretAnswerLine(answer: SecretAnswer, server: String?) {
     val store = LocalStore.current
     val party = answer.task?.let { t -> server?.let { store.secretTaskParty(it, t) } }
+    val service = answer.signIn
+    if (service != null) return SecretLine(signIn = true) {
+        val said = when (answer.outcome) {
+            "declined" -> "Declined to sign in to $service" + if (party != null) " for" else ""
+            "signed_in" -> "Signed in to $service" + if (party != null) " for" else ""
+            else -> "Sent the $service sign-in code" + if (party != null) " to" else ""
+        }
+        Text(said, style = lineStyle)
+        party?.let { PartyChip(it) }
+    }
     SecretLine {
         val said = when {
             answer.outcome == "declined" -> nameWords("Declined ", answer.name, if (party != null) " for" else "")
@@ -865,11 +881,11 @@ private fun nameWords(before: String, name: String, after: String = "") = buildA
     append(after)
 }
 
-/** Opens on the card's own key, in the line's muted colour. */
+/** Opens on the card's own key, or a sign-in card's own glyph, in the line's muted colour. */
 @Composable
-private fun SecretLine(content: @Composable RowScope.() -> Unit) {
+private fun SecretLine(signIn: Boolean = false, content: @Composable RowScope.() -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(Icons.Filled.Key, null, Modifier.size(15.dp), tint = Dray.tertiary)
+        Icon(if (signIn) Icons.AutoMirrored.Filled.Login else Icons.Filled.Key, null, Modifier.size(15.dp), tint = Dray.tertiary)
         content()
     }
 }
