@@ -787,10 +787,26 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
         _ => None,
     };
     // On a sandbox `--project` may name the GitHub repo itself: the machine
-    // clones it, so no checkout here is needed to read a remote from.
-    let named_repo = match &request {
+    // clones it, so no checkout here is needed to read a remote from. A folder
+    // here by that name is still a folder.
+    let named_repo = match &mut request {
         Request::CreateSession(create) if machine == elsewhere::CLOUD || on_boat.is_some() => {
-            create.project_path.as_deref().and_then(crate::git::github_repo_named)
+            let named = create
+                .project_path
+                .as_deref()
+                .filter(|p| !Path::new(&expand_home(p)).is_dir())
+                .and_then(crate::git::github_repo_named);
+            // A session `--base` is resolved in its own checkout, which must
+            // be of the repo named, or the task would fork another repo's work.
+            if let (Some(repo), Some(base)) = (&named, &create.base) {
+                if let Some(session) = store::get_session_index_item(base).await? {
+                    if crate::git::origin(&session.project_path).await.as_deref() != Some(repo.as_str()) {
+                        bail!("session {base} is not in {repo}, so it can't be the base of a task there");
+                    }
+                    create.project_path = Some(session.project_path);
+                }
+            }
+            named
         }
         _ => None,
     };
