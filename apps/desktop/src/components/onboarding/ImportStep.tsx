@@ -12,7 +12,8 @@ import type { BotAvatar as Avatar } from "@/types/events";
 
 /// Onboarding's offer to bring in the reader's sessions from other agents
 /// (#2294), shown only where some were found: each folder on a switch, all on,
-/// with the total picked in the headline. `onDone` follows the import, or Not now.
+/// with the total picked in the headline. `onDone` follows the import with how
+/// many came in, or Not now with none.
 export function ImportStep({
   avatar,
   imports,
@@ -20,7 +21,7 @@ export function ImportStep({
 }: {
   avatar: Avatar;
   imports: ReturnType<typeof useImportSessions>;
-  onDone: () => void;
+  onDone: (imported: number) => void;
 }) {
   const { projects, picked, toggle, run, busy, error } = imports;
   const list = projects ?? [];
@@ -28,15 +29,16 @@ export function ImportStep({
   const count = sessionsIn(list, picked);
   const go = async () => {
     if (busy) return;
-    if (count === 0) return onDone();
-    if ((await run()) !== null) onDone();
+    if (count === 0) return onDone(0);
+    const imported = await run();
+    if (imported !== null) onDone(imported);
   };
   useKeys({
     ArrowUp: () => list.length && setAt((n) => wrap(n - 1, list.length)),
     ArrowDown: () => list.length && setAt((n) => wrap(n + 1, list.length)),
     " ": () => list[at] && !busy && toggle(list[at].path),
     Enter: () => void go(),
-    Escape: () => !busy && onDone(),
+    Escape: () => !busy && onDone(0),
   });
 
   return (
@@ -91,7 +93,7 @@ export function ImportStep({
           busy
             ? { caps: ["↵"], label: "Importing" }
             : { caps: ["↵"], label: count ? "Import" : "Done", onClick: () => void go() },
-          { caps: ["esc"], label: "Not now", bright: true, onClick: () => !busy && onDone() },
+          { caps: ["esc"], label: "Not now", bright: true, onClick: () => !busy && onDone(0) },
         ]}
       />
       {busy && (

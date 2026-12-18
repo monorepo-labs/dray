@@ -245,9 +245,12 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
           <ImportStep
             avatar={avatar}
             imports={imports}
-            onDone={() => {
+            onDone={(imported) => {
               trackOnboarding("import", "done");
-              setStep("task");
+              // Imported work is the first thing to carry on, so the bot's chat
+              // opens on it rather than asking what to start.
+              if (imported > 0) started(null);
+              else setStep("task");
             }}
           />
         )}

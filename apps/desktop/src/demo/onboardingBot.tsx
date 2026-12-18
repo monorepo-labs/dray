@@ -8,6 +8,8 @@
 // `&hue=<deg>` gives the bot a bare hue in no palette slot, as `dray bot new`
 // can. `?step=import` opens on the import offer (#2294), whose scan finds
 // sessions in three folders; `&imports=0` finds none, which skips the page.
+// An import that brings one in ends the flow (`onStart` in the log) with no
+// first-task page; Not now goes on to it.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import React, { useState } from "react";
