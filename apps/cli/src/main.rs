@@ -310,7 +310,9 @@ struct New {
 
     /// Repo to run in. Defaults to the calling session's project, or the git
     /// repo of the current directory. With --no-worktree, any folder; `~` is
-    /// the home folder of the machine that runs it.
+    /// the home folder of the machine that runs it. With --machine boat (or
+    /// another sandbox), also a GitHub repo: owner/repo or its URL, with no
+    /// checkout needed here.
     #[arg(long)]
     project: Option<PathBuf>,
 

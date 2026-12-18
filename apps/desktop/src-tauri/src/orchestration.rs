@@ -786,7 +786,18 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
         Request::CreateSession(create) => create.harness.clone(),
         _ => None,
     };
+    // On a sandbox `--project` may name the GitHub repo itself: the machine
+    // clones it, so no checkout here is needed to read a remote from.
+    let named_repo = match &request {
+        Request::CreateSession(create) if machine == elsewhere::CLOUD || on_boat.is_some() => {
+            create.project_path.as_deref().and_then(crate::git::github_repo_named)
+        }
+        _ => None,
+    };
     let mut forward = elsewhere::prepare(request).await?;
+    if named_repo.is_some() {
+        forward.origin = named_repo;
+    }
     // Named, so the answer the bot's server keeps for it is collected here
     // (#1463). With no sender the far side refuses it, as a local ask is.
     if asks_bot.is_some() && forward.sender.is_some() {
@@ -1044,7 +1055,7 @@ pub(crate) mod elsewhere {
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
-            .ok_or_else(|| anyhow!("Cloud runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+            .ok_or_else(|| anyhow!("Cloud runs projects on GitHub — pass --project owner/repo, or a checkout with a GitHub remote"))?;
         let id = match crate::serve::host_call("start_cloud_machine", json!({ "repo": slug, "size": size })).await {
             Some(Ok(id)) => id.as_str().unwrap_or_default().to_string(),
             Some(Err(e)) => bail!("couldn't start a cloud machine: {}", e.as_str().unwrap_or(&e.to_string())),
@@ -1075,7 +1086,7 @@ pub(crate) mod elsewhere {
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
-            .ok_or_else(|| anyhow!("{label} runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+            .ok_or_else(|| anyhow!("{label} runs projects on GitHub — pass --project owner/repo, or a checkout with a GitHub remote"))?;
         let p = crate::byo_boat::held_account(p).await;
         let id = Box::pin(crate::byo_boat::start_sized_machine(slug.to_string(), p, size))
             .await
