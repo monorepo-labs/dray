@@ -2281,7 +2281,12 @@ async fn attach_for_bot_elsewhere(id: &str, bot_name: &str, chat: &SessionIndexI
     if bots::bot_holding(&item.cwd).await.is_some() {
         bail!("session {id} is a bot's own chat, not a task");
     }
-    if bots::in_bot_tree(&item).await {
+    // A task already reporting to a bot elsewhere is handed back as asked:
+    // the bot's server lost track of it (#2278), and a detach first would
+    // throw away the reports it kept meanwhile. A bot's task here, or a
+    // sub-task of a far one, still refuses.
+    let owed = crate::remote_reports::owed(id).await;
+    if bots::bot_chat_of(&item).await.is_some() || (!owed && bots::in_bot_tree(&item).await) {
         bail!("session {id} is already a bot's task — detach it first");
     }
     if item.archived {

@@ -1181,7 +1181,11 @@ function initials(name: string): string {
 
 type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; done: number; total: number };
 
-/// Experiments in the Mac island, each off until turned on. They are the
+/// The voice's size on disk before the island has said: a Mac's carries the
+/// Python it runs in, where Linux and Windows link the engine.
+const VOICE_DISK = IS_MAC ? 118e6 : 73e6;
+
+/// Experiments in the island, each off until turned on. They are the
 /// island's own preferences, written as Island's rows are, and its voice model
 /// is fetched from here, since the island never downloads on its own.
 function LabsSettings() {
@@ -1225,7 +1229,8 @@ function LabsSettings() {
   const sample = useRef<HTMLAudioElement | null>(null);
   const playSample = (id: string) => {
     sample.current?.pause();
-    sample.current = new Audio(`/voice-phonon-${id}.m4a`);
+    // WebKitGTK plays AAC only where gst-libav is installed, and Opus always.
+    sample.current = new Audio(`/voice-phonon-${id}.${IS_LINUX ? "ogg" : "m4a"}`);
     void sample.current.play().catch(() => {});
   };
 
@@ -1233,7 +1238,7 @@ function LabsSettings() {
     <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl">
       <LabCard
         label="Voice replies"
-        about="Hear bot replies read aloud when they finish. Takes 118 MB of disk, and 280 MB of memory while on"
+        about={`Hear bot replies read aloud when they finish. Takes ${size(model?.total ?? VOICE_DISK)} of disk, and ${IS_MAC ? "280" : "230"} MB of memory while on`}
         picture={<VoicePicture />}
         status={model && <VoiceDownload model={model} />}
         extra={
@@ -1422,12 +1427,13 @@ function VoicePicture() {
   );
 }
 
-/// A Mac's screen, menu bar and all, with a bot's replies stacked beside its face up in the corner.
+/// A screen, menu bar and all, with a bot's replies stacked beside its face up in the corner.
 function BubblesPicture() {
   return (
     <div className="relative h-32 overflow-hidden rounded-lg bg-[radial-gradient(120%_90%_at_20%_110%,#f59e0b_0%,#db2777_35%,#4c1d95_70%,#1e1b4b_100%)]">
       <div className="flex h-3 items-center gap-1.5 bg-white/25 px-2 backdrop-blur">
-        <span className="text-[8px] leading-none text-white"></span>
+        {/* Apple's mark is a private-use glyph, a box in any font but Apple's. */}
+        {IS_MAC && <span className="text-[8px] leading-none text-white"></span>}
         {["w-3", "w-2", "w-2", "w-3"].map((w, i) => (
           <span key={i} className={cn("h-1 rounded-full bg-white/70", w)} />
         ))}
@@ -1561,11 +1567,9 @@ function IslandSettings() {
             />
           </SettingRow>
         )}
-        {IS_MAC && (
-          <SettingRow id={holdId} icon={<MicrophoneIcon />} label="Hold to talk, release to send">
-            <Switch id={holdId} checked={prefs["island.hold"] === "on"} onCheckedChange={(next) => save("island.hold", next ? "on" : "off")} />
-          </SettingRow>
-        )}
+        <SettingRow id={holdId} icon={<MicrophoneIcon />} label="Hold to talk, release to send">
+          <Switch id={holdId} checked={prefs["island.hold"] === "on"} onCheckedChange={(next) => save("island.hold", next ? "on" : "off")} />
+        </SettingRow>
         {IS_MAC && (
           <CaptureKeyRow
             value={prefs["island.captureKey"]}
