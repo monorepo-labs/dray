@@ -232,6 +232,7 @@ fn fresh_key() -> Key {
     key
 }
 
+/// What keeps this home's vault key, settled at start.
 pub fn keeper() -> Keeper {
     KEEPER.lock().unwrap().unwrap_or_else(default_keeper)
 }
@@ -255,6 +256,7 @@ pub async fn vault_status() -> Result<VaultStatus, crate::Fail> {
     Ok(status())
 }
 
+/// Whether the key is in hand: false is a locked vault, or one with no passphrase yet.
 pub fn is_open() -> bool {
     KEY.lock().unwrap().is_some()
 }
@@ -313,6 +315,7 @@ fn stretch(passphrase: &str, salt: &[u8], memory_kib: u32, passes: u32) -> Resul
     Ok(out)
 }
 
+/// The keeper as a sentence names it, like "Keychain".
 pub fn keeper_name(keeper: Keeper) -> &'static str {
     match keeper {
         Keeper::Keychain => "Keychain",
@@ -491,6 +494,7 @@ mod keystore {
         base64::Engine::encode(&super::b64(), key)
     }
 
+    /// The key `keeper` holds for this home, none where it holds none yet.
     pub async fn load(keeper: Keeper) -> Result<Option<Key>> {
         let account = account().await?;
         match keeper {
@@ -551,6 +555,7 @@ mod keystore {
         ASKING.load(Ordering::SeqCst)
     }
 
+    /// Hands `key` to `keeper` for this home.
     pub async fn store(keeper: Keeper, key: &Key) -> Result<()> {
         let account = account().await?;
         let text = encode(key);
@@ -585,6 +590,7 @@ mod keystore {
         /// errSecItemNotFound.
         const NOT_FOUND: i32 = -25300;
 
+        /// The key's text in this OS's keystore, none where it has no item.
         pub fn read(keeper: Keeper, account: &str) -> Result<Option<String>> {
             if keeper != Keeper::Keychain {
                 bail!("{keeper:?} is not on a Mac");
@@ -596,6 +602,7 @@ mod keystore {
             }
         }
 
+        /// Stores the key's text in this OS's keystore, replacing any.
         pub fn write(keeper: Keeper, account: &str, text: &str) -> Result<()> {
             if keeper != Keeper::Keychain {
                 bail!("{keeper:?} is not on a Mac");
@@ -617,6 +624,7 @@ mod keystore {
             format!("{}:{account}", super::SERVICE).encode_utf16().chain(Some(0)).collect()
         }
 
+        /// The key's text in this OS's keystore, none where it has no item.
         pub fn read(keeper: Keeper, account: &str) -> Result<Option<String>> {
             if keeper != Keeper::CredentialManager {
                 bail!("{keeper:?} is not on Windows");
@@ -643,6 +651,7 @@ mod keystore {
             Ok(Some(String::from_utf8(text)?))
         }
 
+        /// Stores the key's text in this OS's keystore, replacing any.
         pub fn write(keeper: Keeper, account: &str, text: &str) -> Result<()> {
             if keeper != Keeper::CredentialManager {
                 bail!("{keeper:?} is not on Windows");
@@ -682,6 +691,7 @@ mod keystore {
             tokio::runtime::Handle::current().block_on(work)
         }
 
+        /// The key's text in this OS's keystore, none where it has no item.
         pub fn read(keeper: Keeper, account: &str) -> Result<Option<String>> {
             if keeper != Keeper::SecretService {
                 bail!("{keeper:?} is not on Linux");
@@ -695,6 +705,7 @@ mod keystore {
             })
         }
 
+        /// Stores the key's text in this OS's keystore, replacing any.
         pub fn write(keeper: Keeper, account: &str, text: &str) -> Result<()> {
             if keeper != Keeper::SecretService {
                 bail!("{keeper:?} is not on Linux");
@@ -716,10 +727,12 @@ mod keystore {
         use super::super::Keeper;
         use anyhow::{bail, Result};
 
+        /// No OS keystore in this build.
         pub fn read(keeper: Keeper, _account: &str) -> Result<Option<String>> {
             bail!("{keeper:?} is not built into this server")
         }
 
+        /// No OS keystore in this build.
         pub fn write(keeper: Keeper, _account: &str, _text: &str) -> Result<()> {
             bail!("{keeper:?} is not built into this server")
         }
