@@ -5,6 +5,11 @@ const CLAUDE: &str = include_str!("fixtures/claude.jsonl");
 const CODEX: &str = include_str!("fixtures/codex.jsonl");
 const PI: &str = include_str!("fixtures/pi.jsonl");
 const OMP: &str = include_str!("fixtures/omp.jsonl");
+/// fx 0.0.18 through `fx ask`: tools, a failing command, a cut 16 KiB result,
+/// a Stop mid-command, and a turn on a model that does not exist.
+const FX: &str = include_str!("fixtures/fx.jsonl");
+/// fx 0.0.18 over ACP at effort low, its reasoning in the clear.
+const FX_ACP: &str = include_str!("fixtures/fx_acp.jsonl");
 
 /// A folder of its own under the temp dir, removed on drop.
 struct Scratch(PathBuf);
@@ -281,4 +286,75 @@ fn a_prompt_dray_sent_loses_the_device_tag_it_was_given() {
     assert_eq!(without_device_tag("What file?\n\n[sent from Linux app]"), "What file?");
     assert_eq!(without_device_tag("hi\n[sent from iPhone, 14:32]"), "hi");
     assert_eq!(without_device_tag("see [sent from x] here"), "see [sent from x] here");
+}
+
+#[test]
+fn an_fx_session_reads_each_ended_turn_with_its_calls_and_title() {
+    let s = Scratch::new();
+    let c = fx::convert(&s.write("S/log.jsonl", FX)).unwrap();
+    assert_eq!(
+        c.first_prompt.as_deref(),
+        Some("Read README.md, then create hello.txt containing the word hello, then run 'wc -l README.md'. Reply in one short sentence.")
+    );
+    assert_eq!(c.title.as_deref(), Some("Create hello.txt and count README lines"));
+    assert_eq!(kinds(&c).iter().filter(|k| **k == "user").count(), 6);
+    let names: Vec<_> = calls(&c).iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+    assert_eq!(names[..3], [("read_file".into(), ToolType::FileRead), ("write_file".into(), ToolType::FileEdit), ("shell".into(), ToolType::Shell)]);
+    let wc = c.events.iter().find_map(|(_, p)| match p {
+        P::ToolCallStarted { input, .. } if input["command"] == "wc -l README.md" => Some(input),
+        _ => None,
+    });
+    assert!(wc.is_some_and(|i| i.get("action").is_none()), "a shell row takes the live mapper's input");
+    let failed = c.events.iter().any(|(_, p)| matches!(p, P::ToolCallCompleted { result, .. } if result.exit_code == Some(1) && result.is_error));
+    assert!(failed, "`false` reads as failed");
+
+    let ends: Vec<_> = c
+        .events
+        .iter()
+        .filter_map(|(_, p)| match p {
+            P::TurnCompleted { status, .. } => Some(*status),
+            _ => None,
+        })
+        .collect();
+    use TurnStatus::{Error as E, Success as S};
+    assert_eq!(ends, [S, S, S, S, S, E], "Stop is no failure; a model call that failed is");
+    let texts: Vec<_> = c.events.iter().filter_map(|(_, p)| match p { P::AssistantText { text, .. } => Some(text.as_str()), _ => None }).collect();
+    assert!(texts.contains(&"I’ll run `sleep 20` and then confirm when it finishes."), "a stopped reply keeps what it said");
+    assert_eq!(c.model.as_deref(), Some("openai/gpt-5.4-nano"), "the model a call answered on, not the one that failed");
+    assert_eq!(c.effort, None, "`auto` is no rung");
+}
+
+#[test]
+fn an_fx_result_reads_whole_from_its_blob() {
+    let s = Scratch::new();
+    let path = s.write("S/log.jsonl", FX);
+    let blob = "6634973027c2ebac84e3e3c8cd32903ba5fb2ba29277733fea044864583258bf";
+    let whole: String = (1..=3000).map(|n| format!("{n}\n")).collect();
+    s.write(&format!("S/blobs/{blob}"), &serde_json::json!({"state": "completed", "exit_code": 0, "output_delta": whole}).to_string());
+    let c = fx::convert(&path).unwrap();
+    assert!(c.events.iter().any(|(_, p)| matches!(p, P::ToolCallCompleted { result, .. } if result.text.ends_with("2999\n3000\n"))));
+}
+
+#[test]
+fn an_fx_session_carries_its_model_effort_and_reasoning() {
+    let s = Scratch::new();
+    let c = fx::convert(&s.write("S/log.jsonl", FX_ACP)).unwrap();
+    assert_eq!(c.model.as_deref(), Some("openai/gpt-5.4-nano"));
+    assert_eq!(c.effort, Some(crate::models::Effort::Low));
+    assert!(!c.fast);
+    assert_eq!(kinds(&c)[..3], ["user", "reasoning", "text"]);
+    assert_answered(&c);
+    assert_eq!(model_for(Harness::Fx, c.model.as_deref()).as_str(), "openai/gpt-5.4-nano");
+}
+
+#[test]
+fn an_fx_scan_finds_root_sessions_alone() {
+    let s = Scratch::new();
+    s.write("fx/SLTQQDlDj4C3/log.jsonl", FX);
+    s.write("fx/index.jsonl", r#"{"op":"put","id":"SLTQQDlDj4C3","crc":"00"}"#);
+    let child = FX_ACP.replacen(r#""role":"root""#, r#""role":"subagent""#, 1);
+    s.write("fx/child/log.jsonl", &child);
+    let found = fx::scan(&s.0.join("fx"));
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].id.as_str(), found[0].cwd.as_str()), ("SLTQQDlDj4C3", "/home/user/fxprobe/fix"));
 }

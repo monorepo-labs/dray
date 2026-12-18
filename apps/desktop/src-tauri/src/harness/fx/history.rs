@@ -90,7 +90,9 @@ fn history_events(session_id: &str, detail: &Value) -> Vec<AgentEvent> {
                     .flatten()
                     .find(|r| r["tool_call_id"].as_str() == Some(id.as_str()));
                 if let Some(result) = result {
-                    push(AgentEventPayload::ToolCallCompleted { call_id: id, result: tool_result(kind, result) });
+                    let output = result["output"].as_str().or(result["preview"].as_str()).unwrap_or_default();
+                    let failed = result["status"].as_str().is_some_and(|s| s != "success");
+                    push(AgentEventPayload::ToolCallCompleted { call_id: id, result: saved_result(kind, output, failed) });
                 }
             }
         }
@@ -103,7 +105,7 @@ fn history_events(session_id: &str, detail: &Value) -> Vec<AgentEvent> {
 
 /// The ACP kind fx gives each of its tools on the live wire, which the saved
 /// history leaves out. Read off the captures; an unknown name is `Other`.
-fn kind_of(name: &str) -> ToolKind {
+pub(crate) fn kind_of(name: &str) -> ToolKind {
     match name {
         "shell" => ToolKind::Execute,
         "read_file" | "glob_files" => ToolKind::Read,
@@ -115,8 +117,7 @@ fn kind_of(name: &str) -> ToolKind {
 }
 
 /// A saved result. A shell's is fx's own envelope with the output inside it.
-fn tool_result(kind: ToolKind, result: &Value) -> ToolResult {
-    let output = result["output"].as_str().or(result["preview"].as_str()).unwrap_or_default();
+pub(crate) fn saved_result(kind: ToolKind, output: &str, failed: bool) -> ToolResult {
     let shell: Option<Value> = (kind == ToolKind::Execute).then(|| serde_json::from_str(output).ok()).flatten();
     let text = shell
         .as_ref()
@@ -125,7 +126,7 @@ fn tool_result(kind: ToolKind, result: &Value) -> ToolResult {
         .to_string();
     ToolResult {
         text,
-        is_error: result["status"].as_str().is_some_and(|s| s != "success"),
+        is_error: failed,
         structured: None,
         exit_code: shell.as_ref().and_then(|s| s["exit_code"].as_i64()).map(|c| c as i32),
         duration_ms: shell.as_ref().and_then(|s| s["duration_ms"].as_u64()),

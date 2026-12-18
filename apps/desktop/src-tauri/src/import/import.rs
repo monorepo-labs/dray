@@ -1,23 +1,25 @@
-//! Brings sessions the reader ran in Claude Code, Codex, pi and omp into Dray
-//! (#2294), so they carry on here.
+//! Brings sessions the reader ran in Claude Code, Codex, pi, omp and fx into
+//! Dray (#2294, #2322), so they carry on here.
 //!
 //! An import is an ordinary session: its log is the native transcript mapped
 //! onto Dray's events, and its index row points at the agent's own session, so
 //! the next send resumes it — `claude --resume`, Codex `thread/resume`, pi's
-//! `--session <file>`, omp's `--session-id`. The Dray id *is* the native
-//! id, which is what makes a second import a no-op: an id already on the
+//! `--session <file>`, omp's `--session-id`, fx's `session/resume`. The Dray
+//! id *is* the native id where the native id is a UUID, and fx's rides
+//! `threadId`; either way a second import is a no-op: an id already on the
 //! index, or already some session's `claudeId`/`threadId`, is never offered.
 
 mod carry;
 mod claude;
 mod codex;
+mod fx;
 mod pi;
 
 pub use carry::{import_pack, import_read, import_receive, import_unpack, ImportPack};
 
 use crate::events::{now_rfc3339, AgentEvent, AgentEventPayload, ToolResult, TurnStatus};
 use crate::harness::Harness;
-use crate::models::ModelId;
+use crate::models::{Effort, ModelId};
 use crate::projects::Project;
 use crate::store::SessionIndexItem;
 use crate::Fail;
@@ -54,6 +56,9 @@ pub(crate) struct Converted {
     pub first_prompt: Option<String>,
     pub created: Option<String>,
     pub model: Option<String>,
+    /// Where the transcript records one: fx's alone so far.
+    pub effort: Option<Effort>,
+    pub fast: bool,
     pub branch: Option<String>,
 }
 
@@ -201,6 +206,7 @@ pub(crate) struct Roots {
     pub codex: PathBuf,
     pub pi: PathBuf,
     pub omp: PathBuf,
+    pub fx: PathBuf,
 }
 
 impl Roots {
@@ -213,6 +219,7 @@ impl Roots {
             codex: env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")).join("sessions"),
             pi: env("PI_CODING_AGENT_SESSION_DIR").unwrap_or_else(|| pi_agent.join("sessions")),
             omp: home.join(".omp").join("agent").join("sessions"),
+            fx: home.join(".fx").join("sessions").join("v2"),
         })
     }
 }
@@ -226,6 +233,7 @@ fn scan_all(roots: &Roots, known: &Known) -> Vec<Found> {
     found.extend(pi::scan(&roots.pi, Harness::Pi));
     // Dray's own omp sessions live in its own folder, never here.
     found.extend(pi::scan(&roots.omp, Harness::Omp));
+    found.extend(fx::scan(&roots.fx));
     found.retain(|f| !known.dray.contains(&f.id));
     found.sort_by(|a, b| b.modified.cmp(&a.modified));
     found
@@ -235,6 +243,7 @@ fn convert(found: &Found) -> Result<Converted> {
     match found.harness {
         Harness::ClaudeCode => claude::convert(&found.path),
         Harness::Codex => codex::convert(&found.path),
+        Harness::Fx => fx::convert(&found.path),
         harness => pi::convert(&found.path, harness),
     }
 }
@@ -416,7 +425,8 @@ async fn pick(projects: Vec<String>, roots: Roots, known: Known) -> Result<Vec<P
 /// `carried` sessions came from another machine, where Dray may hold the same
 /// session under its native id, so here each takes an id of its own: the app
 /// routes a session by its id, and two machines answering to one sent every
-/// message to whichever it noted first.
+/// message to whichever it noted first. An fx session always does, since fx's
+/// ids are no UUIDs and parts of the app read a UUID as a session's id.
 async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, sink: &crate::sink::Sink) -> Result<ImportResult> {
     // Newest first on screen: each is stamped a second older than the one
     // before, all of it now, so none reads as set aside for its age.
@@ -441,7 +451,8 @@ async fn import_found(picked: Vec<Picked>, missing: Vec<String>, carried: bool, 
             continue;
         }
         let modified = (now - chrono::Duration::seconds(rank as i64)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let dray_id = if carried { uuid::Uuid::now_v7().to_string() } else { found.id.clone() };
+        let dray_id =
+            if carried || found.harness == Harness::Fx { uuid::Uuid::now_v7().to_string() } else { found.id.clone() };
         match write_one(&found, &dray_id, &converted, &project, modified).await {
             Ok(item) => {
                 if !projects_seen.contains(&project) {
@@ -506,9 +517,9 @@ async fn write_one(
         converted.branch.as_deref(),
         converted.first_prompt.as_deref().unwrap_or_default(),
         model,
-        None,
+        converted.effort,
         Default::default(),
-        false,
+        converted.fast,
         None,
     );
     if let Some(title) = converted.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
@@ -596,8 +607,9 @@ fn model_for(harness: Harness, native: Option<&str>) -> ModelId {
         Harness::Codex => crate::models::id_for_arg(native, harness)
             .or_else(|| crate::models::find_model(&ModelId::new(native)).map(|_| ModelId::new(native)))
             .unwrap_or_else(fallback),
-        // pi and omp record `provider/model`, the spelling their `--model` takes.
-        Harness::Pi | Harness::Omp => ModelId::new(native),
+        // pi and omp record `provider/model`, the spelling their `--model` takes,
+        // and fx records the id its own model list carries.
+        Harness::Pi | Harness::Omp | Harness::Fx => ModelId::new(native),
         _ => fallback(),
     }
 }

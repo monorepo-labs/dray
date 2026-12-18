@@ -71,6 +71,7 @@ enum Agent {
     Codex,
     Pi,
     Omp,
+    Fx,
 }
 
 impl Agent {
@@ -79,6 +80,7 @@ impl Agent {
             Harness::ClaudeCode => Self::Claude,
             Harness::Codex => Self::Codex,
             Harness::Pi => Self::Pi,
+            Harness::Fx => Self::Fx,
             _ => Self::Omp,
         }
     }
@@ -89,6 +91,7 @@ impl Agent {
             Self::Codex => &roots.codex,
             Self::Pi => &roots.pi,
             Self::Omp => &roots.omp,
+            Self::Fx => &roots.fx,
         }
     }
 }
@@ -125,6 +128,12 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
         if agent == Agent::Claude && folder.is_dir() {
             let stem = rel.trim_end_matches(".jsonl");
             list.extend(crate::archive::walk(&folder)?.into_iter().map(|f| format!("{stem}/{f}")));
+        }
+        // fx's log sits in the session's own folder with its stored results.
+        // Its `lock` names the process holding it, so it stays behind.
+        if let (Agent::Fx, Some(dir), Some((id, _))) = (agent, found.path.parent(), rel.split_once('/')) {
+            let rest = crate::archive::walk(dir)?.into_iter().filter(|f| f != "log.jsonl" && f != "lock");
+            list.extend(rest.map(|f| format!("{id}/{f}")));
         }
         let index = manifest.sessions.len();
         files.extend(list.iter().map(|f| (format!("{index}/{f}"), root.join(f))));
@@ -265,6 +274,7 @@ async fn place_all(manifest: Manifest, staging: &Path, sink: &crate::sink::Sink)
             Agent::Codex => Harness::Codex,
             Agent::Pi => Harness::Pi,
             Agent::Omp => Harness::Omp,
+            Agent::Fx => Harness::Fx,
         };
         let cwd = Some(Path::new(project).join(&s.within)).filter(|p| !s.within.is_empty() && p.is_dir()).unwrap_or_else(|| PathBuf::from(project));
         let cwd = cwd.to_string_lossy().into_owned();
@@ -329,14 +339,23 @@ fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) 
             std::fs::create_dir_all(dir)?;
         }
         let from = staging.join(index.to_string()).join(rel);
-        if rel.ends_with(".jsonl") {
+        // Every fx line ends in a crc over the rest, and fx refuses to load a
+        // session with one wrong. It runs a resumed session in the cwd it is
+        // handed, whatever its log names, so the log moves byte for byte.
+        if rel.ends_with(".jsonl") && s.agent != Agent::Fx {
             std::fs::write(&dest, moved(&std::fs::read_to_string(&from)?, &s.cwd, cwd))?;
         } else {
             std::fs::copy(&from, &dest)?;
         }
         transcript.get_or_insert(dest);
     }
-    transcript.context("the pack holds no transcript")
+    let transcript = transcript.context("the pack holds no transcript")?;
+    // fx opens a session's `lock` without making it, and answers "Session
+    // could not be loaded" where it is missing.
+    if s.agent == Agent::Fx {
+        std::fs::File::create(transcript.with_file_name("lock"))?;
+    }
+    Ok(transcript)
 }
 
 /// `body` with every line's `cwd` (and Codex's `payload.cwd`) that read `from`
@@ -457,6 +476,32 @@ mod tests {
         assert_eq!(landing(&p, &attached).as_deref(), Some("/srv/code/pn"));
         assert_eq!(landing(&p, &attached[..1]).as_deref(), Some("/srv/pennant"));
         assert_eq!(landing(&p, &[]), None);
+    }
+
+    #[test]
+    fn an_fx_session_lands_byte_for_byte_with_a_lock() {
+        let root = std::env::temp_dir().join(format!("dray-carry-{}", uuid::Uuid::now_v7().simple()));
+        let (staging, store) = (root.join("staging"), root.join("v2"));
+        let log = "{\"v\":1,\"seq\":1,\"kind\":\"session_created\",\"id\":\"T1\",\"workspace\":\"/a/p\",\"crc\":\"00\"}\n";
+        std::fs::create_dir_all(staging.join("0/T1/blobs")).unwrap();
+        std::fs::write(staging.join("0/T1/log.jsonl"), log).unwrap();
+        std::fs::write(staging.join("0/T1/blobs/ab"), "blob").unwrap();
+        let s = PackedSession {
+            agent: Agent::Fx,
+            id: "T1".into(),
+            project: "/a/p".into(),
+            cwd: "/a/p".into(),
+            within: String::new(),
+            modified: 0,
+            files: vec!["T1/log.jsonl".into(), "T1/blobs/ab".into()],
+        };
+        let transcript = put(&s, 0, &staging, &store, "/b/q").unwrap();
+        assert_eq!(transcript, store.join("T1/log.jsonl"));
+        assert_eq!(std::fs::read_to_string(&transcript).unwrap(), log, "a rewritten line fails its crc");
+        assert!(store.join("T1/lock").is_file());
+        assert_eq!(std::fs::read_to_string(store.join("T1/blobs/ab")).unwrap(), "blob");
+        assert!(put(&s, 0, &staging, &store, "/b/q").is_err(), "a session already here stays");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
