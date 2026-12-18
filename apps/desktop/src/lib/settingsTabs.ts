@@ -6,6 +6,7 @@ export const ALL_SETTINGS_TABS = [
   "servers",
   "sandboxes",
   "projects",
+  "import",
   "accounts",
   "cloud",
   "secrets",

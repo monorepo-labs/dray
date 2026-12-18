@@ -17,6 +17,9 @@ export type LiveState = {
   /// Open secret cards. Logged, so already in the transcript: these only say
   /// who is waiting. Absent from a server that predates them.
   secrets?: AgentEvent[];
+  /// Set by the app on This Mac's frame re-emitted from a `live_state` call's
+  /// reply, never by a server.
+  reply?: boolean;
 };
 
 /// The logged events a client missed: everything in `fetched` (a log tail, in

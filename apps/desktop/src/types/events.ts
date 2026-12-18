@@ -1409,12 +1409,29 @@ export type Fix = { "kind": "copy", command: string, } | { "kind": "trust_host",
  */
 export type FixAsk = { sessionId: string, pr: number, status: string, at: number, };
 
+export type ImportCount = { harness: Harness, count: number, };
+
 /**
- * Whether this machine's own `gh` can reach a repository, which is what
- * cloning it here needs. Never an error: the composer reads each answer as a
- * line under it, and `Unknown` sends anyway, leaving the clone to say why.
+ * One project the reader can bring sessions in from.
  */
-export type RepoAccess = { "kind": "ok" } | { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_access" } | { "kind": "unknown", detail: string, };
+export type ImportProject = { path: string, name: string, 
+/**
+ * Already a project in Dray.
+ */
+attached: boolean, agents: Array<ImportCount>, };
+
+/**
+ * What [`import_sessions`] answers.
+ */
+export type ImportResult = { imported: number, 
+/**
+ * The project list after any were added.
+ */
+projects: Array<Project>, 
+/**
+ * Projects from another machine with no folder here to land in.
+ */
+missing: Array<string>, };
 
 /**
  * A repository the signed-in `gh` user can reach.
@@ -2688,6 +2705,13 @@ taskId?: string,
  */
 need?: string, };
 
+/**
+ * Whether this machine's own `gh` can reach a repository, which is what
+ * cloning it here needs. Never an error: the composer reads each answer as a
+ * line under it, and `Unknown` sends anyway, leaving the clone to say why.
+ */
+export type RepoAccess = { "kind": "ok" } | { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_access" } | { "kind": "unknown", detail: string, };
+
 export type ReviewerState = "requested" | "approved" | "changes_requested" | "commented";
 
 export type Routine = { id: string, botId: string, name: string, prompt: string, schedule: Schedule, check?: string, paused: boolean, created: string, 
@@ -2860,11 +2884,11 @@ transcription: boolean,
 /**
  * An update landed on the server and it restarts onto it once idle.
  */
-restarting: boolean,
+restarting: boolean, 
 /**
  * The server opens a second terminal on it rather than joining the first.
  */
-terminalTabs: boolean,
+terminalTabs: boolean, 
 /**
  * Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
  */
@@ -3379,7 +3403,7 @@ export type SignInState = "working" | "waiting" | "checking" | "done" | "failed"
 /**
  * What the home sandbox is signed in to, as each sign-in last finished there.
  */
-export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null, 
+export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, omp: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null, 
 /**
  * The agents beyond Claude, Codex and GitHub the reader added, by
  * [`login.sh`]'s name for each, in the order added. Each is on the

@@ -51,6 +51,7 @@ enum Agent {
     Grok,
     Fx,
     Pi,
+    Omp,
     OpenCode,
     Antigravity,
 }
@@ -64,6 +65,7 @@ impl Agent {
             "grok" => Agent::Grok,
             "fx" => Agent::Fx,
             "pi" => Agent::Pi,
+            "omp" => Agent::Omp,
             "opencode" => Agent::OpenCode,
             "antigravity" => Agent::Antigravity,
             other => bail!("{other} has no sign-in here."),
@@ -79,6 +81,7 @@ impl Agent {
             Agent::Grok => Harness::Grok,
             Agent::Fx => Harness::Fx,
             Agent::Pi => Harness::Pi,
+            Agent::Omp => Harness::Omp,
             Agent::OpenCode => Harness::OpenCode,
             Agent::Antigravity => Harness::Antigravity,
         })
@@ -104,6 +107,8 @@ impl Agent {
             Agent::Fx => &["login", "vercel"],
             // A ChatGPT subscription by device code, the one way in both take headless.
             Agent::Pi => &["auth", "login", "openai-codex", "--no-browser"],
+            // The same subscription by omp's own device flow.
+            Agent::Omp => &["login", "openai-codex-device"],
             Agent::OpenCode => &["auth", "login", "openai", "--method", "chatgpt-headless"],
             // No login subcommand: bare, agy asks how to sign in first.
             Agent::Antigravity => &[],
@@ -114,7 +119,7 @@ impl Agent {
     fn is_its_link(self, url: &str) -> bool {
         match self {
             Agent::Claude => url.contains("oauth/authorize?"),
-            Agent::Codex | Agent::Pi | Agent::OpenCode => url.starts_with("https://auth.openai.com/"),
+            Agent::Codex | Agent::Pi | Agent::Omp | Agent::OpenCode => url.starts_with("https://auth.openai.com/"),
             Agent::Gh => url.starts_with("https://github.com/login/device"),
             Agent::Grok => url.starts_with("https://accounts.x.ai/"),
             Agent::Fx => url.starts_with("https://vercel.com/oauth/device"),
@@ -478,6 +483,14 @@ fn wait_blocking() -> Result<bool> {
 fn signed_in(agent: Agent) {
     if agent == Agent::Gh {
         crate::issues::github::forget_account();
+    }
+    #[cfg(target_os = "linux")]
+    if agent == Agent::Omp {
+        tokio::runtime::Handle::current().spawn(async {
+            if let Ok(home) = crate::store::get_home_app_dir().await {
+                crate::cloud_machine::keep_keyring(&home).await;
+            }
+        });
     }
 }
 

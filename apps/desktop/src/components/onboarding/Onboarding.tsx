@@ -9,6 +9,7 @@ import { useAgentAccounts } from "@/hooks/useAgentAccounts";
 import { readComposerPrefs } from "@/hooks/useComposerPrefs";
 import { useQuitAtOnce } from "@/hooks/useQuitAtOnce";
 import { trackOnboarding } from "@/lib/analytics";
+import { useImportSessions } from "@/lib/importSessions";
 import { DEFAULT_AVATAR } from "@/lib/botAvatar";
 import { defaultModelFor, FX_PROVIDERS, rememberedModel, UNSET_MODEL, usableModel } from "@/lib/model";
 import { readerName } from "@/lib/readerName";
@@ -19,6 +20,7 @@ import type { Account, BotAvatar as Avatar, Bot, DrayAccountState, Harness, Inte
 
 import { ColourStep, FaceStep, type HarnessChoice, HarnessStep, NameStep } from "./BotSteps";
 import { FirstTask, type Repo } from "./FirstTask";
+import { ImportStep } from "./ImportStep";
 import MuteButton from "./MuteButton";
 import Welcome, { MUSIC_UP_AT } from "./Welcome";
 import { type AgentSetup, AgentMethodDialog, type GithubSetup, type SetupState, useAgentSetup, useGithubSetup } from "./agents";
@@ -145,7 +147,7 @@ export function SetupFlow({ onDone }: { onDone: () => void }) {
   );
 }
 
-export type BotStep = "face" | "colour" | "name" | "harness" | "task";
+export type BotStep = "face" | "colour" | "name" | "harness" | "import" | "task";
 
 /// Face, colour, name, agent and first task; the onboarding demos mount it
 /// too. `onStart` gets the bot's agent and the first task picked, if any.
@@ -169,7 +171,13 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
   const ready = agents.ready.map((r) => r.harness);
   const harness = useHarnessChoice(step === "harness" ? ready : []);
   const [agent, setAgent] = useState<DrayBotAsk["agent"]>(null);
+  // Scanned from the start, so the offer is ready by the time it comes up.
+  const imports = useImportSessions();
+  const afterAgent = (): BotStep => (imports.projects?.length ? "import" : "task");
   useEffect(() => trackOnboarding("bot", "shown"), []);
+  useEffect(() => {
+    if (step === "import") trackOnboarding("import", "shown");
+  }, [step]);
   const named = async () => {
     const picked = name.trim();
     if (!picked) return;
@@ -185,7 +193,7 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
     if (ready.length > 1) return setStep("harness");
     // One agent: the bot runs on it, on the model the composer would pick, without asking.
     if (ready[0]) setAgent({ harness: ready[0], model: rememberedModel(readComposerPrefs().modelByHarness, ready[0]) });
-    setStep("task");
+    setStep(afterAgent());
   };
   const started = (pick: { prompt: string | null; repo: Repo | null } | null) => {
     trackOnboarding("bot", "done");
@@ -229,7 +237,20 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
             onDone={() => {
               if (harness.busy) return;
               setAgent({ harness: harness.choice!.harness, model: harness.choice!.model });
-              setStep("task");
+              setStep(afterAgent());
+            }}
+          />
+        )}
+        {step === "import" && (
+          <ImportStep
+            avatar={avatar}
+            imports={imports}
+            onDone={(imported) => {
+              trackOnboarding("import", "done");
+              // Imported work is the first thing to carry on, so the bot's chat
+              // opens on it rather than asking what to start.
+              if (imported > 0) started(null);
+              else setStep("task");
             }}
           />
         )}

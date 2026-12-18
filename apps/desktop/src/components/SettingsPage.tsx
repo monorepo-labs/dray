@@ -32,6 +32,7 @@ import {
   ClockIcon,
   CloudIcon,
   DocumentIcon,
+  DownloadIcon,
   FlaskIcon,
   FolderIcon,
   GlobeIcon,
@@ -96,6 +97,7 @@ import CloudBotsSettings from "@/components/settings/CloudBotsSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
 import { SettingsHeaderSlot, SettingsOwnTitle } from "@/components/settings/headerAction";
+import ImportSettings from "@/components/settings/ImportSettings";
 import ProjectsSettings from "@/components/settings/ProjectsSettings";
 import SandboxesSettings from "@/components/settings/SandboxesSettings";
 import type { BaseFix } from "@/lib/baseFix";
@@ -292,6 +294,7 @@ export default function SettingsPage({
         servers: <ServersSettings />,
         sandboxes: <SandboxesSettings projects={projects} channel={updateChannel} onFix={onFixBaseApp} />,
         projects: <ProjectsSettings projects={projects} onSetRunsOn={onSetProjectRunsOn} />,
+        import: <ImportSettings />,
         accounts: <AccountsSettings cwd={cwd} />,
         // Cloud is for bots alone while Cloud for tasks is on hold (#1862).
         cloud: <CloudBotsSettings onOpenChat={onOpenChat} />,
@@ -1841,6 +1844,7 @@ const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }
   servers: { label: "Servers", Icon: ServersIcon },
   sandboxes: { label: "Sandboxes", Icon: BoatIcon },
   projects: { label: "Projects", Icon: FolderIcon },
+  import: { label: "Import", Icon: DownloadIcon },
   accounts: { label: "Agents", Icon: AgentsIcon },
   cloud: { label: "Cloud", Icon: CloudIcon },
   secrets: { label: "Vault", Icon: VaultIcon },

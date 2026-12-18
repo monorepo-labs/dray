@@ -226,6 +226,24 @@ type TailRead = { read: Promise<boolean>; abort: AbortController; hovers: number
 /// from one row to the next before the first read is let go.
 const HOVER_READS = 2;
 
+/// Events seen while This Mac's `live_state` read was out; see `localResyncRef`.
+type LocalResync = {
+  since: number;
+  asks: Map<string, AgentEvent>;
+  decided: Set<string>;
+  queued: Set<string>;
+  tasks: Set<string>;
+  /// A reconnect's own frame landed first, so the reply, when it comes, is older.
+  superseded?: boolean;
+};
+
+/// A resync read older than this is taken for lost, its events for news.
+const LOCAL_RESYNC_MS = 30_000;
+
+/// Queued ids remembered per session past their row, well over any queue a
+/// reader types; a send's reply trails its prompt by milliseconds.
+const QUEUE_SEEN_MAX = 32;
+
 /// What a transcript pane draws for one session. The selected session's fields
 /// on the hook's return are this, spread.
 export type PaneState = {
@@ -448,6 +466,10 @@ export function useSessions() {
     // sessionId → the newest `queue_changed` taken, so an attachment read
     // still in flight cannot land over a later change.
     const queueReadRef = useRef<Record<string, number>>({});
+    // sessionId → the queued ids a `queue_changed` has named, newest last.
+    // Past that the server's word on the row stands: a send's reply landing
+    // after the flush or cancel that retired its prompt drew it again.
+    const queueSeenRef = useRef<Record<string, string[]>>({});
 
     // sessionId → the request ids of the consent cards and questionnaires the
     // agent is standing still behind. Ids rather than a count, so the
@@ -919,7 +941,8 @@ const dropProvisional = (sessionId: string, id: string) =>
 // A tail read landing on a session that already holds older pages keeps them,
 // so the merged log starts wherever the earlier of the two did — or at the top,
 // where either one already reached it.
-const upsertSession = (snapshot: SessionSnapshot) =>
+const upsertSession = (snapshot: SessionSnapshot) => {
+  evictedRef.current.delete(snapshot.sessionId);
   setSessions((prev) =>
     prev.some((s) => s.sessionId === snapshot.sessionId)
       ? prev.map((s) =>
@@ -935,6 +958,7 @@ const upsertSession = (snapshot: SessionSnapshot) =>
         )
       : [...prev, snapshot],
   );
+};
 
 /// Anything held for a session that has now reached state, merged and dropped.
 ///
@@ -1146,10 +1170,6 @@ const handleSendMsg = async (
   const fail = failUnlessLeft();
 
   setError(null);
-  // Read before the optimistic write below overwrites it. A send onto a running
-  // turn must not release that turn's status if it fails — the turn is still
-  // running, and the failure was this prompt's alone.
-  const wasBusy = statusOf(sessionId) === "in_progress";
   // Optimistic: the backend publishes the same transition once the prompt
   // reaches the child, but the composer must read busy the moment Enter lands.
   setStatusBySession((prev) => ({ ...prev, [sessionId]: "in_progress" }));
@@ -1367,13 +1387,16 @@ const handleSendMsg = async (
       // The prompt is held, and the queue draws its own pending row — so the
       // provisional would be that sentence on screen twice.
       dropProvisional(sessionId, provisional);
+      const row = { message: queued, attachments };
+      // By id: the server's `queue_changed` usually lands before this reply.
+      // Once one has named the prompt, it keeps its place, or its absence:
+      // only the attachments, already resolved here, are this reply's to give.
+      const seen = queueSeenRef.current[sessionId]?.includes(queued.id);
       setQueuedBySession((prev) => ({
         ...prev,
-        // By id: the server's `queue_changed` usually lands before this reply.
-        [sessionId]: [
-          ...(prev[sessionId] ?? []).filter((q) => q.message.id !== queued.id),
-          { message: queued, attachments },
-        ],
+        [sessionId]: seen
+          ? (prev[sessionId] ?? []).map((q) => (q.message.id === queued.id ? row : q))
+          : [...(prev[sessionId] ?? []).filter((q) => q.message.id !== queued.id), row],
       }));
       applySentIssues();
       return true;
@@ -1405,9 +1428,12 @@ const handleSendMsg = async (
   } catch (e) {
     // A rejected invoke means the turn never started, so nothing will arrive to
     // clear the status — release it here rather than leaving the composer stuck.
-    // Unless a turn was already running: that one is untouched by this prompt
-    // failing, and clearing it would strand a live session as idle.
-    if (!wasBusy) {
+    // Unless a turn is running: that one is untouched by this prompt failing,
+    // and clearing it would strand a live session as idle. The server's word,
+    // not the rendered status: a turn another client started during this send
+    // is not in the rendered one yet, and an earlier failed send's optimistic
+    // write still is.
+    if (serverStatusOf(sessionId) !== "in_progress") {
       setStatusBySession((prev) => ({ ...prev, [sessionId]: "idle" }));
       setWorkingBySession((prev) => ({ ...prev, [sessionId]: null }));
     }
@@ -1467,7 +1493,14 @@ const handleCancelQueued = async (): Promise<QueuedMessage | null> => {
     // that retires it, or a queue that died with its child. Cleared rather than
     // left: it is a row whose Esc provably does nothing.
     if (!cancelled) {
-      setQueuedBySession(({ [sessionId]: _, ...rest }) => rest);
+      // Only the rows drawn at the press: a prompt queued since is held.
+      const gone = new Set(before.map((q) => q.message.id));
+      setQueuedBySession((prev) => {
+        const left = (prev[sessionId] ?? []).filter((q) => !gone.has(q.message.id));
+        if (left.length) return { ...prev, [sessionId]: left };
+        const { [sessionId]: _, ...rest } = prev;
+        return rest;
+      });
       return null;
     }
     // What was attached goes back with the sentence it was attached to, or a
@@ -1737,7 +1770,7 @@ const handleSelectSessionIndexItem = async (sessionId: string, known?: SessionIn
     restoreSessionControls(indexItem);
   }
 
-  if (sessions.some((s) => s.sessionId === sessionId)) {
+  if (sessions.some((s) => s.sessionId === sessionId) && !evictedRef.current.has(sessionId)) {
     refreshHeld(sessionId);
     return true;
   }
@@ -2679,8 +2712,15 @@ useEffect(() => {
 
 useEffect(() => {
   const setupListener = async () => {
-    const onEvent = (event: { payload: AgentEvent }) => {
+    const onEvent = (event: { payload: AgentEvent; server?: ServerId }) => {
       const agentEvent = event.payload;
+      const resync = event.server === LOCAL ? localResyncRef.current : null;
+      if (resync) {
+        const p = agentEvent.payload;
+        if (p.type === "permission_requested" || p.type === "questions_asked") resync.asks.set(p.requestId, agentEvent);
+        else if (p.type === "permission_decided") resync.decided.add(p.requestId);
+        else if (p.type === "background_tasks_changed") resync.tasks.add(agentEvent.sessionId);
+      }
 
         // A signal to re-read git and GitHub, never a row: kept out of the
         // transcript as it is kept out of the log.
@@ -2756,16 +2796,25 @@ useEffect(() => {
             // position rather than by id — the flush delivers oldest-first and
             // the event carries the event's own id, not the queue entry's — so
             // dropping the head is exact.
+            // A relayed prompt was never drawn as a row (`publish_queue`
+            // leaves it out), so its delivery retires none.
             if (
               agentEvent.payload.type === "user_message" &&
-              agentEvent.payload.queued
+              agentEvent.payload.queued &&
+              !agentEvent.payload.from
             ) {
+              // The oldest row a `queue_changed` has named: a send's reply can
+              // draw a newer row before the server's word on it, and that row
+              // is still waiting. A server too old to say keeps the head.
+              const seen = queueSeenRef.current[agentEvent.sessionId] ?? [];
               setQueuedBySession((prev) => {
                 const cur = prev[agentEvent.sessionId];
                 if (!cur?.length) return prev;
+                const at = seen.length ? cur.findIndex((q) => seen.includes(q.message.id)) : 0;
+                if (at < 0) return prev;
                 // Idempotent, so React invoking this twice carries nothing twice.
-                carryImages(imagesOf(cur[0].attachments), agentEvent);
-                return { ...prev, [agentEvent.sessionId]: cur.slice(1) };
+                carryImages(imagesOf(cur[at].attachments), agentEvent);
+                return { ...prev, [agentEvent.sessionId]: cur.filter((_, i) => i !== at) };
               });
             }
 
@@ -2886,6 +2935,13 @@ useEffect(() => {
                 if (cur.includes(requestId)) return prev;
                 return { ...prev, [agentEvent.sessionId]: [...cur, requestId] };
               });
+              // Ahead of the render, which reassigns it: an eviction already
+              // queued judges "holding a card" off this ref, and the card is
+              // never logged, so dropping the transcript now loses it.
+              const held = asksBySessionRef.current[agentEvent.sessionId] ?? [];
+              if (!held.includes(requestId)) {
+                asksBySessionRef.current = { ...asksBySessionRef.current, [agentEvent.sessionId]: [...held, requestId] };
+              }
               announce(agentEvent.sessionId, "asking", asking);
             }
 
@@ -3062,6 +3118,12 @@ statusBySessionRef.current = statusBySession;
 /// otherwise. The live map starts empty and every `live_state` empties it
 /// again, so read alone it calls a session idle that is mid-turn on its server
 /// — which evicted its transcript and released its status on a failed send.
+/// What each session's server last said of its status, apart from the
+/// optimistic writes a send makes: the reading a failed send goes back to.
+const serverStatusRef = useRef<Record<string, SessionStatus>>({});
+const serverStatusOf = (sessionId: string): SessionStatus | undefined =>
+  serverStatusRef.current[sessionId]
+  ?? sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId)?.status;
 const statusOf = (sessionId: string): SessionStatus | undefined =>
   statusBySessionRef.current[sessionId]
   ?? sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId)?.status;
@@ -3083,8 +3145,16 @@ const sessionsRef = useRef(sessions);
 sessionsRef.current = sessions;
 const asksBySessionRef = useRef(asksBySession);
 asksBySessionRef.current = asksBySession;
+/// What This Mac's events said while the `live_state` asked for at startup
+/// was out. That one comes back as a reply, which the server's writer can send
+/// after events newer than its snapshot, so laid over the snapshot rather than
+/// under it — or a card raised in that gap went, its agent waiting on nothing.
+const localResyncRef = useRef<LocalResync | null>(null);
 const secretAsksRef = useRef(secretAsks);
 secretAsksRef.current = secretAsks;
+
+/// Where each session's unfinished catch-up started; see `catchUp`.
+const catchUpFrom = useRef(new Map<string, AgentEvent[]>());
 
 /// Appends what a session's log gained since `held` — what the socket to a
 /// `dray-serve` missed while down, or what a kept transcript missed while
@@ -3092,12 +3162,21 @@ secretAsksRef.current = secretAsks;
 /// this delivers. Answers false where the server no longer has the session.
 const catchUp = async (
   sessionId: string,
-  held = sessionsRef.current.find((s) => s.sessionId === sessionId)?.events ?? [],
+  given?: AgentEvent[],
   // The server already said what is still queued, so a missed delivery must
   // not retire a row by position: that row is one still waiting.
   queueKnown = false,
 ) => {
+  // A catch-up that failed keeps its place: events arriving live meanwhile
+  // would move "after the newest held" past the ones it never got.
+  const held =
+    catchUpFrom.current.get(sessionId)
+    ?? given
+    ?? sessionsRef.current.find((s) => s.sessionId === sessionId)?.events
+    ?? [];
+  catchUpFrom.current.set(sessionId, held);
   const fresh = (await newSince(sessionId, held)) ?? (await missedFromTail(sessionId, held));
+  if (catchUpFrom.current.get(sessionId) === held) catchUpFrom.current.delete(sessionId);
   if (!fresh) return false;
   if (!fresh.length) return true;
 
@@ -3191,10 +3270,30 @@ const missedFromTail = async (sessionId: string, held: AgentEvent[]) => {
 /// statuses are that server's to say, and its socket never dropped.
 useEffect(() => {
   const listenerPromise = listen<LiveState>("live_state", ({ payload, server }) => {
-    const { tasks } = payload;
+    let resync = server === LOCAL ? localResyncRef.current : null;
+    // Only the reply is laid under the window. A reconnect's own frame is newer
+    // than anything the window saw, so it stands alone and the reply is dropped.
+    if (resync && !payload.reply) {
+      localResyncRef.current = { ...resync, superseded: true };
+      resync = null;
+    } else if (resync) {
+      localResyncRef.current = null;
+      if (resync.superseded) return;
+    }
+    if (resync && Date.now() - resync.since > LOCAL_RESYNC_MS) resync = null;
+    const requestOf = (e: AgentEvent) => ("requestId" in e.payload ? e.payload.requestId : null);
+    // Newer than the snapshot where the read was a reply: see `localResyncRef`.
+    const newer = (map: "queued" | "tasks", sessionId: string) => !!resync?.[map].has(sessionId);
+    const tasks = payload.tasks.filter((t) => !newer("tasks", t.sessionId));
     // A card answered while this server was down stays closed until that answer lands.
     const unheld = (e: AgentEvent) => !("requestId" in e.payload && answerHeld(e.payload.requestId));
-    const asks = payload.asks.filter(unheld);
+    let asks = payload.asks.filter(unheld);
+    if (resync) {
+      const { decided } = resync;
+      const open = (e: AgentEvent) => !decided.has(requestOf(e) ?? "");
+      const raised = [...resync.asks.values()].filter((e) => open(e) && !asks.some((a) => requestOf(a) === requestOf(e)));
+      asks = [...asks.filter(open), ...raised.filter(unheld)];
+    }
     const secrets = (payload.secrets ?? []).filter(unheld);
     for (const e of [...asks, ...tasks]) noteSession(e.sessionId, server);
     const ours = (sessionId: string) => serverOfSession(sessionId) === server;
@@ -3230,9 +3329,12 @@ useEffect(() => {
       if (ours(id) && !open[id] && !secretOpen[id]) dismissNotice(id, "asking");
     }
     setAsksBySession((prev) => ({ ...without(prev), ...open }));
+    // Ahead of the render, as the agent_event listener does: see there.
+    asksBySessionRef.current = { ...without(asksBySessionRef.current), ...open };
     setSecretAsks((prev) => ({ ...without(prev), ...secretOpen }));
     setTasksBySession((prev) => ({
       ...without(prev),
+      ...Object.fromEntries(Object.entries(prev).filter(([id]) => newer("tasks", id))),
       ...Object.fromEntries(
         tasks.flatMap((t) => (t.payload.type === "background_tasks_changed" ? [[t.sessionId, t.payload.tasks]] : [])),
       ),
@@ -3241,15 +3343,18 @@ useEffect(() => {
     // the server's answer; a live reading held from before the drop would
     // outrank it.
     setStatusBySession(without);
+    for (const id of Object.keys(serverStatusRef.current)) {
+      if (ours(id)) delete serverStatusRef.current[id];
+    }
     // Absent from a server older than `queue_changed`, which says nothing.
     if (payload.queued) {
       const held = Object.fromEntries(payload.queued.map((q) => [q.sessionId, q.queued]));
       for (const id of Object.keys(queuedRef.current)) {
-        if (ours(id) && !held[id]) void applyQueue(id, []);
+        if (ours(id) && !held[id] && !newer("queued", id)) void applyQueue(id, []);
       }
       for (const [id, queued] of Object.entries(held)) {
         noteSession(id, server);
-        void applyQueue(id, queued);
+        if (!newer("queued", id)) void applyQueue(id, queued);
       }
     }
     setServingBySession((prev) => ({
@@ -3292,7 +3397,12 @@ useEffect(() => {
   // Remote servers connected before this webview was listening, so their
   // `live_state` went nowhere: reopened once it is, every server says it
   // again. Listeners registered before this one are already in place.
-  void listenerPromise.then(() => invoke("reconnect_servers", {}, LOCAL).catch(() => {}));
+  void listenerPromise.then(() => {
+    localResyncRef.current = { since: Date.now(), asks: new Map(), decided: new Set(), queued: new Set(), tasks: new Set() };
+    invoke("reconnect_servers", {}, LOCAL).catch(() => {
+      localResyncRef.current = null;
+    });
+  });
   return () => {
     listenerPromise.then((unlisten) => unlisten());
   };
@@ -3402,6 +3512,10 @@ useEffect(() => setCallReader(readCalls), []);
 /// the click that follows share it rather than landing twice. `hover` is a
 /// read only a pointer asked for, which `prefetchTranscript` may drop.
 const tailReads = useRef(new Map<string, TailRead>());
+/// What the newest eviction dropped. React can run that updater at the call,
+/// a render before `sessions` loses the row, so a click in between would find
+/// it loaded, return early, and leave a selection with no transcript.
+const evictedRef = useRef(new Set<string>());
 const deletedRef = useRef(new Set<string>());
 const loadTail = (sessionId: string, touch = true, hover = false): Promise<boolean> => {
   const running = tailReads.current.get(sessionId);
@@ -3417,7 +3531,9 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
     if (touch) lastViewedRef.current.set(sessionId, Date.now());
     const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
     upsertSession(item ? { ...copy, ...item } : copy);
-    catchUpOrDrop(sessionId, copy.events);
+    // `queue_changed` kept the rows current while it was evicted, and the
+    // flushes it reads back already retired theirs live.
+    catchUpOrDrop(sessionId, copy.events, true);
     evictSessionsRef.current();
     return Promise.resolve(true);
   }
@@ -3677,6 +3793,7 @@ const evictSessions = (force?: { sessionId: string; status?: SessionStatus }) =>
       );
       kept = kept.filter((s) => !drop.has(s.sessionId));
     }
+    evictedRef.current = new Set(prev.filter((s) => !kept.includes(s)).map((s) => s.sessionId));
     if (kept.length === prev.length) return prev;
     // Inside the updater, and idempotent by id, so a second invocation keeps
     // the same copy again.
@@ -3733,8 +3850,13 @@ useEffect(() => {
 // path to a read funnels through here: the status landing on the session already
 // on screen, the user clicking a finished one in the sidebar, and coming back to
 // a window that finished its turn while it was in the background.
-const markSessionRead = (sessionId: string) => {
-  setStatusBySession((prev) => ({ ...prev, [sessionId]: "idle" }));
+/// `ending` is the turn's own completion being read on arrival. Every other
+/// caller judged "completed" off the rendered status, a frame behind, so a
+/// turn that started since keeps its `in_progress` rather than reading idle.
+const markSessionRead = (sessionId: string, ending = false) => {
+  setStatusBySession((prev) =>
+    !ending && prev[sessionId] === "in_progress" ? prev : { ...prev, [sessionId]: "idle" },
+  );
   forgetUnreadWorking(sessionId);
   // The notice and the unread dot report the same thing, so the read that
   // retires one retires the other.
@@ -3913,6 +4035,8 @@ useEffect(
 const applyQueue = async (sessionId: string, queued: QueuedMessage[]) => {
   const n = (queueReadRef.current[sessionId] ?? 0) + 1;
   queueReadRef.current[sessionId] = n;
+  const seen = (queueSeenRef.current[sessionId] ?? []).filter((id) => !queued.some((m) => m.id === id));
+  queueSeenRef.current[sessionId] = [...seen, ...queued.map((m) => m.id)].slice(-QUEUE_SEEN_MAX);
   const held = queuedRef.current[sessionId] ?? [];
   const paths = queued
     .filter((m) => !held.some((q) => q.message.id === m.id))
@@ -3947,6 +4071,7 @@ const applyQueue = async (sessionId: string, queued: QueuedMessage[]) => {
 
 useEffect(() => {
   const listenerPromise = listen<QueueChangedEvent>("queue_changed", ({ payload, server }) => {
+    if (server === LOCAL) localResyncRef.current?.queued.add(payload.sessionId);
     noteSession(payload.sessionId, server);
     void applyQueue(payload.sessionId, payload.queued);
   });
@@ -3960,6 +4085,7 @@ useEffect(() => {
     const { sessionId, status, modified } = event.payload;
     // Its child dying is the last thing a deleted session says.
     if (deletedRef.current.has(sessionId)) return;
+    serverStatusRef.current[sessionId] = status;
 
     // Only completion moves this, and the sidebar sorts by it — so a session
     // finishing in the background rises to the top the moment it does, rather
@@ -3992,7 +4118,7 @@ useEffect(() => {
     // Finishing in front of the reader is read the moment it does; everything
     // else is announced.
     if (status === "completed" && announce(sessionId, "completed", "Done")) {
-      markSessionRead(sessionId);
+      markSessionRead(sessionId, true);
       return;
     }
 
@@ -4044,6 +4170,16 @@ useEffect(() => {
     );
   });
 
+  return () => {
+    listenerPromise.then((unlisten) => unlisten());
+  };
+}, []);
+
+// An import attached projects (#2294): merged without moving the composer's pick.
+useEffect(() => {
+  const listenerPromise = listen<Project[]>("projects_changed", ({ payload, server }) => {
+    setProjects((prev) => mergeFrom(prev, server, payload, pathOfProject));
+  });
   return () => {
     listenerPromise.then((unlisten) => unlisten());
   };

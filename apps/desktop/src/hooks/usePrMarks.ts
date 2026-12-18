@@ -42,6 +42,12 @@ const RETRY_TICK_MS = 15_000;
 /// deadline of its own.
 const ATTEMPT_MS = 20_000;
 
+/// How long one `pr_marks` call holds its repo's slot before it counts as
+/// failed. Past [ATTEMPT_MS], so a slow answer still lands after its sibling was
+/// tried; without one a hung `gh` held the slot for good, every later read
+/// queued behind it, and no failure was counted for the retry to see.
+const CALL_MS = 60_000;
+
 /// Last answer per repo, kept across mounts for [usePullRequest]'s reason —
 /// switching projects changes the argument, and a project flipped away from and
 /// back to should draw its marks immediately rather than blank and refill.
@@ -294,7 +300,15 @@ export function usePrMarks(
         const asked = Date.now();
         const withListing = sharing(path).some((key) => listed.has(key));
         try {
-          all = await invoke<PrMark[]>("pr_marks", { cwd: path, listing: withListing });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("gh took too long to answer")), CALL_MS);
+          });
+          try {
+            all = await Promise.race([invoke<PrMark[]>("pr_marks", { cwd: path, listing: withListing }), deadline]);
+          } finally {
+            clearTimeout(timer);
+          }
           answer = marksByBranch(all);
         } catch (error) {
           if (marksGaveUp(error)) failures.delete(path);

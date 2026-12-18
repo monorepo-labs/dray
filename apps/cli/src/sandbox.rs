@@ -70,7 +70,7 @@ pub enum SigninCommand {
     /// What the sign-ins sandbox is signed in to.
     Ls,
     /// Sign in an agent or GitHub on the sign-ins sandbox: claude, codex, gh,
-    /// grok, fx, pi, opencode or antigravity. Prints the page the user must
+    /// grok, fx, pi, omp, opencode or antigravity. Prints the page the user must
     /// open, then waits for them, or stops where the page hands back a code.
     Add(Agent),
     /// Give the sign-in the code its page showed the user, from --file or stdin.
@@ -81,7 +81,7 @@ pub enum SigninCommand {
 
 #[derive(Args)]
 pub struct Agent {
-    /// claude, codex, gh, grok, fx, pi, opencode or antigravity.
+    /// claude, codex, gh, grok, fx, pi, omp, opencode or antigravity.
     agent: String,
 }
 
@@ -749,7 +749,7 @@ fn print_lines(lines: Vec<String>) {
 fn sign_in_lines(sign_ins: &Value, hint: &str) -> Vec<String> {
     let Some(map) = sign_ins.as_object() else { return Vec::new() };
     let mut lines = Vec::new();
-    for (agent, label) in [("claude", "Claude"), ("codex", "Codex"), ("github", "GitHub"), ("grok", "Grok"), ("fx", "fx"), ("pi", "pi"), ("opencode", "OpenCode"), ("antigravity", "Antigravity")] {
+    for (agent, label) in [("claude", "Claude"), ("codex", "Codex"), ("github", "GitHub"), ("grok", "Grok"), ("fx", "fx"), ("pi", "pi"), ("omp", "omp"), ("opencode", "OpenCode"), ("antigravity", "Antigravity")] {
         match map.get(agent) {
             Some(Value::Object(s)) => {
                 let who = s.get("who").and_then(Value::as_str).map(|w| format!(" as {w}")).unwrap_or_default();

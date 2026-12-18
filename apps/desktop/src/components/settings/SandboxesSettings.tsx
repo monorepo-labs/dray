@@ -7,7 +7,7 @@ import { CheckIcon, FolderIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import SandboxIcon from "@/components/SandboxIcon";
 import { TerminalPane } from "@/components/TerminalPane";
-import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
+import AddAgentMenu, { MORE_AGENTS, moreAgentsOn } from "@/components/settings/AddAgentMenu";
 import { AppRow, Field, Heading, MachineSizeRow, MASK, PasteEnv } from "@/components/settings/CloudSettings";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { PluginMarket } from "@/components/settings/PluginMarket";
@@ -409,7 +409,7 @@ function Overview({
   const added = MORE_AGENTS.filter((a) => signIns?.added?.includes(a.id)).sort(
     (a, b) => (signIns?.added ?? []).indexOf(a.id) - (signIns?.added ?? []).indexOf(b.id),
   );
-  const addable = MORE_AGENTS.filter((a) => !added.includes(a));
+  const addable = moreAgentsOn({ id: server, release: release ?? null }).filter((a) => !added.includes(a));
   const missing = basesNeed(signIns);
   const firstUnset = repos.find((r) => (baseOf(r)?.status ?? "setup") === "setup");
   // Update Dray, per base and on the sign-ins sandbox new bases fork from.
@@ -674,7 +674,7 @@ const lookOf = (agent: BoatAgent) => [...BASE_AGENTS, ...MORE_AGENTS].find((a) =
 /// are signed in (Yogesh: "connect gh and at least one agent").
 function basesNeed(signIns: SignIns | null): string | null {
   const agents: (SignedIn | null | undefined)[] = signIns
-    ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.opencode, signIns.antigravity, ...Object.values(signIns.acp ?? {})]
+    ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.omp, signIns.opencode, signIns.antigravity, ...Object.values(signIns.acp ?? {})]
     : [];
   const agent = agents.some(Boolean);
   const github = !!signIns?.github;

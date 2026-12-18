@@ -15,9 +15,15 @@ vi.mock("@tauri-apps/api/core", () => ({
     return null;
   },
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+const tauriListeners = new Map<string, (e: { payload: unknown }) => void>();
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, cb: (e: { payload: unknown }) => void) => {
+    tauriListeners.set(name, cb);
+    return () => {};
+  },
+}));
 
-const { APP_COMMANDS, CANCELLED, displayPath, fileSrc, invoke, noteSession, qualify, qualifyPaths, qualifyRecord, serverOfSession, splitPath } = await import("./transport");
+const { APP_COMMANDS, CANCELLED, displayPath, fileSrc, invoke, listen, noteSession, qualify, qualifyPaths, qualifyRecord, serverOfSession, splitPath } = await import("./transport");
 
 beforeEach(() => {
   calls.length = 0;
@@ -110,5 +116,33 @@ describe("invoke", () => {
 
   it("qualifies the paths a remote answer carries", async () => {
     expect(await invoke("list_projects", {}, "vps1")).toEqual([{ path: "dray://vps1/root/app", name: "app" }]);
+  });
+});
+
+describe("listen", () => {
+  const emit = (event: string) =>
+    tauriListeners.get("server_event")?.({ payload: { server: "local", event, payload: null } });
+
+  it("keeps the same callback listened twice when one of them unlistens", async () => {
+    // StrictMode's double effect: one stable callback, the first cleanup
+    // landing after the second listen.
+    const heard: string[] = [];
+    const reload = () => void heard.push("reload");
+    const first = await listen("drafts_changed", reload);
+    await listen("drafts_changed", reload);
+    first();
+    emit("drafts_changed");
+    expect(heard).toEqual(["reload"]);
+  });
+
+  it("leaves listeners registered since alone when an old set empties", async () => {
+    const heard: string[] = [];
+    const old = await listen("doc_changed", () => void heard.push("old"));
+    old();
+    const fresh = await listen("doc_changed", () => void heard.push("fresh"));
+    old();
+    emit("doc_changed");
+    expect(heard).toEqual(["fresh"]);
+    fresh();
   });
 });

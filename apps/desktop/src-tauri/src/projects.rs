@@ -744,7 +744,7 @@ async fn clone(mut command: Command, slug: &str, sink: &Sink) -> Result<(), Stri
 
 /// Trailing path segment. Mirrors the frontend's `basename` so a project's
 /// cached label matches what the UI would derive from the path.
-fn basename(path: &str) -> String {
+pub(crate) fn basename(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
         .map_or(path.to_string(), |name| name.to_string_lossy().into_owned())
