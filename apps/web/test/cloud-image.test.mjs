@@ -71,3 +71,39 @@ describe("the image waits for its own files", { skip: process.platform === "win3
     assert.ok(got.ms < 900);
   });
 });
+
+/// A Cloud base takes this deploy's helper at its seal (#2096), so a base
+/// made from an older image never keeps the desktop that fought lightdm for `:0`.
+describe("a base build swaps in this deploy's helper", { skip: process.platform === "win32" && "bash only" }, () => {
+  let dir;
+  before(() => (dir = mkdtempSync(join(tmpdir(), "dray-helper-"))));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  test("the helper read here is the one that stands down for a display manager", async () => {
+    const { imageHelper, buildScript } = await import("../src/lib/cloud/base-build.ts");
+    const helper = imageHelper();
+    assert.ok(helper?.startsWith("#!/usr/bin/env bash\n"));
+    assert.match(helper, /display_manager && exec sleep infinity/);
+    const script = buildScript("o/r", { branch: "", runtime: "", install: "", apps: [] });
+    assert.ok(script.indexOf("refresh_helper\n  local out") > script.indexOf("refresh_helper() {"));
+  });
+
+  test("it keeps the machine's screen, and skips a disk with no helper", async () => {
+    const { imageHelper, REFRESH_HELPER } = await import("../src/lib/cloud/base-build.ts");
+    const run = (name, old) => {
+      const home = join(dir, name), d = join(home, "d");
+      mkdirSync(join(home, ".local/bin"), { recursive: true });
+      mkdirSync(d);
+      if (old) writeFileSync(join(home, ".local/bin/dray-cloud"), old);
+      writeFileSync(join(d, "dray-cloud"), `${imageHelper()}\n`);
+      const ran = spawnSync("bash", ["-c", `${REFRESH_HELPER}\nrefresh_helper`], { env: { ...process.env, HOME: home, D: d }, encoding: "utf8" });
+      assert.equal(ran.status, 0, ran.stderr);
+      const h = join(home, ".local/bin/dray-cloud");
+      return existsSync(h) ? readFileSync(h, "utf8") : null;
+    };
+    const now = run("image", '#!/usr/bin/env bash\nSCREEN="1280x800"\nold\n');
+    assert.match(now, /^SCREEN="1280x800"$/m);
+    assert.match(now, /display_manager/);
+    assert.equal(run("bare", null), null);
+  });
+});

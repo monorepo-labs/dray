@@ -16,6 +16,9 @@ const config: NextConfig = {
   // In a workspace, Next traces from whichever lockfile it finds first and
   // guesses wrong; the desktop app's own tree is not this site's root.
   outputFileTracingRoot: path.join(import.meta.dirname, "../.."),
+  // Read at run time, not imported: a Cloud base build hands the machine the
+  // image's helper out of it (`imageHelper`), from any route that moves a build on.
+  outputFileTracingIncludes: { "/**/*": ["../desktop/scripts/cloud-image.sh"] },
   // PostHog's ingest, served from our own origin so a content blocker sees a
   // first-party request. `api_host: "/ingest"` in `instrumentation-client.ts`
   // is the other half; change one and the other stops working silently.
