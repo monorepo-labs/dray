@@ -3764,7 +3764,9 @@ impl Session {
             // turn's range in two and credit it with only the work that
             // followed this prompt.
             None,
-            false,
+            // Folded into the running turn, which is what `queued` tells the
+            // transcript: no new turn, and the tools still running stay live.
+            true,
             crate::harness::pi::Delivery::Steer,
             true,
             from,
