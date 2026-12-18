@@ -114,14 +114,23 @@ export default function SecretRequest({
   // relayed one only on a task machine that keeps what it is sent.
   const keepsFromElsewhere = !task || !!task.keeps;
   const keeps = keep || auto;
-  const needsPassphrase = locked
+  const hereLocked = here?.state === "locked" && here.keeper === "passphrase";
+  // A save into a locked vault: a paste kept on the picked machine, or a copy
+  // Auto keeps where the card's answer lands.
+  const saveLocked = locked
+    ? false
+    : fromElsewhere
+      ? auto && keepsFromElsewhere && (task ? !!task.locked : hereLocked)
+      : pasting && keeps && vault.locked;
+  const needsPassphrase = locked || saveLocked
     ? false
     : fromElsewhere
       ? auto && keepsFromElsewhere && (task ? !!task.noPassphrase : hereUnset)
       : pasting
         ? keeps && vault.noPassphrase
         : !task?.savedThere && hereUnset;
-  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
+  const passReady = saveLocked ? unlockPass !== "" : !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
+  const opens = locked || saveLocked;
 
   useEffect(() => {
     if (autoFocus && pasting && !fromElsewhere) inputRef.current?.focus({ preventScroll: true });
@@ -138,7 +147,7 @@ export default function SecretRequest({
     try {
       const card = { kind: "secret" as const, sessionId, requests: [{ requestId, name }] };
       const passphrase =
-        answer === "saved" && locked ? unlockPass : needsPassphrase && answer !== "decline" ? newPass.passphrase : null;
+        answer === "decline" ? null : opens ? unlockPass : needsPassphrase ? newPass.passphrase : null;
       if (answer === "elsewhere" && elsewhere) {
         const sealed = await sealFrom(sessionId, requestId, name, elsewhere);
         const kept = auto && keepsFromElsewhere;
@@ -161,7 +170,7 @@ export default function SecretRequest({
       if (inputRef.current) inputRef.current.value = "";
     } catch (e) {
       // A wrong passphrase reddens its field; the words would only repeat it.
-      if (answer === "saved" && locked && String(e).includes("wrong passphrase")) setWrong(true);
+      if (answer !== "decline" && opens && String(e).includes("wrong passphrase")) setWrong(true);
       else setError(String(e));
       setSending(null);
     } finally {
@@ -361,7 +370,7 @@ export default function SecretRequest({
                 aria-invalid={error !== null || undefined}
                 onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
               />
-              {!needsPassphrase && share}
+              {!needsPassphrase && !saveLocked && share}
             </div>
           ) : (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -432,6 +441,20 @@ export default function SecretRequest({
             <NewPassphraseRow value={newPass} onChange={setNewPass} disabled={busy}>
               {fromElsewhere ? null : pasting ? share : null}
             </NewPassphraseRow>
+          )}
+
+          {saveLocked && (
+            <UnlockRow
+              value={unlockPass}
+              wrong={wrong}
+              disabled={busy}
+              onChange={(next) => {
+                setUnlockPass(next);
+                setWrong(false);
+              }}
+            >
+              {fromElsewhere ? null : share}
+            </UnlockRow>
           )}
 
           {error && (
@@ -591,6 +614,37 @@ export function NewPassphraseRow({
         disabled={disabled}
         aria-invalid={differs || undefined}
         onChange={(e) => onChange({ ...value, repeat: e.currentTarget.value })}
+      />
+      {children}
+    </div>
+  );
+}
+
+/// A locked vault's passphrase beside the card's main button, for an answer
+/// that saves into that vault or reads from it: the answer opens it.
+function UnlockRow({
+  value,
+  onChange,
+  wrong,
+  disabled,
+  children,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  wrong: boolean;
+  disabled?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <IconField
+        icon={<LockClosedIcon />}
+        invalid={wrong}
+        aria-label="Vault passphrase"
+        placeholder="Vault passphrase"
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.currentTarget.value)}
       />
       {children}
     </div>
@@ -757,13 +811,22 @@ export function SecretGroupRequest({
   const kept = pasted.filter((a) => fieldOf(a).keep || fieldOf(a).auto).length;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
   const vault = useVaultPick(sessionId, task);
-  const hereUnset = useVault(serverOfSession(sessionId))?.state === "no_passphrase";
+  const here = useVault(serverOfSession(sessionId));
+  const hereUnset = here?.state === "no_passphrase";
+  const readsSaved = open.some((a) => !fieldOf(a).pasting && !fromOf(a));
+  // A locked vault the answer reads a saved one from or saves into: its
+  // passphrase goes with Share and opens it.
+  const readLocked = task?.savedThere ? !!task.locked : here?.state === "locked" && here.keeper === "passphrase";
+  const opens = (readsSaved && readLocked) || (kept > 0 && vault.locked);
+  const [unlockPass, setUnlockPass] = useState("");
+  const [wrong, setWrong] = useState(false);
   // A first save on a server vault with no passphrase sets one in the same answer:
   // the picked machine's for a paste, this one's for a saved one read here.
   const needsPassphrase =
-    (kept > 0 && vault.noPassphrase) ||
-    (hereUnset && !task?.savedThere && open.some((a) => !fieldOf(a).pasting && !fromOf(a)));
-  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
+    !opens && ((kept > 0 && vault.noPassphrase) || (hereUnset && !task?.savedThere && readsSaved));
+  const passReady = opens
+    ? unlockPass !== ""
+    : !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
   const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled) && passReady;
 
   const send = async (decline: boolean) => {
@@ -794,11 +857,12 @@ export function SecretGroupRequest({
       );
       const declined = answers.every((a) => Object.keys(a).length === 1);
       const card = { kind: "secret" as const, sessionId, requests: asks.map((a) => ({ requestId: a.requestId, name: a.name })) };
-      const passphrase = needsPassphrase && !decline ? newPass.passphrase : null;
+      const passphrase = decline ? null : opens ? unlockPass : needsPassphrase ? newPass.passphrase : null;
       await answerSecretCard("answer_secret_requests", { sessionId, answers, passphrase }, card, declined);
       for (const input of inputs.current.values()) input.value = "";
     } catch (e) {
-      setError(String(e));
+      if (!decline && opens && String(e).includes("wrong passphrase")) setWrong(true);
+      else setError(String(e));
       setSending(null);
     } finally {
       inFlight.current = false;
@@ -1076,8 +1140,20 @@ export function SecretGroupRequest({
           );
         })}
       </div>
-      {kept > 0 && needsPassphrase && vault.choices.length > 1 && picker}
-      {needsPassphrase ? (
+      {kept > 0 && (needsPassphrase || opens) && vault.choices.length > 1 && picker}
+      {opens ? (
+        <UnlockRow
+          value={unlockPass}
+          wrong={wrong}
+          disabled={busy}
+          onChange={(next) => {
+            setUnlockPass(next);
+            setWrong(false);
+          }}
+        >
+          {share()}
+        </UnlockRow>
+      ) : needsPassphrase ? (
         <NewPassphraseRow value={newPass} onChange={setNewPass} disabled={busy}>
           {share()}
         </NewPassphraseRow>

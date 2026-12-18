@@ -339,7 +339,7 @@ struct Locked;
 
 impl std::fmt::Display for Locked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the vault on this machine is locked: unlock it in the card in this chat first")
+        write!(f, "the vault on this machine is locked: unlock it from the Dray desktop app first")
     }
 }
 
@@ -1774,7 +1774,8 @@ pub struct BotAsk {
     /// The task's machine has no vault passphrase yet.
     #[serde(default)]
     pub no_passphrase: bool,
-    /// `saved` sits behind the task's machine's locked vault.
+    /// The task's machine's vault is locked behind its passphrase, so a
+    /// saved one read there or a save there needs it.
     #[serde(default)]
     pub locked: bool,
 }
@@ -1787,7 +1788,7 @@ pub async fn asks_for(children: &[String]) -> Vec<BotAsk> {
     let here = saved_names().await;
     let state = vault::status().state;
     let no_passphrase = state == vault::VaultState::NoPassphrase;
-    let locked = state == vault::VaultState::Locked;
+    let locked = state == vault::VaultState::Locked && vault::keeper() == vault::Keeper::Passphrase;
     for event in cards.into_iter().filter(asks_bot) {
         let AgentEventPayload::SecretRequested { request_id, name, label, reason, url, group, sign_in, .. } = event.payload else {
             continue;
@@ -1799,7 +1800,7 @@ pub async fn asks_for(children: &[String]) -> Vec<BotAsk> {
             None => resolve(&name, &here).await,
         };
         out.push(BotAsk {
-            locked: locked && saved.is_some(),
+            locked,
             request_id,
             session_id: event.session_id,
             child,
@@ -2048,7 +2049,7 @@ async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app:
         keeps: ask.keeps,
         saved_there: ask.saved.is_some(),
         no_passphrase: ask.no_passphrase,
-        locked: ask.locked && ask.saved.is_some(),
+        locked: ask.locked,
     };
     // The task's server is the other side's word: a name becomes a path under
     // the vault and the link is opened, so both are held to what `request`

@@ -2792,8 +2792,8 @@ savedThere?: boolean,
  */
 noPassphrase?: boolean, 
 /**
- * The task's machine holds the saved one behind a locked vault: Unlock
- * sends its passphrase with the answer.
+ * The task's machine's vault is locked behind its passphrase: an answer
+ * reading a saved one there or saving there sends it, which opens it.
  */
 locked?: boolean, };
 

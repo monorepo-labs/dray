@@ -31,7 +31,9 @@ export function useVaultPick(sessionId: string, task?: SecretTask) {
   const vault = useVault(server);
   // A first save on a vault with no passphrase sets one, on whichever machine keeps it.
   const noPassphrase = current.place === "task" ? !!task?.noPassphrase : vault?.state === "no_passphrase";
-  return { choices, current, pick: setPicked, onTask: current.place === "task", noPassphrase };
+  // A save into a locked passphrase vault carries its passphrase, which opens it.
+  const locked = current.place === "task" ? !!task?.locked : vault?.state === "locked" && vault.keeper === "passphrase";
+  return { choices, current, pick: setPicked, onTask: current.place === "task", noPassphrase, locked };
 }
 
 /// The machine named beside Save to Vault, a menu where there are two. The
