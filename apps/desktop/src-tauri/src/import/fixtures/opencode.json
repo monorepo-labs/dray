@@ -1,0 +1,430 @@
+{
+  "info": {
+    "id": "ses_d75042a0effekCVXwFr3qBfZFq",
+    "projectID": "3dcac74a4551da97b095e542e41bd8909d567d70",
+    "model": {
+      "id": "deepseek-v4.1-flash-free",
+      "providerID": "opencode",
+      "variant": "low"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 6103,
+      "output": 287,
+      "reasoning": 278,
+      "cache": {
+        "read": 29184,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797628089843,
+      "updated": 1797628101782,
+      "busy": 1797628089854,
+      "idle": 1797628101786
+    },
+    "title": "notes.txt edit and false command",
+    "location": {
+      "directory": "/home/user/oc-probe/repo"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_28afbd5f9001kZYznh2HRCKHjv",
+      "time": {
+        "created": 1797628089862
+      },
+      "text": "Do these steps one at a time with your tools: 1) run the shell command 'ls -a' 2) create a file notes.txt containing 'alpha' 3) edit notes.txt to change alpha to beta 4) read notes.txt 5) run the shell command 'false'. Then reply DONE.",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_28afbd60f001AoN4NCC45LS2ob",
+      "time": {
+        "created": 1797628089874,
+        "firstToken": 1797628092529,
+        "streamed": 1797628093340,
+        "completed": 1797628093354
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-v4.1-flash-free",
+        "providerID": "opencode",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user wants sequential steps. Let me do them one at a time. They said \"one at a time\" — I should call tools sequentially, not in parallel, since each depends on previous.\n\nStep 1: ls -a.",
+          "native": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1797628092530,
+            "completed": 1797628093336
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_2631a76930b64199a66ef0f5",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "ls -a"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": ".\n..\n.git\nREADME.md\n"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 0
+            }
+          },
+          "time": {
+            "created": 1797628093182,
+            "ran": 1797628093339,
+            "completed": 1797628093348
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "444a8fa98e219b9ee8585973bba9425676aba452",
+        "end": "444a8fa98e219b9ee8585973bba9425676aba452",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 5178,
+        "output": 40,
+        "reasoning": 48,
+        "cache": {
+          "read": 384,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_28afbe3b3001MP3h5kSBycAjnl",
+      "time": {
+        "created": 1797628093366,
+        "firstToken": 1797628094691,
+        "streamed": 1797628095126,
+        "completed": 1797628095198
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-v4.1-flash-free",
+        "providerID": "opencode",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_eed86dd34d194bfca069d763",
+          "name": "write",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "/home/user/oc-probe/repo/notes.txt",
+              "content": "alpha"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Created file successfully: notes.txt"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1797628094693,
+            "ran": 1797628095125,
+            "completed": 1797628095130
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "444a8fa98e219b9ee8585973bba9425676aba452",
+        "end": "65efc6c13682cbb6ab41ab12354272b97b965523",
+        "files": [
+          "notes.txt"
+        ]
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 164,
+        "output": 65,
+        "reasoning": 0,
+        "cache": {
+          "read": 5504,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_28afbeae6001wQi2n7Ui3zaXTV",
+      "time": {
+        "created": 1797628095209,
+        "firstToken": 1797628096834,
+        "streamed": 1797628097331,
+        "completed": 1797628097375
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-v4.1-flash-free",
+        "providerID": "opencode",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_0ed57927902d4cddb3f83da6",
+          "name": "edit",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "/home/user/oc-probe/repo/notes.txt",
+              "oldString": "alpha",
+              "newString": "beta"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Edited notes.txt (1 replacement)"
+              }
+            ],
+            "metadata": {
+              "files": [
+                {
+                  "file": "notes.txt",
+                  "patch": "Index: notes.txt\n===================================================================\n--- notes.txt\n+++ notes.txt\n@@ -1,1 +1,1 @@\n-alpha\n\\ No newline at end of file\n+beta\n\\ No newline at end of file\n",
+                  "status": "modified",
+                  "additions": 1,
+                  "deletions": 1
+                }
+              ],
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1797628096836,
+            "ran": 1797628097330,
+            "completed": 1797628097336
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "65efc6c13682cbb6ab41ab12354272b97b965523",
+        "end": "90f303442821d4ebc7b655f17d79d93aa750667d",
+        "files": [
+          "notes.txt"
+        ]
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 118,
+        "output": 83,
+        "reasoning": 0,
+        "cache": {
+          "read": 5632,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_28afbf369001Nzm6bYRJBYBeaA",
+      "time": {
+        "created": 1797628097388,
+        "firstToken": 1797628098861,
+        "streamed": 1797628099120,
+        "completed": 1797628099131
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-v4.1-flash-free",
+        "providerID": "opencode",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_24037ff0a6e645f29b93e037",
+          "name": "read",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "/home/user/oc-probe/repo/notes.txt"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Read file /home/user/oc-probe/repo/notes.txt, lines 1-1\n1: beta"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1797628098864,
+            "ran": 1797628099119,
+            "completed": 1797628099125
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "90f303442821d4ebc7b655f17d79d93aa750667d",
+        "end": "90f303442821d4ebc7b655f17d79d93aa750667d",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 218,
+        "output": 49,
+        "reasoning": 0,
+        "cache": {
+          "read": 5632,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_28afbfa42001pE2dJ2b57QGTp8",
+      "time": {
+        "created": 1797628099140,
+        "firstToken": 1797628100284,
+        "streamed": 1797628100540,
+        "completed": 1797628100552
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-v4.1-flash-free",
+        "providerID": "opencode",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_196d1e9ca5c946299095ad38",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "false"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "(no output)"
+              },
+              {
+                "type": "text",
+                "text": "Exit code: 1"
+              }
+            ],
+            "metadata": {
+              "status": "completed",
+              "truncated": false,
+              "exit": 1
+            }
+          },
+          "time": {
+            "created": 1797628100285,
+            "ran": 1797628100539,
+            "completed": 1797628100547
+          }
+        }
+      ],
+      "snapshot": {
+        "start": "90f303442821d4ebc7b655f17d79d93aa750667d",
+        "end": "90f303442821d4ebc7b655f17d79d93aa750667d",
+        "files": []
+      },
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0,
+      "tokens": {
+        "input": 174,
+        "output": 38,
+        "reasoning": 0,
+        "cache": {
+          "read": 5760,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_28afbffd1001HPGeWcJGrX14Vk",
+      "time": {
+        "created": 1797628100564,
+        "firstToken": 1797628101769,
+        "streamed": 1797628101774,
+        "completed": 1797628101782
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-v4.1-flash-free",
+        "providerID": "opencode",
+        "variant": "low"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "DONE"
+        }
+      ],
+      "snapshot": {
+        "start": "90f303442821d4ebc7b655f17d79d93aa750667d",
+        "end": "90f303442821d4ebc7b655f17d79d93aa750667d",
+        "files": []
+      },
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 103,
+        "output": 4,
+        "reasoning": 0,
+        "cache": {
+          "read": 5888,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_28afc049a001CABGVeafYf7P7h",
+      "time": {
+        "created": 1797628101786
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

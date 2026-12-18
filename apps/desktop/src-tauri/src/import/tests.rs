@@ -5,6 +5,8 @@ const CLAUDE: &str = include_str!("fixtures/claude.jsonl");
 const CODEX: &str = include_str!("fixtures/codex.jsonl");
 const PI: &str = include_str!("fixtures/pi.jsonl");
 const OMP: &str = include_str!("fixtures/omp.jsonl");
+const OPENCODE: &str = include_str!("fixtures/opencode.json");
+const OPENCODE_SUBAGENT: &str = include_str!("fixtures/opencode_subagent.json");
 /// fx 0.0.18 through `fx ask`: tools, a failing command, a cut 16 KiB result,
 /// a Stop mid-command, and a turn on a model that does not exist.
 const FX: &str = include_str!("fixtures/fx.jsonl");
@@ -354,6 +356,101 @@ fn a_prompt_dray_sent_loses_the_device_tag_it_was_given() {
 }
 
 #[test]
+fn an_opencode_export_reads_with_its_calls_model_and_effort() {
+    let c = opencode::convert(&serde_json::from_str(OPENCODE).unwrap()).unwrap();
+    assert!(c.first_prompt.as_deref().is_some_and(|p| p.starts_with("Do these steps one at a time")));
+    assert_eq!(c.title.as_deref(), Some("notes.txt edit and false command"));
+    assert_eq!(
+        calls(&c).iter().map(|(n, t, _)| (n.as_str(), *t)).collect::<Vec<_>>(),
+        [
+            ("shell", ToolType::Shell),
+            ("write", ToolType::FileEdit),
+            ("edit", ToolType::FileEdit),
+            ("read", ToolType::FileRead),
+            ("shell", ToolType::Shell),
+        ]
+    );
+    assert_answered(&c);
+    // Read off the same spelling the live mapper renames to, so rows draw alike.
+    let edit = c.events.iter().find_map(|(_, p)| match p {
+        P::ToolCallStarted { name, input, .. } if name == "edit" => Some(input.clone()),
+        _ => None,
+    });
+    let edit = edit.unwrap();
+    assert_eq!((edit["file_path"].as_str(), edit["old_string"].as_str(), edit["new_string"].as_str()), (Some("/home/user/oc-probe/repo/notes.txt"), Some("alpha"), Some("beta")));
+    let failed: Vec<_> = c.events.iter().filter_map(|(_, p)| match p {
+        P::ToolCallCompleted { result, .. } if result.exit_code.is_some() => Some((result.exit_code, result.is_error)),
+        _ => None,
+    }).collect();
+    assert_eq!(failed, [(Some(0), false), (Some(1), true)]);
+    assert!(!c.events.iter().any(|(_, p)| matches!(p, P::FileEdits { .. })), "an edit draws its diff off its input alone");
+    assert_eq!(model_for(Harness::OpenCode, c.model.as_deref()).as_str(), "opencode/deepseek-v4.1-flash-free");
+    assert_eq!(c.effort.as_deref(), Some("low"));
+    assert!(c.created.as_deref().is_some_and(|t| t.starts_with("2026-12-18")));
+    assert_eq!(kinds(&c).last(), Some(&"done"));
+}
+
+#[test]
+fn an_opencode_childs_report_is_no_prompt_and_a_failed_turn_says_why() {
+    let export = serde_json::json!({
+        "info": {"id": "ses_x", "title": "New session - 2026-12-18T21:00:00.000Z", "model": {"providerID": "openai", "id": "gpt-5-nano", "variant": "default"}},
+        "messages": [
+            {"type": "user", "text": "hello", "time": {"created": 1797628198537u64}},
+            {"type": "idle", "outcome": "failed", "error": {"message": "Model unavailable: openai/gpt-5-nano"}},
+            {"type": "user", "text": "again"},
+            {"type": "assistant", "content": [{"type": "text", "text": "hi"}]},
+            {"type": "synthetic", "text": "<background-result kind=\"subagent\">done</background-result>", "metadata": {"source": "subagent"}},
+            {"type": "idle", "outcome": "succeeded"},
+        ],
+    });
+    let c = opencode::convert(&export).unwrap();
+    assert_eq!(kinds(&c).iter().filter(|k| **k == "user").count(), 2);
+    let ends: Vec<_> = c.events.iter().filter_map(|(_, p)| match p {
+        P::TurnCompleted { status, final_text, .. } => Some((*status, final_text.clone())),
+        _ => None,
+    }).collect();
+    assert_eq!(ends, [(TurnStatus::Error, Some("Model unavailable: openai/gpt-5-nano".into())), (TurnStatus::Success, Some("hi".into()))]);
+    assert_eq!(c.title, None, "OpenCode's placeholder title is no title");
+    assert_eq!(c.effort.as_deref().and_then(crate::models::Effort::from_arg), None, "a variant Dray has no level for is none");
+}
+
+#[test]
+fn opencodes_list_offers_only_root_sessions_that_ran() {
+    let row = |extra: serde_json::Value| {
+        let mut row = serde_json::json!({
+            "id": "ses_a", "location": {"directory": "/x"},
+            "tokens": {"input": 10, "output": 2},
+            "time": {"created": 1000, "updated": 2000, "busy": 1500},
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            row[k] = v.clone();
+        }
+        row
+    };
+    let found = opencode::found(&row(serde_json::json!({}))).unwrap();
+    assert_eq!((found.id.as_str(), found.cwd.as_str(), found.harness), ("ses_a", "/x", Harness::OpenCode));
+    assert_eq!(found.modified, SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(2000));
+    assert!(opencode::found(&row(serde_json::json!({"parentID": "ses_p"}))).is_none(), "a child resumes through its parent");
+    assert!(opencode::found(&row(serde_json::json!({"time": {"updated": 2, "archived": 3}}))).is_none());
+    assert!(opencode::found(&row(serde_json::json!({"time": {"updated": 2}, "tokens": {"input": 0, "output": 0}}))).is_none(), "never prompted");
+}
+
+#[test]
+fn an_opencode_subagent_call_answers_with_its_childs_report() {
+    let c = opencode::convert(&serde_json::from_str(OPENCODE_SUBAGENT).unwrap()).unwrap();
+    assert_eq!(kinds(&c).iter().filter(|k| **k == "user").count(), 1, "the report is no prompt");
+    assert_eq!(calls(&c).iter().map(|(n, t, _)| (n.as_str(), *t)).collect::<Vec<_>>(), [("subagent", ToolType::SubagentSpawn)]);
+    assert_answered(&c);
+    let answer = c.events.iter().find_map(|(_, p)| match p {
+        P::ToolCallCompleted { result, .. } => Some(result.text.clone()),
+        _ => None,
+    });
+    let answer = answer.unwrap();
+    assert!(answer.starts_with("The current working directory is essentially empty"), "{answer}");
+    assert!(!answer.contains("background-result") && !answer.contains("working in the background"));
+}
+
+#[test]
 fn an_fx_session_reads_each_ended_turn_with_its_calls_and_title() {
     let s = Scratch::new();
     let c = fx::convert(&s.write("S/log.jsonl", FX)).unwrap();
@@ -432,6 +529,7 @@ fn an_older_machine_is_offered_only_the_agents_it_reads() {
     assert!(onto.dray.contains("d1"));
     assert!(onto.lands(Harness::Codex) && onto.lands(Harness::Grok), "main before fx reads Grok");
     assert!(!onto.lands(Harness::Fx), "a pack holding fx fails whole there");
+    assert!(!onto.lands(Harness::OpenCode), "nor one holding OpenCode");
 
     let newer: Known = serde_json::from_str(&serde_json::to_string(&Known { agents: Some(["fx".to_string()].into()), ..Known::default() }).unwrap()).unwrap();
     assert!(landing_on(Known::default(), Some(newer)).lands(Harness::Fx));
