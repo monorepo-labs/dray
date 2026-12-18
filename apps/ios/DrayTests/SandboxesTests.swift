@@ -27,6 +27,68 @@ final class SandboxesTests: XCTestCase {
         XCTAssertFalse(Sandbox.older("0.27.0", than: Sandbox.upkeepSince))
     }
 
+    func testSecondAccountsWantTheReleaseThatListsThem() {
+        XCTAssertEqual(Sandbox.args("boat-1a2b3c4d"), ["provider": "boat-1a2b3c4d"])
+        XCTAssertTrue(Sandbox.tooOld("boat-1a2b3c4d", "0.30.1"))
+        XCTAssertFalse(Sandbox.tooOld("boat-1a2b3c4d", "0.30.2"))
+        XCTAssertFalse(Sandbox.tooOld("boat-1a2b3c4d", nil))
+        XCTAssertFalse(Sandbox.tooOld("e2b", "0.30.1"))
+    }
+
+    func testAccountIdsNameTheirProvider() {
+        XCTAssertTrue(Sandbox.isAccount("boat"))
+        XCTAssertTrue(Sandbox.isAccount("e2b-0123abcd"))
+        XCTAssertFalse(Sandbox.isAccount("boat-xyz"))
+        XCTAssertFalse(Sandbox.isAccount("daytona"))
+        XCTAssertEqual(Sandbox.provider(of: "boat-1a2b3c4d"), "boat")
+        XCTAssertEqual(Sandbox.provider(of: "agent37"), "agent37")
+        XCTAssertEqual(Sandbox.label("boat-1a2b3c4d"), "Boat")
+        XCTAssertLessThan(Sandbox.rank("boat"), Sandbox.rank("boat-1a2b3c4d"))
+        XCTAssertLessThan(Sandbox.rank("boat-1a2b3c4d"), Sandbox.rank("instabox"))
+    }
+
+    private let a = UUID(), b = UUID()
+
+    func testAccountsAreNamedAndNumberedWhereTwoShareAProvider() {
+        let boat = KeyAt(server: a, account: "boat"), second = KeyAt(server: a, account: "boat-1a2b3c4d")
+        let e2b = KeyAt(server: a, account: "e2b"), instabox = KeyAt(server: a, account: "instabox")
+        let all: [(KeyAt, BoatAccount)] = [
+            (boat, BoatAccount(connected: true, login: "yogesh", org: "Dray")),
+            (second, BoatAccount(connected: true, login: "yogesh", org: "Dray")),
+            (e2b, BoatAccount(connected: true, login: "me@x.dev")),
+            (instabox, BoatAccount(connected: true)),
+        ]
+        XCTAssertEqual(Sandbox.names(all), [boat: "Dray", second: "Dray 2", e2b: "me@x.dev", instabox: "Instabox"])
+        XCTAssertEqual(Sandbox.label(second, among: all), "Boat · Dray 2")
+        XCTAssertEqual(Sandbox.label(boat, among: all), "Boat · Dray")
+        XCTAssertEqual(Sandbox.label(e2b, among: all), "E2B")
+        XCTAssertEqual(Sandbox.label(boat, among: Array(all.prefix(1))), "Boat")
+    }
+
+    /// Ids are each server's own: a `boat` on two servers is two accounts, and a pick names its server.
+    func testSameIdOnTwoServersStaysApart() {
+        let onA = KeyAt(server: a, account: "boat"), onB = KeyAt(server: b, account: "boat")
+        let all: [(KeyAt, BoatAccount)] = [
+            (onA, BoatAccount(connected: true, org: "Dray")),
+            (onB, BoatAccount(connected: true, org: "Acme")),
+        ]
+        XCTAssertEqual(Sandbox.label(onB, among: all), "Boat · Acme")
+        XCTAssertEqual(Sandbox.picked(Sandbox.pick(onB), in: [onA, onB]), onB)
+        XCTAssertNil(Sandbox.picked(Sandbox.pick(onB), in: [onA]), "a pick whose server is gone falls back to none, not another server's")
+        XCTAssertEqual(Sandbox.picked("boat", in: [onA, onB]), onA, "a provider-only pick from before takes the first holding it")
+        XCTAssertNil(Sandbox.picked("e2b", in: [onA, onB]))
+    }
+
+    func testDecodesTheAccountList() throws {
+        let list = try JSONDecoder().decode([SandboxAccount].self, from: Data("""
+            [{"id":"boat","provider":"boat","account":{"connected":true,"login":"yogesh","org":"Dray","error":null}},
+             {"id":"boat-1a2b3c4d","provider":"boat","account":{"connected":true,"login":null,"error":"Boat didn't accept that key."}}]
+            """.utf8))
+        XCTAssertEqual(list.map(\.id), ["boat", "boat-1a2b3c4d"])
+        XCTAssertEqual(list[0].account.org, "Dray")
+        XCTAssertNil(list[1].account.org)
+    }
+
     func testClonedProjectByRemoteThenFolder() {
         let list = [
             Project(path: "/home/u/dray/other", name: "other", lastSelected: "", remote: "github.com/acme/other"),

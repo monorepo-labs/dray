@@ -288,11 +288,11 @@ fun StartBox(
             val usable = agents.filter { it.available }
             if (usable.size > 1) {
                 PickDivider()
-                PickMenu("Agent", Picks.agentLabels[harness] ?: harness, usable.map { it.harness to it.label }, harness, pick = { pickHarness(it) })
+                PickMenu("Agent", Picks.label(harness), usable.map { it.harness to it.label }, harness, pick = { pickHarness(it) })
             }
             if (models.isNotEmpty()) {
                 PickDivider()
-                val choices = (if (Picks.defaultModel[harness] == "") listOf("" to "Default") else emptyList()) + models.map { it.id to it.label }
+                val choices = (if (Picks.offersDefault(harness)) listOf("" to "Default") else emptyList()) + models.map { it.id to it.label }
                 PickMenu("Model", model?.label ?: modelId.ifEmpty { "Default" }, choices, modelId, pick = { modelId = it; repairEffort() })
             }
             if (model != null && model.efforts.isNotEmpty()) {

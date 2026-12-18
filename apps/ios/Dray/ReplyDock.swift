@@ -84,7 +84,7 @@ struct ReplyDock: View {
             if moving, !open {
                 HStack(spacing: 6) {
                     AgentMark(harness: harness).frame(width: 13, height: 13)
-                    Text("Your next message goes to \(Picks.agentLabels[harness] ?? harness)")
+                    Text("Your next message goes to \(Picks.label(harness))")
                         .font(Theme.Font.footnoteMedium).foregroundStyle(Theme.text).lineLimit(1)
                 }
             } else if !open, let at = item?.continueAt {
@@ -411,7 +411,7 @@ struct ReplyDock: View {
     private var agentChoices: [(harness: String, label: String)] {
         var list = agents.filter(\.available).map { (harness: $0.harness, label: $0.label) }
         if let own = item?.harness, !list.contains(where: { $0.harness == own }) {
-            list.insert((harness: own, label: Picks.agentLabels[own] ?? own), at: 0)
+            list.insert((harness: own, label: Picks.label(own)), at: 0)
         }
         return list
     }

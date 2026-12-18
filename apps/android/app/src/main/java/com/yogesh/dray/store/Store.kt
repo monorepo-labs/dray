@@ -1113,7 +1113,7 @@ class Store(private val context: Context) {
     private suspend fun switchAgent(
         c: Connection, key: SessionKey, item: SessionItem, harness: String, model: String, effort: String?, stance: String?, fast: Boolean?,
     ) {
-        val name = Picks.agentLabels[harness] ?: harness
+        val name = Picks.label(harness)
         // The switch stops the agent, which would cut its turn off.
         if (item.busy) throw DrayError("Wait for this turn to finish before switching to $name.")
         try {
@@ -1217,6 +1217,7 @@ class Store(private val context: Context) {
     /** The agents a server runs, for the reply dock's agent row. */
     suspend fun agents(server: String): List<com.yogesh.dray.model.AgentAvailability> =
         runCatching { decodeList<com.yogesh.dray.model.AgentAvailability>(call(server, "agent_availability")) }.getOrDefault(emptyList())
+            .also(com.yogesh.dray.model.Picks::learn)
 
     /** The models a harness offers on a server, for the reply dock's picks. */
     suspend fun models(server: String, harness: String): List<com.yogesh.dray.model.Model> =

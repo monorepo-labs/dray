@@ -17,7 +17,7 @@ function show(live: Live, box: HTMLDivElement) {
 /// One terminal, drawn into this box. The emulator outlives the pane: it is
 /// moved in on mount and out on unmount, so switching tabs or sessions keeps
 /// its screen, scrollback and selection, until it has been off screen a while.
-function TerminalPane({
+export function TerminalPane({
   server,
   row,
   home,

@@ -360,6 +360,7 @@ pub fn providers_of(harness: Harness) -> Vec<ProviderChoice> {
         | Harness::Grok
         | Harness::OpenCode
         | Harness::Antigravity
+        | Harness::Acp(_)
         | Harness::Other(_) => Vec::new(),
     }
 }
@@ -526,7 +527,7 @@ fn options(harness: Harness, provider: Option<&str>, headless: bool) -> Vec<Auth
         // agy has no login subcommand: run bare, it signs in before anything
         // else. Over SSH it prints a link and takes the code back.
         Harness::Antigravity => vec![option("oauth", "Google account", Some("agy"), None)],
-        Harness::Other(_) => Vec::new(),
+        Harness::Acp(_) | Harness::Other(_) => Vec::new(),
     }
 }
 
@@ -540,7 +541,7 @@ async fn probe(harness: Harness, cwd: &str) -> anyhow::Result<Vec<Account>> {
         Harness::OpenCode => opencode().await,
         Harness::Antigravity => antigravity(cwd).await,
         // Nothing to ask: this build cannot name the CLI, let alone drive it.
-        Harness::Other(_) => Ok(Vec::new()),
+        Harness::Acp(_) | Harness::Other(_) => Ok(Vec::new()),
     }
 }
 
@@ -1809,6 +1810,7 @@ pub async fn sign_out_agent(harness: Harness, provider: Option<String>) -> Resul
         Harness::OpenCode => return Err("Sign out in a terminal: opencode auth logout".to_string()),
         // `/logout` lives inside agy's own TUI alone; `can_sign_out` is false.
         Harness::Antigravity => return Err("Sign out in a terminal: run agy and type /logout".to_string()),
+        Harness::Acp(_) => return Err("Sign out with the agent's own CLI.".to_string()),
         Harness::Other(_) => return Err("Dray cannot drive that agent.".to_string()),
     };
 

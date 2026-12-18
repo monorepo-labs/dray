@@ -756,6 +756,7 @@ const AVAILABLE: AgentAvailability[] = [
     docsUrl: null,
     loginCommand: "",
     loginHint: null,
+    acp: null,
   },
 ];
 

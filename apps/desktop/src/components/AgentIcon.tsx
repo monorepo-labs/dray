@@ -1,3 +1,6 @@
+import { useSyncExternalStore } from "react";
+
+import { acpInfo, acpLabel, type AcpHarness, isAcpHarness, onAcpAgentsChanged } from "@/lib/acpAgents";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/types/events";
 
@@ -118,6 +121,7 @@ export default function AgentIcon({
   className?: string;
   brand?: boolean;
 }) {
+  if (isAcpHarness(harness)) return <AcpAgentIcon harness={harness} className={className} />;
   switch (harness) {
     case "codex":
       return <OpenAiIcon className={className} />;
@@ -139,6 +143,38 @@ export default function AgentIcon({
     default:
       return <ClaudeIcon className={cn(brand && CLAUDE_RUST, className)} />;
   }
+}
+
+/// An added agent: the registry's own icon where it has one, else its first
+/// letter on a tile, so two added agents still read apart.
+function AcpAgentIcon({ harness, className }: { harness: AcpHarness; className?: string }) {
+  const info = useSyncExternalStore(onAcpAgentsChanged, () => acpInfo(harness));
+  const label = acpLabel(harness);
+  if (info?.icon) {
+    // Registry icons are one-colour SVGs on `currentColor`, which an `<img>`
+    // paints black. As a mask they take the text colour like the other marks.
+    const mask = `url("${info.icon}") center / contain no-repeat`;
+    return (
+      <span
+        role="img"
+        aria-label={label}
+        className={cn("block size-4 shrink-0 bg-current", className)}
+        style={{ mask, WebkitMask: mask }}
+      />
+    );
+  }
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      className={cn(
+        "flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-current/15 text-[9px] font-semibold leading-none uppercase",
+        className,
+      )}
+    >
+      {label.slice(0, 1)}
+    </span>
+  );
 }
 
 /// OpenCode's block letter: a tall frame with the lower half of its counter

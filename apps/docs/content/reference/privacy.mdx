@@ -7,7 +7,7 @@ sidebar:
 
 This is Dray's privacy policy. It covers the Dray desktop app, the Dray app for iPhone and iPad, Dray accounts, and drayhq.com with these docs. "We" and "us" here mean Dray.
 
-Last updated: 16 December 2026.
+Last updated: 17 December 2026.
 
 In short:
 
@@ -183,6 +183,7 @@ Besides analytics, Dray connects to the network for:
 - **iPhone alerts,** only while an iPhone has asked this server for them: each alert goes through drayhq.com to Apple, as [above](#the-iphone-and-ipad-app).
 - **Downloads you trigger or need:** the Chromium framework for Dray's browser (from Dray's own CEF build on GitHub, [monorepo-labs/dray-cef](https://github.com/monorepo-labs/dray-cef)), dictation models (from Hugging Face).
 - **GitHub and Linear,** when you use pull requests or issues, through `gh` or your Linear key.
+- **The plugin marketplace.** Dray reads the list of plugins from GitHub Pages ([monorepo-labs/dray-plugins](https://github.com/monorepo-labs/dray-plugins)), with each plugin's icon from GitHub. Installing a marketplace plugin downloads it from a GitHub release of that repo. GitHub counts each download, and those public counts are the install numbers the marketplace shows. Dray sends nothing else about the plugins you install.
 - **Dray's relay** (`relay.drayhq.com`), only while [Remote access](/reference/remote-access#remote-access) is on or a [public link](/reference/remote-access#share-a-dev-server) is live, and once to ready the next link on a machine that has shared. It passes your encrypted connections through without being able to read them, and gets your server's and each link's certificate from ZeroSSL or Let's Encrypt, which publish their addresses in public certificate logs. A link's key is never in them.
 
 Dictation runs on your own machines. Your voice never leaves them: a recording goes only to a Dray server of your own, when you pick one under **Transcribe on** in the app or your phone sends it there (see [The iPhone and iPad app](#the-iphone-and-ipad-app) and [Dictation](/settings/dictation#on-a-server)).

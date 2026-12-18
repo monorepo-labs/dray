@@ -69,6 +69,68 @@ signsInElsewhere: boolean, };
 export type AccountState = "logged_in" | "logged_out" | "unknown";
 
 /**
+ * One added agent, as the list file holds it.
+ */
+export type AcpAgent = { 
+/**
+ * `[a-z0-9._-]`, the part after `acp:` in the harness's wire name.
+ */
+id: string, label: string, 
+/**
+ * The program: an absolute path for one Dray installed, a name looked up
+ * on `PATH` for one the reader typed.
+ */
+command: string, args: Array<string>, 
+/**
+ * `NAME=value` words typed ahead of a custom command.
+ */
+env: { [key in string]: string }, 
+/**
+ * The registry's version, `None` for a custom command.
+ */
+version: string | null, 
+/**
+ * Whether it came from the registry, which is what Remove also uninstalls.
+ */
+fromRegistry: boolean, 
+/**
+ * The registry's icon, kept inline as a `data:` URL so it draws offline
+ * and on any client.
+ */
+icon: string | null, };
+
+/**
+ * What the app draws for an agent added over ACP.
+ */
+export type AcpInfo = { 
+/**
+ * The registry's icon as a `data:` URL.
+ */
+icon: string | null, 
+/**
+ * The command a custom agent runs, as typed.
+ */
+command: string | null, version: string | null, 
+/**
+ * The stances it can honour, read off the modes it offers.
+ */
+stances: Array<ApprovalPolicy>, 
+/**
+ * The ways it offers to be signed in that Dray can run.
+ */
+signIn: Array<AuthMethod>, 
+/**
+ * It last said it needs signing in on this machine.
+ */
+signedOut: boolean, };
+
+/**
+ * What a sign-in asks of the app: a line to run in a terminal on this
+ * machine, or nothing where the agent signed itself in.
+ */
+export type AcpSignIn = { command: string | null, };
+
+/**
  * One harness's whole answer: can it run here, who is it, and what may be added.
  */
 export type AgentAccounts = { harness: Harness, label: string, 
@@ -119,7 +181,11 @@ loginCommand: string,
  * What is left to do once `login_command` has run, for a harness whose
  * command is not the whole cure. `None` for the two whose command is.
  */
-loginHint: string | null, };
+loginHint: string | null, 
+/**
+ * Set for an agent added over ACP, `None` for a built-in.
+ */
+acp: AcpInfo | null, };
 
 /**
  * One agent's answer. `update` is `None` where it is current or not installed.
@@ -635,6 +701,17 @@ isImage: boolean,
  * copy on disk instead, so the session log never carries image bytes.
  */
 preview: string | null, };
+
+/**
+ * One way an agent offers to be signed in.
+ */
+export type AuthMethod = { id: string, name: string, 
+/**
+ * `terminal`: Dray runs the agent's own command with `args` in a
+ * terminal on its machine. `agent`: the agent signs itself in when asked
+ * through `authenticate`. Anything else this build can't run.
+ */
+kind: string, args: Array<string>, env: { [key in string]: string }, };
 
 /**
  * A way of signing in, as an offer the reader picks between.
@@ -1362,7 +1439,7 @@ path: string | null, };
  *
  * [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
  */
-export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity";
+export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
 
@@ -2062,6 +2139,54 @@ behavior: PermissionBehavior, };
  */
 export type PermissionOptionKind = "once" | "always_rule" | "always_directory" | "switch_mode" | "deny";
 
+/**
+ * One plugin in the marketplace, as Settings draws it on its kind's page.
+ */
+export type PluginListing = { 
+/**
+ * What `dray plugin add` takes, and the manifest's id.
+ */
+name: string, kind: string, 
+/**
+ * The manifest's own name.
+ */
+title: string, description: string, 
+/**
+ * A GitHub login.
+ */
+author: string, 
+/**
+ * `owner/name` on GitHub.
+ */
+repo: string, 
+/**
+ * The full sha installed, never a branch.
+ */
+commit: string, 
+/**
+ * The folder holding the manifest, where it isn't the repo's root.
+ */
+path: string | null, version: string | null, 
+/**
+ * A URL in the index; a `data:` URL once read here, so the webview
+ * needs no new host in its CSP and a remote client none at all.
+ */
+icon: string | null, 
+/**
+ * Downloads of its release files across versions, GitHub's own count,
+ * which the registry writes in once a day.
+ */
+installs: number | null, 
+/**
+ * The `.tar.gz` of the plugin's folder at `commit`, on a dray-plugins
+ * release: what installs, and what GitHub counts downloads of.
+ */
+archive: string | null, 
+/**
+ * That file's SHA-256, lowercase hex.
+ */
+sha256: string | null, };
+
 export type PrCheck = { name: string, state: CheckState, 
 /**
  * Where the log lives. `None` for a check that reports no link.
@@ -2486,6 +2611,11 @@ issues: Array<IssueRef>,
 hidden?: boolean, };
 
 /**
+ * A registry row as Add agent draws it.
+ */
+export type RegistryAgent = { id: string, label: string, version: string, icon: string | null, };
+
+/**
  * What the This Mac row draws. No token: it is asked for on Copy, and never
  * stored in the webview.
  */
@@ -2569,7 +2699,12 @@ id: string, provider: Provider, account: BoatAccount, };
 /**
  * What Settings and `dray plugin ls` show of one.
  */
-export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, };
+export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, 
+/**
+ * The marketplace commit it was installed from, which Settings › Sandboxes
+ * compares with the listing's to offer an update.
+ */
+listed: string | null, };
 
 /**
  * What a save did. `Stale` is not an error: the file moved under the reader,
@@ -3217,7 +3352,11 @@ export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github:
  * [`login.sh`]'s name for each, in the order added. Each is on the
  * sandbox, installed there where Dray's image lacked it.
  */
-added: Array<string>, };
+added: Array<string>, 
+/**
+ * Added ACP agents signed in on the sandbox, by agent id.
+ */
+acp: { [key in string]: SignedIn }, };
 
 export type SignedIn = { 
 /**

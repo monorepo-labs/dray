@@ -845,7 +845,7 @@ dray sandbox base build acme/app --no-wait        # start a build; `wait` follow
 dray sandbox base wait acme/app --max-minutes 1   # follow it, a line per step, then how each app did
 dray sandbox base log acme/app --app apps/api    # the whole output of a failed step; no --app for Install's
 dray sandbox base rm acme/app                     # delete the base and its snapshot
-dray plugin add ./cubicle                # install a provider as a plugin: a folder or a git URL
+dray plugin add cubicle --yes            # install a provider from the marketplace, or a folder or git URL
 dray plugin ls                           # the plugins installed on the server
 dray plugin rm cubicle                   # take one out, its account disconnected first
 ```

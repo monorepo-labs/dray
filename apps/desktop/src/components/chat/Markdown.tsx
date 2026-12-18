@@ -266,8 +266,9 @@ function MarkdownImpl({
 /// asset protocol lets a video be read from. Any home, since `DRAY_HOME` moves
 /// it; one that holds no video draws no player.
 const RECORDING = /\/browser(-dev)?\/recordings\/[^/]+\/[^/]+\.mp4$/;
-/// A screenshot `dray image add` filed there, under the extension it gave it.
-const SCREENSHOT = /\/browser(-dev)?\/recordings\/[^/]+\/[^/]+\.(png|jpg)$/;
+/// A screenshot `dray image add` filed there, under the extension it gave it,
+/// or a picture a remote task's report named, copied there (remote_reports.rs).
+const SCREENSHOT = /\/browser(-dev)?\/recordings\/[^/]+\/[^/]+\.(png|jpg|gif|webp)$/;
 
 /// Every `span` in the rendered markdown, passed through untouched unless
 /// `rehypeFilePaths` or `rehypeLocalImages` marked it.

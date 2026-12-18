@@ -410,7 +410,7 @@ async fn agent_files(
             rels.extend(walk(&root.join("brain").join(thread))?.into_iter().map(|rel| format!("brain/{thread}/{rel}")));
             found(Store::Antigravity, root.clone(), rels)
         }
-        Harness::Other(_) => None,
+        Harness::Acp(_) | Harness::Other(_) => None,
     })
 }
 

@@ -391,6 +391,7 @@ pub(crate) async fn cheap_command(harness: Harness, prompt: &str, system: &str) 
         // A harness only some other build knows, so there is no binary to name
         // — the same refusal `Session::init` makes, one turn earlier.
         Harness::Other(name) => bail!("no title model for {name}"),
+        Harness::Acp(id) => bail!("no title model for {id}"),
     })
 }
 

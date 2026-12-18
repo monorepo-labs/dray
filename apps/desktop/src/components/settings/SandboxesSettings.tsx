@@ -6,9 +6,11 @@ import AgentIcon from "@/components/AgentIcon";
 import { CheckIcon, FolderIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import SandboxIcon from "@/components/SandboxIcon";
+import { TerminalPane } from "@/components/TerminalPane";
 import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
 import { AppRow, Field, Heading, MachineSizeRow, MASK, PasteEnv } from "@/components/settings/CloudSettings";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import { PluginMarket } from "@/components/settings/PluginMarket";
 import { keyReady, NO_KEY, SignInChoice, useSignInChoices, type KeyPick } from "@/components/settings/SignInMethod";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
@@ -30,6 +32,7 @@ import {
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
+import { SANDBOX_PLUGIN_PROMPT } from "@/lib/copyPrompts";
 import {
   pluginOf,
   providerLabel,
@@ -52,20 +55,25 @@ import {
   DAYS,
   drayBehind,
   latestDray,
+  machineHere,
   refreshBoatAccount,
   refreshBoatSizes,
   setBoatServer,
   signedInDetail,
   type BoatAgent,
 } from "@/lib/byoBoat";
+import { carryAgent } from "@/lib/acpAgents";
 import { githubSlug } from "@/lib/cloud";
+import { newTerminal, type TermTab } from "@/lib/terminal";
 import type { BaseFix } from "@/lib/baseFix";
 import { detectSetup, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
-import { listen, LOCAL, type ServerId } from "@/lib/transport";
+import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type {
+  AcpAgent,
+  AcpSignIn,
   AutoRebuild,
   BoatAccount,
   BoatBase,
@@ -90,14 +98,6 @@ function useSandbox() {
   return { id, provider, api: sandboxApi(id), label: providerLabel(provider) };
 }
 
-/// What Copy prompt puts on the clipboard: a brief for the reader's own AI to
-/// write, test and add a plugin for a provider Dray has none for (#2247).
-const PLUGIN_PROMPT = `Build a Dray sandbox plugin for <my sandbox provider>.
-
-Follow https://www.drayhq.com/docs/plugins/sandboxes, with Cubicle's plugin there as the example.
-
-Test it against the provider's real API, then add it to Dray with \`dray plugin add <plugin folder>\`.`;
-
 /// The Add sandbox menu's first row. The row itself copies, and stays open to
 /// say so: a separate button inside a menu is one the arrow keys never reach.
 function PluginPromptItem() {
@@ -107,7 +107,7 @@ function PluginPromptItem() {
       className="gap-2 whitespace-nowrap text-ui [&>svg]:size-3.5"
       onSelect={(e) => {
         e.preventDefault();
-        void copy(PLUGIN_PROMPT);
+        void copy(SANDBOX_PLUGIN_PROMPT);
       }}
     >
       <Plug />
@@ -120,6 +120,27 @@ function PluginPromptItem() {
   );
 }
 
+/// The same prompt as the last row of the providers' list, under the ones
+/// a reader might connect.
+function PluginPromptRow() {
+  const [copied, copy] = useCopied();
+  return (
+    <CardRow
+      icon={
+        <IconTile>
+          <Plug />
+        </IconTile>
+      }
+      title="Plug in any sandbox"
+    >
+      <Button size="sm" onClick={() => void copy(SANDBOX_PLUGIN_PROMPT)}>
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied" : "Copy prompt"}
+      </Button>
+    </CardRow>
+  );
+}
+
 /// Where a repo's base is edited or watched: on which account, and which repo.
 type At = { account: SandboxId; repo: string };
 
@@ -127,7 +148,7 @@ type At = { account: SandboxId; repo: string };
 /// Boat, Instabox, Agent37, E2B, several on one provider where they have
 /// several — with its sign-ins and each project's base, on the server holding
 /// its key. Until one is connected Boat draws its block and the rest a row
-/// each under More sandboxes; after, each account draws its own and Add
+/// each under it in the same list; after, each account draws its own and Add
 /// sandbox connects another. Paper: "Cloud for bots, Sandboxes", S1 to S8.
 export default function SandboxesSettings({
   projects,
@@ -202,6 +223,18 @@ export default function SandboxesSettings({
       {shown.map((id) => (
         <SandboxContext.Provider key={id} value={id}>
           <Overview
+            more={
+              more.length > 0 && (
+                <>
+                  {more.map((p) => (
+                    <SandboxContext.Provider key={p} value={p}>
+                      <ConnectRow server={serverOf(p)} onServer={onServer(p)} />
+                    </SandboxContext.Provider>
+                  ))}
+                  <PluginPromptRow />
+                </>
+              )
+            }
             server={serverOf(id)}
             name={names[id] ?? providerLabel(providerOf(id))}
             onServer={onServer(id)}
@@ -213,17 +246,7 @@ export default function SandboxesSettings({
           />
         </SandboxContext.Provider>
       ))}
-      {more.length > 0 && (
-        <SettingsSection title="More sandboxes">
-          <SettingsCard>
-            {more.map((p) => (
-              <SandboxContext.Provider key={p} value={p}>
-                <ConnectRow server={serverOf(p)} onServer={onServer(p)} />
-              </SandboxContext.Provider>
-            ))}
-          </SettingsCard>
-        </SettingsSection>
-      )}
+      <PluginMarket kind="sandbox" onConnect={setAdding} />
       {adding && (
         <SandboxContext.Provider value={adding}>
           <ConnectDialog
@@ -249,7 +272,7 @@ function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server:
   return (
     <>
       <CardRow icon={<IconTile><SandboxIcon provider={provider} /></IconTile>} title={label}>
-        <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
+        <Button size="sm" onClick={() => setConnecting(true)}>
           Connect
         </Button>
       </CardRow>
@@ -268,6 +291,7 @@ function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server:
 }
 
 function Overview({
+  more,
   server,
   name,
   onServer,
@@ -277,6 +301,8 @@ function Overview({
   onWatch,
   onEdit,
 }: {
+  /// The providers not connected yet, listed under this one until any is.
+  more?: ReactNode;
   server: ServerId;
   /// The account's own name: its org, or who the key is.
   name: string;
@@ -297,6 +323,10 @@ function Overview({
   const [sizes, setSizes] = useState<BoatSizes | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [signing, setSigning] = useState<BoatAgent | null>(null);
+  // Agents added on the key's server, each signed in on the sign-ins sandbox
+  // through its own terminal sign-in.
+  const [acpAgents, setAcpAgents] = useState<AcpAgent[]>([]);
+  const [signingAcp, setSigningAcp] = useState<AcpAgent | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<unknown>(null);
   // Older than the provider, by its release or by its answer: asked to
@@ -323,6 +353,7 @@ function Overview({
     setAccount(next);
     if (!next?.connected) return;
     setSignIns(await api.signIns(server).catch(() => null));
+    setAcpAgents(await invoke<AcpAgent[]>("acp_agents", {}, server).catch(() => []));
     setBases(await api.bases(server).catch(() => []));
     setHome(await api.home(server).catch(() => null));
     setSizes(await api.sizes(server).catch(() => null));
@@ -403,7 +434,7 @@ function Overview({
             title={label}
             below={<ServerUpdateLine server={server} />}
           >
-            <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
+            <Button size="sm" onClick={() => setConnecting(true)}>
               Connect
             </Button>
           </CardRow>
@@ -455,6 +486,7 @@ function Overview({
         {account?.connected && !tooOld && !!sizes?.sizes.length && (
           <MachineSizeRow title="Default size" sizes={sizes.sizes} current={sizes.picked} onPick={pickSize} />
         )}
+        {more}
       </SettingsCard>
 
       {account?.connected && !tooOld && (
@@ -483,6 +515,25 @@ function Overview({
                     detail={signedInDetail(done)}
                   >
                     <Button variant="outline" size="sm" onClick={() => setSigning(agent.id)}>
+                      {done ? "Change" : "Sign in"}
+                    </Button>
+                  </CardRow>
+                );
+              })}
+              {acpAgents.map((agent) => {
+                const done = signIns?.acp?.[agent.id] ?? null;
+                return (
+                  <CardRow
+                    key={`acp:${agent.id}`}
+                    icon={
+                      <IconTile>
+                        <AgentIcon harness={`acp:${agent.id}`} className="size-4" />
+                      </IconTile>
+                    }
+                    title={agent.label}
+                    detail={signedInDetail(done)}
+                  >
+                    <Button variant="outline" size="sm" onClick={() => setSigningAcp(agent)}>
                       {done ? "Change" : "Sign in"}
                     </Button>
                   </CardRow>
@@ -575,6 +626,16 @@ function Overview({
           }}
         />
       )}
+      {signingAcp && (
+        <AcpSignInDialog
+          server={server}
+          agent={signingAcp}
+          onClose={() => {
+            setSigningAcp(null);
+            void read();
+          }}
+        />
+      )}
       {picking && (
         <RepoDialog
           server={server}
@@ -613,7 +674,7 @@ const lookOf = (agent: BoatAgent) => [...BASE_AGENTS, ...MORE_AGENTS].find((a) =
 /// are signed in (Yogesh: "connect gh and at least one agent").
 function basesNeed(signIns: SignIns | null): string | null {
   const agents: (SignedIn | null | undefined)[] = signIns
-    ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.opencode, signIns.antigravity]
+    ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.opencode, signIns.antigravity, ...Object.values(signIns.acp ?? {})]
     : [];
   const agent = agents.some(Boolean);
   const github = !!signIns?.github;
@@ -1191,6 +1252,132 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
                 onClick={() => (keyed ? retryKey() : setAttempt((n) => n + 1))}
               >
                 {progress?.expired ? "Start again" : "Try again"}
+              </Button>
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/// The terminal row an added agent signs in on, on the sign-ins sandbox.
+const ACP_SIGN_IN_ROW = "sandbox-sign-ins";
+
+type AcpStep = "waking" | "adding" | "starting" | "terminal" | "saving";
+
+const ACP_STEPS: { step: AcpStep; label: string }[] = [
+  { step: "waking", label: "Waking the sign-ins sandbox" },
+  { step: "adding", label: "Adding the agent there" },
+  { step: "starting", label: "Starting its sign-in" },
+];
+
+/// An added agent's sign-in on the sign-ins sandbox, in its own terminal
+/// there. Done has the server note what the sign-in wrote in the home folder
+/// and the keyring, which every base then takes with the built-in logins.
+function AcpSignInDialog({ server, agent, onClose }: { server: ServerId; agent: AcpAgent; onClose: () => void }) {
+  const { api, label } = useSandbox();
+  const [attempt, setAttempt] = useState(0);
+  const [step, setStep] = useState<AcpStep>("waking");
+  const [tab, setTab] = useState<TermTab | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const machine = useRef<ServerId | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    setStep("waking");
+    setTab(null);
+    setError(null);
+    void (async () => {
+      const id = await api.homeConnect(server);
+      const here = await machineHere(server, id);
+      machine.current = here;
+      if (!live) return;
+      setStep("adding");
+      await carryAgent(`acp:${agent.id}`, server, here);
+      // Noted after the install, so only what the sign-in writes is carried.
+      await api.homeAcpBegin(server, agent.id);
+      if (!live) return;
+      setStep("starting");
+      const next = newTerminal(ACP_SIGN_IN_ROW, here, true);
+      const answer = await invoke<AcpSignIn>("acp_agent_sign_in", { id: agent.id, row: ACP_SIGN_IN_ROW, home: true, n: next.n }, here);
+      if (!live) return;
+      if (answer.command) setTab(next);
+      setStep("terminal");
+    })().catch((e) => live && setError(e));
+    return () => {
+      live = false;
+    };
+  }, [api, server, agent.id, attempt]);
+
+  const endTerminal = () => {
+    // Its screen held what the reader typed, a key among it.
+    if (tab) void invoke("terminal_close", { sessionId: ACP_SIGN_IN_ROW, home: true, n: tab.n }, tab.server).catch(() => {});
+  };
+  const close = () => {
+    if (step === "saving") return;
+    endTerminal();
+    void api.homeDisconnect(server).catch(() => {});
+    onClose();
+  };
+  const done = () => {
+    setStep("saving");
+    setError(null);
+    endTerminal();
+    api.homeAcpFinish(server, agent.id).then(onClose, (e) => {
+      setError(e);
+      setStep("terminal");
+    });
+  };
+
+  const at = ACP_STEPS.findIndex((s) => s.step === step);
+  return (
+    <Dialog open onOpenChange={(open) => !open && close()}>
+      <DialogContent
+        className="sm:max-w-180"
+        showClose={step !== "saving"}
+        // Escape is the agent's while its terminal is up (omp's setup moves on
+        // with it), and a stray click would end a sign-in half typed.
+        dismissible={step !== "saving" && !tab}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
+            <AgentIcon harness={`acp:${agent.id}`} className="size-4" />
+            {agent.label} on {label}
+          </DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          {at >= 0 &&
+            ACP_STEPS.slice(0, at + 1).map((s, i) => (
+              <StepLine key={s.step} state={i < at ? "done" : error !== null ? "failed" : "running"} label={s.label} />
+            ))}
+          {(step === "terminal" || step === "saving") && (
+            <>
+              {tab ? (
+                <>
+                  <p className="text-ui text-muted-foreground">
+                    Sign in below, then press Done. Every new task on {label} starts with this sign-in.
+                  </p>
+                  <div className="flex h-90 flex-col overflow-hidden rounded-lg border border-border/60">
+                    <TerminalPane server={tab.server} row={ACP_SIGN_IN_ROW} home n={tab.n} active={step === "terminal"} />
+                  </div>
+                </>
+              ) : (
+                <StepLine state="done" label="Signed in" />
+              )}
+              <div className="flex justify-end">
+                <Button size="sm" disabled={step === "saving"} onClick={done}>
+                  {step === "saving" && <Spinner className="size-3.5" />}
+                  Done
+                </Button>
+              </div>
+            </>
+          )}
+          {error !== null && <FailureLine error={error} />}
+          {error !== null && step !== "terminal" && (
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
               </Button>
             </div>
           )}

@@ -252,7 +252,7 @@ struct StartTaskSheet: View {
             }
             if usable.count > 1 {
                 PickDivider()
-                PickMenu("Agent", value: Picks.agentLabels[harness] ?? harness) {
+                PickMenu("Agent", value: Picks.label(harness)) {
                     Picker("Agent", selection: Binding(get: { harness }, set: pickHarness)) {
                         ForEach(usable, id: \.harness) { Text($0.label).tag($0.harness) }
                     }

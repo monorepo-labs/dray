@@ -1,3 +1,4 @@
+import type { BuiltinHarness } from "@/lib/acpAgents";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useSyncExternalStore } from "react";
 
@@ -6,7 +7,7 @@ import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
 import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
-import { AGENT_LABELS } from "@/lib/model";
+import { agentLabel } from "@/lib/model";
 import type { AgentAccounts, Bot, BotExport, BotLeft, Harness, IntegrationsView } from "@/types/events";
 
 /// Cloud for bots (#1862): one Dray-hosted machine all the reader's cloud bots
@@ -104,12 +105,12 @@ export const harnessOfSignIn = (agent: SignInAgent): Harness | null =>
   agent === "gh" ? null : agent === "claude" ? "claude_code" : agent;
 
 /// The sign-in an agent is signed in through.
-export const signInOf = (harness: Harness): Exclude<SignInAgent, "gh"> => (harness === "claude_code" ? "claude" : harness);
+export const signInOf = (harness: BuiltinHarness): Exclude<SignInAgent, "gh"> => (harness === "claude_code" ? "claude" : harness);
 
 /// A sign-in's name: its agent's own, as the picker has it.
 export const signInLabel = (agent: SignInAgent): string => {
   const harness = harnessOfSignIn(agent);
-  return harness ? AGENT_LABELS[harness] : "GitHub";
+  return harness ? agentLabel(harness) : "GitHub";
 };
 
 /// An agent's own login, run on `server`: its link, and the code to type there

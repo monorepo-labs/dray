@@ -1,0 +1,78 @@
+---
+title: List your plugin
+description: Make a Dray plugin, put it in a public GitHub repo, and list it in the marketplace with a pull request to dray-plugins.
+sidebar:
+  order: 2
+---
+
+The [marketplace](/plugins/marketplace) lists plugins people have built for Dray, so anyone can install one in one step. Your plugin stays in your own GitHub repo. The marketplace is the [monorepo-labs/dray-plugins](https://github.com/monorepo-labs/dray-plugins) repo, which holds one small file per plugin saying where it is and which commit to install. Listing yours is one pull request there.
+
+## Make a plugin
+
+Today the marketplace takes [sandbox plugins](/plugins/sandboxes): a sandbox provider Dray doesn't build in. That page is the whole guide, written so an AI can follow it. In Settings → Sandboxes, **List yours** beside the Marketplace heading copies a prompt that sends your AI to this page to make a plugin and list it, and [Cubicle's plugin](https://github.com/monorepo-labs/dray-plugin-cubicle) is a working example.
+
+Get it working on your own machine first, with `dray plugin add <your plugin folder>`.
+
+## List it
+
+<Steps>
+<Step title="Put it in a public repo">
+Push the plugin to a public GitHub repo, its `plugin.json` at the root or in a folder you name. Check it installs from there: `dray plugin add <your repo's git URL>`.
+</Step>
+<Step title="Add your listing">
+Fork [dray-plugins](https://github.com/monorepo-labs/dray-plugins) and add `plugins/<name>.json`, named after your plugin:
+
+```json
+{
+  "name": "cubicle",
+  "kind": "sandbox",
+  "description": "Run tasks on Cubicle boxes.",
+  "author": "yogesharc",
+  "repo": "monorepo-labs/dray-plugin-cubicle",
+  "commit": "c079a88c6508cbe655cf83fbd69bbaec79856595",
+  "icon": "icon.svg"
+}
+```
+</Step>
+<Step title="Check it">
+From your fork, run the same check the pull request runs:
+
+```bash
+node scripts/validate.mjs plugins/<name>.json
+```
+</Step>
+<Step title="Open a pull request">
+Open it against dray-plugins' `main`. The check runs on it, then a maintainer reviews your plugin's code. Once approved, it merges itself, and the marketplace shows it within about ten minutes.
+</Step>
+</Steps>
+
+## Fields
+
+| Field | |
+|---|---|
+| `name` | What people type after `dray plugin add`. It must equal your manifest's `id` and the file's name: 2 to 32 lowercase letters and digits, starting with a letter. First come, first served. |
+| `kind` | Your manifest's `kind`: `sandbox`. |
+| `description` | One line, up to 100 characters. Say what it does. |
+| `author` | Your GitHub login. It must be the account opening the pull request. |
+| `repo` | The public repo holding the plugin, as `owner/name`. |
+| `commit` | The full 40-character sha to install. Never a branch or tag, since those can move after review. |
+| `path` | Optional. The folder holding `plugin.json`, where it isn't the repo's root. |
+| `icon` | Optional. A square `.svg` or `.png` in the plugin's folder, under 100 KB. |
+
+The marketplace takes the title and version from your manifest's `name` and `version` at that commit.
+
+## What the check looks at
+
+- The pull request changes only `plugins/<name>.json` files.
+- Each file has the fields above and nothing else.
+- `author` is the pull request's author.
+- `repo` exists and is public, and `commit` is in it.
+- The manifest at that commit is one Dray accepts, and its `id` equals `name`.
+- The name and repo aren't listed already.
+- `icon`, when given, is in the folder and small enough.
+
+The check reads your listing as data and never runs your plugin. The review is where a person reads the code.
+
+## Update or take it down
+
+Every install gets exactly the commit your listing names. Once your pull request merges, dray-plugins packs your plugin's folder at that commit into a file on its own release, and Dray installs that file. Its downloads are your plugin's install count in the marketplace. To ship a new version, open a pull request changing `commit`; installed copies offer the update in Settings. To take it down, open one deleting your file.

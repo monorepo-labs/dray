@@ -21,6 +21,7 @@ struct RunWithSheet: View {
         NavigationStack {
             PickSheet(title: "Run with") {
                 PickSection("Where") { whereCard }
+                AttachBlockedLine(task: task).padding(.horizontal, Theme.Space.l)
                 if let branchError {
                     Text(sentence(branchError)).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
                         .padding(.horizontal, Theme.Space.l)
@@ -68,6 +69,7 @@ struct RunWithSheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(38)
         .presentationBackground(Theme.card)
+        .task(id: task.project) { await task.checkAhead() }
         .task(id: place) {
             branches = nil
             branchError = nil
@@ -87,9 +89,14 @@ struct RunWithSheet: View {
         // Server first: the project menu lists what the picked server holds.
         PickCard {
             if !task.connected.isEmpty {
-                PickMenu("Server", value: task.server.map(store.name(of:)) ?? "") {
-                    Picker("Server", selection: Binding(get: { task.server }, set: task.pick(server:))) {
-                        ForEach(task.connected) { Text($0.name).tag(Optional($0.id)) }
+                PickMenu("Server", value: task.server.map(store.name(of:)) ?? "",
+                         detail: task.attachRemote != nil ? "Project not here yet" : nil) {
+                    // Toggles, not a Picker: a menu draws a toggle's second text as its subtitle, a picker row's not at all.
+                    ForEach(task.connected) { s in
+                        Toggle(isOn: Binding(get: { s.id == task.server }, set: { if $0 { task.pick(server: s.id) } })) {
+                            Text(s.name)
+                            if task.lacksProject(s.id) { Text("Project not here yet") }
+                        }
                     }
                 }
                 PickDivider()
@@ -131,17 +138,16 @@ struct RunWithSheet: View {
         }
     }
 
-    /// Sandbox: off, or a provider whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx.
+    /// Sandbox: off, or an account whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx.
     @ViewBuilder private var sandboxRows: some View {
         let sandbox = task.sandbox
-        PickMenu("Sandbox", value: sandbox.map(Sandbox.label) ?? "Off") {
+        PickMenu("Sandbox", value: sandbox.map(task.sandboxes.label) ?? "Off") {
             Picker("Sandbox", selection: Binding(get: { sandbox }, set: task.pickSandbox)) {
-                Text("Off").tag(String?.none)
-                ForEach(task.sandboxChoices, id: \.self) { Text(Sandbox.label($0)).tag(Optional($0)) }
+                Text("Off").tag(KeyAt?.none)
+                ForEach(task.sandboxChoices, id: \.self) { Text(task.sandboxes.label($0)).tag(Optional($0)) }
             }
         }
-        if let sandbox, let key = task.sandboxes.keyServer(sandbox) {
-            let at = KeyAt(server: key, provider: sandbox)
+        if let at = sandbox {
             if let sizes = task.sandboxes.sizes[at], sizes.sizes.count > 1 {
                 PickDivider()
                 PickMenu("Size", value: sizes.sizes.first { $0.id == sizes.picked }?.label ?? "") {
@@ -429,12 +435,14 @@ struct PickRow<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: detail == nil ? Theme.Space.s : 6) {
-            Text(label).foregroundStyle(Theme.text)
-                .frame(maxWidth: detail == nil ? .infinity : nil, alignment: .leading)
+            // The label whole, then the value, then the detail: split evenly, "Boat · Acme Robotics" was cut beside a short label.
+            Text(label).foregroundStyle(Theme.text).layoutPriority(2)
             if let detail {
                 Text(detail).foregroundStyle(Theme.tertiary).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 0)
             }
-            trailing
+            trailing.layoutPriority(1)
         }
         .font(Theme.Font.body)
         .lineLimit(1)
@@ -446,16 +454,18 @@ struct PickRow<Trailing: View>: View {
 struct PickMenu<Content: View>: View {
     let label: String
     let value: String
+    var detail: String?
     @ViewBuilder let content: Content
 
-    init(_ label: String, value: String, @ViewBuilder content: () -> Content) {
+    init(_ label: String, value: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
         self.label = label
         self.value = value
+        self.detail = detail
         self.content = content()
     }
 
     var body: some View {
-        Menu { content } label: { PickRow(label) { MenuValue(value) } }
+        Menu { content } label: { PickRow(label, detail: detail) { MenuValue(value) } }
             .accessibilityIdentifier("row." + label)
     }
 }
@@ -472,7 +482,9 @@ struct MenuValue: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
+            // A second line before a cut: "Boat · Acme Robotics International" names an account whole.
             Text(value).foregroundStyle(locked ? Theme.tertiary : Theme.secondary)
+                .lineLimit(2).multilineTextAlignment(.trailing)
             Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
                 .font(.system(size: locked ? 11 : 12, weight: .semibold))
                 .foregroundStyle(Theme.tertiary)

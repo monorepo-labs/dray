@@ -14,7 +14,7 @@ import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { DEFAULT_AVATAR } from "@/lib/botAvatar";
 import { botChat, refreshBots, serverOfBot, useBots } from "@/lib/bots";
 import { moveBot, type SignInAgent, signedIn, signInOf, startBotMachine } from "@/lib/cloudBots";
-import { AGENT_LABELS, DEFAULT_MODEL_FOR, HARNESS_ORDER, usableModel } from "@/lib/model";
+import { agentLabel, defaultModelFor, HARNESS_ORDER, usableModel } from "@/lib/model";
 import { stanceFor } from "@/lib/permission";
 import { useServers } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
@@ -105,7 +105,7 @@ export default function CloudBotsSetup({
             agent && (
               <span className="flex items-center gap-1">
                 <AgentIcon harness={agent} brand className="size-3" />
-                {`${AGENT_LABELS[agent]} · ${who?.[signInOf(agent)]}`}
+                {`${agentLabel(agent)} · ${who?.[signInOf(agent)]}`}
               </span>
             )
           }
@@ -343,7 +343,7 @@ async function moveHere(bot: Bot, cloud: ServerId, harness: Harness): Promise<Se
 /// default outright.
 async function startChat(bot: Bot, cloud: ServerId, harness: Harness): Promise<SessionIndexItem> {
   const models = await invoke<Model[]>("list_models", { harness }, cloud).catch(() => [] as Model[]);
-  const model = usableModel(models, DEFAULT_MODEL_FOR[harness], harness);
+  const model = usableModel(models, defaultModelFor(harness), harness);
   return invoke<SessionIndexItem>(
     "start_bot",
     { id: bot.id, harness, model, effort: null, fast: false, permissionMode: stanceFor(harness, "auto") },

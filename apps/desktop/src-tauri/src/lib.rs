@@ -554,7 +554,7 @@ async fn drop_prewarm(cwd: String) {
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn agent_availability() -> Vec<AgentAvailability> {
+async fn agent_availability(sink: Sink) -> Vec<AgentAvailability> {
     let mut out = Vec::new();
     for harness in harness::Harness::ALL {
         let (reason, curable) = unavailable_reason(harness).await;
@@ -571,9 +571,165 @@ async fn agent_availability() -> Vec<AgentAvailability> {
             docs_url: curable.then(|| harness.docs_url().to_string()),
             login_command: accounts::notice_login_command(harness).to_string(),
             login_hint: harness.login_hint().map(str::to_string),
+            acp: None,
+        });
+    }
+    for agent in harness::acp_agent::list().await {
+        let harness = agent.harness();
+        let installed = harness::acp_agent::installed(&agent).await;
+        let known = harness::acp_agent::options::known(&agent.id);
+        if installed && known.is_none() {
+            // Learnt once per process, then said again on the event.
+            let (id, sink) = (agent.id.clone(), sink.clone());
+            tokio::spawn(async move {
+                if harness::acp_agent::options::offered(&id).await.is_some() {
+                    harness::acp_agent::notify_changed(&sink);
+                }
+            });
+        }
+        let mut command = vec![agent.command.clone()];
+        command.extend(agent.args.iter().cloned());
+        out.push(AgentAvailability {
+            harness,
+            available: installed,
+            label: agent.label.clone(),
+            reason: format!("{} isn't on this machine anymore. Remove it and add it again.", agent.label),
+            install_command: None,
+            docs_url: None,
+            login_command: String::new(),
+            login_hint: None,
+            acp: Some(AcpInfo {
+                icon: agent.icon.clone(),
+                command: if agent.from_registry { None } else { Some(command.join(" ")) },
+                version: agent.version.clone(),
+                stances: known
+                    .as_ref()
+                    .map(harness::acp_agent::options::stances)
+                    .unwrap_or_else(|| vec![ApprovalPolicy::Manual, ApprovalPolicy::BypassPermissions]),
+                sign_in: harness::acp_agent::auth::methods(&agent.id).into_iter().filter(|m| m.runnable()).collect(),
+                signed_out: harness::acp_agent::auth::signed_out(&agent.id),
+            }),
         });
     }
     out
+}
+
+/// What the app draws for an agent added over ACP.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+struct AcpInfo {
+    /// The registry's icon as a `data:` URL.
+    icon: Option<String>,
+    /// The command a custom agent runs, as typed.
+    command: Option<String>,
+    version: Option<String>,
+    /// The stances it can honour, read off the modes it offers.
+    stances: Vec<ApprovalPolicy>,
+    /// The ways it offers to be signed in that Dray can run.
+    sign_in: Vec<harness::acp_agent::auth::AuthMethod>,
+    /// It last said it needs signing in on this machine.
+    signed_out: bool,
+}
+
+/// What a sign-in asks of the app: a line to run in a terminal on this
+/// machine, or nothing where the agent signed itself in.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+struct AcpSignIn {
+    command: Option<String>,
+}
+
+/// The ACP registry's agents this machine can install.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_registry() -> Result<Vec<harness::acp_agent::registry::RegistryAgent>, Fail> {
+    Ok(harness::acp_agent::registry::agents().await?)
+}
+
+/// Installs a registry agent here and adds it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_add(sink: Sink, id: String) -> Result<harness::acp_agent::AcpAgent, Fail> {
+    let agent = harness::acp_agent::registry::install(&id).await?;
+    harness::acp_agent::save(agent.clone()).await?;
+    harness::acp_agent::options::forget(&agent.id);
+    harness::acp_agent::notify_changed(&sink);
+    Ok(agent)
+}
+
+/// Adds a command the reader typed, once it answers ACP's handshake.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_add_custom(sink: Sink, command: String) -> Result<harness::acp_agent::AcpAgent, Fail> {
+    let agent = harness::acp_agent::driver::check_custom(&command).await?;
+    harness::acp_agent::save(agent.clone()).await?;
+    harness::acp_agent::options::forget(&agent.id);
+    harness::acp_agent::notify_changed(&sink);
+    Ok(agent)
+}
+
+/// The agents added on this machine, as their list file holds them.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agents() -> Vec<harness::acp_agent::AcpAgent> {
+    harness::acp_agent::list().await
+}
+
+/// Adds an agent another machine added, under its own id, for a task placed here.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_adopt(sink: Sink, agent: harness::acp_agent::AcpAgent) -> Result<harness::acp_agent::AcpAgent, Fail> {
+    let agent = harness::acp_agent::adopt(agent).await?;
+    harness::acp_agent::notify_changed(&sink);
+    Ok(agent)
+}
+
+/// Signs an added agent in by one of its own methods, on this machine.
+#[cfg_attr(feature = "desktop", tauri::command)]
+///
+/// A terminal method runs in terminal `n` of `row` (a session, or `home` one
+/// at this machine's home), opened here so the app only has to show it.
+async fn acp_agent_sign_in(
+    sink: Sink,
+    id: String,
+    method: Option<String>,
+    row: Option<String>,
+    home: bool,
+    n: Option<u32>,
+) -> Result<AcpSignIn, Fail> {
+    let agent = harness::acp_agent::find(&id).await?;
+    // A machine that never ran the agent has no method list yet.
+    if harness::acp_agent::auth::methods(&id).is_empty() {
+        let _ = harness::acp_agent::driver::probe(&id).await;
+    }
+    let methods = harness::acp_agent::auth::methods(&id);
+    let found = match &method {
+        Some(m) => methods.into_iter().find(|f| &f.id == m),
+        None => methods.iter().find(|f| f.kind == "terminal").or_else(|| methods.iter().find(|f| f.runnable())).cloned(),
+    };
+    let Some(found) = found.filter(|m| m.runnable()) else {
+        return Err(anyhow::anyhow!("{} offers no sign-in Dray can run", agent.label).into());
+    };
+    if found.kind == "terminal" {
+        let line = harness::acp_agent::driver::sign_in_line(&agent, &found).await?;
+        if let Some(row) = row {
+            let n = n.unwrap_or(1);
+            terminal::terminal_open(row.clone(), home, n, 30, 100, sink.clone()).await.map_err(anyhow::Error::msg)?;
+            terminal::terminal_write(row, home, n, format!("{line}\r")).await.map_err(anyhow::Error::msg)?;
+        }
+        harness::acp_agent::auth::watch(id, sink);
+        return Ok(AcpSignIn { command: Some(line) });
+    }
+    harness::acp_agent::driver::authenticate(&agent, &found.id).await?;
+    // The models read signed out may be none; read them again now.
+    let offered = harness::acp_agent::driver::probe(&id).await.unwrap_or_default();
+    harness::acp_agent::auth::landed(&id, offered, &sink);
+    Ok(AcpSignIn { command: None })
+}
+
+/// Takes an added agent off this machine.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_remove(sink: Sink, id: String) -> Result<(), Fail> {
+    harness::acp_agent::remove(&id).await?;
+    harness::acp_agent::notify_changed(&sink);
+    Ok(())
 }
 
 /// What to say about an agent that cannot run, and whether the install command
@@ -623,6 +779,8 @@ struct AgentAvailability {
     /// What is left to do once `login_command` has run, for a harness whose
     /// command is not the whole cure. `None` for the two whose command is.
     login_hint: Option<String>,
+    /// Set for an agent added over ACP, `None` for a built-in.
+    acp: Option<AcpInfo>,
 }
 
 /// The models a harness can run here.
@@ -647,6 +805,10 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
         harness::Harness::Antigravity => harness::antigravity::models::list().await,
         harness::Harness::Codex => harness::codex::models::list().await,
         harness::Harness::ClaudeCode => harness::claude_code::models::list(&sink).await,
+        harness::Harness::Acp(id) => match harness::acp_agent::options::offered(id).await {
+            Some(offered) => harness::acp_agent::options::models(&offered),
+            None => Vec::new(),
+        },
         other => models::models_for(other),
     }
 }
@@ -667,6 +829,9 @@ async fn refresh_models() {
     harness::grok::models::forget();
     harness::opencode::models::forget();
     harness::antigravity::models::forget();
+    for agent in harness::acp_agent::list().await {
+        harness::acp_agent::options::forget(&agent.id);
+    }
     harness::codex::models::forget();
     harness::claude_code::models::forget();
 }
@@ -745,7 +910,7 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
         // Published with a session's first prompt, so borrowed from the last
         // folder that published until this one has.
         Harness::Antigravity => harness::antigravity::commands::list_commands(cwd).await?,
-        Harness::Other(_) => Vec::new(),
+        Harness::Acp(_) | Harness::Other(_) => Vec::new(),
     })
 }
 

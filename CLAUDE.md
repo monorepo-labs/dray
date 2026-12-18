@@ -106,6 +106,8 @@ Two things repo-wide on purpose. Release pipelines live in root `.github/workflo
 
 Dray keep to one visual language — one radius scale, one yellow, filled buttons carry shadow and chrome don't, shortcuts live in real tooltips and never on `title`. Window is glass (macOS vibrancy) with body's fill the only hole in it, and the titlebar row is what user drag window by.
 
+**A Copy prompt names the task and the docs page to follow, never the steps** ([copyPrompts.ts](apps/desktop/src/lib/copyPrompts.ts)). The steps live on drayhq.com/docs, so changing them ships with the docs, not an app release; a new prompt goes in that file, which a test holds to the rule.
+
 **Rules, rejected alternatives and the reasoning all live in [DESIGN.md](apps/desktop/DESIGN.md)** — read it before restyling anything, changing window chrome, or reworking a panel, card, row or button. Two things there fail *silently* and cost an afternoon each: vibrancy's `body` specificity, and window drag needing both an explicit capability and `data-tauri-drag-region="deep"`.
 
 ## Commands
@@ -404,7 +406,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [windows.md](apps/desktop/docs/windows.md) — Windows: named-pipe socket, hidden console, process tree, paths, what is not there yet, testing on a VM.
 - [secrets.md](apps/desktop/docs/secrets.md) — `dray secret`: the masked card, grants, the encrypted vault and its keepers, the Unlock vault card, one-time vs saved, Settings → Vault, masking.
 - [cloud.md](apps/desktop/docs/cloud.md) — Dray Cloud: one machine per task as a hidden connection, the Settings row, the Cloud pick, delete on settle, kept transcripts, archiving a task and restoring it on a fresh machine.
-- [sandbox-plugins.md](apps/desktop/docs/sandbox-plugins.md) — Sandbox plugins: any provider as a folder with a manifest and a JSON-command program, `dray plugin`, the guide an AI follows to write one, Cubicle's as the example.
+- [sandbox-plugins.md](apps/desktop/docs/sandbox-plugins.md) — Sandbox plugins: any provider as a folder with a manifest and a JSON-command program, `dray plugin`, the guide an AI follows to write one, Cubicle's as the example, and the marketplace: the dray-plugins listing, its check, pinned installs.
 - [byo-boat.md](apps/desktop/docs/byo-boat.md) — Bring your own Boat: the key on the device, one sandbox per task from a base, its machine size, sign-ins on the base, the idle stop; Instabox, Agent37 and E2B behind the same seam.
 - [test-setups.md](apps/desktop/docs/test-setups.md) — `pnpm seed`: scenarios, how seeding reaches every client, reset, adding one.
 - [csp.md](apps/desktop/docs/csp.md) — The webview's CSP: why each source is there, styles' `unsafe-inline`, dev's `<meta>` copy, adding a host.

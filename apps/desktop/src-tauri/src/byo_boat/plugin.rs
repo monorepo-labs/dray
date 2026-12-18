@@ -85,6 +85,9 @@ pub struct Plugin {
     pub default_size: &'static str,
     pub manifest: Manifest,
     pub dir: PathBuf,
+    /// The marketplace commit it was installed from; none for a folder or
+    /// a git URL.
+    pub listed: Option<String>,
 }
 
 impl Plugin {
@@ -103,6 +106,9 @@ pub struct SandboxPlugin {
     pub key_url: Option<String>,
     pub version: Option<String>,
     pub commands: Vec<String>,
+    /// The marketplace commit it was installed from, which Settings › Sandboxes
+    /// compares with the listing's to offer an update.
+    pub listed: Option<String>,
 }
 
 impl From<&Plugin> for SandboxPlugin {
@@ -113,6 +119,7 @@ impl From<&Plugin> for SandboxPlugin {
             key_url: a.manifest.key_url.clone(),
             version: a.manifest.version.clone(),
             commands: a.manifest.commands.clone(),
+            listed: a.listed.clone(),
         }
     }
 }
@@ -136,7 +143,7 @@ pub fn find(id: &str) -> Option<&'static Plugin> {
 #[cfg(test)]
 pub fn pin(manifest: Manifest, dir: PathBuf) -> Provider {
     check(&manifest).unwrap();
-    let a = leak(manifest, dir);
+    let a = leak(manifest, dir, None);
     PINNED.write().unwrap_or_else(|e| e.into_inner()).push(a);
     Provider::Plugin(a.id)
 }
@@ -191,7 +198,10 @@ pub async fn reload() {
                 continue;
             }
             match read(&entry.path()).await {
-                Ok(manifest) => found.push(leak(manifest, entry.path())),
+                Ok(manifest) => {
+                    let listed = listed_commit(&entry.path()).await;
+                    found.push(leak(manifest, entry.path(), listed))
+                }
                 Err(e) => eprintln!("[plugin] skipping {}: {e}", entry.path().display()),
             }
         }
@@ -200,7 +210,7 @@ pub async fn reload() {
     *REGISTRY.write().unwrap_or_else(|e| e.into_inner()) = found;
 }
 
-fn leak(manifest: Manifest, dir: PathBuf) -> &'static Plugin {
+fn leak(manifest: Manifest, dir: PathBuf, listed: Option<String>) -> &'static Plugin {
     let sizes: Vec<Size> = manifest.sizes.iter().map(|s| (intern(&s.id), s.vcpu, s.memory_gb)).collect();
     let default_size = manifest.default_size.as_deref().map(intern).unwrap_or(sizes[0].0);
     Box::leak(Box::new(Plugin {
@@ -210,7 +220,17 @@ fn leak(manifest: Manifest, dir: PathBuf) -> &'static Plugin {
         default_size,
         manifest,
         dir,
+        listed,
     }))
+}
+
+/// Written beside the manifest by a marketplace install, saying which
+/// listing and commit it came from.
+const LISTED: &str = ".listing.json";
+
+async fn listed_commit(dir: &Path) -> Option<String> {
+    let text = tokio::fs::read_to_string(dir.join(LISTED)).await.ok()?;
+    serde_json::from_str::<Value>(&text).ok()?["commit"].as_str().map(str::to_string)
 }
 
 /// The manifest in `dir`, checked.
@@ -265,10 +285,31 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
     let root = root().await?;
     tokio::fs::create_dir_all(&root).await.map_err(|e| e.to_string())?;
     let staging = root.join(format!(".adding-{}", uuid::Uuid::new_v4().simple()));
-    let fetched = fetch(source, &staging).await;
+    let listing = match market_source(source) {
+        Some((name, commit)) => {
+            let l = super::market::listing(name).await.map_err(|e| format!("Couldn't add the plugin: {e}."))?;
+            if commit.is_some_and(|c| !c.eq_ignore_ascii_case(&l.commit)) {
+                return Err(format!("{}'s listing moved to another commit since you looked. Look again before installing it.", l.title));
+            }
+            Some(l)
+        }
+        None => None,
+    };
+    let fetched = match &listing {
+        Some(l) => super::market::fetch(l, &staging).await,
+        None => fetch(source, &staging).await,
+    };
     let installed = async {
         fetched?;
+        let _ = tokio::fs::remove_file(staging.join(LISTED)).await;
         let manifest = read(&staging).await?;
+        if let Some(l) = &listing {
+            if manifest.id != l.name {
+                return Err(format!("its manifest's id is {}, not {}", manifest.id, l.name));
+            }
+            let pin = json!({ "name": l.name, "repo": l.repo, "commit": l.commit });
+            tokio::fs::write(staging.join(LISTED), pin.to_string()).await.map_err(|e| e.to_string())?;
+        }
         let program = &manifest.run[0];
         if program.contains('/') && !staging.join(program).is_file() {
             return Err(format!("its run line names {program}, which isn't in the folder"));
@@ -289,8 +330,16 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
     Ok(SandboxPlugin::from(added))
 }
 
-/// A git URL is cloned shallow and an absolute path copied whole. Anything
-/// else is a marketplace listing's name, the one shape left for it.
+/// A marketplace listing's name, `name` or `name@<sha>`: the shape left once a
+/// git URL and an absolute path are ruled out.
+fn market_source(source: &str) -> Option<(&str, Option<&str>)> {
+    if dray_proto::plugin_source_is_git(source) || Path::new(source).is_absolute() {
+        return None;
+    }
+    super::market::split_source(source)
+}
+
+/// A git URL is cloned shallow and an absolute path copied whole.
 async fn fetch(source: &str, to: &Path) -> Result<(), String> {
     if dray_proto::plugin_source_is_git(source) {
         let out = tokio::process::Command::new("git")
@@ -307,7 +356,7 @@ async fn fetch(source: &str, to: &Path) -> Result<(), String> {
     }
     let from = PathBuf::from(source);
     if !from.is_absolute() {
-        return Err(format!("there's no plugin marketplace yet, so {source} names nothing: pass a folder or a git URL"));
+        return Err(format!("{source} is neither a folder, a git URL nor a marketplace name"));
     }
     if !from.join(MANIFEST).is_file() {
         return Err(format!("{source} holds no {MANIFEST}"));
@@ -317,7 +366,7 @@ async fn fetch(source: &str, to: &Path) -> Result<(), String> {
 }
 
 /// Copies a folder, its executable bits kept and `.git` and `node_modules` left.
-fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;

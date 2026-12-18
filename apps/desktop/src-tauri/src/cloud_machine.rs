@@ -416,6 +416,28 @@ fn route_for(cloud: &CloudFile, sandbox: Option<String>) -> Option<serde_json::V
     Some(serde_json::json!({ "url": url, "machine": cloud.machine, "sandbox": sandbox }))
 }
 
+/// Opens the login keyring on a sandbox, where nobody is there to answer its
+/// unlock prompt ([keyring.sh]). Every sandbox Dray makes carries `cloud.json`.
+#[cfg(target_os = "linux")]
+pub async fn open_keyring(home: &Path) {
+    if !tokio::fs::try_exists(home.join(CLOUD_FILE)).await.unwrap_or(false) {
+        return;
+    }
+    let run = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(include_str!("keyring.sh"))
+        .env("DRAY_KEYRING_PY", include_str!("keyring.py"))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(15), run).await {
+        Ok(Ok(out)) if out.status.success() => {}
+        Ok(Ok(out)) => eprintln!("[keyring] {}", String::from_utf8_lossy(&out.stderr).trim()),
+        Ok(Err(e)) => eprintln!("[keyring] {e}"),
+        Err(_) => eprintln!("[keyring] took over 15s"),
+    }
+}
+
 /// Whether the control plane made this machine for a user's bots, read off
 /// `cloud.json` now, since one written after start counts.
 pub async fn is_bot_machine(home: &Path) -> bool {

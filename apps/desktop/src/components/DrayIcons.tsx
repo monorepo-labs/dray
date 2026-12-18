@@ -339,6 +339,14 @@ export const PromptIcon = glyph(
   <path d="M7 8h10M7 12h6" fill="none" stroke="#000" strokeWidth="2" strokeLinecap="round" />,
 );
 
+export const PluginIcon = glyph(
+  <>
+    <rect x="7.5" y="2" width="2.6" height="6" rx="1.3" />
+    <rect x="13.9" y="2" width="2.6" height="6" rx="1.3" />
+    <path d="M5 8.5A1.5 1.5 0 0 1 6.5 7h11A1.5 1.5 0 0 1 19 8.5V11a7 7 0 0 1-5.5 6.84V22h-3v-4.16A7 7 0 0 1 5 11z" />
+  </>,
+);
+
 export const ICON_CATEGORIES = ["Navigation", "Machines", "Actions", "Objects", "Layout", "Git"] as const;
 
 /// Every icon with its Paper layer name and category, for the icon page
@@ -372,6 +380,7 @@ export const DRAY_ICONS: { name: string; category: (typeof ICON_CATEGORIES)[numb
   { name: "user", category: "Objects", Icon: UserIcon },
   { name: "key", category: "Objects", Icon: KeyIcon },
   { name: "folder", category: "Objects", Icon: FolderIcon },
+  { name: "plugin", category: "Objects", Icon: PluginIcon },
   { name: "document", category: "Objects", Icon: DocumentIcon },
   { name: "globe", category: "Objects", Icon: GlobeIcon },
   { name: "keyboard", category: "Objects", Icon: KeyboardIcon },

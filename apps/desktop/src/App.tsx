@@ -133,7 +133,7 @@ import WindowControls from "@/components/layout/WindowControls";
 import { offersFast } from "@/lib/fastMode";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { nextEffort } from "@/components/composer/ModelSelector";
-import { AGENT_LABELS, HARNESS_ORDER, isUnsetModel, nextHarness } from "@/lib/model";
+import { agentLabel as labelOfAgent, HARNESS_ORDER, isUnsetModel, nextHarness } from "@/lib/model";
 import { cycledModels } from "@/lib/starredModels";
 import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
 import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
@@ -211,6 +211,7 @@ import AgentUpdateLine from "@/components/composer/AgentUpdateLine";
 import { useAgentUpdates, useAutoUpdateAgents } from "@/hooks/useAgentUpdates";
 import { overwritesInPlace, turnRunningOn } from "@/lib/agentUpdates";
 import LoginExpiredNotice from "@/components/composer/LoginExpiredNotice";
+import AcpSignInNotice from "@/components/composer/AcpSignInNotice";
 import AttachLine from "@/components/composer/AttachLine";
 import { isAttachPick } from "@/lib/attachPick";
 import { attachSlug, blocksClone, useRepoAccess } from "@/lib/repoAccess";
@@ -290,7 +291,8 @@ import {
   SPACE_LIST_KEY,
 } from "@/lib/space";
 import { worktreeNoticeDetail } from "@/lib/worktree";
-import { useEnabledAgents } from "@/hooks/useEnabledAgents";
+import { useEnabledAgents, useOff, usePickerAgents } from "@/hooks/useEnabledAgents";
+import { isAcpHarness } from "@/lib/acpAgents";
 import { useHandoffConfig } from "@/hooks/useHandoffConfig";
 import { buildTranscript, canOpenTab, hiddenInBotChat, opensTab, runningRuns, sessionMedia } from "@/lib/transcript";
 import SubagentView from "@/components/SubagentView";
@@ -700,6 +702,19 @@ function App() {
     authTurn && authTurn !== loginHandled
       ? (agents?.find((agent) => agent.harness === harness) ?? null)
       : null;
+  // An added agent says it needs signing in on this machine before any turn
+  // could fail, as pi ACP does opening a session. Held per machine and agent.
+  const acpSignedOut = isAcpHarness(harness)
+    ? (agents?.find((agent) => agent.harness === harness && agent.acp?.signedOut) ?? null)
+    : null;
+  const acpKey = acpSignedOut ? `${activeServer}:${harness}` : null;
+  const [acpHandled, setAcpHandled] = useState<string | null>(null);
+  const acpSignIn =
+    loggedOutAgent && isAcpHarness(loggedOutAgent.harness)
+      ? loggedOutAgent
+      : acpKey !== acpHandled
+        ? acpSignedOut
+        : null;
 
   const [collapsed, setCollapsed] = useLocalStorage("ade.sidebarCollapsed", false);
   // The Browser view takes the right pane with it and gives it back on the way
@@ -3837,18 +3852,23 @@ function App() {
   // Steps the picker's own row in its own order, rather than toggling between
   // two — a toggle written when there were two silently never reached pi.
   const enabledAgents = useEnabledAgents();
+  const pickerAgents = usePickerAgents(activeServer);
   const agentTurnRunning = (agent: Harness) =>
     turnRunningOn(agent, statusBySession, sessionIndexItems, (id) => serverOfSession(id) === LOCAL);
   useAutoUpdateAgents(enabledAgents, agentTurnRunning);
   // In a session too, where the pick moves it at the next send (#1414).
-  useHotkey("harness.next", () => setHarness(nextHarness(harness, enabledAgents)), {
+  useHotkey("harness.next", () => setHarness(nextHarness(harness, pickerAgents)), {
     enabled: !pageOpen && (!selectedSessionId || !busy),
   });
   // A new session never starts on an agent the reader switched off. Only the
   // composer moves: a session already on one keeps it.
+  const agentsOff = useOff();
   useEffect(() => {
-    if (composingNewSession && !enabledAgents.includes(harness)) setHarness(enabledAgents[0]);
-  }, [composingNewSession, enabledAgents, harness, setHarness]);
+    // An added agent is judged on its own switch, never on whether this
+    // server has answered yet: availability lands a beat after the composer.
+    const off = isAcpHarness(harness) ? agentsOff.includes(harness) : !enabledAgents.includes(harness);
+    if (composingNewSession && off) setHarness(enabledAgents[0]);
+  }, [composingNewSession, enabledAgents, agentsOff, harness, setHarness]);
   useHotkey("worktree.toggle", () => setUseWorktree((v) => !v), {
     // A worktree has nothing to fork from until a project is picked, which is
     // the same condition the toggle itself is drawn under.
@@ -5174,7 +5194,7 @@ function App() {
               !cloudTask &&
               !boatTask ? (
               <AgentMissingNotice agent={missingAgent} />
-            ) : loggedOutAgent && authTurn && selectedSession ? (
+            ) : loggedOutAgent && authTurn && selectedSession && !acpSignIn ? (
               <LoginExpiredNotice
                 agent={loggedOutAgent}
                 server={activeServer}
@@ -5207,12 +5227,25 @@ function App() {
               />
             ) : sleepingBoat ? (
               <BoatNotice server={sleepingBoat} />
+            ) : acpSignIn ? (
+              // Not a blocking notice: the sign-in runs in a terminal Dray can't
+              // watch, so the next send is how the reader finds out it took.
+              <AcpSignInNotice
+                agent={acpSignIn}
+                server={activeServer}
+                row={selectedSessionId ?? NEW_TASK_ROW}
+                home={!selectedSessionId}
+                onHandled={() => {
+                  if (authTurn) setLoginHandled(authTurn);
+                  setAcpHandled(acpKey);
+                }}
+              />
             ) : selectedSession && harness !== selectedSession.harness ? (
               // A bot chat or task picked onto another agent: the send switches it.
               <div className="mb-2 flex min-h-7 items-center gap-2 px-1">
                 <AgentIcon harness={harness} brand className="size-3.5 shrink-0" />
                 <p className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
-                  Your next message goes to {AGENT_LABELS[harness]}
+                  Your next message goes to {labelOfAgent(harness)}
                 </p>
               </div>
             ) : selectedItem?.continueAt && (

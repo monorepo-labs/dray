@@ -1,5 +1,6 @@
+import { isAcpHarness } from "@/lib/acpAgents";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
-import { DEFAULT_MODEL_FOR } from "@/lib/model";
+import { defaultModelFor } from "@/lib/model";
 import type { Harness, Model, ModelId } from "@/types/events";
 
 /// Where the reader's shortlist lives.
@@ -67,8 +68,9 @@ const FX_DEFAULT_STARS: Record<string, string[]> = {
 /// the list — fx renamed it, or the account cannot reach it — seeds nothing,
 /// which is the same state as before this existed.
 export function defaultStars(harness: Harness, provider: string, models: Model[]): ModelId[] {
-  // OpenCode's list is the reader's providers', as pi's is.
-  if (harness === "pi" || harness === "opencode") return [];
+  // OpenCode's list is the reader's providers', as pi's is, and so is an
+  // added agent's.
+  if (harness === "pi" || harness === "opencode" || isAcpHarness(harness)) return [];
   if (harness !== "fx") return models.filter((m) => !m.secondary).map((m) => m.id);
   const needles = FX_DEFAULT_STARS[provider] ?? [];
   return models
@@ -112,7 +114,7 @@ export function starsToAdd(
       ? []
       : defaultStars(harness, provider, models);
   } else if (!offered) {
-    const fallback = DEFAULT_MODEL_FOR[harness];
+    const fallback = defaultModelFor(harness);
     add = models.some((m) => m.id === fallback && !m.secondary) ? [fallback] : [];
   } else {
     add = defaultStars(harness, provider, models).filter((id) => !seen.has(id));

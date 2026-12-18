@@ -166,7 +166,7 @@ pub async fn forget_agent(harness: Harness) {
         Harness::Grok => &GROK_PATH,
         Harness::OpenCode => &OPENCODE_PATH,
         Harness::Antigravity => &AGY_PATH,
-        Harness::Other(_) => return,
+        Harness::Acp(_) | Harness::Other(_) => return,
     };
     // Waits out a resolve already running, or its pre-install miss lands after this.
     let _resolving = slot.resolving.lock().await;
@@ -458,6 +458,14 @@ pub async fn agent_binary(harness: Harness) -> PathBuf {
         // here rather than by falling back to Claude Code, which would run the
         // wrong agent in somebody's session.
         Harness::Other(name) => PathBuf::from(name),
+        // Read off this server's list each time: an agent is added and removed
+        // while the app runs, and the read is one small file.
+        Harness::Acp(id) => match crate::harness::acp_agent::find(id).await {
+            Ok(agent) => crate::harness::acp_agent::resolve(&agent.command)
+                .await
+                .unwrap_or_else(|| PathBuf::from(agent.command)),
+            Err(_) => PathBuf::from(id),
+        },
     }
 }
 
@@ -518,6 +526,12 @@ pub async fn claude_suggests(bin: &Path) -> bool {
 /// `DRAY_INSTALL_DIR` can put ahead of the app's copy in `~/.local/bin`.
 pub async fn shell_dray() -> Option<PathBuf> {
     login_shell_which("dray").await
+}
+
+/// [`resolve`] for a program no harness names: an added agent's command, or
+/// `npm` and `uvx` for a registry install. Not cached: a miss is looked for again.
+pub async fn find(bin: &str) -> Option<PathBuf> {
+    resolve(bin).await
 }
 
 /// Looks for `bin` on the inherited `PATH`, then in the usual install
@@ -789,11 +803,13 @@ pub fn child_path(extra: Vec<PathBuf>) -> String {
     with_dirs(&inherited, dirs)
 }
 
-/// `inherited` with each of `extra` appended once, in order.
+/// `inherited` with each of `extra` appended, every dir once, in order. A
+/// repeat in `inherited` goes too: a shell profile sourced twice doubles the
+/// server's own `PATH`, and only the first copy is ever searched.
 fn with_dirs(inherited: &std::ffi::OsStr, extra: Vec<PathBuf>) -> String {
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(inherited).collect();
+    let mut dirs: Vec<PathBuf> = Vec::new();
 
-    for dir in extra {
+    for dir in std::env::split_paths(inherited).chain(extra) {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -1123,7 +1139,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_resolved_bin_dir_comes_after_inherited_and_before_known() {
-        let launchd = std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin");
+        let launchd = std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin:/usr/bin");
         let nvm_bin = PathBuf::from("/home/u/.nvm/versions/node/v25.2.1/bin");
         let volta = PathBuf::from("/home/u/.volta/bin");
 

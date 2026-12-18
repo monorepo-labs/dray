@@ -23,6 +23,7 @@ export const ROUTES = [
   "/help",
   "/link",
   "/login",
+  "/plugins",
   "/support",
   "/thank-you",
   "/vs",

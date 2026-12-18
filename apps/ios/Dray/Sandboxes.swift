@@ -7,11 +7,19 @@ import Foundation
 
 // MARK: Wire
 
-/// What a server holds of its key for a provider. Never the key.
+/// What a server holds of its key for one account. Never the key.
 struct BoatAccount: Decodable, Hashable {
     let connected: Bool
     var login: String?
+    /// The org the key acts in, where the provider names one.
+    var org: String?
     var error: String?
+}
+
+/// One account a server holds a key for, as `sandbox_accounts` lists it.
+struct SandboxAccount: Decodable, Hashable {
+    let id: String
+    var account: BoatAccount
 }
 
 struct BaseApp: Codable, Hashable {
@@ -183,8 +191,48 @@ enum Sandbox {
     /// Every provider, in the order the desktop draws them. Boat's calls name none, as every client before the others did.
     static let providers = ["boat", "instabox", "agent37", "e2b"]
 
+    /// A provider's name, or an account's provider's.
     static func label(_ p: String) -> String {
-        ["boat": "Boat", "instabox": "Instabox", "agent37": "Agent37", "e2b": "E2B"][p] ?? p
+        ["boat": "Boat", "instabox": "Instabox", "agent37": "Agent37", "e2b": "E2B"][provider(of: p)] ?? p
+    }
+
+    /// Whether `id` names an account: the provider's own for its first, as every key from before
+    /// several were kept is, else `boat-1a2b3c4d`, which the server picks.
+    static func isAccount(_ id: String) -> Bool { id.wholeMatch(of: /(boat|instabox|agent37|e2b)(-[0-9a-f]{8})?/) != nil }
+
+    static func provider(of id: String) -> String { id.split(separator: "-").first.map(String.init) ?? id }
+
+    /// Boat's first, then each provider's first account before its others, as the desktop orders them.
+    static func rank(_ id: String) -> Int { (providers.firstIndex(of: provider(of: id)) ?? providers.count) * 2 + (id.contains("-") ? 1 : 0) }
+
+    /// What each account is called: its org, else who the key is, else its provider; a second answering the same is numbered.
+    static func names(_ accounts: [(KeyAt, BoatAccount)]) -> [KeyAt: String] {
+        var seen: [String: Int] = [:]
+        var out: [KeyAt: String] = [:]
+        for (at, account) in accounts {
+            let base = account.org ?? account.login ?? label(at.provider)
+            let n = (seen[at.provider + "\u{0}" + base] ?? 0) + 1
+            seen[at.provider + "\u{0}" + base] = n
+            out[at] = n == 1 ? base : "\(base) \(n)"
+        }
+        return out
+    }
+
+    /// How New task names account `at`: its provider, with the account's own name only where two share it ("Boat · Dray 2").
+    static func label(_ at: KeyAt, among accounts: [(KeyAt, BoatAccount)]) -> String {
+        guard accounts.filter({ $0.0.provider == at.provider }).count > 1 else { return label(at.provider) }
+        return "\(label(at.provider)) · \(names(accounts)[at] ?? label(at.provider))"
+    }
+
+    /// A Sandbox pick as saved: the server and the account, since ids are each server's own.
+    static func pick(_ at: KeyAt) -> String { "\(at.server.uuidString)|\(at.account)" }
+
+    /// The account a saved pick names among `choices`. One from before several accounts names a
+    /// provider alone, its first account's id, on whichever server holds it.
+    static func picked(_ saved: String, in choices: [KeyAt]) -> KeyAt? {
+        let parts = saved.split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return choices.first { $0.account == saved } }
+        return choices.first { $0.server.uuidString == parts[0] && $0.account == parts[1] }
     }
 
     /// Where each provider makes an API key: Connect's Open row.
@@ -239,11 +287,13 @@ enum Sandbox {
 
     static func repoName(_ repo: String) -> String { repo.split(separator: "/").last.map(String.init) ?? repo }
 
-    /// The arguments a `boat_*` call adds for `provider`: Boat's none, so a server from before the others reads them as it always did.
-    static func args(_ provider: String) -> [String: JSON] { provider == "boat" ? [:] : ["provider": .string(provider)] }
+    /// The arguments a `boat_*` call adds for account `id`: the first Boat account's none, so a server from before the others reads them as it always did.
+    static func args(_ id: String) -> [String: JSON] { id == "boat" ? [:] : ["provider": .string(id)] }
 
     /// The CLI release the other providers came in: an older server ignores `provider` and acts on Boat.
     static let since = "0.30.0"
+    /// The release several accounts on one provider came in: `sandbox_accounts`, `sandbox_add`, an account id in `provider`.
+    static let accountsSince = "0.30.2"
     /// The release Update Dray and auto rebuilds came in (#1959).
     static let upkeepSince = "0.27.0"
 
@@ -254,8 +304,10 @@ enum Sandbox {
         return base.compare(since, options: .numeric) == .orderedAscending
     }
 
-    /// Whether a server on `release` would take a non-Boat provider for Boat.
-    static func tooOld(_ provider: String, _ release: String?) -> Bool { provider != "boat" && older(release, than: since) }
+    /// Whether a server on `release` can't act on account `id`: it would take another provider for Boat, or refuse a second account.
+    static func tooOld(_ id: String, _ release: String?) -> Bool {
+        id == "boat" ? false : older(release, than: id.contains("-") ? accountsSince : since)
+    }
 
     /// Whether a sandbox's Dray is older than `latest`. One that says none predates saying, so is behind anything out.
     static func behind(_ have: String?, _ latest: String?) -> Bool {
@@ -392,14 +444,16 @@ enum Sandbox {
 
 // MARK: Store
 
-/// A provider on one paired server: where its key, bases and sizes live.
+/// One sandbox account on one paired server: where its key, bases and sizes live.
 struct KeyAt: Hashable {
     let server: UUID
-    let provider: String
+    let account: String
+    var provider: String { Sandbox.provider(of: account) }
 }
 
-/// byoBoat.ts for the phone: each provider's account on the paired servers, the
-/// one holding its key, and that key's bases, sizes, sign-ins and sign-ins sandbox.
+/// byoBoat.ts for the phone: every sandbox account on the paired servers, several on
+/// one provider included (#2116), the server holding each key, and that key's bases,
+/// sizes, sign-ins and sign-ins sandbox.
 @MainActor @Observable
 final class Sandboxes {
     private let store: Store
@@ -410,6 +464,8 @@ final class Sandboxes {
     var home: [KeyAt: BoatHome] = [:]
     /// Providers a server is too old to tell apart from Boat.
     var tooOld: Set<KeyAt> = []
+    /// Servers asked for every account they hold, so New task asks each once.
+    private var asked: Set<UUID> = []
     /// The build a Build base started, watched on its provider's page.
     var watching: Watch?
 
@@ -423,11 +479,36 @@ final class Sandboxes {
     /// Paired servers up now, the only ones a key can be on.
     var servers: [UUID] { store.live.filter { $0.via == nil && store.serverState[$0.id] == .connected }.map(\.id) }
 
-    /// The server holding `provider`'s key, the first that says so.
-    func keyServer(_ provider: String) -> UUID? { servers.first { accounts[KeyAt(server: $0, provider: provider)]?.connected == true } }
+    /// Whether account `at` holds a key on a server up now.
+    func holds(_ at: KeyAt) -> Bool { servers.contains(at.server) && accounts[at]?.connected == true }
 
-    /// Providers with a key on some paired server, in the desktop's order.
-    var connected: [String] { Sandbox.providers.filter { keyServer($0) != nil } }
+    /// Accounts with a key on some paired server, in the desktop's order, then the servers'.
+    /// Ids are each server's own, so two servers can each hold a `boat`.
+    var connected: [KeyAt] {
+        let order = servers
+        return accounts.keys.filter(holds).sorted {
+            (Sandbox.rank($0.account), $0.account, order.firstIndex(of: $0.server) ?? 0)
+                < (Sandbox.rank($1.account), $1.account, order.firstIndex(of: $1.server) ?? 0)
+        }
+    }
+
+    /// Each connected account with what its server says of it: what names it.
+    var named: [(KeyAt, BoatAccount)] { connected.compactMap { at in accounts[at].map { (at, $0) } } }
+
+    /// Servers `provider`'s Add can keep a key on: one that takes a new account, or an older one
+    /// whose single key for it is free, connected the way it always was.
+    func addable(_ provider: String) -> [UUID] {
+        servers.filter {
+            !Sandbox.older(release($0), than: Sandbox.accountsSince)
+                || (!Sandbox.tooOld(provider, release($0)) && accounts[KeyAt(server: $0, account: provider)]?.connected != true)
+        }
+    }
+
+    /// Whether every paired server up now has been asked, so a page can tell none from not yet.
+    var read: Bool { servers.allSatisfy(asked.contains) }
+
+    /// How New task names account `at`.
+    func label(_ at: KeyAt) -> String { Sandbox.label(at, among: named) }
 
     /// The CLI release a server's welcome named; the Mac app's server names its app version instead.
     func release(_ server: UUID) -> String? {
@@ -442,21 +523,24 @@ final class Sandboxes {
 
     private func call<T: Decodable>(_ at: KeyAt, _ cmd: String, _ args: [String: JSON] = [:], as: T.Type = T.self,
                                     timeout: Duration = .seconds(60)) async throws -> T {
-        try await store.call(at.server, cmd, args.merging(Sandbox.args(at.provider)) { a, _ in a }, timeout: timeout)
+        try await store.call(at.server, cmd, args.merging(Sandbox.args(at.account)) { a, _ in a }, timeout: timeout)
     }
 
-    /// One provider on one server: its account, and with a key, its bases and sizes.
+    /// One account on one server: its connection, and with a key, its bases and sizes.
     func read(_ at: KeyAt) async {
-        if Sandbox.tooOld(at.provider, release(at.server)) {
+        if Sandbox.tooOld(at.account, release(at.server)) {
             tooOld.insert(at)
             accounts[at] = nil
             return
         }
         tooOld.remove(at)
         // A server from before sandboxes answers `unknown command`: no key there.
-        let account = (try? await call(at, "boat_account", as: BoatAccount.self)) ?? BoatAccount(connected: false)
-        accounts[at] = account
-        guard account.connected else {
+        accounts[at] = (try? await call(at, "boat_account", as: BoatAccount.self)) ?? BoatAccount(connected: false)
+        await readKeyed(at)
+    }
+
+    private func readKeyed(_ at: KeyAt) async {
+        guard accounts[at]?.connected == true else {
             bases[at] = nil
             sizes[at] = nil
             return
@@ -473,19 +557,46 @@ final class Sandboxes {
         await readHome(at)
     }
 
-    /// Every provider on every paired server, at once.
+    /// Every account `server` holds, through `sandbox_accounts`. A server from before several
+    /// accounts is asked for each provider's one, as before.
+    func readServer(_ server: UUID) async {
+        let listed: [SandboxAccount]? = Sandbox.older(release(server), than: Sandbox.accountsSince) ? nil
+            : try? await store.call(server, "sandbox_accounts")
+        if let listed {
+            let held = listed.filter { Sandbox.isAccount($0.id) }
+            // One removed elsewhere leaves the list.
+            for at in accounts.keys where at.server == server && !held.contains(where: { $0.id == at.account }) {
+                accounts[at] = nil
+                bases[at] = nil
+                sizes[at] = nil
+            }
+            tooOld = tooOld.filter { $0.server != server }
+            await withTaskGroup(of: Void.self) { g in
+                for a in held {
+                    let at = KeyAt(server: server, account: a.id)
+                    accounts[at] = a.account
+                    g.addTask { await self.readKeyed(at) }
+                }
+            }
+        } else {
+            await withTaskGroup(of: Void.self) { g in
+                for p in Sandbox.providers { g.addTask { await self.read(KeyAt(server: server, account: p)) } }
+            }
+        }
+        asked.insert(server)
+    }
+
+    /// Every account on every paired server, at once.
     func readAll() async {
         await withTaskGroup(of: Void.self) { g in
-            for s in servers { for p in Sandbox.providers { g.addTask { await self.read(KeyAt(server: s, provider: p)) } } }
+            for s in servers { g.addTask { await self.readServer(s) } }
         }
     }
 
     /// Only the servers not read yet: what New task needs to offer a sandbox, without asking again on every open.
     func readUnread() async {
-        let unread = servers.flatMap { s in Sandbox.providers.map { KeyAt(server: s, provider: $0) } }
-            .filter { accounts[$0] == nil && !tooOld.contains($0) }
         await withTaskGroup(of: Void.self) { g in
-            for at in unread { g.addTask { await self.read(at) } }
+            for s in servers where !asked.contains(s) { g.addTask { await self.readServer(s) } }
         }
     }
 
@@ -501,14 +612,25 @@ final class Sandboxes {
         if let h = try? await call(at, "boat_home", as: BoatHome.self) { home[at] = h }
     }
 
+    /// Replaces account `at`'s key, or connects a provider's first account as before several.
     func connect(_ at: KeyAt, key: String) async throws {
         _ = try await call(at, "boat_connect", ["key": .string(key)], as: JSON.self)
-        await read(at)
+        await readServer(at.server)
+    }
+
+    /// Keeps `key` on `server` as a new account of `provider`'s. The server picks the id, since only it
+    /// knows every account it holds; one from before several takes it as the provider's single key.
+    func add(_ server: UUID, provider: String, key: String) async throws {
+        if Sandbox.older(release(server), than: Sandbox.accountsSince) {
+            return try await connect(KeyAt(server: server, account: provider), key: key)
+        }
+        let _: SandboxAccount = try await store.call(server, "sandbox_add", ["key": .string(key), "provider": .string(provider)])
+        await readServer(server)
     }
 
     func disconnect(_ at: KeyAt) async throws {
         _ = try await call(at, "boat_disconnect", as: JSON.self)
-        await read(at)
+        await readServer(at.server)
     }
 
     /// Starts a build from the saved setup: on the base there is, else fresh from the sign-ins.
@@ -608,13 +730,13 @@ final class Sandboxes {
         return made.path
     }
 
-    /// A fresh sandbox on `provider` for one task in `slug`, the project cloned there: the server holding
+    /// A fresh sandbox on account `at` for one task in `slug`, the project cloned there: the server holding
     /// the key makes it and shares it here, as it does for the desktop (#1957). Answers the machine's
     /// server and the clone's path. A machine that fails to clone is dropped.
-    func place(_ provider: String, _ slug: String, step: (Step) -> Void) async throws -> (server: UUID, path: String) {
-        let label = Sandbox.label(provider)
-        guard let key = keyServer(provider) else { throw DrayError("No \(label) key on a connected server") }
-        let at = KeyAt(server: key, provider: provider)
+    func place(_ at: KeyAt, _ slug: String, step: (Step) -> Void) async throws -> (server: UUID, path: String) {
+        let label = self.label(at)
+        guard holds(at) else { throw DrayError("No \(label) key on a connected server") }
+        let key = at.server
         step(.starting)
         let machine: String
         do {

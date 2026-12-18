@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { PoolClient } from "pg";
 import { pool } from "../db.ts";
 import { pushAccess, RepoRefused } from "./github.ts";
@@ -75,6 +77,29 @@ export function buildPlan(slug: string, p: Setup): Planned[] {
   ];
 }
 
+/// The image's `dray-cloud` helper as this deploy's cloud-image.sh writes it,
+/// its desktop size left as `__SCREEN__`. A base built from an older image
+/// takes the newer helper at its seal, so a fix to it (#2096) needs no re-save
+/// of the image. Null where the file did not ship, and the base keeps its own.
+export function imageHelper(): string | null {
+  try {
+    const image = readFileSync(path.join(process.cwd(), "../desktop/scripts/cloud-image.sh"), "utf8");
+    return image.split("<<'HELPER'\n")[1]?.split("\nHELPER\n")[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/// Swaps in the helper `launch` left beside the script, keeping the machine's
+/// desktop size. A move, never a write in place: bash reads a running script
+/// as it goes, and `dray-cloud desktop` runs for the machine's life.
+export const REFRESH_HELPER = `refresh_helper() {
+  local h="$HOME/.local/bin/dray-cloud" new="$D/dray-cloud" screen
+  [ -f "$h" ] && [ -s "$new" ] || return 0
+  screen=$(sed -n 's/^SCREEN="\\([0-9x]*\\)"$/\\1/p' "$h")
+  sed "s/__SCREEN__/\${screen:-1920x1080}/" "$new" >"$h.tmp" && chmod 755 "$h.tmp" && mv "$h.tmp" "$h"
+}`;
+
 /// The script the machine runs. It records `<step> start|done|fail <ms>` to
 /// `progress`, writes every step's output to `log`, seals the disk under the
 /// Snapshot step, and ends with `sealed` or `end fail`. Env and the clone
@@ -141,7 +166,9 @@ use_go() {
   curl -fsSL "https://go.dev/dl/$v.linux-amd64.tar.gz" | tar -xz -C "$HOME/.local/share" || return 1
   ln -sf "$HOME/.local/share/go/bin/go" "$HOME/.local/bin/go" && go version
 }
+${REFRESH_HELPER}
 seal() {
+  refresh_helper
   local out; out=$("$HOME/.local/bin/dray-cloud" seal 2>&1) && { echo "$out"; return 0; }
   # The audit's file sweep also reads the checkout and package caches, whose
   # sample keys and .env files are the project's own: only a login fails it.
@@ -316,6 +343,9 @@ async function launch(db: Db, provider: Provider, m: Machine, project: ProjectRo
     if (res.exitCode !== 0) throw new Error(`writing ${name}: ${res.stderr.trim()}`);
   };
   await put("run.sh", buildScript(project.slug, project));
+  const helper = imageHelper();
+  if (helper) await put("dray-cloud", `${helper}\n`);
+  else console.error("cloud-image.sh did not ship: the base keeps its image's dray-cloud helper.");
   await put("secrets", secrets(env, token));
   // Backgrounded on its own line: a backgrounded list would read no stdin.
   const res = await exec(m, ["sh", "-c", `nohup bash ${DIR}/run.sh >/dev/null 2>&1 </dev/null &`]);

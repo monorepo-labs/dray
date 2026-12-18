@@ -11,6 +11,7 @@ import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, with
 import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
 import { asleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
+import { carryAgent } from "@/lib/acpAgents";
 import { CLOUD_BOT, CloudError, cloudIo, githubSlug, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
 import { boatTarget, onBoat, sandboxIo, sandboxLabel, useBoatPicks, useSandboxAccounts, useSandboxSizes } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
@@ -43,7 +44,7 @@ import { isWindowFocused, onFocusChange } from "@/lib/focus";
 import { setShownChats, viewedElsewhere } from "@/lib/presence";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
-import { AGENT_LABELS, DEFAULT_MODEL_FOR, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
+import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
@@ -995,7 +996,7 @@ const handleSendMsg = async (
   const moving = !!selected && harness !== recorded;
   const switching = moving && isBotPath(selected.cwd);
   if (moving && statusOf(selected.sessionId) === "in_progress") {
-    setError(`Wait for this turn to finish before switching to ${AGENT_LABELS[harness]}.`);
+    setError(`Wait for this turn to finish before switching to ${agentLabel(harness)}.`);
     return false;
   }
   if (switching) unsentPicks.current.delete(selected.sessionId);
@@ -1047,9 +1048,17 @@ const handleSendMsg = async (
     try {
       const target = boat ? boatTarget(projects, cwd) : null;
       const warm = target ? takeWarmBoat(target, setPlacing) : null;
+      const io = boat ? sandboxIo(target?.provider ?? "boat") : cloudIo;
       const where = await (boat
-        ? placeTask(remote, sandboxIo(target?.provider ?? "boat"), setPlacing, `${sandboxLabel(target?.provider ?? "boat")} machine`, warm)
-        : placeTask(remote, cloudIo, setPlacing));
+        ? placeTask(remote, io, setPlacing, `${sandboxLabel(target?.provider ?? "boat")} machine`, warm)
+        : placeTask(remote, io, setPlacing));
+      const from = serverOfPath(cwd);
+      try {
+        await carryAgent(harness, from, where.server);
+      } catch (e) {
+        void io.drop(where.server).catch(() => {});
+        throw new CloudError(`Couldn't add ${agentLabel(harness)} on its machine: ${e instanceof Error ? e.message : String(e)}`);
+      }
       setProjects((prev) => mergeFrom(prev, where.server, where.cloned, pathOfProject));
       placed = cwd = where.path;
     } catch (e) {
@@ -1116,7 +1125,7 @@ const handleSendMsg = async (
   // A bot's folder is no project, and its chat runs in the folder itself. A
   // cloud task always gets a worktree, whatever the saved toggle says.
   const worktree = (useWorktree || placed !== null) && !isBotPath(cwd) && scratch === null;
-  const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode);
+  const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode, serverOfPath(cwd));
   if (!sessionId) {
     // From the New task page, the id its browser already runs under, so the
     // tabs opened there are this task's. A switch of agent is no such send.
@@ -1650,7 +1659,7 @@ const restoreSessionControls = (
   // own harness, since a model belongs to exactly one — and for a harness that
   // names no default the sentinel stands, which is what the picker reads as
   // "not chosen yet".
-  const restored = isUnsetModel(item.model) ? DEFAULT_MODEL_FOR[item.harness] : item.model;
+  const restored = isUnsetModel(item.model) ? defaultModelFor(item.harness) : item.model;
   setModelId(restored);
   // The index stores one model/effort pair, so it can only seed that model's
   // entry; the rest comes from the reader's defaults. Rebuilt from prefs rather
