@@ -405,6 +405,14 @@ async fn handshake(client: &PiClient) -> Result<Value> {
         {
             eprintln!("[omp] staying on protocol 1: {error:#}");
         }
+        // Off by default: without it a `task` subagent is a call that answers
+        // "Spawned agent" and nothing more, and the panel never hears of it.
+        if let Err(error) = client
+            .request_within("set_subagent_subscription", json!({"level": "events"}), HANDSHAKE_TIMEOUT)
+            .await
+        {
+            eprintln!("[omp] no subagent events: {error:#}");
+        }
     }
     client.request_within("get_state", Value::Null, HANDSHAKE_TIMEOUT).await
 }

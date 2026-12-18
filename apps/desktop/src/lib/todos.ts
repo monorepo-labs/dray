@@ -25,7 +25,8 @@ export function isTodoCall(toolName: string): boolean {
 /// omp's arguments are edits (`{op: "done", task}`), not the list, so the list
 /// is read off the result's `details.phases` instead, which is every phase's
 /// tasks after the edit. An abandoned task is dropped: it is neither work left
-/// nor work done.
+/// nor work done. An empty array is omp saying the list is now empty, apart
+/// from `null`, a result that says nothing about it.
 function phased(structured: unknown): Todo[] | null {
   const details = (structured as { details?: { phases?: unknown } } | null | undefined)?.details;
   if (!details || !Array.isArray(details.phases)) return null;
@@ -39,7 +40,7 @@ function phased(structured: unknown): Todo[] | null {
       return [{ content: task.content, status }];
     });
   });
-  return list.length > 0 ? list : null;
+  return list;
 }
 
 type Written = { merge: boolean; items: { id?: string; content?: string; status: Todo["status"] }[] };
@@ -74,7 +75,10 @@ function written(input: unknown): Written | null {
 /// `currentTodos`. `structured` is the call's result, where omp's list is.
 export function todoList(toolName: string, input: unknown, structured?: unknown): Todo[] | null {
   if (!isTodoCall(toolName)) return null;
-  if (toolName === "todo") return phased(structured);
+  if (toolName === "todo") {
+    const list = phased(structured);
+    return list && list.length > 0 ? list : null;
+  }
   const call = written(input);
   if (!call) return null;
 
@@ -162,7 +166,10 @@ export function currentTodos(events: AgentEvent[]): Todo[] | null {
     if (event.subagent) continue;
     const payload = event.payload;
     if (payload.type === "tool_call_completed" && phasedCalls.has(payload.callId)) {
-      list = phased(payload.result.structured) ?? list;
+      // Emptied for real when its last task is removed or abandoned: no list,
+      // rather than the one before standing.
+      const read = phased(payload.result.structured);
+      if (read) list = read.length > 0 ? read : null;
       continue;
     }
     if (payload.type !== "tool_call_started") continue;

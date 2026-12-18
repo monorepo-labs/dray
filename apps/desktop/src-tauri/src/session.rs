@@ -676,6 +676,18 @@ impl StatusTracker {
         self.set(SessionStatus::InProgress)
     }
 
+    /// [`Self::on_send`] for a prompt written while the epoch stood at `since`.
+    /// A turn that opened and closed for it before the caller got here — omp
+    /// ending a prompt its extension took (`prompt_result`, `agentInvoked:
+    /// false`), a child dying on the write — has settled it already, and
+    /// reopening would leave the session running with nothing left to close it.
+    pub fn on_send_since(&mut self, since: u64) -> Option<SessionStatus> {
+        if self.epoch != since && self.status != SessionStatus::InProgress {
+            return None;
+        }
+        self.on_send()
+    }
+
     /// Moves on every turn opening or closing.
     pub fn epoch(&self) -> u64 {
         self.epoch
@@ -3602,6 +3614,7 @@ impl Session {
                 publish_queue(&self.id, &self.queued, app).await;
             }
         }
+        let since = self.status.lock().await.epoch();
         let (_, runs) = deliver_prompt(
             &self.id,
             self.harness,
@@ -3622,7 +3635,7 @@ impl Session {
 
         // After the write: a prompt that never reached the child starts
         // nothing, and the command's error is what the frontend acts on.
-        let mut next = self.status.lock().await.on_send();
+        let mut next = self.status.lock().await.on_send_since(since);
 
         // A prompt pi handled itself starts no run, so nothing will ever close
         // the turn the send just opened — and the composer, already busy
@@ -4120,6 +4133,15 @@ impl Session {
     pub async fn stop_task(&mut self, task_id: &str) -> Result<()> {
         if let Transport::Grok(session) = &self.stdin {
             return crate::harness::grok::stop_task(session, task_id).await;
+        }
+        // An omp subagent, by the id its lifecycle named.
+        if let Transport::Pi(client) = &self.stdin {
+            if client.dialect() == crate::harness::pi::rpc::Dialect::Omp {
+                client
+                    .request("cancel_subagent", serde_json::json!({"subagentId": task_id}))
+                    .await?;
+                return Ok(());
+            }
         }
 
         write_line(
@@ -6849,6 +6871,30 @@ mod tests {
             Some(SessionStatus::Completed)
         );
         assert!(!tracker.turn_in_flight());
+    }
+
+    /// omp's read loop can close a prompt's turn before `send_msg` gets to mark
+    /// the send, and that send must not reopen it.
+    #[test]
+    fn a_send_already_settled_does_not_reopen_the_turn() {
+        let done = AgentEventPayload::TurnCompleted {
+            status: TurnStatus::Success,
+            stop_reason: None,
+            final_text: None,
+            usage: None,
+            duration_ms: None,
+            head: None,
+            auth_failed: false,
+        };
+        let mut tracker = StatusTracker::default();
+        let since = tracker.epoch();
+        tracker.on_event(&done);
+        assert_eq!(tracker.on_send_since(since), None);
+        assert_eq!(tracker.status(), SessionStatus::Completed);
+        assert!(!tracker.turn_in_flight());
+
+        let since = tracker.epoch();
+        assert_eq!(tracker.on_send_since(since), Some(SessionStatus::InProgress));
     }
 
     /// What Stop's watchdog reads: the epoch moves on a send and on every turn

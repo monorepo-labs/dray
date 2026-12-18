@@ -34,13 +34,17 @@ pub enum Kind {
     Many,
     /// A text box, a textarea, or anything else typed.
     Text,
+    /// A `number` or `range` input, which omp takes as a JSON number.
+    Number,
+    /// One `<booldeck>` card, answered `true` or `false` under the card's name.
+    Bool,
 }
 
 impl Field {
     /// Whether omp takes a free-text "Other" answer here: a choice group of two
     /// or more options without one labelled `Other` of its own.
     fn takes_other(&self) -> bool {
-        self.kind != Kind::Text
+        matches!(self.kind, Kind::One | Kind::Many)
             && self.options.len() >= 2
             && !self.options.iter().any(|(label, _)| label.eq_ignore_ascii_case("other"))
     }
@@ -55,7 +59,7 @@ pub fn parse(html: &str) -> Option<Vec<Field>> {
     }
 
     let mut fields = scan.fields;
-    fields.retain(|field| field.kind == Kind::Text || !field.options.is_empty());
+    fields.retain(|field| matches!(field.kind, Kind::Text | Kind::Number) || !field.options.is_empty());
     if fields.is_empty() {
         return None;
     }
@@ -81,7 +85,7 @@ pub fn questions(fields: &[Field]) -> Vec<Question> {
             question: field.question.clone(),
             header: None,
             multi_select: field.kind == Kind::Many,
-            free_text: field.kind == Kind::Text || field.takes_other(),
+            free_text: matches!(field.kind, Kind::Text | Kind::Number) || field.takes_other(),
             options: field
                 .options
                 .iter()
@@ -108,6 +112,17 @@ pub fn data(fields: &[Field], answers: &HashMap<String, String>) -> Value {
         match field.kind {
             Kind::Text => {
                 data.insert(field.name.clone(), Value::String(answer.to_string()));
+            }
+            // A browser's string where it is no number, as omp itself keeps
+            // it, so omp's own check names the mistake.
+            Kind::Number => {
+                data.insert(field.name.clone(), number(answer).unwrap_or_else(|| Value::String(answer.to_string())));
+            }
+            // A skipped card posts nothing, which is how omp reads a skip.
+            Kind::Bool => {
+                if let Some(value) = value_of(field, answer) {
+                    data.insert(field.name.clone(), Value::Bool(value == "true"));
+                }
             }
             Kind::One => {
                 if let Some(value) = value_of(field, answer) {
@@ -138,6 +153,19 @@ pub fn data(fields: &[Field], answers: &HashMap<String, String>) -> Value {
     }
 
     Value::Object(data)
+}
+
+/// A finite number, whole where it is whole: omp compares it as JS would.
+fn number(answer: &str) -> Option<Value> {
+    if let Ok(whole) = answer.parse::<i64>() {
+        return Some(Value::from(whole));
+    }
+    answer
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .and_then(serde_json::Number::from_f64)
+        .map(Value::Number)
 }
 
 fn is_option(field: &Field, answer: &str) -> bool {
@@ -297,6 +325,10 @@ struct Scan {
     last_text: Option<String>,
     /// Controls whose words are still to come: each waits for its label.
     waiting: Vec<(Control, Option<String>)>,
+    /// The open `<booldeck>`'s yes and no words, which its cards inherit.
+    deck: Option<(String, String)>,
+    /// The open `<card>`: its name, its yes and no words, its text so far.
+    card: Option<(String, String, String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -315,7 +347,9 @@ impl Scan {
                 if text.is_empty() {
                     return;
                 }
-                if self.in_legend {
+                if let Some((_, _, _, words)) = self.card.as_mut() {
+                    push_words(words, &text);
+                } else if self.in_legend {
                     let legend = self.legend.get_or_insert_with(String::new);
                     push_words(legend, &text);
                 } else if let Some((_, label)) = self.option.as_mut() {
@@ -332,7 +366,17 @@ impl Scan {
     }
 
     fn open(&mut self, tag: &str, attrs: HashMap<String, String>) {
+        let word = |key: &str, default: &str| {
+            attrs.get(key).filter(|w| !w.is_empty()).cloned().unwrap_or_else(|| default.to_string())
+        };
         match tag {
+            "booldeck" => self.deck = Some((word("yes", "Yes"), word("no", "No"))),
+            "card" => {
+                if let Some((yes, no)) = self.deck.clone() {
+                    let name = attrs.get("name").cloned().unwrap_or_default();
+                    self.card = Some((name, word("yes", &yes), word("no", &no), String::new()));
+                }
+            }
             "fieldset" => self.legend = None,
             "legend" => {
                 self.legend = Some(String::new());
@@ -350,6 +394,10 @@ impl Scan {
                 };
                 let control = match kind.as_str() {
                     "hidden" | "submit" | "button" | "reset" | "image" | "file" => return,
+                    "number" | "range" => {
+                        self.field(&name, Kind::Number);
+                        Control::Text { name }
+                    }
                     "radio" | "checkbox" => {
                         let value = attrs.get("value").cloned().unwrap_or_else(|| "on".to_string());
                         let many = kind == "checkbox";
@@ -385,6 +433,19 @@ impl Scan {
 
     fn close(&mut self, tag: &str) {
         match tag {
+            "booldeck" => self.deck = None,
+            "card" => {
+                // omp refuses a nameless card before asking, so none reaches here.
+                if let Some((name, yes, no, words)) = self.card.take().filter(|card| !card.0.is_empty()) {
+                    let question = if words.is_empty() { name.clone() } else { words };
+                    self.fields.push(Field {
+                        name,
+                        question,
+                        kind: Kind::Bool,
+                        options: vec![(yes, "true".to_string()), (no, "false".to_string())],
+                    });
+                }
+            }
             "legend" => self.in_legend = false,
             "fieldset" => self.legend = None,
             "label" => {
@@ -583,6 +644,39 @@ mod tests {
             vec![("Postgres".to_string(), "pg".to_string()), ("SQLite".to_string(), "SQLite".to_string())]
         );
         assert!(fields.iter().all(|f| f.name != "token"), "hidden inputs keep their own value");
+    }
+
+    /// omp's `ask` posts a number input as a JSON number (`ay` in its
+    /// html-form data module) and a card as a boolean, a skipped one omitted.
+    #[test]
+    fn numbers_post_as_numbers() {
+        let fields = parse(r#"<form><label>How many? <input type="number" name="n"></label></form>"#).unwrap();
+        assert_eq!(fields[0].kind, Kind::Number);
+        assert!(questions(&fields)[0].free_text);
+        let at = |a: &str| data(&fields, &HashMap::from([("How many?".to_string(), a.to_string())]));
+        assert_eq!(at("0"), json!({"n": 0}));
+        assert_eq!(at("2.5"), json!({"n": 2.5}));
+        assert_eq!(at("lots"), json!({"n": "lots"}));
+    }
+
+    #[test]
+    fn a_booldeck_asks_each_card_yes_or_no() {
+        let html = r#"<booldeck yes="Fix" no="Ignore">
+            <card name="n_plus_one"><p>N+1 queries in /orders</p></card>
+            <card name="stale_badge" no="Later"><p>Badge count lags after logout</p></card>
+        </booldeck>"#;
+        let fields = parse(html).expect("cards");
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].question, "N+1 queries in /orders");
+        assert_eq!(fields[0].kind, Kind::Bool);
+        let questions = questions(&fields);
+        assert_eq!(questions[1].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Fix", "Later"]);
+        assert!(!questions[0].free_text);
+
+        let answers = HashMap::from([("N+1 queries in /orders".to_string(), "Fix".to_string())]);
+        assert_eq!(data(&fields, &answers), json!({"n_plus_one": true}));
+        let answers = HashMap::from([("Badge count lags after logout".to_string(), "Later".to_string())]);
+        assert_eq!(data(&fields, &answers), json!({"stale_badge": false}));
     }
 
     #[test]

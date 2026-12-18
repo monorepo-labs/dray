@@ -51,10 +51,11 @@ const ASK: &str = include_str!("fixtures/ask_form.jsonl");
 const TODO: &str = include_str!("fixtures/todo.jsonl");
 const ABORT: &str = include_str!("fixtures/abort.jsonl");
 const STREAM: &str = include_str!("fixtures/stream_frames.jsonl");
+const SUBAGENT: &str = include_str!("fixtures/subagent.jsonl");
 
 #[test]
 fn every_captured_line_parses() {
-    for fixture in [APPROVAL_TURN, STEER_ABORT, SLASH, ASK, TODO, ABORT, STREAM] {
+    for fixture in [APPROVAL_TURN, STEER_ABORT, SLASH, ASK, TODO, ABORT, STREAM, SUBAGENT] {
         for line in out_lines(fixture) {
             if let Err(error) = parser::parse_line(&line) {
                 panic!("{error}: {}", &line[..line.len().min(200)]);
@@ -101,6 +102,16 @@ fn a_slash_command_answers_without_a_run() {
     assert!(!events.iter().any(|e| matches!(&e.payload, AgentEventPayload::TurnCompleted { status: TurnStatus::Error, .. })));
 }
 
+/// `/compact` on a session too small to compact: omp ends it `skipped`, and
+/// the chat says so in omp's words rather than drawing "Compacted".
+#[test]
+fn a_skipped_compaction_draws_no_compacted_row() {
+    let events = mapped(SLASH);
+    assert!(events.iter().any(|e| matches!(&e.payload, AgentEventPayload::ContextCompactionStarted)));
+    assert!(!events.iter().any(|e| matches!(&e.payload, AgentEventPayload::ContextCompacted { .. })));
+    assert!(events.iter().any(|e| matches!(&e.payload, AgentEventPayload::AssistantText { text, .. } if text.contains("Nothing to compact"))));
+}
+
 #[test]
 fn steering_and_stop_close_each_run_once() {
     let closed = turns(&mapped(STEER_ABORT));
@@ -143,4 +154,46 @@ fn a_streamed_tool_call_is_named_off_its_partial() {
     let (id, name) = started.expect("a tool call's block start");
     assert!(!id.is_empty());
     assert_eq!(name, "todo");
+}
+
+/// A detached `task` subagent: filed under its `task` call, its own bash
+/// call drawn inside the run, listed as a background task while it runs, and
+/// none of its turn edges reaching the session's.
+#[test]
+fn a_task_subagent_is_a_run_under_its_call() {
+    let events = mapped(SUBAGENT);
+    let call = events
+        .iter()
+        .find_map(|e| match &e.payload {
+            AgentEventPayload::ToolCallStarted { call_id, name, tool_type, .. } if name == "task" && e.subagent.is_none() => {
+                assert_eq!(*tool_type, crate::events::ToolType::SubagentSpawn);
+                Some(call_id.clone())
+            }
+            _ => None,
+        })
+        .expect("the task call");
+
+    let in_run: Vec<&AgentEvent> = events.iter().filter(|e| e.subagent.as_ref().is_some_and(|s| s.id == call)).collect();
+    assert!(matches!(
+        &in_run[0].payload,
+        AgentEventPayload::SubagentStarted { agent_id, prompt: Some(prompt), .. } if agent_id == "NavalNewt" && prompt.contains("notes.txt")
+    ));
+    assert!(in_run.iter().any(|e| matches!(&e.payload, AgentEventPayload::ToolCallStarted { name, .. } if name == "bash")));
+    assert!(in_run.iter().any(|e| matches!(&e.payload, AgentEventPayload::SubagentProgress { last_tool: Some(tool), .. } if tool == "bash")));
+    assert!(matches!(
+        &in_run.last().unwrap().payload,
+        AgentEventPayload::SubagentCompleted { status, .. } if status == "completed"
+    ));
+    assert!(!events.iter().any(|e| e.subagent.is_some()
+        && matches!(e.payload, AgentEventPayload::TurnStarted(_) | AgentEventPayload::TurnCompleted { .. })));
+
+    let tasks: Vec<usize> = events
+        .iter()
+        .filter_map(|e| match &e.payload {
+            AgentEventPayload::BackgroundTasksChanged { tasks } => Some(tasks.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tasks, [1, 0]);
+    assert_eq!(turns(&events).len(), 1, "the main turn closes once");
 }

@@ -270,6 +270,8 @@ pub enum PiEvent {
         result: Option<CompactionResult>,
         #[serde(default)]
         aborted: bool,
+        #[serde(default)]
+        skipped: bool,
     },
     AutoCompactionStart,
     AutoCompactionEnd {
@@ -279,6 +281,8 @@ pub enum PiEvent {
         result: Option<CompactionResult>,
         #[serde(default)]
         aborted: bool,
+        #[serde(default)]
+        skipped: bool,
     },
     /// A notice for the host: a session-persistence failure, or a model a
     /// resume could not restore.
@@ -311,9 +315,22 @@ pub enum PiEvent {
     ToolStreamUpdate,
     SessionInfoUpdate,
     ConfigUpdate,
-    SubagentLifecycle,
-    SubagentProgress,
-    SubagentEvent,
+    /// omp's `task` subagents, sent once `set_subagent_subscription` asks:
+    /// one starting or ending, its running tally, and at level `events` each
+    /// of its own session events. Kept as JSON: [`crate::harness::omp::subagents`]
+    /// reads them field by field, so a changed field costs that field.
+    SubagentLifecycle {
+        #[serde(default)]
+        payload: Value,
+    },
+    SubagentProgress {
+        #[serde(default)]
+        payload: Value,
+    },
+    SubagentEvent {
+        #[serde(default)]
+        payload: Value,
+    },
     BtwDelta,
     BtwRecord,
 

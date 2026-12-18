@@ -104,6 +104,8 @@ pub struct Mapper {
     /// Whether a run opened and has not closed yet. Read on omp alone, where
     /// both `agent_end` and `prompt_result` can arrive with no run open.
     open: bool,
+    /// omp's `task` subagents. `None` on pi, which has none.
+    subagents: Option<Box<crate::harness::omp::subagents::Subagents>>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +127,8 @@ impl Mapper {
         dialect: Dialect,
     ) -> Self {
         Self {
+            subagents: (dialect == Dialect::Omp)
+                .then(|| Box::new(crate::harness::omp::subagents::Subagents::new(session_id.clone(), seq.clone()))),
             dialect,
             open: false,
             session_id,
@@ -243,15 +247,32 @@ impl Mapper {
                 vec![self.event(AgentEventPayload::AssistantText { block: None, text })]
             }
 
+            PiEvent::SubagentLifecycle { payload } => {
+                self.subagents.as_mut().map(|runs| runs.lifecycle(&payload)).unwrap_or_default()
+            }
+            PiEvent::SubagentProgress { payload } => {
+                self.subagents.as_mut().map(|runs| runs.progress(&payload)).unwrap_or_default()
+            }
+            PiEvent::SubagentEvent { payload } => {
+                self.subagents.as_mut().map(|runs| runs.event(&payload)).unwrap_or_default()
+            }
+
             PiEvent::ManualCompactionStart | PiEvent::AutoCompactionStart => {
                 vec![self.event(AgentEventPayload::ContextCompactionStarted)]
             }
 
-            PiEvent::ManualCompactionEnd { result, aborted } => {
+            // Nothing was compacted, and omp says why in the `command_output`
+            // after it. The indicator needs no close: only a manual compaction
+            // is ever skipped (too small to compact), and its turn ends there.
+            PiEvent::ManualCompactionEnd { skipped: true, .. } | PiEvent::AutoCompactionEnd { skipped: true, .. } => {
+                Vec::new()
+            }
+
+            PiEvent::ManualCompactionEnd { result, aborted, .. } => {
                 self.compacted(Some("manual".to_string()), result, aborted)
             }
 
-            PiEvent::AutoCompactionEnd { reason, result, aborted } => {
+            PiEvent::AutoCompactionEnd { reason, result, aborted, .. } => {
                 self.compacted(reason, result, aborted)
             }
 
@@ -388,9 +409,17 @@ impl Mapper {
                 tool_name,
                 args,
                 ..
-            } => vec![self.event(AgentEventPayload::ToolCallStarted {
+            } => {
+                let tool_type = match self.subagents.as_mut() {
+                    Some(runs) if tool_name == "task" => {
+                        runs.note_call(&tool_call_id, &args);
+                        ToolType::SubagentSpawn
+                    }
+                    _ => tool_type(&tool_name),
+                };
+                vec![self.event(AgentEventPayload::ToolCallStarted {
                 call_id: tool_call_id,
-                tool_type: tool_type(&tool_name),
+                tool_type,
                 name: tool_name,
                 input: if args.is_object() {
                     args
@@ -399,7 +428,8 @@ impl Mapper {
                 },
                 raw_input: None,
                 title: None,
-            })],
+            })]
+            }
 
             PiEvent::ToolExecutionEnd {
                 tool_call_id,

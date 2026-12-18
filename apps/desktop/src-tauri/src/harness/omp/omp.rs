@@ -22,6 +22,7 @@ pub mod commands;
 pub mod form;
 pub mod frame;
 pub mod models;
+pub mod subagents;
 pub mod warm;
 
 use crate::events::ApprovalPolicy;

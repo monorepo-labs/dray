@@ -300,9 +300,10 @@ pub(crate) async fn cheap_command(harness: Harness, prompt: &str, system: &str) 
             cmd.current_dir(scratch_dir().await?);
             cmd
         }
-        // pi's shape. omp writes no title of its own over RPC, and names no
-        // cheap model Dray could pick for it, so this runs the reader's
-        // default with nothing but the prompt in context.
+        // pi's shape, on omp's `smol` role: the small model omp itself names
+        // sessions with, the reader's pick where they set one and otherwise
+        // omp's own for the signed-in provider (Haiku on a gateway where the
+        // default is Opus). omp writes no title of its own over RPC.
         Harness::Omp => {
             let bin = crate::binpath::omp().await;
             let mut cmd = crate::binpath::command(&bin);
@@ -316,6 +317,8 @@ pub(crate) async fn cheap_command(harness: Harness, prompt: &str, system: &str) 
                 "--no-context-files",
                 "--no-extensions",
                 "--no-title",
+                "--model",
+                "@smol",
                 "--thinking",
                 "off",
                 "--system-prompt",
