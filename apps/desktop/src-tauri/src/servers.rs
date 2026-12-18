@@ -2663,9 +2663,14 @@ pub fn reconnect_servers() {
     }
     announce();
     tokio::spawn(async {
-        let Ok(state) = server_invoke(LOCAL.into(), "live_state".into(), Value::Null, None).await else {
+        let Ok(mut state) = server_invoke(LOCAL.into(), "live_state".into(), Value::Null, None).await else {
             return;
         };
+        // Tells the webview this frame is the reply, which events can overtake,
+        // and not a reconnect's own first frame, which nothing can.
+        if let Some(state) = state.as_object_mut() {
+            state.insert("reply".into(), Value::Bool(true));
+        }
         if let Some(sink) = SINK.get() {
             let _ = sink.emit("server_event", json!({ "server": LOCAL, "event": "live_state", "payload": state }));
         }
