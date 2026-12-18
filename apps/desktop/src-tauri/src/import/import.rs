@@ -63,6 +63,7 @@ pub(crate) struct Transcript {
 
 impl Transcript {
     pub fn prompt(&mut self, ts: Option<String>, text: String) {
+        let text = without_device_tag(&text);
         self.close(ts.clone());
         if self.out.first_prompt.is_none() {
             self.out.first_prompt = Some(text.clone());
@@ -130,6 +131,17 @@ impl Transcript {
 
     pub fn meta(&mut self) -> &mut Converted {
         &mut self.out
+    }
+}
+
+/// A prompt Dray once sent reaches the agent with its device tag after it
+/// (`session::Origin::tag`), which Dray never logs, so it is dropped here too.
+fn without_device_tag(text: &str) -> String {
+    let text = text.trim_end();
+    match text.rsplit_once('\n') {
+        Some((before, last)) if last.starts_with("[sent from ") && last.ends_with(']') => before.trim_end().to_string(),
+        None if text.starts_with("[sent from ") && text.ends_with(']') => String::new(),
+        _ => text.to_string(),
     }
 }
 

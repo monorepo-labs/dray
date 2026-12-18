@@ -238,3 +238,10 @@ fn imported_sessions_hold_their_place_among_the_newest_twenty() {
     known.imported.extend((0..5).map(|n| format!("c{n}")));
     assert_eq!(offered(all, &known)[&project].len(), 15);
 }
+
+#[test]
+fn a_prompt_dray_sent_loses_the_device_tag_it_was_given() {
+    assert_eq!(without_device_tag("What file?\n\n[sent from Linux app]"), "What file?");
+    assert_eq!(without_device_tag("hi\n[sent from iPhone, 14:32]"), "hi");
+    assert_eq!(without_device_tag("see [sent from x] here"), "see [sent from x] here");
+}
