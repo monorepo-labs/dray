@@ -590,6 +590,21 @@ pub async fn call_answered(saved: &Saved, cmd: &str, args: Value) -> Result<(Res
     Ok((ask(ws, &saved.name, cmd, args).await, met))
 }
 
+/// Whether a server answering for a machine, by its welcome's `identity`,
+/// is the one that held what `held_by` recorded: any, before one has been
+/// recorded, or where it is too old to say. A stopped sandbox's address can
+/// reach another sandbox made from the same base, its host key and login the
+/// same, whose server holds none of it and would call all of it gone (#2278).
+pub fn same_server<'a>(held_by: impl IntoIterator<Item = Option<&'a str>>, identity: Option<&str>) -> bool {
+    let Some(identity) = identity else { return true };
+    held_by.into_iter().all(|s| s.is_none_or(|s| s == identity))
+}
+
+/// What a collector says of a round [`same_server`] refused: down, not gone.
+pub fn answered_elsewhere(saved: &Saved) -> String {
+    format!("another server answers at {}'s address and holds none of what it was asked for", saved.name)
+}
+
 /// [`call`] on machine `machine` of `parent`, through `parent`'s relay (#1660):
 /// one this server holds no token for, only a server that reaches it.
 pub async fn call_via(parent: &Saved, machine: &str, cmd: &str, args: Value) -> Result<Value, String> {

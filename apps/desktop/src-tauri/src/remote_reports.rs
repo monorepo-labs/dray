@@ -672,7 +672,7 @@ mod collect {
         let taken = match answer {
             Ok(taken) => taken,
             Err(e) if e.starts_with("unknown command") && !believed(&mine, identity.as_deref()) => {
-                return Err(elsewhere(saved));
+                return Err(machines::answered_elsewhere(saved));
             }
             // A server from before #958 keeps no reports to collect. Matched
             // from the start: a login's own output may say it anywhere.
@@ -686,7 +686,7 @@ mod collect {
         };
         let held = children.iter().any(|c| !taken.gone.contains(c));
         if !children.is_empty() && !held && !believed(&mine, identity.as_deref()) {
-            return Err(elsewhere(saved));
+            return Err(machines::answered_elsewhere(saved));
         }
         if let Some(identity) = identity.filter(|_| held) {
             vouch(&saved.id, &mine, &identity).await;
@@ -773,20 +773,10 @@ mod collect {
         Ok(())
     }
 
-    /// Whether the server answering as `rows`' machine, by its welcome's
-    /// `identity`, may say they are gone: the one that last held them, or any
-    /// before one has. A stopped sandbox's address can reach another sandbox
-    /// made from the same base, its host key and login the same, whose server
-    /// holds none of them; believed, it untracked every task for good (#2278).
+    /// Whether the server answering as `rows`' machine may say they are gone.
+    /// Believed from another sandbox's server, it untracked every task for good.
     fn believed(rows: &[&Remote], identity: Option<&str>) -> bool {
-        // A server from before `identity` cannot be told apart.
-        let Some(identity) = identity else { return true };
-        rows.iter().all(|r| r.server.as_deref().is_none_or(|s| s == identity))
-    }
-
-    /// What a round answered by another machine's server says: down, not gone.
-    fn elsewhere(saved: &machines::Saved) -> String {
-        format!("another server answers at {}'s address and holds none of its tasks", saved.name)
+        machines::same_server(rows.iter().map(|r| r.server.as_deref()), identity)
     }
 
     /// Notes `identity` as the server holding every task tracked on `machine`,
