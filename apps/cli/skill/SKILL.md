@@ -512,9 +512,9 @@ card closes in every client and no answer comes. Never leave one open for the
 user to decline by hand. It finds only this chat's own cards, and says so when
 none was open for that name.
 
-A bot's task on another machine asks the same way. Its bot's machine keeps the
-secrets, the card shows in the bot's chat, and the value arrives as a one-time
-grant on the task's own machine. Its `cancel` closes the card in the bot's chat
+A bot's task on another machine asks the same way. Its own machine's saved
+secrets are looked in first, then the bot's machine's; the card shows in the
+bot's chat, and the value arrives as a grant on the task's own machine. Its `cancel` closes the card in the bot's chat
 too, within seconds.
 
 ## Asking the user to sign in

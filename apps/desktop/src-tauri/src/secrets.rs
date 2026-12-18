@@ -339,7 +339,7 @@ struct Locked;
 
 impl std::fmt::Display for Locked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the vault on this machine is locked: unlock it in the card in this chat first")
+        write!(f, "the vault on this machine is locked: unlock it from the Dray desktop app first")
     }
 }
 
@@ -347,24 +347,6 @@ impl std::error::Error for Locked {}
 
 fn is_locked(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Locked>().is_some()
-}
-
-/// Whether an ask for `names` must wait on an Unlock vault card: only where
-/// the vault can't be read yet and holds one of them, by name or by the alias
-/// picked for it. Names stay readable while locked, values never; an ask for
-/// anything else draws its card as usual, so another machine or a paste can
-/// answer it.
-async fn needs_unlock(names: &[String]) -> bool {
-    if vault::is_open() {
-        return false;
-    }
-    let saved = saved_names().await;
-    for name in names {
-        if resolve(name, &saved).await.is_some() {
-            return true;
-        }
-    }
-    false
 }
 
 /// Readies the vault for a save: opens it with `passphrase` where it has
@@ -381,6 +363,16 @@ async fn writable(passphrase: Option<&str>, sink: &Sink) -> Result<()> {
             Ok(())
         }
         (vault::VaultState::NoPassphrase, None) => bail!("set a passphrase for this machine's vault first"),
+        // A locked card's Unlock: the passphrase opens the vault for this answer and after.
+        (vault::VaultState::Locked, Some(passphrase)) if vault::keeper() == vault::Keeper::Passphrase => {
+            vault::unlock(passphrase).await?;
+            opened().await;
+            sink.emit(vault::VAULT_CHANGED, vault::status()).ok();
+            // Held behind LOCK by the caller, so the asks an old unlock card held go after.
+            let sink = sink.clone();
+            tokio::spawn(async move { resume(&sink).await });
+            Ok(())
+        }
         _ => Err(Locked.into()),
     }
 }
@@ -613,19 +605,6 @@ fn card_of(event: &AgentEvent) -> Option<(&str, &str)> {
     }
 }
 
-/// `chat`'s open Unlock vault card, posted where it has none: one per chat,
-/// however many asks wait behind it.
-async fn unlock_card(open: &mut Vec<AgentEvent>, chat: &store::SessionIndexItem, names: &[String], app: &Sink) -> Result<String> {
-    let mine = |e: &&AgentEvent| e.session_id == chat.session_id && is_unlock_card(e);
-    if let Some(AgentEventPayload::VaultUnlockRequested { request_id, .. }) = open.iter().find(mine).map(|e| &e.payload) {
-        return Ok(request_id.clone());
-    }
-    let request_id = uuid::Uuid::new_v4().to_string();
-    let payload = AgentEventPayload::VaultUnlockRequested { request_id: request_id.clone(), names: names.to_vec() };
-    open.push(manager().log_event(&chat.session_id, chat.harness, payload, app).await?);
-    Ok(request_id)
-}
-
 /// The most names one card asks for: past this it is a form, not a card.
 const MAX_NAMES: usize = 12;
 
@@ -671,24 +650,20 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
     let group = (names.len() > 1).then(|| uuid::Uuid::new_v4().to_string());
     let card = Card { label, reason, url, group, sign_in };
     if bot_root(&chat).await.is_some() {
-        return Ok(asked(ask_bot(chat, names, card, app).await?, true, false));
+        // A sign-in hands nothing saved over, so it goes to the bot whole.
+        let (mut out, rest) = match card.sign_in {
+            Some(_) => (Vec::new(), names),
+            None => used_here(&chat, names, app).await?,
+        };
+        if !rest.is_empty() {
+            out.extend(ask_bot(chat, rest, card, app).await?);
+        }
+        let carded = out.iter().any(|(_, a)| a.grant.is_none());
+        return Ok(asked(out, carded, false));
     }
 
     let _held = LOCK.lock().await;
     let mut open = read_pending().await?;
-    // A sign-in reads nothing saved, so a locked vault never holds one up.
-    if card.sign_in.is_none() && needs_unlock(&names).await {
-        let request_id = unlock_card(&mut open, &chat, &names, app).await?;
-        write_pending(open).await?;
-        let mut waiting = read_waiting().await;
-        // Asked again while held: the latest ask stands, or each copy would
-        // be granted and prompt the agent once the vault opens.
-        drop_held(&mut waiting, &chat.session_id, &names);
-        waiting.push(RequestSecret { name: names[0].clone(), more: names[1..].to_vec(), ..ask });
-        write_waiting(&waiting).await?;
-        let out = names.into_iter().map(|name| (request_id.clone(), SecretAsked { name, ..Default::default() })).collect();
-        return Ok(asked(out, false, true));
-    }
     let saved = saved_names().await;
     let always = read_always().await;
     let mut out = Vec::new();
@@ -699,27 +674,13 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
                 Some(_) => (Vec::new(), None),
                 None => (saved.clone(), resolve(&name, &saved).await),
             };
+            // Locked, an Auto name draws its card, whose Unlock hands it over.
             let auto = match &resolved {
-                Some(r) if always.contains(r) => Some(r.clone()),
+                Some(r) if vault::is_open() && always.contains(r) => Some(r.clone()),
                 _ => None,
             };
             if let Some(used) = auto {
-                // Used without asking: no card, and the grant goes back in the tool's own answer.
-                let payload = AgentEventPayload::SecretAnswered {
-                    request_id: uuid::Uuid::new_v4().to_string(),
-                    name: name.clone(),
-                    outcome: SecretOutcome::Used,
-                    kept: true,
-                    always: true,
-                    auto: true,
-                    task: None,
-                    from: Some(used.clone()).filter(|r| *r != name),
-                    machine: None,
-                    sign_in: None,
-                };
-                manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
-                let grant = Some(grant(&name, Held::Saved(used)));
-                out.push((String::new(), SecretAsked { name, grant, ..Default::default() }));
+                out.push((String::new(), auto_used(&chat, name, used, app).await?));
                 continue;
             }
             let replaced = replace_open(&mut open, &chat, &name, app).await?;
@@ -748,6 +709,45 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
     write_pending(open).await?;
     posted?;
     Ok(asked(out, false, false))
+}
+
+/// `name` answered with the saved `used`, which agents may use without
+/// asking: no card, and the grant goes back in the tool's own answer.
+async fn auto_used(chat: &store::SessionIndexItem, name: String, used: String, app: &Sink) -> Result<SecretAsked> {
+    let payload = AgentEventPayload::SecretAnswered {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        name: name.clone(),
+        outcome: SecretOutcome::Used,
+        kept: true,
+        always: true,
+        auto: true,
+        task: None,
+        from: Some(used.clone()).filter(|r| *r != name),
+        machine: None,
+        sign_in: None,
+    };
+    manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
+    let grant = Some(grant(&name, Held::Saved(used)));
+    Ok(SecretAsked { name, grant, ..Default::default() })
+}
+
+/// A bot's task looks in its own machine's vault before the bot's: a name
+/// saved here that agents may use without asking goes back at once, and the
+/// rest are asked of the bot. A locked vault here hands nothing over.
+async fn used_here(chat: &store::SessionIndexItem, names: Vec<String>, app: &Sink) -> Result<(Vec<(String, SecretAsked)>, Vec<String>)> {
+    if !vault::is_open() {
+        return Ok((Vec::new(), names));
+    }
+    let saved = saved_names().await;
+    let always = read_always().await;
+    let (mut out, mut rest) = (Vec::new(), Vec::new());
+    for name in names {
+        match resolve(&name, &saved).await.filter(|r| always.contains(r)) {
+            Some(used) => out.push((String::new(), auto_used(chat, name, used, app).await?)),
+            None => rest.push(name),
+        }
+    }
+    Ok((out, rest))
 }
 
 /// What a card says besides its names, the same on each of them.
@@ -910,6 +910,51 @@ pub async fn unlock_vault(passphrase: String, sink: Sink) -> Result<vault::Vault
     Ok(status)
 }
 
+/// `lock_vault`: Settings › Vault's Lock. Saved values stop reading until
+/// the next unlock; names still list.
+pub async fn lock_vault(sink: Sink) -> Result<vault::VaultStatus, Fail> {
+    vault::lock().await?;
+    let status = vault::status();
+    sink.emit(vault::VAULT_CHANGED, status).ok();
+    Ok(status)
+}
+
+/// `change_vault_passphrase`: the key rewrapped under `new`, once `old` opens it.
+pub async fn change_vault_passphrase(old: String, new: String, sink: Sink) -> Result<vault::VaultStatus, Fail> {
+    vault::change_passphrase(&old, &new).await?;
+    let status = vault::status();
+    sink.emit(vault::VAULT_CHANGED, status).ok();
+    resume(&sink).await;
+    Ok(status)
+}
+
+/// `reset_vault`: a forgotten passphrase's way out. Every saved secret here
+/// is deleted, with its Auto mark and aliases, and the vault starts over.
+/// Asks held behind an Unlock vault card go through again as ordinary cards.
+pub async fn reset_vault(sink: Sink) -> Result<vault::VaultStatus, Fail> {
+    vault::reset().await?;
+    let root = dir(None).await?;
+    for sub in ["vault", "saved"] {
+        match tokio::fs::remove_dir_all(root.join(sub)).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(anyhow::Error::from(e).into()),
+        }
+    }
+    for file in ["always.json", "aliases.json"] {
+        match tokio::fs::remove_file(root.join(file)).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(anyhow::Error::from(e).into()),
+        }
+    }
+    let status = vault::status();
+    sink.emit(vault::VAULT_CHANGED, status).ok();
+    sink.emit(SECRETS_CHANGED, ()).ok();
+    resume(&sink).await;
+    Ok(status)
+}
+
 /// Closes every Unlock vault card and sends each held ask through again.
 /// A name agents may use without asking reaches its agent as a hidden
 /// prompt, since that agent ended its turn waiting.
@@ -1051,6 +1096,10 @@ pub struct SecretReply {
     /// A sign-in card's Done: the reader says they signed in.
     #[serde(default)]
     pub done: bool,
+    /// A bot's card for a task on another machine: save `value` in the task's
+    /// machine's vault rather than the bot's, the card's Save to Vault pick.
+    #[serde(default)]
+    pub keep_on_task: bool,
 }
 
 /// The reader asked to use a secret saved on another machine for the card
@@ -1182,13 +1231,8 @@ pub async fn answer_secret_requests(
     if !closed.is_empty() {
         open.retain(|e| !(e.session_id == session_id && card_of(e).is_some_and(|(id, _)| closed.iter().any(|c| c == id))));
     }
-    let locked = matches!(&answered, Err(e) if is_locked(e));
-    if locked {
-        if let Ok(Some(chat)) = store::get_session_index_item(&session_id).await {
-            unlock_card(&mut open, &chat, &[], &sink).await?;
-        }
-    }
-    if !closed.is_empty() || locked {
+    // A locked vault leaves the card open: it draws its own passphrase field.
+    if !closed.is_empty() {
         write_pending(open).await?;
     }
     answered.map_err(Fail::from)
@@ -1202,6 +1246,25 @@ struct Answered {
     reply: SecretReply,
 }
 
+/// Whether answering `card` reads or writes this machine's vault: a saved
+/// one used, or a pasted one kept here. A relayed card's task machine keeps
+/// its own pick, and holds the saved one it offered.
+fn uses_vault_here(card: &Answered) -> bool {
+    let (reply, task) = (&card.reply, card.task.as_ref());
+    if card.sign_in.is_some() {
+        return false;
+    }
+    if reply.use_saved {
+        return !task.is_some_and(|t| t.saved_there);
+    }
+    // Sealed to a relayed task's own key, it can only be kept there.
+    if reply.sealed.is_some() {
+        return task.is_none() && (reply.keep || reply.always);
+    }
+    let on_task = reply.keep_on_task && task.is_some_and(|t| t.keeps);
+    reply.value.is_some() && (reply.keep || reply.always) && !on_task
+}
+
 /// Answers `cards`, putting each request id it closed in `closed`: those
 /// relayed from a task go back to it, one call per task, the rest go here.
 async fn answer_cards(
@@ -1211,8 +1274,7 @@ async fn answer_cards(
     closed: &mut Vec<String>,
     sink: &Sink,
 ) -> Result<()> {
-    let wants_vault = cards.iter().any(|c| c.reply.use_saved || (c.reply.value.is_some() && (c.reply.keep || c.reply.always)));
-    if wants_vault {
+    if cards.iter().any(uses_vault_here) {
         writable(passphrase, sink).await?;
     }
     #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -1224,7 +1286,15 @@ async fn answer_cards(
                 .partition(|c| c.task.as_ref().is_some_and(|t| t.machine_id == task.machine_id && t.session_id == task.session_id));
             relayed = rest;
             let ids: Vec<String> = same.iter().map(|c| c.reply.request_id.clone()).collect();
-            answer_relayed(session_id, same, sink).await?;
+            // A passphrase goes with a save on the task's machine, where it sets that vault's first.
+            // Meant for the task's vault: a save there, or its locked saved one.
+            let there = |c: &Answered| {
+                c.reply.keep_on_task
+                    || (c.reply.sealed.is_some() && c.reply.always)
+                    || (c.reply.use_saved && c.task.as_ref().is_some_and(|t| t.saved_there))
+            };
+            let theirs = passphrase.filter(|_| same.iter().any(|c| !uses_vault_here(c) && there(c)));
+            answer_relayed(session_id, same, theirs, sink).await?;
             closed.extend(ids);
         }
         here
@@ -1328,9 +1398,15 @@ async fn answer_here(item: &store::SessionIndexItem, mut cards: Vec<Answered>, s
         let keep = reply.keep || reply.always;
         let mut h = Handed::declined(reply.request_id, name);
         if let (Some(value), true) = (&value, reply.sealed.is_some()) {
-            // Saved on another machine: one-time here, never written.
+            // Saved on another machine: one-time here unless agents may use it without asking.
             remember(value);
-            h.grant = Some(grant(&h.name, Held::Once(value.clone())));
+            if keep {
+                write_saved(&h.name, value).await?;
+                h.grant = Some(grant(&h.name, Held::Saved(h.name.clone())));
+                h.kept = true;
+            } else {
+                h.grant = Some(grant(&h.name, Held::Once(value.clone())));
+            }
             (h.outcome, h.machine) = (SecretOutcome::Used, reply.machine.clone());
         } else if reply.use_saved {
             let from = reply.from.unwrap_or_else(|| h.name.clone());
@@ -1474,7 +1550,7 @@ fn several_prompt(handed: &[Handed], bot: bool) -> String {
     );
     for (h, grant) in &given {
         let name = &h.name;
-        let life = if bot || !h.kept {
+        let life = if !h.kept {
             "one-time: it reads for 24 hours, or until this machine's server restarts".to_string()
         } else if h.always {
             format!("saved on this machine, and agents may use it without asking: a later `dray secret request {name}` answers at once")
@@ -1487,7 +1563,7 @@ fn several_prompt(handed: &[Handed], bot: bool) -> String {
         let it = if declined.len() == 1 { "it" } else { "them" };
         out += &format!("They declined {}: don't ask for {it} in chat.\n", and(declined));
     }
-    if bot {
+    if bot && given.iter().any(|(h, _)| !h.kept) {
         out += "Ask with `dray secret request` again when you need them after that: your bot's machine keeps the saved ones.\n";
     }
     let pairs: Vec<(String, String)> = given.iter().map(|(h, g)| (h.name.clone(), g.to_string())).collect();
@@ -1667,7 +1743,7 @@ async fn ask_bot(chat: store::SessionIndexItem, names: Vec<String>, card: Card, 
 }
 
 /// A task's ask of its bot, as the bot's server collects it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotAsk {
     pub request_id: String,
@@ -1687,25 +1763,64 @@ pub struct BotAsk {
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignIn>,
+    /// The task's machine's own saved secret for this ask, looked in before
+    /// the bot's: the card offers it, and Use saved reads it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<String>,
+    /// The task's machine keeps what the reader saves to it. A server from
+    /// before never says so, and is offered no save.
+    #[serde(default)]
+    pub keeps: bool,
+    /// The task's machine has no vault passphrase yet.
+    #[serde(default)]
+    pub no_passphrase: bool,
+    /// The task's machine's vault is locked behind its passphrase, so a
+    /// saved one read there or a save there needs it.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// The open asks under `children`, for `parent_reports`.
 pub async fn asks_for(children: &[String]) -> Vec<BotAsk> {
     let mut out = Vec::new();
     let cards: Vec<AgentEvent> = OPEN.lock().unwrap().clone();
+    // Names read while locked; the card asks for the passphrase to hand one over.
+    let here = saved_names().await;
+    let state = vault::status().state;
+    let no_passphrase = state == vault::VaultState::NoPassphrase;
+    let locked = state == vault::VaultState::Locked && vault::keeper() == vault::Keeper::Passphrase;
     for event in cards.into_iter().filter(asks_bot) {
         let AgentEventPayload::SecretRequested { request_id, name, label, reason, url, group, sign_in, .. } = event.payload else {
             continue;
         };
         let Ok(Some(item)) = store::get_session_index_item(&event.session_id).await else { continue };
         let Some(child) = bot_root(&item).await.filter(|c| children.contains(c)) else { continue };
-        out.push(BotAsk { request_id, session_id: event.session_id, child, title: item.title, name, label, reason, url, group, sign_in });
+        let saved = match sign_in {
+            Some(_) => None,
+            None => resolve(&name, &here).await,
+        };
+        out.push(BotAsk {
+            locked,
+            request_id,
+            session_id: event.session_id,
+            child,
+            title: item.title,
+            name,
+            label,
+            reason,
+            url,
+            group,
+            sign_in,
+            saved,
+            keeps: true,
+            no_passphrase,
+        });
     }
     out
 }
 
 /// One relayed field's answer as it crosses to the task's machine.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Delivery {
     pub request_id: String,
@@ -1719,19 +1834,43 @@ pub struct Delivery {
     /// so only one that reads this is ever sent it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
+    /// Save `value` in this machine's vault, the reader having picked it over the bot's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+    /// Agents may use it without asking, here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always: bool,
+    /// The secret saved on this machine the reader used, read here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_saved: Option<String>,
+}
+
+impl Delivery {
+    /// A one-time value or a decline, all `secret_deliver` carries.
+    fn plain(&self) -> bool {
+        self.sealed.is_none() && !self.done && !self.keep && !self.always && self.use_saved.is_none()
+    }
 }
 
 /// The bot's server answering a task's ask here: `value` becomes a one-time
 /// grant on this machine and the task is told it, or with `None` that the
 /// user declined. An ask already closed answers Ok, so a retry is safe.
 pub async fn deliver(session_id: String, request_id: String, value: Option<String>, sink: Sink) -> Result<(), Fail> {
-    deliver_many(session_id, vec![Delivery { request_id, value, sealed: None, done: false }], sink).await
+    deliver_many(session_id, vec![Delivery { request_id, value, ..Default::default() }], None, sink).await
 }
 
 /// [`deliver`] for a card that asked for several: one prompt tells the task
-/// of them all. One-time values live in memory, so a locked vault here
-/// stops nothing.
-pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: Sink) -> Result<(), Fail> {
+/// of them all. One-time values live in memory, so a locked vault here stops
+/// nothing; only a save here or a secret saved here needs it, and
+/// `passphrase` sets its first.
+pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, passphrase: Option<String>, sink: Sink) -> Result<(), Fail> {
+    if deliveries.iter().any(|d| d.keep || d.always || d.use_saved.is_some()) {
+        // Worded for the bot's card, which names this machine in place of "that machine".
+        writable(passphrase.as_deref(), &sink).await.map_err(|e| match is_locked(&e) {
+            true => anyhow::anyhow!("the vault on that machine is locked"),
+            false => anyhow::anyhow!("{}", format!("{e:#}").replace("this machine's vault", "the vault on that machine")),
+        })?;
+    }
     let _held = LOCK.lock().await;
     let mut open = read_pending().await?;
     if let [Delivery { request_id, .. }] = deliveries.as_slice() {
@@ -1751,7 +1890,7 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: S
         }
     }
     let mut handed = Vec::new();
-    for Delivery { request_id, value, sealed, .. } in deliveries {
+    for Delivery { request_id, value, sealed, keep, always, use_saved, .. } in deliveries {
         let Some(name) = open
             .iter()
             .filter(|e| e.session_id == session_id && asks_bot(e))
@@ -1771,16 +1910,33 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: S
             None => value,
         };
         let mut h = Handed::declined(request_id, name);
-        if let Some(value) = value {
+        if let Some(from) = use_saved {
+            if !valid_name(&from) || !is_saved(&from).await {
+                drop_grants(&handed);
+                return Err(anyhow::anyhow!("{from} is no longer saved on that machine; paste it instead").into());
+            }
+            h.grant = Some(grant(&h.name, Held::Saved(from.clone())));
+            (h.outcome, h.used, h.kept) = (SecretOutcome::Used, from, true);
+        } else if let Some(value) = value {
             let value = value.trim().to_string();
             if value.is_empty() || value.len() > MAX_VALUE {
                 drop_grants(&handed);
                 return Err(anyhow::anyhow!("not a value this machine takes").into());
             }
             remember(&value);
-            h.grant = Some(grant(&h.name, Held::Once(value)));
+            h.kept = keep || always;
+            if h.kept {
+                if let Err(e) = write_saved(&h.name, &value).await {
+                    drop_grants(&handed);
+                    return Err(e.into());
+                }
+                h.grant = Some(grant(&h.name, Held::Saved(h.name.clone())));
+            } else {
+                h.grant = Some(grant(&h.name, Held::Once(value)));
+            }
             h.outcome = SecretOutcome::Saved;
         }
+        h.always = always && h.kept;
         handed.push(h);
     }
     if handed.is_empty() {
@@ -1789,6 +1945,7 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: S
     let item = store::get_session_index_item(&session_id).await?.context("no such session")?;
     let prompt = match handed.as_slice() {
         [h] => match &h.grant {
+            Some(grant) if h.kept => saved_prompt(&h.name, grant, true, h.always),
             Some(grant) => bot_prompt(&h.name, grant),
             None => declined_prompt(&h.name),
         },
@@ -1798,21 +1955,34 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: S
         drop_grants(&handed);
         return Err(e.into());
     }
+    for h in &handed {
+        if h.outcome == SecretOutcome::Used {
+            set_alias(&h.name, Some(&h.used)).await?;
+        }
+        if h.always {
+            set_always(&h.used, true).await?;
+        }
+    }
+    // Settings › Vault lists what is saved here and which are Auto.
+    let changed = handed.iter().any(|h| (h.kept && h.outcome == SecretOutcome::Saved) || h.always);
     let ids: Vec<String> = handed.iter().map(|h| h.request_id.clone()).collect();
     for h in handed {
         let payload = AgentEventPayload::SecretAnswered {
             request_id: h.request_id,
+            from: (h.used != h.name).then_some(h.used),
             name: h.name,
             outcome: h.outcome,
-            kept: false,
-            always: false,
+            kept: h.kept,
+            always: h.always,
             auto: false,
             task: None,
-            from: None,
             machine: None,
             sign_in: None,
         };
         manager().log_event(&session_id, item.harness, payload, &sink).await?;
+    }
+    if changed {
+        sink.emit(SECRETS_CHANGED, ()).ok();
     }
     open.retain(|e| !(e.session_id == session_id && card_of(e).is_some_and(|(id, _)| ids.iter().any(|c| c == id))));
     write_pending(open).await?;
@@ -1877,33 +2047,52 @@ async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app:
         machine: saved.name.clone(),
         machine_id: saved.id.clone(),
         request_id: ask.request_id.clone(),
+        keeps: ask.keeps,
+        saved_there: ask.saved.is_some(),
+        no_passphrase: ask.no_passphrase,
+        locked: ask.locked,
     };
     // The task's server is the other side's word: a name becomes a path under
     // the vault and the link is opened, so both are held to what `request`
     // takes. Declined back, or the ask comes round again on every collect.
-    let checked = check_name(&ask.name).and_then(|()| check_url(ask.url.as_deref())).and_then(|()| match &ask.sign_in {
-        Some(sign_in) => check_sign_in(sign_in, ask.url.as_deref(), 1),
-        None => Ok(()),
-    });
+    let checked = check_name(&ask.name)
+        .and_then(|()| check_url(ask.url.as_deref()))
+        .and_then(|()| match &ask.sign_in {
+            Some(sign_in) => check_sign_in(sign_in, ask.url.as_deref(), 1),
+            None => Ok(()),
+        })
+        .and_then(|()| ask.saved.as_deref().map_or(Ok(()), check_name));
     if let Err(e) = checked {
         let _ = send_to_task(&task, None).await;
         return Err(e.context(format!("refused an ask from {}", saved.name)));
     }
     let chat_item = store::get_session_index_item(chat).await?.with_context(|| format!("no session {chat}"))?;
-    // A sign-in hands nothing saved over, offers nothing saved, and so
-    // never waits on the vault.
-    if ask.sign_in.is_none() && needs_unlock(std::slice::from_ref(&ask.name)).await {
-        let before = open.len();
-        unlock_card(&mut open, &chat_item, std::slice::from_ref(&ask.name), app).await?;
-        if open.len() != before {
-            write_pending(open).await?;
-        }
+    if let (Some(there), None) = (ask.saved.clone(), &ask.sign_in) {
+        // Saved on the task's own machine, which is looked in first: its copy
+        // is offered and this machine's vault is never asked.
+        let payload = AgentEventPayload::SecretRequested {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            saved: there == ask.name,
+            closest: Some(there.clone()),
+            saved_names: vec![there],
+            name: ask.name,
+            label: ask.label,
+            reason: ask.reason,
+            url: ask.url,
+            bot: false,
+            task: Some(task),
+            group: ask.group,
+            sign_in: None,
+        };
+        open.push(manager().log_event(&chat_item.session_id, chat_item.harness, payload, app).await?);
+        write_pending(open).await?;
         return Ok(());
     }
     let names = if ask.sign_in.is_some() { Vec::new() } else { saved_names().await };
     let resolved = if ask.sign_in.is_some() { None } else { resolve(&ask.name, &names).await };
+    // Locked, an Auto name draws its card, whose Unlock hands it over.
     let auto = match &resolved {
-        Some(r) if read_always().await.contains(r) => Some(r.clone()),
+        Some(r) if vault::is_open() && read_always().await.contains(r) => Some(r.clone()),
         _ => None,
     };
     if let Some(used) = &auto {
@@ -1979,8 +2168,8 @@ pub async fn withdraw_relayed(saved: &crate::machines::Saved, asks: &[BotAsk], a
 /// Sends a relayed card's answer to the task's machine, encrypted in transit.
 #[cfg(any(feature = "serve", feature = "desktop"))]
 async fn send_to_task(task: &crate::events::SecretTask, value: Option<String>) -> Result<(), String> {
-    let deliveries = vec![Delivery { request_id: task.request_id.clone(), value, sealed: None, done: false }];
-    send_many_to_task(task, deliveries, false).await.map_err(Undelivered::said)
+    let deliveries = vec![Delivery { request_id: task.request_id.clone(), value, ..Default::default() }];
+    send_many_to_task(task, deliveries, None, false).await.map_err(Undelivered::said)
 }
 
 /// Why a relayed answer did not reach its task.
@@ -2031,25 +2220,38 @@ fn after_send(declined: bool, outcome: Result<(), Undelivered>) -> Result<Sent, 
 /// goes as `secret_deliver`, which every task's server knows. With `wake`, a
 /// stopped Boat task machine is woken and asked again.
 #[cfg(any(feature = "serve", feature = "desktop"))]
-async fn send_many_to_task(task: &crate::events::SecretTask, deliveries: Vec<Delivery>, wake: bool) -> Result<(), Undelivered> {
+async fn send_many_to_task(
+    task: &crate::events::SecretTask,
+    deliveries: Vec<Delivery>,
+    passphrase: Option<&str>,
+    wake: bool,
+) -> Result<(), Undelivered> {
     let machines = crate::machines::load().await;
     let saved = machines
         .iter()
         .find(|m| m.id == task.machine_id)
         .ok_or_else(|| Undelivered::Gone(format!("{} is no longer one of this machine's machines", task.machine)))?;
-    send_to_machine(saved, &task.session_id, deliveries, wake).await.map_err(Undelivered::Unreached)
+    send_to_machine(saved, &task.session_id, deliveries, passphrase, wake).await.map_err(Undelivered::Unreached)
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
-async fn send_to_machine(saved: &crate::machines::Saved, session_id: &str, mut deliveries: Vec<Delivery>, wake: bool) -> Result<(), String> {
-    // `secret_deliver` takes no sealed value and no sign-in's Done, so either
-    // goes as a list of one.
+async fn send_to_machine(
+    saved: &crate::machines::Saved,
+    session_id: &str,
+    mut deliveries: Vec<Delivery>,
+    passphrase: Option<&str>,
+    wake: bool,
+) -> Result<(), String> {
+    // `secret_deliver` takes a plain value alone, so anything more goes as a list of one.
     let (command, args) = match deliveries.len() {
-        1 if deliveries[0].sealed.is_none() && !deliveries[0].done => {
+        1 if deliveries[0].plain() => {
             let Delivery { request_id, value, .. } = deliveries.remove(0);
             ("secret_deliver", serde_json::json!({ "sessionId": session_id, "requestId": request_id, "value": value }))
         }
-        _ => ("secret_deliver_many", serde_json::json!({ "sessionId": session_id, "answers": deliveries })),
+        _ => (
+            "secret_deliver_many",
+            serde_json::json!({ "sessionId": session_id, "answers": deliveries, "passphrase": passphrase }),
+        ),
     };
     match crate::machines::call_private(saved, command, args.clone()).await {
         Err(_) if wake && crate::byo_boat::wake_if_stopped(saved).await => {
@@ -2113,8 +2315,8 @@ pub async fn flush_held(saved: &crate::machines::Saved) -> Vec<String> {
     let mut done = Vec::new();
     for h in mine {
         let deliveries =
-            h.request_ids.iter().map(|id| Delivery { request_id: id.clone(), value: None, sealed: None, done: false }).collect();
-        if let Err(e) = send_to_machine(saved, &h.session_id, deliveries, false).await {
+            h.request_ids.iter().map(|id| Delivery { request_id: id.clone(), ..Default::default() }).collect();
+        if let Err(e) = send_to_machine(saved, &h.session_id, deliveries, None, false).await {
             eprintln!("[secrets] {} refused a held decline, dropped: {e}", saved.name);
         }
         done.push(h);
@@ -2160,10 +2362,10 @@ async fn answer_sign_in_relayed(chat: &str, card: Answered, sink: &Sink) -> Resu
         (SecretOutcome::Declined, None)
     };
     let declined = outcome == SecretOutcome::Declined;
-    let delivery =
-        Delivery { request_id: task.request_id.clone(), value: value.clone(), sealed: None, done: outcome == SecretOutcome::SignedIn };
+    let done = outcome == SecretOutcome::SignedIn;
+    let delivery = Delivery { request_id: task.request_id.clone(), value: value.clone(), done, ..Default::default() };
     // A decline closes the card even with the machine down, as a secret's does.
-    let sent = send_many_to_task(&task, vec![delivery], !declined).await;
+    let sent = send_many_to_task(&task, vec![delivery], None, !declined).await;
     if after_send(declined, sent).map_err(anyhow::Error::msg)? == Sent::Held {
         hold_decline(&task, vec![task.request_id.clone()]).await?;
     }
@@ -2176,11 +2378,22 @@ async fn answer_sign_in_relayed(chat: &str, card: Answered, sink: &Sink) -> Resu
     Ok(())
 }
 
-/// The reader answered `cards`, all relayed into this chat from one task on
-/// another machine: values are kept here where asked (this is the bot's
-/// machine, its vault), and sent to the task's machine as one-time grants.
+/// Whether the task's machine, not this one, keeps or reads a relayed
+/// answer: its own saved one used, or a paste saved where the reader picked it.
 #[cfg(any(feature = "serve", feature = "desktop"))]
-async fn answer_relayed(chat: &str, mut cards: Vec<Answered>, sink: &Sink) -> Result<()> {
+fn kept_on_task(task: &crate::events::SecretTask, reply: &SecretReply, outcome: SecretOutcome) -> bool {
+    match outcome {
+        SecretOutcome::Used => task.saved_there && reply.sealed.is_none(),
+        SecretOutcome::Saved => task.keeps && reply.keep_on_task && (reply.keep || reply.always),
+        _ => false,
+    }
+}
+
+/// The reader answered `cards`, all relayed into this chat from one task on
+/// another machine: values are kept where the reader picked, the bot's vault
+/// or the task's, and sent to the task's machine as grants.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+async fn answer_relayed(chat: &str, mut cards: Vec<Answered>, passphrase: Option<&str>, sink: &Sink) -> Result<()> {
     if let [Answered { sign_in: Some(_), .. }] = cards.as_slice() {
         return answer_sign_in_relayed(chat, cards.remove(0), sink).await;
     }
@@ -2191,6 +2404,10 @@ async fn answer_relayed(chat: &str, mut cards: Vec<Answered>, sink: &Sink) -> Re
         let used = reply.from.clone().unwrap_or_else(|| name.clone());
         let (value, outcome) = if reply.sealed.is_some() {
             // Saved on a third machine and sealed to the task's own key.
+            (None, SecretOutcome::Used)
+        } else if reply.use_saved && task.saved_there {
+            // Saved on the task's machine, which reads it there.
+            check_name(&used)?;
             (None, SecretOutcome::Used)
         } else if reply.use_saved {
             if !is_saved(&used).await {
@@ -2208,11 +2425,19 @@ async fn answer_relayed(chat: &str, mut cards: Vec<Answered>, sink: &Sink) -> Re
     // Each ask under the task's own id for it, which its server finds it by.
     let deliveries = sent
         .iter()
-        .map(|(_, task, reply, _, value, _)| Delivery {
-            request_id: task.request_id.clone(),
-            value: value.clone(),
-            sealed: reply.sealed.clone(),
-            done: false,
+        .map(|(_, task, reply, used, value, outcome)| {
+            let there = kept_on_task(task, reply, *outcome);
+            // Sealed to the task's key, a copy agents may use without asking is kept there.
+            let sealed_kept = reply.sealed.is_some() && reply.always && task.keeps;
+            Delivery {
+                request_id: task.request_id.clone(),
+                value: value.clone(),
+                sealed: reply.sealed.clone(),
+                keep: (there && *outcome == SecretOutcome::Saved) || sealed_kept,
+                always: (there || sealed_kept) && reply.always,
+                use_saved: (there && *outcome == SecretOutcome::Used).then(|| used.clone()),
+                ..Default::default()
+            }
         })
         .collect();
     // Sent before anything is kept or logged, so a value that cannot get
@@ -2220,20 +2445,29 @@ async fn answer_relayed(chat: &str, mut cards: Vec<Answered>, sink: &Sink) -> Re
     // one. A decline never wakes a machine and never waits on one: the card
     // closes now and the decline is held here until the machine answers. A
     // sealed value is a value, though it carries no plain one.
-    let declined = sent.iter().all(|s| s.4.is_none() && s.2.sealed.is_none());
-    let outcome = send_many_to_task(&first, deliveries, !declined).await;
-    if after_send(declined, outcome).map_err(anyhow::Error::msg)? == Sent::Held {
+    let declined = sent.iter().all(|s| s.5 == SecretOutcome::Declined);
+    let outcome = send_many_to_task(&first, deliveries, passphrase, !declined).await;
+    let said = |e: String| anyhow::anyhow!(e.replace("that machine", &first.machine));
+    if after_send(declined, outcome).map_err(said)? == Sent::Held {
         hold_decline(&first, sent.iter().map(|s| s.1.request_id.clone()).collect()).await?;
     }
     let item = store::get_session_index_item(chat).await?.context("no such session")?;
     let mut any_kept = false;
     for (name, task, reply, used, value, outcome) in sent {
         let machine = reply.sealed.is_some().then(|| reply.machine.clone()).flatten();
-        if outcome == SecretOutcome::Used && reply.sealed.is_none() {
+        // The task's machine records its own alias and Auto for what it kept or read.
+        let there = kept_on_task(&task, &reply, outcome);
+        if outcome == SecretOutcome::Used && reply.sealed.is_none() && !there {
             set_alias(&name, Some(&used)).await?;
         }
         let kept = match (&value, outcome) {
             _ if reply.sealed.is_some() => false,
+            _ if there => {
+                if let Some(v) = &value {
+                    remember(v);
+                }
+                true
+            }
             (Some(v), SecretOutcome::Saved) => {
                 remember(v);
                 let keep = reply.keep || reply.always;
@@ -2245,10 +2479,10 @@ async fn answer_relayed(chat: &str, mut cards: Vec<Answered>, sink: &Sink) -> Re
             (_, SecretOutcome::Used) => true,
             _ => false,
         };
-        any_kept |= kept;
+        any_kept |= kept && !there;
         let always = reply.always && kept;
         let used = if outcome == SecretOutcome::Used { used } else { name.clone() };
-        if always {
+        if always && !there {
             set_always(&used, true).await?;
         }
         let payload = AgentEventPayload::SecretAnswered {
@@ -2330,6 +2564,7 @@ mod tests {
             machine: "vps".into(),
             machine_id: machine_id.into(),
             request_id: request_id.into(),
+            ..Default::default()
         }
     }
 
@@ -2356,6 +2591,7 @@ mod tests {
             url: None,
             group: None,
             sign_in: None,
+            ..Default::default()
         };
         let relayed = card("bot", "GH_TOKEN", Some(task("m1", "t1")));
         assert!(!relay_withdrawn(&relayed, "m1", &[ask("t1")]), "still asking");
@@ -2496,7 +2732,13 @@ mod tests {
 
         let bot = several_prompt(&given, true);
         assert!(bot.contains("from your bot's machine"));
-        assert_eq!(bot.matches("one-time: it reads for 24 hours").count(), 3, "a task's copies are all one-time");
+        // Kept ones were saved on the task's own machine, the reader's pick.
+        assert_eq!(bot.matches("one-time: it reads for 24 hours").count(), 1);
+        assert!(bot.contains("R2_ACCESS_KEY_ID-2 (saved on this machine:"));
+        let once = [handed("A", Some("A-1"), false, false), handed("B", Some("B-2"), false, false)];
+        let bot = several_prompt(&once, true);
+        assert_eq!(bot.matches("one-time: it reads for 24 hours").count(), 2);
+        assert!(bot.contains("your bot's machine keeps the saved ones"));
 
         let declined = [handed("A", None, false, false), handed("B", None, false, false)];
         assert!(several_prompt(&declined, false).starts_with("The user declined the secret card for A and B. Don't ask for them in chat."));
@@ -2560,5 +2802,52 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp left behind");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn answered(task: Option<crate::events::SecretTask>, reply: SecretReply) -> Answered {
+        Answered { name: "GH_TOKEN".into(), task, sign_in: None, reply }
+    }
+
+    #[test]
+    fn a_save_on_the_tasks_machine_leaves_this_vault_alone() {
+        let keeps = crate::events::SecretTask { keeps: true, ..task("m1", "t1") };
+        let paste = SecretReply { request_id: "r".into(), value: Some("v".into()), keep: true, ..Default::default() };
+        assert!(uses_vault_here(&answered(Some(keeps.clone()), paste.clone())), "the bot's machine is the default");
+        let there = SecretReply { keep_on_task: true, ..paste.clone() };
+        assert!(!uses_vault_here(&answered(Some(keeps.clone()), there.clone())));
+        assert!(kept_on_task(&keeps, &there, SecretOutcome::Saved));
+        // A task's server from before keeps nothing, so the pick falls back to this machine.
+        assert!(uses_vault_here(&answered(Some(task("m1", "t1")), there.clone())));
+        assert!(!kept_on_task(&task("m1", "t1"), &there, SecretOutcome::Saved));
+        let once = SecretReply { keep: false, ..there };
+        assert!(!uses_vault_here(&answered(Some(keeps.clone()), once.clone())));
+        assert!(!kept_on_task(&keeps, &once, SecretOutcome::Saved), "a one-time value is kept nowhere");
+    }
+
+    #[test]
+    fn a_secret_saved_on_the_tasks_machine_is_read_there() {
+        let use_saved = SecretReply { request_id: "r".into(), use_saved: true, ..Default::default() };
+        assert!(uses_vault_here(&answered(Some(task("m1", "t1")), use_saved.clone())));
+        let there = crate::events::SecretTask { saved_there: true, ..task("m1", "t1") };
+        assert!(!uses_vault_here(&answered(Some(there.clone()), use_saved.clone())));
+        assert!(kept_on_task(&there, &use_saved, SecretOutcome::Used));
+    }
+
+    #[test]
+    fn only_a_plain_value_goes_as_secret_deliver() {
+        let plain = Delivery { request_id: "r".into(), value: Some("v".into()), ..Default::default() };
+        assert!(plain.plain());
+        assert!(!Delivery { keep: true, ..plain.clone() }.plain());
+        assert!(!Delivery { use_saved: Some("GH_TOKEN".into()), ..plain.clone() }.plain());
+        assert!(!Delivery { done: true, ..plain }.plain());
+    }
+
+    #[test]
+    fn an_ask_from_an_older_task_server_offers_no_save_there() {
+        let ask: BotAsk = serde_json::from_value(serde_json::json!({
+            "requestId": "t1", "sessionId": "task", "child": "task", "title": "Task", "name": "GH_TOKEN", "reason": "why",
+        }))
+        .unwrap();
+        assert!(!ask.keeps && ask.saved.is_none() && !ask.no_passphrase);
     }
 }

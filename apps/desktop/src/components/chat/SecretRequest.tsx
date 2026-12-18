@@ -1,18 +1,27 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { KeyIcon, LockClosedIcon, ShieldCheckIcon } from "@heroicons/react/16/solid";
+import { ExclamationCircleIcon, KeyIcon, LockClosedIcon, LockOpenIcon, ShieldCheckIcon, TrashIcon } from "@heroicons/react/16/solid";
 import { ArrowLeft, ChevronDown, ExternalLink, X } from "lucide-react";
-import type { ComponentProps, ComponentType, SVGProps } from "react";
+import type { ComponentProps, ComponentType, ReactNode, SVGProps } from "react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
 import SignInRequest from "@/components/chat/SignInRequest";
-import { NewPassphrase } from "@/components/chat/VaultUnlock";
+import { useVaultPick, VaultMachinePicker } from "@/components/chat/VaultMachinePicker";
+import { PassphraseInput } from "@/components/chat/VaultUnlock";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
+import MachineIcon from "@/components/MachineIcon";
 import MachineMark from "@/components/MachineMark";
 import { IconToggle } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -20,8 +29,8 @@ import { useSecretParties } from "@/hooks/useSecretParties";
 import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
-import { passphraseProblem, useVault } from "@/lib/serverVault";
-import { machineLabel, sealFrom, useElsewhere, useSavedElsewhere } from "@/lib/serverSecrets";
+import { passphraseProblem, resetVault, useLockedVaults, useVault } from "@/lib/serverVault";
+import { machineLabel, sealFrom, useHolders } from "@/lib/serverSecrets";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { answerSecretCard } from "@/lib/heldAnswers";
 import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
@@ -68,30 +77,63 @@ export default function SecretRequest({
   // Named only when the card is someone else's: in its own chat the asker is
   // the chat, so a row saying so is noise.
   const asker: Party | null = task ? { id: task.sessionId, title: task.title, machine: task.machine } : null;
+  const server = serverOfSession(sessionId);
   const [pasting, setPasting] = useState(!closest);
   const [pick, setPick] = useState(closest ?? savedNames[0] ?? name);
   const [picking, setPicking] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [filled, setFilled] = useState(false);
-  const [keep, setKeep] = useState(false);
+  const [keep, setKeep] = useState(true);
   const [auto, setAuto] = useState(false);
-  const [sending, setSending] = useState<Answer | null>(null);
+  const [sending, setSending] = useState<Answer | "reset" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const keepId = useId();
   const autoId = useId();
   // Enter and a click can both submit before a render.
   const inFlight = useRef(false);
-  // Not saved here but saved on another machine the app reaches: offered first,
+  // Not saved here but saved on other machines the app reaches: offered first,
   // sealed there to the machine that asked — a relayed task's own machine.
-  const elsewhere = useSavedElsewhere(name, serverOfSession(sessionId));
+  const holders = useHolders(server)(name);
+  const [source, setSource] = useState<ServerId | null>(null);
+  const lockedVault = useLockedVaults(holders);
+  // Only an open vault can seal: with every holder locked, the card asks for a paste.
+  const unlocked = holders.filter((h) => !lockedVault(h));
+  const elsewhere = closest ? null : (unlocked.find((h) => h === source) ?? unlocked[0] ?? null);
   const [chosePaste, setChosePaste] = useState(false);
-  const offersElsewhere = !closest && elsewhere !== null;
-  const fromElsewhere = offersElsewhere && !chosePaste;
+  const fromElsewhere = elsewhere !== null && !chosePaste;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
-  // A first save on a server vault with no passphrase sets one in the same answer.
-  const needsPassphrase =
-    useVault(serverOfSession(sessionId))?.state === "no_passphrase" && !fromElsewhere && (!pasting || keep || auto);
-  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
+  const [unlockPass, setUnlockPass] = useState("");
+  const [wrong, setWrong] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const vault = useVaultPick(sessionId, task);
+  const here = useVault(server);
+  const hereUnset = here?.state === "no_passphrase";
+  // The saved one sits behind a locked passphrase vault: the task's, or this machine's.
+  const lockedThere = task?.savedThere ? !!task.locked : here?.state === "locked" && here.keeper === "passphrase";
+  const locked = !pasting && !fromElsewhere && lockedThere;
+  // Forgot passphrase resets the vault the card can reach: this machine's.
+  const resettable = !task?.savedThere;
+  // A copy from another machine is kept only where Auto asks for it, and a
+  // relayed one only on a task machine that keeps what it is sent.
+  const keepsFromElsewhere = !task || !!task.keeps;
+  const keeps = keep || auto;
+  const hereLocked = here?.state === "locked" && here.keeper === "passphrase";
+  // A save into a locked vault: a paste kept on the picked machine, or a copy
+  // Auto keeps where the card's answer lands.
+  const saveLocked = locked
+    ? false
+    : fromElsewhere
+      ? auto && keepsFromElsewhere && (task ? !!task.locked : hereLocked)
+      : pasting && keeps && vault.locked;
+  const needsPassphrase = locked || saveLocked
+    ? false
+    : fromElsewhere
+      ? auto && keepsFromElsewhere && (task ? !!task.noPassphrase : hereUnset)
+      : pasting
+        ? keeps && vault.noPassphrase
+        : !task?.savedThere && hereUnset;
+  const passReady = saveLocked ? unlockPass !== "" : !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
+  const opens = locked || saveLocked;
 
   useEffect(() => {
     if (autoFocus && pasting && !fromElsewhere) inputRef.current?.focus({ preventScroll: true });
@@ -100,40 +142,69 @@ export default function SecretRequest({
   const send = async (answer: Answer) => {
     const value = answer === "paste" ? inputRef.current?.value.trim() ?? "" : null;
     if (inFlight.current || (answer === "paste" && !value)) return;
-    if (answer !== "decline" && answer !== "elsewhere" && !passReady) return;
+    if (answer === "saved" && locked && !unlockPass) return;
+    if (answer !== "decline" && !passReady) return;
     inFlight.current = true;
     setSending(answer);
     setError(null);
     try {
       const card = { kind: "secret" as const, sessionId, requests: [{ requestId, name }] };
+      const passphrase =
+        answer === "decline" ? null : opens ? unlockPass : needsPassphrase ? newPass.passphrase : null;
       if (answer === "elsewhere" && elsewhere) {
-        const answers = [await sealFrom(sessionId, requestId, name, elsewhere)];
-        await answerSecretCard("answer_secret_requests", { sessionId, answers }, card, false);
+        const sealed = await sealFrom(sessionId, requestId, name, elsewhere);
+        const kept = auto && keepsFromElsewhere;
+        const answers = [{ ...sealed, keep: kept, always: kept }];
+        await answerSecretCard("answer_secret_requests", { sessionId, answers, passphrase }, card, false);
         return;
       }
-      const args = {
-        sessionId,
+      const reply = {
         requestId,
         value,
-        keep: answer === "paste" && (keep || auto),
+        keep: answer === "paste" && keeps,
+        keepOnTask: answer === "paste" && keeps && vault.onTask,
         useSaved: answer === "saved",
         always: answer !== "decline" && auto,
         from: answer === "saved" ? pick : null,
-        passphrase: needsPassphrase && answer !== "decline" ? newPass.passphrase : null,
       };
-      await answerSecretCard("answer_secret_request", args, card, answer === "decline");
+      // The several-name command with one field: the one-name command's
+      // arguments are fixed for phones that send them, and carry no machine pick.
+      await answerSecretCard("answer_secret_requests", { sessionId, answers: [reply], passphrase }, card, answer === "decline");
       if (inputRef.current) inputRef.current.value = "";
     } catch (e) {
-      setError(String(e));
+      // A wrong passphrase reddens its field; the words would only repeat it.
+      if (answer !== "decline" && opens && String(e).includes("wrong passphrase")) setWrong(true);
+      else setError(String(e));
       setSending(null);
     } finally {
       inFlight.current = false;
     }
   };
 
+  const reset = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSending("reset");
+    setError(null);
+    try {
+      await resetVault(server);
+      // Nothing saved is left, so the card asks for a paste and a new passphrase.
+      setResetting(false);
+      setWrong(false);
+      setUnlockPass("");
+      setPasting(true);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSending(null);
+      inFlight.current = false;
+    }
+  };
+
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void send(fromElsewhere ? "elsewhere" : pasting ? "paste" : "saved");
+    if (resetting) return;
+    void send(locked ? "saved" : fromElsewhere ? "elsewhere" : pasting ? "paste" : "saved");
   };
 
   const busy = sending !== null;
@@ -156,8 +227,31 @@ export default function SecretRequest({
       <TooltipContent side="top">Decline</TooltipContent>
     </Tooltip>
   );
-  // Using it without asking keeps a pasted one, so this reads as on while that is.
-  const keeps = keep || auto;
+  const share = (
+    <ShareButton type="submit" disabled={busy || !filled || !passReady}>
+      {sending === "paste" ? "Sharing…" : "Share"}
+    </ShareButton>
+  );
+  const autoSwitch = (
+    <label htmlFor={autoId} className="flex items-center gap-2">
+      <Switch id={autoId} checked={auto} onCheckedChange={setAuto} disabled={busy} />
+      Let agents use it without asking you
+    </label>
+  );
+  const textButton = (text: string, onClick: () => void) => (
+    <Button type="button" variant="ghost" size="sm" className="-mr-2.5 h-8 shrink-0 text-sm" disabled={busy} onClick={onClick}>
+      {text}
+    </Button>
+  );
+  const savedOn = task?.savedThere ? task.machine : machineLabel(server);
+  const life = resetting
+    ? lifeLine(null)
+    : locked || (!pasting && !fromElsewhere)
+      ? lifeLine(savedOn)
+      : fromElsewhere
+        ? lifeLine(auto && keepsFromElsewhere ? (task?.machine ?? machineLabel(server)) : false)
+        : lifeLine(keeps ? vault.current.label : false);
+
   // Yogesh's card (Paper): 18px corners, 14/16/16 inset less the 1px border, 24 between the two
   // halves. The fill and ring are the permission card's tokens, which is what
   // his dark values are, so light mode follows.
@@ -169,70 +263,91 @@ export default function SecretRequest({
         data-secret-card
         className="flex w-full flex-col gap-[18px] rounded-[18px] border border-[var(--card-edge,var(--border))] bg-[var(--permission-card,var(--card))] px-[15px] pt-[13px] pb-[15px] shadow-[var(--shadow-raised-card,var(--shadow-card))]"
       >
-        <div className="flex flex-col gap-3">
-          {asker && (
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={(e) => parties.open(asker, isModClick(e))}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-sm leading-5 text-muted-foreground hover:text-foreground"
-              >
-                <BotAvatar still seed={asker.id} avatar={asker.avatar ?? seededAvatar(asker.id)} className="block size-4 shrink-0" />
-                <span className="truncate">{asker.title}</span>
-                {asker.machine && <MachineMark machine={asker.machine} />}
-              </button>
-              {decline}
-            </div>
-          )}
+        <div className="flex flex-col gap-2">
+          {asker && <AskerRow asker={asker} onOpen={parties.open} />}
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex items-start gap-3">
               <div className="flex min-w-0 flex-1 items-start gap-1.5">
                 <KeyIcon className="my-0.5 size-4 shrink-0" aria-hidden />
                 <p className="min-w-0 text-sm leading-5 font-medium wrap-anywhere">{label ?? name}</p>
+                {(locked || resetting) && (
+                  <LockClosedIcon className="my-0.5 size-4 shrink-0 text-muted-foreground" aria-label="Vault locked" />
+                )}
               </div>
-              {!asker && decline}
+              {decline}
             </div>
-            <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-sm leading-5">
-              <span className="text-muted-foreground">{reason}</span>
-              {url && (
-                // The system browser, never the session's: the agent can drive that one.
-                <button
-                  type="button"
-                  onClick={() => void openUrl(url).catch(console.error)}
-                  className="flex min-w-0 cursor-pointer items-center gap-1 underline-offset-4 hover:underline"
-                >
-                  <ExternalLink className="size-3 shrink-0" aria-hidden />
-                  <span className="truncate">{hostOf(url)}</span>
-                </button>
-              )}
-            </p>
+            <Reason reason={reason} url={url} />
           </div>
         </div>
 
         <div className="flex flex-col gap-3">
-          {fromElsewhere && elsewhere ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <Button type="submit" autoFocus={autoFocus} disabled={busy} size="sm" className="h-8 min-w-0">
-                <KeyIcon className="size-4" />
-                <span className="truncate">
-                  {sending === "elsewhere" ? "Sending…" : `Use from ${machineLabel(elsewhere)}`}
-                </span>
+          {resetting ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-muted px-2.5 text-sm">
+                <MachineIcon server={server} className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{machineLabel(server)}</span>
+                <KeyIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="shrink-0 text-muted-foreground">{secretsCount(savedNames.length)}</span>
+              </div>
+              <Button type="button" variant="destructive" size="sm" className={SOLID_DESTRUCTIVE} disabled={busy} onClick={() => void reset()}>
+                <TrashIcon className="size-4" aria-hidden />
+                {sending === "reset" ? "Resetting…" : "Reset vault"}
               </Button>
-              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-muted-foreground" disabled={busy} onClick={() => setChosePaste(true)}>
+            </div>
+          ) : locked ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <IconField
+                icon={<LockClosedIcon />}
+                invalid={wrong}
+                aria-label="Vault passphrase"
+                placeholder="Passphrase"
+                autoFocus={autoFocus}
+                value={unlockPass}
+                disabled={busy}
+                onChange={(e) => {
+                  setUnlockPass(e.currentTarget.value);
+                  setWrong(false);
+                }}
+              />
+              <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={busy || !unlockPass}>
+                <LockOpenIcon className="size-4" aria-hidden />
+                {sending === "saved" ? "Unlocking…" : "Unlock"}
+              </Button>
+            </div>
+          ) : fromElsewhere && elsewhere ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <div className="flex min-w-0">
+                <Button
+                  type="submit"
+                  autoFocus={autoFocus}
+                  disabled={busy || !passReady}
+                  size="sm"
+                  className={cn("h-8 min-w-0", holders.length > 1 && "rounded-r-none")}
+                >
+                  <MachineIcon server={elsewhere} className="size-4" />
+                  <span className="truncate">
+                    {sending === "elsewhere" ? "Sending…" : `Use from ${machineLabel(elsewhere)}`}
+                  </span>
+                </Button>
+                {holders.length > 1 && (
+                  <HolderMenu holders={holders} current={elsewhere} onPick={setSource} disabled={busy} />
+                )}
+              </div>
+              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={() => setChosePaste(true)}>
                 Paste a new one
               </Button>
             </div>
           ) : pasting ? (
             <div className="flex min-w-0 items-center gap-2">
-              {(closest || offersElsewhere) && (
+              {(closest || elsewhere) && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label={offersElsewhere ? `Use from ${machineLabel(elsewhere!)}` : "Use saved"}
+                  aria-label={elsewhere ? `Use from ${machineLabel(elsewhere)}` : "Use saved"}
                   className="-ml-2 shrink-0 text-muted-foreground"
                   disabled={busy}
-                  onClick={() => (offersElsewhere ? setChosePaste(false) : setPasting(false))}
+                  onClick={() => (elsewhere ? setChosePaste(false) : setPasting(false))}
                 >
                   <ArrowLeft />
                 </Button>
@@ -245,7 +360,7 @@ export default function SecretRequest({
                 name={`dray-secret-${requestId}`}
                 aria-label={label ?? name}
                 placeholder="Paste the value"
-                className="h-8 rounded-lg px-2.5 font-mono text-sm leading-[18px] [-webkit-text-security:disc] placeholder:font-sans md:text-sm"
+                className="h-8 rounded-lg px-2.5 text-sm leading-[18px] [-webkit-text-security:disc] md:text-sm"
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="off"
@@ -258,9 +373,7 @@ export default function SecretRequest({
                 aria-invalid={error !== null || undefined}
                 onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
               />
-              <ShareButton type="submit" disabled={busy || !filled || !passReady}>
-                {sending === "paste" ? "Sharing…" : "Share"}
-              </ShareButton>
+              {!needsPassphrase && !saveLocked && share}
             </div>
           ) : (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -273,9 +386,7 @@ export default function SecretRequest({
                   className={cn("h-8 min-w-0", savedNames.length > 1 && "rounded-r-none")}
                 >
                   <KeyIcon className="size-4" />
-                  <span className="truncate">
-                    Use saved <span className="font-mono">{pick}</span>
-                  </span>
+                  <span className="truncate">Use saved {pick}</span>
                 </Button>
                 {savedNames.length > 1 && (
                   <Button
@@ -290,29 +401,64 @@ export default function SecretRequest({
                   </Button>
                 )}
               </div>
-              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-muted-foreground" disabled={busy} onClick={() => setPasting(true)}>
+              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={() => setPasting(true)}>
                 Paste a new one
               </Button>
             </div>
           )}
 
-          {/* Nothing from another machine is kept here, so neither switch applies. */}
-          {!fromElsewhere && (
+          {resetting ? (
+            <div className="flex justify-end">{textButton("Back", () => setResetting(false))}</div>
+          ) : locked ? (
+            <div className="flex items-center justify-between gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground">
+              {autoSwitch}
+              {wrong && resettable
+                ? textButton("Forgot passphrase", () => setResetting(true))
+                : textButton("Paste a new one", () => setPasting(true))}
+            </div>
+          ) : (
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground">
-              {pasting && (
-                <label htmlFor={keepId} className="flex items-center gap-2">
-                  <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
-                  Save to Vault
-                </label>
+              {pasting && !fromElsewhere && (
+                <div className="flex min-w-0 items-center gap-2">
+                  <label htmlFor={keepId} className="flex shrink-0 items-center gap-2">
+                    <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
+                    Save to Vault
+                  </label>
+                  {keeps && (
+                    <VaultMachinePicker
+                      sessionId={sessionId}
+                      task={task}
+                      choices={vault.choices}
+                      current={vault.current}
+                      onPick={vault.pick}
+                      disabled={busy}
+                    />
+                  )}
+                </div>
               )}
-              <label htmlFor={autoId} className="flex items-center gap-2">
-                <Switch id={autoId} checked={auto} onCheckedChange={setAuto} disabled={busy} />
-                Let agents use it without asking you
-              </label>
+              {(!fromElsewhere || keepsFromElsewhere) && autoSwitch}
             </div>
           )}
 
-          {needsPassphrase && <NewPassphrase value={newPass} onChange={setNewPass} disabled={busy} />}
+          {needsPassphrase && (
+            <NewPassphraseRow value={newPass} onChange={setNewPass} disabled={busy}>
+              {fromElsewhere ? null : pasting ? share : null}
+            </NewPassphraseRow>
+          )}
+
+          {saveLocked && (
+            <UnlockRow
+              value={unlockPass}
+              wrong={wrong}
+              disabled={busy}
+              onChange={(next) => {
+                setUnlockPass(next);
+                setWrong(false);
+              }}
+            >
+              {fromElsewhere ? null : share}
+            </UnlockRow>
+          )}
 
           {error && (
             <p role="alert" className="text-ui text-destructive wrap-anywhere">
@@ -321,7 +467,7 @@ export default function SecretRequest({
           )}
         </div>
       </form>
-      {pasting && !fromElsewhere && <p className="px-[15px] text-ui text-muted-foreground">{lifeLine(keeps, task)}</p>}
+      <p className="px-[15px] text-ui text-muted-foreground">{life}</p>
       {picking && (
         <SecretPicker
           names={savedNames}
@@ -336,21 +482,200 @@ export default function SecretRequest({
   );
 }
 
+/// The task that asked, on a bot's card: its face, title and machine.
+function AskerRow({ asker, onOpen }: { asker: Party; onOpen: (party: Party, alone: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => onOpen(asker, isModClick(e))}
+      className="flex min-w-0 cursor-pointer items-center gap-1.5 self-start text-sm leading-5 text-muted-foreground hover:text-foreground"
+    >
+      <BotAvatar still seed={asker.id} avatar={asker.avatar ?? seededAvatar(asker.id)} className="block size-4 shrink-0" />
+      <span className="truncate">{asker.title}</span>
+      {asker.machine && <MachineMark machine={asker.machine} />}
+    </button>
+  );
+}
+
+/// Why the agent asked, and the page the value comes from.
+function Reason({ reason, url }: { reason: string; url?: string }) {
+  return (
+    <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-sm leading-5">
+      <span className="text-muted-foreground">{reason}</span>
+      {url && (
+        // The system browser, never the session's: the agent can drive that one.
+        <button
+          type="button"
+          onClick={() => void openUrl(url).catch(console.error)}
+          className="flex min-w-0 cursor-pointer items-center gap-1 underline-offset-4 hover:underline"
+        >
+          <ExternalLink className="size-3 shrink-0" aria-hidden />
+          <span className="truncate">{hostOf(url)}</span>
+        </button>
+      )}
+    </p>
+  );
+}
+
+/// Use from's other machines, each with its lock: a locked one can't seal.
+function HolderMenu({
+  holders,
+  current,
+  onPick,
+  disabled,
+}: {
+  holders: ServerId[];
+  current: ServerId;
+  onPick: (server: ServerId) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          aria-label="Use from another machine"
+          disabled={disabled}
+          size="icon-sm"
+          className="size-8 rounded-l-none border-l border-l-primary-foreground/20"
+        >
+          <ChevronDown />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-56">
+        <DropdownMenuRadioGroup value={current} onValueChange={(v) => onPick(v as ServerId)}>
+          {holders.map((h) => (
+            <HolderItem key={h} server={h} />
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function HolderItem({ server }: { server: ServerId }) {
+  const locked = useVault(server)?.state === "locked";
+  return (
+    <DropdownMenuRadioItem value={server} disabled={locked} className="gap-2 data-disabled:opacity-100">
+      <MachineIcon server={server} className="size-4 shrink-0" />
+      <span className={cn("min-w-0 flex-1 truncate", locked && "text-muted-foreground")}>{machineLabel(server)}</span>
+      {locked && <LockClosedIcon className="absolute right-2 size-3.5 text-muted-foreground" aria-label="Vault locked" />}
+    </DropdownMenuRadioItem>
+  );
+}
+
+/// A passphrase-style field with its icon inside on the left, and a red
+/// mark on the right where what was typed was wrong.
+function IconField({
+  icon,
+  invalid,
+  className,
+  ...props
+}: ComponentProps<typeof PassphraseInput> & { icon: ReactNode; invalid?: boolean }) {
+  return (
+    <div className={cn("relative min-w-0 flex-1", className)}>
+      <span className="pointer-events-none absolute top-1/2 left-2.5 flex -translate-y-1/2 text-muted-foreground [&_svg]:size-3.5">
+        {icon}
+      </span>
+      <PassphraseInput className={cn("pl-8", invalid && "pr-8")} aria-invalid={invalid || undefined} {...props} />
+      {invalid && (
+        <ExclamationCircleIcon className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-destructive" aria-hidden />
+      )}
+    </div>
+  );
+}
+
+/// A first passphrase in one line: the new one, its repeat, and the card's
+/// main button after them, since it is what the passphrase lets go out.
+export function NewPassphraseRow({
+  value,
+  onChange,
+  disabled,
+  children,
+}: {
+  value: { passphrase: string; repeat: string };
+  onChange: (next: { passphrase: string; repeat: string }) => void;
+  disabled?: boolean;
+  children?: ReactNode;
+}) {
+  const differs = value.repeat !== "" && value.passphrase !== value.repeat;
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <IconField
+        icon={<LockClosedIcon />}
+        aria-label="New vault passphrase"
+        placeholder="New passphrase"
+        value={value.passphrase}
+        disabled={disabled}
+        onChange={(e) => onChange({ ...value, passphrase: e.currentTarget.value })}
+      />
+      <PassphraseInput
+        aria-label="Repeat passphrase"
+        placeholder="Repeat"
+        className="min-w-0 flex-1"
+        value={value.repeat}
+        disabled={disabled}
+        aria-invalid={differs || undefined}
+        onChange={(e) => onChange({ ...value, repeat: e.currentTarget.value })}
+      />
+      {children}
+    </div>
+  );
+}
+
+/// A locked vault's passphrase beside the card's main button, for an answer
+/// that saves into that vault or reads from it: the answer opens it.
+function UnlockRow({
+  value,
+  onChange,
+  wrong,
+  disabled,
+  children,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  wrong: boolean;
+  disabled?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <IconField
+        icon={<LockClosedIcon />}
+        invalid={wrong}
+        aria-label="Vault passphrase"
+        placeholder="Vault passphrase"
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.currentTarget.value)}
+      />
+      {children}
+    </div>
+  );
+}
+
+/// A filled red button: the vault reset is the one thing a card deletes.
+const SOLID_DESTRUCTIVE = "h-8 shrink-0 bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:hover:bg-destructive/90";
+
+function secretsCount(n: number): string {
+  return n === 1 ? "1 secret" : `${n} secrets`;
+}
+
 /// Where the card's saved secrets live, as Settings → Vault names it.
 function machineOf(sessionId: string): string {
   const server = serverOfSession(sessionId);
   return server === LOCAL ? "this machine" : serverName(server);
 }
 
-/// What happens to a pasted value, as the server does it: a file deleted after
-/// a day unless saved, and a relayed task always gets that day-long copy on its
-/// own machine, whatever this one keeps. "Out of chat and logs" and no more:
-/// the agent can read the file, so it could still print it.
-function lifeLine(keeps: boolean | "some", task?: SecretTask): string {
+/// What happens to the value, as the server does it: saved on the machine
+/// named, or gone after a day. "Out of chat and logs" and no more: the agent
+/// can read it, so it could still print it. `null` says that alone.
+function lifeLine(saved: string | false | "some" | null): string {
   const out = "Kept out of chat and logs.";
-  if (task) return `${out} On ${task.machine} for 24 hours or until it restarts.`;
-  if (keeps === "some") return `${out} Unsaved ones go in 24 hours or on a restart.`;
-  return keeps ? `${out} Saved on this machine.` : `${out} Gone in 24 hours or on a restart.`;
+  if (saved === null) return out;
+  if (saved === "some") return `${out} Unsaved ones deleted in 24 hours.`;
+  if (saved === false) return `${out} Deleted in 24 hours.`;
+  return `${out} Saved on ${saved}.`;
 }
 
 /// The card's main answer: the light button with a solid icon. `icon` is
@@ -419,6 +744,8 @@ type Field = {
   declined: boolean;
   /// Paste a new one chosen over Use from another machine.
   chosePaste: boolean;
+  /// The machine Use from reads, where several hold it.
+  source: ServerId | null;
 };
 
 function freshField(ask: SecretRequestedPayload): Field {
@@ -430,6 +757,7 @@ function freshField(ask: SecretRequestedPayload): Field {
     auto: false,
     declined: false,
     chosePaste: false,
+    source: null,
   };
 }
 
@@ -472,20 +800,39 @@ export function SecretGroupRequest({
 
   // A row saved nowhere here but on another machine the app reaches offers
   // that one, sealed there to the machine that asked.
-  const elsewhereOf = useElsewhere(serverOfSession(sessionId));
-  const fromOf = (ask: SecretRequestedPayload): ServerId | null =>
-    !ask.closest && !fieldOf(ask).chosePaste ? elsewhereOf(ask.name) : null;
+  const holdersOf = useHolders(serverOfSession(sessionId));
+  const lockedVault = useLockedVaults(asks.flatMap((a) => holdersOf(a.name)));
+  const offeredOf = (ask: SecretRequestedPayload): ServerId | null => {
+    if (ask.closest) return null;
+    const holders = holdersOf(ask.name).filter((h) => !lockedVault(h));
+    return holders.find((h) => h === fieldOf(ask).source) ?? holders[0] ?? null;
+  };
+  const fromOf = (ask: SecretRequestedPayload): ServerId | null => (!fieldOf(ask).chosePaste ? offeredOf(ask) : null);
   const pastingOf = (ask: SecretRequestedPayload) => fieldOf(ask).pasting && !fromOf(ask);
   const open = asks.filter((a) => !fieldOf(a).declined);
   const pasted = open.filter(pastingOf);
   // A declined row goes out with Share, so every row declined leaves nothing to share.
   const kept = pasted.filter((a) => fieldOf(a).keep || fieldOf(a).auto).length;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
-  // A first save on a server vault with no passphrase sets one in the same answer.
+  const vault = useVaultPick(sessionId, task);
+  const here = useVault(serverOfSession(sessionId));
+  const hereUnset = here?.state === "no_passphrase";
+  // Each saved row reads where its own ask says: the task's machine, or this one.
+  const readers = open.filter((a) => !fieldOf(a).pasting && !fromOf(a));
+  const hereLocked = here?.state === "locked" && here.keeper === "passphrase";
+  // A locked vault the answer reads a saved one from or saves into: its
+  // passphrase goes with Share and opens it.
+  const opens =
+    readers.some((a) => (a.task?.savedThere ? !!a.task.locked : hereLocked)) || (kept > 0 && vault.locked);
+  const [unlockPass, setUnlockPass] = useState("");
+  const [wrong, setWrong] = useState(false);
+  // A first save on a server vault with no passphrase sets one in the same answer:
+  // the picked machine's for a paste, this one's for a saved one read here.
   const needsPassphrase =
-    useVault(serverOfSession(sessionId))?.state === "no_passphrase" &&
-    (kept > 0 || open.some((a) => !fieldOf(a).pasting && !fromOf(a)));
-  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
+    !opens && ((kept > 0 && vault.noPassphrase) || (hereUnset && readers.some((a) => !a.task?.savedThere)));
+  const passReady = opens
+    ? unlockPass !== ""
+    : !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
   const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled) && passReady;
 
   const send = async (decline: boolean) => {
@@ -510,16 +857,18 @@ export function SecretGroupRequest({
           if (decline || field.declined) return { requestId: ask.requestId };
           if (from) return sealFrom(sessionId, ask.requestId, ask.name, from);
           if (!field.pasting) return { requestId: ask.requestId, useSaved: true, always: field.auto, from: field.pick };
-          return { requestId: ask.requestId, value: valueOf(ask), keep: field.keep || field.auto, always: field.auto };
+          const keep = field.keep || field.auto;
+          return { requestId: ask.requestId, value: valueOf(ask), keep, always: field.auto, keepOnTask: keep && vault.onTask };
         }),
       );
       const declined = answers.every((a) => Object.keys(a).length === 1);
       const card = { kind: "secret" as const, sessionId, requests: asks.map((a) => ({ requestId: a.requestId, name: a.name })) };
-      const passphrase = needsPassphrase && !decline ? newPass.passphrase : null;
+      const passphrase = decline ? null : opens ? unlockPass : needsPassphrase ? newPass.passphrase : null;
       await answerSecretCard("answer_secret_requests", { sessionId, answers, passphrase }, card, declined);
       for (const input of inputs.current.values()) input.value = "";
     } catch (e) {
-      setError(String(e));
+      if (!decline && opens && String(e).includes("wrong passphrase")) setWrong(true);
+      else setError(String(e));
       setSending(null);
     } finally {
       inFlight.current = false;
@@ -556,20 +905,58 @@ export function SecretGroupRequest({
     </ShareButton>
   );
 
+  const picker = (
+    <VaultMachinePicker
+      sessionId={sessionId}
+      task={task}
+      choices={vault.choices}
+      current={vault.current}
+      onPick={vault.pick}
+      disabled={busy}
+      className="self-start"
+    />
+  );
+
   /// The field itself: the masked input, or the saved one it would send.
   const control = (ask: SecretRequestedPayload, id: string) => {
     const field = fieldOf(ask);
     const saved = ask.savedNames ?? [];
     const from = fromOf(ask);
-    const offered = !ask.closest ? elsewhereOf(ask.name) : null;
+    const offered = offeredOf(ask);
     if (from) {
+      const holders = holdersOf(ask.name);
       return (
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {/* Shaped like the field it stands in for, as Use saved is. */}
-          <div id={id} className={cn(inputClassName, "flex flex-1 items-center gap-1.5 text-sm")}>
-            <KeyIcon className="size-4 shrink-0" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">Use from {machineLabel(from)}</span>
-          </div>
+          {holders.length > 1 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  id={id}
+                  disabled={busy}
+                  aria-label={`Use from ${machineLabel(from)}, or pick another machine`}
+                  className={cn(inputClassName, "flex w-68 min-w-0 cursor-pointer items-center gap-1.5 text-left text-sm")}
+                >
+                  <MachineIcon server={from} className="size-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">Use from {machineLabel(from)}</span>
+                  <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="min-w-56">
+                <DropdownMenuRadioGroup value={from} onValueChange={(v) => setField(ask, { source: v as ServerId })}>
+                  {holders.map((h) => (
+                    <HolderItem key={h} server={h} />
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <div id={id} className={cn(inputClassName, "flex w-68 min-w-0 items-center gap-1.5 text-sm")}>
+              <MachineIcon server={from} className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">Use from {machineLabel(from)}</span>
+            </div>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -613,7 +1000,7 @@ export function SecretGroupRequest({
             type={MASKED_INPUT_TYPE}
             name={`dray-secret-${ask.requestId}`}
             placeholder="Paste the value"
-            className="h-8 rounded-lg px-2.5 font-mono text-sm leading-[18px] [-webkit-text-security:disc] placeholder:font-sans md:text-sm"
+            className="h-8 rounded-lg px-2.5 text-sm leading-[18px] [-webkit-text-security:disc] md:text-sm"
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="off"
@@ -647,9 +1034,7 @@ export function SecretGroupRequest({
           )}
         >
           <KeyIcon className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">
-            Use saved <span className="font-mono">{field.pick}</span>
-          </span>
+          <span className="min-w-0 flex-1 truncate">Use saved {field.pick}</span>
           {saved.length > 1 && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
         </button>
         <Button
@@ -672,7 +1057,7 @@ export function SecretGroupRequest({
   const name = (ask: SecretRequestedPayload, id: string, declined: boolean) => (
     <label
       htmlFor={declined ? undefined : id}
-      className={cn("min-w-0 flex-1 truncate font-mono text-code font-medium", declined && "text-muted-foreground line-through")}
+      className={cn("min-w-0 flex-1 truncate text-sm font-medium", declined && "text-muted-foreground line-through")}
     >
       {ask.name}
     </label>
@@ -681,16 +1066,19 @@ export function SecretGroupRequest({
   /// Share, so the agent hears about the whole card in one message.
   const rowDecline = (ask: SecretRequestedPayload, declined: boolean) =>
     declined ? (
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        className="-my-0.5 shrink-0 text-muted-foreground"
-        disabled={busy}
-        onClick={() => setField(ask, { declined: false })}
-      >
-        Undo
-      </Button>
+      <span className="flex shrink-0 items-center gap-2 text-sm text-muted-foreground">
+        Declined
+        <Button
+          type="button"
+          variant="secondary"
+          size="xs"
+          className="-my-0.5 shrink-0"
+          disabled={busy}
+          onClick={() => setField(ask, { declined: false })}
+        >
+          Undo
+        </Button>
+      </span>
     ) : (
       <Tooltip>
         <TooltipTrigger asChild>
@@ -730,7 +1118,7 @@ export function SecretGroupRequest({
               {!field.declined && (
                 <div className="flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground">
                   {control(ask, id)}
-                  {pastingOf(ask) ? (
+                  {fromOf(ask) ? null : pastingOf(ask) ? (
                     <IconToggle
                       on={field.keep || field.auto}
                       tip="Save to Vault"
@@ -742,10 +1130,8 @@ export function SecretGroupRequest({
                     // Holds Auto in line with the rows above it.
                     <span className="size-8 shrink-0" />
                   )}
-                  {/* Nothing from another machine is kept here, so Auto has nothing to keep. */}
-                  {fromOf(ask) ? (
-                    <span className="size-8 shrink-0" />
-                  ) : (
+                  {/* A row from another machine keeps nothing, so it has no toggles. */}
+                  {fromOf(ask) ? null : (
                     <IconToggle
                       on={field.auto}
                       tip="Let agents use it without asking you"
@@ -760,7 +1146,29 @@ export function SecretGroupRequest({
           );
         })}
       </div>
-      <div className="flex">{share()}</div>
+      {kept > 0 && (needsPassphrase || opens) && vault.choices.length > 1 && picker}
+      {opens ? (
+        <UnlockRow
+          value={unlockPass}
+          wrong={wrong}
+          disabled={busy}
+          onChange={(next) => {
+            setUnlockPass(next);
+            setWrong(false);
+          }}
+        >
+          {share()}
+        </UnlockRow>
+      ) : needsPassphrase ? (
+        <NewPassphraseRow value={newPass} onChange={setNewPass} disabled={busy}>
+          {share()}
+        </NewPassphraseRow>
+      ) : (
+        <div className="flex min-w-0 items-center gap-2">
+          {share()}
+          {kept > 0 && picker}
+        </div>
+      )}
     </div>
   );
 
@@ -773,48 +1181,22 @@ export function SecretGroupRequest({
         data-secret-card
         className="flex w-full flex-col gap-3 rounded-[16px] border border-[var(--card-edge,var(--border))] bg-[var(--permission-card,var(--card))] px-[15px] pt-[11px] pb-[15px] shadow-[var(--shadow-raised-card,var(--shadow-card))]"
       >
-        <div className="flex flex-col gap-3">
-          {asker && (
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={(e) => parties.open(asker, isModClick(e))}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-sm leading-5 text-muted-foreground hover:text-foreground"
-              >
-                <BotAvatar still seed={asker.id} avatar={asker.avatar ?? seededAvatar(asker.id)} className="block size-4 shrink-0" />
-                <span className="truncate">{asker.title}</span>
-                {asker.machine && <MachineMark machine={asker.machine} />}
-              </button>
-              {decline}
-            </div>
-          )}
+        <div className="flex flex-col gap-2">
+          {asker && <AskerRow asker={asker} onOpen={parties.open} />}
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex items-start gap-3">
               <div className="flex min-w-0 flex-1 items-start gap-1.5">
                 <KeyIcon className="my-0.5 size-4 shrink-0" aria-hidden />
                 <p className="min-w-0 text-sm leading-5 font-medium wrap-anywhere">{heading ?? `${asks.length} secrets`}</p>
               </div>
-              {!asker && decline}
+              {decline}
             </div>
-            <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-sm leading-5">
-              <span className="text-muted-foreground">{reason}</span>
-              {url && (
-                <button
-                  type="button"
-                  onClick={() => void openUrl(url).catch(console.error)}
-                  className="flex min-w-0 cursor-pointer items-center gap-1 underline-offset-4 hover:underline"
-                >
-                  <ExternalLink className="size-3 shrink-0" aria-hidden />
-                  <span className="truncate">{hostOf(url)}</span>
-                </button>
-              )}
-            </p>
+            <Reason reason={reason} url={url} />
           </div>
         </div>
 
         <div className="flex flex-col gap-3">
           {body}
-          {needsPassphrase && <NewPassphrase value={newPass} onChange={setNewPass} disabled={busy} />}
           {error && (
             <p role="alert" className="text-ui text-destructive wrap-anywhere">
               {error}
@@ -822,11 +1204,9 @@ export function SecretGroupRequest({
           )}
         </div>
       </form>
-      {pasted.length > 0 && (
-        <p className="px-[15px] text-ui text-muted-foreground">
-          {lifeLine(kept === 0 ? false : kept === pasted.length ? true : "some", task)}
-        </p>
-      )}
+      <p className="px-[15px] text-ui text-muted-foreground">
+        {lifeLine(open.length > 0 && kept === pasted.length && pasted.length === open.length ? vault.current.label : "some")}
+      </p>
       {picking && (
         <SecretPicker
           names={picking.savedNames ?? []}

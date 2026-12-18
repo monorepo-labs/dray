@@ -2613,6 +2613,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         delete_secret(name: String) => crate::secrets::delete_secret(name, sink).await;
         vault_status() => crate::vault::vault_status().await;
         unlock_vault(passphrase: String) => crate::secrets::unlock_vault(passphrase, sink).await;
+        lock_vault() => crate::secrets::lock_vault(sink).await;
+        change_vault_passphrase(old: String, new: String) => crate::secrets::change_vault_passphrase(old, new, sink).await;
+        reset_vault() => crate::secrets::reset_vault(sink).await;
         // Use from another machine: the asking machine mints a key for its
         // card, the keeping machine seals the value to it, and the app
         // carries the sealed value back through `answer_secret_requests`.
@@ -2683,8 +2686,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // rides this call alone and becomes a one-time grant in memory.
         secret_deliver(session_id: String, request_id: String, value: Option<String>) =>
             crate::secrets::deliver(session_id, request_id, value, sink).await;
-        secret_deliver_many(session_id: String, answers: Vec<crate::secrets::Delivery>) =>
-            crate::secrets::deliver_many(session_id, answers, sink).await;
+        secret_deliver_many(session_id: String, answers: Vec<crate::secrets::Delivery>, passphrase: Option<String>) =>
+            crate::secrets::deliver_many(session_id, answers, passphrase, sink).await;
         // An asking server collecting its questions' answers here (#1463).
         bot_answers(asks: Vec<String>, ack: Vec<String>, undelivered: Vec<String>) =>
             crate::remote_asks::take(asks, ack, undelivered, &sink).await;
