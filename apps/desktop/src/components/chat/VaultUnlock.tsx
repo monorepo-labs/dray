@@ -6,14 +6,14 @@ import { Input } from "@/components/ui/input";
 import { passphraseProblem, unlockVault, useVault } from "@/lib/serverVault";
 import { serverName } from "@/lib/servers";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
-import { cn } from "@/lib/utils";
+import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
 
-/// A passphrase field: masked text rather than a password field, so no
-/// password manager offers to save a vault's passphrase into itself.
+/// A passphrase field: masked text rather than a password field where the
+/// engine allows, so no password manager offers to save it.
 export function PassphraseInput({ className, ...props }: ComponentProps<typeof Input>) {
   return (
     <Input
-      type="text"
+      type={MASKED_INPUT_TYPE}
       autoComplete="off"
       autoCorrect="off"
       autoCapitalize="off"

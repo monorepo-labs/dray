@@ -131,7 +131,10 @@ function PendingCard({
   // matches a request to its decision, drops one the CLI took back, and knows
   // that a `questions_asked` rides the same channel.
   const pending = useMemo(() => buildTranscript(events ?? [], true).pendingAsks, [events]);
-  const ask = pending[0];
+  // A locked vault's card lands after the card it blocks, which stays open:
+  // both draw, the unlock above, so the blocked form keeps what was typed.
+  const unlock = pending.find((a) => a.type === "vault_unlock_requested");
+  const ask = pending.find((a) => a.type !== "vault_unlock_requested") ?? unlock;
 
   // `announce` takes a drawn crew as the reader having seen the question, so a
   // card below the fold would hold the agent's turn with nobody told. `nearest`
@@ -158,7 +161,10 @@ function PendingCard({
   }
 
   return (
-    <div ref={cardRef} className="px-3 pb-3">
+    <div ref={cardRef} className="flex flex-col gap-2 px-3 pb-3">
+      {unlock && unlock !== ask && unlock.type === "vault_unlock_requested" && (
+        <VaultUnlockCard sessionId={sessionId} names={unlock.names} autoFocus={false} />
+      )}
       {ask.type === "vault_unlock_requested" ? (
         <VaultUnlockCard sessionId={sessionId} names={ask.names} autoFocus={false} />
       ) : ask.type === "secret_requested" ? (

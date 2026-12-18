@@ -23,7 +23,7 @@ import { passphraseProblem, useVault } from "@/lib/serverVault";
 import { machineLabel, sealFrom, useElsewhere, useSavedElsewhere } from "@/lib/serverSecrets";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { answerSecretCard } from "@/lib/heldAnswers";
-import { cn } from "@/lib/utils";
+import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
 import type { SecretRequestedPayload } from "@/lib/transcript";
 import type { SecretTask } from "@/types/events";
 
@@ -240,7 +240,7 @@ export default function SecretRequest({
                 ref={inputRef}
                 // Masked text rather than a password field, so no password manager
                 // offers to save it or fill it in.
-                type="text"
+                type={MASKED_INPUT_TYPE}
                 name={`dray-secret-${requestId}`}
                 aria-label={label ?? name}
                 placeholder="Paste the value"
@@ -608,7 +608,7 @@ export function SecretGroupRequest({
             }}
             // Masked text rather than a password field, so no password
             // manager offers to save it or fill it in.
-            type="text"
+            type={MASKED_INPUT_TYPE}
             name={`dray-secret-${ask.requestId}`}
             placeholder="Paste the value"
             className="h-8 rounded-lg px-2.5 font-mono text-sm leading-[18px] [-webkit-text-security:disc] placeholder:font-sans md:text-sm"

@@ -1217,6 +1217,19 @@ fn claude_key_helper(path: &Path) -> Option<String> {
     (!path.contains('\'')).then(|| format!("cat '{path}'"))
 }
 
+/// Whether Claude's `apiKeyHelper` is the one [`claude_set_key`] wrote for
+/// `path`.
+pub fn key_helper_reads(path: &Path) -> bool {
+    let Some(helper) = claude_key_helper(path) else { return false };
+    let Some(settings) = claude_settings_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return false;
+    };
+    serde_json::from_str::<Value>(&settings)
+        .ok()
+        .and_then(|s| s.get("apiKeyHelper").and_then(Value::as_str).map(|h| h == helper))
+        .unwrap_or(false)
+}
+
 /// Points Claude's `apiKeyHelper` at the key's new file, where it names the
 /// old one: the vault (#1876) moved agent keys out of the folder it seals.
 /// A helper the reader wrote, or none, is left alone.

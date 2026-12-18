@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
+import { MASKED_INPUT_TYPE } from "@/lib/utils";
 
 type SecretSummary = { name: string; modified: string; always?: boolean };
 
@@ -45,6 +46,8 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
   // The dialog open: `{}` adds, a secret replaces that one.
   const [editing, setEditing] = useState<{ secret?: SecretSummary } | null>(null);
   const vault = useVault(server);
+  // A locked vault refuses a save, and its Unlock form sits behind the dialog.
+  const locked = vault?.state === "locked";
 
   const read = useCallback(() => {
     invoke<SecretSummary[]>("list_secrets", {}, server)
@@ -92,7 +95,7 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button variant="secondary" size="sm" onClick={() => setEditing({})}>
+        <Button variant="secondary" size="sm" disabled={locked} onClick={() => setEditing({})}>
           <Plus />
           Add secret
         </Button>
@@ -114,7 +117,7 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
           {secrets.length === 0 ? (
             <CardRow icon={<IconTile dim><KeyIcon /></IconTile>} title="None saved yet" dim />
           ) : (
-            secrets.map((s) => <SecretRow key={s.name} server={server} secret={s} onReplace={() => setEditing({ secret: s })} />)
+            secrets.map((s) => <SecretRow key={s.name} server={server} secret={s} locked={locked} onReplace={() => setEditing({ secret: s })} />)
           )}
         </SettingsCard>
       )}
@@ -129,7 +132,17 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
   );
 }
 
-function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: SecretSummary; onReplace: () => void }) {
+function SecretRow({
+  server,
+  secret,
+  locked,
+  onReplace,
+}: {
+  server: ServerId;
+  secret: SecretSummary;
+  locked: boolean;
+  onReplace: () => void;
+}) {
   const [mode, setMode] = useState<"idle" | "delete">("idle");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -167,7 +180,9 @@ function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: Se
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-36">
-                <DropdownMenuItem onSelect={onReplace}>Replace</DropdownMenuItem>
+                <DropdownMenuItem disabled={locked} onSelect={onReplace}>
+                  Replace
+                </DropdownMenuItem>
                 <DropdownMenuItem variant="destructive" onSelect={() => setMode("delete")}>
                   Delete
                 </DropdownMenuItem>
@@ -274,7 +289,7 @@ export function SecretDialog({
               ref={valueRef}
               // Masked text rather than a password field, so no password
               // manager offers to save it or fill it in.
-              type="text"
+              type={MASKED_INPUT_TYPE}
               name={`dray-secret-${secret?.name ?? "new"}`}
               placeholder="Paste the value"
               className="[-webkit-text-security:disc]"

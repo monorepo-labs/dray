@@ -242,20 +242,23 @@ async fn migrate() -> Result<()> {
     Ok(())
 }
 
-/// An agent key an older build saved in `saved/` goes to `agent/`, and the
-/// agent's own setting follows it, before migration could seal it out of the
-/// agent's reach.
+/// An agent key an older build saved in `saved/` is copied to `agent/`, and
+/// the agent's own setting follows it, before migration seals it out of the
+/// agent's reach. Only where Claude's helper reads that file: the same name
+/// saved by hand is an ordinary secret. The original still goes into the
+/// vault, since a card or Auto may use it as well.
 async fn move_agent_keys() {
     let Ok(root) = dir(None).await else { return };
     for name in AGENT_KEYS {
         let old = root.join("saved").join(name);
-        if !old.exists() {
+        if !old.exists() || !crate::accounts::key_helper_reads(&old) {
             continue;
         }
+        let Ok(value) = tokio::fs::read(&old).await else { continue };
         let Ok(agent) = dir(Some("agent")).await else { return };
         let new = agent.join(name);
-        if let Err(e) = tokio::fs::rename(&old, &new).await {
-            eprintln!("[secrets] could not move {name} beside the vault: {e}");
+        if let Err(e) = write_private(new.clone(), value).await {
+            eprintln!("[secrets] could not copy {name} beside the vault: {e:#}");
             continue;
         }
         if let Err(e) = crate::accounts::repoint_key_helper(&old, &new) {
