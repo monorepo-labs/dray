@@ -833,30 +833,35 @@ pub async fn cancel(cancel: CancelSecret, app: &Sink) -> Result<Response> {
     let _held = LOCK.lock().await;
     let mut waiting = read_waiting().await;
     let dropped = drop_held(&mut waiting, &chat.session_id, std::slice::from_ref(&name));
-    let mut open = read_pending().await?;
     if dropped {
         write_waiting(&waiting).await?;
-        // The Unlock card goes with the last ask held behind it.
-        let unlock = open.iter().enumerate().find_map(|(at, e)| match &e.payload {
-            AgentEventPayload::VaultUnlockRequested { request_id, .. } if e.session_id == chat.session_id => Some((at, request_id.clone())),
-            _ => None,
-        });
-        if let Some((at, request_id)) = unlock.filter(|_| !waiting.iter().any(|a| a.session_id == chat.session_id)) {
-            let payload = closed(&request_id, &name, SecretOutcome::Withdrawn, None);
-            manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
-            open.remove(at);
-            write_pending(open.clone()).await?;
-        }
     }
-    let Some(at) = open.iter().position(|e| own_card(e, &chat.session_id, &name)) else {
-        return Ok(Response::SecretCancelled { name, withdrawn: dropped });
-    };
-    let request_id = card_of(&open[at]).map(|(id, _)| id.to_string()).unwrap_or_default();
-    let payload = closed(&request_id, &name, SecretOutcome::Withdrawn, None);
-    manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
-    open.remove(at);
-    write_pending(open).await?;
-    Ok(Response::SecretCancelled { name, withdrawn: true })
+    let mut open = read_pending().await?;
+    let before = open.len();
+    if let Some(at) = open.iter().position(|e| own_card(e, &chat.session_id, &name)) {
+        let request_id = card_of(&open[at]).map(|(id, _)| id.to_string()).unwrap_or_default();
+        let payload = closed(&request_id, &name, SecretOutcome::Withdrawn, None);
+        manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
+        open.remove(at);
+    }
+    let withdrawn = dropped || open.len() != before;
+    // The Unlock card goes once nothing in the chat waits behind it: no held
+    // ask, and no open card whose save or saved value needs the vault.
+    let needed = waiting.iter().any(|a| a.session_id == chat.session_id)
+        || open.iter().any(|e| e.session_id == chat.session_id && card_of(e).is_some());
+    let unlock = open.iter().enumerate().find_map(|(at, e)| match &e.payload {
+        AgentEventPayload::VaultUnlockRequested { request_id, .. } if e.session_id == chat.session_id => Some((at, request_id.clone())),
+        _ => None,
+    });
+    if let Some((at, request_id)) = unlock.filter(|_| withdrawn && !needed) {
+        let payload = closed(&request_id, &name, SecretOutcome::Withdrawn, None);
+        manager().log_event(&chat.session_id, chat.harness, payload, app).await?;
+        open.remove(at);
+    }
+    if open.len() != before {
+        write_pending(open).await?;
+    }
+    Ok(Response::SecretCancelled { name, withdrawn })
 }
 
 /// Takes `names` out of `session_id`'s asks held behind the vault, dropping
