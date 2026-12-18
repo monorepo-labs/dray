@@ -26,6 +26,9 @@ export const SINCE = {
   /// Several accounts on one provider: `sandbox_accounts`, and an account id
   /// in `provider`, which an older server refuses as no provider.
   sandboxAccounts: "0.30.2",
+  /// omp signed in on a Cloud machine or a Boat sandbox. cli-v0.34.0 was
+  /// tagged before the omp harness landed, so the next release is the first.
+  omp: "0.35.0",
 } as const;
 
 /// Whether `server` says it runs a release older than `since`. One that has

@@ -1206,7 +1206,14 @@ pub async fn add_agent_account(
         }
         Harness::Omp => {
             let provider = provider.ok_or("Name the provider first.")?;
-            crate::harness::omp::accounts::set_key(&provider, &key).await.map_err(|err| format!("{err:#}"))
+            crate::harness::omp::accounts::set_key(&provider, &key).await.map_err(|err| format!("{err:#}"))?;
+            // The first key is what makes omp mint its keyring master key, and a
+            // Cloud machine's keyring is gone on its next boot unless carried.
+            #[cfg(target_os = "linux")]
+            if let Ok(home) = crate::store::get_home_app_dir().await {
+                crate::cloud_machine::keep_keyring(&home).await;
+            }
+            Ok(())
         }
         _ => Err(format!("{} cannot take a key here.", harness.label())),
     }
