@@ -448,7 +448,7 @@ fn dir_holding(root: &Path, child: &str) -> Result<Option<String>> {
 
 /// Every regular file under `dir`, as `/`-joined paths relative to it. A
 /// missing `dir` is none.
-fn walk(dir: &Path) -> Result<Vec<String>> {
+pub(crate) fn walk(dir: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), String::new())];
     while let Some((path, prefix)) = stack.pop() {
@@ -773,21 +773,21 @@ fn private_dirs(dir: &Path) -> Result<()> {
 }
 
 /// One path component, never a way out of the folder it is joined onto.
-fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 /// Claude Code's folder for a cwd under `~/.claude/projects`: every character
 /// but a letter or digit becomes `-`.
-fn claude_dir(cwd: &str) -> String {
+pub(crate) fn claude_dir(cwd: &str) -> String {
     cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// grok's folder for a cwd: percent-encoded, `.`, `-` and `_` left alone.
-fn grok_dir(cwd: &str) -> String {
+/// grok's folder for a cwd: percent-encoded, `.`, `-`, `_` and `~` left alone.
+pub(crate) fn grok_dir(cwd: &str) -> String {
     cwd.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b'~' => (b as char).to_string(),
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -1322,6 +1322,7 @@ mod tests {
             "-home-user-dray--claude-worktrees-mellow-slate-bay"
         );
         assert_eq!(grok_dir("/Users/a b/my_repo.x"), "%2FUsers%2Fa%20b%2Fmy_repo.x");
+        assert_eq!(grok_dir("/h/odd dir+é~(1)"), "%2Fh%2Fodd%20dir%2B%C3%A9~%281%29", "as grok 1.0.106 named it");
         assert!(safe_name("ses_01"));
         for bad in ["", ".", "..", "a/b", "a\\b"] {
             assert!(!safe_name(bad), "{bad:?}");

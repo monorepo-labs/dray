@@ -1,0 +1,21 @@
+{
+  "info": {
+    "id": "01a28b02-15f7-7a70-82a6-24b9de131a93",
+    "cwd": "/home/dev/alpha"
+  },
+  "session_summary": "Pick a codeword for the project",
+  "created_at": "2026-12-18T21:14:59.452150333Z",
+  "updated_at": "2026-12-18T21:14:59.510872292Z",
+  "num_messages": 6,
+  "num_chat_messages": 7,
+  "current_model_id": "stub-reasoner",
+  "next_trace_turn": 1,
+  "chat_format_version": 1,
+  "session_kind": "subagent",
+  "git_root_dir": "/home/dev/alpha/",
+  "last_active_at": "2026-12-18T21:14:59.510872292Z",
+  "generated_title": "Pick a codeword for the project",
+  "agent_name": "general-purpose",
+  "sandbox_profile": "off",
+  "reasoning_effort": "low"
+}
