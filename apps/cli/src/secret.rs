@@ -178,7 +178,9 @@ fn signin(args: SigninArgs) -> Result<(), String> {
                 "that they finished signing in, or that they declined"
             };
             println!(
-                "Asked the user to sign in to {service} in a card in {place}.{again} End your turn now and say you're                  waiting on it. Their answer reaches you as a message: {answer}. Take the card back with                  `dray secret cancel {name}` if you no longer need it."
+                "Asked the user to sign in to {service} in a card in {place}.{again} End your turn now and say you're \
+                 waiting on it; the card shows the link and any code, so don't repeat them. Their answer reaches you \
+                 as a message: {answer}. Take the card back with `dray secret cancel {name}` if you no longer need it."
             );
             Ok(())
         }

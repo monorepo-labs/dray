@@ -530,7 +530,8 @@ Copy, and Done. Where the page shows a code the user must paste back to the
 login, pass `--paste` instead: the card gets a field and Send in place of Done.
 
 Keep the login running in the background, or in tmux for one waiting on a
-pasted code, then end your turn and say you're waiting. The answer reaches you
+pasted code, then end your turn and say you're waiting. The card already shows
+the link and the code, so don't repeat them in your reply. The answer reaches you
 as a message: that the user finished signing in, the path of a one-time file
 holding the code they pasted, or that they declined. Check that the login took
 before carrying on. Feed a pasted code to the login from its file, never print
