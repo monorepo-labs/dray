@@ -2672,7 +2672,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         parent_reports(children: Vec<String>, ack: Vec<String>, forget: Option<Vec<String>>) =>
             crate::remote_reports::take(children, ack, forget.unwrap_or_default()).await;
         // A bot's server answering its task's ask for a secret: the value
-        // rides this call alone and goes straight to a one-time file.
+        // rides this call alone and becomes a one-time grant in memory.
         secret_deliver(session_id: String, request_id: String, value: Option<String>) =>
             crate::secrets::deliver(session_id, request_id, value, sink).await;
         secret_deliver_many(session_id: String, answers: Vec<crate::secrets::Delivery>) =>

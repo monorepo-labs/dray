@@ -484,10 +484,10 @@ fn refusal(line: &str) -> Option<String> {
     (!(OLDEST_SPOKEN..=PROTOCOL_VERSION).contains(&v)).then(|| mismatch(v))
 }
 
-/// A secret ask from a CLI before v48, which would tell the agent to `cat`
+/// A secret ask from a CLI before v49, which would tell the agent to `cat`
 /// a path: the answer is a grant now, which that CLI cannot print.
 fn pre_vault(envelope: &Envelope) -> bool {
-    matches!(envelope.request, Request::RequestSecret(_)) && envelope.v < 48
+    matches!(envelope.request, Request::RequestSecret(_)) && envelope.v < 49
 }
 
 /// Reads one request, answers it, closes. A connection carries one command so

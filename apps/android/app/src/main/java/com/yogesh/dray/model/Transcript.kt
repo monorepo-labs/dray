@@ -66,9 +66,10 @@ sealed interface Item {
     data class Failure(override val id: String, val text: String) : Item
     /**
      * Where a secret went: a closed card, or a task's ask its bot's chat on another machine draws
-     * (`askedName`). Never folded behind tool calls, so it is drawn beside a stretch, not inside it.
+     * (`askedName`, and `askedSignIn` naming the service where it asked to sign in). Never folded
+     * behind tool calls, so it is drawn beside a stretch, not inside it.
      */
-    data class Secret(override val id: String, val answer: SecretAnswer?, val askedName: String? = null) : Item
+    data class Secret(override val id: String, val answer: SecretAnswer?, val askedName: String? = null, val askedSignIn: String? = null) : Item
 
     /** Moves whenever the row grows: a group keeps its first call's id but gains calls. */
     val newestId: String get() = if (this is Group) calls.lastOrNull()?.id ?: id else id
@@ -276,7 +277,7 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
             }
             is Payload.SecretRequested -> if (p.request.bot) {
                 ensureTurn(e)
-                secret(Item.Secret(e.id, null, p.request.name))
+                secret(Item.Secret(e.id, null, p.request.name, p.request.signIn?.service))
             }
             is Payload.AssistantText -> if (p.text.isNotBlank()) {
                 ensureTurn(e)

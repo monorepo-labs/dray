@@ -61,6 +61,8 @@ static KEY: Mutex<Option<Key>> = Mutex::new(None);
 /// Whether [`KEY`] is set, for whoever waits on the vault opening.
 static OPENED: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
 static KEEPER: Mutex<Option<Keeper>> = Mutex::new(None);
+/// Held across [`unlock`], so setting a key up reads and writes `vault.json` alone.
+static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Sealed files open with this, so a file from another format reads as one.
 const MAGIC: &[u8] = b"DV1";
@@ -265,6 +267,9 @@ pub fn is_open() -> bool {
 /// A wrong one costs the Argon2 pass plus a second, so guessing is slow. A
 /// keystore's vault takes no passphrase: unlocking asks the keystore again.
 pub async fn unlock(passphrase: &str) -> Result<()> {
+    // Two first saves at once would each mint a key, and the later one would
+    // orphan whatever the earlier sealed; in turn, the second finds the first's.
+    let _setup = SETUP.lock().await;
     if keeper() != Keeper::Passphrase {
         return reopen().await;
     }

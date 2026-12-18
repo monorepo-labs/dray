@@ -4587,6 +4587,8 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
 
     /// An added agent's sign-in carries what it wrote, never what the box
     /// wrote meanwhile: the provider's host token, a browser profile, run state.
+    /// Linux only: the list runs in a sandbox and uses GNU `find -printf`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn acp_sign_in_lists_the_agents_files_alone() {
         let home = std::env::temp_dir().join(format!("dray-acp-{}", uuid::Uuid::new_v4().simple()));

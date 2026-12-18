@@ -314,6 +314,16 @@ pub fn mode_for(id: &str, offered: &Offered, stance: ApprovalPolicy) -> Option<S
     }
 }
 
+/// Whether the agent's reported mode is not the one `stance` maps to. An agent
+/// reporting no current mode never counts, or every send would set it again.
+pub fn drifted(id: &str, offered: &Offered, stance: ApprovalPolicy) -> bool {
+    let current = offered.mode.as_ref().and_then(|mode| mode.current.as_deref());
+    match (current, mode_for(id, offered, stance)) {
+        (Some(current), Some(wanted)) => current != wanted,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +364,17 @@ mod tests {
             mode_for("omp-test", &offered, ApprovalPolicy::BypassPermissions).as_deref(),
             Some("default")
         );
+    }
+
+    #[test]
+    fn a_mode_the_agent_left_reads_as_drifted() {
+        let mut offered = omp();
+        offered.mode.as_mut().unwrap().current = Some("plan".into());
+        assert!(!drifted("omp-test", &offered, ApprovalPolicy::Plan));
+        offered.mode.as_mut().unwrap().current = Some("default".into());
+        assert!(drifted("omp-test", &offered, ApprovalPolicy::Plan));
+        offered.mode.as_mut().unwrap().current = None;
+        assert!(!drifted("omp-test", &offered, ApprovalPolicy::Plan));
     }
 
     #[test]

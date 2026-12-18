@@ -7,7 +7,9 @@
 //! agent added to a remote server or a sandbox runs there.
 
 pub mod auth;
+pub mod commands;
 pub mod driver;
+pub mod elicitation;
 pub mod mapper;
 pub mod options;
 pub mod registry;
@@ -188,6 +190,7 @@ pub async fn remove(id: &str) -> Result<Vec<AcpAgent>> {
     }
     options::forget(id);
     auth::forget(id);
+    commands::forget(id);
     Ok(agents)
 }
 

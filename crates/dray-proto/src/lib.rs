@@ -80,10 +80,13 @@ pub mod login;
 /// v46 let `dray sandbox connect` and `disconnect` name any provider in
 /// [`SANDBOX_PROVIDERS`]: an older server refuses all but Boat, naming Boat
 /// as the only one there is. v47 added `dray plugin`, for v30's reason.
-/// v48 added `get_secret` and moved every secret request onto it (#1876): a
-/// value now comes out of the vault through the server, never a file, so an
-/// older CLI would tell the agent to `cat` a path that is no longer there.
-pub const PROTOCOL_VERSION: u32 = 48;
+/// v48 added `sign_in` on a secret request: an older server ignores it and
+/// posts a secret card asking the reader to paste a value, which answers like
+/// success. v49 added `get_secret` and moved every secret request onto it
+/// (#1876): a value now comes out of the vault through the server, never a
+/// file, so an older CLI would tell the agent to `cat` a path that is no
+/// longer there.
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -185,7 +188,7 @@ impl Request {
             Request::DetachSession(_) => 25,
             Request::AttachSession(_) => 26,
             Request::IssueCard(_) => 27,
-            Request::RequestSecret(_) | Request::GetSecret(_) => 48,
+            Request::RequestSecret(_) | Request::GetSecret(_) => 49,
             Request::SecretPath(_) | Request::ListSecrets => 28,
             Request::CancelSecret(_) => 30,
             Request::ListTranscription
@@ -826,6 +829,23 @@ pub struct RequestSecret {
     /// Where the user makes or finds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// `dray secret signin`: the card asks the reader to sign in at `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignInAsk>,
+}
+
+/// What a sign-in card shows beside its link.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInAsk {
+    /// The service, for "Sign in to GitHub".
+    pub service: String,
+    /// A device code the page asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The page shows a code the reader pastes back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paste: bool,
 }
 
 /// One name of a request naming several, as [`Response::SecretRequested`]
@@ -836,7 +856,7 @@ pub struct SecretAsked {
     pub name: String,
     #[serde(default)]
     pub replaced: bool,
-    /// Before v48: the file a secret used without asking was in.
+    /// Before v49: the file a secret used without asking was in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Set where it went without a card: used without asking, and
@@ -1699,7 +1719,7 @@ pub enum Response {
         name: String,
         #[serde(default)]
         replaced: bool,
-        /// Before v48: the file of a saved secret that was always allowed.
+        /// Before v49: the file of a saved secret that was always allowed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
         /// Set where no card went up: the saved secret is always allowed,
@@ -2323,10 +2343,10 @@ mod tests {
         assert_eq!(Envelope::new(cancel.clone()).v, 30);
         // Every ask needs the server that answers with grants, never paths.
         let several = Request::RequestSecret(RequestSecret { more: vec!["B".into()], ..Default::default() });
-        assert_eq!(Envelope::new(several.clone()).v, 48);
+        assert_eq!(Envelope::new(several.clone()).v, 49);
         let vaulted = [Request::RequestSecret(Default::default()), Request::GetSecret(Default::default())];
         for request in &vaulted {
-            assert_eq!(Envelope::new(request.clone()).v, 48, "{request:?}");
+            assert_eq!(Envelope::new(request.clone()).v, 49, "{request:?}");
         }
         let transcription = [
             Request::ListTranscription,
@@ -2386,6 +2406,9 @@ mod tests {
         assert_eq!(Envelope::new(boat.clone()).v, 41);
         let plugin = Request::Plugin(PluginRequest::Add { source: "/x".into() });
         assert_eq!(Envelope::new(plugin.clone()).v, 47);
+        // A sign-in ask is still a secret ask, so it rides v49 with the rest.
+        let sign_in = Request::RequestSecret(RequestSecret { sign_in: Some(Default::default()), ..Default::default() });
+        assert_eq!(Envelope::new(sign_in.clone()).v, 49);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2406,7 +2429,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &sign_in])
             .chain(&vaulted)
             .map(Request::version)
             .max();
