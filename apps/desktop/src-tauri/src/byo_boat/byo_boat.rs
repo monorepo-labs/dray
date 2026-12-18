@@ -1043,6 +1043,7 @@ async fn open_sign_in(
     c.put_file(&id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
     if agent.id == "omp" {
         c.put_file(&id, ".cache/dray-login/keyring.py", KEYRING_PY).await?;
+        c.put_file(&id, ".cache/dray-login/keyring.sh", KEYRING_SH).await?;
     }
     exec_detached(c, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {}", agent.id), json!({})).await?;
     // Only the files the script writes for this are read.
@@ -1244,6 +1245,9 @@ os.replace(t, p)' >/dev/null 2>&1 || exit 1 ;;
   omp)
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+    # Opened here as login.sh does, for a sandbox on an image older than
+    # dray-serve's own opening of it (#2296).
+    sh -c "$DRAY_KEYRING_SH" >/dev/null 2>&1
     python3 -c '
 import json, os
 print(json.dumps({"version": 1, "credentials": [{"provider": os.environ["DRAY_PROVIDER"],
@@ -1336,6 +1340,7 @@ pub async fn boat_sign_in_key(
             let mut env = json!({ "DRAY_AGENT": found.id, "DRAY_KEY": key, "DRAY_PROVIDER": key_provider.unwrap_or_default() });
             if found.id == "omp" {
                 env["DRAY_KEYRING_PY"] = KEYRING_PY.into();
+                env["DRAY_KEYRING_SH"] = KEYRING_SH.into();
             }
             let ran = exec(&c, &id, KEY_SH, env, 120).await?;
             if ran.exit == 3 {
@@ -1803,6 +1808,8 @@ static HOME_OPEN: PerAccount<std::sync::atomic::AtomicBool> = PerAccount::new();
 
 /// The sandbox's login keyring to a file and back ([keyring.py]).
 const KEYRING_PY: &str = include_str!("../keyring.py");
+/// Opens the login keyring where no dray-serve has ([keyring.sh]).
+const KEYRING_SH: &str = include_str!("../keyring.sh");
 
 /// The home folder's files as `path<TAB>mtime<TAB>size`, sorted, short of
 /// what no sign-in needs carried and what the machine itself writes

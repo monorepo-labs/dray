@@ -42,6 +42,9 @@ esac
 if [ "$agent" = omp ]; then
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+  # dray-serve opens the keyring at its start, but a sandbox on an image
+  # older than that never has, and omp waits on it with no word (#2296).
+  DRAY_KEYRING_PY=$(cat "$HOME/.cache/dray-login/keyring.py") sh "$HOME/.cache/dray-login/keyring.sh" >/dev/null 2>&1
 fi
 
 # Held open both ways, so the login never reads end-of-file while it waits.
