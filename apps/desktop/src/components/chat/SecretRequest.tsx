@@ -115,8 +115,7 @@ export default function SecretRequest({
         await answerSecretCard("answer_secret_requests", { sessionId, answers }, card, false);
         return;
       }
-      const args = {
-        sessionId,
+      const reply = {
         requestId,
         value,
         keep: answer === "paste" && (keep || auto),
@@ -124,9 +123,11 @@ export default function SecretRequest({
         useSaved: answer === "saved",
         always: answer !== "decline" && auto,
         from: answer === "saved" ? pick : null,
-        passphrase: needsPassphrase && answer !== "decline" ? newPass.passphrase : null,
       };
-      await answerSecretCard("answer_secret_request", args, card, answer === "decline");
+      // The several-name command with one field: the one-name command's
+      // arguments are fixed for phones that send them, and carry no machine pick.
+      const passphrase = needsPassphrase && answer !== "decline" ? newPass.passphrase : null;
+      await answerSecretCard("answer_secret_requests", { sessionId, answers: [reply], passphrase }, card, answer === "decline");
       if (inputRef.current) inputRef.current.value = "";
     } catch (e) {
       setError(String(e));
