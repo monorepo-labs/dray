@@ -11,7 +11,6 @@ import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/s
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
-import type { BuiltinHarness } from "@/lib/acpAgents";
 import { DEFAULT_AVATAR } from "@/lib/botAvatar";
 import { botChat, refreshBots, serverOfBot, useBots } from "@/lib/bots";
 import { moveBot, type SignInAgent, signedIn, signInOf, startBotMachine } from "@/lib/cloudBots";
@@ -71,7 +70,7 @@ export default function CloudBotsSetup({
 
   // The first agent signed in there, in the picker's order: what a new bot's
   // chat runs on.
-  const agent = (who && HARNESS_ORDER.find((h): h is Exclude<BuiltinHarness, "omp"> => h !== "omp" && !!who[signInOf(h)])) ?? null;
+  const agent = (who && HARNESS_ORDER.find((h) => !!who[signInOf(h)])) ?? null;
   const ghDone = !!who?.gh || ghSkipped;
 
   return (

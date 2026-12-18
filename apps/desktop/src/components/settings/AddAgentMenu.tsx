@@ -17,12 +17,11 @@ import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import type { RegistryAgent } from "@/types/events";
 
-export type MoreAgent = { id: Exclude<BuiltinHarness, "claude_code" | "codex" | "omp">; label: string; icon: ReactNode };
+export type MoreAgent = { id: Exclude<BuiltinHarness, "claude_code" | "codex">; label: string; icon: ReactNode };
 
 /// The agents Dray runs beyond Claude Code and Codex, in the picker's order:
-/// what Add agent offers wherever a machine's sign-ins are listed. omp is
-/// not among them yet: Boat's `login.sh` has no sign-in for it.
-export const MORE_AGENTS: MoreAgent[] = HARNESS_ORDER.filter((h) => h !== "claude_code" && h !== "codex" && h !== "omp").map((h) => ({
+/// what Add agent offers wherever a machine's sign-ins are listed.
+export const MORE_AGENTS: MoreAgent[] = HARNESS_ORDER.filter((h) => h !== "claude_code" && h !== "codex").map((h) => ({
   id: h as MoreAgent["id"],
   label: AGENT_LABELS[h],
   icon: <AgentIcon harness={h} brand className="size-4" />,

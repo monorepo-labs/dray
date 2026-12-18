@@ -1,6 +1,6 @@
 #!/bin/bash
 # One agent's sign-in on the reader's Boat sign-ins sandbox, for Dray (#1861). Usage:
-#   login.sh claude|codex|gh|grok|fx|pi|opencode|antigravity
+#   login.sh claude|codex|gh|grok|fx|pi|omp|opencode|antigravity
 # Runs the agent's own login in a pseudo-terminal and leaves, in
 # ~/.cache/dray-login/<agent>/: `url` and `code` once the login shows them,
 # then `status`, done or failed, and on a failure `error`, the login's own
@@ -29,11 +29,20 @@ case $agent in
   fx) cmd='fx login vercel' ;;
   # A ChatGPT subscription, by device code: the one way in both take headless.
   pi) cmd='pi auth login openai-codex --no-browser' ;;
+  # The same subscription by omp's device flow.
+  omp) cmd='omp login openai-codex-device' ;;
   opencode) cmd='opencode auth login openai --method chatgpt-headless' ;;
   # No login subcommand: bare, agy asks how to sign in before anything else.
   antigravity) cmd='agy' ;;
   *) echo failed >"$dir/status"; exit 2 ;;
 esac
+# omp seals its store with a key it keeps in the keyring, so it signs in on
+# the session bus dray-serve's agents use, and the keyring goes with the login
+# (keyring.sh puts it back on each machine).
+if [ "$agent" = omp ]; then
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+fi
 
 # Held open both ways, so the login never reads end-of-file while it waits.
 exec 3<>"$dir/in"
@@ -91,7 +100,7 @@ for _ in $(seq 120); do
   if [ ! -s "$dir/url" ]; then
     case $agent in
       claude) url=$(linked | grep -E 'oauth/authorize' | head -n1) ;;
-      codex | pi | opencode) url=$(plain | grep -oE 'https://auth\.openai\.com/[^ ]*' | head -n1) ;;
+      codex | pi | omp | opencode) url=$(plain | grep -oE 'https://auth\.openai\.com/[^ ]*' | head -n1) ;;
       gh) url=$(plain | grep -oE 'https://github\.com/login/device[^ ]*' | head -n1) ;;
       grok) url=$(plain | grep -oE 'https://accounts\.x\.ai/[^ ]*' | head -n1) ;;
       fx) url=$(plain | grep -oE 'https://vercel\.com/oauth/device[^ ]*' | head -n1) ;;
@@ -151,6 +160,14 @@ elif [ "$(cat "$dir/exit" 2>/dev/null)" = 0 ]; then
     codex) codex login status >/dev/null 2>&1 && ok=1 ;;
     gh) gh auth status >/dev/null 2>&1 && gh auth setup-git && ok=1 ;;
     pi) pi auth check --provider openai-codex >/dev/null 2>&1 && ok=1 ;;
+    omp)
+      # Folded into agent.db, so a base never pairs it with a stale WAL.
+      python3 -c 'import os, sqlite3; sqlite3.connect(os.path.expanduser("~/.omp/agent/agent.db")).execute("PRAGMA wal_checkpoint(TRUNCATE)")' 2>/dev/null
+      # Where no keyring answers, omp keeps the login unsealed and there is
+      # nothing to carry.
+      mkdir -p "$HOME/.config/dray"
+      python3 "$HOME/.cache/dray-login/keyring.py" dump "$HOME/.config/dray/keyring.json" >/dev/null 2>&1
+      omp auth export 2>/dev/null | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("credentials") else 1)' && ok=1 ;;
     grok | fx | opencode) ok=1 ;;
     antigravity) fresh && ok=1 ;;
   esac

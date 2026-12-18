@@ -657,6 +657,8 @@ pub struct SignIns {
     #[serde(default)]
     pub pi: Option<SignedIn>,
     #[serde(default)]
+    pub omp: Option<SignedIn>,
+    #[serde(default)]
     pub opencode: Option<SignedIn>,
     #[serde(default)]
     pub antigravity: Option<SignedIn>,
@@ -678,6 +680,7 @@ impl SignIns {
             "grok" => &mut self.grok,
             "fx" => &mut self.fx,
             "pi" => &mut self.pi,
+            "omp" => &mut self.omp,
             "opencode" => &mut self.opencode,
             "antigravity" => &mut self.antigravity,
             _ => &mut self.github,
@@ -687,7 +690,7 @@ impl SignIns {
     /// Whether a base can be set up: GitHub to clone with, and an agent to
     /// run its tasks (Yogesh: "connect gh and at least one agent").
     fn ready_for_bases(&self) -> bool {
-        let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.opencode, &self.antigravity];
+        let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.omp, &self.opencode, &self.antigravity];
         self.github.is_some() && (agent.iter().any(|a| a.is_some()) || !self.acp.is_empty())
     }
 }
@@ -943,13 +946,14 @@ struct Agent {
     login: &'static str,
 }
 
-const AGENTS: [Agent; 8] = [
+const AGENTS: [Agent; 9] = [
     Agent { id: "claude", label: "Claude", bin: "claude", harness: Some(Harness::ClaudeCode), paste: true, login: "claude setup-token" },
     Agent { id: "codex", label: "Codex", bin: "codex", harness: Some(Harness::Codex), paste: false, login: "codex login --device-auth" },
     Agent { id: "gh", label: "GitHub", bin: "gh", harness: None, paste: false, login: "gh auth login -h github.com -p https -w -s workflow" },
     Agent { id: "grok", label: "Grok", bin: "grok", harness: Some(Harness::Grok), paste: false, login: "grok login --device-auth" },
     Agent { id: "fx", label: "fx", bin: "fx", harness: Some(Harness::Fx), paste: false, login: "fx login vercel" },
     Agent { id: "pi", label: "pi", bin: "pi", harness: Some(Harness::Pi), paste: false, login: "pi auth login openai-codex" },
+    Agent { id: "omp", label: "omp", bin: "omp", harness: Some(Harness::Omp), paste: false, login: "omp login openai-codex-device" },
     Agent { id: "opencode", label: "OpenCode", bin: "opencode", harness: Some(Harness::OpenCode), paste: false, login: "opencode auth login openai" },
     // Google's page hands back a code, as Claude's does. `agy` has no login
     // subcommand: run bare, it signs in first.
@@ -963,6 +967,16 @@ fn agent_of(id: &str) -> Result<&'static Agent, String> {
 /// Where each vendor's installer puts its binary, for a shell whose `PATH`
 /// was read before the install.
 const AGENT_DIRS: &str = "$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.grok/bin:$HOME/.fx/bin:$HOME/.pi/bin";
+
+/// Bun 1.4 or newer where the sandbox's is older or missing (#2296): omp asks
+/// for it, and images saved before it carried Bun 1.3. Bun's own installer, to
+/// `~/.bun`, linked ahead of a root-owned copy elsewhere on `PATH`.
+const BUN_SH: &str = r#"export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
+case "$(bun --version 2>/dev/null)" in
+  1.[4-9]* | 1.[1-9][0-9]* | [2-9]*) ;;
+  *) curl -fsSL https://bun.sh/install | bash >/dev/null 2>&1 && mkdir -p "$HOME/.local/bin" && ln -sf "$HOME/.bun/bin/bun" "$HOME/.local/bin/bun" ;;
+esac
+bun --version"#;
 
 /// Puts `agent` on the sandbox where it is missing, with the vendor's own
 /// installer, and notes it added.
@@ -984,6 +998,9 @@ async fn ensure_installed(c: &Conn, id: &str, agent: &Agent, step: &(impl Fn(&st
             let said = ran.stdout.lines().filter(|l| *l != "found").next_back().unwrap_or_default().trim().to_string();
             return Err(if said.is_empty() { format!("Couldn't install {}.", agent.label) } else { said });
         }
+    }
+    if agent.id == "omp" {
+        exec(c, id, BUN_SH, json!({}), 300).await?;
     }
     if !matches!(agent.id, "claude" | "codex" | "gh") {
         edit_home(p, |h| {
@@ -1024,6 +1041,9 @@ async fn open_sign_in(
     }
     step("Starting sign-in");
     c.put_file(&id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
+    if agent.id == "omp" {
+        c.put_file(&id, ".cache/dray-login/keyring.py", KEYRING_PY).await?;
+    }
     exec_detached(c, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {}", agent.id), json!({})).await?;
     // Only the files the script writes for this are read.
     let script = r#"
@@ -1193,7 +1213,8 @@ pub async fn boat_sign_in_start(agent: String, provider: Option<String>) -> Resu
 /// the key riding the environment alone, never a command line or the output:
 /// Claude's in `claude.env` in place of a setup token, which the server's unit
 /// reads; Codex's through `codex login --with-api-key` on stdin; pi's in its
-/// own `auth.json`. Exit 3 is the agent refusing it.
+/// own `auth.json`; omp's through `omp auth import -`, with the keyring its
+/// store is sealed under. Exit 3 is the agent refusing it.
 const KEY_SH: &str = r#"set -u
 export PATH="$HOME/.local/bin:$HOME/.pi/bin:$PATH"
 case $DRAY_AGENT in
@@ -1220,6 +1241,18 @@ t = p + ".dray"
 with os.fdopen(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
     json.dump(auth, f, indent=2)
 os.replace(t, p)' >/dev/null 2>&1 || exit 1 ;;
+  omp)
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+    python3 -c '
+import json, os
+print(json.dumps({"version": 1, "credentials": [{"provider": os.environ["DRAY_PROVIDER"],
+    "credential": {"type": "api_key", "key": os.environ["DRAY_KEY"]}}]}))' | omp auth import - >/dev/null 2>&1 || exit 3
+    # As login.sh does after omp's own login: its store is sealed with a key
+    # in the keyring, which goes with it.
+    python3 -c 'import os, sqlite3; sqlite3.connect(os.path.expanduser("~/.omp/agent/agent.db")).execute("PRAGMA wal_checkpoint(TRUNCATE)")' 2>/dev/null
+    mkdir -p "$HOME/.config/dray"
+    python3 -c "$DRAY_KEYRING_PY" dump "$HOME/.config/dray/keyring.json" >/dev/null 2>&1 ;;
   *) exit 2 ;;
 esac
 echo stored"#;
@@ -1300,7 +1333,10 @@ pub async fn boat_sign_in_key(
                 return Err(CANCELLED.into());
             }
             step("Saving key");
-            let env = json!({ "DRAY_AGENT": found.id, "DRAY_KEY": key, "DRAY_PROVIDER": key_provider.unwrap_or_default() });
+            let mut env = json!({ "DRAY_AGENT": found.id, "DRAY_KEY": key, "DRAY_PROVIDER": key_provider.unwrap_or_default() });
+            if found.id == "omp" {
+                env["DRAY_KEYRING_PY"] = KEYRING_PY.into();
+            }
             let ran = exec(&c, &id, KEY_SH, env, 120).await?;
             if ran.exit == 3 {
                 return Err(format!("{} refused the key.", found.label));
@@ -1530,16 +1566,18 @@ async fn logins_changed(c: &Conn) -> Result<(), String> {
 /// its home: what a base takes when a sign-in there changes.
 const LOGIN_FILES: &str = ".config/dray/claude.env .config/systemd/user/dray.service.d/claude-login.conf \
 .codex/auth.json .config/gh/hosts.yml .grok/auth.json .fx/auth.json .pi/agent/auth.json \
-.local/share/opencode/auth.json .gemini/antigravity-cli/antigravity-oauth-token";
+.local/share/opencode/auth.json .gemini/antigravity-cli/antigravity-oauth-token \
+.omp/agent/agent.db .omp/agent/agent.db-wal .config/dray/keyring.json";
 
 /// [`LOGIN_FILES`] and every file an added agent's sign-in wrote.
 fn login_files(home: &Home) -> String {
-    let mut files = LOGIN_FILES.to_string();
+    let mut files: Vec<&str> = LOGIN_FILES.split_whitespace().collect();
     for path in home.acp_files.values().flatten() {
-        files.push(' ');
-        files.push_str(path);
+        if !files.contains(&path.as_str()) {
+            files.push(path);
+        }
     }
-    files
+    files.join(" ")
 }
 
 /// Packs the login files there are, sealed with `DRAY_SEAL`: a key minted for
@@ -4458,12 +4496,23 @@ mod tests {
         assert!(!s.ready_for_bases(), "no GitHub, no clone");
     }
 
+    /// An added agent's sign-in naming a file the built-in logins carry, as
+    /// an added omp's does, sends it once.
+    #[test]
+    fn a_login_file_goes_once() {
+        let mut home = Home::default();
+        home.acp_files.insert("omp".into(), vec![".omp/agent/agent.db".into(), ".omp/extra".into()]);
+        let files = login_files(&home);
+        assert_eq!(files.split(' ').filter(|f| *f == ".omp/agent/agent.db").count(), 1);
+        assert!(files.ends_with(" .omp/extra"));
+    }
+
     #[test]
     fn every_agent_has_its_own_slot_and_a_linux_installer() {
         for agent in &AGENTS {
             let mut s = SignIns::default();
             *s.slot(agent.id) = Some(SignedIn { who: None, plan: None, at: String::new(), method: None });
-            let filled = [&s.claude, &s.codex, &s.github, &s.grok, &s.fx, &s.pi, &s.opencode, &s.antigravity]
+            let filled = [&s.claude, &s.codex, &s.github, &s.grok, &s.fx, &s.pi, &s.omp, &s.opencode, &s.antigravity]
                 .iter()
                 .filter(|a| a.is_some())
                 .count();

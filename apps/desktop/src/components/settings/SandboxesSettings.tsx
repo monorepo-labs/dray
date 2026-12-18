@@ -674,7 +674,7 @@ const lookOf = (agent: BoatAgent) => [...BASE_AGENTS, ...MORE_AGENTS].find((a) =
 /// are signed in (Yogesh: "connect gh and at least one agent").
 function basesNeed(signIns: SignIns | null): string | null {
   const agents: (SignedIn | null | undefined)[] = signIns
-    ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.opencode, signIns.antigravity, ...Object.values(signIns.acp ?? {})]
+    ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.omp, signIns.opencode, signIns.antigravity, ...Object.values(signIns.acp ?? {})]
     : [];
   const agent = agents.some(Boolean);
   const github = !!signIns?.github;
