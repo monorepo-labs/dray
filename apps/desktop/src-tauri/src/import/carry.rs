@@ -467,14 +467,13 @@ async fn take_in(s: &PackedSession, index: usize, staging: &Path, cwd: &str) -> 
 }
 
 /// Every string in `value` naming `from` or a path under it names `to` instead.
-/// A path under `from` is matched after either separator, since the session
-/// may come from Windows, and the joint takes `to`'s own.
+/// The session may come from Windows or land on it, so a path under `from` is
+/// matched after either separator and written whole in `to`'s.
 fn rebase(value: &mut Value, from: &str, to: &str) {
     match value {
         Value::String(text) => {
             let from = from.trim_end_matches(['/', '\\']);
             let to = to.trim_end_matches(['/', '\\']);
-            let joint = if to.contains('\\') && !to.contains('/') { '\\' } else { '/' };
             // A root folder trims to nothing, which every string contains.
             if from.is_empty() {
                 return;
@@ -482,9 +481,7 @@ fn rebase(value: &mut Value, from: &str, to: &str) {
             if text == from {
                 *text = to.to_string();
             } else if text.contains(from) {
-                for sep in ['/', '\\'] {
-                    *text = text.replace(&format!("{from}{sep}"), &format!("{to}{joint}"));
-                }
+                *text = moved_paths(text, from, to);
             }
         }
         Value::Array(items) => items.iter_mut().for_each(|v| rebase(v, from, to)),
@@ -538,6 +535,32 @@ fn moved_summary(body: &[u8], from: &str, to: &str) -> Vec<u8> {
         _ => return body.to_vec(),
     }
     serde_json::to_vec_pretty(&value).unwrap_or_else(|_| body.to_vec())
+}
+
+/// `text` with each path under `from` moved under `to`, its separators turned
+/// into `to`'s. A path ends where the text around it does: at whitespace or
+/// a quote or bracket.
+fn moved_paths(text: &str, from: &str, to: &str) -> String {
+    let sep = if to.contains('\\') && !to.contains('/') { '\\' } else { '/' };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        let after = &rest[at + from.len()..];
+        let Some(first) = after.chars().next().filter(|c| *c == '/' || *c == '\\') else {
+            out.push_str(&rest[..at + from.len()]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(to);
+        let tail = &after[first.len_utf8()..];
+        let len = tail.find(|c: char| c.is_whitespace() || "\"'`<>()[]{}".contains(c)).unwrap_or(tail.len());
+        out.push(sep);
+        out.extend(tail[..len].chars().map(|c| if c == '/' || c == '\\' { sep } else { c }));
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn write_pack(manifest: &Manifest, files: Vec<(String, PathBuf)>, path: &Path) -> Result<()> {
@@ -656,11 +679,14 @@ mod tests {
 
         let mut windows = serde_json::json!({"path": "C:\\a\\p\\src\\main.rs", "other": "C:\\a\\pp\\x"});
         rebase(&mut windows, "C:\\a\\p", "/b/q");
-        assert_eq!(windows["path"], "/b/q/src\\main.rs", "a Windows path under the folder moves");
+        assert_eq!(windows["path"], "/b/q/src/main.rs", "a Windows path moves whole into the new folder's spelling");
         assert_eq!(windows["other"], "C:\\a\\pp\\x");
-        let mut onto_windows = serde_json::json!({"path": "/a/p/notes.txt"});
+        let mut onto_windows = serde_json::json!({"path": "/a/p/src/notes.txt"});
         rebase(&mut onto_windows, "/a/p", "C:\\b\\q");
-        assert_eq!(onto_windows["path"], "C:\\b\\q\\notes.txt");
+        assert_eq!(onto_windows["path"], "C:\\b\\q\\src\\notes.txt");
+        let mut said = serde_json::json!("Read file C:\\a\\p\\src\\x.rs (2 lines)");
+        rebase(&mut said, "C:\\a\\p", "/b/q");
+        assert_eq!(said, "Read file /b/q/src/x.rs (2 lines)", "a path ends where its sentence goes on");
     }
 
     #[test]
