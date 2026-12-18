@@ -817,17 +817,19 @@ export function SecretGroupRequest({
   const vault = useVaultPick(sessionId, task);
   const here = useVault(serverOfSession(sessionId));
   const hereUnset = here?.state === "no_passphrase";
-  const readsSaved = open.some((a) => !fieldOf(a).pasting && !fromOf(a));
+  // Each saved row reads where its own ask says: the task's machine, or this one.
+  const readers = open.filter((a) => !fieldOf(a).pasting && !fromOf(a));
+  const hereLocked = here?.state === "locked" && here.keeper === "passphrase";
   // A locked vault the answer reads a saved one from or saves into: its
   // passphrase goes with Share and opens it.
-  const readLocked = task?.savedThere ? !!task.locked : here?.state === "locked" && here.keeper === "passphrase";
-  const opens = (readsSaved && readLocked) || (kept > 0 && vault.locked);
+  const opens =
+    readers.some((a) => (a.task?.savedThere ? !!a.task.locked : hereLocked)) || (kept > 0 && vault.locked);
   const [unlockPass, setUnlockPass] = useState("");
   const [wrong, setWrong] = useState(false);
   // A first save on a server vault with no passphrase sets one in the same answer:
   // the picked machine's for a paste, this one's for a saved one read here.
   const needsPassphrase =
-    !opens && ((kept > 0 && vault.noPassphrase) || (hereUnset && !task?.savedThere && readsSaved));
+    !opens && ((kept > 0 && vault.noPassphrase) || (hereUnset && readers.some((a) => !a.task?.savedThere)));
   const passReady = opens
     ? unlockPass !== ""
     : !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
