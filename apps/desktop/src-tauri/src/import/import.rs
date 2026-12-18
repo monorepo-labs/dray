@@ -1,16 +1,18 @@
-//! Brings sessions the reader ran in Claude Code, Codex, pi and omp into Dray
-//! (#2294), so they carry on here.
+//! Brings sessions the reader ran in Claude Code, Codex, pi, omp and Grok into
+//! Dray (#2294, #2320), so they carry on here.
 //!
 //! An import is an ordinary session: its log is the native transcript mapped
 //! onto Dray's events, and its index row points at the agent's own session, so
 //! the next send resumes it — `claude --resume`, Codex `thread/resume`, pi's
-//! `--session <file>`, omp's `--session-id`. The Dray id *is* the native
-//! id, which is what makes a second import a no-op: an id already on the
-//! index, or already some session's `claudeId`/`threadId`, is never offered.
+//! `--session <file>`, omp's `--session-id`, grok's `session/resume`. The Dray
+//! id *is* the native id, which is what makes a second import a no-op: an id
+//! already on the index, or already some session's `claudeId`/`threadId`, is
+//! never offered.
 
 mod carry;
 mod claude;
 mod codex;
+mod grok;
 mod pi;
 
 pub use carry::{import_pack, import_read, import_receive, import_unpack, ImportPack};
@@ -54,6 +56,8 @@ pub(crate) struct Converted {
     pub first_prompt: Option<String>,
     pub created: Option<String>,
     pub model: Option<String>,
+    /// As the agent spelled it, where it records one.
+    pub effort: Option<String>,
     pub branch: Option<String>,
 }
 
@@ -201,6 +205,7 @@ pub(crate) struct Roots {
     pub codex: PathBuf,
     pub pi: PathBuf,
     pub omp: PathBuf,
+    pub grok: PathBuf,
 }
 
 impl Roots {
@@ -213,6 +218,7 @@ impl Roots {
             codex: env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")).join("sessions"),
             pi: env("PI_CODING_AGENT_SESSION_DIR").unwrap_or_else(|| pi_agent.join("sessions")),
             omp: home.join(".omp").join("agent").join("sessions"),
+            grok: env("GROK_HOME").unwrap_or_else(|| home.join(".grok")).join("sessions"),
         })
     }
 }
@@ -226,6 +232,8 @@ fn scan_all(roots: &Roots, known: &Known) -> Vec<Found> {
     found.extend(pi::scan(&roots.pi, Harness::Pi));
     // Dray's own omp sessions live in its own folder, never here.
     found.extend(pi::scan(&roots.omp, Harness::Omp));
+    // Dray's own grok sessions sit here too, under their Dray ids.
+    found.extend(grok::scan(&roots.grok));
     found.retain(|f| !known.dray.contains(&f.id));
     found.sort_by(|a, b| b.modified.cmp(&a.modified));
     found
@@ -235,6 +243,7 @@ fn convert(found: &Found) -> Result<Converted> {
     match found.harness {
         Harness::ClaudeCode => claude::convert(&found.path),
         Harness::Codex => codex::convert(&found.path),
+        Harness::Grok => grok::convert(&found.path),
         harness => pi::convert(&found.path, harness),
     }
 }
@@ -487,12 +496,13 @@ async fn write_one(
     let cwd = crate::platform::canonicalize(&found.cwd).await?.to_string_lossy().into_owned();
     // Codex names a model by the argument its CLI takes, which only Codex's
     // own list, newer than any table here, can turn into Dray's id.
-    let model = match (found.harness, converted.model.as_deref()) {
+    let (model, effort, fast) = match (found.harness, converted.model.as_deref()) {
         (Harness::Codex, Some(native)) => match crate::harness::codex::models::id_for_arg(native).await {
-            Some(id) => id,
-            None => model_for(found.harness, Some(native)),
+            Some(id) => (id, None, false),
+            None => (model_for(found.harness, Some(native)), None, false),
         },
-        (harness, native) => model_for(harness, native),
+        (Harness::Grok, native) => grok::model_of(native, converted.effort.as_deref()).await,
+        (harness, native) => (model_for(harness, native), None, false),
     };
     // No worktree, even for a session that ran in one: a session's worktree is
     // one Dray made and removes with it, and this one is the reader's, which
@@ -506,9 +516,9 @@ async fn write_one(
         converted.branch.as_deref(),
         converted.first_prompt.as_deref().unwrap_or_default(),
         model,
-        None,
+        effort,
         Default::default(),
-        false,
+        fast,
         None,
     );
     if let Some(title) = converted.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
@@ -522,6 +532,14 @@ async fn write_one(
         // keeps the next import from offering it again.
         Harness::ClaudeCode => item.claude_id = (found.id != *id).then(|| found.id.clone()),
         Harness::Pi | Harness::Omp => item.thread_id = (found.id != *id).then(|| found.id.clone()),
+        // grok resumes by the Dray id. One carried from another machine is
+        // filed under its native id, so its first send has grok fork that
+        // into the Dray id, the way a Dray fork's first send does.
+        Harness::Grok if found.id != *id => {
+            item.thread_id = Some(found.id.clone());
+            item.fork_from = Some(found.id.clone());
+        }
+        Harness::Grok => {}
         _ => item.thread_id = Some(found.id.clone()),
     }
     match found.harness {

@@ -1,0 +1,23 @@
+{
+  "info": {
+    "id": "01a28b02-15b6-76c0-b424-c632e5666fdb",
+    "cwd": "/home/dev/alpha"
+  },
+  "session_summary": "Hello from the stub.",
+  "created_at": "2026-12-18T21:14:59.384342312Z",
+  "updated_at": "2026-12-18T21:15:03.332337784Z",
+  "num_messages": 21,
+  "num_chat_messages": 18,
+  "current_model_id": "grok-4.6",
+  "next_trace_turn": 2,
+  "chat_format_version": 1,
+  "session_kind": "headless",
+  "git_root_dir": "/home/dev/alpha/",
+  "last_active_at": "2026-12-18T21:15:03.327445668Z",
+  "generated_title": "Hello from the stub.",
+  "agent_name": "grok-build-plan",
+  "sandbox_profile": "off",
+  "reasoning_effort": "low",
+  "last_turn_summary": "Hello from the stub.",
+  "last_turn_summary_prompt_id": "0a236cae-8fe3-4caf-a1de-1267278708a2"
+}
