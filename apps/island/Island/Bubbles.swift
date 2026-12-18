@@ -53,7 +53,7 @@ import SwiftUI
     func finished(_ key: SessionKey, _ e: AgentEvent) -> String? {
         guard e.subagent == nil else { return nil }
         switch e.payload {
-        case .userMessage(_, _, _, _, _, let kickoff, _, _, _):
+        case .userMessage(_, _, _, _, _, let kickoff, _, _, _, _):
             // Dray's own prompt (a greeting, a review) is not the reader waiting on an answer.
             kicked[key] = kickoff
             replies[key] = nil

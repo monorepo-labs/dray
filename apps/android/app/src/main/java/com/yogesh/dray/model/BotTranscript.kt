@@ -31,8 +31,11 @@ sealed interface BotItem {
 
     /** `reaction`: the bot's emoji on it, the newest where it reacted twice. */
     data class User(override val id: String, val text: String, val images: List<ImageRef>, val reaction: String?, override val ts: String?, val replyTo: ReplyRef? = null) : BotItem
-    /** `reaction`: the reader's emoji on it. */
-    data class Assistant(override val id: String, val text: String, override val ts: String?, val reaction: String? = null, val sessionId: String? = null) : BotItem
+    /** `reaction`: the reader's emoji on it. `repliedTo`: the bots whose `--ask` it answers, which Dray passes it back to. */
+    data class Assistant(
+        override val id: String, val text: String, override val ts: String?, val reaction: String? = null, val sessionId: String? = null,
+        val repliedTo: List<AskingBot> = emptyList(),
+    ) : BotItem
     /** A failed turn's sentence, or an error the harness raised. */
     data class Notice(override val id: String, val text: String, override val ts: String?) : BotItem
     data class Card(override val id: String, val card: MergeCard, override val ts: String?) : BotItem
@@ -80,6 +83,9 @@ sealed interface BotRow {
     data class Talk(override val id: String, val targets: List<String>, override val ts: String?) : BotRow
 }
 
+/** A bot that asked this one something with `dray bot send --ask`. */
+data class AskingBot(val botId: String, val title: String)
+
 /** The chat's items from one session's events. Task reports carry no row: the bot's reply already says what they held. */
 fun botItems(events: List<AgentEvent>): List<BotItem> {
     val main = events.filter { it.isMain }
@@ -102,10 +108,15 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
     val starts = mutableSetOf<String>()
     val sends = mutableMapOf<String, List<SentTo>>()
     var review = false
+    // Asks this turn will answer, where each landed and the asking chat's session: the server passes the
+    // turn's last reply back unless the bot wrote to the asker itself, by bot or into that chat by id.
+    data class Ask(val bot: AskingBot, val at: Int, val chat: String)
+    val asks = mutableListOf<Ask>()
     for (e in main) {
         when (val p = e.payload) {
             is Payload.UserMessage -> {
                 review = p.kickoff && p.text.startsWith("Review:")
+                if (p.fromBot != null && p.fromAsk) asks += Ask(AskingBot(p.fromBot, p.fromTitle ?: ""), items.size, p.fromId.orEmpty().lowercase())
                 when {
                     p.fromBot != null -> items += BotItem.BotMessage(
                         e.id, p.fromBot, p.fromTitle ?: "", stripSender(p.text, p.fromTitle, p.fromId, bot = true), e.ts,
@@ -126,7 +137,13 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
             is Payload.TurnCompleted -> {
                 // A review ends with its turn: a hand-back's turn logs no prompt (#2239).
                 review = false
-                if (!p.failed) continue
+                val replyAt = items.indexOfLast { it is BotItem.Assistant }
+                val answered = asks.filter { it.at <= replyAt }.map { it.bot }
+                asks.clear()
+                if (!p.failed) {
+                    if (answered.isNotEmpty()) items[replyAt] = (items[replyAt] as BotItem.Assistant).copy(repliedTo = answered)
+                    continue
+                }
                 val said = p.finalText?.trim().orEmpty()
                 // The harness says a failure twice; the red row wins.
                 val last = items.lastOrNull()
@@ -149,8 +166,14 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
                 val botIds = botSentLine.findAll(p.result.text).map { it.groupValues[1].lowercase() }.toMutableList()
                 sends[p.callId].orEmpty().forEachIndexed { i, s ->
                     val key = "${p.callId}:$i"
-                    items += if (s.bot) BotItem.BotSent(key, s.target, botIds.removeFirstOrNull(), e.ts)
-                    else BotItem.Sent(key, s.target, e.ts)
+                    if (s.bot) {
+                        val botId = botIds.removeFirstOrNull()
+                        asks.removeAll { it.bot.botId == botId || it.bot.botId == s.target || it.bot.title.equals(s.target, ignoreCase = true) }
+                        items += BotItem.BotSent(key, s.target, botId, e.ts)
+                    } else {
+                        asks.removeAll { it.chat.startsWith(s.target.lowercase()) }
+                        items += BotItem.Sent(key, s.target, e.ts)
+                    }
                 }
             }
             else -> {}
