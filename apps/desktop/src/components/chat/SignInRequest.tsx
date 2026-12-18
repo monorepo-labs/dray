@@ -164,12 +164,12 @@ export default function SignInRequest({
       <div className="flex flex-col gap-3">
         <div className="flex items-center gap-2 rounded-[16px] bg-(--veil-raised) px-3 py-2">
           {/* Holds the code centred against Copy on the other side. */}
-          <span className="size-7 shrink-0" aria-hidden />
+          <span className="size-8 shrink-0" aria-hidden />
           <button
             type="button"
             aria-label={`Copy ${code}`}
             onClick={() => void copy(code)}
-            className="min-w-0 flex-1 cursor-pointer text-center text-xl leading-7 font-medium tracking-[0.06em] tabular-nums wrap-anywhere"
+            className="min-w-0 flex-1 cursor-pointer text-center text-xl leading-8 font-medium tracking-[0.06em] tabular-nums wrap-anywhere"
           >
             {code}
           </button>
@@ -178,7 +178,7 @@ export default function SignInRequest({
               <Button
                 type="button"
                 variant="secondary"
-                size="icon-sm"
+                size="icon"
                 aria-label="Copy"
                 className="shrink-0"
                 onClick={() => void copy(code)}
