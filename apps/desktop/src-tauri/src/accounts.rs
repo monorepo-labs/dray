@@ -1206,7 +1206,14 @@ pub async fn add_agent_account(
         }
         Harness::Omp => {
             let provider = provider.ok_or("Name the provider first.")?;
-            crate::harness::omp::accounts::set_key(&provider, &key).await.map_err(|err| format!("{err:#}"))
+            crate::harness::omp::accounts::set_key(&provider, &key).await.map_err(|err| format!("{err:#}"))?;
+            // The first key is what makes omp mint its keyring master key, and a
+            // Cloud machine's keyring is gone on its next boot unless carried.
+            #[cfg(target_os = "linux")]
+            if let Ok(home) = crate::store::get_home_app_dir().await {
+                crate::cloud_machine::keep_keyring(&home).await;
+            }
+            Ok(())
         }
         _ => Err(format!("{} cannot take a key here.", harness.label())),
     }
@@ -1915,6 +1922,23 @@ pub fn sign_in_choices(harness: Harness) -> SignInChoices {
                 .filter(|p| p.api_key)
                 .map(|p| ProviderChoice { id: p.id.to_string(), label: p.label.to_string() })
                 .collect(),
+        },
+        // omp names its providers only once one is signed in, so a key is for
+        // one of the usual few, by omp's own ids.
+        Harness::Omp => SignInChoices {
+            options: vec![login("oauth", "Sign in"), AuthOption { needs_key: true, ..login("api_key", "API key") }],
+            providers: [
+                ("anthropic", "Anthropic"),
+                ("openai", "OpenAI"),
+                ("google", "Google"),
+                ("xai", "xAI"),
+                ("openrouter", "OpenRouter"),
+                ("vercel-ai-gateway", "Vercel AI Gateway"),
+                ("zai", "Z.AI"),
+            ]
+            .into_iter()
+            .map(|(id, label)| ProviderChoice { id: id.to_string(), label: label.to_string() })
+            .collect(),
         },
         _ => SignInChoices::default(),
     }

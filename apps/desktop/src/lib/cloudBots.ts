@@ -92,7 +92,7 @@ export const startBotMachine = () =>
 
 /// The sign-ins a cloud machine offers, each the agent's own login: Claude
 /// Code, Codex and GitHub always listed, the other agents added (Add agent).
-export type SignInAgent = "claude" | "codex" | "gh" | "grok" | "fx" | "pi" | "opencode" | "antigravity";
+export type SignInAgent = "claude" | "codex" | "gh" | "grok" | "fx" | "pi" | "omp" | "opencode" | "antigravity";
 
 export const SIGN_IN_AGENTS: { agent: SignInAgent; label: string }[] = [
   { agent: "claude", label: "Claude Code" },
@@ -105,7 +105,7 @@ export const harnessOfSignIn = (agent: SignInAgent): Harness | null =>
   agent === "gh" ? null : agent === "claude" ? "claude_code" : agent;
 
 /// The sign-in an agent is signed in through.
-export const signInOf = (harness: Exclude<BuiltinHarness, "omp">): Exclude<SignInAgent, "gh"> => (harness === "claude_code" ? "claude" : harness);
+export const signInOf = (harness: BuiltinHarness): Exclude<SignInAgent, "gh"> => (harness === "claude_code" ? "claude" : harness);
 
 /// A sign-in's name: its agent's own, as the picker has it.
 export const signInLabel = (agent: SignInAgent): string => {
@@ -151,6 +151,7 @@ export async function signedIn(server: ServerId): Promise<SignIns> {
     grok: who("grok"),
     fx: who("fx"),
     pi: who("pi"),
+    omp: who("omp"),
     opencode: who("opencode"),
     antigravity: who("antigravity"),
   };
