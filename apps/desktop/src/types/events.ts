@@ -1410,13 +1410,6 @@ export type Fix = { "kind": "copy", command: string, } | { "kind": "trust_host",
 export type FixAsk = { sessionId: string, pr: number, status: string, at: number, };
 
 /**
- * Whether this machine's own `gh` can reach a repository, which is what
- * cloning it here needs. Never an error: the composer reads each answer as a
- * line under it, and `Unknown` sends anyway, leaving the clone to say why.
- */
-export type RepoAccess = { "kind": "ok" } | { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_access" } | { "kind": "unknown", detail: string, };
-
-/**
  * A repository the signed-in `gh` user can reach.
  */
 export type GithubRepo = { 
@@ -2688,6 +2681,13 @@ taskId?: string,
  */
 need?: string, };
 
+/**
+ * Whether this machine's own `gh` can reach a repository, which is what
+ * cloning it here needs. Never an error: the composer reads each answer as a
+ * line under it, and `Unknown` sends anyway, leaving the clone to say why.
+ */
+export type RepoAccess = { "kind": "ok" } | { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_access" } | { "kind": "unknown", detail: string, };
+
 export type ReviewerState = "requested" | "approved" | "changes_requested" | "commented";
 
 export type Routine = { id: string, botId: string, name: string, prompt: string, schedule: Schedule, check?: string, paused: boolean, created: string, 
@@ -2860,11 +2860,11 @@ transcription: boolean,
 /**
  * An update landed on the server and it restarts onto it once idle.
  */
-restarting: boolean,
+restarting: boolean, 
 /**
  * The server opens a second terminal on it rather than joining the first.
  */
-terminalTabs: boolean,
+terminalTabs: boolean, 
 /**
  * Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
  */
