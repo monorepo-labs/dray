@@ -245,6 +245,10 @@ mod collect {
         pub bot_id: Option<String>,
         #[serde(default)]
         pub state: State,
+        /// The `identity` of the server that last answered holding it: only
+        /// that server may say it lost it. Absent until the first such answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub server: Option<String>,
     }
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -265,9 +269,17 @@ mod collect {
         Ok(store::get_home_app_dir().await?.join("remote-asks.json"))
     }
 
+    async fn try_load() -> anyhow::Result<Vec<Asked>> {
+        store::read_json(&tracked_path().await?).await
+    }
+
+    /// For reading alone: [`edit`] takes [`try_load`], or a failed read is
+    /// saved over every question.
     async fn load() -> Vec<Asked> {
-        let Ok(path) = tracked_path().await else { return Vec::new() };
-        store::read_json(&path).await.unwrap_or_default()
+        try_load().await.unwrap_or_else(|e| {
+            eprintln!("[remote asks err] {e:#}");
+            Vec::new()
+        })
     }
 
     async fn save(list: &[Asked]) -> anyhow::Result<()> {
@@ -277,7 +289,7 @@ mod collect {
     /// Rewrites the list under its lock. Answers what `change` answered.
     async fn edit<T>(change: impl FnOnce(&mut Vec<Asked>) -> T) -> anyhow::Result<T> {
         let _guard = TRACKED.lock().await;
-        let mut list = load().await;
+        let mut list = try_load().await?;
         let out = change(&mut list);
         save(&list).await?;
         Ok(out)
@@ -299,6 +311,7 @@ mod collect {
             session_id: from.session_id.clone(),
             bot_id: from.bot_id.clone(),
             state: State::Waiting,
+            server: None,
         };
         edit(|list| list.push(asked)).await
     }
@@ -320,8 +333,15 @@ mod collect {
         if list.is_empty() {
             return;
         }
+        // Read as no machines, every question reads as sent to one removed.
+        let machines = match machines::try_load().await {
+            Ok(machines) => machines,
+            Err(e) => {
+                eprintln!("[remote asks err] {e:#}");
+                return;
+            }
+        };
         let expired = expire(&list, super::now());
-        let machines = machines::load().await;
         let mut by_machine: HashMap<&str, Vec<&Asked>> = HashMap::new();
         for asked in &list {
             by_machine.entry(&asked.machine).or_default().push(asked);
@@ -398,7 +418,15 @@ mod collect {
     async fn collect_from(saved: &machines::Saved, mine: Vec<&Asked>, app: &Sink) -> Result<(), String> {
         let of = |state: State| -> Vec<String> { mine.iter().filter(|a| a.state == state).map(|a| a.id.clone()).collect() };
         let (asks, ack, undelivered) = (of(State::Waiting), of(State::Delivered), of(State::Undelivered));
-        let collected = ask(saved, &asks, &ack, &undelivered).await?;
+        let (collected, identity) = ask(saved, &asks, &ack, &undelivered).await?;
+        let collected = collected?;
+        let held = asks.iter().any(|id| !collected.gone.contains(id));
+        if !asks.is_empty() && !held && !believed(&mine, identity.as_deref()) {
+            return Err(machines::answered_elsewhere(saved));
+        }
+        if let Some(identity) = identity.filter(|_| held) {
+            vouch(&saved.id, &mine, &identity).await;
+        }
         settle(&ack, &undelivered).await;
 
         let mut told: Vec<String> = Vec::new();
@@ -451,7 +479,7 @@ mod collect {
         // Acked at once rather than next poll. Lost, the next poll acks again;
         // a delivered question is never asked for twice.
         if !told.is_empty() || !unlanded.is_empty() {
-            match ask(saved, &[], &told, &unlanded).await {
+            match ask(saved, &[], &told, &unlanded).await.and_then(|(answer, _)| answer) {
                 Ok(_) => settle(&told, &unlanded).await,
                 Err(e) => eprintln!("[remote asks ack err] {}: {e}", saved.name),
             }
@@ -459,12 +487,43 @@ mod collect {
         Ok(())
     }
 
-    async fn ask(saved: &machines::Saved, asks: &[String], ack: &[String], undelivered: &[String]) -> Result<Collected, String> {
+    /// Asks `saved` for its answers. Err where nothing admitted the call;
+    /// else its answer, and the `identity` of the server that gave it.
+    async fn ask(
+        saved: &machines::Saved,
+        asks: &[String],
+        ack: &[String],
+        undelivered: &[String],
+    ) -> Result<(Result<Collected, String>, Option<String>), String> {
         let args = json!({ "asks": asks, "ack": ack, "undelivered": undelivered });
-        let answer = tokio::time::timeout(machines::SWEEP, machines::call(saved, "bot_answers", args))
+        let (answer, met) = tokio::time::timeout(machines::SWEEP, machines::call_answered(saved, "bot_answers", args))
             .await
             .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)))?;
-        serde_json::from_value(answer).map_err(|e| e.to_string())
+        let collected = answer.and_then(|answer| serde_json::from_value(answer).map_err(|e| e.to_string()));
+        Ok((collected, met.identity))
+    }
+
+    /// Whether the server answering as `mine`'s machine may say it lost them.
+    /// Believed from another sandbox's server, every question was dropped with
+    /// a notice that its answer would never come.
+    fn believed(mine: &[&Asked], identity: Option<&str>) -> bool {
+        machines::same_server(mine.iter().map(|a| a.server.as_deref()), identity)
+    }
+
+    /// Notes `identity` as the server holding every question sent to
+    /// `machine`, once it answered holding one.
+    async fn vouch(machine: &str, mine: &[&Asked], identity: &str) {
+        if mine.iter().all(|a| a.server.as_deref() == Some(identity)) {
+            return;
+        }
+        let noted = edit(|list| {
+            for asked in list.iter_mut().filter(|a| a.machine == machine) {
+                asked.server = Some(identity.to_string());
+            }
+        });
+        if let Err(e) = noted.await {
+            eprintln!("[remote asks err] {e:#}");
+        }
     }
 
     /// Moves question `id` from `from` to `to` on disk. False where it was
@@ -536,7 +595,26 @@ mod collect {
                 session_id: "s".into(),
                 bot_id: None,
                 state,
+                server: None,
             }
+        }
+
+        /// A sandbox's old address reaching another sandbox, whose server never
+        /// held the questions: it must not drop them with a "lost" notice. Only
+        /// one that held them, or any before one has, or one too old to say.
+        #[test]
+        fn only_the_server_that_held_a_question_may_say_it_lost_it() {
+            let held = Asked { server: Some("box-b".into()), ..asked("1", State::Waiting) };
+            let fresh = asked("2", State::Waiting);
+            assert!(believed(&[&held, &fresh], Some("box-b")));
+            assert!(!believed(&[&held, &fresh], Some("box-c")));
+            assert!(believed(&[&fresh], Some("box-c")));
+            assert!(believed(&[&held], None));
+            // Written by an older build, the question reads back with no server.
+            let mut wire = serde_json::to_value(asked("1", State::Waiting)).unwrap();
+            assert!(wire.get("server").is_none());
+            wire.as_object_mut().unwrap().remove("state");
+            assert_eq!(serde_json::from_value::<Asked>(wire).unwrap(), asked("1", State::Waiting));
         }
 
         /// Only a question still waiting can time out: a delivered one has
