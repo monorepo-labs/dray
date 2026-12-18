@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Close = { server: string; resolve: () => void; reject: () => void };
+type Close = { server: string; sessionId: string; resolve: () => void; reject: () => void };
 const closes: Close[] = [];
 let reconnect: ((server: string) => void) | null = null;
 
 vi.mock("@/lib/transport", () => ({
-  invoke: (cmd: string, _args: unknown, server: string) => {
+  invoke: (cmd: string, args: { sessionId: string }, server: string) => {
     if (cmd !== "terminal_close") return Promise.resolve(null);
-    return new Promise<void>((resolve, reject) => closes.push({ server, resolve, reject: () => reject(new Error("away")) }));
+    return new Promise<void>((resolve, reject) =>
+      closes.push({ server, sessionId: args.sessionId, resolve, reject: () => reject(new Error("away")) }),
+    );
   },
   listen: async () => () => {},
   serverOfSession: () => "local",
@@ -22,6 +24,7 @@ vi.mock("@/lib/servers", () => ({
   remoteServers: () => [
     { id: "vps", terminalTabs: true },
     { id: "old", terminalTabs: false },
+    { id: "far", terminalTabs: true },
   ],
 }));
 vi.mock("@/lib/tabOrder", () => ({ pushClosedTab: () => {} }));
@@ -113,5 +116,50 @@ describe("numbering a row's terminals", () => {
     expect(tabOf("r", "terminal:home:vps#2")).toEqual({ key: "terminal:home:vps#2", server: "vps", home: true, n: 2 });
     expect(tabOf("r", "terminal")?.n).toBe(1);
     expect(tabOf("r", "files")).toBeNull();
+  });
+});
+
+describe("a bot's task lit in its row", () => {
+  it("opens the task's own terminal on the task's machine", () => {
+    expect(newTerminal("bot1", "far", false, "task1")).toEqual({
+      key: "terminal:task:task1",
+      server: "far",
+      home: false,
+      n: 1,
+      session: "task1",
+    });
+    // Opened from the bot's row, it is the bot chat's own.
+    expect(newTerminal("bot1", "local", false, "bot1")).toEqual({ key: "terminal", server: "local", home: false, n: 1 });
+    // A machine's home stays the row's.
+    expect(newTerminal("bot1", "local", true, "task1").session).toBeUndefined();
+  });
+
+  it("numbers after the task's shells in any row", () => {
+    openTerminal("task2", newTerminal("task2", "far", false), true);
+    expect(newTerminal("bot2", "far", false, "task2").n).toBe(2);
+  });
+
+  it("closes the task's shell, not the bot's", () => {
+    const t = newTerminal("bot3", "far", false, "task3");
+    openTerminal("bot3", t, true);
+    closeTerminal("bot3", t.key);
+    expect(closes.map((c) => [c.server, c.sessionId])).toEqual([["far", "task3"]]);
+  });
+
+  it("leaves the task's shell running when the bot's chat settles", () => {
+    openTerminal("bot4", newTerminal("bot4", "far", false, "task4"), true);
+    closeElsewhere("bot4");
+    expect(closes).toHaveLength(0);
+    expect(newTerminal("bot4", "far", false, "task4").n).toBe(1);
+  });
+
+  it("goes from the bot's row when its task settles", () => {
+    openTerminal("bot5", newTerminal("bot5", "far", false, "task5"), true);
+    closeElsewhere("task5");
+    expect(newTerminal("bot5", "far", false, "task5").n).toBe(1);
+  });
+
+  it("reads its key back to the task", () => {
+    expect(tabOf("bot", "terminal:task:t9#2")).toEqual({ key: "terminal:task:t9#2", server: "local", home: false, n: 2, session: "t9" });
   });
 });
