@@ -516,16 +516,17 @@ too, within seconds.
 ## Asking the user to sign in
 
 ```bash
-dray secret signin GitHub https://github.com/login/device --code 2F14-494A --reason "So gh can open the PR"
-dray secret signin Vercel https://vercel.com/oauth/device?user_code=XKCD-1234 --reason "So vercel can deploy"
-dray secret signin Claude https://claude.ai/oauth/authorize?... --paste --reason "So Claude Code can run here"
+dray secret signin GitHub "https://github.com/login/device" --code 2F14-494A --reason "So gh can open the PR"
+dray secret signin Vercel "https://vercel.com/oauth/device?user_code=XKCD-1234" --reason "So vercel can deploy"
+dray secret signin Claude "https://claude.ai/oauth/authorize?..." --paste --reason "So Claude Code can run here"
 dray secret cancel GITHUB_SIGNIN  # take it back: the login finished another way
 ```
 
 Whenever a login needs the user in a browser, ask this way rather than in chat
 or with a secret card. Start the login yourself (`gh auth login`, `claude
-setup-token`, a CLI's own `login`), then pass the link it prints, and the code
-it shows with `--code`. The card shows the link as Open, the code big with
+setup-token`, a CLI's own `login`), then pass the whole link it prints, in
+quotes, since a `?` or `&` in it breaks the command unquoted, and the code it
+shows with `--code`. The card shows the link as Open, the code big with
 Copy, and Done. Where the page shows a code the user must paste back to the
 login, pass `--paste` instead: the card gets a field and Send in place of Done.
 

@@ -80,7 +80,13 @@ export default function SignInRequest({
   };
 
   // The system browser, never the session's: the agent can drive that one.
-  const open = () => void openUrl(url).catch(console.error);
+  // A client served to a plain browser has no opener plugin, so a new tab.
+  const open = () =>
+    void openUrl(url).catch(() => {
+      const tab = window.open(url, "_blank");
+      if (tab) tab.opener = null;
+      else setError(`Couldn't open ${host}`);
+    });
   const busy = sending !== null;
   const host = hostOf(url);
   const decline = (

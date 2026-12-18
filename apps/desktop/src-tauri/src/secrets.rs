@@ -373,7 +373,7 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
     let chat = store::get_session_index_item(&ask.session_id)
         .await?
         .with_context(|| format!("no session {}", ask.session_id))?;
-    let label = tidy(ask.label);
+    let mut label = tidy(ask.label);
     let sign_in = ask.sign_in.map(|s| SignIn {
         service: s.service.trim().to_string(),
         code: s.code.map(|c| c.trim().to_string()),
@@ -381,6 +381,8 @@ pub async fn request(ask: RequestSecret, app: &Sink) -> Result<Response> {
     });
     if let Some(sign_in) = &sign_in {
         check_sign_in(sign_in, url.as_deref(), names.len())?;
+        // The heading a client that knows no sign-ins draws, code and all.
+        label = Some(sign_in_heading(sign_in));
     }
     let group = (names.len() > 1).then(|| uuid::Uuid::new_v4().to_string());
     let card = Card { label, reason, url, group, sign_in };
@@ -457,6 +459,15 @@ struct Card {
     url: Option<String>,
     group: Option<String>,
     sign_in: Option<SignIn>,
+}
+
+/// "Sign in to GitHub with code 2F14-494A": a sign-in's label, for the
+/// clients that draw it as a secret card and show no code of their own.
+fn sign_in_heading(sign_in: &SignIn) -> String {
+    match &sign_in.code {
+        Some(code) => format!("Sign in to {} with code {code}", sign_in.service),
+        None => format!("Sign in to {}", sign_in.service),
+    }
 }
 
 /// The longest device code a card shows: GitHub's is nine characters.
@@ -875,7 +886,9 @@ async fn answer_sign_in_here(item: &store::SessionIndexItem, card: Answered, sin
 /// What a sign-in card's answer comes to: Done, a pasted code with the
 /// one-time file it goes to, or a decline.
 async fn sign_in_answer(name: &str, sign_in: &SignIn, reply: &SecretReply) -> Result<(SecretOutcome, Option<PathBuf>, Option<String>)> {
-    if reply.done && !sign_in.paste {
+    // A client that draws a sign-in as a secret card has no Done, only a
+    // field: anything shared there on a card that takes no code means done.
+    if !sign_in.paste && (reply.done || reply.value.is_some()) {
         return Ok((SecretOutcome::SignedIn, None, None));
     }
     match &reply.value {
@@ -1586,7 +1599,7 @@ fn keep_held_on(held: Vec<HeldDecline>, machines: &std::collections::HashSet<Str
 #[cfg(any(feature = "serve", feature = "desktop"))]
 async fn answer_sign_in_relayed(chat: &str, card: Answered, sink: &Sink) -> Result<(), Fail> {
     let Answered { name, task: Some(task), sign_in: Some(sign_in), reply } = card else { return Ok(()) };
-    let (outcome, value) = if reply.done && !sign_in.paste {
+    let (outcome, value) = if !sign_in.paste && (reply.done || reply.value.is_some()) {
         (SecretOutcome::SignedIn, None)
     } else if let (true, Some(value)) = (sign_in.paste, &reply.value) {
         (SecretOutcome::Saved, Some(checked_value(value, &name, false)?))
@@ -1862,9 +1875,12 @@ mod tests {
         let reply = |done: bool, value: Option<&str>| SecretReply { done, value: value.map(Into::into), ..Default::default() };
         let (outcome, path, _) = sign_in_answer("GITHUB_SIGNIN", &sign_in(Some("C"), false), &reply(true, None)).await.unwrap();
         assert_eq!((outcome, path), (SecretOutcome::SignedIn, None));
-        // A value on a card that takes none is a decline, never a file.
-        let (outcome, path, _) = sign_in_answer("GITHUB_SIGNIN", &sign_in(None, false), &reply(false, Some("x"))).await.unwrap();
-        assert_eq!((outcome, path), (SecretOutcome::Declined, None));
+        // A secret card's Share on a card that takes no code is its Done, never a file.
+        let (outcome, path, _) = sign_in_answer("GITHUB_SIGNIN", &sign_in(None, false), &reply(false, Some("done"))).await.unwrap();
+        assert_eq!((outcome, path), (SecretOutcome::SignedIn, None));
+        let (outcome, _, _) = sign_in_answer("GITHUB_SIGNIN", &sign_in(None, false), &reply(false, None)).await.unwrap();
+        assert_eq!(outcome, SecretOutcome::Declined);
+        assert_eq!(sign_in_heading(&sign_in(Some("2F14-494A"), false)), "Sign in to GitHub with code 2F14-494A");
         let (outcome, _, _) = sign_in_answer("CLAUDE_SIGNIN", &sign_in(None, true), &reply(true, None)).await.unwrap();
         assert_eq!(outcome, SecretOutcome::Declined, "Done on a paste card sends nothing");
     }
