@@ -112,7 +112,7 @@ export default function BotTranscript({
         time={time}
         // Replies in a row sit close, as a messenger stacks them; a new turn
         // after the reader's message keeps the full gap.
-        tight={!time && item.kind === "assistant" && rows[i - 1]?.kind === "assistant"}
+        tight={!time && item.kind === "assistant" && !item.repliedTo && rows[i - 1]?.kind === "assistant"}
         isNew={"event" in item && item.event.id === newFrom}
         bots={bots}
         taskOf={taskOf}
@@ -215,6 +215,10 @@ function sameItem(x: BotRow, y: BotRow): boolean {
     );
   }
   if (x.kind === "user") return y.kind === "user" && x.event === y.event && x.reaction === y.reaction;
+  // A reply learns it answered an ask only once its turn ends.
+  if (x.kind === "assistant") {
+    return y.kind === "assistant" && x.event === y.event && x.repliedTo?.map((b) => b.botId).join() === y.repliedTo?.map((b) => b.botId).join();
+  }
   if ("event" in x) return "event" in y && x.event === y.event;
   if (x.kind === "learned") return y.kind === "learned" && x.key === y.key && x.undone === y.undone;
   return rowKey(x) === rowKey(y);
@@ -276,11 +280,23 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
           onOpenBot={onOpenBot}
         />
       ) : item.kind === "assistant" && item.event.payload.type === "assistant_text" ? (
-        <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
-          <BotBubble className="max-w-full">
-            <AssistantMessage text={item.event.payload.text} />
-          </BotBubble>
-        </Reactable>
+        <>
+          {/* Passed back to the bot that asked, so not said to the reader. */}
+          {item.repliedTo?.map((to) => (
+            <BotLine
+              key={to.botId}
+              verb="Replied to"
+              bot={bots.find((b) => b.id === to.botId)}
+              fallback={{ id: to.botId, title: to.title }}
+              onOpenBot={onOpenBot}
+            />
+          ))}
+          <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
+            <BotBubble className="max-w-full">
+              <AssistantMessage text={item.event.payload.text} />
+            </BotBubble>
+          </Reactable>
+        </>
       ) : (
         <EventRow event={item.event} resultByCallId={NO_RESULTS} onOpenSession={onOpenSession} onOpenBot={onOpenBot} />
       )}
@@ -557,7 +573,7 @@ export function LearnedLine({
 }
 
 /// A message between this bot and another: "Message from" on the side a
-/// relayed message lands, "Messaged" on the bot's own. The name opens the
+/// relayed message lands, "Messaged" or "Replied to" on the bot's own. The name opens the
 /// other bot's chat; one since deleted or renamed draws the name it was sent
 /// under, with nothing to open.
 function BotLine({
