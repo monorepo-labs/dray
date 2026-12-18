@@ -213,7 +213,8 @@ impl Render for Panel {
             .then(|| switcher(&state, island, glass, cx).into_any_element());
         // Room in the window for a bar dropdown, which hangs past the card.
         let dropdown_room = (draft_up && island.draft().menu.is_some()).then(|| div().h(px(MENU_ROOM)).into_any_element());
-        let recording = draft_up && island.draft().listening();
+        // A held key's visit, or a reply read aloud, draws as recording does: the face alone.
+        let recording = draft_up && (island.draft().listening() || island.avatar_only(cx));
         // Expanded records as the orb alone, over whatever is beneath; compact
         // shrinks the card to its orb and clock.
         let bare = recording && island.mode == Mode::Expanded && glass;
@@ -785,7 +786,7 @@ fn placement_menu(state: &Entity<Island>, placement: Placement, mode: Mode) -> i
 fn draft_view(state: &Entity<Island>, island: &Island, cx: &App) -> AnyElement {
     let d = island.draft();
     let top = island.placement == Placement::Top;
-    let listening = d.listening();
+    let listening = d.listening() || island.avatar_only(cx);
     let expanded = island.mode == Mode::Expanded;
     if listening && !expanded {
         return recording_bar(state, island, cx).into_any_element();
@@ -913,10 +914,16 @@ fn draft_view(state: &Entity<Island>, island: &Island, cx: &App) -> AnyElement {
 fn orb_slot(state: &Entity<Island>, island: &Island, cx: &App) -> impl IntoElement {
     const SLOT: f32 = 48.;
     const FULL: f32 = 80.;
-    let recording = island.draft().listening();
-    let shown = if recording { FULL } else { SLOT };
+    let listening = island.draft().listening() && !island.holding;
+    let recording = island.draft().listening() || island.avatar_only(cx);
+    // A held send's turn running: the face waits, smaller, for the reply.
+    let shown = match (recording, island.awaiting()) {
+        (true, true) => FULL * 0.7,
+        (true, false) => FULL,
+        (false, _) => SLOT,
+    };
     let lift = (shown - SLOT) / 2.;
-    let clock = (recording && (island.orb_hovered || island.camera_hovered || island.draw_hint)).then(|| {
+    let clock = (listening && (island.orb_hovered || island.camera_hovered || island.draw_hint)).then(|| {
         div()
             .absolute()
             .top(px(SLOT + 16. - 2. + 8.))
@@ -958,8 +965,9 @@ fn recording_bar(state: &Entity<Island>, island: &Island, cx: &App) -> impl Into
         .px(px(16.))
         .py(px(12.))
         .child(mic(state, island, 24., 24.))
-        .child(clock(island))
-        .child(div().pl(px(4.)).flex().items_center().gap_2().children(tools(state, island, cx)))
+        .when(!island.avatar_only(cx), |d| {
+            d.child(clock(island)).child(div().pl(px(4.)).flex().items_center().gap_2().children(tools(state, island, cx)))
+        })
 }
 
 /// What sits beside the recording's clock: how to draw on the screen, until
@@ -1104,6 +1112,7 @@ fn clock(island: &Island) -> impl IntoElement {
 /// 80pt drawn smaller at rest, as the Mac scales it.
 fn mic(state: &Entity<Island>, island: &Island, shown: f32, shader: f32) -> impl IntoElement {
     let working = island.draft().dictation == Dictation::Transcribing;
+    let speaking = island.speaking();
     let (click, hover) = (state.clone(), state.clone());
     div()
         .id(("mic", shown as usize))
@@ -1111,7 +1120,12 @@ fn mic(state: &Entity<Island>, island: &Island, shown: f32, shader: f32) -> impl
         .size(px(shown))
         .rounded_full()
         .child(orb(state, shown, shader))
-        .when(!working, |d| d.on_click(move |_, _, cx| later(&click, cx, |i, cx| crate::toggle_dictation(i, cx))))
+        // Its own reply being read aloud: a click quiets it.
+        .when(!working, |d| {
+            d.on_click(move |_, _, cx| {
+                later(&click, cx, move |i, cx| if speaking { crate::stop_voice(i, cx) } else { crate::toggle_dictation(i, cx) })
+            })
+        })
         .on_hover(move |on, _, cx| {
             let on = *on;
             hover.update(cx, |island, cx| {
@@ -1131,7 +1145,11 @@ fn orb(state: &Entity<Island>, shown: f32, shader: f32) -> impl IntoElement {
         move |_, window, cx| {
             let pixels = (shown * window.scale_factor()).round().max(1.) as u32;
             let (moving, image) = prep.update(cx, |island, _| {
-                let (dictation, peak) = (island.draft().dictation, island.draft().peak);
+                // A bot reading its reply aloud moves as the voice does.
+                let (dictation, peak) = match island.voice.as_ref().filter(|_| island.speaking()) {
+                    Some(v) => (Dictation::Recording, v.level()),
+                    None => (island.draft().dictation, island.draft().peak),
+                };
                 let bot = island.draft().session().and_then(|id| island.bot(id));
                 let face = bot.map(|b| b.avatar.clone().unwrap_or_else(|| crate::bots::Avatar::seeded(&b.id)));
                 let key = {

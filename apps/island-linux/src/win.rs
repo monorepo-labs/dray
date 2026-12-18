@@ -5,7 +5,7 @@
 //! `x11.rs`, with the same functions.
 
 use crate::prefs::{self, Key};
-use crate::tap::{Kind, Pen, Tap};
+use crate::tap::{Edge, Kind, Pen, Tap};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -30,14 +30,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetMessageW,
+    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
     GetSystemMetrics, GetWindowRect,
     GetWindowLongPtrW, GetWindowThreadProcessId, HC_ACTION, HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA, MSG, SM_CXSCREEN,
     SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_FRAMECHANGED, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindowAsync, SystemParametersInfoW, TranslateMessage,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, GWL_STYLE,
 };
 
@@ -159,7 +159,7 @@ struct Watch {
     eaten: HashSet<u32>,
     /// The reader's key, read off the prefs at each modifier press, never per key typed.
     key: Key,
-    on_tap: Box<dyn Fn()>,
+    on_edge: Box<dyn Fn(Edge)>,
     on_capture: Box<dyn Fn()>,
     on_shift: Box<dyn Fn(bool)>,
 }
@@ -173,11 +173,11 @@ thread_local! {
 /// The done pill's keys, while it is up: who hears them.
 static DONE: Mutex<Option<Box<dyn Fn(DoneKey) + Send>>> = Mutex::new(None);
 
-/// Watches for the reader's modifier tapped alone and calls `on_tap` from the
+/// Watches for the reader's modifier tapped or held alone and calls `on_edge` from the
 /// watch's own thread. Low-level keyboard and mouse hooks, which see every
 /// key and click whoever has focus; a key or a click between down and up
 /// rules the tap out, as on X11.
-pub fn watch_taps(on_tap: impl Fn() + Send + 'static, on_capture: impl Fn() + Send + 'static, on_shift: impl Fn(bool) + Send + 'static) {
+pub fn watch_taps(on_edge: impl Fn(Edge) + Send + 'static, on_capture: impl Fn() + Send + 'static, on_shift: impl Fn(bool) + Send + 'static) {
     std::thread::Builder::new()
         .name("island-taps".into())
         .spawn(move || {
@@ -188,7 +188,7 @@ pub fn watch_taps(on_tap: impl Fn() + Send + 'static, on_capture: impl Fn() + Se
                     down: HashSet::new(),
                     eaten: HashSet::new(),
                     key: prefs::read().key,
-                    on_tap: Box::new(on_tap),
+                    on_edge: Box::new(on_edge),
                     on_capture: Box::new(on_capture),
                     on_shift: Box::new(on_shift),
                 })
@@ -273,10 +273,24 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
             WM_XBUTTONUP => (4, false),
             _ => (0, false),
         };
-        if button != 0 {
+        // A scroll spoils a hold as a click does, pressed and let go at once.
+        if matches!(wparam.0 as u32, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
             WATCH.with(|w| {
                 if let Some(w) = w.borrow_mut().as_mut() {
-                    w.tap.button(button, pressed, Instant::now());
+                    let now = Instant::now();
+                    if let Some(edge) = w.tap.button(5, true, now) {
+                        (w.on_edge)(edge);
+                    }
+                    w.tap.button(5, false, now);
+                }
+            });
+        }
+        if button != 0 {
+            WATCH.with(|w| {
+                if let Some(w) = w.borrow_mut().as_mut()
+                    && let Some(edge) = w.tap.button(button, pressed, Instant::now())
+                {
+                    (w.on_edge)(edge);
                 }
             });
         }
@@ -294,7 +308,9 @@ impl Watch {
                 self.key = prefs::read().key;
             }
             let ours = is_key(vk, Some(self.key));
-            self.tap.press(vk, ours, repeat, now);
+            if let Some(edge) = self.tap.press(vk, ours, repeat, now) {
+                (self.on_edge)(edge);
+            }
             if let Some(armed) = self.pen.press(vk, kind(vk)) {
                 (self.on_shift)(armed);
             }
@@ -309,13 +325,17 @@ impl Watch {
         }
         self.down.remove(&vk);
         let ours = is_key(vk, Some(self.key));
-        let tapped = self.tap.release(vk, ours, now);
+        let edge = self.tap.release(vk, ours, now);
+        if let Some(edge) = edge {
+            (self.on_edge)(edge);
+        }
+        // A hold to talk ends as a tap does: alone, so it needs the same mask.
+        let tapped = edge == Some(Edge::Tap) || (edge == Some(Edge::Held) && prefs::lab("hold"));
         if let Some(armed) = self.pen.release(vk) {
             (self.on_shift)(armed);
         }
         let eaten = self.eaten.remove(&vk);
         if tapped {
-            (self.on_tap)();
             // Alt and Win mean something tapped alone: Start, a menu bar. The
             // release is held back and sent again behind the mask, so Windows
             // reads a chord and does nothing. Sent from here it would land
@@ -473,6 +493,14 @@ pub fn pass_mouse(window: Wid, through: bool) {
             }
         }
     }
+}
+
+/// The pointer on the screen, in device pixels: the bubbles take the mouse
+/// only while it is over one.
+pub fn pointer() -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some((at.x, at.y))
 }
 
 /// Takes a window of ours off the screen for a moment, as a read of the
