@@ -406,6 +406,7 @@ export function rendersRow(item: WorkItem): boolean {
   if (payload.type === "reasoning") return !payload.encrypted && payload.text.trim() !== "";
   if (payload.type === "secret_answered") return drawsSecretAnswer(payload.outcome);
   if (payload.type === "secret_requested") return !!payload.bot;
+  if (payload.type === "context_compacted") return !payload.aborted;
   return RENDERS.has(payload.type);
 }
 

@@ -340,13 +340,8 @@ impl Mapper {
         // compaction that *landed* has just replaced, so it must not
         // close the turn as an occupancy reading.
         //
-        // Only where one landed, and the difference is the ring going
-        // blank: an aborted compaction still publishes
-        // `context_compacted`, whose `post_tokens` is `None`, and the
-        // reader settles `used` on the newest event carrying a figure
-        // — so a turn withholding its window leaves that `None` as the
-        // answer and the gauge draws nothing. Nothing left the window
-        // in that case anyway, so the held total is still the truth.
+        // Only where one landed: after an aborted one nothing left the
+        // window, so the held total is still the truth.
         self.compacted_since_usage = saved.is_some();
 
         vec![self.event(AgentEventPayload::ContextCompacted {
@@ -356,6 +351,7 @@ impl Mapper {
             // pi times no compaction. Absent rather than zero, which the
             // UI would draw as one that took no time at all.
             duration_ms: None,
+            aborted,
         })]
     }
 
@@ -1123,12 +1119,7 @@ mod tests {
     }
 
     /// A compaction that *aborted* changed nothing, so the turn closing after
-    /// one keeps its reading.
-    ///
-    /// Withholding it there does not leave the ring on its last figure — it
-    /// blanks it. `context_compacted` still lands, carrying no count, and the
-    /// reader settles `used` on the newest event that carries one either way,
-    /// so an absent window on the turn above it makes that `None` the answer.
+    /// one keeps its reading, and its `context_compacted` is marked so.
     #[test]
     fn an_aborted_compaction_leaves_the_reading_alone() {
         let mut mapper = Mapper::new(
@@ -1144,10 +1135,14 @@ mod tests {
                 "usage":{"input":180000,"output":16,"cacheRead":0,"cacheWrite":0,
                          "reasoning":0,"totalTokens":180016}}}"#,
         );
-        feed(
+        let ended = feed(
             &mut mapper,
             r#"{"type":"compaction_end","reason":"threshold","aborted":true,
                 "errorMessage":"Nothing to compact (session too small)"}"#,
+        );
+        assert!(
+            matches!(&ended[..], [e] if matches!(e.payload, AgentEventPayload::ContextCompacted { aborted: true, .. })),
+            "closes the indicator, marked so no Compacted row draws: {ended:?}"
         );
         let settled = feed(&mut mapper, r#"{"type":"agent_settled"}"#);
 
@@ -1364,6 +1359,7 @@ mod tests {
                 pre_tokens: Some(120000),
                 post_tokens: Some(18000),
                 duration_ms: None,
+                aborted: false,
             } if reason == "threshold"
         ));
     }

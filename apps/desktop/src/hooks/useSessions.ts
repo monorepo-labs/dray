@@ -4311,8 +4311,8 @@ const contextUsage: { used: number; max: number } | null = (() => {
     if (p.type === "context_compacted") {
       // Settles `used` whether or not it carried a count. Everything before it
       // left the window, so an earlier turn's figure isn't a fallback here —
-      // it's the wrong answer, and a high one.
-      if (!usedSettled) {
+      // it's the wrong answer, and a high one. An aborted one left nothing.
+      if (!usedSettled && !p.aborted) {
         used = p.postTokens;
         usedSettled = true;
       }

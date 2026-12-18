@@ -1193,3 +1193,12 @@ describe("segmentMedia", () => {
     expect(hidden.map((m) => ("video" in m ? m.video : m.image.path))).toEqual([unnamed, "/shots/tool.png"]);
   });
 });
+
+describe("a compaction", () => {
+  const compacted = (aborted?: boolean) =>
+    event(0, { type: "context_compacted", trigger: "manual", preTokens: null, postTokens: null, durationMs: null, aborted });
+
+  it("draws a row when it landed and none when it stopped short", () => {
+    expect([rendersRow(compacted()), rendersRow(compacted(true))]).toEqual([true, false]);
+  });
+});
