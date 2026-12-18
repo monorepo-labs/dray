@@ -38,6 +38,25 @@ const QUESTIONS: Question[] = [
   },
 ];
 
+/// omp's plan approval as an added ACP agent asks it: one closed choice, the
+/// question and the plan's head in one text, no box for a typed answer.
+const PLAN: Question[] = [
+  {
+    question:
+      'Approve plan "add-hello-txt" and start implementation?\n\n# Add hello.txt\n\n**Context:** Add a file `hello.txt` containing \'hi\' to the current folder `/home/user/acp-test/proj`.\n\n**Approach:** Write `hello.txt` with content `hi`.',
+    header: null,
+    multiSelect: false,
+    freeText: false,
+    options: [
+      { label: "Approve and execute", description: null, preview: null },
+      { label: "Refine plan", description: null, preview: null },
+    ],
+  },
+];
+
+/// `?case=plan` draws the plan approval instead.
+const CASE = new URLSearchParams(location.search).get("case") === "plan" ? PLAN : QUESTIONS;
+
 function Demo() {
   const [shown, setShown] = useState(true);
   const [answer, setAnswer] = useState<string | null>(null);
@@ -66,7 +85,7 @@ function Demo() {
       {shown && (
         <QuestionRequest
           requestId={REQUEST}
-          questions={QUESTIONS}
+          questions={CASE}
           onAnswer={(answers) => setAnswer(JSON.stringify(answers))}
         />
       )}

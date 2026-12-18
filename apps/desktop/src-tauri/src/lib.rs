@@ -909,7 +909,9 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
         // Published with a session's first prompt, so borrowed from the last
         // folder that published until this one has.
         Harness::Antigravity => harness::antigravity::commands::list_commands(cwd).await?,
-        Harness::Acp(_) | Harness::Other(_) => Vec::new(),
+        // The wire's list once a session opens, probed for a folder with none.
+        Harness::Acp(id) => harness::acp_agent::commands::list_commands(id, cwd).await?,
+        Harness::Other(_) => Vec::new(),
     })
 }
 
