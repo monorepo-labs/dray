@@ -933,10 +933,12 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
-  // A terminal in the task's own folder on its own machine. Its row also
-  // opens one at home on any other machine this desktop reaches, which the
-  // task's own machine may not, and, in a bot's row, one for each task tab
-  // open there, whichever tab is in front.
+  // A terminal in the row's own folder on its own machine. Its row also
+  // opens one at home on any other machine this desktop reaches, which that
+  // machine may not, and, in a bot's row, one for each task tab open there.
+  // In a bot's row the Default stays the bot's whichever tab is in front, by
+  // design (#2291): a menu that changed with the front tab read as opening
+  // the wrong shell, so each task has its own entry instead.
   const elsewhere = machines.filter((m) => m !== rowServer);
   const taskTerminals = tasks?.items ?? [];
   const terminalItem = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
