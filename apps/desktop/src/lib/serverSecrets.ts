@@ -3,7 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { wakeIfAsleep } from "@/lib/boat";
 import { IS_MAC } from "@/lib/platform";
 import { serverName, useServers } from "@/lib/servers";
-import { useVault } from "@/lib/serverVault";
+import { useLockedVaults, useVault } from "@/lib/serverVault";
 import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 
 /// The names each connected machine has saved, never a value, so a card on
@@ -51,18 +51,6 @@ function listenOnce() {
   void listen("vault_changed", ({ server }) => void read(server));
 }
 
-/// Another connected machine with `name` saved, this one first, or null.
-/// `here` is the card's own machine, which the card already offers.
-export function useSavedElsewhere(name: string, here: ServerId): ServerId | null {
-  return useElsewhere(here)(name);
-}
-
-/// [`useSavedElsewhere`] for a card with a row per name: one lookup, asked per name.
-export function useElsewhere(here: ServerId): (name: string) => ServerId | null {
-  const holders = useHolders(here);
-  return (name) => holders(name)[0] ?? null;
-}
-
 /// Every other connected machine with `name` saved, this one first: Use from's menu.
 export function useHolders(here: ServerId): (name: string) => ServerId[] {
   listenOnce();
@@ -85,7 +73,10 @@ export function useHolders(here: ServerId): (name: string) => ServerId[] {
     },
     () => snapshot,
   );
-  return (name) => (takes ? machines.filter((m) => known.get(m)?.includes(name)) : []);
+  // A locked vault can't seal, so it comes last and is never the one offered.
+  const locked = useLockedVaults(machines);
+  return (name) =>
+    takes ? machines.filter((m) => known.get(m)?.includes(name)).sort((a, b) => Number(locked(a)) - Number(locked(b))) : [];
 }
 
 /// Seals `name`, saved on `from`, to the key the card `requestId` mints on

@@ -1963,7 +1963,8 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, passphr
             set_always(&h.used, true).await?;
         }
     }
-    let saved_here = handed.iter().any(|h| h.kept && h.outcome == SecretOutcome::Saved);
+    // Settings › Vault lists what is saved here and which are Auto.
+    let changed = handed.iter().any(|h| (h.kept && h.outcome == SecretOutcome::Saved) || h.always);
     let ids: Vec<String> = handed.iter().map(|h| h.request_id.clone()).collect();
     for h in handed {
         let payload = AgentEventPayload::SecretAnswered {
@@ -1980,7 +1981,7 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, passphr
         };
         manager().log_event(&session_id, item.harness, payload, &sink).await?;
     }
-    if saved_here {
+    if changed {
         sink.emit(SECRETS_CHANGED, ()).ok();
     }
     open.retain(|e| !(e.session_id == session_id && card_of(e).is_some_and(|(id, _)| ids.iter().any(|c| c == id))));

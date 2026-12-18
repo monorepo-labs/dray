@@ -29,7 +29,7 @@ import { useSecretParties } from "@/hooks/useSecretParties";
 import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
-import { passphraseProblem, resetVault, useVault } from "@/lib/serverVault";
+import { passphraseProblem, resetVault, useLockedVaults, useVault } from "@/lib/serverVault";
 import { machineLabel, sealFrom, useHolders } from "@/lib/serverSecrets";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { answerSecretCard } from "@/lib/heldAnswers";
@@ -95,7 +95,10 @@ export default function SecretRequest({
   // sealed there to the machine that asked — a relayed task's own machine.
   const holders = useHolders(server)(name);
   const [source, setSource] = useState<ServerId | null>(null);
-  const elsewhere = closest ? null : (holders.find((h) => h === source) ?? holders[0] ?? null);
+  const lockedVault = useLockedVaults(holders);
+  // Only an open vault can seal: with every holder locked, the card asks for a paste.
+  const unlocked = holders.filter((h) => !lockedVault(h));
+  const elsewhere = closest ? null : (unlocked.find((h) => h === source) ?? unlocked[0] ?? null);
   const [chosePaste, setChosePaste] = useState(false);
   const fromElsewhere = elsewhere !== null && !chosePaste;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
@@ -798,9 +801,10 @@ export function SecretGroupRequest({
   // A row saved nowhere here but on another machine the app reaches offers
   // that one, sealed there to the machine that asked.
   const holdersOf = useHolders(serverOfSession(sessionId));
+  const lockedVault = useLockedVaults(asks.flatMap((a) => holdersOf(a.name)));
   const offeredOf = (ask: SecretRequestedPayload): ServerId | null => {
     if (ask.closest) return null;
-    const holders = holdersOf(ask.name);
+    const holders = holdersOf(ask.name).filter((h) => !lockedVault(h));
     return holders.find((h) => h === fieldOf(ask).source) ?? holders[0] ?? null;
   };
   const fromOf = (ask: SecretRequestedPayload): ServerId | null => (!fieldOf(ask).chosePaste ? offeredOf(ask) : null);
