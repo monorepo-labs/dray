@@ -124,14 +124,15 @@ pub(super) fn convert(export: &Value) -> Result<Converted> {
     let mut t = Transcript::default();
     // The session's own pick, which the newest reply overrides.
     let mut model = info.get("model");
+    let mut children = Children::default();
     for message in messages {
         let at = message.pointer("/time/created").and_then(Value::as_u64);
         match message.get("type").and_then(Value::as_str) {
+            // A child's report is a `synthetic` message naming the child: its
+            // spawning call's answer, never a prompt. Other synthetic text is
+            // OpenCode's own.
+            Some("synthetic") => children.report(&mut t, message),
             Some("user") => {
-                // A child's report arrives as a user message with a `source`.
-                if message.pointer("/metadata/source").is_some() {
-                    continue;
-                }
                 let text = message.get("text").and_then(Value::as_str).unwrap_or_default().trim();
                 if !text.is_empty() {
                     t.prompt(ts(at), text.to_string());
@@ -145,7 +146,7 @@ pub(super) fn convert(export: &Value) -> Result<Converted> {
                     match part.get("type").and_then(Value::as_str) {
                         Some("text") => t.text(at, text()),
                         Some("reasoning") => t.reasoning(at, text()),
-                        Some("tool") => tool(&mut t, at, part),
+                        Some("tool") => tool(&mut t, at, part, &mut children),
                         _ => {}
                     }
                 }
@@ -158,6 +159,7 @@ pub(super) fn convert(export: &Value) -> Result<Converted> {
             _ => {}
         }
     }
+    children.answer(&mut t);
     let mut out = t.finish();
     out.title = info
         .get("title")
@@ -174,9 +176,52 @@ pub(super) fn convert(export: &Value) -> Result<Converted> {
     Ok(out)
 }
 
+/// OpenCode 2's `subagent` answers at once that its child runs in the
+/// background; the child's report comes later, as a message of its own, and
+/// is what the row answers with, as it does live.
+#[derive(Default)]
+struct Children {
+    /// Child session id → the spawning call, its timestamp and the note it
+    /// answered, in spawn order.
+    running: Vec<(String, String, Option<String>, String)>,
+}
+
+impl Children {
+    fn spawned(&mut self, child: String, call_id: String, at: Option<String>, note: String) {
+        self.running.push((child, call_id, at, note));
+    }
+
+    /// Answers the spawning call with the report, where it lands. A child
+    /// reports again after each later round of work; the first closes the row.
+    fn report(&mut self, t: &mut Transcript, message: &Value) {
+        let Some(child) = message.pointer("/metadata/childID").and_then(Value::as_str) else { return };
+        let Some(at) = self.running.iter().position(|(id, ..)| id == child) else { return };
+        let (_, call_id, _, _) = self.running.remove(at);
+        let landed = message.pointer("/time/created").and_then(Value::as_u64);
+        let text = unwrapped(message.get("text").and_then(Value::as_str).unwrap_or_default());
+        let failed = matches!(message.pointer("/metadata/state").and_then(Value::as_str), Some("failed" | "error"));
+        t.result(ts(landed), call_id, text, failed, None);
+    }
+
+    /// A child that never reported leaves its call the note it answered.
+    fn answer(self, t: &mut Transcript) {
+        for (_, call_id, at, note) in self.running {
+            t.result(at, call_id, note, false, None);
+        }
+    }
+}
+
+/// A child's report without its `<background-result …>` wrapper.
+fn unwrapped(text: &str) -> String {
+    let text = text.trim();
+    let Some(rest) = text.strip_prefix("<background-result") else { return text.to_string() };
+    let body = rest.split_once('>').map_or(rest, |(_, body)| body);
+    body.trim_end().strip_suffix("</background-result>").unwrap_or(body).trim().to_string()
+}
+
 /// One stored call and its answer, named and spelled as the live mapper draws
 /// them.
-fn tool(t: &mut Transcript, at: Option<String>, part: &Value) {
+fn tool(t: &mut Transcript, at: Option<String>, part: &Value, children: &mut Children) {
     let call_id = part.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     let name = part.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
     let state = part.get("state").unwrap_or(&Value::Null);
@@ -203,6 +248,15 @@ fn tool(t: &mut Transcript, at: Option<String>, part: &Value) {
         _ => text,
     };
     let metadata = state.get("metadata");
+    let background = metadata
+        .filter(|m| m.get("status").and_then(Value::as_str) == Some("running"))
+        .and_then(|m| m.get("sessionID"))
+        .and_then(Value::as_str)
+        .filter(|_| tool_type == crate::events::ToolType::SubagentSpawn);
+    if let Some(child) = background {
+        children.spawned(child.to_string(), call_id, done, text);
+        return;
+    }
     let exit = metadata.and_then(|m| m.get("exit")).and_then(Value::as_i64).map(|c| c as i32);
     if exit.is_some() {
         t.command_result(done.clone(), call_id.clone(), text, exit);

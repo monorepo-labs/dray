@@ -6,6 +6,7 @@ const CODEX: &str = include_str!("fixtures/codex.jsonl");
 const PI: &str = include_str!("fixtures/pi.jsonl");
 const OMP: &str = include_str!("fixtures/omp.jsonl");
 const OPENCODE: &str = include_str!("fixtures/opencode.json");
+const OPENCODE_SUBAGENT: &str = include_str!("fixtures/opencode_subagent.json");
 
 /// A folder of its own under the temp dir, removed on drop.
 struct Scratch(PathBuf);
@@ -328,7 +329,7 @@ fn an_opencode_childs_report_is_no_prompt_and_a_failed_turn_says_why() {
             {"type": "idle", "outcome": "failed", "error": {"message": "Model unavailable: openai/gpt-5-nano"}},
             {"type": "user", "text": "again"},
             {"type": "assistant", "content": [{"type": "text", "text": "hi"}]},
-            {"type": "user", "text": "<background-result kind=\"subagent\">done</background-result>", "metadata": {"source": "subagent"}},
+            {"type": "synthetic", "text": "<background-result kind=\"subagent\">done</background-result>", "metadata": {"source": "subagent"}},
             {"type": "idle", "outcome": "succeeded"},
         ],
     });
@@ -362,4 +363,19 @@ fn opencodes_list_offers_only_root_sessions_that_ran() {
     assert!(opencode::found(&row(serde_json::json!({"parentID": "ses_p"}))).is_none(), "a child resumes through its parent");
     assert!(opencode::found(&row(serde_json::json!({"time": {"updated": 2, "archived": 3}}))).is_none());
     assert!(opencode::found(&row(serde_json::json!({"time": {"updated": 2}, "tokens": {"input": 0, "output": 0}}))).is_none(), "never prompted");
+}
+
+#[test]
+fn an_opencode_subagent_call_answers_with_its_childs_report() {
+    let c = opencode::convert(&serde_json::from_str(OPENCODE_SUBAGENT).unwrap()).unwrap();
+    assert_eq!(kinds(&c).iter().filter(|k| **k == "user").count(), 1, "the report is no prompt");
+    assert_eq!(calls(&c).iter().map(|(n, t, _)| (n.as_str(), *t)).collect::<Vec<_>>(), [("subagent", ToolType::SubagentSpawn)]);
+    assert_answered(&c);
+    let answer = c.events.iter().find_map(|(_, p)| match p {
+        P::ToolCallCompleted { result, .. } => Some(result.text.clone()),
+        _ => None,
+    });
+    let answer = answer.unwrap();
+    assert!(answer.starts_with("The current working directory is essentially empty"), "{answer}");
+    assert!(!answer.contains("background-result") && !answer.contains("working in the background"));
 }

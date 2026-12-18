@@ -127,7 +127,8 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
     let picked = pick(projects, roots.clone(), known_for(onto).await?).await?;
     let mut manifest = Manifest { format: FORMAT, projects: Vec::new(), sessions: Vec::new() };
     let mut files: Vec<(String, PathBuf)> = Vec::new();
-    let exports = std::env::temp_dir().join(format!("dray-import-out-{}", uuid::Uuid::now_v7().simple()));
+    let exports = pack_dir("exports").await?.join(uuid::Uuid::now_v7().simple().to_string());
+    private_dir(&exports)?;
     for (project, found) in picked {
         if !manifest.projects.iter().any(|p| p.path == project) {
             let remote = origin(Path::new(&project)).await;
@@ -244,8 +245,9 @@ pub async fn import_receive(token: String, offset: u64, data: String) -> Result<
 pub async fn import_unpack(token: String, sink: crate::sink::Sink) -> Result<super::ImportResult, Fail> {
     let _importing = IMPORTING.lock().await;
     let pack = pack_dir("in").await?.join(pack_name(&token)?);
-    let staging = std::env::temp_dir().join(format!("dray-import-{token}"));
+    let staging = pack_dir("staging").await?.join(&token);
     let _ = std::fs::remove_dir_all(&staging);
+    private_dir(&staging)?;
     let unpacked = {
         let (pack, staging) = (pack.clone(), staging.clone());
         tokio::task::spawn_blocking(move || -> Result<Manifest> {
@@ -386,8 +388,32 @@ async fn take_in(s: &PackedSession, index: usize, staging: &Path, cwd: &str) -> 
         bail!("OpenCode already holds {}", s.id);
     }
     let export = staging.join(index.to_string()).join(rel);
+    // Paths into the old checkout read as the new one, for Dray's rows and
+    // for the agent reading its history once it resumes.
+    if s.cwd != cwd {
+        let mut body: Value = serde_json::from_slice(&std::fs::read(&export)?).context("OpenCode's export is not JSON")?;
+        rebase(&mut body, &s.cwd, cwd);
+        std::fs::write(&export, serde_json::to_vec(&body)?)?;
+    }
     opencode::take_in(&export, cwd).await?;
     Ok(export)
+}
+
+/// Every string in `value` naming `from` or a path under it names `to` instead.
+fn rebase(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) => {
+            let under = format!("{}/", from.trim_end_matches('/'));
+            if text == from {
+                *text = to.to_string();
+            } else if text.contains(&under) {
+                *text = text.replace(&under, &format!("{}/", to.trim_end_matches('/')));
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| rebase(v, from, to)),
+        Value::Object(map) => map.values_mut().for_each(|v| rebase(v, from, to)),
+        _ => {}
+    }
 }
 
 /// `body` with every line's `cwd` (and Codex's `payload.cwd`) that read `from`
@@ -445,8 +471,26 @@ fn write_pack(manifest: &Manifest, files: Vec<(String, PathBuf)>, path: &Path) -
     Ok(())
 }
 
+/// A folder only this user can read: what it holds is transcripts, prompts
+/// and tool output, and a temp folder's default mode lets anyone in.
+fn private_dir(dir: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).with_context(|| format!("could not make {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 async fn pack_dir(side: &str) -> Result<PathBuf> {
-    let dir = crate::store::get_home_app_dir().await?.join("import").join(side);
+    let import = crate::store::get_home_app_dir().await?.join("import");
+    private_dir(&import)?;
+    let dir = import.join(side);
     tokio::fs::create_dir_all(&dir).await?;
     Ok(dir)
 }
@@ -508,6 +552,20 @@ mod tests {
         assert_eq!(landing(&p, &attached).as_deref(), Some("/srv/code/pn"));
         assert_eq!(landing(&p, &attached[..1]).as_deref(), Some("/srv/pennant"));
         assert_eq!(landing(&p, &[]), None);
+    }
+
+    #[test]
+    fn an_export_names_its_new_checkout_and_leaves_lookalikes_alone() {
+        let mut body = serde_json::json!({
+            "info": {"location": {"directory": "/a/p"}},
+            "messages": [{"content": [{"state": {"input": {"path": "/a/p/notes.txt"}, "content": [{"text": "Read file /a/p/notes.txt"}]}}]},
+                         {"text": "see /a/pp/x and /a/p"}],
+        });
+        rebase(&mut body, "/a/p", "/b/q");
+        assert_eq!(body["info"]["location"]["directory"], "/b/q");
+        assert_eq!(body["messages"][0]["content"][0]["state"]["input"]["path"], "/b/q/notes.txt");
+        assert_eq!(body["messages"][0]["content"][0]["state"]["content"][0]["text"], "Read file /b/q/notes.txt");
+        assert_eq!(body["messages"][1]["text"], "see /a/pp/x and /a/p", "only a path under the folder moves inside text");
     }
 
     #[test]
