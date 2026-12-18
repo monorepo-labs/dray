@@ -25,10 +25,10 @@ const SANDBOXES = { label: "Open Sandboxes settings", target: "settings/sandboxe
 export const NEXT_RELEASE: Highlight[] = [
   // Any ACP agent, from the registry or a command (#2249).
   card(
-    "Run 40+ agents that speak ACP, even your own",
+    "Run any agent that speaks ACP, even your own",
     "Add one from the ACP registry or as your own command, like omp, and give it tasks like any other agent.",
-    drawn("acp-agents"),
-    "Amp, Gemini CLI and goose from the ACP registry, and omp added as a command, picked",
+    site("acp-agent-logos"),
+    "The logos of the 44 ACP agents Dray runs, from Amp, Cursor and Gemini CLI to OpenCode, Grok Build and fx",
     { label: "Open Agents settings", target: "settings/accounts" },
   ),
   // Sandbox plugins, Cubicle first (#2248).
@@ -54,13 +54,5 @@ export const NEXT_RELEASE: Highlight[] = [
     drawn("island-labs"),
     "A bot's face with its replies beside it in blue message bubbles, and Hold to talk and Read aloud under them",
     { label: "Open Labs settings", target: "settings/labs" },
-  ),
-  // Added ACP agents: slash commands, fork, steering, questions (#2295).
-  card(
-    "ACP agents you add now work like the built-in ones",
-    "Slash commands, forks, messages mid-turn and question cards, wherever the agent offers them.",
-    site("acp-agent-logos"),
-    "The logos of the 44 ACP agents Dray runs, from Amp, Cursor and Gemini CLI to OpenCode, Grok Build and fx",
-    { label: "Open Agents settings", target: "settings/accounts" },
   ),
 ];
