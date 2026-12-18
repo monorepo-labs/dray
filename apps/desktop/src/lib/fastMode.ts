@@ -20,6 +20,7 @@ export const FAST_MODE_BY_HARNESS: Record<Harness, FastModeSupport> = {
   codex: "in-place",
   fx: "in-place",
   pi: "none",
+  omp: "none",
   // grok's fast tier is a **model id** (`grok-4.7-build-fast`) rather than a
   // flag, so the switch is a model switch — which grok takes on a running
   // child. The twin is hidden from the picker, or the same model would be

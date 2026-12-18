@@ -334,6 +334,7 @@ export default function EventRow({
     // it is: work the harness did on the conversation, reported after the fact.
     // No caret; there is nothing underneath to open.
     case "context_compacted": {
+      if (payload.aborted) return null;
       const saved =
         payload.preTokens != null && payload.postTokens != null
           ? payload.preTokens - payload.postTokens

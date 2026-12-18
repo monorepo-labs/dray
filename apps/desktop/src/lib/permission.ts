@@ -30,6 +30,10 @@ import type { ServerId } from "@/lib/transport";
 const HONOURED: Partial<Record<Harness, ApprovalPolicy[]>> = {
   codex: ["bypassPermissions", "manual", "auto"],
   pi: [],
+  // omp's own `--approval-mode`, fixed at spawn: `always-ask` for Ask, `write`
+  // for Auto, `yolo` for Bypass, and Plan a read-only tool allowlist. `dontAsk`
+  // falls to Bypass below, which omp.rs runs it as.
+  omp: ["manual", "auto", "plan", "bypassPermissions"],
   fx: ["manual", "auto", "bypassPermissions"],
   // Three, and `plan` is the one missing: grok has a plan *mode* of its own
   // that it enters by asking (`_x.ai/exit_plan_mode` raises the card), which is

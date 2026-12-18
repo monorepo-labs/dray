@@ -62,6 +62,7 @@ pub fn compacts(harness: Harness) -> bool {
         Harness::ClaudeCode
             | Harness::Codex
             | Harness::Pi
+            | Harness::Omp
             | Harness::Grok
             | Harness::OpenCode
             | Harness::Fx
@@ -251,7 +252,7 @@ mod tests {
     }
 
     fn compacted(post: u64) -> AgentEventPayload {
-        AgentEventPayload::ContextCompacted { trigger: Some("manual".into()), pre_tokens: None, post_tokens: Some(post), duration_ms: None }
+        AgentEventPayload::ContextCompacted { trigger: Some("manual".into()), pre_tokens: None, post_tokens: Some(post), duration_ms: None, aborted: false }
     }
 
     fn at(ts: &str) -> chrono::DateTime<chrono::Utc> {

@@ -1,0 +1,284 @@
+{
+ "id": "m1",
+ "type": "response",
+ "command": "get_available_models",
+ "success": true,
+ "data": {
+  "models": [
+   {
+    "id": "alibaba/qwen-3-14b",
+    "api": "anthropic-messages",
+    "baseUrl": "https://ai-gateway.vercel.sh",
+    "provider": "vercel-ai-gateway",
+    "supportsComputerUse": false,
+    "contextWindow": 40960,
+    "cost": {
+     "input": 0.12,
+     "output": 0.24,
+     "cacheRead": 0,
+     "cacheWrite": 0
+    },
+    "identity": {
+     "class": "qwen",
+     "revision": "3.0.0"
+    },
+    "input": [
+     "text"
+    ],
+    "maxTokens": 16384,
+    "name": "Qwen3-14B",
+    "thinking": {
+     "mode": "budget",
+     "efforts": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ]
+    },
+    "reasoning": true,
+    "requiresGlyphTokenization": false,
+    "compat": {
+     "officialEndpoint": false,
+     "signingEndpoint": false,
+     "supportsContextManagement": true,
+     "supportsServerCompaction": false,
+     "supportsMessageThreads": false,
+     "firstPartyProvider": false,
+     "honorsClaudeCodeBetaKillSwitch": false,
+     "supportsOutputEffort": true,
+     "disableStrictTools": false,
+     "disableAdaptiveThinking": false,
+     "allowAnthropicHeaderOverrides": false,
+     "supportsEagerToolInputStreaming": false,
+     "supportsLongCacheRetention": false,
+     "supportsMidConversationSystem": false,
+     "supportsTurnScopedSystem": false,
+     "supportsMidConversationToolChanges": false,
+     "supportsPerMessageEffort": false,
+     "supportsThinkingDisplayUpdates": false,
+     "supportsThinkingBindingControls": false,
+     "supportsBetweenToolsThinking": false,
+     "supportsForcedToolChoice": true,
+     "supportsSamplingParams": true,
+     "requiresToolResultId": false,
+     "requiresThinkingEnabled": false,
+     "requiresThinkingPresence": false,
+     "replayUnsignedThinking": true,
+     "escapeBuiltinToolNames": false,
+     "injectClaudeCodeInstruction": true,
+     "stripImageInput": false
+    }
+   },
+   {
+    "id": "alibaba/qwen3.7-flash",
+    "api": "anthropic-messages",
+    "baseUrl": "https://ai-gateway.vercel.sh",
+    "provider": "vercel-ai-gateway",
+    "supportsComputerUse": false,
+    "contextWindow": 991000,
+    "cost": {
+     "input": 0.03,
+     "output": 0.13,
+     "cacheRead": 0.006,
+     "cacheWrite": 0.038000000000000006
+    },
+    "identity": {
+     "class": "qwen",
+     "revision": "3.7.0"
+    },
+    "input": [
+     "text",
+     "image"
+    ],
+    "maxTokens": 64000,
+    "name": "Qwen 3.7 Flash",
+    "thinking": {
+     "mode": "budget",
+     "efforts": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ]
+    },
+    "tokenizer": "qwen3",
+    "reasoning": true,
+    "requiresGlyphTokenization": false,
+    "compat": {
+     "officialEndpoint": false,
+     "signingEndpoint": false,
+     "supportsContextManagement": true,
+     "supportsServerCompaction": false,
+     "supportsMessageThreads": false,
+     "firstPartyProvider": false,
+     "honorsClaudeCodeBetaKillSwitch": false,
+     "supportsOutputEffort": true,
+     "disableStrictTools": false,
+     "disableAdaptiveThinking": false,
+     "allowAnthropicHeaderOverrides": false,
+     "supportsEagerToolInputStreaming": false,
+     "supportsLongCacheRetention": false,
+     "supportsMidConversationSystem": false,
+     "supportsTurnScopedSystem": false,
+     "supportsMidConversationToolChanges": false,
+     "supportsPerMessageEffort": false,
+     "supportsThinkingDisplayUpdates": false,
+     "supportsThinkingBindingControls": false,
+     "supportsBetweenToolsThinking": false,
+     "supportsForcedToolChoice": true,
+     "supportsSamplingParams": true,
+     "requiresToolResultId": false,
+     "requiresThinkingEnabled": false,
+     "requiresThinkingPresence": false,
+     "replayUnsignedThinking": true,
+     "escapeBuiltinToolNames": false,
+     "injectClaudeCodeInstruction": true,
+     "stripImageInput": false
+    }
+   },
+   {
+    "id": "anthropic/claude-haiku-5.5",
+    "api": "anthropic-messages",
+    "baseUrl": "https://ai-gateway.vercel.sh",
+    "provider": "vercel-ai-gateway",
+    "contextWindow": 100000,
+    "cost": {
+     "input": 0.09999999999999999,
+     "output": 0.5,
+     "cacheRead": 0.01,
+     "cacheWrite": 0.125,
+     "longContext": {
+      "inputThreshold": 100000,
+      "input": 0.49999999999999994,
+      "output": 2.5,
+      "cacheRead": 0.05,
+      "cacheWrite": 0.625
+     }
+    },
+    "identity": {
+     "class": "anthropic",
+     "family": "haiku",
+     "revision": "5.5.0"
+    },
+    "input": [
+     "text",
+     "image"
+    ],
+    "int": 37,
+    "maxTokens": 128000,
+    "name": "Claude Haiku 5.5",
+    "thinking": {
+     "mode": "anthropic-adaptive",
+     "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "supportsDisplay": true,
+     "prefixBinding": true
+    },
+    "tokenizer": "claude-v5-sonnet",
+    "tps": 249,
+    "webSearch": "anthropic",
+    "webSearchModel": "claude-haiku-4-5",
+    "reasoning": true,
+    "requiresGlyphTokenization": true,
+    "compat": {
+     "officialEndpoint": false,
+     "signingEndpoint": false,
+     "supportsContextManagement": true,
+     "supportsServerCompaction": false,
+     "supportsMessageThreads": false,
+     "firstPartyProvider": false,
+     "honorsClaudeCodeBetaKillSwitch": false,
+     "supportsOutputEffort": true,
+     "disableStrictTools": false,
+     "disableAdaptiveThinking": false,
+     "allowAnthropicHeaderOverrides": false,
+     "supportsEagerToolInputStreaming": false,
+     "supportsLongCacheRetention": false,
+     "supportsMidConversationSystem": false,
+     "supportsTurnScopedSystem": false,
+     "supportsMidConversationToolChanges": false,
+     "supportsPerMessageEffort": false,
+     "supportsThinkingDisplayUpdates": false,
+     "supportsThinkingBindingControls": false,
+     "supportsBetweenToolsThinking": false,
+     "supportsForcedToolChoice": true,
+     "supportsSamplingParams": false,
+     "requiresToolResultId": false,
+     "requiresThinkingEnabled": false,
+     "requiresThinkingPresence": false,
+     "replayUnsignedThinking": true,
+     "escapeBuiltinToolNames": false,
+     "injectClaudeCodeInstruction": true,
+     "stripImageInput": false,
+     "disabledThinking": "disabled"
+    },
+    "supportsComputerUse": false
+   },
+   {
+    "id": "alibaba/qwen3-coder-plus",
+    "api": "anthropic-messages",
+    "baseUrl": "https://ai-gateway.vercel.sh",
+    "provider": "vercel-ai-gateway",
+    "supportsComputerUse": false,
+    "contextWindow": 1000000,
+    "cost": {
+     "cacheRead": 0.19999999999999998,
+     "cacheWrite": 0,
+     "input": 1,
+     "output": 5
+    },
+    "identity": {
+     "class": "qwen",
+     "family": "coder",
+     "revision": "3.0.0"
+    },
+    "input": [
+     "text"
+    ],
+    "maxTokens": 65536,
+    "name": "Qwen3 Coder Plus",
+    "reasoning": false,
+    "requiresGlyphTokenization": false,
+    "compat": {
+     "allowAnthropicHeaderOverrides": false,
+     "disableAdaptiveThinking": false,
+     "disableStrictTools": false,
+     "escapeBuiltinToolNames": false,
+     "firstPartyProvider": false,
+     "honorsClaudeCodeBetaKillSwitch": false,
+     "injectClaudeCodeInstruction": true,
+     "officialEndpoint": false,
+     "replayUnsignedThinking": false,
+     "requiresThinkingEnabled": false,
+     "requiresThinkingPresence": false,
+     "requiresToolResultId": false,
+     "signingEndpoint": false,
+     "stripImageInput": false,
+     "supportsBetweenToolsThinking": false,
+     "supportsContextManagement": true,
+     "supportsEagerToolInputStreaming": false,
+     "supportsForcedToolChoice": true,
+     "supportsLongCacheRetention": false,
+     "supportsMessageThreads": false,
+     "supportsMidConversationSystem": false,
+     "supportsMidConversationToolChanges": false,
+     "supportsOutputEffort": true,
+     "supportsPerMessageEffort": false,
+     "supportsSamplingParams": true,
+     "supportsServerCompaction": false,
+     "supportsThinkingBindingControls": false,
+     "supportsThinkingDisplayUpdates": false,
+     "supportsTurnScopedSystem": false
+    }
+   }
+  ]
+ }
+}

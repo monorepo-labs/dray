@@ -300,6 +300,35 @@ pub(crate) async fn cheap_command(harness: Harness, prompt: &str, system: &str) 
             cmd.current_dir(scratch_dir().await?);
             cmd
         }
+        // pi's shape, on omp's `smol` role: the small model omp itself names
+        // sessions with, the reader's pick where they set one and otherwise
+        // omp's own for the signed-in provider (Haiku on a gateway where the
+        // default is Opus). omp writes no title of its own over RPC.
+        Harness::Omp => {
+            let bin = crate::binpath::omp().await;
+            let mut cmd = crate::binpath::command(&bin);
+            cmd.env("PATH", crate::harness::agent_path(&bin));
+            cmd.args([
+                "-p",
+                "--no-session",
+                "--no-tools",
+                "--no-skills",
+                "--no-rules",
+                "--no-context-files",
+                "--no-extensions",
+                "--no-title",
+                "--model",
+                "@smol",
+                "--thinking",
+                "off",
+                "--system-prompt",
+                system,
+                "--",
+                &prompt,
+            ]);
+            cmd.current_dir(scratch_dir().await?);
+            cmd
+        }
         // Titles are the exception: OpenCode writes its own, which
         // `opencode::note_title` reads back, so `title_command` refuses it.
         Harness::OpenCode => {

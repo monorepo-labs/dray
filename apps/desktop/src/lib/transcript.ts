@@ -406,6 +406,7 @@ export function rendersRow(item: WorkItem): boolean {
   if (payload.type === "reasoning") return !payload.encrypted && payload.text.trim() !== "";
   if (payload.type === "secret_answered") return drawsSecretAnswer(payload.outcome);
   if (payload.type === "secret_requested") return !!payload.bot;
+  if (payload.type === "context_compacted") return !payload.aborted;
   return RENDERS.has(payload.type);
 }
 
@@ -966,10 +967,13 @@ function build(
       // mean the same thing to the Stop button, which is that there is nothing
       // to name in the request. fx is the case: its children are reported only
       // through the call that spawned them.
+      // A start after an end is the run brought back (omp messages an idle
+      // subagent back to work under its old id), so it is running again.
       case "subagent_started":
         run.taskId = event.payload.agentId || null;
         run.label ??= event.payload.label;
-        run.description = event.payload.description;
+        run.description = event.payload.description ?? run.description;
+        run.done = false;
         break;
       case "subagent_progress":
         run.taskId = event.payload.agentId || null;
