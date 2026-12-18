@@ -4,7 +4,7 @@ import {
   DocumentPlusIcon,
 } from "@heroicons/react/16/solid";
 import { Folder, Plus, Server, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 
 import AgentBeam from "@/components/browser/AgentBeam";
 import BotAvatar from "@/components/BotAvatar";
@@ -158,31 +158,57 @@ export function closeActiveTab(): boolean {
 
 export type TurnKind = "changes" | "files" | "terminal";
 
+/// Where the new-tab page's Terminal card can open a shell, the places +'s
+/// Terminal submenu lists: the row's own folder, each task tab open in a bot's
+/// row, then the home folder of every other machine.
+export type TerminalPlace =
+  | { kind: "own"; server: ServerId }
+  | { kind: "task"; server: ServerId; sessionId: string; title: string; working: boolean }
+  | { kind: "machine"; server: ServerId };
+
 /// What the new-tab page may turn its blank into, set by the row since the
 /// row's order and its Diff/Files state live here. Keyed on the browser it
-/// lists, `kinds` comma-joined so the snapshot only moves when they do.
+/// lists; `shape` is `kinds` and `places` as one string, so the snapshot only
+/// moves when they do.
 // ponytail: one row mounted, one slot, same as `closeActive`.
-let turnSlot: { browserId: string; kinds: string; turn: (kind: TurnKind) => void } | null = null;
+let turnSlot: {
+  browserId: string;
+  shape: string;
+  turn: (kind: TurnKind, place?: TerminalPlace) => void;
+} | null = null;
 const turnListeners = new Set<() => void>();
-function setTurnSlot(next: typeof turnSlot) {
-  const moved = next?.browserId !== turnSlot?.browserId || next?.kinds !== turnSlot?.kinds;
-  turnSlot = next;
+function setTurnSlot(
+  next: { browserId: string; kinds: string; places: TerminalPlace[]; turn: (kind: TurnKind, place?: TerminalPlace) => void } | null,
+) {
+  const shape = next ? JSON.stringify([next.kinds, next.places]) : "";
+  const moved = next?.browserId !== turnSlot?.browserId || shape !== (turnSlot?.shape ?? "");
+  turnSlot = next && { browserId: next.browserId, shape, turn: next.turn };
   if (moved) for (const l of turnListeners) l();
 }
 
-/// The views a blank tab of `browserId`'s can become, and the call that
-/// turns the one on screen into one of them in its own slot.
-export function useTurnNewTab(browserId: string): { kinds: TurnKind[]; turn: (kind: TurnKind) => void } {
-  const kinds = useSyncExternalStore(
+/// The views a blank tab of `browserId`'s can become, where its terminal can
+/// open, and the call that turns the one on screen into one of them in its
+/// own slot.
+export function useTurnNewTab(browserId: string): {
+  kinds: TurnKind[];
+  places: TerminalPlace[];
+  turn: (kind: TurnKind, place?: TerminalPlace) => void;
+} {
+  const shape = useSyncExternalStore(
     (l) => {
       turnListeners.add(l);
       return () => turnListeners.delete(l);
     },
-    () => (turnSlot?.browserId === browserId ? turnSlot.kinds : ""),
+    () => (turnSlot?.browserId === browserId ? turnSlot.shape : ""),
+  );
+  const [kinds, places] = useMemo(
+    () => (shape ? (JSON.parse(shape) as [string, TerminalPlace[]]) : ["", []]),
+    [shape],
   );
   return {
     kinds: kinds ? (kinds.split(",") as TurnKind[]) : [],
-    turn: (kind) => turnSlot?.turn(kind),
+    places,
+    turn: (kind, place) => turnSlot?.turn(kind, place),
   };
 }
 
@@ -867,12 +893,13 @@ export default function ViewTabs({
   // The new-tab page's Diff and Files cards. The blank on screen becomes the
   // view in its own slot; a view the row already holds is lit instead of
   // doubled, and the blank simply goes.
-  const turn = (kind: TurnKind) => {
+  const turn = (kind: TurnKind, place?: TerminalPlace) => {
     const blank = blanks.active;
     if (blank === null) return;
     let key: TabKey | null = null;
     if (kind === "terminal") {
-      key = addTerminal(rowServer, false).key;
+      const at = place ?? { kind: "own", server: rowServer };
+      key = addTerminal(at.server, at.kind === "machine", at.kind === "task" ? at.sessionId : undefined).key;
     } else if (picks) {
       const id = picks.onAdd(kind);
       if (!id) return;
@@ -892,7 +919,18 @@ export default function ViewTabs({
     bump();
   };
   const turnKinds = picks && !picks.canDiff ? "files,terminal" : "changes,files,terminal";
-  useEffect(() => setTurnSlot({ browserId, kinds: turnKinds, turn }));
+  const terminalPlaces: TerminalPlace[] = [
+    { kind: "own", server: rowServer },
+    ...(tasks?.items ?? []).map((t): TerminalPlace => ({
+      kind: "task",
+      server: t.machine,
+      sessionId: t.sessionId,
+      title: t.title,
+      working: t.working,
+    })),
+    ...machines.filter((m) => m !== rowServer).map((server): TerminalPlace => ({ kind: "machine", server })),
+  ];
+  useEffect(() => setTurnSlot({ browserId, kinds: turnKinds, places: terminalPlaces, turn }));
   useEffect(() => () => setTurnSlot(null), []);
 
   // What + can still add. With Diff and Files both in the row it is a plain
@@ -1524,7 +1562,7 @@ let hostName: Promise<string> | null = null;
 
 /// A machine as the Terminal submenus list it: this computer by its own name,
 /// as its org's server list names it, and `serverName` until that is read.
-function useMachineLabel(): (server: ServerId) => string {
+export function useMachineLabel(): (server: ServerId) => string {
   const [host, setHost] = useState<string | null>(null);
   useEffect(() => {
     hostName ??= invoke<string>("machine_name", {}).catch(() => "");
