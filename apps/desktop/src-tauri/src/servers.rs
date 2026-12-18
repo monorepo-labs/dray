@@ -34,6 +34,11 @@ use crate::serve::PROTOCOL;
 /// reach, so coming back soon matters more than sparing a refused connect.
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
 
+/// A relayed machine's ceiling. Its parent is up, so what failed is the
+/// machine behind it — usually a sandbox stopped or gone — and every try has
+/// the parent log in to it again. Eight such retrying at 10s kept the app busy.
+const MAX_RELAYED_BACKOFF: Duration = Duration::from_secs(60);
+
 /// A remote socket can die without closing — the Mac sleeps, the network
 /// moves, a tunnel drops it — and then nothing reaches `run`'s retry and a
 /// call waits forever. So a remote is pinged, and one silent for `SILENCE`
@@ -496,10 +501,23 @@ fn snapshot() -> Vec<ServerInfo> {
 
 /// Every change — status, add, remove — goes out as the whole list, so the
 /// frontend replaces rather than reconciles. This Mac rides its own event.
+///
+/// A list the same as the last one sent is not sent: each lands as a new array
+/// the whole of `App` draws again for, and a relayed machine not shown yet
+/// flips status unseen on every retry.
 fn announce() {
+    static SENT: Mutex<(Value, Value)> = Mutex::new((Value::Null, Value::Null));
     if let Some(sink) = SINK.get() {
-        let _ = sink.emit("servers_changed", snapshot());
-        let _ = sink.emit("local_server_changed", local_server());
+        let (list, local) = (json!(snapshot()), json!(local_server()));
+        let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+        if sent.0 != list {
+            sent.0 = list.clone();
+            let _ = sink.emit("servers_changed", list);
+        }
+        if sent.1 != local {
+            sent.1 = local.clone();
+            let _ = sink.emit("local_server_changed", local);
+        }
     }
     tell_island();
 }
@@ -909,7 +927,7 @@ async fn run(id: String) {
                         if failure.permanent {
                             return;
                         }
-                        pause(&mut backoff, &mut back).await;
+                        pause(MAX_BACKOFF, &mut backoff, &mut back).await;
                         continue;
                     }
                 }
@@ -982,16 +1000,16 @@ async fn run(id: String) {
             }
         }
         drop(tunnel);
-        pause(&mut backoff, &mut back).await;
+        pause(MAX_BACKOFF, &mut backoff, &mut back).await;
     }
 }
 
-/// Waits out `backoff` and doubles it, or ends at once with it reset when the
+/// Waits out `backoff` and doubles it up to `max`, or ends at once with it reset when the
 /// network comes back meanwhile — including during the attempt just failed,
 /// since `back` keeps an unseen tick.
-async fn pause(backoff: &mut Duration, back: &mut tokio::sync::watch::Receiver<u64>) {
+async fn pause(max: Duration, backoff: &mut Duration, back: &mut tokio::sync::watch::Receiver<u64>) {
     tokio::select! {
-        _ = tokio::time::sleep(*backoff) => *backoff = (*backoff * 2).min(MAX_BACKOFF),
+        _ = tokio::time::sleep(*backoff) => *backoff = (*backoff * 2).min(max),
         _ = back.changed() => *backoff = Duration::from_secs(1),
     }
 }
@@ -1043,7 +1061,7 @@ async fn run_relayed(id: String, via: Via) {
             }
             Err(e) => set_status(&id, ServerStatus::Disconnected, Some(e)),
         }
-        pause(&mut backoff, &mut back).await;
+        pause(MAX_RELAYED_BACKOFF, &mut backoff, &mut back).await;
     }
 }
 
@@ -1959,7 +1977,7 @@ async fn wait_for_address(
     back: &mut tokio::sync::watch::Receiver<u64>,
 ) -> (Socket, Welcome) {
     loop {
-        pause(backoff, back).await;
+        pause(MAX_BACKOFF, backoff, back).await;
         if let Ok(admitted) = admit(url, token).await {
             return admitted;
         }
@@ -3851,7 +3869,7 @@ mod tests {
         let mut backoff = Duration::from_secs(60);
         // Ticked before the wait, as when it lands mid-attempt.
         crate::network::came_back();
-        tokio::time::timeout(Duration::from_secs(1), pause(&mut backoff, &mut back)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), pause(MAX_BACKOFF, &mut backoff, &mut back)).await.unwrap();
         assert_eq!(backoff, Duration::from_secs(1));
     }
 

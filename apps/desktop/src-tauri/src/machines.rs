@@ -252,7 +252,7 @@ pub async fn relay(id: &str, mut hello: Value) -> Result<Socket, String> {
     let (url, token) = reach(&saved).await?;
     hello["token"] = token.into();
     let attempt = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async_with_config(&url, None, true).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(&url, None, true, tls()).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
         ws.send(Message::text(hello.to_string())).await.map_err(|e| e.to_string())?;
         Ok(ws)
     };
@@ -360,6 +360,24 @@ impl Welcome {
     }
 }
 
+/// The TLS setup every `wss://` connect shares. Left to tokio-tungstenite, each
+/// connect reads the system's roots afresh, which on a Mac parses every
+/// certificate's trust settings plist: ~75ms of CPU per connect, which relayed
+/// machines retrying made most of the app's idle CPU (#2314). Read once, so a
+/// root added to the keychain later needs a relaunch.
+pub fn tls() -> Option<tokio_tungstenite::Connector> {
+    static CONFIG: LazyLock<std::sync::Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+        let mut roots = rustls::RootCertStore::empty();
+        let found = rustls_native_certs::load_native_certs();
+        if !found.errors.is_empty() {
+            eprintln!("[tls] some system roots did not load: {:?}", found.errors);
+        }
+        roots.add_parsable_certificates(found.certs);
+        std::sync::Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth())
+    });
+    Some(tokio_tungstenite::Connector::Rustls(CONFIG.clone()))
+}
+
 /// How `admit_with` opens a refusal: the server answered, so retrying cannot help.
 pub const REFUSED: &str = "the server refused: ";
 
@@ -368,7 +386,7 @@ pub async fn admit_with(url: &str, hello: Value) -> Result<(Socket, Welcome), St
     let attempt = async {
         // `true` is TCP_NODELAY: without it a small frame after another waits
         // for the server's delayed ACK, ~40ms.
-        let (mut ws, _) = tokio_tungstenite::connect_async_with_config(url, None, true)
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(url, None, true, tls())
             .await
             .map_err(|e| unreached(url, format!("could not reach {url}: {e}")))?;
         ws.send(Message::text(hello.to_string()))
@@ -956,6 +974,16 @@ pub async fn set_on(name: &str, on: bool) -> Result<Row, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_reads_the_system_roots_once() {
+        crate::install_tls();
+        let config = || match tls() {
+            Some(tokio_tungstenite::Connector::Rustls(config)) => config,
+            _ => panic!("no rustls connector"),
+        };
+        assert!(std::sync::Arc::ptr_eq(&config(), &config()));
+    }
 
     /// A `dray-serve` with a model says `dictation` too now, which alone used
     /// to mean Dray.app — and a local build of one carries no `release`. Its
