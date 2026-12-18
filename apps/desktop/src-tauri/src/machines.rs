@@ -579,8 +579,15 @@ pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String
 
 /// [`call`], with the server's welcome beside its answer.
 pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
+    let (answer, met) = call_answered(saved, cmd, args).await?;
+    answer.map(|answer| (answer, met))
+}
+
+/// [`call_met`], keeping the welcome when the command itself fails: Err only
+/// where nothing admitted us, so who refused is known beside the refusal.
+pub async fn call_answered(saved: &Saved, cmd: &str, args: Value) -> Result<(Result<Value, String>, Welcome), String> {
     let (ws, met) = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
-    ask(ws, &saved.name, cmd, args).await.map(|answer| (answer, met))
+    Ok((ask(ws, &saved.name, cmd, args).await, met))
 }
 
 /// [`call`] on machine `machine` of `parent`, through `parent`'s relay (#1660):

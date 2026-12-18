@@ -399,6 +399,10 @@ mod collect {
         /// what counts the machine as holding a task.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub paused: bool,
+        /// The `identity` of the server that last answered holding it: only
+        /// that server may call it gone. Absent until the first such answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub server: Option<String>,
     }
 
     static TRACKED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -414,17 +418,26 @@ mod collect {
         Ok(store::get_home_app_dir().await?.join("remote-tasks.json"))
     }
 
+    async fn try_load() -> anyhow::Result<Vec<Remote>> {
+        store::read_json(&tracked_path().await?).await
+    }
+
+    /// For reading alone: a writer takes [`try_load`], or a failed read is
+    /// saved over every task's row.
     async fn load() -> Vec<Remote> {
-        let Ok(path) = tracked_path().await else { return Vec::new() };
-        store::read_json(&path).await.unwrap_or_default()
+        try_load().await.unwrap_or_else(|e| {
+            eprintln!("[remote reports err] {e:#}");
+            Vec::new()
+        })
     }
 
     /// Starts collecting `child`'s reports from `machine` for `parent`.
     pub async fn track(machine: &str, child: &str, parent: &str) -> anyhow::Result<()> {
         let _guard = TRACKED.lock().await;
-        let mut list = load().await;
+        let mut list = try_load().await?;
         let before = sharing(&list);
-        list.push(Remote { machine: machine.into(), child: child.into(), parent: parent.into(), paused: false });
+        list.retain(|r| r.child != child);
+        list.push(Remote { machine: machine.into(), child: child.into(), parent: parent.into(), paused: false, server: None });
         store::write_atomic(&tracked_path().await?, serde_json::to_string_pretty(&list)?).await?;
         // A machine holding a bot's task is relayed to clients (#1660).
         if sharing(&list) != before {
@@ -445,7 +458,7 @@ mod collect {
     /// Answers the tasks moved, for [`reparent`] to put back if the delete fails.
     pub async fn retarget(from: &str, to: &str) -> anyhow::Result<Vec<String>> {
         let _guard = TRACKED.lock().await;
-        let mut list = load().await;
+        let mut list = try_load().await?;
         let moved: Vec<String> = list.iter().filter(|r| r.parent == from).map(|r| r.child.clone()).collect();
         if moved.is_empty() {
             return Ok(moved);
@@ -460,7 +473,7 @@ mod collect {
     /// Tracks `children` under `parent` again.
     pub async fn reparent(children: &[String], parent: &str) -> anyhow::Result<()> {
         let _guard = TRACKED.lock().await;
-        let mut list = load().await;
+        let mut list = try_load().await?;
         for r in list.iter_mut().filter(|r| children.contains(&r.child)) {
             r.parent = parent.to_string();
         }
@@ -512,7 +525,7 @@ mod collect {
     /// Sets `paused` on each of `children` by whether `paused` names it.
     async fn mark_paused(children: &[String], paused: &[String]) {
         let _guard = TRACKED.lock().await;
-        let mut list = load().await;
+        let Ok(mut list) = try_load().await.inspect_err(|e| eprintln!("[remote reports err] {e:#}")) else { return };
         let before = sharing(&list);
         let mut changed = false;
         for r in list.iter_mut().filter(|r| children.contains(&r.child)) {
@@ -542,7 +555,7 @@ mod collect {
             return;
         }
         let _guard = TRACKED.lock().await;
-        let mut list = load().await;
+        let Ok(mut list) = try_load().await.inspect_err(|e| eprintln!("[remote reports err] {e:#}")) else { return };
         let before = sharing(&list).len();
         list.retain(|r| !children.contains(&r.child));
         let Ok(path) = tracked_path().await else { return };
@@ -577,7 +590,14 @@ mod collect {
         if list.is_empty() {
             return;
         }
-        let machines = machines::load().await;
+        // Read as no machines, every task here reads as on one removed.
+        let machines = match machines::try_load().await {
+            Ok(machines) => machines,
+            Err(e) => {
+                eprintln!("[remote reports err] {e:#}");
+                return;
+            }
+        };
         let mut by_machine: HashMap<&str, Vec<&Remote>> = HashMap::new();
         for remote in &list {
             by_machine.entry(&remote.machine).or_default().push(remote);
@@ -639,19 +659,24 @@ mod collect {
             }
         };
         let (mut open, mut closed) = (Vec::new(), Vec::new());
-        for remote in mine {
+        for remote in &mine {
             match route(&items, &remote.parent) {
-                Route::To(to) => open.push((remote, to)),
+                Route::To(to) => open.push((*remote, to)),
                 Route::Paused => {}
                 Route::Closed => closed.push(remote.child.clone()),
             }
         }
         let children: Vec<String> = open.iter().map(|(r, _)| r.child.clone()).collect();
         let asked = WAKES.load(Ordering::SeqCst);
-        let taken = match ask(saved, &children, &[], &closed).await {
+        let (answer, identity) = ask(saved, &children, &[], &closed).await?;
+        let taken = match answer {
             Ok(taken) => taken,
-            // A server from before #958 keeps no reports to collect.
-            Err(e) if e.contains("unknown command") => {
+            Err(e) if e.starts_with("unknown command") && !believed(&mine, identity.as_deref()) => {
+                return Err(elsewhere(saved));
+            }
+            // A server from before #958 keeps no reports to collect. Matched
+            // from the start: a login's own output may say it anywhere.
+            Err(e) if e.starts_with("unknown command") => {
                 crate::stalls::remote_answered(&saved.id, &saved.name, None).await;
                 untrack(&closed).await;
                 untrack(&children).await;
@@ -659,6 +684,13 @@ mod collect {
             }
             Err(e) => return Err(e),
         };
+        let held = children.iter().any(|c| !taken.gone.contains(c));
+        if !children.is_empty() && !held && !believed(&mine, identity.as_deref()) {
+            return Err(elsewhere(saved));
+        }
+        if let Some(identity) = identity.filter(|_| held) {
+            vouch(&saved.id, &mine, &identity).await;
+        }
         // Ahead of the facts: a merge noted here is one the stalls judge,
         // reading those facts, must not tell the bot of again.
         let mut acked_acts = Vec::new();
@@ -734,11 +766,44 @@ mod collect {
         acked.extend(acked_acts);
         if !acked.is_empty() {
             // Lost, the reports come again next poll, and are found logged.
-            if let Err(e) = ask(saved, &[], &acked, &[]).await {
+            if let Err(e) = ask(saved, &[], &acked, &[]).await.and_then(|(answer, _)| answer) {
                 eprintln!("[remote reports ack err] {}: {e}", saved.name);
             }
         }
         Ok(())
+    }
+
+    /// Whether the server answering as `rows`' machine, by its welcome's
+    /// `identity`, may say they are gone: the one that last held them, or any
+    /// before one has. A stopped sandbox's address can reach another sandbox
+    /// made from the same base, its host key and login the same, whose server
+    /// holds none of them; believed, it untracked every task for good (#2278).
+    fn believed(rows: &[&Remote], identity: Option<&str>) -> bool {
+        // A server from before `identity` cannot be told apart.
+        let Some(identity) = identity else { return true };
+        rows.iter().all(|r| r.server.as_deref().is_none_or(|s| s == identity))
+    }
+
+    /// What a round answered by another machine's server says: down, not gone.
+    fn elsewhere(saved: &machines::Saved) -> String {
+        format!("another server answers at {}'s address and holds none of its tasks", saved.name)
+    }
+
+    /// Notes `identity` as the server holding every task tracked on `machine`,
+    /// once it answered holding one: a server whose token changed is still it.
+    async fn vouch(machine: &str, rows: &[&Remote], identity: &str) {
+        if rows.iter().all(|r| r.server.as_deref() == Some(identity)) {
+            return;
+        }
+        let _guard = TRACKED.lock().await;
+        let Ok(mut list) = try_load().await.inspect_err(|e| eprintln!("[remote reports err] {e:#}")) else { return };
+        for r in list.iter_mut().filter(|r| r.machine == machine) {
+            r.server = Some(identity.to_string());
+        }
+        let Ok(path) = tracked_path().await else { return };
+        if let Err(e) = store::write_atomic(&path, serde_json::to_string_pretty(&list).unwrap_or_default()).await {
+            eprintln!("[remote reports err] {e:#}");
+        }
     }
 
     #[cfg(test)]
@@ -746,7 +811,24 @@ mod collect {
         use super::*;
 
         fn row(machine: &str, child: &str, paused: bool) -> Remote {
-            Remote { machine: machine.into(), child: child.into(), parent: "chat".into(), paused }
+            Remote { machine: machine.into(), child: child.into(), parent: "chat".into(), paused, server: None }
+        }
+
+        /// A sandbox's old address reaching another sandbox, whose server holds
+        /// none of its tasks: that server must not untrack them. Only one that
+        /// held them, or any before one has, or one too old to say who it is.
+        #[test]
+        fn only_the_server_that_held_a_task_may_call_it_gone() {
+            let held = Remote { server: Some("box-b".into()), ..row("vps", "a", false) };
+            let fresh = row("vps", "b", false);
+            assert!(believed(&[&held, &fresh], Some("box-b")));
+            assert!(!believed(&[&held, &fresh], Some("box-c")));
+            assert!(believed(&[&fresh], Some("box-c")));
+            assert!(believed(&[&held], None));
+            // Written by an older build, the row reads back with no server.
+            let old: Remote = serde_json::from_str(r#"{"machine":"vps","child":"a","parent":"chat"}"#).unwrap();
+            assert_eq!(old, row("vps", "a", false));
+            assert!(!serde_json::to_string(&old).unwrap().contains("server"));
         }
 
         /// A machine whose tasks are all settled is shared no more, so a new
@@ -777,12 +859,20 @@ mod collect {
         }
     }
 
-    async fn ask(saved: &machines::Saved, children: &[String], ack: &[String], forget: &[String]) -> Result<Taken, String> {
+    /// Asks `saved` for its reports. Err where nothing admitted the call;
+    /// else its answer, and the `identity` of the server that gave it.
+    async fn ask(
+        saved: &machines::Saved,
+        children: &[String],
+        ack: &[String],
+        forget: &[String],
+    ) -> Result<(Result<Taken, String>, Option<String>), String> {
         let args = json!({ "children": children, "ack": ack, "forget": forget });
-        let answer = tokio::time::timeout(machines::SWEEP, machines::call(saved, "parent_reports", args))
+        let (answer, met) = tokio::time::timeout(machines::SWEEP, machines::call_answered(saved, "parent_reports", args))
             .await
             .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)))?;
-        serde_json::from_value(answer).map_err(|e| e.to_string())
+        let taken = answer.and_then(|answer| serde_json::from_value(answer).map_err(|e| e.to_string()));
+        Ok((taken, met.identity))
     }
 
     /// The chat a send to `parent` lands in, which a bot's Start fresh moves on.
