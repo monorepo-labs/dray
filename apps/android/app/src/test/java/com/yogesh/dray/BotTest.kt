@@ -107,6 +107,25 @@ class BotTest {
     }
 
     @Test
+    fun theReplyPassedBackToABotThatAskedSaysSo() {
+        fun asked(id: String, botId: String, title: String, ask: Boolean = true) = ev(id,
+            """{"type":"user_message","text":"status?","from":{"sessionId":"s1","title":"$title","botId":"$botId","ask":$ask}}""")
+        fun end(id: String) = ev(id, """{"type":"turn_completed","status":"success"}""")
+        val keeper = "01a1c02b-16de-76cb-a29f-11a928a113f8"
+        val items = botItems(listOf(
+            asked("q1", "b1", "Ops"), said("a1", "Looking"), said("a2", "All green"), end("t1"),
+            user("u1", "and you?"), said("a3", "Fine"), end("t2"),
+            // A plain message from a bot asks nothing back.
+            asked("q2", "b1", "Ops", ask = false), said("a4", "Noted"), end("t3"),
+            // Answered by hand with `bot send`: nothing is passed back.
+            asked("q3", keeper, "Keeper"), bash("c", "c1", "dray bot send Keeper \"done\""),
+            done("d", "c1", "Sent to bot \"Keeper\" ($keeper)."), said("a5", "Told Keeper"), end("t4"),
+        ))
+        val replied = items.filterIsInstance<BotItem.Assistant>().associate { it.id to it.repliedTo.map { b -> b.title } }
+        assertEquals(mapOf("a1" to listOf(), "a2" to listOf("Ops"), "a3" to listOf(), "a4" to listOf(), "a5" to listOf()), replied)
+    }
+
+    @Test
     fun aFailedTurnDrawsItsSentenceOnce() {
         val items = botItems(listOf(
             user("u1", "Go"),

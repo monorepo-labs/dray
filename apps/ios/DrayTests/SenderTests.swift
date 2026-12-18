@@ -26,6 +26,25 @@ final class SenderTests: XCTestCase {
         XCTAssertEqual(title, "Ops")
     }
 
+    /// #2308: the reply Dray passes back to a bot that asked says so; nothing else does.
+    func testTheReplyPassedBackToAnAskerSaysSo() throws {
+        let ask = #"{"type":"user_message","text":"status?","from":{"sessionId":"x","title":"Ops","machine":null,"botId":"ops","ask":true}}"#
+        let items = botItems([
+            try event("q1", ask),
+            try event("a1", #"{"type":"assistant_text","text":"Looking"}"#),
+            try event("a2", #"{"type":"assistant_text","text":"All green"}"#),
+            try event("t1", #"{"type":"turn_completed","status":"success"}"#),
+            try event("u1", #"{"type":"user_message","text":"and you?"}"#),
+            try event("a3", #"{"type":"assistant_text","text":"Fine"}"#),
+            try event("t2", #"{"type":"turn_completed","status":"success"}"#),
+        ])
+        let replied: [String] = items.compactMap {
+            guard case .assistant(let id, _, _, _, _, let to) = $0 else { return nil }
+            return "\(id):\(to.map(\.title).joined())"
+        }
+        XCTAssertEqual(replied, ["a1:", "a2:Ops", "a3:"])
+    }
+
     /// #2100: another agent's message shows one line; the reader's own and a routine's keep twelve.
     func testAgentSentMessagesClampToOneLine() throws {
         let lines = try [

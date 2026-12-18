@@ -211,6 +211,42 @@ describe("botItems", () => {
     expect(botRows(items).map((r) => r.kind)).toEqual(["botMessage", "botSent", "talk"]);
   });
 
+  it("marks the reply Dray passes back to a bot that asked, and no other", () => {
+    const asked = (botId: string, title: string, ask = true) =>
+      ev({
+        type: "user_message", text: `[message from the Dray bot "${title}" (s1)]\n\nstatus?`, images: [], issues: [],
+        baseline: null, queued: false, from: { sessionId: "s1", title, machine: null, botId, ask: ask || undefined },
+        cwd: null, kickoff: false,
+      } as unknown as AgentEventPayload);
+    const items = botItems([
+      asked("b1", "Ops"),
+      said("Looking"),
+      said("All green"),
+      done(),
+      user("and you?"),
+      said("Fine"),
+      done(),
+      // A plain message from a bot asks nothing back.
+      asked("b1", "Ops", false),
+      said("Noted"),
+      done(),
+      // Answered by hand with `bot send`: nothing is passed back.
+      asked(ID, "Keeper"),
+      call("a", `dray bot send Keeper "done"`),
+      result("a", `Sent to bot "Keeper" (${ID}).`),
+      said("Told Keeper"),
+      done(),
+    ]);
+    const replies = items.filter((i) => i.kind === "assistant");
+    expect(replies.map((i) => [i.event.payload.type === "assistant_text" && i.event.payload.text, i.repliedTo])).toEqual([
+      ["Looking", undefined],
+      ["All green", [{ botId: "b1", title: "Ops" }]],
+      ["Fine", undefined],
+      ["Noted", undefined],
+      ["Told Keeper", undefined],
+    ]);
+  });
+
   it("folds a run of messages with tasks into one row, broken by anything else", () => {
     const items = botItems([
       call("a", `dray session send ${ID} "one"`),

@@ -124,7 +124,7 @@ final class Voice {
         guard e.subagent == nil, armed.contains(where: { $0.key == key }) else { return false }
         let i = armed.firstIndex { $0.key == key && $0.landed } ?? -1
         switch e.payload {
-        case .userMessage(_, _, let fromId, _, _, let kickoff, let fromBot, _, _) where !kickoff && fromId == nil && fromBot == nil:
+        case .userMessage(_, _, let fromId, _, _, let kickoff, let fromBot, _, _, _) where !kickoff && fromId == nil && fromBot == nil:
             if let j = armed.firstIndex(where: { $0.key == key && !$0.landed }) { armed[j].landed = true }
         case .turnCompleted where i >= 0:
             armed.remove(at: i)
