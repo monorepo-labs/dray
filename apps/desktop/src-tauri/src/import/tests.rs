@@ -216,3 +216,25 @@ fn model_ids_dray_cannot_spell_fall_back_to_the_default() {
     assert_eq!(model_for(Harness::Codex, Some("openai/gpt-5-nano")), crate::models::default_model_for(Harness::Codex).unwrap());
     assert!(model_for(Harness::Acp("omp"), Some("x")).is_unset());
 }
+
+#[test]
+fn imported_sessions_hold_their_place_among_the_newest_twenty() {
+    let s = Scratch::new();
+    let project = s.0.to_string_lossy().into_owned();
+    let all: Vec<Found> = (0..23)
+        .map(|n| Found {
+            harness: Harness::ClaudeCode,
+            id: format!("c{n}"),
+            path: PathBuf::new(),
+            cwd: project.clone(),
+            modified: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000 - n),
+        })
+        .collect();
+    let mut known = Known::default();
+    known.imported.extend((0..20).map(|n| format!("c{n}")));
+    assert!(offered(all.clone(), &known).is_empty(), "the three older ones stay behind the twenty brought in");
+
+    let mut known = Known::default();
+    known.imported.extend((0..5).map(|n| format!("c{n}")));
+    assert_eq!(offered(all, &known)[&project].len(), 15);
+}

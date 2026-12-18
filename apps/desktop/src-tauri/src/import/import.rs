@@ -182,8 +182,9 @@ async fn omp_agent() -> Option<&'static str> {
     })
 }
 
-/// Every native session on this machine, newest first, not yet in Dray.
-fn scan_all(roots: &Roots, known: &HashSet<String>) -> Vec<Found> {
+/// Every native session on this machine, newest first, bar the ones Dray
+/// itself started: those sit in the same stores and are no one's to import.
+fn scan_all(roots: &Roots, known: &Known) -> Vec<Found> {
     let mut found = Vec::new();
     found.extend(claude::scan(&roots.claude));
     found.extend(codex::scan(&roots.codex));
@@ -191,7 +192,7 @@ fn scan_all(roots: &Roots, known: &HashSet<String>) -> Vec<Found> {
     if let Some(id) = roots.omp_agent {
         found.extend(pi::scan(&roots.omp, Harness::Acp(id)));
     }
-    found.retain(|f| !known.contains(&f.id));
+    found.retain(|f| !known.dray.contains(&f.id));
     found.sort_by(|a, b| b.modified.cmp(&a.modified));
     found
 }
@@ -204,15 +205,34 @@ fn convert(found: &Found) -> Result<Converted> {
     }
 }
 
-/// Every id a session already in Dray answers to, settled ones included.
-async fn known_ids() -> Result<HashSet<String>> {
-    let mut known = HashSet::new();
+/// Every id a session already in Dray answers to, settled ones included,
+/// split by whether an import brought it.
+#[derive(Default)]
+struct Known {
+    dray: HashSet<String>,
+    imported: HashSet<String>,
+}
+
+async fn known_ids() -> Result<Known> {
+    let mut known = Known::default();
     for item in crate::store::read_index().await? {
-        known.extend(item.claude_id);
-        known.extend(item.thread_id);
-        known.insert(item.session_id);
+        let set = if item.imported { &mut known.imported } else { &mut known.dray };
+        set.extend(item.claude_id);
+        set.extend(item.thread_id);
+        set.insert(item.session_id);
     }
     Ok(known)
+}
+
+/// [`group`], less what an earlier import brought: those still count toward
+/// the newest 20, so an import never reaches past them to older sessions.
+fn offered(found: Vec<Found>, known: &Known) -> BTreeMap<String, Vec<(Found, Option<String>)>> {
+    let mut groups = group(found);
+    for sessions in groups.values_mut() {
+        sessions.retain(|(f, _)| !known.imported.contains(&f.id));
+    }
+    groups.retain(|_, sessions| !sessions.is_empty());
+    groups
 }
 
 /// Where a session's cwd puts it: its project, and the worktree inside it
@@ -287,7 +307,7 @@ pub async fn import_scan() -> Result<Vec<ImportProject>, Fail> {
     let known = known_ids().await?;
     let attached: HashSet<String> =
         crate::projects::read_projects().await.unwrap_or_default().into_iter().map(|p| p.path).collect();
-    let groups = tokio::task::spawn_blocking(move || group(scan_all(&roots, &known))).await.context("the scan stopped")?;
+    let groups = tokio::task::spawn_blocking(move || offered(scan_all(&roots, &known), &known)).await.context("the scan stopped")?;
 
     let mut projects: Vec<(SystemTime, ImportProject)> = groups
         .into_iter()
@@ -324,7 +344,7 @@ pub async fn import_sessions(projects: Vec<String>, sink: crate::sink::Sink) -> 
     let known = known_ids().await?;
     let wanted: HashSet<String> = projects.into_iter().collect();
     let picked: Vec<(String, Found, Option<String>)> = tokio::task::spawn_blocking(move || {
-        group(scan_all(&roots, &known))
+        offered(scan_all(&roots, &known), &known)
             .into_iter()
             .filter(|(path, _)| wanted.contains(path))
             .flat_map(|(path, sessions)| sessions.into_iter().map(move |(f, wt)| (path.clone(), f, wt)))
@@ -414,6 +434,7 @@ async fn write_one(
     }
     item.created = converted.created.clone().unwrap_or_else(now_rfc3339);
     item.modified = modified;
+    item.imported = true;
     match found.harness {
         Harness::ClaudeCode | Harness::Pi => {}
         _ => item.thread_id = Some(id.clone()),

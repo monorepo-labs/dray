@@ -225,6 +225,12 @@ pub struct SessionIndexItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(skip)]
     pub switched: bool,
+    /// Brought in from another agent's own store (#2294), so its native
+    /// session still counts toward an import's newest 20 and the older ones
+    /// behind it are never offered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub imported: bool,
     /// Every key this build does not know, carried through untouched.
     ///
     /// The index is rewritten **whole**, and `INDEX_LOCK` is an in-process
@@ -784,6 +790,7 @@ impl SessionIndexItem {
             routine_run: None,
             other_agents: Vec::new(),
             switched: false,
+            imported: false,
             unknown: Default::default(),
         }
     }
@@ -887,6 +894,7 @@ impl SessionIndexItem {
             routine_run: None,
             other_agents: Vec::new(),
             switched: self.switched,
+            imported: false,
             unknown: Default::default(),
         }
     }
