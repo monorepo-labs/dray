@@ -58,6 +58,21 @@ export async function unlockVault(server: ServerId, passphrase: string): Promise
   set(server, await invoke<VaultStatus>("unlock_vault", { passphrase }, server));
 }
 
+/// Locks `server`'s passphrase vault: saved values stop reading until unlocked.
+export async function lockVault(server: ServerId): Promise<void> {
+  set(server, await invoke<VaultStatus>("lock_vault", {}, server));
+}
+
+/// Rewraps `server`'s vault key under `next`, once `current` opens it.
+export async function changeVaultPassphrase(server: ServerId, current: string, next: string): Promise<void> {
+  set(server, await invoke<VaultStatus>("change_vault_passphrase", { old: current, new: next }, server));
+}
+
+/// Deletes every secret saved on `server` and starts its vault over.
+export async function resetVault(server: ServerId): Promise<void> {
+  set(server, await invoke<VaultStatus>("reset_vault", {}, server));
+}
+
 /// The fewest characters a new passphrase takes, as the server checks it.
 export const MIN_PASSPHRASE = 8;
 

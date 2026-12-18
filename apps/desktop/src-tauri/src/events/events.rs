@@ -758,6 +758,10 @@ pub struct SecretTask {
     /// The task's machine has no vault passphrase yet, so a save there sets one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_passphrase: bool,
+    /// The task's machine holds the saved one behind a locked vault: Unlock
+    /// sends its passphrase with the answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// What a sign-in card shows beside its link.

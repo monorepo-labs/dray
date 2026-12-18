@@ -1,6 +1,7 @@
 import { ArrowRightEndOnRectangleIcon, KeyIcon } from "@heroicons/react/16/solid";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
+import { MachineIconNamed } from "@/components/MachineIcon";
 import Reasoning from "@/components/chat/Reasoning";
 import ToolCall from "@/components/chat/ToolCall";
 import { Replyable } from "@/components/chat/Replies";
@@ -64,7 +65,7 @@ export function SecretAnswer({
   signIn?: string;
 }) {
   const parties = useSecretParties();
-  const id = <span className="font-mono">{name}</span>;
+  const id = name;
   const chip = task && (
     <SecretChip party={{ id: task.sessionId, title: task.title, machine: task.machine }} open={parties.open} />
   );
@@ -83,13 +84,18 @@ export function SecretAnswer({
       </div>
     );
   }
+  // Declined and Use from read as the reader's own act, so they name no task.
   const said =
     outcome === "declined" ? (
-      chip ? <>Declined {id} for</> : <>Declined {id}</>
+      <>Declined {id}</>
+    ) : outcome === "used" && machine ? (
+      <span className="flex items-center gap-1">
+        Used {id} from
+        <MachineIconNamed name={machine} className="size-3.5" />
+        {machine}
+      </span>
     ) : chip ? (
       <>Sent {id} to</>
-    ) : outcome === "used" && machine ? (
-      <>Used {id} from {machine}</>
     ) : outcome === "used" ? (
       <>Used saved {id}{auto ? " without asking" : ""}</>
     ) : (
@@ -99,7 +105,7 @@ export function SecretAnswer({
     <div className="flex max-w-full items-center gap-0.5 self-start text-ui text-muted-foreground">
       <SecretKey />
       <span className="shrink-0">{said}</span>
-      {chip}
+      {outcome !== "declined" && !(outcome === "used" && machine) && chip}
     </div>
   );
 }
@@ -114,7 +120,7 @@ function SecretAsked({ sessionId, name, signIn }: { sessionId: string; name: str
       <span className="shrink-0">Asked</span>
       {bot ? <SecretChip party={bot} open={parties.open} /> : <span className="shrink-0 px-1">its bot</span>}
       <span className="shrink-0">
-        {signIn ? `to sign in to ${signIn}` : <>for <span className="font-mono">{name}</span></>}
+        {signIn ? `to sign in to ${signIn}` : `for ${name}`}
       </span>
     </div>
   );

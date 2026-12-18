@@ -1,6 +1,8 @@
-import { ChevronDown, Server } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 
+import BotAvatar from "@/components/BotAvatar";
+import MachineIcon, { MachineIconNamed } from "@/components/MachineIcon";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -9,6 +11,8 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSecretParties } from "@/hooks/useSecretParties";
+import { seededAvatar } from "@/lib/botAvatar";
 import { machineLabel } from "@/lib/serverSecrets";
 import { useVault } from "@/lib/serverVault";
 import { serverOfSession } from "@/lib/transport";
@@ -30,49 +34,65 @@ export function useVaultPick(sessionId: string, task?: SecretTask) {
   return { choices, current, pick: setPicked, onTask: current.place === "task", noPassphrase };
 }
 
-/// The machine named beside Save to Vault, a menu where there are two.
+/// The machine named beside Save to Vault, a menu where there are two. The
+/// bot's own machine carries the bot's face in the menu.
 export function VaultMachinePicker({
+  sessionId,
+  task,
   choices,
   current,
   onPick,
   disabled,
   className,
 }: {
+  sessionId: string;
+  task?: SecretTask;
   choices: VaultChoice[];
   current: VaultChoice;
   onPick: (place: VaultPlace) => void;
   disabled?: boolean;
   className?: string;
 }) {
-  const face = (
-    <>
-      <Server className="size-3.5 shrink-0" aria-hidden />
-      <span className="truncate">{current.label}</span>
-    </>
-  );
+  const bot = useSecretParties().botOf(task?.sessionId ?? "");
+  const icon = (c: VaultChoice) =>
+    c.place === "card" ? (
+      <MachineIcon server={serverOfSession(sessionId)} className="size-3.5 shrink-0" />
+    ) : (
+      <MachineIconNamed name={c.label} className="size-3.5 shrink-0" />
+    );
   if (choices.length < 2) {
-    return <span className={cn("flex h-6 min-w-0 items-center gap-1 text-muted-foreground", className)}>{face}</span>;
+    return (
+      <span className={cn("flex h-7 min-w-0 items-center gap-1.5 text-ui font-medium text-foreground", className)}>
+        {icon(current)}
+        <span className="truncate">{current.label}</span>
+      </span>
+    );
   }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
-          variant="ghost"
-          size="xs"
+          variant="outline"
+          size="sm"
           disabled={disabled}
           aria-label={`Save to Vault on ${current.label}`}
-          className={cn("min-w-0 max-w-48 text-sm font-normal text-muted-foreground", className)}
+          className={cn("min-w-0 max-w-48 gap-1.5 text-foreground", className)}
         >
-          {face}
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+          {icon(current)}
+          <span className="truncate">{current.label}</span>
+          <ChevronDown className="size-3 shrink-0" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
+      <DropdownMenuContent align="start" className="min-w-56">
         <DropdownMenuRadioGroup value={current.place} onValueChange={(v) => onPick(v as VaultPlace)}>
           {choices.map((c) => (
-            <DropdownMenuRadioItem key={c.place} value={c.place}>
-              {c.label}
+            <DropdownMenuRadioItem key={c.place} value={c.place} className="gap-2">
+              {icon(c)}
+              <span className="min-w-0 flex-1 truncate">{c.label}</span>
+              {c.place === "card" && bot && (
+                <BotAvatar still seed={bot.id} avatar={bot.avatar ?? seededAvatar(bot.id)} className="block size-4 shrink-0" />
+              )}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

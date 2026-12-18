@@ -59,6 +59,12 @@ export function useSavedElsewhere(name: string, here: ServerId): ServerId | null
 
 /// [`useSavedElsewhere`] for a card with a row per name: one lookup, asked per name.
 export function useElsewhere(here: ServerId): (name: string) => ServerId | null {
+  const holders = useHolders(here);
+  return (name) => holders(name)[0] ?? null;
+}
+
+/// Every other connected machine with `name` saved, this one first: Use from's menu.
+export function useHolders(here: ServerId): (name: string) => ServerId[] {
   listenOnce();
   // A card's machine from before the vault mints no key to seal to.
   const takes = useVault(here) != null;
@@ -79,7 +85,7 @@ export function useElsewhere(here: ServerId): (name: string) => ServerId | null 
     },
     () => snapshot,
   );
-  return (name) => (takes ? (machines.find((m) => known.get(m)?.includes(name)) ?? null) : null);
+  return (name) => (takes ? machines.filter((m) => known.get(m)?.includes(name)) : []);
 }
 
 /// Seals `name`, saved on `from`, to the key the card `requestId` mints on

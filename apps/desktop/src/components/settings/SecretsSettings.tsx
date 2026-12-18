@@ -1,134 +1,391 @@
-import { KeyIcon } from "@/components/DrayIcons";
-import { ChevronDown, EyeOff, Lock, MoreHorizontal, Plus } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { KeyIcon } from "@heroicons/react/16/solid";
+import { MoreHorizontal, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import { NewPassphrase, UnlockVaultForm } from "@/components/chat/VaultUnlock";
-import { passphraseProblem, useVault } from "@/lib/serverVault";
-import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
-import SettingsHeaderAction from "@/components/settings/headerAction";
+import { PassphraseInput } from "@/components/chat/VaultUnlock";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
-import { CardRow, IconTile, IconToggle, Note, Notes, SettingsCard } from "@/components/settings/SettingsCard";
+import MachineIcon from "@/components/MachineIcon";
+import {
+  LockedPassphraseInput,
+  LockGlyph,
+  SecretDialog,
+  useSecrets,
+  type SecretSummary,
+  type VaultMachine,
+} from "@/components/settings/SecretDialog";
+import SettingsHeaderAction from "@/components/settings/headerAction";
+import { CardRow, IconTile, IconToggle, SettingsCard } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { changeVaultPassphrase, lockVault, passphraseProblem, resetVault, unlockVault, useVault } from "@/lib/serverVault";
 import { serverName, useServers } from "@/lib/servers";
-import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
-import { MASKED_INPUT_TYPE } from "@/lib/utils";
+import { invoke, LOCAL, type ServerId } from "@/lib/transport";
+import { cn } from "@/lib/utils";
+import type { VaultStatus } from "@/types/events";
 
-type SecretSummary = { name: string; modified: string; always?: boolean };
+export { SecretDialog } from "@/components/settings/SecretDialog";
 
-const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-
-/// Saved secrets on one machine at a time, picked at the top. A value is
-/// written here and never read back: the server answers names alone. Agents
-/// ask for new ones with a card in chat, and Save to Vault there lands one here.
+/// Every machine's vault, one card each with its secrets under it (Paper's
+/// "Vault cards" V1–V12). A value is written here and never read back: the
+/// server answers names alone. Agents ask for new ones with a card in chat.
 export default function SecretsSettings() {
   const remotes = useServers().filter((s) => !s.cloud && s.status === "connected");
-  const machines: ServerId[] = [LOCAL, ...remotes.map((s) => s.id)];
-  const [picked, setPicked] = useState<ServerId>(LOCAL);
-  // A machine that went away takes the pick back to this one.
-  const server = machines.includes(picked) ? picked : LOCAL;
-  return <Machine key={server} server={server} machines={machines} onPick={setPicked} />;
-}
-
-function Machine({ server, machines, onPick }: { server: ServerId; machines: ServerId[]; onPick: (s: ServerId) => void }) {
-  const [secrets, setSecrets] = useState<SecretSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // The dialog open: `{}` adds, a secret replaces that one.
-  const [editing, setEditing] = useState<{ secret?: SecretSummary } | null>(null);
-  const vault = useVault(server);
-  // A locked vault refuses a save, and its Unlock form sits behind the dialog.
-  const locked = vault?.state === "locked";
-
-  const read = useCallback(() => {
-    invoke<SecretSummary[]>("list_secrets", {}, server)
-      .then((list) => {
-        setSecrets(list);
-        setError(null);
-      })
-      .catch((e) => setError(String(e)));
-  }, [server]);
-
-  useEffect(() => {
-    let live = true;
-    let off: (() => void) | undefined;
-    void listen("secrets_changed", ({ server: from }) => {
-      if (from === server) read();
-    }).then((unlisten) => {
-      if (!live) return unlisten();
-      off = unlisten;
+  const machines: VaultMachine[] = [
+    { id: LOCAL, name: serverName(LOCAL), icon: <MachineIcon server={LOCAL} /> },
+    ...remotes.map((s) => ({ id: s.id, name: s.name, icon: <MachineIcon server={s.id} /> })),
+  ];
+  // The dialog open: `{}` adds, a secret replaces that one on its machine.
+  const [editing, setEditing] = useState<{ server?: ServerId; secret?: SecretSummary } | null>(null);
+  // Each card says whether its vault is locked: a locked one refuses a save,
+  // so Add opens on the first that takes one.
+  const [locked, setLocked] = useState<ReadonlySet<ServerId>>(new Set());
+  const onLocked = useCallback((id: ServerId, on: boolean) => {
+    setLocked((old) => {
+      if (old.has(id) === on) return old;
+      const next = new Set(old);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
     });
-    read();
-    return () => {
-      live = false;
-      off?.();
-    };
-  }, [server, read]);
-
+  }, []);
+  const firstSavable = machines.find((m) => !locked.has(m.id))?.id ?? null;
   return (
     <>
       <SettingsHeaderAction>
-        <div className="ml-auto flex items-center gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm" className="max-w-64 pr-2">
-              <span className="truncate">{serverName(server)}</span>
-              <ChevronDown className="text-muted-foreground" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuRadioGroup value={server} onValueChange={(v) => onPick(v as ServerId)}>
-              {machines.map((m) => (
-                <DropdownMenuRadioItem key={m} value={m}>
-                  {serverName(m)}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <Button variant="secondary" size="sm" disabled={locked} onClick={() => setEditing({})}>
+        <Button variant="secondary" size="sm" className="ml-auto" disabled={firstSavable === null} onClick={() => setEditing({})}>
           <Plus />
           Add secret
         </Button>
-        </div>
       </SettingsHeaderAction>
-      {vault?.state === "locked" && (
-        <SettingsCard>
-          <CardRow
-            icon={<IconTile><Lock /></IconTile>}
-            title="Vault locked"
-            below={<UnlockVaultForm server={server} className="max-w-sm" />}
-          />
-        </SettingsCard>
-      )}
-      {error ? (
-        <p className="px-1 text-ui text-destructive">{error}</p>
-      ) : secrets === null ? null : (
-        <SettingsCard>
-          {secrets.length === 0 ? (
-            <CardRow icon={<IconTile dim><KeyIcon /></IconTile>} title="None saved yet" dim />
-          ) : (
-            secrets.map((s) => <SecretRow key={s.name} server={server} secret={s} locked={locked} onReplace={() => setEditing({ secret: s })} />)
-          )}
-        </SettingsCard>
-      )}
-      <Notes>
-        <Note icon={<NewBotIcon />}>Switched on, agents use a secret without asking</Note>
-        <Note icon={<EyeOff />}>Saved on each machine. Values can't be read back</Note>
-      </Notes>
+      <div className="flex flex-col gap-3">
+        {machines.map((m) => (
+          <MachineCard key={m.id} machine={m} onLocked={onLocked} onReplace={(secret) => setEditing({ server: m.id, secret })} />
+        ))}
+      </div>
       {editing && (
-        <SecretDialog server={server} secret={editing.secret} saved={secrets ?? []} onClose={() => setEditing(null)} />
+        <SecretDialog
+          server={editing.server ?? firstSavable ?? LOCAL}
+          machines={editing.secret ? undefined : machines}
+          secret={editing.secret}
+          onClose={() => setEditing(null)}
+        />
       )}
     </>
+  );
+}
+
+type Mode = "idle" | "unlock" | "set" | "change" | "reset";
+
+function MachineCard({
+  machine,
+  onLocked,
+  onReplace,
+}: {
+  machine: VaultMachine;
+  onLocked: (id: ServerId, locked: boolean) => void;
+  onReplace: (secret: SecretSummary) => void;
+}) {
+  const server = machine.id;
+  const vault = useVault(server);
+  useEffect(() => onLocked(server, vault?.state === "locked"), [server, vault?.state, onLocked]);
+  const { secrets, error: listError } = useSecrets(server);
+  const [mode, setMode] = useState<Mode>("idle");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const state = vault?.state;
+  const passphrase = vault?.keeper === "passphrase";
+  const count = secrets?.length ?? 0;
+
+  const run = async (act: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await act();
+      setMode("idle");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const open = (next: Mode) => {
+    setError(null);
+    setMode(next);
+  };
+
+  // A keystore vault has no passphrase to type: Unlock asks the keystore again.
+  const unlockButton = (
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={busy}
+      onClick={() => (passphrase ? open("unlock") : void run(() => unlockVault(server, "")))}
+    >
+      <LockGlyph open />
+      Unlock
+    </Button>
+  );
+  const action =
+    mode === "unlock" || mode === "set" || mode === "change" ? (
+      <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => open("idle")}>
+        Cancel
+      </Button>
+    ) : state === "locked" ? (
+      unlockButton
+    ) : state === "no_passphrase" ? (
+      <Button variant="outline" size="sm" onClick={() => open("set")}>
+        Set passphrase
+      </Button>
+    ) : null;
+
+  const canLock = passphrase && state === "open";
+  const canReset = state != null && (state !== "no_passphrase" || count > 0);
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon-sm" disabled={!canLock && !canReset} aria-label={`${machine.name} options`}>
+          <MoreHorizontal />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        {canLock && (
+          <>
+            <DropdownMenuItem onSelect={() => open("change")}>
+              <KeyIcon className="size-3.5" />
+              Change passphrase
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void run(() => lockVault(server))}>
+              <LockGlyph className="size-3.5" />
+              Lock
+            </DropdownMenuItem>
+          </>
+        )}
+        {canReset && (
+          <DropdownMenuItem variant="destructive" onSelect={() => open("reset")}>
+            <Trash2 className="size-3.5" />
+            Reset vault
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const detail =
+    mode === "reset" && count > 0 ? (
+      <span className="text-destructive">{count === 1 ? "1 secret deleted" : `${count} secrets deleted`}</span>
+    ) : listError ? (
+      <span className="text-destructive">{listError}</span>
+    ) : secrets === null ? null : count === 0 ? (
+      "No secrets"
+    ) : count === 1 ? (
+      "1 secret"
+    ) : (
+      `${count} secrets`
+    );
+
+  const form =
+    mode === "unlock" ? (
+      <PassphraseForm
+        fields={["Passphrase"]}
+        verb="Unlock"
+        icon={<LockGlyph open />}
+        busy={busy}
+        ready={([p]) => p !== ""}
+        onSubmit={([p]) => run(() => unlockVault(server, p))}
+      />
+    ) : mode === "set" ? (
+      <PassphraseForm
+        fields={["New passphrase", "Repeat"]}
+        verb="Set"
+        busy={busy}
+        ready={([p, r]) => passphraseProblem(p, r) === null}
+        onSubmit={([p]) => run(() => unlockVault(server, p))}
+      />
+    ) : mode === "change" ? (
+      <PassphraseForm
+        fields={["Current", "New", "Repeat"]}
+        verb="Save"
+        busy={busy}
+        ready={([c, n, r]) => c !== "" && passphraseProblem(n, r) === null}
+        onSubmit={([c, n]) => run(() => changeVaultPassphrase(server, c, n))}
+      />
+    ) : null;
+
+  return (
+    <SettingsCard>
+      <CardRow
+        icon={<IconTile>{machine.icon}</IconTile>}
+        title={machine.name}
+        detail={detail}
+        className={cn(form && "pb-3")}
+        below={
+          (form || error) && (
+            <>
+              {form}
+              {error && (
+                <p role="alert" className="text-ui text-destructive wrap-anywhere">
+                  {error}
+                </p>
+              )}
+            </>
+          )
+        }
+      >
+        <Controls>
+          <LockState state={state} />
+          {mode === "reset" ? (
+            <KeepOrConfirm
+              question="Reset vault?"
+              verb="Reset"
+              busy={busy}
+              onKeep={() => open("idle")}
+              onConfirm={() => void run(() => resetVault(server))}
+            />
+          ) : (
+            <>
+              {action}
+              {menu}
+            </>
+          )}
+        </Controls>
+      </CardRow>
+      {count > 0 && (
+        <div className="flex flex-col py-1">
+          {secrets!.map((s) => (
+            <SecretRow key={s.name} server={server} secret={s} locked={state === "locked"} onReplace={() => onReplace(s)} />
+          ))}
+        </div>
+      )}
+    </SettingsCard>
+  );
+}
+
+/// A row's controls, 12px apart as the frames space them; CardRow's own
+/// wrapper sets 8.
+function Controls({ children }: { children: ReactNode }) {
+  return <div className="flex items-center gap-3">{children}</div>;
+}
+
+const LOCK_TIPS = { open: "Unlocked", locked: "Locked", no_passphrase: "No passphrase" } as const;
+
+/// The vault's state as a glyph: open, shut, or a dashed lock for a vault
+/// with no passphrase yet. A server too old for a vault draws none.
+function LockState({ state }: { state: VaultStatus["state"] | null | undefined }) {
+  if (!state) return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          role="img"
+          aria-label={LOCK_TIPS[state]}
+          className={cn(
+            "flex size-7 items-center justify-center [&>svg]:size-4",
+            state === "open" && "text-muted-foreground",
+            state === "locked" && "text-foreground",
+            state === "no_passphrase" && "text-muted-foreground/50",
+          )}
+        >
+          {state === "no_passphrase" ? <DashedLock /> : <LockGlyph open={state === "open"} />}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top">{LOCK_TIPS[state]}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// No passphrase yet: the shackle over a dashed body, a lock not made yet.
+function DashedLock() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden>
+      <path d="M7 10V7a5 5 0 0 1 10 0v3" strokeWidth="2.4" />
+      <rect x="5" y="11" width="14" height="10" rx="2.5" strokeWidth="2" strokeDasharray="3 2.5" />
+    </svg>
+  );
+}
+
+/// One inline passphrase row: the first field carries the lock, the verb
+/// sits at the end. Values live here alone and go with the form.
+function PassphraseForm({
+  fields,
+  verb,
+  icon,
+  busy,
+  ready,
+  onSubmit,
+}: {
+  fields: string[];
+  verb: string;
+  icon?: ReactNode;
+  busy: boolean;
+  ready: (values: string[]) => boolean;
+  onSubmit: (values: string[]) => Promise<void>;
+}) {
+  const [values, setValues] = useState(() => fields.map(() => ""));
+  const ok = ready(values);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (ok && !busy) void onSubmit(values);
+  };
+  const set = (i: number, v: string) => setValues((old) => old.map((o, j) => (j === i ? v : o)));
+  // The last two of a new passphrase must match; say so on the repeat alone.
+  const repeat = fields.length - 1;
+  const differs = fields.length > 1 && fields[repeat] === "Repeat" && values[repeat] !== "" && values[repeat] !== values[repeat - 1];
+  return (
+    <form onSubmit={submit} autoComplete="off" className="flex min-w-0 items-center gap-2">
+      {fields.map((label, i) => {
+        const props = {
+          "aria-label": label,
+          placeholder: label,
+          value: values[i],
+          disabled: busy,
+          autoFocus: i === 0,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(i, e.currentTarget.value),
+        };
+        return i === 0 ? (
+          <LockedPassphraseInput key={label} {...props} />
+        ) : (
+          <PassphraseInput key={label} className="flex-1" aria-invalid={(i === repeat && differs) || undefined} {...props} />
+        );
+      })}
+      <Button type="submit" className="shrink-0" disabled={busy || !ok}>
+        {icon}
+        {verb}
+      </Button>
+    </form>
+  );
+}
+
+/// A question asked in the row itself: Keep, then the destructive verb.
+function KeepOrConfirm({
+  question,
+  verb,
+  busy,
+  onKeep,
+  onConfirm,
+}: {
+  question: string;
+  verb: string;
+  busy: boolean;
+  onKeep: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-ui text-muted-foreground">{question}</span>
+      <Button variant="ghost" size="sm" autoFocus onClick={onKeep}>
+        Keep
+      </Button>
+      <Button variant="destructive" size="sm" disabled={busy} onClick={onConfirm}>
+        <Trash2 />
+        {verb}
+      </Button>
+    </div>
   );
 }
 
@@ -157,182 +414,55 @@ function SecretRow({
   const setAuto = (on: boolean) =>
     void invoke("set_secret_always", { name: secret.name, on }, server).catch((e) => setError(String(e)));
   return (
+    // pl-12 and CardRow's own pl-1 put the name under the machine's (52px).
     <CardRow
-      icon={<IconTile><KeyIcon /></IconTile>}
-      title={<span className="font-mono text-code">{secret.name}</span>}
-      detail={error ? <span className="text-destructive">{error}</span> : `Saved ${when(secret.modified)}`}
-    >
-        {mode === "delete" ? (
-          <CancelOrConfirm verb="Delete" busy={busy} autoFocus onCancel={() => setMode("idle")} onConfirm={remove} />
+      className="pl-12"
+      title={secret.name}
+      dim={locked}
+      detail={
+        error ? (
+          <span className="text-destructive">{error}</span>
         ) : (
-          <>
-            <IconToggle
-              size="icon-sm"
-              on={!!secret.always}
-              tip="Let agents use it without asking"
-              icon={<NewBotIcon />}
-              onPress={() => setAuto(!secret.always)}
-            />
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label={`${secret.name} options`}>
-                  <MoreHorizontal className="size-3.5" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-36">
-                <DropdownMenuItem disabled={locked} onSelect={onReplace}>
-                  Replace
-                </DropdownMenuItem>
-                <DropdownMenuItem variant="destructive" onSelect={() => setMode("delete")}>
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </>
-        )}
+          <span className={cn(locked && "text-muted-foreground/70")}>Saved {when(secret.modified)}</span>
+        )
+      }
+    >
+      {/* A locked vault still lists its names, with nothing to do to them. */}
+      {!locked && (
+        <Controls>
+          {mode === "delete" ? (
+            <KeepOrConfirm question="Delete secret?" verb="Delete" busy={busy} onKeep={() => setMode("idle")} onConfirm={remove} />
+          ) : (
+            <>
+              <IconToggle
+                size="icon-sm"
+                on={!!secret.always}
+                tip="Agents use it without asking"
+                icon={<NewBotIcon />}
+                onPress={() => setAuto(!secret.always)}
+              />
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon-sm" aria-label={`${secret.name} options`}>
+                    <MoreHorizontal />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem onSelect={onReplace}>
+                    <RefreshCw className="size-3.5" />
+                    Replace
+                  </DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" onSelect={() => setMode("delete")}>
+                    <Trash2 className="size-3.5" />
+                    Delete
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )}
+        </Controls>
+      )}
     </CardRow>
-  );
-}
-
-/// Adds a secret, or replaces `secret`'s value with its name fixed. The value
-/// is read off the field at save and never held in state. Auto is set after
-/// the value lands, since the server only takes it for a saved name.
-export function SecretDialog({
-  server,
-  secret,
-  saved,
-  onClose,
-}: {
-  server: ServerId;
-  secret?: SecretSummary;
-  saved: SecretSummary[];
-  onClose: () => void;
-}) {
-  const replacing = secret !== undefined;
-  const [newName, setNewName] = useState("");
-  const [filled, setFilled] = useState(false);
-  const [auto, setAuto] = useState(!!secret?.always);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const valueRef = useRef<HTMLInputElement>(null);
-  const name = secret?.name ?? newName.trim();
-  const nameOk = NAME.test(name);
-  // Adding under a saved name overwrites it, which the reader should know.
-  const existing = saved.find((s) => s.name === name);
-  // A server vault's first save sets its passphrase.
-  const needsPassphrase = useVault(server)?.state === "no_passphrase";
-  const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
-  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    const value = valueRef.current?.value.trim() ?? "";
-    if (!nameOk || !value || busy || !passReady) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await invoke("save_secret", { name, value, passphrase: needsPassphrase ? newPass.passphrase : null }, server);
-      if (valueRef.current) valueRef.current.value = "";
-      if (auto !== !!existing?.always) await invoke("set_secret_always", { name, on: auto }, server);
-      onClose();
-    } catch (err) {
-      setError(String(err));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Dialog open onOpenChange={(next) => !next && !busy && onClose()}>
-      <DialogContent
-        className="grid-cols-[minmax(0,1fr)]"
-        showClose={false}
-        // Radix focuses the first field, which on Replace is the fixed name.
-        onOpenAutoFocus={(e) => {
-          if (!replacing) return;
-          e.preventDefault();
-          valueRef.current?.focus();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{replacing ? "Replace secret" : "Add secret"}</DialogTitle>
-          <DialogDescription>
-            Saved on {server === LOCAL ? "this machine" : serverName(server)}. Its value can't be read back.
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={(e) => void submit(e)} autoComplete="off" className="flex flex-col gap-3">
-          <Field
-            label="Name"
-            hint={
-              !replacing && newName.trim() !== "" && !nameOk
-                ? "Letters, digits and _, like GITHUB_TOKEN."
-                : !replacing && existing
-                  ? `${name} is saved already; this replaces it.`
-                  : undefined
-            }
-          >
-            <Input
-              autoFocus={!replacing}
-              readOnly={replacing}
-              tabIndex={replacing ? -1 : undefined}
-              placeholder="GITHUB_TOKEN"
-              className="font-mono read-only:text-muted-foreground"
-              value={secret?.name ?? newName}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              onChange={(e) => setNewName(e.currentTarget.value)}
-              aria-invalid={(!replacing && newName.trim() !== "" && !nameOk) || undefined}
-            />
-          </Field>
-          <Field label="Value">
-            <Input
-              ref={valueRef}
-              // Masked text rather than a password field, so no password
-              // manager offers to save it or fill it in.
-              type={MASKED_INPUT_TYPE}
-              name={`dray-secret-${secret?.name ?? "new"}`}
-              placeholder="Paste the value"
-              className="[-webkit-text-security:disc]"
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              data-1p-ignore
-              data-lpignore="true"
-              data-bwignore
-              data-form-type="other"
-              disabled={busy}
-              onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
-            />
-          </Field>
-          <label className="flex items-center gap-2 text-ui text-muted-foreground">
-            <Switch checked={auto} onCheckedChange={setAuto} disabled={busy} />
-            Let agents use it without asking you
-          </label>
-          {needsPassphrase && <NewPassphrase value={newPass} onChange={setNewPass} disabled={busy} />}
-          {error && <p className="text-ui text-destructive">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={busy || !filled || !nameOk || !passReady}>
-              {busy ? "Saving…" : replacing ? "Replace" : "Save"}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/// A labelled field, as Settings' server dialogs lay them out.
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="text-ui font-medium">{label}</span>
-      {children}
-      {hint && <span className="text-ui text-muted-foreground">{hint}</span>}
-    </label>
   );
 }
 

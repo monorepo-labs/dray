@@ -2785,7 +2785,12 @@ savedThere?: boolean,
 /**
  * The task's machine has no vault passphrase yet, so a save there sets one.
  */
-noPassphrase?: boolean, };
+noPassphrase?: boolean, 
+/**
+ * The task's machine holds the saved one behind a locked vault: Unlock
+ * sends its passphrase with the answer.
+ */
+locked?: boolean, };
 
 /**
  * What a send did. The two fields are mutually exclusive in practice — a
