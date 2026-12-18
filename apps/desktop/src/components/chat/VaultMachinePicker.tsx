@@ -62,7 +62,7 @@ export function VaultMachinePicker({
           size="xs"
           disabled={disabled}
           aria-label={`Save to Vault on ${current.label}`}
-          className={cn("min-w-0 max-w-48 text-sm text-muted-foreground", className)}
+          className={cn("min-w-0 max-w-48 text-sm font-normal text-muted-foreground", className)}
         >
           {face}
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
