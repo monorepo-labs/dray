@@ -5,6 +5,7 @@
 
 import { useSyncExternalStore } from "react";
 
+import { openLink } from "@/lib/openLink";
 import { onServerConnected, remoteServers } from "@/lib/servers";
 import { pushClosedTab } from "@/lib/tabOrder";
 import { createEngine, type Engine, type EngineTheme } from "@/lib/terminalEngine";
@@ -338,7 +339,7 @@ export function liveFor(server: ServerId, row: string, home: boolean, n: number)
 export function wake(live: Live, theme: EngineTheme): Engine {
   clearTimeout(live.sleepTimer);
   if (live.engine) return live.engine;
-  const engine = createEngine(theme);
+  const engine = createEngine(theme, (url, event) => openLink(url, event));
   live.engine = engine;
   engine.onData((data) => {
     // A key after the shell exited starts a fresh one, as a terminal app's does.

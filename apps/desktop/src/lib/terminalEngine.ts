@@ -3,11 +3,15 @@
 // drop-in with the same API — ghostty-web — swaps in here alone.
 
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
 export type EngineTheme = ITheme;
+
+/// What a clicked link is handed: its URL and the click, for its modifier keys.
+export type LinkOpener = (url: string, event: MouseEvent) => void;
 
 export type Engine = {
   /// The element the emulator draws into; moved between containers, never rebuilt.
@@ -43,7 +47,9 @@ function loseContexts(canvases: HTMLCanvasElement[]) {
   }
 }
 
-export function createEngine(theme: EngineTheme): Engine {
+/// `onLink` answers both kinds of link: OSC 8 hyperlinks, which a CLI prints
+/// around its own text, and bare URLs found in the screen's text.
+export function createEngine(theme: EngineTheme, onLink: LinkOpener): Engine {
   const el = document.createElement("div");
   el.style.width = "100%";
   el.style.height = "100%";
@@ -55,9 +61,13 @@ export function createEngine(theme: EngineTheme): Engine {
     scrollback: SCROLLBACK,
     allowProposedApi: true,
     theme,
+    // xterm's own handler asks `confirm()` and then `window.open`s, which a
+    // webview drops: the reader saw a warning and then nothing.
+    linkHandler: { activate: (event, uri) => onLink(uri, event) },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon((event, uri) => onLink(uri, event)));
   let opened = false;
   let webgl: WebglAddon | null = null;
   const gpu = () => {
