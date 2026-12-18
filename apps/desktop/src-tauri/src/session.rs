@@ -3196,6 +3196,15 @@ impl Transport {
     /// Whether a prompt sent mid-turn goes into the running turn rather than
     /// Dray's queue: pi and grok always, OpenCode from 2, an added agent where
     /// it advertises `_session/steering`.
+    /// Whether the child left the stance Dray last set on its own, which only
+    /// an added ACP agent reports (`current_mode_update`).
+    fn stance_drifted(&self, stance: ApprovalPolicy) -> bool {
+        match self {
+            Transport::Acp(session) => session.mode_drifted(stance),
+            _ => false,
+        }
+    }
+
     pub fn steers(&self) -> bool {
         match self {
             Transport::Pi(_) | Transport::Grok(_) | Transport::Antigravity(_) => true,
@@ -5476,7 +5485,8 @@ async fn apply_live_controls(
     // A stance the child cannot take is left for the respawn at the next idle
     // send, which `settings_changed` sees only while `s.permission_mode` still
     // names the old one.
-    if s.permission_mode != permission_mode && stance_in_place(s.harness, s.launch_stance, permission_mode) {
+    let stance_moved = s.permission_mode != permission_mode || s.stdin.stance_drifted(permission_mode);
+    if stance_moved && stance_in_place(s.harness, s.launch_stance, permission_mode) {
         s.set_permission_mode(permission_mode).await?;
     }
     if caps.fast_mode == FastMode::InPlace && s.fast != fast {

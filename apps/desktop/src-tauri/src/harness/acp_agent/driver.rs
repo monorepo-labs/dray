@@ -488,6 +488,12 @@ impl AcpSession {
             mode.current = Some(current.to_string());
         }
     }
+
+    /// Whether the agent sits on another mode than `stance` asks for, as after
+    /// omp leaves plan on its own, so a send repeating the pick still sets it.
+    pub fn mode_drifted(&self, stance: ApprovalPolicy) -> bool {
+        options::drifted(self.agent, &self.offered(), stance)
+    }
 }
 
 /// Moves a live session onto another model, sending the level again where
