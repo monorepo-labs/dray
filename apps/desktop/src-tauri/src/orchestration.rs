@@ -484,6 +484,12 @@ fn refusal(line: &str) -> Option<String> {
     (!(OLDEST_SPOKEN..=PROTOCOL_VERSION).contains(&v)).then(|| mismatch(v))
 }
 
+/// A secret ask from a CLI before v49, which would tell the agent to `cat`
+/// a path: the answer is a grant now, which that CLI cannot print.
+fn pre_vault(envelope: &Envelope) -> bool {
+    matches!(envelope.request, Request::RequestSecret(_)) && envelope.v < 49
+}
+
 /// Reads one request, answers it, closes. A connection carries one command so
 /// that a client crashing mid-line costs nothing but itself.
 async fn handle<S: AsyncRead + AsyncWrite>(stream: S, app: &Sink) -> Result<()> {
@@ -500,6 +506,9 @@ async fn handle<S: AsyncRead + AsyncWrite>(stream: S, app: &Sink) -> Result<()> 
     let response = match refusal(&line) {
         Some(error) => Response::error(error),
         None => match serde_json::from_str::<Envelope>(&line) {
+            Ok(envelope) if pre_vault(&envelope) => Response::error(
+                "this dray is older than this server's vault: secrets are no longer files. Run `dray update`, then ask again.",
+            ),
             Ok(envelope) => match route(envelope.request, app).await {
             Ok(response) => response,
             // Reported rather than logged: the caller is an agent, and this
@@ -681,8 +690,9 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::Login
             | Request::LinkStatus
             | Request::Logout
-            // A path is this machine's, and another may not learn its secrets.
+            // A grant is this machine's, and another may not learn its secrets.
             | Request::SecretPath(_)
+            | Request::GetSecret(_)
             | Request::ListSecrets
             | Request::GithubToken
             | Request::GithubRepoToken(_)
@@ -1573,7 +1583,8 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
         Request::MergeCard(card) => job(move || post_merge_card(card, app)),
         Request::IssueCard(card) => job(move || crate::issues::card::post(card, app)),
         Request::RequestSecret(ask) => job(move || crate::secrets::request(ask, app)),
-        Request::SecretPath(secret) => job(move || async move { crate::secrets::path_of(&secret.name).await }),
+        Request::SecretPath(_) => job(|| async { crate::secrets::path_gone() }),
+        Request::GetSecret(get) => job(move || async move { crate::secrets::get(&get.grant).await }),
         Request::ListSecrets => job(move || crate::secrets::list()),
         Request::Sandbox(sandbox) => {
             job(move || async move { Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await) })

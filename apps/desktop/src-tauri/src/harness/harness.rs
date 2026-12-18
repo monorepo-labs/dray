@@ -1068,8 +1068,10 @@ impl Harness {
             },
             // Plain ACP, driven by what the agent says on the wire: model and
             // level are config options (or the older `session/set_model`), the
-            // stance is its own mode or Dray answering its asks. No fork: ACP's
-            // `session/fork` is unstable and few agents carry it.
+            // stance is its own mode or Dray answering its asks. Forked by
+            // `session/fork` on the fork's first send, OpenCode's lazy route —
+            // but ACP's fork is unstable and per agent, so `SessionManager::fork`
+            // asks the agent's own `initialize` and refuses one without it.
             Harness::Acp(_) => Capabilities {
                 creates_own_worktree: false,
                 applies_model_in_place: true,
@@ -1077,8 +1079,8 @@ impl Harness {
                 applies_permission_in_place: true,
                 fast_mode: FastMode::Unsupported,
                 expands_at_mentions: false,
-                forkable: false,
-                fork_needs_cli: false,
+                forkable: true,
+                fork_needs_cli: true,
             },
             // A session some other build wrote and this one cannot run. `false`
             // throughout: the row still draws, so the reader can see the session

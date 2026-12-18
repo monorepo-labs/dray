@@ -2565,10 +2565,27 @@ impl SessionManager {
         // `thread/fork` and `session recover` both name the parent's own id, so
         // a Codex or fx parent that never got one has nothing to fork — refused
         // before a row exists.
-        if matches!(parent.harness, Harness::Codex | Harness::Fx | Harness::OpenCode | Harness::Antigravity)
+        if matches!(parent.harness, Harness::Codex | Harness::Fx | Harness::OpenCode | Harness::Antigravity | Harness::Acp(_))
             && parent.thread_id.is_none()
         {
             bail!("this {} session has no conversation to fork yet", parent.harness.label());
+        }
+
+        // ACP's `session/fork` is unstable, so an added agent forks only where
+        // its own `initialize` says it can, and only in place: omp cancels a
+        // fork naming another folder (19.8, measured), and nothing on the wire
+        // says which agents would take one.
+        if let Harness::Acp(id) = parent.harness {
+            if !crate::harness::acp_agent::driver::forks(id).await {
+                bail!("{} can't fork a conversation", parent.harness.label());
+            }
+            if worktree {
+                bail!(
+                    "{} keeps a conversation in the folder it started in, so a fork can't move to a new \
+                     worktree. Fork it in place instead.",
+                    parent.harness.label()
+                );
+            }
         }
 
         // OpenCode files a session under the folder it was made in, and a fork
@@ -2637,7 +2654,7 @@ impl SessionManager {
         // first send: a parent deleted in between would otherwise leave a fork
         // that fails every send. Safe while `fork_from` stands, since that is
         // what makes the first spawn fork this thread instead of resuming it.
-        if matches!(parent.harness, Harness::Codex | Harness::OpenCode | Harness::Antigravity) {
+        if matches!(parent.harness, Harness::Codex | Harness::OpenCode | Harness::Antigravity | Harness::Acp(_)) {
             item.thread_id = parent.thread_id.clone();
         }
         append_session_index_item(item.clone()).await?;
@@ -3179,17 +3196,28 @@ impl Transport {
     /// OpenCode is here for fx's reason: a second `session/prompt` is refused,
     /// and 1 has no interject. 2's `_session/steering` is [`Self::steers`].
     pub fn one_prompt_per_turn(&self) -> bool {
-        // An added agent too: ACP's prompt blocks for the turn, and nothing
-        // says whether a second one would steer it or be refused.
+        // An added agent too: ACP's prompt blocks for the turn. One that
+        // advertises `_session/steering` is [`Self::steers`] instead.
         matches!(self, Transport::Fx(_) | Transport::OpenCode(_) | Transport::Acp(_))
     }
 
     /// Whether a prompt sent mid-turn goes into the running turn rather than
-    /// Dray's queue: pi and grok always, OpenCode from 2.
+    /// Dray's queue: pi and grok always, OpenCode from 2, an added agent where
+    /// it advertises `_session/steering`.
+    /// Whether the child left the stance Dray last set on its own, which only
+    /// an added ACP agent reports (`current_mode_update`).
+    fn stance_drifted(&self, stance: ApprovalPolicy) -> bool {
+        match self {
+            Transport::Acp(session) => session.mode_drifted(stance),
+            _ => false,
+        }
+    }
+
     pub fn steers(&self) -> bool {
         match self {
             Transport::Pi(_) | Transport::Grok(_) | Transport::Antigravity(_) => true,
             Transport::OpenCode(session) => session.steers,
+            Transport::Acp(session) => session.steers,
             _ => false,
         }
     }
@@ -3532,6 +3560,7 @@ impl Session {
                     cwd,
                     session_cwd,
                     is_new_session,
+                    fork_from,
                     app,
                 )
                 .await
@@ -3754,7 +3783,9 @@ impl Session {
             // turn's range in two and credit it with only the work that
             // followed this prompt.
             None,
-            false,
+            // Folded into the running turn, which is what `queued` tells the
+            // transcript: no new turn, and the tools still running stay live.
+            true,
             crate::harness::pi::Delivery::Steer,
             true,
             from,
@@ -4335,6 +4366,12 @@ impl Session {
                 let result = crate::harness::opencode::questions::answer(&pending.input, &answers);
                 session.client.respond(*rpc_id, result)?;
             }
+            // An added agent's `elicitation/create`, answered on the form's
+            // own keys the same way.
+            (Transport::Acp(session), Reply::Rpc(rpc_id)) => {
+                let result = crate::harness::acp_agent::elicitation::answer(&pending.input, &answers);
+                session.client.respond(*rpc_id, result)?;
+            }
             _ => {
                 write_line(
                     self.stdin.lines()?,
@@ -4817,6 +4854,19 @@ async fn deliver_prompt(
             .context(Undelivered)?;
         if !injected {
             crate::harness::opencode::start_turn(session, &given, &prepared.images)
+                .await
+                .context(Undelivered)?;
+        }
+        handover.sent();
+        return Ok((given, true));
+    }
+    // An added agent's `_session/steering`, OpenCode 2's shape.
+    if let (Transport::Acp(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
+        let injected = crate::harness::acp_agent::driver::steer(session, &given, &prepared.images)
+            .await
+            .context(Undelivered)?;
+        if !injected {
+            crate::harness::acp_agent::driver::start_turn(session, &given, &prepared.images)
                 .await
                 .context(Undelivered)?;
         }
@@ -5456,7 +5506,8 @@ async fn apply_live_controls(
     // A stance the child cannot take is left for the respawn at the next idle
     // send, which `settings_changed` sees only while `s.permission_mode` still
     // names the old one.
-    if s.permission_mode != permission_mode && stance_in_place(s.harness, s.launch_stance, permission_mode) {
+    let stance_moved = s.permission_mode != permission_mode || s.stdin.stance_drifted(permission_mode);
+    if stance_moved && stance_in_place(s.harness, s.launch_stance, permission_mode) {
         s.set_permission_mode(permission_mode).await?;
     }
     if caps.fast_mode == FastMode::InPlace && s.fast != fast {

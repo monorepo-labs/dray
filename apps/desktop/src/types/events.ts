@@ -487,7 +487,7 @@ closest?: string,
 bot?: boolean, 
 /**
  * Set on the bot's side: the card answers this task on another
- * machine, which gets the value as a one-time file there.
+ * machine, which gets the value as a one-time grant there.
  */
 task?: SecretTask, 
 /**
@@ -495,7 +495,14 @@ task?: SecretTask,
  * draw as one card with a field each. Each is still its own ask, so a
  * client that knows no groups draws one card per name and answers it.
  */
-group?: string, } | { "type": "secret_answered", requestId: string, name: string, outcome: SecretOutcome, 
+group?: string, 
+/**
+ * Set by `dray secret signin`: the reader signs in at `url` rather
+ * than pasting a secret, and answers Done, or pastes the code the
+ * page shows where `paste`. A client that knows no sign-ins draws a
+ * secret card, whose paste still reaches the agent as a file.
+ */
+signIn?: SignIn, } | { "type": "secret_answered", requestId: string, name: string, outcome: SecretOutcome, 
 /**
  * Kept on this machine under `name` rather than deleted after a day.
  */
@@ -515,7 +522,16 @@ task?: SecretTask,
 /**
  * The saved secret handed over, where it is saved under another name.
  */
-from?: string, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
+from?: string, 
+/**
+ * The machine it came from, as the reader's app names it, where it
+ * was saved on another than this one: kept here in memory alone.
+ */
+machine?: string, 
+/**
+ * The service a sign-in card named, so its line reads "Signed in to GitHub".
+ */
+signIn?: string, } | { "type": "vault_unlock_requested", requestId: string, names?: Array<string>, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
 /**
  * The event reacted to, always in this same session: a `user_message`,
  * or with `by_user` an `assistant_text`.
@@ -1782,6 +1798,11 @@ export type IssueUnavailable = { "kind": "not_connected" } | { "kind": "unauthor
 export type IssuesChangedEvent = { sessionId: string, issues: Array<IssueRef>, };
 
 /**
+ * Where the vault's key lives.
+ */
+export type Keeper = "keychain" | "credential_manager" | "secret_service" | "file" | "passphrase";
+
+/**
  * One file of a "Learned" row, before and after, for View diff.
  */
 export type LearnedDiff = { path: string, before: string, after: string, };
@@ -2733,7 +2754,7 @@ ownerIsOrg: boolean, mark: PrMark, };
  * How a secret card closed. `Other` reads an outcome a later build adds, so
  * the line still parses and the card still closes.
  */
-export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "other";
+export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "unlocked" | "signed_in" | "other";
 
 /**
  * The task on another machine a bot's secret card answers.
@@ -3293,6 +3314,23 @@ approvalPolicy: PermissionMode | null, sandbox: string | null, writableRoots: Ar
 export type SetupSave = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<EnvSave>, };
 
 /**
+ * What a sign-in card shows beside its link.
+ */
+export type SignIn = { 
+/**
+ * The service, for the heading "Sign in to GitHub".
+ */
+service: string, 
+/**
+ * A device code the page asks for, like GitHub's `2F14-494A`.
+ */
+code?: string, 
+/**
+ * The page shows a code to paste back, as Claude's does: a field and Send in place of Done.
+ */
+paste?: boolean, };
+
+/**
  * The ways in a sign-in dialog offers, outside the Agents page: the agent's
  * own login first, then the key routes `add_agent_account` and the sandbox
  * take. `providers` is who a key can be for, where the agent asks.
@@ -3764,6 +3802,13 @@ reasoningTokens: number | null, totalTokens: number | null, costUsd: number | nu
  * and every event that doesn't report one. See [`ModelUsage`].
  */
 perModel: Array<ModelUsage>, };
+
+/**
+ * Whether the vault can be read now.
+ */
+export type VaultState = "open" | "locked" | "no_passphrase";
+
+export type VaultStatus = { keeper: Keeper, state: VaultState, };
 
 /**
  * What the composer's action row needs to decide which buttons it has, in one

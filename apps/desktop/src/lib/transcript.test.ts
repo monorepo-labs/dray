@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTranscript, canOpenTab, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
+import { buildTranscript, canOpenTab, drawsSecretAnswer, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
 import type { AgentEvent, AgentEventPayload, ToolResult } from "@/types/events";
 
 /// Only the envelope fields `buildTranscript` orders and keys by are filled;
@@ -931,7 +931,7 @@ describe("a pending ask", () => {
 describe("a secret card", () => {
   const asked = (seq: number, requestId: string) =>
     event(seq, { type: "secret_requested", requestId, name: "GH_TOKEN", reason: "gh login" });
-  type Outcome = "saved" | "declined" | "replaced" | "used" | "withdrawn";
+  type Outcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "signed_in";
   const answered = (seq: number, requestId: string, outcome: Outcome) =>
     event(seq, { type: "secret_answered", requestId, name: "GH_TOKEN", outcome });
   const pending = (events: AgentEvent[], live: boolean) =>
@@ -942,15 +942,15 @@ describe("a secret card", () => {
   });
 
   it("closes on its own answer, whatever the outcome", () => {
-    for (const outcome of ["saved", "declined", "replaced", "used", "withdrawn"] as const) {
+    for (const outcome of ["saved", "declined", "replaced", "used", "withdrawn", "signed_in"] as const) {
       expect(pending([asked(0, "r"), answered(1, "r", outcome)], true)).toEqual([]);
     }
   });
 
-  it("draws a row for a saved or declined answer, none for a replaced or withdrawn one or the ask", () => {
+  it("draws a row for a saved, declined or signed-in answer, none for a replaced or withdrawn one or the ask", () => {
     const draws = (outcome: Outcome) => rendersRow(answered(0, "r", outcome));
-    const rows = [draws("saved"), draws("declined"), draws("used"), draws("replaced"), draws("withdrawn")];
-    expect([...rows, rendersRow(asked(0, "r"))]).toEqual([true, true, true, false, false, false]);
+    const rows = [draws("saved"), draws("declined"), draws("used"), draws("signed_in"), draws("replaced"), draws("withdrawn")];
+    expect([...rows, rendersRow(asked(0, "r"))]).toEqual([true, true, true, true, false, false, false]);
   });
 
   it("draws names asked together as one card, led by the first still open", () => {
@@ -973,6 +973,15 @@ describe("a secret card", () => {
     expect(cards(events)).toEqual([["a", "b", "c"], ["alone"]]);
     // One field answered from a phone leaves the card; the rest stay up as one.
     expect(cards([...events, answered(4, "a", "saved")])).toEqual([["b", "c"], ["alone"]]);
+  });
+
+  it("waits behind an Unlock vault card that closes silently once unlocked", () => {
+    const locked = event(1, { type: "vault_unlock_requested", requestId: "v", names: ["GH_TOKEN"] });
+    expect(pending([prompt(0, "log in", false), locked, completed(2)], false)).toEqual(["v"]);
+    const unlocked = event(3, { type: "secret_answered", requestId: "v", name: "GH_TOKEN", outcome: "unlocked" });
+    const after = buildTranscript([prompt(0, "log in", false), locked, completed(2), unlocked], false);
+    expect(after.pendingAsks).toEqual([]);
+    expect(drawsSecretAnswer("unlocked")).toBe(false);
   });
 });
 

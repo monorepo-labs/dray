@@ -1,4 +1,4 @@
-import { KeyIcon } from "@heroicons/react/16/solid";
+import { ArrowRightEndOnRectangleIcon, KeyIcon } from "@heroicons/react/16/solid";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
 import Reasoning from "@/components/chat/Reasoning";
@@ -50,23 +50,46 @@ export function SecretAnswer({
   task,
   kept,
   auto,
+  machine,
+  signIn,
 }: {
   name: string;
   outcome: string;
   task?: SecretTask;
   kept?: boolean;
   auto?: boolean;
+  /// Saved on another machine and kept here in memory alone.
+  machine?: string;
+  /// The service a sign-in card named, which the line reads by in place of the name.
+  signIn?: string;
 }) {
   const parties = useSecretParties();
   const id = <span className="font-mono">{name}</span>;
   const chip = task && (
     <SecretChip party={{ id: task.sessionId, title: task.title, machine: task.machine }} open={parties.open} />
   );
+  if (signIn) {
+    const signed =
+      outcome === "declined"
+        ? `Declined to sign in to ${signIn}${chip ? " for" : ""}`
+        : outcome === "signed_in"
+          ? `Signed in to ${signIn}${chip ? " for" : ""}`
+          : `Sent the ${signIn} sign-in code${chip ? " to" : ""}`;
+    return (
+      <div className="flex max-w-full items-center gap-0.5 self-start text-ui text-muted-foreground">
+        <SignInMark />
+        <span className="shrink-0">{signed}</span>
+        {chip}
+      </div>
+    );
+  }
   const said =
     outcome === "declined" ? (
       chip ? <>Declined {id} for</> : <>Declined {id}</>
     ) : chip ? (
       <>Sent {id} to</>
+    ) : outcome === "used" && machine ? (
+      <>Used {id} from {machine}</>
     ) : outcome === "used" ? (
       <>Used saved {id}{auto ? " without asking" : ""}</>
     ) : (
@@ -82,19 +105,24 @@ export function SecretAnswer({
 }
 
 /// A bot's task on another machine asked its bot: the line in the task's chat.
-function SecretAsked({ sessionId, name }: { sessionId: string; name: string }) {
+function SecretAsked({ sessionId, name, signIn }: { sessionId: string; name: string; signIn?: string }) {
   const parties = useSecretParties();
   const bot = parties.botOf(sessionId);
   return (
     <div className="flex max-w-full items-center gap-0.5 self-start text-ui text-muted-foreground">
-      <SecretKey />
+      {signIn ? <SignInMark /> : <SecretKey />}
       <span className="shrink-0">Asked</span>
       {bot ? <SecretChip party={bot} open={parties.open} /> : <span className="shrink-0 px-1">its bot</span>}
       <span className="shrink-0">
-        for <span className="font-mono">{name}</span>
+        {signIn ? `to sign in to ${signIn}` : <>for <span className="font-mono">{name}</span></>}
       </span>
     </div>
   );
+}
+
+/// Marks a sign-in card's line, as the key marks a secret's.
+function SignInMark() {
+  return <ArrowRightEndOnRectangleIcon className="mr-1 size-3.5 shrink-0" aria-hidden />;
 }
 
 /// Marks a line as a secret's, the card's own key at the line's text size.
@@ -245,11 +273,19 @@ export default function EventRow({
 
     case "secret_requested":
       // The card is in the bot's chat on another machine; here, only where it went.
-      return payload.bot ? <SecretAsked sessionId={event.sessionId} name={payload.name} /> : null;
+      return payload.bot ? <SecretAsked sessionId={event.sessionId} name={payload.name} signIn={payload.signIn?.service} /> : null;
 
     case "secret_answered":
       return drawsSecretAnswer(payload.outcome) ? (
-        <SecretAnswer name={payload.name} outcome={payload.outcome} task={payload.task} kept={payload.kept} auto={payload.auto} />
+        <SecretAnswer
+          name={payload.name}
+          outcome={payload.outcome}
+          task={payload.task}
+          kept={payload.kept}
+          auto={payload.auto}
+          machine={payload.machine}
+          signIn={payload.signIn}
+        />
       ) : null;
 
     case "rate_limited": {
