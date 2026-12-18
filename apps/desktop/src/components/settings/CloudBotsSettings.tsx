@@ -11,7 +11,7 @@ import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/s
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Spinner from "@/components/ui/spinner";
-import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
+import AddAgentMenu, { MORE_AGENTS, moreAgentsOn } from "@/components/settings/AddAgentMenu";
 import {
   buyHours,
   type CloudBots,
@@ -191,7 +191,7 @@ function MachineSection() {
   return (
     <SettingsSection
       title="Machine"
-      action={<AddAgentMenu agents={MORE_AGENTS.filter((a) => !added.includes(a))} onPick={setOpen} />}
+      action={<AddAgentMenu agents={moreAgentsOn(machine).filter((a) => !added.includes(a))} onPick={setOpen} />}
     >
       <SettingsCard>
         <CardRow icon={<IconTile><ServersIcon /></IconTile>} title={machine.name} detail="2 vCPU · 4 GB · 20 GB" />

@@ -481,6 +481,84 @@ pub async fn delete_pi_session_file(session_id: &str) -> Result<()> {
     }
 }
 
+/// `~/.dray/omp-sessions`, creating it if needed.
+pub async fn get_omp_sessions_dir() -> Result<PathBuf> {
+    app_subdir("omp-sessions").await
+}
+
+/// The directory omp keeps this session in, `--session-dir` on its spawn.
+///
+/// One per session rather than one shared: omp names its file
+/// `<timestamp>_<id>.jsonl` beside a folder of the same name, so the id alone
+/// does not give the path, and a directory per session is what a fork copies
+/// and a delete removes whole.
+pub async fn omp_session_dir(session_id: &str) -> Result<PathBuf> {
+    let dir = get_omp_sessions_dir().await?.join(session_id);
+    fs::create_dir_all(&dir)
+        .await
+        .with_context(|| format!("could not create {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Copies omp's session onto a fork's id, which for omp is the fork.
+///
+/// omp opens a session by the id inside its file, so the copy is renamed and
+/// its `session` header rewritten; verified live, an omp spawned on the copy
+/// with the new id reports it and answers from the parent's history. A parent
+/// with no session yet is a failure for the caller, as pi's is.
+pub async fn copy_omp_session(from: &str, to: &str) -> Result<()> {
+    let source = omp_session_dir(from).await?;
+    let destination = omp_session_dir(to).await?;
+    let mut copied = false;
+
+    let mut entries = fs::read_dir(&source)
+        .await
+        .with_context(|| format!("could not read {}", source.display()))?;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let target = destination.join(name.replace(from, to));
+        if entry.file_type().await?.is_dir() {
+            copy_dir(&entry.path(), &target).await?;
+        } else if name.ends_with(".jsonl") && name.contains(from) {
+            let text = fs::read_to_string(entry.path()).await?;
+            fs::write(&target, rename_omp_session(&text, from, to)).await?;
+            copied = true;
+        } else {
+            fs::copy(entry.path(), &target).await?;
+        }
+    }
+
+    anyhow::ensure!(copied, "omp has no session file for {from}");
+    Ok(())
+}
+
+/// Points the copy's `session` header at the fork's id; every other line,
+/// the conversation, stays as it was.
+fn rename_omp_session(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut renamed = false;
+    for line in text.split_inclusive('\n') {
+        if !renamed && line.contains(r#""type":"session""#) {
+            out.push_str(&line.replacen(&format!(r#""id":"{from}""#), &format!(r#""id":"{to}""#), 1));
+            renamed = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Removes omp's session directory for a session being deleted. Missing is
+/// success: only an omp session has one.
+pub async fn delete_omp_session(session_id: &str) -> Result<()> {
+    let path = get_omp_sessions_dir().await?.join(session_id);
+    match fs::remove_dir_all(&path).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("could not delete {}", path.display())),
+    }
+}
+
 /// Reads and parses `index.json`. Missing or empty file reads as no sessions,
 /// not an error.
 pub async fn read_index() -> Result<Vec<SessionIndexItem>> {
@@ -3390,6 +3468,22 @@ pub async fn get_session_path(session_id: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fork's copy names the fork in its `session` header alone; a message
+    /// quoting the parent's id is the conversation and stays as it was.
+    #[test]
+    fn an_omp_fork_renames_only_its_session_header() {
+        let text = concat!(
+            r#"{"type":"title","v":1,"title":""}"#, "\n",
+            r#"{"type":"session","version":3,"id":"aaa","timestamp":"t","cwd":"/w"}"#, "\n",
+            r#"{"type":"message","id":"m1","text":"\"id\":\"aaa\""}"#, "\n",
+        );
+        let renamed = rename_omp_session(text, "aaa", "bbb");
+        let lines: Vec<&str> = renamed.lines().collect();
+        assert!(lines[1].contains(r#""id":"bbb""#));
+        assert_eq!(lines[2], text.lines().nth(2).unwrap());
+        assert_eq!(lines[0], text.lines().next().unwrap());
+    }
 
     /// Newest first, a page ending on its `want`-th finished run, a run whose
     /// completion and start straddle a page still closed, a shell left out,

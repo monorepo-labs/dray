@@ -61,6 +61,7 @@ pkgs=(
   build-essential pkg-config libssl-dev
   python3 python3-pip python3-venv
   xvfb openbox x11-utils xdotool ffmpeg dbus-user-session at-spi2-core
+  gnome-keyring python3-gi gir1.2-secret-1
   fontconfig fonts-liberation fonts-dejavu-core fonts-noto-color-emoji
   libnspr4 libnss3 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libxkbcommon0
   libcups2 libdrm2 libxshmfence1 libpango-1.0-0 libcairo2 libdbus-1-3 libxi6 libxext6 libx11-xcb1
@@ -101,7 +102,7 @@ rm -rf "$SHARE/gh" && mkdir -p "$SHARE/gh"
 tar -xzf "$TMPDIR/$gh_file" -C "$SHARE/gh" --strip-components 1
 ln -sf "$SHARE/gh/bin/gh" "$BIN/gh"
 
-step "Agents: Claude Code, pi, fx, grok, OpenCode, Antigravity"
+step "Agents: Claude Code, pi, omp, fx, grok, OpenCode, Antigravity"
 # Each vendor's own installer, the one Dray's install_agent runs, so each
 # CLI's own updater knows how it was installed. Codex came with npm above.
 # The installers see no /usr/local: boat's image carries its own copies there,
@@ -110,6 +111,7 @@ step "Agents: Claude Code, pi, fx, grok, OpenCode, Antigravity"
 own() { env -u GROK_DEPLOYMENT_KEY PATH="$BIN:/usr/bin:/bin" "$@"; }
 fetch https://claude.ai/install.sh | own bash >/dev/null
 fetch https://pi.dev/install.sh | own sh >/dev/null
+fetch https://omp.sh/install | own sh >/dev/null
 fetch https://fx.sh/setup.sh | own bash >/dev/null
 # GROK_DEPLOYMENT_KEY, unset above, would fetch an org's managed config.
 fetch https://x.ai/cli/install.sh | own bash >/dev/null
@@ -119,9 +121,23 @@ rm -f "$HOME"/.bashrc.bak.[0-9]*
 fetch https://opencode.ai/v2/install | own bash -s -- --no-modify-path >/dev/null
 ln -sf "$HOME/.opencode/bin/opencode" "$BIN/opencode"
 fetch https://antigravity.google/cli/install.sh | own bash -s -- --dir "$BIN" >/dev/null
-for agent in claude codex pi fx grok opencode agy; do
+for agent in claude codex pi omp fx grok opencode agy; do
   "$BIN/$agent" --version >/dev/null 2>&1 || die "$agent did not install into $BIN"
 done
+
+step "Bun"
+# omp wants 1.4 or newer (#2296); Bun's own installer takes the newest.
+fetch https://bun.sh/install | own bash >/dev/null
+ln -sf "$HOME/.bun/bin/bun" "$BIN/bun"
+case "$("$BIN/bun" --version)" in
+  1.[4-9]* | 1.[1-9][0-9]* | [2-9]*) ;;
+  *) die "bun $("$BIN/bun" --version) is older than 1.4" ;;
+esac
+
+# The keyring's default alias names the login keyring, which keyring.sh
+# unlocks at each start; omp waits on a locked or missing default (#2296).
+mkdir -p "$HOME/.local/share/keyrings"
+printf login >"$HOME/.local/share/keyrings/default"
 
 step "Dray"
 if [ -n "${DRAY_BIN_DIR:-}" ]; then
@@ -313,7 +329,7 @@ seal() {
   # would share one public address, and its share links, and the keys behind them.
   rm -rf "$STATE/sessions" "$STATE/serve-token" "$STATE/cloud.json" "$STATE/cloud-machine" "$STATE/serve-port" "$STATE/dray.sock" \
     "$STATE/tunnel-url" "$STATE"/*.log "$HOME/.cache/dray-image" "$STATE/bin" "$HOME/.config/gh/hosts.yml" \
-    "$STATE/relay" "$STATE/share-links" "$HOME"/.*_history "$HOME/.lesshst"
+    "$STATE/relay" "$STATE/share-links" "$HOME"/.*_history "$HOME/.lesshst" "$HOME"/.local/share/keyrings/*.keyring
   audit || { echo "Not sealed: remove the above, then seal again." >&2; exit 1; }
   echo "Sealed: the next boot starts with no sessions and waits for the control plane's files."
 }
@@ -321,7 +337,8 @@ seal() {
 # Every machine is made from this disk, so a login left on it is everyone's.
 audit() {
   local bad=0 f
-  for f in .claude/.credentials.json .codex/auth.json .pi/agent/auth.json .grok/auth.json .fx/auth.json \
+  for f in .claude/.credentials.json .codex/auth.json .pi/agent/auth.json .omp/agent/agent.db .config/dray/keyring.json \
+    .grok/auth.json .fx/auth.json \
     .local/share/opencode/auth.json .config/opencode/auth.json .gemini/antigravity-cli/antigravity-oauth-token \
     .config/gh/hosts.yml .git-credentials \
     .config/git/credentials .netrc .docker/config.json .dray/account.json .dray/org-link.json \
@@ -334,7 +351,7 @@ audit() {
   fi
   # Toolchains and packages are skipped: their test fixtures carry sample keys.
   local skip=( \( -name node_modules -o -path "$HOME/.rustup" -o -path "$HOME/.nvm" -o -path "$HOME/.cargo/registry"
-    -o -path "$HOME/.local/share/node" -o -path "$HOME/.local/share/chrome" -o -path "$HOME/.cache" -o -path "$HOME/.npm" \) -prune -o )
+    -o -path "$HOME/.local/share/node" -o -path "$HOME/.local/share/chrome" -o -path "$HOME/.cache" -o -path "$HOME/.npm" -o -path "$HOME/.bun" \) -prune -o )
   while IFS= read -r f; do echo "found: $f"; bad=1; done < <(
     find "$HOME" "${skip[@]}" -type f \( -name 'id_*' ! -name '*.pub' -o -name '*.pem' -o -name '*.key' -o -name '.env' \
       -o -name '.env.*' -o -name '*_history' -o -name 'auth.json' -o -name '*credentials*' -o -name token \) -print)
@@ -351,7 +368,7 @@ audit() {
 check() {
   x_up && echo "desktop: up on $DISPLAY" || echo "desktop: down"
   dray server status 2>&1 | head -n 1
-  for t in git gh node pnpm cargo python3 claude codex pi fx grok opencode agy dray dray-serve cua-driver google-chrome; do
+  for t in git gh node pnpm bun cargo python3 claude codex pi omp fx grok opencode agy dray dray-serve cua-driver google-chrome; do
     printf '%-13s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
   done
 }

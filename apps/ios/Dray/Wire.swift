@@ -680,15 +680,18 @@ private struct Sender: Decodable {
     let sessionId: String?
     let botId: String?
     let routine: Bool?
+    let ask: Bool?
 }
 
 enum Payload: Decodable {
     case turnCompleted(failed: Bool, finalText: String?)
     /// `queued` is a prompt typed into a running turn, which answers it inside that turn.
     /// `kickoff` is Dray's own prompt (a bot's greeting or review), drawn as nothing; `fromBot` names a bot that sent it.
-    /// `replyTo`: what it answers, quoted at the top of its bubble.
+    /// `replyTo`: what it answers, quoted at the top of its bubble. `fromAsk`: sent with `--ask`, so the
+    /// reply is passed back to the bot that asked.
     case userMessage(text: String, fromTitle: String?, fromId: String?, queued: Bool, images: [ImageRef],
-                     kickoff: Bool = false, fromBot: String? = nil, replyTo: ReplyRef? = nil, fromRoutine: Bool = false)
+                     kickoff: Bool = false, fromBot: String? = nil, replyTo: ReplyRef? = nil, fromRoutine: Bool = false,
+                     fromAsk: Bool = false)
     case assistantText(String)
     case toolStarted(callId: String, name: String, toolType: String, input: JSON, title: String?)
     case toolCompleted(callId: String, result: ToolResult)
@@ -746,7 +749,8 @@ enum Payload: Decodable {
                     kickoff: (try? c.decode(Bool.self, forKey: "kickoff")) ?? false,
                     fromBot: from?.botId,
                     replyTo: try? c.decodeIfPresent(ReplyRef.self, forKey: "replyTo"),
-                    fromRoutine: from?.routine ?? false)
+                    fromRoutine: from?.routine ?? false,
+                    fromAsk: from?.ask ?? false)
             case "assistant_text":
                 self = .assistantText(try c.decode(String.self, forKey: "text"))
             case "tool_call_started":

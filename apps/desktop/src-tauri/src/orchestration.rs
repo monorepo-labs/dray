@@ -786,7 +786,34 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
         Request::CreateSession(create) => create.harness.clone(),
         _ => None,
     };
+    // On a sandbox `--project` may name the GitHub repo itself: the machine
+    // clones it, so no checkout here is needed to read a remote from. A folder
+    // here by that name is still a folder.
+    let named_repo = match &mut request {
+        Request::CreateSession(create) if machine == elsewhere::CLOUD || on_boat.is_some() => {
+            let named = create
+                .project_path
+                .as_deref()
+                .filter(|p| !Path::new(&expand_home(p)).is_dir())
+                .and_then(crate::git::github_repo_named);
+            // A session `--base` is resolved in its own checkout, which must
+            // be of the repo named, or the task would fork another repo's work.
+            if let (Some(repo), Some(base)) = (&named, &create.base) {
+                if let Some(session) = store::get_session_index_item(base).await? {
+                    if crate::git::origin(&session.project_path).await.as_deref() != Some(repo.as_str()) {
+                        bail!("session {base} is not in {repo}, so it can't be the base of a task there");
+                    }
+                    create.project_path = Some(session.project_path);
+                }
+            }
+            named
+        }
+        _ => None,
+    };
     let mut forward = elsewhere::prepare(request).await?;
+    if named_repo.is_some() {
+        forward.origin = named_repo;
+    }
     // Named, so the answer the bot's server keeps for it is collected here
     // (#1463). With no sender the far side refuses it, as a local ask is.
     if asks_bot.is_some() && forward.sender.is_some() {
@@ -1044,7 +1071,7 @@ pub(crate) mod elsewhere {
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
-            .ok_or_else(|| anyhow!("Cloud runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+            .ok_or_else(|| anyhow!("Cloud runs projects on GitHub — pass --project owner/repo, or a checkout with a GitHub remote"))?;
         let id = match crate::serve::host_call("start_cloud_machine", json!({ "repo": slug, "size": size })).await {
             Some(Ok(id)) => id.as_str().unwrap_or_default().to_string(),
             Some(Err(e)) => bail!("couldn't start a cloud machine: {}", e.as_str().unwrap_or(&e.to_string())),
@@ -1075,7 +1102,7 @@ pub(crate) mod elsewhere {
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
-            .ok_or_else(|| anyhow!("{label} runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+            .ok_or_else(|| anyhow!("{label} runs projects on GitHub — pass --project owner/repo, or a checkout with a GitHub remote"))?;
         let p = crate::byo_boat::held_account(p).await;
         let id = Box::pin(crate::byo_boat::start_sized_machine(slug.to_string(), p, size))
             .await
@@ -2555,6 +2582,8 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
         // pi.rs still runs a `plan` session read-only.
         (Harness::Pi, A::Plan) => A::Plan,
         (Harness::Pi, _) => A::BypassPermissions,
+        // omp.rs runs `dontAsk` as `yolo`, which is Bypass.
+        (Harness::Omp, A::DontAsk) => A::BypassPermissions,
         (Harness::Codex | Harness::Fx | Harness::Grok, A::Plan) => A::Manual,
         (Harness::Codex | Harness::Fx, A::DontAsk) => A::Auto,
         (Harness::Grok, A::DontAsk) => A::BypassPermissions,
@@ -2576,9 +2605,10 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
 /// Whether `harness` has said which models it serves: Claude Code's are a
 /// table, the rest a probe that lists nothing until it answers.
 async fn lists_models(harness: Harness) -> bool {
-    use crate::harness::{antigravity, codex, fx, grok, opencode, pi};
+    use crate::harness::{antigravity, codex, fx, grok, omp, opencode, pi};
     match harness {
         Harness::Pi => !pi::models::list().await.is_empty(),
+        Harness::Omp => !omp::models::list().await.is_empty(),
         Harness::Fx => !fx::models::list().await.is_empty(),
         Harness::Grok => !grok::models::list().await.is_empty(),
         Harness::OpenCode => !opencode::models::list().await.is_empty(),
@@ -4952,10 +4982,10 @@ mod tests {
     /// added is refused by name rather than spawned and failed.
     #[test]
     fn an_added_agent_is_asked_for_by_its_id() {
-        let added = vec!["omp".to_string()];
-        let by_id = resolve_harness(Some("omp"), None, &added).unwrap();
-        assert_eq!(by_id.acp_id(), Some("omp"));
-        assert_eq!(resolve_harness(Some("acp:omp"), None, &added).unwrap(), by_id);
+        let added = vec!["kiro".to_string()];
+        let by_id = resolve_harness(Some("kiro"), None, &added).unwrap();
+        assert_eq!(by_id.acp_id(), Some("kiro"));
+        assert_eq!(resolve_harness(Some("acp:kiro"), None, &added).unwrap(), by_id);
         let err = resolve_harness(Some("acp:goose"), None, &added).unwrap_err().to_string();
         assert!(err.contains("isn't added"), "{err}");
         // An added `opencode` leaves the built-in where it was.

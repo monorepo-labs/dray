@@ -151,7 +151,7 @@ pub fn default_model_for(harness: Harness) -> Option<ModelId> {
         Harness::Codex => Some(ModelId::new("gpt-6.2-sol")),
         // Multi-provider, all three, so any constant here might name a model
         // the reader has no key for. Their own settings already say.
-        Harness::Pi | Harness::Fx | Harness::OpenCode => None,
+        Harness::Pi | Harness::Omp | Harness::Fx | Harness::OpenCode => None,
         // Single-vendor, unlike the two above, so a constant here names a model
         // every signed-in reader has. The list is still a probe — xAI ships
         // models faster than Dray does — and nothing checks this against it:
@@ -475,7 +475,7 @@ pub fn models_for(harness: Harness) -> Vec<Model> {
     match harness {
         Harness::ClaudeCode => claude_models(),
         Harness::Codex => codex_models(),
-        Harness::Pi | Harness::Fx | Harness::Grok | Harness::OpenCode | Harness::Antigravity => Vec::new(),
+        Harness::Pi | Harness::Omp | Harness::Fx | Harness::Grok | Harness::OpenCode | Harness::Antigravity => Vec::new(),
         // Empty rather than a guess: this build cannot say what that harness
         // runs, and offering Claude's list would let a picker set a model the
         // session's own agent has never heard of.
@@ -503,7 +503,7 @@ pub fn runs_on(id: &ModelId, harness: Harness) -> bool {
     match harness {
         Harness::ClaudeCode => claude_code_models::find(id).is_some(),
         Harness::Codex => every_codex_model().iter().any(|m| &m.id == id),
-        Harness::Pi | Harness::Grok | Harness::OpenCode | Harness::Antigravity | Harness::Acp(_) => {
+        Harness::Pi | Harness::Omp | Harness::Grok | Harness::OpenCode | Harness::Antigravity | Harness::Acp(_) => {
             find_model(id).is_none()
         }
         // fx's codex provider names its models by Codex's wire ids, and the
@@ -553,7 +553,7 @@ pub fn id_for_arg(alias: &str, harness: Harness) -> Option<ModelId> {
     }
 
     let id = match harness {
-        Harness::Pi | Harness::Fx | Harness::Grok | Harness::OpenCode | Harness::Acp(_) => ModelId::new(alias),
+        Harness::Pi | Harness::Omp | Harness::Fx | Harness::Grok | Harness::OpenCode | Harness::Acp(_) => ModelId::new(alias),
         // A per-level slug (`gemini-4-hydrogen-low`) names the model alone.
         Harness::Antigravity => ModelId::new(crate::harness::antigravity::models::split_level(alias).0),
         _ => claude_code_models::known()

@@ -90,6 +90,8 @@ pub enum Store {
     Grok { dir: String },
     /// Dray's `pi-sessions/`: pi's resume handle is a file Dray names.
     Pi,
+    /// Dray's `omp-sessions/`: the session's own directory, which Dray names.
+    Omp,
     /// `~/.fx/sessions/v2/`: the session's folder, plus its rows of fx's own
     /// index, which fx lists sessions from.
     Fx { index: Vec<String> },
@@ -134,6 +136,7 @@ impl Homes {
             Store::Codex => self.codex.clone(),
             Store::Grok { dir } => self.grok.join("sessions").join(cwd_dir(dir, grok_dir)),
             Store::Pi => self.dray.join("pi-sessions"),
+            Store::Omp => self.dray.join("omp-sessions"),
             Store::Fx { .. } => self.fx.join("sessions").join("v2"),
             Store::OpenCode => unreachable!("OpenCode imports through its CLI"),
             Store::Antigravity => self.agy.clone(),
@@ -359,6 +362,14 @@ async fn agent_files(
                 return Ok(None);
             }
             found(Store::Pi, root, vec![rel])
+        }
+        Harness::Omp => {
+            let root = homes.dray.join("omp-sessions");
+            let rels: Vec<String> = walk(&root.join(id))?.into_iter().map(|rel| format!("{id}/{rel}")).collect();
+            if rels.is_empty() {
+                return Ok(None);
+            }
+            found(Store::Omp, root, rels)
         }
         Harness::Fx => {
             let Some(thread) = thread.filter(|t| safe_name(t)) else { return Ok(None) };

@@ -32,6 +32,8 @@ export const DEFAULT_MODEL_FOR: Record<BuiltinHarness, ModelId> = {
   claude_code: "opus",
   codex: "gpt-6.2-sol",
   pi: UNSET_MODEL,
+  // pi's fork, multi-provider the same way.
+  omp: UNSET_MODEL,
   // Multi-provider like pi, and its settings file already names a model.
   fx: UNSET_MODEL,
   // One vendor and a list this build can name, so the bare alias does what it
@@ -217,13 +219,14 @@ export function usableEffort(
 /// The agents in the order the picker draws them, which is also the order ⌘⇧A
 /// steps through. One list: a chord visiting a harness the row cannot show, or
 /// skipping one it can, reads as the chord being broken.
-export const HARNESS_ORDER: BuiltinHarness[] = ["claude_code", "codex", "pi", "fx", "grok", "opencode", "antigravity"];
+export const HARNESS_ORDER: BuiltinHarness[] = ["claude_code", "codex", "pi", "omp", "fx", "grok", "opencode", "antigravity"];
 
 /// Named as the reader knows them, not as the wire spells them.
 export const AGENT_LABELS: Record<BuiltinHarness, string> = {
   claude_code: "Claude Code",
   codex: "Codex",
   pi: "pi",
+  omp: "omp",
   fx: "fx",
   // xAI's own name for the CLI. Not "grok", which is the chat assistant every
   // one of these models is also served by — the installer calls this one Grok

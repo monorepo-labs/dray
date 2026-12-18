@@ -433,9 +433,13 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
         }
         is BotRow.One -> when (val item = row.item) {
             is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction, item.replyTo, item.id)
-            is BotItem.Assistant -> SwipeToReply(LocalReply.current?.let { r -> { r(ReplyRef(item.id, item.text)) } }) {
-                Reactable(SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction) {
-                    ReplyBubble(item.text, item.reaction, it, item.id)
+            is BotItem.Assistant -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Passed back to the bot that asked, so not said to the reader.
+                for (to in item.repliedTo) line("Replied to") { botChip(to.botId, to.title) }
+                SwipeToReply(LocalReply.current?.let { r -> { r(ReplyRef(item.id, item.text)) } }) {
+                    Reactable(SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction) {
+                        ReplyBubble(item.text, item.reaction, it, item.id)
+                    }
                 }
             }
             is BotItem.Notice -> FailureRow(item.text)

@@ -438,6 +438,31 @@ pub async fn open_keyring(home: &Path) {
     }
 }
 
+/// Writes the login keyring to `.config/dray/keyring.json` on a sandbox, which
+/// keyring.sh loads at each start: it makes the keyring anew every boot, and
+/// omp's store is sealed with a key kept there.
+#[cfg(target_os = "linux")]
+pub async fn keep_keyring(home: &Path) {
+    if !tokio::fs::try_exists(home.join(CLOUD_FILE)).await.unwrap_or(false) {
+        return;
+    }
+    let Some(user) = std::env::home_dir() else { return };
+    let run = tokio::process::Command::new("python3")
+        .arg("-c")
+        .arg(include_str!("keyring.py"))
+        .arg("dump")
+        .arg(user.join(".config/dray/keyring.json"))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(15), run).await {
+        Ok(Ok(out)) if out.status.success() => {}
+        Ok(Ok(out)) => eprintln!("[keyring] {}", String::from_utf8_lossy(&out.stderr).trim()),
+        Ok(Err(e)) => eprintln!("[keyring] {e}"),
+        Err(_) => eprintln!("[keyring] took over 15s"),
+    }
+}
+
 /// Whether the control plane made this machine for a user's bots, read off
 /// `cloud.json` now, since one written after start counts.
 pub async fn is_bot_machine(home: &Path) -> bool {
