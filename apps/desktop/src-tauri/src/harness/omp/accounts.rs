@@ -16,7 +16,10 @@ use crate::harness::pi::{rpc::PiClient, rpc::HANDSHAKE_TIMEOUT, shutdown};
 
 /// One row per signed-in provider.
 pub async fn rows() -> Result<Vec<Account>> {
-    let (mut child, client) = super::spawn_probe(None, "sign-ins").await?;
+    let (mut child, client) = match super::spawn_probe(None, "sign-ins").await {
+        Err(error) if error.is::<super::NoModel>() => return Ok(Vec::new()),
+        spawned => spawned?,
+    };
     let rows = read_rows(&client).await;
     shutdown(&mut child, &client).await;
     rows

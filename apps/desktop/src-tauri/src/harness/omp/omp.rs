@@ -35,7 +35,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 use std::path::Path;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Child;
 
 /// Appended to omp's own system prompt on every spawn, resume included.
@@ -47,7 +47,10 @@ const APPEND_SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
 /// custom tools: any of those can write, and none is named here. `todo` and
 /// `ask` write nothing to the tree and are what a plan is made of. omp's own
 /// `/plan` is drawn by its terminal UI alone and does nothing over RPC.
-const PLAN_TOOLS: [&str; 7] = ["read", "grep", "glob", "find", "todo", "ask", "web_search"];
+///
+/// Only tools every omp has: one it lacks here fails the spawn outright
+/// ("Built-in tool unavailable"), as `find` does without a judge model.
+const PLAN_TOOLS: [&str; 6] = ["read", "grep", "glob", "todo", "ask", "web_search"];
 
 /// The `--approval-mode` a stance wants.
 ///
@@ -182,7 +185,7 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
         .env("PATH", crate::harness::agent_path(&bin))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -192,6 +195,7 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
 
     let stdin = child.stdin.take().context("failed to take stdin")?;
     let stdout = child.stdout.take().context("failed to take stdout")?;
+    let stderr = child.stderr.take().context("failed to take stderr")?;
     let client = PiClient::with_dialect(stdin, Dialect::Omp);
 
     tokio::spawn({
@@ -204,7 +208,18 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
                     client.accept(&line).await;
                 }
             }
+            // omp that exits before answering would otherwise hold the
+            // handshake for its whole timeout.
+            client.fail_pending();
         }
+    });
+    // Drained to the end, so omp never writes into a closed pipe.
+    let said = tokio::spawn(async move {
+        let mut stderr = BufReader::new(stderr);
+        let mut head = Vec::new();
+        let _ = (&mut stderr).take(8 * 1024).read_to_end(&mut head).await;
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        String::from_utf8_lossy(&head).into_owned()
     });
 
     let negotiated = client
@@ -212,11 +227,35 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
         .await;
     if let Err(error) = negotiated {
         pi::shutdown(&mut child, &client).await;
+        let said = tokio::time::timeout(std::time::Duration::from_secs(1), said)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        if said.contains(NO_MODEL) {
+            return Err(NoModel.into());
+        }
         return Err(error).with_context(|| format!("omp did not answer when asked for its {what}"));
     }
-
     Ok((child, client))
 }
+
+/// What omp prints on exiting at start with no provider signed in, rpc mode
+/// included: no flag starts it without a model.
+const NO_MODEL: &str = "No default model selected";
+
+/// A probe refused because omp has no provider to run on, which for the
+/// accounts row is simply signed out.
+#[derive(Debug)]
+pub struct NoModel;
+
+impl std::fmt::Display for NoModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("omp has no provider signed in: run `omp login`")
+    }
+}
+
+impl std::error::Error for NoModel {}
 
 #[cfg(test)]
 mod tests {
