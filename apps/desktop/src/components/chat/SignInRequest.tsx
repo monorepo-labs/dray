@@ -107,13 +107,13 @@ export default function SignInRequest({
   const actions = (
     <div className="flex gap-2">
       <Button type="button" variant="secondary" size="sm" className="h-8 min-w-0 flex-1" disabled={busy} onClick={open}>
-        <ArrowTopRightOnSquareIcon aria-hidden />
+        <ArrowTopRightOnSquareIcon className="size-4" aria-hidden />
         <span className="truncate">Open {host}</span>
       </Button>
-      <Button type="submit" size="sm" className="h-8 min-w-0 flex-1 disabled:opacity-100" disabled={busy}>
-        <CheckIcon aria-hidden />
+      {/* The secret card's own Share, so the two answers read as one button. */}
+      <ShareButton type="submit" icon={CheckIcon} className="min-w-0 flex-1" disabled={busy}>
         {sending === "done" ? "Done…" : "Done"}
-      </Button>
+      </ShareButton>
     </div>
   );
 
@@ -127,7 +127,7 @@ export default function SignInRequest({
           <Step n={1} />
           <span className="min-w-0 flex-1 truncate text-sm leading-5">{host}</span>
           <Button type="button" variant="secondary" size="sm" className="h-8 shrink-0" disabled={busy} onClick={open}>
-            <ArrowTopRightOnSquareIcon aria-hidden />
+            <ArrowTopRightOnSquareIcon className="size-4" aria-hidden />
             Open
           </Button>
         </div>
