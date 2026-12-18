@@ -467,14 +467,24 @@ async fn take_in(s: &PackedSession, index: usize, staging: &Path, cwd: &str) -> 
 }
 
 /// Every string in `value` naming `from` or a path under it names `to` instead.
+/// A path under `from` is matched after either separator, since the session
+/// may come from Windows, and the joint takes `to`'s own.
 fn rebase(value: &mut Value, from: &str, to: &str) {
     match value {
         Value::String(text) => {
-            let under = format!("{}/", from.trim_end_matches('/'));
+            let from = from.trim_end_matches(['/', '\\']);
+            let to = to.trim_end_matches(['/', '\\']);
+            let joint = if to.contains('\\') && !to.contains('/') { '\\' } else { '/' };
+            // A root folder trims to nothing, which every string contains.
+            if from.is_empty() {
+                return;
+            }
             if text == from {
                 *text = to.to_string();
-            } else if text.contains(&under) {
-                *text = text.replace(&under, &format!("{}/", to.trim_end_matches('/')));
+            } else if text.contains(from) {
+                for sep in ['/', '\\'] {
+                    *text = text.replace(&format!("{from}{sep}"), &format!("{to}{joint}"));
+                }
             }
         }
         Value::Array(items) => items.iter_mut().for_each(|v| rebase(v, from, to)),
@@ -643,6 +653,14 @@ mod tests {
         assert_eq!(body["messages"][0]["content"][0]["state"]["input"]["path"], "/b/q/notes.txt");
         assert_eq!(body["messages"][0]["content"][0]["state"]["content"][0]["text"], "Read file /b/q/notes.txt");
         assert_eq!(body["messages"][1]["text"], "see /a/pp/x and /a/p", "only a path under the folder moves inside text");
+
+        let mut windows = serde_json::json!({"path": "C:\\a\\p\\src\\main.rs", "other": "C:\\a\\pp\\x"});
+        rebase(&mut windows, "C:\\a\\p", "/b/q");
+        assert_eq!(windows["path"], "/b/q/src\\main.rs", "a Windows path under the folder moves");
+        assert_eq!(windows["other"], "C:\\a\\pp\\x");
+        let mut onto_windows = serde_json::json!({"path": "/a/p/notes.txt"});
+        rebase(&mut onto_windows, "/a/p", "C:\\b\\q");
+        assert_eq!(onto_windows["path"], "C:\\b\\q\\notes.txt");
     }
 
     #[test]
