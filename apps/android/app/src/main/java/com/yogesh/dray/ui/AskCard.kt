@@ -49,7 +49,7 @@ private val itemShape = RoundedCornerShape(Dray.Radius.md)
 private fun itemFill(picked: Boolean) = Color.White.copy(alpha = if (picked) 0.2f else 0.08f)
 
 /**
- * A card the agent is stopped on, answered in place: a permission, questions, or a secret. `asker`
+ * A card the agent is stopped on, answered in place: a permission, questions, a secret or a sign-in. `asker`
  * names the task where a secret card sits in its bot's chat rather than its own.
  */
 @Composable
@@ -62,6 +62,7 @@ fun AskCard(key: SessionKey, event: AgentEvent, modifier: Modifier = Modifier, a
             val party = asker ?: secret.request.task?.let { store.secretTaskParty(key.server, it) }
             val card = secretCard(store.asks[key].orEmpty(), secret.request)
             when {
+                secret.request.signIn != null -> SignInCard(key, secret.request, party, modifier)
                 card.size > 1 -> SecretGroupCard(key, card, party, modifier)
                 card.isNotEmpty() -> SecretCard(key, card.first(), party, modifier)
             }

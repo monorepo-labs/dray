@@ -303,7 +303,13 @@ data class SecretRequest(
     val task: SecretTask? = null,
     /** Shared by the names one `dray secret request` asked together, which draw as one card. */
     val group: String? = null,
+    /** Set by `dray secret signin`: the reader signs in at `url` and answers Done, or pastes the code the page shows. */
+    val signIn: SignIn? = null,
 )
+
+/** What a sign-in card shows beside its link: `events.rs`'s `SignIn`. `code` and `paste` never both. */
+@Serializable
+data class SignIn(val service: String, val code: String? = null, val paste: Boolean = false)
 
 /** How a secret card closed, never the value. `replaced` and `withdrawn` draw nothing: the newer card is the row, or the agent took it back. */
 @Serializable
@@ -314,8 +320,10 @@ data class SecretAnswer(
     val kept: Boolean = false,
     val auto: Boolean = false,
     val task: SecretTask? = null,
+    /** The service a sign-in card named, so its line reads "Signed in to GitHub". */
+    val signIn: String? = null,
 ) {
-    val draws: Boolean get() = outcome == "saved" || outcome == "declined" || outcome == "used"
+    val draws: Boolean get() = outcome == "saved" || outcome == "declined" || outcome == "used" || outcome == "signed_in"
 }
 
 data class ToolResult(val text: String, val isError: Boolean, val images: List<ImageRef>, val cut: Boolean)
