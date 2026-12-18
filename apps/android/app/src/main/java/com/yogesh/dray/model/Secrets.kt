@@ -67,3 +67,16 @@ fun secretCardReady(fields: List<SecretField>): Boolean {
     val open = fields.filter { !it.declined }
     return open.isNotEmpty() && open.all { !it.pasting || it.filled }
 }
+
+/**
+ * A sign-in card's `answer_secret_requests` entry: a pasted code goes as `value`, Done as `done`,
+ * and a decline is the id alone, as the desktop's `SignInRequest` sends them.
+ */
+fun signInReply(requestId: String, done: Boolean, code: String? = null): Map<String, Any> = when {
+    code != null -> mapOf("requestId" to requestId, "value" to code.trim())
+    done -> mapOf("requestId" to requestId, "done" to true)
+    else -> mapOf("requestId" to requestId)
+}
+
+/** The link's host for a sign-in button: github.com for https://www.github.com/login/device. */
+fun signInHost(url: String): String = runCatching { java.net.URI(url).host?.removePrefix("www.") }.getOrNull() ?: url
