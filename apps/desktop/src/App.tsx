@@ -127,6 +127,7 @@ import {
 } from "@/lib/groups";
 import ComposerToolbar from "@/components/composer/ComposerToolbar";
 import DictateControl from "@/components/composer/DictateControl";
+import AgentBeam from "@/components/browser/AgentBeam";
 import { DEVICE, HAS_DICTATION, IS_MAC, localNow } from "@/lib/platform";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
@@ -5125,16 +5126,18 @@ function App() {
           cwd={composerCwd}
           onStop={handleInterrupt}
           onCancelQueued={handleCancelQueued}
-          onCancelRecording={() => {
-            if (recorder.state !== "recording") return false;
-            void recorder.cancel();
-            return true;
-          }}
+          onCancelRecording={recorder.escape}
           dictating={recorder.state !== "idle"}
+          beam={
+            HAS_DICTATION && (
+              <AgentBeam active={recorder.state === "recording"} level={recorder.level} />
+            )
+          }
           dictation={
             HAS_DICTATION && <DictateControl
               state={recorder.state}
-              level={recorder.level}
+              startedAt={recorder.startedAt}
+              discardArmed={recorder.discardArmed}
               savedAudio={recorder.savedAudio}
               onStart={() => void recorder.start()}
               onStop={() => void recorder.stop()}
