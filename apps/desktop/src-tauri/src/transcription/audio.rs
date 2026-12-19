@@ -104,23 +104,6 @@ fn is_monitor(device: &cpal::Device) -> bool {
     device.id().is_ok_and(|id| id.to_string().ends_with(".monitor"))
 }
 
-/// The stream's config, asking PulseAudio for 20ms chunks.
-///
-/// Left to its default, a Pulse record stream is handed 2s fragments, so the
-/// level read between them sat at nothing and the dictation beam pulsed every
-/// 2s under steady speech (#2365). Pulse alone: ALSA and CoreAudio already
-/// deliver in milliseconds, and a fixed size a device refuses fails the open.
-fn stream_config(config: &cpal::SupportedStreamConfig) -> cpal::StreamConfig {
-    let mut out: cpal::StreamConfig = config.clone().into();
-    #[cfg(target_os = "linux")]
-    if cpal::default_host().id() == cpal::HostId::PulseAudio {
-        if let cpal::SupportedBufferSize::Range { min, max } = *config.buffer_size() {
-            out.buffer_size = cpal::BufferSize::Fixed((config.sample_rate() / 50).clamp(min, max));
-        }
-    }
-    out
-}
-
 /// Resolves a stored device name to a live device, falling back to the system
 /// default.
 ///
@@ -614,7 +597,6 @@ impl Recording {
         let config = device
             .default_input_config()
             .context("microphone offers no usable input format")?;
-        let stream_config = stream_config(&config);
 
         let channels = config.channels();
         let rate = config.sample_rate();
@@ -642,13 +624,13 @@ impl Recording {
         // every arm, so each converts to `f32` and appends.
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
-                stream_config.clone(),
+                config.into(),
                 move |data: &[f32], _: &_| append(&sink, &level, data.iter().copied()),
                 on_error,
                 None,
             ),
             cpal::SampleFormat::I16 => device.build_input_stream(
-                stream_config.clone(),
+                config.into(),
                 move |data: &[i16], _: &_| {
                     append(
                         &sink,
@@ -660,7 +642,7 @@ impl Recording {
                 None,
             ),
             cpal::SampleFormat::U16 => device.build_input_stream(
-                stream_config.clone(),
+                config.into(),
                 move |data: &[u16], _: &_| {
                     append(
                         &sink,
