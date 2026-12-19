@@ -401,7 +401,7 @@ impl BridgeState {
         use ring::signature::KeyPair;
         let started = Instant::now();
         let retry = |reason: String| End::Retry { reason, lasted: started.elapsed(), now: false };
-        let connect = tokio::time::timeout(dray_relay::ATTACH_TIMEOUT, tokio_tungstenite::connect_async(url)).await;
+        let connect = tokio::time::timeout(dray_relay::ATTACH_TIMEOUT, tokio_tungstenite::connect_async_tls_with_config(url, None, false, crate::machines::tls())).await;
         let mut ws = match connect {
             Ok(Ok((ws, _))) => ws,
             Ok(Err(e)) => return retry(format!("connect: {e}")),
