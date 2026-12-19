@@ -1316,7 +1316,7 @@ pub(crate) mod elsewhere {
                 row.archived = true;
                 let mut session = summarize(row);
                 session.machine = Some(saved.name.clone());
-                Ok(Response::Session { session })
+                Ok(Response::Session { session, note: None })
             }
         }
     }
@@ -1366,7 +1366,7 @@ pub(crate) mod elsewhere {
         })?;
         let mut response: Response = serde_json::from_value(answer)?;
         let rows: Vec<&mut SessionSummary> = match &mut response {
-            Response::Created { session, .. } | Response::Session { session } | Response::Model { session, .. } => {
+            Response::Created { session, .. } | Response::Session { session, .. } | Response::Model { session, .. } => {
                 vec![session]
             }
             Response::Listed { sessions, .. } => sessions.iter_mut().collect(),
@@ -1408,6 +1408,7 @@ pub(crate) mod elsewhere {
                 project_path: String::new(),
                 branch: None,
                 worktree_name: None,
+                own_worktree: None,
                 status: "idle".into(),
                 modified: held.at,
                 parent_session_id: None,
@@ -1415,6 +1416,7 @@ pub(crate) mod elsewhere {
                 machine: Some(saved.name),
                 held: true,
             },
+            note: None,
         })
     }
 
@@ -1720,8 +1722,8 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
         Request::DetachSession(detach) => job(move || async move { detach_session(&detach.session_id, app).await }),
         Request::AttachSession(attach) => job(move || async move {
             match attach_to_bot(&attach.session_id, &attach.bot, app).await? {
-                Attached::Here(item) => Ok(Response::Session { session: summarize(item) }),
-                Attached::There(session) => Ok(Response::Session { session }),
+                Attached::Here(item) => Ok(Response::Session { session: summarize(item), note: None }),
+                Attached::There(session) => Ok(Response::Session { session, note: None }),
             }
         }),
         Request::CreateBot(create) => job(move || async move {
@@ -2215,13 +2217,20 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
         }
     }
     // A turn running is refused inside, under the lock a send holds (#2123).
-    // A task machine's first task works in its checkout, not a tree, and the
-    // machine itself is what goes once its tasks settle (#1927).
-    if settle.settled && settle.delete_worktree && item.worktree_name.is_none() && !item.in_place {
-        bail!("session {id} has no worktree of its own to delete");
-    }
     crate::set_session_flags(id, Some(settle.settled), None, None, None, app.clone()).await?;
-    if settle.settled && settle.delete_worktree && !item.in_place {
+    let delete = settle.settled && settle.delete_worktree;
+    // The flag is a cleanup, so a session with no tree settles all the same:
+    // bots pass it to every finished task, and a refusal left them unsettled.
+    // A task machine's task works in its checkout, and the machine itself is
+    // what goes once its tasks settle (#1927).
+    let note = match (delete, owns_worktree(&item)) {
+        (true, false) if item.in_place => {
+            Some(format!("{id} works in its machine's checkout, which goes with the machine — no worktree to delete."))
+        }
+        (true, false) => Some(format!("{id} has no worktree of its own, so there was none to delete.")),
+        _ => None,
+    };
+    if delete && note.is_none() {
         let removed = manager().remove_worktree(id).await;
         // Removal moves `cwd` out of each tree, hidden children's first, so even
         // a refusal partway has entries past what the settle announced.
@@ -2230,7 +2239,13 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
         announce_change(&moved, app).await;
         removed.context("settled, but the worktree was not deleted")?;
     }
-    answer_session(id).await
+    let item = store::get_session_index_item(id).await?.with_context(|| format!("no session {id}"))?;
+    Ok(Response::Session { session: summarize(item), note })
+}
+
+/// Whether the session runs in a worktree of its own that is still there.
+fn owns_worktree(item: &SessionIndexItem) -> bool {
+    item.worktree_name.is_some() && !item.worktree_removed
 }
 
 /// `dray session detach`: the sidebar's Detach from parent, so a bot can hand
@@ -2323,7 +2338,7 @@ async fn attach_from_afar(id: &str, bot: &bots::Bot) -> Result<SessionSummary> {
     // task now reports to, which that machine holds no row for.
     forward.caller = Some(Caller { session: chat.clone(), depth: 0, bot_tree: true });
     let session = match elsewhere::forward(&machine, &forward).await? {
-        Response::Session { session } => session,
+        Response::Session { session, .. } => session,
         Response::Error { message } => bail!(message),
         other => bail!("{} answered the attach with {other:?}", saved.name),
     };
@@ -2657,7 +2672,7 @@ fn effort_for(
 
 async fn answer_session(id: &str) -> Result<Response> {
     let item = store::get_session_index_item(id).await?.with_context(|| format!("no session {id}"))?;
-    Ok(Response::Session { session: summarize(item) })
+    Ok(Response::Session { session: summarize(item), note: None })
 }
 
 /// One `dray browser` step: CEF's tabs in the Mac app, a headless Chromium
@@ -4520,12 +4535,14 @@ fn summarize_draft(draft: StoredDraft) -> DraftSummary {
 }
 
 fn summarize(item: SessionIndexItem) -> SessionSummary {
+    let own_worktree = Some(owns_worktree(&item));
     SessionSummary {
         session_id: item.session_id,
         title: item.title,
         cwd: item.cwd,
         project_path: item.project_path,
         branch: item.branch,
+        own_worktree,
         worktree_name: item.worktree_name,
         // Through serde rather than a match, so a status added to the enum
         // cannot leave this arm reporting the wrong one.

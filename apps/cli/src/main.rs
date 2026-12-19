@@ -297,7 +297,8 @@ struct Settle {
     /// The session, as printed by `dray session ls`.
     session_id: String,
     /// Delete its worktree and branch too, whatever they hold — uncommitted
-    /// and unpushed work included. Without it the worktree stays.
+    /// and unpushed work included. Without it the worktree stays. A session
+    /// with no worktree of its own settles all the same.
     #[arg(long)]
     delete_worktree: bool,
 }
@@ -692,6 +693,8 @@ fn machine_refusal(command: &Command) -> Option<String> {
     }
 }
 
+const SETTLED_DELETED: &str = "Settled, worktree deleted:";
+
 fn session(command: SessionCommand) -> Result<(), String> {
     let (request, said) = match command {
         SessionCommand::New(args) => return new(args),
@@ -714,7 +717,7 @@ fn session(command: SessionCommand) -> Result<(), String> {
                 delete_worktree: args.delete_worktree,
                 from_session_id: parent_session_id(),
             }),
-            if args.delete_worktree { "Settled, worktree deleted:" } else { "Settled" },
+            if args.delete_worktree { SETTLED_DELETED } else { "Settled" },
         ),
         SessionCommand::Unsettle(args) => (
             Request::SettleSession(SettleSession {
@@ -746,12 +749,19 @@ fn session(command: SessionCommand) -> Result<(), String> {
     };
     match send(request)? {
         // Its machine did not answer, so all that is known is the id.
-        Response::Session { session } if session.held => {
+        Response::Session { session, .. } if session.held => {
             let machine = session.machine.as_deref().unwrap_or("its machine");
             eprintln!("{said} {}. {machine} is not reachable, so it lands there once it is.", session.session_id);
             Ok(())
         }
-        Response::Session { session } => {
+        Response::Session { session, note: Some(note) } => {
+            // Nothing went with the settle, so it is not called deleted.
+            let said = if said == SETTLED_DELETED { "Settled" } else { said };
+            eprintln!("{said} \"{}\".", session.title);
+            eprintln!("{note}");
+            Ok(())
+        }
+        Response::Session { session, note: None } => {
             eprintln!("{said} \"{}\".", session.title);
             Ok(())
         }
