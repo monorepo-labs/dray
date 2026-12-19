@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { carryImport, sessionsIn, totalOf } from "@/lib/importSessions";
+import { carryImport, repick, sessionsIn, totalOf } from "@/lib/importSessions";
 import type { ImportProject } from "@/types/events";
 
 const projects: ImportProject[] = [
@@ -19,6 +19,13 @@ describe("import sessions", () => {
     expect(totalOf(projects, new Set(["/a", "/b"]))).toBe("2 projects · 26 sessions");
     expect(totalOf(projects, new Set(["/b"]))).toBe("1 project · 4 sessions");
     expect(totalOf(projects, new Set())).toBe("0 projects · 0 sessions");
+  });
+
+  it("keeps an unpicked project unpicked across a scan, and picks a new one", () => {
+    const after: ImportProject[] = [...projects, { path: "/c", name: "c", attached: false, agents: [{ harness: "pi", count: 1 }] }];
+    expect(repick(after, new Set(["/a", "/b"]), new Set(["/a"]))).toEqual(new Set(["/a", "/c"]));
+    expect(repick(projects.slice(1), new Set(["/a", "/b"]), new Set(["/a"]))).toEqual(new Set());
+    expect(repick(projects, new Set(), new Set())).toEqual(new Set(["/a", "/b"]));
   });
 
   it("carries a pack from one machine to the other a chunk at a time", async () => {
