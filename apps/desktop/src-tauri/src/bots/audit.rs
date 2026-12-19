@@ -90,10 +90,26 @@ fn reason(r: &Routine, seen: Option<&Seen>) -> Option<String> {
         .then(|| format!("its last {} runs found nothing", r.quiet_runs))
 }
 
-/// The prompt for routines `looks`, each with why it is looked at.
+/// The prompt for routines `looks`, each with why it is looked at and all it
+/// is set to do: `routine ls` prints no prompt, and a bot shown only names
+/// asked the user what its own routine watched.
 fn prompt(looks: &[(&Routine, String)]) -> String {
-    let list: Vec<String> = looks.iter().map(|(r, why)| format!("- \"{}\" ({}): {why}.", r.name, r.id)).collect();
-    super::fill(PROMPT, &[("routines", &list.join("\n"))]).trim_end().to_string()
+    let list: Vec<String> = looks.iter().map(|(r, why)| describe(r, why)).collect();
+    super::fill(PROMPT, &[("routines", &list.join("\n\n"))]).trim_end().to_string()
+}
+
+fn describe(r: &Routine, why: &str) -> String {
+    let mut runs = r.schedule.describe();
+    if r.paused {
+        runs.push_str(", paused");
+    }
+    let check = r.check.as_deref().map_or("no check".to_string(), |c| format!("check `{c}`"));
+    let last = r.last_result.as_ref().map_or("never run".to_string(), |l| match &l.text {
+        Some(text) => format!("last run {}: {text}", l.outcome),
+        None => format!("last run {}", l.outcome),
+    });
+    let job = r.prompt.trim().replace('\n', "\n  > ");
+    format!("- \"{}\" ({}), {why}. {runs}, {check}, {last}. Its job:\n  > {job}", r.name, r.id)
 }
 
 fn is_due(record: &Record, now: DateTime<Utc>, every: Duration) -> bool {
@@ -248,7 +264,7 @@ mod tests {
         let r = routine("PR watch", None, 0);
         let text = prompt(&[(&r, "new since your last audit".into())]);
         assert!(text.starts_with(AUDIT));
-        assert!(text.contains("- \"PR watch\" (id-PR watch): new since your last audit."));
+        assert!(text.contains("- \"PR watch\" (id-PR watch), new since your last audit. Every 1h, no check, never run. Its job:\n  > look"));
         assert!(!text.contains("{routines}"));
     }
 
