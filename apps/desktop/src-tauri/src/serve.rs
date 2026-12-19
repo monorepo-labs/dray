@@ -812,6 +812,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::analytics::read_cli_failures());
     tokio::spawn(crate::analytics::flush_local_turns());
     tokio::spawn(crate::bots::compact::run(sink.clone()));
+    tokio::spawn(crate::bots::audit::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
     tokio::spawn(crate::heap::keep_trimmed());
     // Agents this server spawns reach it through `dray`, so it serves the

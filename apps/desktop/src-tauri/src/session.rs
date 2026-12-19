@@ -5210,6 +5210,10 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
                 // would point the reader at an empty turn.
                 let posted = POSTED.lock().unwrap().remove(ctx.session_id);
                 let notes = crate::bots::learn::take_notes(ctx.session_id);
+                if notes.auditing() && *status == TurnStatus::Success {
+                    let cwd = ctx.session_cwd.to_string();
+                    tokio::spawn(async move { crate::bots::audit::settle(&cwd).await });
+                }
                 // A review's words are hidden like its prompt, so it is silent
                 // whatever the bot said; its "Learned" rows wait unannounced.
                 silent_bot_turn = (said.is_none() || notes.reviewing())

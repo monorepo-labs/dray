@@ -110,6 +110,29 @@ pub struct Routine {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(skip)]
     pub retry_due: bool,
+    /// Runs in a row that found nothing (`silent` or `no_change`), which the
+    /// weekly audit reads as a routine waking for nothing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(skip)]
+    pub quiet_runs: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl Routine {
+    /// Writes a run's result and moves the quiet streak with it: a run that
+    /// found nothing adds one, one that never ran leaves it, anything else
+    /// ends it.
+    fn set_result(&mut self, run: RunResult) {
+        match run.outcome.as_str() {
+            "silent" | "no_change" => self.quiet_runs = self.quiet_runs.saturating_add(1),
+            "missed" | "skipped" => {}
+            _ => self.quiet_runs = 0,
+        }
+        self.last_result = Some(run);
+    }
 }
 
 /// The file is rewritten whole, by the scheduler and every verb.
@@ -384,6 +407,7 @@ pub async fn add(bot: &bots::Bot, name: &str, prompt: &str, schedule: Schedule, 
             run_session: None,
             run_is_retry: false,
             retry_due: false,
+            quiet_runs: 0,
         };
         list.push(routine.clone());
         Ok(routine)
@@ -505,7 +529,7 @@ pub async fn run(sink: Sink) {
             r.run_session = None;
             if r.run_is_retry {
                 r.run_is_retry = false;
-                r.last_result = Some(result("failed", Some("Cut off by a restart twice; waits for its next run".into())));
+                r.set_result(result("failed", Some("Cut off by a restart twice; waits for its next run".into())));
             } else {
                 r.retry_due = true;
             }
@@ -583,7 +607,7 @@ async fn tick(sink: &Sink) -> Result<()> {
                 changed = true;
                 if r.schedule.at.is_some() && slot.date_naive() != now.date_naive() && !retry && !forced.contains(&r.id) {
                     let text = format!("Missed {}: Dray was not running then", slot.format("%a %H:%M"));
-                    r.last_result = Some(result("missed", Some(text)));
+                    r.set_result(result("missed", Some(text)));
                     missed.push(r.id.clone());
                     continue;
                 }
@@ -833,7 +857,7 @@ async fn set_run_session(id: &str, session: Option<String>, retry: bool) {
 async fn record(id: &str, run: RunResult, seen: Option<(String, bool)>, sink: &Sink) {
     let saved = edit(|list| {
         if let Some(r) = list.iter_mut().find(|r| r.id == id) {
-            r.last_result = Some(run);
+            r.set_result(run);
             if let Some(seen) = seen {
                 apply_check(r, seen);
             }
@@ -854,7 +878,7 @@ async fn record(id: &str, run: RunResult, seen: Option<(String, bool)>, sink: &S
 async fn finish(id: &str, session_id: &str, run: RunResult, seen: Option<(String, bool)>, sink: &Sink) {
     let saved = edit(|list| {
         if let Some(r) = list.iter_mut().find(|r| r.id == id) {
-            r.last_result = Some(run);
+            r.set_result(run);
             if let Some(seen) = seen {
                 apply_check(r, seen);
             }
