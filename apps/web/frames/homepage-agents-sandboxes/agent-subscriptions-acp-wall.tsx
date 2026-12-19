@@ -119,7 +119,7 @@ function Page({ children }: { children: ReactNode }) {
   );
 }
 
-export const frame = { id: "CZPnv", title: "Agents · ACP tile · Wall", width: 1440, of: "frame:homepage-agents-sandboxes/agent-subscriptions", status: "final" };
+export const frame = { id: "CZPnv", title: "Agents · ACP tile · Wall", width: 1440, of: "frame:homepage-agents-sandboxes/agent-subscriptions" };
 
 const FADE = "linear-gradient(90deg, transparent 0, #000 18%, #000 82%, transparent 100%)";
 
