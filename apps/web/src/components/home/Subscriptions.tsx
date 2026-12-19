@@ -123,10 +123,10 @@ const MARK = 40;
 const RY = 185;
 // The server's guess at the wall's half-width; the first frame measures the real one.
 const RX_AT_REST = 552;
-// The 960 wall's own radius, and the least the globe takes: squeezed onto a
-// phone, a row's marks pile into each other, where cut by the wall's edge they
-// read as more than fits.
-const RX_MIN = 456;
+// The 960 wall's own radius. A narrower wall shrinks its marks with it, down
+// to MIN_SIZE, so a row on a phone still fits without piling up.
+const RX_FULL = 456;
+const MIN_SIZE = 0.6;
 
 type Turn = { yaw: number; pitch: number };
 
@@ -134,6 +134,7 @@ type Turn = { yaw: number; pitch: number };
 /// centre (lowered by the rest tilt, so the wall sits centred), its size, and
 /// how much it fades for facing away.
 function place(s: (typeof SPOTS)[number], turn: Turn, rx: number, ry: number): CSSProperties {
+  const size = Math.min(1, Math.max(MIN_SIZE, rx / RX_FULL));
   const x = Math.cos(s.lat) * Math.sin(s.lon);
   const y = Math.sin(s.lat);
   const z = Math.cos(s.lat) * Math.cos(s.lon);
@@ -141,7 +142,7 @@ function place(s: (typeof SPOTS)[number], turn: Turn, rx: number, ry: number): C
   const z1 = z * Math.cos(turn.yaw) - x * Math.sin(turn.yaw);
   const y2 = y * Math.cos(turn.pitch) - z1 * Math.sin(turn.pitch);
   const z2 = y * Math.sin(turn.pitch) + z1 * Math.cos(turn.pitch);
-  const scale = 0.45 + 0.55 * Math.max(z2, 0);
+  const scale = (0.45 + 0.55 * Math.max(z2, 0)) * size;
   return {
     transform: `translate(${(x1 * rx - MARK / 2).toFixed(1)}px, ${(y2 * ry + ry * Math.sin(TILT) - MARK / 2).toFixed(1)}px) scale(${scale.toFixed(3)})`,
     opacity: Math.min(1, Math.max(0, (z2 - 0.08) / 0.45)).toFixed(3),
@@ -164,7 +165,7 @@ function useGlobe(still: boolean) {
     const draw = () => {
       now.yaw += (goal.yaw - now.yaw) * 0.12;
       now.pitch += (goal.pitch - now.pitch) * 0.12;
-      const rx = Math.max(el.clientWidth / 2 - 24, RX_MIN);
+      const rx = el.clientWidth / 2 - 24;
       SPOTS.forEach((s, i) => Object.assign(marks.current[i]?.style ?? {}, place(s, now, rx, RY)));
       const done = Math.abs(goal.yaw - now.yaw) < 1e-3 && Math.abs(goal.pitch - now.pitch) < 1e-3;
       frame = done ? 0 : requestAnimationFrame(draw);
