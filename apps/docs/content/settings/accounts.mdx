@@ -1,6 +1,6 @@
 ---
 title: Agents and accounts
-description: See which account Claude Code, Codex, pi, fx, Grok Build, OpenCode, Antigravity and gh are signed in as, sign in through a terminal or with an API key, reauthorize, sign out, hide an agent from the picker, and keep agents updated.
+description: See which account Claude Code, Codex, pi, omp, fx, Grok Build, OpenCode, Antigravity and gh are signed in as, sign in through a terminal or with an API key, reauthorize, sign out, add an ACP agent, hide an agent from the picker, and keep agents updated.
 sidebar:
   order: 1
 ---
@@ -11,13 +11,13 @@ Your Dray account is separate, and lives in the account card at the top of Setti
 
 ## Where it is
 
-Settings → Agents. Open Settings with the gear in the sidebar or `⌘,`. Under the title it says: "Manage each harness's sign-in. Switch one off to hide it from the model picker."
+Settings → Agents. Open Settings with the gear in the sidebar or `⌘,`. At the right of the tab's title sit **Add agent**, for [adding an ACP agent](#add-an-acp-agent), and **Refresh**.
 
 From the top, the tab holds:
 
 - **Update agents automatically**, a switch. See [Keep agents updated](#keep-agents-updated).
 - **Accounts on**, a menu picking which machine's accounts you are looking at. It is there only once you have added a server.
-- One block per agent: Claude Code, Codex, pi, fx, Grok Build, OpenCode and Antigravity.
+- One block per agent: Claude Code, Codex, pi, omp, fx, Grok Build, OpenCode and Antigravity, then one for each ACP agent you added.
 - A **GitHub** block at the bottom, for `gh`.
 
 The first time you open the tab it says "Loading accounts…" while it asks each agent.
@@ -41,6 +41,7 @@ What each agent shows:
 | Claude Code | One row, **Anthropic**: email, plan and organization. |
 | Codex | One row, **OpenAI**: Codex's own sentence about the login, and whether it is a ChatGPT subscription or an API key. |
 | pi | One row per provider pi is set up for, such as Anthropic or OpenRouter, with whether it uses OAuth or an API key. With none, the block says "No account signed in." |
+| omp | One row per provider omp is signed in to, with whether it uses OAuth or an API key. A provider omp reads from an environment variable or its own config says so. With none, the block says "No account signed in." |
 | fx | Three rows, always: **Vercel AI Gateway**, **Codex** and **Grok**, signed in or not. |
 | Grok Build | One row, **xAI**: email and name. An `XAI_API_KEY` set in Dray's environment also counts as signed in. |
 | OpenCode | One row per provider OpenCode holds a login for, named as OpenCode spells it (like `anthropic`), with whether it uses OAuth or an API key. With none, one row, **OpenCode**, not signed in. |
@@ -60,7 +61,7 @@ A row that is not signed in has a **Sign in** button. A signed-in row has a ⋯ 
     Press **Sign in**, or pick an item from the ⋯ menu. The list is replaced by a form titled "Sign in to" or "Reauthorize", then the agent's name.
   </Step>
   <Step title="Pick the provider and method">
-    For pi and fx, the form has a **Provider**, already set when you came from a provider's row. Where there is more than one way in, pick one under **Method**. The one you already use is marked **in use**.
+    For pi and fx, the form has a **Provider**, already set when you came from a provider's row. For an omp API key, type the provider's name as omp spells it, like `openrouter`. Where there is more than one way in, pick one under **Method**. The one you already use is marked **in use**.
   </Step>
   <Step title="Run it or paste a key">
     Most methods are a command. Press **Run in Terminal** and Dray opens a terminal running it, in the selected session's folder. Finish the login there, usually in your browser. The command is shown with a copy button if you would rather run it somewhere else.
@@ -88,6 +89,8 @@ GitHub has no form. **Sign in**, or **Reauthorize** in its ⋯ menu, opens a ter
 | Codex | OpenAI API key | Paste the key. Billed per token. Replaces the ChatGPT sign-in until you sign in again. |
 | pi | Sign in with the provider | `pi auth login <provider>`. With a pi older than 1.5.1 it opens `pi` instead: type `/login`, then pick the provider. Offered only for providers that have OAuth, such as Anthropic, GitHub Copilot, OpenAI, OpenRouter and xAI. |
 | pi | API key | Paste the key. Offered for providers that take one. |
+| omp | Sign in | `omp login`, which asks for the provider, then a key or a sign-in. Reauthorizing a provider's row runs `omp login <provider>`. |
+| omp | API key | Paste the key, and type the provider's name. |
 | fx, Vercel AI Gateway | Vercel account | `fx login vercel` |
 | fx, Vercel AI Gateway | AI Gateway key | `fx setup`, which asks for the key itself. |
 | fx, Codex | Sign in | `fx login codex` |
@@ -100,13 +103,15 @@ GitHub has no form. **Sign in**, or **Reauthorize** in its ⋯ menu, opens a ter
 
 ### API keys
 
-Only Codex and pi take a key in Dray. The field says where it goes: "Stored by Codex, not by Dray". A Codex key is handed to Codex's own store, and a pi key is written into pi's own credential file. Dray keeps no copy.
+Codex, pi and omp take a key in Dray. The field says where it goes: "Stored by Codex, not by Dray". A Codex key is handed to Codex's own store, a pi key is written into pi's own credential file, and an omp key is handed to omp, which keeps it in its own encrypted store. Dray keeps no copy.
 
 For pi, Dray first asks pi whether it knows the provider, and refuses a name it doesn't. pi checks the key itself the next time the rows are read, and a key it refuses shows as a row that is not signed in, with pi's reason.
 
-## Add a pi provider
+## Add a pi or omp provider
 
 pi signs in one provider at a time, so the pi block has **Add an account**. Pick a provider from the list, or pick **Custom…** and type its name as pi spells it, such as `openrouter` or `moonshotai`. pi itself decides whether the name exists. Then pick a method as above.
+
+omp's block has **Add an account** too, with no list. **Sign in** runs `omp login`, which asks which provider. **API key** asks you to type the provider's name, and omp decides whether it exists.
 
 The other agents have no Add button. Claude Code, Codex, Grok Build and Antigravity each hold one login, so signing in again replaces it. fx already shows all three of its providers as rows. OpenCode's **Sign in**, shown while it has no login, runs its own login, which asks which provider. Once one provider is signed in, add another by running `opencode auth login` in a terminal.
 
@@ -118,7 +123,13 @@ Use **Reauthorize** when a login has gone stale or you want to sign in as someon
 
 Pick **Sign out** in a row's ⋯ menu. The row asks **Sign out?** before it does anything; confirm with **Sign out** or back out with **Cancel**.
 
-Sign out is offered for Claude Code, Codex, each fx provider and Grok Build. For pi it is offered only on a provider held in pi's own credential file, not one pi reads from your environment. A Grok login that comes from `XAI_API_KEY` has no sign-out, since that lives in your environment. OpenCode and GitHub have none: run `opencode auth logout` or `gh auth logout` yourself. Antigravity has none either: run `agy` in a terminal and type `/logout`.
+Sign out is offered for Claude Code, Codex, each fx provider and Grok Build. For pi it is offered only on a provider held in pi's own credential file, not one pi reads from your environment. For omp it is offered on a provider whose credential omp stores, not one it reads from an environment variable or its config. A Grok login that comes from `XAI_API_KEY` has no sign-out, since that lives in your environment. OpenCode and GitHub have none: run `opencode auth logout` or `gh auth logout` yourself. Antigravity has none either: run `agy` in a terminal and type `/logout`.
+
+## Add an ACP agent
+
+**Add agent**, at the right of the tab's title, adds an agent that speaks ACP: one from the public ACP registry, which Dray installs, or a command of your own under **Add custom**. Each added agent gets a block after the built-in ones, with the command it runs, a switch for the picker and **Remove**. It is added on this machine, or on the server **Accounts on** names. See [Add an ACP agent](/using-dray/agents#add-an-acp-agent).
+
+An added agent signs in through its own CLI. When it needs a sign-in, the composer offers one.
 
 ## Hide an agent from the picker
 

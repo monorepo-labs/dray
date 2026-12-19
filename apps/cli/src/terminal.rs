@@ -18,8 +18,9 @@ pub struct TerminalArgs {
     #[arg(long, global = true)]
     session: Option<String>,
     /// The terminal by its tab's name ("Terminal 2"), busy or not: to read a
-    /// dev server's output or press ctrl-c in it. Without it a step uses the
-    /// first idle terminal, or opens a new one where all are busy.
+    /// dev server's output or press ctrl-c in it. A tab on another machine
+    /// goes by the name `list` gives it ("Terminal on mac"). Without it a step
+    /// uses the first idle terminal, or opens a new one where all are busy.
     #[arg(long, global = true, value_name = "NAME")]
     tab: Option<String>,
 }
@@ -55,7 +56,8 @@ enum TerminalCommand {
         #[arg(long, default_value_t = 30)]
         timeout: u64,
     },
-    /// List the session's terminals by tab name, each idle or what runs in it.
+    /// List the session's terminals by tab name, each idle or what runs in it,
+    /// those on other machines included.
     #[command(alias = "ls")]
     List,
 }
