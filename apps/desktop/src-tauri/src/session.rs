@@ -2235,11 +2235,15 @@ impl SessionManager {
                 }
             }
 
-            // An index model this record doesn't hold was written by a refusal's
-            // fallback: the CLI moved itself. What the child runs is no longer
-            // known here, so the record is cleared and the pick below goes out
-            // whatever it is — under this lock, so no ordering can lose it.
-            if s.harness == Harness::ClaudeCode && indexed.as_ref().is_some_and(|i| i.model != s.model) {
+            // An index model this record doesn't hold was written by the child
+            // moving itself: Claude Code's refusal fallback, or a pi or omp
+            // `model_changed` (a typed `/model`, a fallback), which the read
+            // loop records where it cannot reach this struct. What the child
+            // runs is no longer known here, so the record is cleared and the
+            // pick below goes out whatever it is — under this lock, so no
+            // ordering can lose it.
+            let moves_itself = matches!(s.harness, Harness::ClaudeCode | Harness::Pi | Harness::Omp);
+            if moves_itself && indexed.as_ref().is_some_and(|i| i.model != s.model) {
                 s.model = ModelId::default();
             }
 
