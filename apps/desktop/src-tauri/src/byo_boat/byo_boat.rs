@@ -981,7 +981,21 @@ bun --version"#;
 /// Puts `agent` on the sandbox where it is missing, with the vendor's own
 /// installer, and notes it added.
 async fn ensure_installed(c: &Conn, id: &str, agent: &Agent, step: &(impl Fn(&str) + Sync)) -> Result<(), String> {
-    let p = c.account;
+    install_missing(c, id, agent, step).await?;
+    if !matches!(agent.id, "claude" | "codex" | "gh") {
+        edit_home(c.account, |h| {
+            if !h.signed_in.added.iter().any(|a| a == agent.id) {
+                h.signed_in.added.push(agent.id.to_string());
+            }
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Puts `agent` on the sandbox where it is missing, with the vendor's own
+/// installer.
+async fn install_missing(c: &Conn, id: &str, agent: &Agent, step: &(impl Fn(&str) + Sync)) -> Result<(), String> {
     let find = format!("PATH=\"{AGENT_DIRS}:$PATH\"; command -v \"$DRAY_BIN\" >/dev/null && echo found; true");
     let env = json!({ "DRAY_BIN": agent.bin });
     let found = exec(c, id, &find, env.clone(), 30).await?.stdout.contains("found");
@@ -1001,14 +1015,6 @@ async fn ensure_installed(c: &Conn, id: &str, agent: &Agent, step: &(impl Fn(&st
     }
     if agent.id == "omp" {
         exec(c, id, BUN_SH, json!({}), 300).await?;
-    }
-    if !matches!(agent.id, "claude" | "codex" | "gh") {
-        edit_home(p, |h| {
-            if !h.signed_in.added.iter().any(|a| a == agent.id) {
-                h.signed_in.added.push(agent.id.to_string());
-            }
-        })
-        .await?;
     }
     Ok(())
 }
@@ -1810,6 +1816,21 @@ static HOME_OPEN: PerAccount<std::sync::atomic::AtomicBool> = PerAccount::new();
 const KEYRING_PY: &str = include_str!("../keyring.py");
 /// Opens the login keyring where no dray-serve has ([keyring.sh]).
 const KEYRING_SH: &str = include_str!("../keyring.sh");
+/// Waits up to 30s for the machine's server, which starts after Boat's own
+/// agent has reset the keyrings at boot: run before that, the fix is wiped.
+const AFTER_SERVE_SH: &str = "for _ in $(seq 60); do pgrep -x dray-serve >/dev/null && break; sleep 0.5; done";
+
+/// Opens a task machine's keyring with no prompt ([keyring.sh]) before any
+/// agent runs there, which a dray-serve from before keyring.sh never does: a
+/// base carries the one it was saved with, and omp, hung on the keyring's
+/// prompt, never comes back even once it opens (#2351). Never fails the
+/// start or wake, since every other agent runs without it.
+async fn open_keyring(c: &Conn, id: &str) {
+    let script = format!("{AFTER_SERVE_SH}\n{KEYRING_SH}");
+    if let Err(e) = exec(c, id, &script, json!({ "DRAY_KEYRING_PY": KEYRING_PY }), 60).await {
+        eprintln!("[byo {}] couldn't open {id}'s keyring: {e}", c.account.id());
+    }
+}
 
 /// The home folder's files as `path<TAB>mtime<TAB>size`, sorted, short of
 /// what no sign-in needs carried and what the machine itself writes
@@ -2901,6 +2922,11 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
             }
         }
     };
+    // Boat's shared image predates omp, and a task picking it on a base
+    // without it has nothing to run (#2351). Not the build's failure.
+    if let Err(e) = install_missing(c, &id, agent_of("omp")?, &|_: &str| {}).await {
+        eprintln!("[byo {}] couldn't install omp on {repo}'s base: {e}", p.id());
+    }
     Ok(Made { id, from, size, awake })
 }
 
@@ -3812,6 +3838,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
         // Asked at its address before the row gets it, so a start cut off
         // here still leaves the row unfinished for `tend` to delete.
         answers(&c, &id, &Saved { url: machines::normalize(&url)?, off: false, ..row.clone() }, &token).await?;
+        open_keyring(&c, &id).await;
         machines::finish_byo(&row.id, &url).await.map(|saved| saved.id)
     };
     match started.await {
@@ -4186,6 +4213,8 @@ pub async fn resume(mark: &str) -> Result<(), String> {
             let _ = tokio::time::timeout(Duration::from_secs(10), note).await;
         }
     }
+    // Boat's agent resets the keyrings on every wake from a stop.
+    open_keyring(&c, sandbox).await;
     Ok(())
 }
 
