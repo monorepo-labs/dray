@@ -107,7 +107,7 @@ import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
-import { type DrayBotAsk, takeDrayBotAsk, useDrayBotAsk } from "@/components/onboarding/state";
+import { type DrayBotAsk, takeDrayBotAsk, useBotOnboarding, useDrayBotAsk } from "@/components/onboarding/state";
 import SplitView, { DragGhost, DropZone, type PaneChat } from "@/components/SplitView";
 import SplitPanes, { cardOrder, SplitFile } from "@/components/SplitPanes";
 import { pruneSplits, removeSplit, useLitGroup, useSplitGroups, useSplitPanes, useSplitWeight } from "@/lib/splitPanes";
@@ -926,6 +926,10 @@ function App() {
   // full-window What's New, and failing those a release flagged `notify` gets the
   // card.
   const [whatsNew, setWhatsNew] = useState<Announcement | null>(null);
+  // Held back while the bot's onboarding pages cover the app. The page is a
+  // modal dialog: its focus trap and the pages' own focus hold took focus off
+  // each other until the stack overflowed, and it left the pages unclickable.
+  const botOnboarding = useBotOnboarding();
   const starPrompt = useStarPrompt();
   useEffect(() => {
     checkChangelog().then(setWhatsNew, () => {});
@@ -5582,7 +5586,7 @@ function App() {
         onView={() => closeWhatsNew(true)}
       />
     )}
-    {whatsNew?.kind === "highlights" && (
+    {whatsNew?.kind === "highlights" && !botOnboarding && (
       <WhatsNewPage
         highlights={whatsNew.highlights}
         actionFor={highlightAction}
