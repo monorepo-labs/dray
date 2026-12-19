@@ -138,7 +138,9 @@ export default function DictateControl({
             </TooltipTrigger>
             <TooltipContent side="top">
               Discard
+              {/* Twice: the first press only arms it. */}
               <KbdGroup>
+                <Kbd>esc</Kbd>
                 <Kbd>esc</Kbd>
               </KbdGroup>
             </TooltipContent>
