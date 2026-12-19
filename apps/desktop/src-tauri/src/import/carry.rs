@@ -11,7 +11,7 @@
 //! OpenCode keeps no files of its own to carry, so its sessions cross as
 //! OpenCode's own export and land through its import, in the new folder.
 
-use super::{import_found, known_for, known_ids, opencode, pick, Found, Known, Picked, Roots, IMPORTING};
+use super::{antigravity, import_found, known_for, known_ids, opencode, pick, Found, Known, Picked, Roots, IMPORTING};
 use crate::harness::Harness;
 use crate::projects::basename as basename_of;
 use crate::Fail;
@@ -65,7 +65,7 @@ struct PackedSession {
 }
 
 /// Every agent this build packs and lands, by its wire name below.
-pub(super) const AGENTS: [&str; 7] = ["claude", "codex", "pi", "omp", "grok", "fx", "opencode"];
+pub(super) const AGENTS: [&str; 8] = ["claude", "codex", "pi", "omp", "grok", "fx", "opencode", "antigravity"];
 /// What a machine that sends no list lands; anything else in its pack fails
 /// the whole manifest there. Import shipped in no release before the list, so
 /// such a machine is a main build from before fx, which reads these five.
@@ -81,6 +81,7 @@ pub(super) fn wire_name(harness: Harness) -> Option<&'static str> {
         Harness::Grok => "grok",
         Harness::Fx => "fx",
         Harness::OpenCode => "opencode",
+        Harness::Antigravity => "antigravity",
         _ => return None,
     })
 }
@@ -98,6 +99,7 @@ enum Agent {
     Fx,
     /// Keeps no files of its own; its sessions cross as OpenCode's export.
     Opencode,
+    Antigravity,
 }
 
 impl From<Agent> for Harness {
@@ -110,6 +112,7 @@ impl From<Agent> for Harness {
             Agent::Grok => Harness::Grok,
             Agent::Fx => Harness::Fx,
             Agent::Opencode => Harness::OpenCode,
+            Agent::Antigravity => Harness::Antigravity,
         }
     }
 }
@@ -123,6 +126,7 @@ impl Agent {
             Harness::Grok => Self::Grok,
             Harness::Fx => Self::Fx,
             Harness::OpenCode => Self::Opencode,
+            Harness::Antigravity => Self::Antigravity,
             _ => Self::Omp,
         }
     }
@@ -137,6 +141,7 @@ impl Agent {
             Self::Grok => Some(&roots.grok),
             Self::Fx => Some(&roots.fx),
             Self::Opencode => None,
+            Self::Antigravity => Some(&roots.antigravity),
         }
     }
 }
@@ -207,6 +212,20 @@ pub async fn import_pack(projects: Vec<String>, onto: Option<Known>) -> Result<I
         if let (Agent::Fx, Some(dir), Some((id, _))) = (agent, found.path.parent(), rel.split_once('/')) {
             let rest = crate::archive::walk(dir)?.into_iter().filter(|f| f != "log.jsonl" && f != "lock");
             list.extend(rest.map(|f| format!("{id}/{f}")));
+        }
+        // agy resumes a conversation out of its database; the log is read
+        // only by this import. Its `brain/` folder holds the rest the agent
+        // wrote: big tool outputs, artifacts.
+        if agent == Agent::Antigravity {
+            let root = &roots.antigravity;
+            let brain = antigravity::brain(root, &found.id);
+            let prefix = format!("brain/{}", found.id);
+            list.extend(crate::archive::walk(&brain)?.into_iter().map(|f| format!("{prefix}/{f}")).filter(|f| *f != rel));
+            for db in antigravity::databases(root, &found.id) {
+                if let Ok(rel) = db.strip_prefix(root) {
+                    list.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
         }
         files.push((format!("{index}/{rel}"), path));
         if let Some(root) = agent.root(&roots) {
@@ -396,6 +415,11 @@ fn same_remote(url: &str) -> String {
 /// moved to `cwd`, answering where its transcript went. Refuses a transcript
 /// already there: this machine has that session natively.
 fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) -> Result<PathBuf> {
+    // agy resumes out of the database, which a conversation can hold here
+    // with its log gone.
+    if s.agent == Agent::Antigravity && !antigravity::databases(root, &s.id).is_empty() {
+        bail!("Antigravity already holds {}", s.id);
+    }
     let mut transcript = None;
     for rel in &s.files {
         if !rel.split('/').all(crate::archive::safe_name) {
@@ -425,7 +449,11 @@ fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) 
         // Every fx line ends in a crc over the rest, and fx refuses to load a
         // session with one wrong. It runs a resumed session in the cwd it is
         // handed, whatever its log names, so the log moves byte for byte.
-        if rel.ends_with(".jsonl") && s.agent != Agent::Fx {
+        // agy resumes out of its database alone, so its logs, which only this
+        // import reads, can name the new checkout wherever they name a path.
+        if rel.ends_with(".jsonl") && s.agent == Agent::Antigravity {
+            std::fs::write(&dest, rebased(&std::fs::read_to_string(&from)?, &s.cwd, cwd))?;
+        } else if rel.ends_with(".jsonl") && s.agent != Agent::Fx {
             std::fs::write(&dest, moved(&std::fs::read_to_string(&from)?, &s.cwd, cwd))?;
         } else if s.agent == Agent::Grok && rel.ends_with("/summary.json") {
             std::fs::write(&dest, moved_summary(&std::fs::read(&from)?, &s.cwd, cwd))?;
@@ -488,6 +516,27 @@ fn rebase(value: &mut Value, from: &str, to: &str) {
         Value::Object(map) => map.values_mut().for_each(|v| rebase(v, from, to)),
         _ => {}
     }
+}
+
+/// `body` with every path under `from`, in any string of any line, under `to`
+/// instead. Other lines are left byte for byte.
+fn rebased(body: &str, from: &str, to: &str) -> String {
+    if from == to {
+        return body.to_string();
+    }
+    let mut out = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\n', '\r']);
+        match serde_json::from_str::<Value>(text) {
+            Ok(mut value) if text.contains(from) => {
+                rebase(&mut value, from, to);
+                out.push_str(&serde_json::to_string(&value).unwrap_or_else(|_| text.to_string()));
+                out.push_str(&line[text.len()..]);
+            }
+            _ => out.push_str(line),
+        }
+    }
+    out
 }
 
 /// `body` with every line's `cwd` (and Codex's `payload.cwd`) that read `from`
@@ -720,6 +769,41 @@ mod tests {
         assert!(store.join("T1/lock").is_file());
         assert_eq!(std::fs::read_to_string(store.join("T1/blobs/ab")).unwrap(), "blob");
         assert!(put(&s, 0, &staging, &store, "/b/q").is_err(), "a session already here stays");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_antigravity_conversation_lands_with_its_database() {
+        let root = std::env::temp_dir().join(format!("dray-carry-{}", uuid::Uuid::now_v7().simple()));
+        let (staging, store) = (root.join("staging"), root.join("antigravity-cli"));
+        let log = "brain/C1/.system_generated/logs/transcript_full.jsonl";
+        std::fs::create_dir_all(staging.join("0/brain/C1/.system_generated/logs")).unwrap();
+        std::fs::create_dir_all(staging.join("0/conversations")).unwrap();
+        let body = concat!(
+            "{\"type\":\"USER_INPUT\"}\n",
+            "{\"tool_calls\":[{\"args\":{\"Path\":\"/a/p/README.md\"}}],\"content\":\"made [x](file:///a/p/x.txt), not /a/pp\"}\n",
+        );
+        std::fs::write(staging.join("0").join(log), body).unwrap();
+        std::fs::write(staging.join("0/conversations/C1.db"), "db").unwrap();
+        let s = PackedSession {
+            agent: Agent::Antigravity,
+            id: "C1".into(),
+            project: "/a/p".into(),
+            cwd: "/a/p".into(),
+            within: String::new(),
+            modified: 0,
+            files: vec![log.into(), "conversations/C1.db".into()],
+        };
+        assert_eq!(put(&s, 0, &staging, &store, "/b/q").unwrap(), store.join(log));
+        let landed = std::fs::read_to_string(store.join(log)).unwrap();
+        let lines: Vec<&str> = landed.lines().collect();
+        assert_eq!(lines[0], "{\"type\":\"USER_INPUT\"}");
+        let step: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(step["tool_calls"][0]["args"]["Path"], "/b/q/README.md");
+        assert_eq!(step["content"], "made [x](file:///b/q/x.txt), not /a/pp");
+        assert_eq!(std::fs::read_to_string(store.join("conversations/C1.db")).unwrap(), "db");
+        std::fs::remove_file(store.join(log)).unwrap();
+        assert!(put(&s, 0, &staging, &store, "/b/q").is_err(), "a conversation agy holds stays, log or none");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

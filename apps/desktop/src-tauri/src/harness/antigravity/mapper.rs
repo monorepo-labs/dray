@@ -325,7 +325,7 @@ impl Mapper {
 }
 
 /// agy's tool name onto Dray's row type, ACP's kind as the fallback.
-fn tool_type(name: &str, kind: ToolKind) -> ToolType {
+pub(crate) fn tool_type(name: &str, kind: ToolKind) -> ToolType {
     match name {
         "run_command" => ToolType::Shell,
         "read_file" | "view_file" => ToolType::FileRead,
@@ -342,7 +342,7 @@ fn tool_type(name: &str, kind: ToolKind) -> ToolType {
 /// agy spells its fields PascalCase (`Path`, `Target`, `CommandLine`), and the
 /// frontend's diff and summary readers take Claude Code's snake spelling, so
 /// the ones that matter are renamed here once.
-fn tool_input(raw: Option<Value>) -> Value {
+pub(crate) fn tool_input(raw: Option<Value>) -> Value {
     const RENAMES: [(&str, &str); 12] = [
         ("Path", "file_path"),
         ("AbsolutePath", "file_path"),

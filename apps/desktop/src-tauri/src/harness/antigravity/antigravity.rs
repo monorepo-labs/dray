@@ -301,7 +301,7 @@ async fn open_session(
             set_config(client, &id, LEVEL, level.as_arg()).await?;
         }
     }
-    let wanted = stance_mode(mode);
+    let wanted = mode_offered(&config, stance_mode(mode));
     if current(&config, "mode") != Some(wanted) {
         set_config(client, &id, "mode", wanted).await?;
     }
@@ -329,6 +329,18 @@ fn stance_mode(mode: ApprovalPolicy) -> &'static str {
         ApprovalPolicy::Auto | ApprovalPolicy::DontAsk | ApprovalPolicy::BypassPermissions => "auto",
     }
 }
+
+/// `wanted`, or `accept-edits` where agy offers no `auto`: 1.6 lists Auto only
+/// where its OS terminal sandbox runs, and refuses it elsewhere with "Auto mode
+/// is not available", which failed every Auto session's open.
+fn mode_offered<'a>(config: &Value, wanted: &'a str) -> &'a str {
+    if wanted == "auto" && options(config).is_some() && !offers(config, "mode", "auto") && offers(config, "mode", ACCEPT_EDITS) {
+        return ACCEPT_EDITS;
+    }
+    wanted
+}
+
+const ACCEPT_EDITS: &str = "accept-edits";
 
 /// The `currentValue` of one config option in a reply that lists them.
 fn current<'a>(reply: &'a Value, option: &str) -> Option<&'a str> {
@@ -374,8 +386,102 @@ pub async fn set_effort(session: &AgySession, effort: Effort) -> Result<()> {
 /// Moves a live session onto another stance, Bypass aside: see
 /// [`stance_mode`].
 pub async fn set_permission_mode(session: &AgySession, mode: ApprovalPolicy) -> Result<()> {
-    set_config(&session.client, &session.id, "mode", stance_mode(mode)).await?;
+    let wanted = stance_mode(mode);
+    if let Err(error) = set_config(&session.client, &session.id, "mode", wanted).await {
+        // See [`mode_offered`]: no option list to read here, so the refusal is.
+        if wanted != "auto" {
+            return Err(error);
+        }
+        set_config(&session.client, &session.id, "mode", ACCEPT_EDITS).await?;
+    }
     Ok(())
+}
+
+/// A conversation agy lists: its id and the folder it ran in.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub id: String,
+    pub cwd: String,
+}
+
+/// Pages of `session/list` read at most: the newest 20 per project lie well
+/// inside them.
+const LIST_PAGES: usize = 10;
+
+/// Every conversation agy lists on this machine, every folder's, newest first.
+/// Asked of a throwaway `agy acp`, since the folder a conversation ran in is
+/// kept only in agy's own database. Fails where agy is signed out.
+pub async fn list_conversations() -> Result<Vec<Listed>> {
+    let bin = crate::binpath::agy().await;
+    let dir = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
+    let mut child = Command::new(&bin)
+        .arg("acp")
+        .current_dir(&dir)
+        .env("PATH", crate::harness::agent_path(&bin))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("couldn't start agy")?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        kill_tree(&mut child).await;
+        anyhow::bail!("couldn't take agy's pipes");
+    };
+    let client = RpcClient::new(stdin);
+    let reader = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                // Nothing is prompted, so nothing should ask; refuse anything
+                // that does rather than leave it waiting.
+                let line = parser::numeric_request_id(&line).unwrap_or(line);
+                if let Incoming::Request { id, .. } = client.accept(&line).await {
+                    let _ = client.respond_err(id, -32601, "not supported");
+                }
+            }
+            client.fail_pending();
+        })
+    };
+    let listed = list_pages(&client).await;
+    client.close();
+    kill_tree(&mut child).await;
+    reader.abort();
+    listed
+}
+
+async fn list_pages(client: &RpcClient) -> Result<Vec<Listed>> {
+    client.request("initialize", json!({"protocolVersion": 1, "clientCapabilities": {}})).await?;
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..LIST_PAGES {
+        let mut params = json!({});
+        if let Some(cursor) = &cursor {
+            params["cursor"] = json!(cursor);
+        }
+        let page = client.request("session/list", params).await.context("agy couldn't list its conversations")?;
+        out.extend(listed(&page));
+        cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// The conversations in one `session/list` answer.
+fn listed(page: &Value) -> Vec<Listed> {
+    page.get("sessions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let id = s.get("sessionId")?.as_str()?.to_string();
+            let cwd = s.get("cwd")?.as_str().filter(|c| !c.is_empty())?.to_string();
+            Some(Listed { id, cwd })
+        })
+        .collect()
 }
 
 /// Opens a turn with one prompt. Sent with no waiter: the answer is the turn's
@@ -744,6 +850,21 @@ mod tests {
         assert_eq!(stance_mode(ApprovalPolicy::Manual), "default");
         assert_eq!(stance_mode(ApprovalPolicy::Auto), "auto");
         assert_eq!(stance_mode(ApprovalPolicy::BypassPermissions), "auto");
+    }
+
+    /// agy 1.6.1's modes where its terminal sandbox doesn't run: no `auto`, so
+    /// Auto runs on `accept-edits`. Where `auto` is listed it stays.
+    #[test]
+    fn auto_falls_back_where_agy_offers_none() {
+        let mode = |values: &[&str]| {
+            let options: Vec<Value> = values.iter().map(|v| json!({"value": v})).collect();
+            json!({"configOptions": [{"id": "mode", "currentValue": "default", "options": options}]})
+        };
+        let without = mode(&["default", "accept-edits", "plan"]);
+        assert_eq!(mode_offered(&without, "auto"), "accept-edits");
+        assert_eq!(mode_offered(&without, "plan"), "plan");
+        assert_eq!(mode_offered(&mode(&["default", "auto", "plan"]), "auto"), "auto");
+        assert_eq!(mode_offered(&json!({}), "auto"), "auto", "no list to read is no reason to move");
     }
 
     /// `session/new` lists the model by its base id and the level apart, which

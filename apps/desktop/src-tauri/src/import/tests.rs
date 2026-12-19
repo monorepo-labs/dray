@@ -590,3 +590,93 @@ fn pi_and_omp_carry_the_thinking_level_on_the_branch_taken() {
     let c = pi::convert(&s.write("b.jsonl", &body), Harness::Pi).unwrap();
     assert_eq!(c.effort.as_deref(), Some("low"), "a level on an abandoned branch is not the session's");
 }
+
+const AGY: &str = include_str!("fixtures/antigravity.jsonl");
+const AGY_TWO_CALLS: &str = include_str!("fixtures/antigravity_two_calls.jsonl");
+const AGY_ID: &str = "243291c3-f73a-4f13-abfc-24f79330db35";
+
+/// `body` as agy keeps a conversation's log, under `root`'s `brain/`.
+fn agy_log(s: &Scratch, id: &str, body: &str) -> PathBuf {
+    s.write(&format!("agy/brain/{id}/.system_generated/logs/transcript_full.jsonl"), body)
+}
+
+#[test]
+fn an_antigravity_log_pairs_each_call_with_the_step_after_it() {
+    let s = Scratch::new();
+    let c = antigravity::convert(&agy_log(&s, AGY_ID, AGY)).unwrap();
+    assert_eq!(
+        c.first_prompt.as_deref(),
+        Some("Fix the bug in calc.py by editing it, then run `python3 -c 'import calc; print(calc.add(2,3))'` to check. The codename for this project is MARIGOLD. Reply in one short sentence.")
+    );
+    // A retried model request that then went through fails nothing.
+    assert_eq!(
+        kinds(&c),
+        ["user", "reasoning", "call", "result", "call", "result", "call", "result", "text", "done", "user", "call", "result", "done"]
+    );
+    assert_eq!(
+        calls(&c).iter().map(|(n, t, _)| (n.as_str(), *t)).collect::<Vec<_>>(),
+        [("read_file", ToolType::FileRead), ("edit_file", ToolType::FileEdit), ("run_command", ToolType::Shell), ("run_command", ToolType::Shell)]
+    );
+    assert_answered(&c);
+    let edit = c.events.iter().find_map(|(_, p)| match p {
+        P::ToolCallStarted { name, input, .. } if name == "edit_file" => Some(input.clone()),
+        _ => None,
+    });
+    let edit = edit.unwrap();
+    assert_eq!(edit["file_path"], "/home/user/agy-probe/beta/calc.py");
+    assert_eq!(edit["old_string"], "def add(a, b):\n    return a - b");
+    let command = c.events.iter().find_map(|(_, p)| match p {
+        P::ToolCallCompleted { result, .. } if result.exit_code.is_some() => Some(result.clone()),
+        _ => None,
+    });
+    let command = command.unwrap();
+    assert_eq!((command.exit_code, command.is_error), (Some(0), false));
+    assert!(command.text.starts_with("Command exited with code 0."), "timestamps dropped: {}", command.text);
+    assert!(c.events.iter().all(|(ts, _)| ts.as_deref().is_some_and(|t| t.starts_with("2026-12-19"))));
+    // The model and level ride one slug, `gemini-3.6-flash-high`.
+    assert_eq!((c.model.as_deref(), c.effort.as_deref()), (Some("gemini-3.6-flash"), Some("high")));
+}
+
+#[test]
+fn an_antigravity_prompt_is_the_readers_words_alone() {
+    let s = Scratch::new();
+    let c = antigravity::convert(&agy_log(&s, "2f7e3c93-5759-42e7-9ba7-8f79860af4e4", AGY_TWO_CALLS)).unwrap();
+    let prompts: Vec<_> = c.events.iter().filter_map(|(_, p)| match p { P::UserMessage { text, .. } => Some(text.as_str()), _ => None }).collect();
+    assert_eq!(prompts[0], "Read README.md and create hello.txt containing the word hello. Reply in one short sentence.");
+    assert!(prompts.iter().all(|p| !p.contains("ADDITIONAL_METADATA") && !p.contains("USER_SETTINGS_CHANGE")));
+    // Two calls in one response, answered by the two steps after it in order.
+    let results: Vec<_> = c.events.iter().filter_map(|(_, p)| match p { P::ToolCallCompleted { call_id, result } => Some((call_id.as_str(), result.text.as_str())), _ => None }).collect();
+    let starts: Vec<_> = c.events.iter().filter_map(|(_, p)| match p { P::ToolCallStarted { call_id, .. } => Some(call_id.as_str()), _ => None }).collect();
+    assert_eq!(results.iter().map(|(id, _)| *id).collect::<Vec<_>>(), starts);
+    assert!(results[0].1.contains("PERIWINKLE") && results[1].1 == "Created file.");
+    assert_eq!((c.model.as_deref(), c.effort.as_deref()), (Some("gemini-3.6-flash"), Some("low")));
+    assert_eq!(model_for(Harness::Antigravity, c.model.as_deref()).as_str(), "gemini-3.6-flash");
+}
+
+#[test]
+fn an_antigravity_turn_that_never_got_past_its_errors_closes_failed() {
+    let s = Scratch::new();
+    let body = [
+        r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-19T04:00:00Z","content":"<USER_REQUEST>\nhi\n</USER_REQUEST>"}"#,
+        r#"{"step_index":1,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","error":"API error (attempt 1): Error 503","created_at":"2026-12-19T04:00:01Z"}"#,
+        r#"{"step_index":2,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","error":"API error (attempt 2): Error 503","created_at":"2026-12-19T04:00:02Z"}"#,
+        r#"{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-19T04:01:00Z","content":"<USER_REQUEST>\nagain\n</USER_REQUEST>"}"#,
+        r#"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-19T04:01:01Z","model":"gemini-4-hydrogen-xhigh","content":"hello"}"#,
+    ]
+    .join("\n");
+    let c = antigravity::convert(&agy_log(&s, "a", &body)).unwrap();
+    let closes: Vec<_> = c.events.iter().filter_map(|(_, p)| match p { P::TurnCompleted { status, final_text, .. } => Some((*status, final_text.clone())), _ => None }).collect();
+    assert_eq!(closes, [(TurnStatus::Error, Some("API error (attempt 2): Error 503".into())), (TurnStatus::Success, Some("hello".into()))]);
+    assert_eq!((c.model.as_deref(), c.effort.as_deref()), (Some("gemini-4-hydrogen"), Some("xhigh")));
+}
+
+#[test]
+fn an_antigravity_scan_offers_what_agy_lists_with_a_prompt_logged_here() {
+    let s = Scratch::new();
+    agy_log(&s, AGY_ID, AGY);
+    agy_log(&s, "no-prompt", r#"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"x"}"#);
+    let listed = |id: &str| crate::harness::antigravity::Listed { id: id.into(), cwd: "/home/user/agy-probe/beta".into() };
+    let found = antigravity::scan(&s.0.join("agy"), &[listed(AGY_ID), listed("no-prompt"), listed("no-log")]);
+    assert_eq!(found.iter().map(|f| (f.id.as_str(), f.harness, f.cwd.as_str())).collect::<Vec<_>>(), [(AGY_ID, Harness::Antigravity, "/home/user/agy-probe/beta")]);
+    assert!(found[0].path.ends_with("transcript_full.jsonl"));
+}

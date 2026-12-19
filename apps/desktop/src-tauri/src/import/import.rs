@@ -1,15 +1,17 @@
-//! Brings sessions the reader ran in Claude Code, Codex, pi, omp, Grok, fx and
-//! OpenCode into Dray (#2294, #2319, #2320, #2322), so they carry on here.
+//! Brings sessions the reader ran in Claude Code, Codex, pi, omp, Grok, fx,
+//! OpenCode and Antigravity into Dray (#2294, #2319, #2320, #2322, #2321), so
+//! they carry on here.
 //!
 //! An import is an ordinary session: its log is the native transcript mapped
 //! onto Dray's events, and its index row points at the agent's own session, so
 //! the next send resumes it — `claude --resume`, Codex `thread/resume`, pi's
-//! `--session <file>`, omp's `--session-id`, grok's, fx's and OpenCode's
-//! `session/resume`. The Dray id *is* the native id where the native id is a
+//! `--session <file>`, omp's `--session-id`, grok's, fx's, OpenCode's and
+//! Antigravity's `session/resume`. The Dray id *is* the native id where the native id is a
 //! UUID; fx's and OpenCode's ride `threadId`. Either way a second import is a
 //! no-op: an id already on the index, or already some session's
 //! `claudeId`/`threadId`, is never offered.
 
+mod antigravity;
 mod carry;
 mod claude;
 mod codex;
@@ -211,6 +213,8 @@ pub(crate) struct Roots {
     pub omp: PathBuf,
     pub grok: PathBuf,
     pub fx: PathBuf,
+    /// agy's home, holding `conversations/` and `brain/`.
+    pub antigravity: PathBuf,
 }
 
 impl Roots {
@@ -225,6 +229,7 @@ impl Roots {
             omp: home.join(".omp").join("agent").join("sessions"),
             grok: env("GROK_HOME").unwrap_or_else(|| home.join(".grok")).join("sessions"),
             fx: home.join(".fx").join("sessions").join("v2"),
+            antigravity: home.join(".gemini").join("antigravity-cli"),
         })
     }
 }
@@ -233,10 +238,19 @@ impl Roots {
 /// itself started: those sit in the same stores and are no one's to import.
 /// Only agents the machine they land on reads ([`Known::lands`]).
 async fn scan_all(roots: Roots, known: Known) -> Result<(Vec<Found>, Known)> {
-    let opencode = if known.lands(Harness::OpenCode) && opencode::available().await { opencode::scan().await } else { Vec::new() };
+    let opencode = async {
+        if known.lands(Harness::OpenCode) && opencode::available().await { opencode::scan().await } else { Vec::new() }
+    };
+    // Dray's own Antigravity conversations are listed too, and dropped below
+    // by their `threadId`.
+    let agy = async {
+        if known.lands(Harness::Antigravity) && antigravity::available().await { antigravity::listed().await } else { Vec::new() }
+    };
+    let (opencode, agy) = tokio::join!(opencode, agy);
     tokio::task::spawn_blocking(move || {
         let mut found = scan_files(&roots);
         found.extend(opencode);
+        found.extend(antigravity::scan(&roots.antigravity, &agy));
         found.retain(|f| !known.dray.contains(&f.id) && known.lands(f.harness));
         found.sort_by(|a, b| b.modified.cmp(&a.modified));
         (found, known)
@@ -264,6 +278,7 @@ fn convert(found: &Found, export: Option<serde_json::Value>) -> Result<Converted
     match found.harness {
         Harness::ClaudeCode => claude::convert(&found.path),
         Harness::Codex => codex::convert(&found.path),
+        Harness::Antigravity => antigravity::convert(&found.path),
         Harness::Grok => grok::convert(&found.path),
         Harness::Fx => fx::convert(&found.path),
         Harness::OpenCode => opencode::convert(&export.context("no OpenCode export")?),
@@ -581,6 +596,9 @@ async fn write_one(
         // OpenCode's variant is Dray's level where the names agree, and pi's
         // and omp's thinking level where it is one (`off` and `minimal` are not).
         (Harness::OpenCode | Harness::Pi | Harness::Omp, native) => (model_for(found.harness, native), recorded, false),
+        // agy's level is any its model offers; the resume sends it only where
+        // the conversation's options list it.
+        (Harness::Antigravity, native) => (model_for(Harness::Antigravity, native), recorded, false),
         (harness, native) => {
             let id = model_for(harness, native);
             let effort = on_ladder(&id, recorded);
@@ -707,6 +725,8 @@ fn model_for(harness: Harness, native: Option<&str>) -> ModelId {
         // pi, omp and OpenCode record `provider/model`, the spelling their
         // `--model` takes, and fx records the id its own model list carries.
         Harness::Pi | Harness::Omp | Harness::Fx | Harness::OpenCode => ModelId::new(native),
+        // agy's model slug with its level taken off, the id its own list folds to.
+        Harness::Antigravity => ModelId::new(native),
         _ => fallback(),
     }
 }
