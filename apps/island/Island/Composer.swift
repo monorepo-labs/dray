@@ -89,7 +89,8 @@ final class Composer {
     func heard(_ key: SessionKey, _ e: AgentEvent) {
         let text = bubbles.finished(key, e)
         let asked = voice.heard(key, e)
-        guard let text, asked || !Self.drayInFront, !reportsToBot(key) else { return }
+        // A reply that only named a video has nothing to show or say, so Done says it instead.
+        guard let text, asked || !Self.drayInFront, !reportsToBot(key), !ReplyMedia(text).isEmpty else { return }
         let bot = store.bot(key)
         // A bot's reply read aloud shows its bubble with its first sound, through `voice.started`.
         if let bot, speaks {
