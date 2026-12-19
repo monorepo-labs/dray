@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { carryImport, repick, sessionsIn, totalOf } from "@/lib/importSessions";
+import {
+  cachedScan,
+  carryImport,
+  forgetScans,
+  IMPORT_CACHE_TTL_MS,
+  repick,
+  scanPair,
+  sessionsIn,
+  totalOf,
+} from "@/lib/importSessions";
 import type { ImportProject } from "@/types/events";
 
 const projects: ImportProject[] = [
@@ -60,5 +69,34 @@ describe("import sessions", () => {
     expect(calls[1]).toBe("vps:import_pack");
     expect(calls.filter((c) => c === "vps:import_read")).toHaveLength(3);
     expect(calls.at(-1)).toBe("local:import_unpack");
+  });
+
+  it("keeps a scan until it expires, and shares one still running", async () => {
+    forgetScans();
+    const calls: string[] = [];
+    const call = async <T,>(cmd: string, _args: Record<string, unknown>, server: string): Promise<T> => {
+      calls.push(`${server}:${cmd}`);
+      return (cmd === "import_scan" ? projects : { dray: [], imported: [] }) as T;
+    };
+    const [one, two] = await Promise.all([scanPair("vps", "local", call), scanPair("vps", "local", call)]);
+    expect(one).toBe(two);
+    expect(calls).toEqual(["local:import_known", "vps:import_scan"]);
+    expect(cachedScan("vps", "local")).toBe(projects);
+    expect(cachedScan("local", "vps")).toBeNull();
+    expect(cachedScan("vps", "local", Date.now() + IMPORT_CACHE_TTL_MS + 1)).toBeNull();
+    expect(cachedScan("vps", "local")).toBeNull();
+  });
+
+  it("never keeps a scan begun before an import", async () => {
+    forgetScans();
+    let answer: (list: ImportProject[]) => void = () => {};
+    const call = <T,>(cmd: string): Promise<T> =>
+      cmd === "import_scan" ? new Promise<T>((r) => (answer = r as typeof answer)) : Promise.resolve({} as T);
+    const scan = scanPair("local", "local", call);
+    await Promise.resolve();
+    forgetScans();
+    answer(projects);
+    expect(await scan).toBe(projects);
+    expect(cachedScan("local", "local")).toBeNull();
   });
 });
