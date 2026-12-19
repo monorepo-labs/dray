@@ -1544,6 +1544,7 @@ dependencies = [
  "ring",
  "rubato",
  "rustls",
+ "rustls-native-certs",
  "secret-service",
  "security-framework",
  "semver",
