@@ -257,7 +257,7 @@ export default function SecretRequest({
     </ShareButton>
   );
   const autoSwitch = (
-    <label htmlFor={autoId} className="flex items-center gap-2">
+    <label htmlFor={autoId} className="flex shrink-0 items-center gap-2 whitespace-nowrap">
       <Switch id={autoId} checked={auto} onCheckedChange={setAuto} disabled={busy} />
       Let agents use it without asking you
     </label>
@@ -347,7 +347,7 @@ export default function SecretRequest({
           )}
           {resetting || locked ? null : fromElsewhere && elsewhere ? (
             <div className="flex flex-col gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <div className="flex min-w-0 gap-0.5">
                   <Button
                     ref={mainRef}
@@ -355,7 +355,7 @@ export default function SecretRequest({
                     autoFocus={autoFocus}
                     disabled={busy || !passReady}
                     size="sm"
-                    className={cn("h-8 min-w-0", rows.length > 1 && "rounded-r-none")}
+                    className={cn("h-8 min-w-0 shrink", rows.length > 1 && "rounded-r-none")}
                   >
                     <MachineIcon server={elsewhere.server} className="size-4" />
                     <span className="truncate">
@@ -442,7 +442,7 @@ export default function SecretRequest({
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <div className="flex min-w-0 gap-0.5">
                   <Button
                     ref={mainRef}
@@ -450,7 +450,7 @@ export default function SecretRequest({
                     autoFocus={autoFocus}
                     disabled={busy || !passReady}
                     size="sm"
-                    className={cn("h-8 min-w-0", rows.length > 1 && "rounded-r-none")}
+                    className={cn("h-8 min-w-0 shrink", rows.length > 1 && "rounded-r-none")}
                   >
                     <KeyIcon className="size-4" />
                     <span className="truncate">Use saved {pick}</span>
@@ -475,10 +475,10 @@ export default function SecretRequest({
                 : textButton("Paste a new one", toPaste)}
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-x-5 text-sm leading-5 text-muted-foreground">
               {pasting && !fromElsewhere && (
                 <div className="flex min-w-0 items-center gap-2">
-                  <label htmlFor={keepId} className="flex shrink-0 items-center gap-2">
+                  <label htmlFor={keepId} className="flex shrink-0 items-center gap-2 whitespace-nowrap">
                     <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
                     Save to Vault
                   </label>
