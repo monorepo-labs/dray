@@ -28,7 +28,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSecretParties } from "@/hooks/useSecretParties";
 import { seededAvatar } from "@/lib/botAvatar";
-import { IS_MAC, isModClick } from "@/lib/platform";
+import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
 import { passphraseProblem, resetVault, useLockedVaults, useVault } from "@/lib/serverVault";
 import { machineLabel, sealFrom, useHolders, useSavedElsewhere } from "@/lib/serverSecrets";
@@ -346,35 +346,30 @@ export default function SecretRequest({
             </p>
           )}
           {resetting || locked ? null : fromElsewhere && elsewhere ? (
-            <div className="flex flex-col gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <div className="flex min-w-0 gap-0.5">
-                  <Button
-                    ref={mainRef}
-                    type="submit"
-                    autoFocus={autoFocus}
-                    disabled={busy || !passReady}
-                    size="sm"
-                    className={cn("h-8 min-w-0 shrink", rows.length > 1 && "rounded-r-none")}
-                  >
-                    <MachineIcon server={elsewhere.server} className="size-4" />
-                    <span className="truncate">
-                      {sending === "elsewhere"
-                        ? "Sending…"
-                        : elsewhere.name === name
-                          ? `Use from ${machineLabel(elsewhere.server)}`
-                          : `Use ${elsewhere.name} from ${machineLabel(elsewhere.server)}`}
-                    </span>
-                  </Button>
-                  {rows.length > 1 && <PickAnother {...menu} />}
-                </div>
-                <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={toPaste}>
-                  Paste a new one
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 gap-0.5">
+                <Button
+                  ref={mainRef}
+                  type="submit"
+                  autoFocus={autoFocus}
+                  disabled={busy || !passReady}
+                  size="sm"
+                  className={cn("h-8 min-w-0 shrink", rows.length > 1 && "rounded-r-none")}
+                >
+                  <MachineIcon server={elsewhere.server} className="size-4" />
+                  <span className="truncate">
+                    {sending === "elsewhere"
+                      ? "Sending…"
+                      : elsewhere.name === name
+                        ? `Use from ${machineLabel(elsewhere.server)}`
+                        : `Use ${elsewhere.name} from ${machineLabel(elsewhere.server)}`}
+                  </span>
                 </Button>
+                {rows.length > 1 && <PickAnother {...menu} />}
               </div>
-              {elsewhere.name !== name && (
-                <SentAs name={name} on={sealedOn(elsewhere.server)} for={task?.machine ?? cardMachine(server)} />
-              )}
+              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={toPaste}>
+                Paste a new one
+              </Button>
             </div>
           ) : pasting ? (
             <div className="flex min-w-0 items-center gap-2">
@@ -441,27 +436,24 @@ export default function SecretRequest({
               {!needsPassphrase && !saveLocked && share}
             </div>
           ) : (
-            <div className="flex flex-col gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <div className="flex min-w-0 gap-0.5">
-                  <Button
-                    ref={mainRef}
-                    type="submit"
-                    autoFocus={autoFocus}
-                    disabled={busy || !passReady}
-                    size="sm"
-                    className={cn("h-8 min-w-0 shrink", rows.length > 1 && "rounded-r-none")}
-                  >
-                    <KeyIcon className="size-4" />
-                    <span className="truncate">Use saved {pick}</span>
-                  </Button>
-                  {rows.length > 1 && <PickAnother {...menu} />}
-                </div>
-                <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={toPaste}>
-                  Paste a new one
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 gap-0.5">
+                <Button
+                  ref={mainRef}
+                  type="submit"
+                  autoFocus={autoFocus}
+                  disabled={busy || !passReady}
+                  size="sm"
+                  className={cn("h-8 min-w-0 shrink", rows.length > 1 && "rounded-r-none")}
+                >
+                  <KeyIcon className="size-4" />
+                  <span className="truncate">Use saved {pick}</span>
                 </Button>
+                {rows.length > 1 && <PickAnother {...menu} />}
               </div>
-              {pick !== name && <SentAs name={name} />}
+              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={toPaste}>
+                Paste a new one
+              </Button>
             </div>
           )}
 
@@ -530,22 +522,6 @@ export default function SecretRequest({
   );
 }
 
-/// Says the agent gets a secret picked under another name as the one it
-/// asked for, and for one from another machine, where it is sealed and for whom.
-function SentAs({ name, on, for: target }: { name: string; on?: string; for?: string }) {
-  return (
-    <p className="text-sm leading-5 text-muted-foreground">
-      Sent as <span className="font-mono text-foreground">{name}</span>
-      {on && target && (
-        <>
-          , sealed on <span className="whitespace-nowrap">{on}</span> for <span className="whitespace-nowrap">{target}</span>
-        </>
-      )}
-      .
-    </p>
-  );
-}
-
 /// The split button's ⌄: the vault menu, from under it and over the card.
 function PickAnother(props: Omit<ComponentProps<typeof VaultMenu>, "children">) {
   return (
@@ -555,17 +531,6 @@ function PickAnother(props: Omit<ComponentProps<typeof VaultMenu>, "children">) 
       </Button>
     </VaultMenu>
   );
-}
-
-/// The machine a value from another one is sealed on, as the card's line says it.
-function sealedOn(server: ServerId): string {
-  return server === LOCAL && IS_MAC ? "the Mac" : machineLabel(server);
-}
-
-/// The card's own machine, as the line says what a value is sealed for.
-function cardMachine(server: ServerId): string {
-  if (server === LOCAL) return IS_MAC ? "this Mac" : "this machine";
-  return serverName(server);
 }
 
 /// The task that asked, on a bot's card: its face, title and machine.
