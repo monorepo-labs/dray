@@ -34,6 +34,29 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.51.1 · 2026-12-19
+
+### Improved
+
+- Import brings in Antigravity conversations too, and they resume in
+  Antigravity with their old context, model and effort.
+- The secret card's key menu lets you pick any saved secret, on any
+  machine, whatever name the task asked for.
+- An omp or pi task started without picking a model shows the model omp
+  actually runs, and keeps it when a model list comes back short.
+- Settings › Import keeps its last scan, so coming back shows the lists at
+  once while a fresh scan runs.
+- `dray terminal` reaches a chat's terminal tabs on other machines.
+- Island bubbles draw the images a bot's reply names, and the voice no
+  longer reads file paths aloud.
+
+### Fixed
+
+- omp no longer hangs at startup on Boat sandboxes.
+- Antigravity's Auto stance works again on agy 1.6.
+- `dray session settle --delete-worktree` settles a task with no worktree
+  of its own instead of refusing it.
+
 ## 0.51.0 · 2026-12-19 · notify
 
 ### New
