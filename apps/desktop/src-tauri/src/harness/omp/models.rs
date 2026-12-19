@@ -42,25 +42,12 @@ pub async fn find(id: &ModelId) -> Option<Model> {
     list().await.into_iter().find(|m| &m.id == id).or_else(|| from_id(id))
 }
 
-/// A model read off its own id, `provider/id`, with no row to describe it.
-/// The ladder is every level omp's `--thinking` takes, so the picked effort
-/// is passed on and omp, which knows the model, settles it.
+/// Every rung omp's `--thinking` takes; omp settles the pick onto the
+/// model's own.
+const LADDER: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max];
+
 fn from_id(id: &ModelId) -> Option<Model> {
-    let (provider, arg) = id.as_str().split_once('/')?;
-    if provider.is_empty() || arg.is_empty() {
-        return None;
-    }
-    Some(Model {
-        id: id.clone(),
-        label: arg.rsplit('/').next().unwrap_or(arg).to_string(),
-        efforts: vec![Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max],
-        default_effort: None,
-        arg: arg.to_string(),
-        provider: provider.to_string(),
-        accepts_images: true,
-        secondary: false,
-        supports_fast: false,
-    })
+    crate::harness::pi::models::from_id(id, LADDER)
 }
 
 /// omp's last answer while still fresh, never spawning to find out.
