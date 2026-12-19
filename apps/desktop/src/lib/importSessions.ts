@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
@@ -15,6 +15,12 @@ export const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "
 export function totalOf(projects: ImportProject[], picked: ReadonlySet<string>): string {
   const n = projects.filter((p) => picked.has(p.path)).length;
   return `${plural(n, "project")} · ${plural(sessionsIn(projects, picked), "session")}`;
+}
+
+/// The picks after a scan: a project listed before keeps the reader's pick,
+/// one new to the list comes picked (#2324).
+export function repick(found: ImportProject[], seen: ReadonlySet<string>, picked: ReadonlySet<string>): Set<string> {
+  return new Set(found.filter((p) => !seen.has(p.path) || picked.has(p.path)).map((p) => p.path));
 }
 
 type Call = <T>(cmd: string, args: Record<string, unknown>, server: ServerId) => Promise<T>;
@@ -48,13 +54,15 @@ export async function carryImport(
 
 /// The projects on `from` holding sessions from other agents not yet in Dray
 /// on `onto`, every one picked to start. `null` while the scan runs; an empty
-/// list where there is nothing, or the server cannot scan.
+/// list where there is nothing, or the server cannot scan. A scan again on
+/// the same pair keeps what the reader unpicked.
 export function useImportSessions(from: ServerId = LOCAL, onto: ServerId = from) {
   const [projects, setProjects] = useState<ImportProject[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<string[]>([]);
+  const seen = useRef<ReadonlySet<string>>(new Set());
 
   const scan = useCallback(async () => {
     const found = await (async () => {
@@ -65,12 +73,15 @@ export function useImportSessions(from: ServerId = LOCAL, onto: ServerId = from)
       // A server or demo with no import answers something else, or nothing.
       .then((list) => (Array.isArray(list) ? list : []))
       .catch(() => [] as ImportProject[]);
+    const before = seen.current;
+    seen.current = new Set(found.map((p) => p.path));
     setProjects(found);
-    setPicked(new Set(found.map((p) => p.path)));
+    setPicked((prev) => repick(found, before, prev));
     return found;
   }, [from, onto]);
   useEffect(() => {
     setProjects(null);
+    seen.current = new Set();
     setMissing([]);
     setError(null);
     void scan();
