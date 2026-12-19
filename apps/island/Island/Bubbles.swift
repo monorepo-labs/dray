@@ -11,6 +11,8 @@ import SwiftUI
         let bot: Bot?
         let title: String
         let text: String
+        /// Parsed once here, not on every frame a speaking face redraws the bubbles.
+        let media: ReplyMedia
         /// One group a bot, or a task: a bot's own tasks sit under its face.
         var group: String { "\(key.server)/\(bot?.id ?? key.id)" }
 
@@ -70,7 +72,7 @@ import SwiftUI
     }
 
     func add(_ key: SessionKey, _ bot: Bot?, title: String, _ text: String) {
-        let m = Message(key: key, bot: bot, title: title, text: text)
+        let m = Message(key: key, bot: bot, title: title, text: text, media: ReplyMedia(text))
         if let i = queues.firstIndex(where: { $0.first?.group == m.group }) {
             // A server and its twin both report one turn.
             guard queues[i].last?.text != text else { return }
@@ -213,7 +215,9 @@ struct BubblesView: View {
                                 .padding(.leading, 4)
                         }
                         ForEach(group) { m in
-                            Bubble(text: m.text)
+                            Bubble(reply: m.media)
+                                // Read off the machine that wrote the reply, as Dray's chat reads them.
+                                .environment(\.imageServer, composer.store.connection(m.key.server))
                                 .modifier(FirstBubbleGuide(on: m.id == group[0].id))
                                 .offset(x: bubbles.offsets[m.id] ?? 0)
                                 .opacity(1 - min(abs(bubbles.offsets[m.id] ?? 0) / Bubbles.offscreen, 1))
@@ -252,23 +256,68 @@ struct BubblesView: View {
 
 /// Drawn as the app's chat draws the reader's own message: `rounded-2xl px-3.5 py-2 text-chat`, filled `.user-bubble`'s dark blue.
 private struct Bubble: View {
-    let text: String
+    let reply: ReplyMedia
 
     var body: some View {
-        Text(inlineMarkdown(text))
-            .font(.system(size: 15))
-            .lineSpacing(5)
-            .foregroundStyle(.white)
-            .lineLimit(8)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .fixedSize(horizontal: false, vertical: true)
-            .background {
-                // oklch(0.562 0.17 252), App.css's dark `.user-bubble`.
-                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(.sRGB, red: 0, green: 0.461, blue: 0.832))
-                    .shadow(color: .black.opacity(0.3), radius: 10, y: 3)
+        VStack(alignment: .leading, spacing: 8) {
+            if !reply.text.isEmpty {
+                Text(inlineMarkdown(reply.text))
+                    .font(.system(size: 15))
+                    .lineSpacing(5)
+                    .foregroundStyle(.white)
+                    .lineLimit(8)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            ForEach(reply.images, id: \.self) { ref in
+                // Clipped before the frame, so the corners are the picture's and not the bubble's.
+                RemoteImage(ref: ref)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(maxWidth: .infinity, maxHeight: 220, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            // oklch(0.562 0.17 252), App.css's dark `.user-bubble`.
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(.sRGB, red: 0, green: 0.461, blue: 0.832))
+                .shadow(color: .black.opacity(0.3), radius: 10, y: 3)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+/// A reply split for the bubble and the voice: the pictures it names, and its words
+/// with every image and video path taken out. A video draws nothing here (#2337).
+struct ReplyMedia: Equatable {
+    let images: [ImageRef]
+    let text: String
+
+    private static let videoPath = #/(?:^|[\s"'`(<>\[=:])(\/[^\/\s"'`()<>][^\s"'`()<>]*\.(?:mp4|mov|m4v|webm))(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#
+        .ignoresCase()
+    private static let imageLine = /!\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/
+
+    init(_ reply: String) {
+        // A markdown image on a line of its own is a block, which `imagePaths` and `hiding` leave alone.
+        let blocks = markdownBlocks(reply).compactMap { block -> String? in
+            guard case .image(_, let url) = block else { return nil }
+            return url
+        }
+        let lines = Set(blocks)
+        let paths = imagePaths(in: reply)
+        let videos = reply.matches(of: Self.videoPath).map { String($0.output.1) }
+        var seen = Set<String>()
+        images = (blocks.filter { $0.wholeMatch(of: /.*\.(?:mp4|mov|m4v|webm)/.ignoresCase()) == nil } + paths)
+            .filter { seen.insert($0).inserted }
+            // A path is read off the reply's server; a URL as it is.
+            .map { $0.hasPrefix("/") ? ImageRef(path: $0, url: nil, mimeType: nil) : ImageRef(path: nil, url: $0, mimeType: nil) }
+        text = hiding(paths + videos, in: reply)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { line in
+                guard let m = line.trimmingCharacters(in: .whitespaces).wholeMatch(of: Self.imageLine) else { return true }
+                return !lines.contains(String(m.1))
+            }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

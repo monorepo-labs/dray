@@ -152,7 +152,8 @@ final class Voice {
                 return
             }
             // Dray's Labs picks the voice; read per reply, so a change lands on the next one.
-            send(["say": text, "id": Int(r.id), "voice": UserDefaults.standard.string(forKey: "island.phononVoice") ?? "zoey"])
+            // The bubble draws the pictures; their paths and any video's are never read out.
+            send(["say": ReplyMedia(text).text, "id": Int(r.id), "voice": UserDefaults.standard.string(forKey: "island.phononVoice") ?? "zoey"])
         }
     }
 
