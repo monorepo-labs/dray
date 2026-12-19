@@ -396,7 +396,11 @@ as the task and have a chat already.
 unpushed work included, and nothing asks. Before passing it, check the tree
 yourself — `git -C <cwd> status --short` and `git -C <cwd> log @{u}..` or
 against `origin/<default>` — and ask the user, naming what would be lost. A
-session started with `--no-worktree` has none, and refuses the flag.
+session with no worktree of its own (started with `--no-worktree` or
+`--no-project`, or a sandbox task working in its machine's checkout) settles
+all the same, with a note that there was nothing to delete; a sandbox task's
+machine goes once its tasks settle. `ownWorktree` in `dray session ls --json`
+says whether a session has one.
 
 ## Handing a pull request to the user
 
