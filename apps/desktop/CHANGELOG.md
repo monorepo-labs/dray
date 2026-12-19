@@ -34,6 +34,21 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.51.2 · 2026-12-19
+
+### Improved
+
+- Dictating shows a red dot and a timer, with a beam along the composer's
+  bottom edge that follows your voice. Press Esc once to arm Discard, and
+  again to throw the recording away.
+- Once a week, each bot with routines checks them for runs that keep
+  finding nothing, fixes what it safely can and asks about the rest.
+
+### Fixed
+
+- When a bot answers another bot's question, its own chat shows a
+  "Replied to" line instead of the whole reply again.
+
 ## 0.51.1 · 2026-12-19
 
 ### Improved
