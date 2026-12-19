@@ -89,19 +89,25 @@ const STRETCH = 2.6;
 /// loud — since the first take moved each a little and read as not listening.
 ///
 /// The package's `active` stays on, since its fade-out would stop the frame
-/// loop's properties applying; off is the wrapper's opacity instead. The masks
-/// sit on the unscaled wrapper so the corner inset stays in real px.
+/// loop's properties applying; on and off fade in the same loop instead. A CSS
+/// transition on the wrapper's opacity never ran in WebKitGTK, so stopping cut
+/// the beam dead. The masks sit on the unscaled wrapper so the corner inset
+/// stays in real px.
 function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mode: "light" | "dark" }) {
   const el = useRef<HTMLDivElement>(null);
   const target = useRef(0);
+  const on = useRef(active);
   target.current = active ? voiceLevel(level) : 0;
+  on.current = active;
 
   useEffect(() => {
     let v = 0;
+    let shown = 0;
     let raf = 0;
     const step = () => {
       const t = target.current;
       v = t > v ? v + (t - v) * 0.5 : v + (t - v) * 0.12;
+      shown += ((on.current ? 1 : 0) - shown) * (on.current ? 0.15 : 0.08);
       const node = el.current;
       const id = node?.dataset.beam;
       if (node && id) {
@@ -110,7 +116,7 @@ function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mo
         set("edge", 1);
         set("spike", 1);
         set("spike2", 0.8 + v * 0.8);
-        set("opacity", 0.08 + v * 0.92);
+        set("opacity", shown * (0.08 + v * 0.92));
         set("w", 0.6 + v * 1.8);
         set("h", 0.6 + v * 1.1);
       }
@@ -129,8 +135,6 @@ function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mo
           "linear-gradient(to top, #000 40%, transparent 85%), linear-gradient(to right, transparent 14px, #000 22px, #000 calc(100% - 22px), transparent calc(100% - 14px))",
         maskComposite: "intersect",
         WebkitMaskComposite: "source-in",
-        opacity: active ? 1 : 0,
-        transition: "opacity 400ms ease",
       }}
     >
       <BorderBeam
