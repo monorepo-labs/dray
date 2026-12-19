@@ -30,16 +30,23 @@ pub async fn list() -> Vec<Model> {
 }
 
 /// The model with this id from omp's last answer; `None` for the unset
-/// sentinel, where omp picks for itself.
-///
-/// An id the answer doesn't hold, a list that failed or timed out among them,
-/// still names its model: a `None` here spawned omp with no `--model` and no
-/// `--thinking`, on omp's own default, under a chat naming the pick (#2339).
+/// sentinel, where omp picks for itself, and for an id omp did not list.
 pub async fn find(id: &ModelId) -> Option<Model> {
     if id.is_unset() {
         return None;
     }
-    list().await.into_iter().find(|m| &m.id == id).or_else(|| from_id(id))
+    list().await.into_iter().find(|m| &m.id == id)
+}
+
+/// [`find`], or for an id omp's answer lacks — a list that failed or timed
+/// out among them — a row read off the id. `None` there spawned omp with no
+/// `--model` and no `--thinking` under a chat naming the pick (#2339).
+pub async fn spec(id: &ModelId) -> Option<Model> {
+    match find(id).await {
+        Some(model) => Some(model),
+        None if id.is_unset() => None,
+        None => from_id(id),
+    }
 }
 
 /// Every rung omp's `--thinking` takes; omp settles the pick onto the

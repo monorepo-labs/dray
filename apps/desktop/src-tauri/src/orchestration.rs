@@ -2499,7 +2499,7 @@ async fn set_model(set: dray_proto::SetModel, app: &Sink) -> Result<Response> {
         Some(alias) => {
             let here = resolve_model(Some(alias), None, harness).await;
             let listed = match &here {
-                Ok(model) => matches!(crate::session::model_spec(harness, model).await, Ok(Some(_))),
+                Ok(model) => crate::session::lists_model(harness, model).await,
                 Err(_) => false,
             };
             // Another agent's model moves the task there (#1414). pi, grok and
@@ -2622,7 +2622,7 @@ async fn lists_models(harness: Harness) -> bool {
 async fn other_agent_model(alias: &str, current: Harness) -> Option<(Harness, ModelId)> {
     for harness in Harness::ALL.into_iter().filter(|h| *h != current) {
         let Ok(model) = resolve_model(Some(alias), None, harness).await else { continue };
-        let listed = matches!(crate::session::model_spec(harness, &model).await, Ok(Some(_)));
+        let listed = crate::session::lists_model(harness, &model).await;
         if listed && crate::binpath::agent_available(harness).await {
             return Some((harness, model));
         }

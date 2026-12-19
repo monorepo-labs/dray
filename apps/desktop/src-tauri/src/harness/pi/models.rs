@@ -42,18 +42,27 @@ pub async fn list() -> Vec<Model> {
     })
 }
 
-/// The model with this id, from whatever pi last reported; `None` for the
-/// unset sentinel, where pi picks for itself.
+/// The model with this id, from whatever pi last reported.
 ///
-/// An id the answer doesn't hold, a list that failed or timed out among them,
-/// still names its model: a `None` here spawned pi on its own default under a
-/// chat naming the pick (#2339). An id no provider serves is not refused:
-/// pi's own `Model not found: nope/nope` names it on the spawn.
+/// `None` for the unset sentinel — pi picking for itself — and for an id pi
+/// did not list, so routing a pick to the agent that lists it can ask here.
 pub async fn find(id: &ModelId) -> Option<Model> {
     if id.is_unset() {
         return None;
     }
-    list().await.into_iter().find(|m| &m.id == id).or_else(|| from_id(id, LADDER))
+    list().await.into_iter().find(|m| &m.id == id)
+}
+
+/// [`find`], or for an id pi's answer lacks — a list that failed or timed
+/// out among them — a row read off the id. `None` there spawned pi on its own
+/// default under a chat naming the pick (#2339). An id no provider serves is
+/// not refused: pi's own `Model not found: nope/nope` names it on the spawn.
+pub async fn spec(id: &ModelId) -> Option<Model> {
+    match find(id).await {
+        Some(model) => Some(model),
+        None if id.is_unset() => None,
+        None => from_id(id, LADDER),
+    }
 }
 
 /// Every rung pi's `--thinking` takes; pi settles the pick onto the model's
