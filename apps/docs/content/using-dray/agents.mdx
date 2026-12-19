@@ -1,30 +1,30 @@
 ---
 title: Agents
-description: The seven agent CLIs Dray runs (Claude Code, Codex, pi, fx, Grok Build, OpenCode and Antigravity), what each supports side by side, how to sign in to each, and what is particular to each one.
+description: The eight agent CLIs Dray runs (Claude Code, Codex, pi, omp, fx, Grok Build, OpenCode and Antigravity) and how to add any other ACP agent, what each supports side by side, how to sign in to each, and what is particular to each one.
 sidebar:
   order: 0
 ---
 
-Dray does not have a model of its own. It runs a coding agent CLI that you install and sign in to, and draws its work in the chat window. Each session runs one agent, picked when you start it.
+Dray does not have a model of its own. It runs a coding agent CLI that you install and sign in to, and draws its work in the chat window. Each session runs one agent, picked when you start it. Eight agents are built in. You can also add any agent that speaks ACP (the Agent Client Protocol), from the public registry or as a command of your own: see [Add an ACP agent](#add-an-acp-agent).
 
 You pick the agent in the composer's model picker, in the row of marks at its top. `⌘⇧A` steps to the next one; you can change it in Settings → Shortcuts. On a running session the row moves the task to another agent at your next message: see [Switch to another agent](/using-dray/composer#switch-to-another-agent). To hide an agent you don't use, switch it off in [Settings → Agents](/settings/accounts).
 
-Dray installs no agent and stores no agent login. Each agent keeps its own, exactly as in your terminal: if an agent works there, it works in Dray. Install commands are in [Install Dray](/get-started/install#install-an-agent).
+Dray stores no agent login. Each agent keeps its own, exactly as in your terminal: if an agent works there, it works in Dray. Install commands are in [Install Dray](/get-started/install#install-an-agent).
 
 ## What each one supports
 
-| | Claude Code | Codex | pi | fx | Grok Build | OpenCode | Antigravity |
-|---|---|---|---|---|---|---|---|
-| Models | Fable, Opus, Sonnet, Haiku | Read from Codex | Read from pi | Read from fx, per provider | Read from Grok Build | Read from OpenCode, per provider | Read from Antigravity |
-| Effort levels | Low to Max | Low to Max, plus Ultra on some models | pi's levels for each model | The levels each model takes | Low to Extra High | The levels each model takes | The levels each model takes |
-| Fast mode | Opus 5.5 and Opus 5 | Models that offer it | No | Models that offer it | Grok 4.7 | No | No |
-| Permission modes | Ask every time, Plan, Auto, Bypass permissions | Ask every time, Auto, Bypass permissions | None | Ask every time, Auto, Bypass permissions | Ask every time, Auto, Bypass permissions | Ask every time, Plan, Auto, Bypass permissions | Ask every time, Plan, Auto, Bypass permissions |
-| Slash commands | Claude Code's commands and skills | Skills | pi's commands | Skills | Grok Build's commands and skills | OpenCode's commands and skills | Antigravity's commands and skills |
-| Images in prompts | Yes | Yes, if the model takes them | Yes, if the model takes them | No | Yes, from Grok Build 1.0.70 | Yes, if the model takes them | Yes |
-| Fork a session | Yes | Yes | Yes | Yes | Yes | In place only | Yes |
-| Worktrees | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| Change during a turn | Model, permission mode, fast mode | Nothing | Model, effort | Model, effort, permission mode, fast mode, for the next turn | Model, effort, fast mode | Model, effort | Model, effort |
-| A prompt sent during a turn | Joins the running turn | Joins the running turn | Joins at the next tool call | Waits for the turn to end | Joins at the next step | Waits for the turn to end | Joins the running turn |
+| | Claude Code | Codex | pi | omp | fx | Grok Build | OpenCode | Antigravity |
+|---|---|---|---|---|---|---|---|---|
+| Models | Fable, Opus, Sonnet, Haiku | Read from Codex | Read from pi | Read from omp, per provider | Read from fx, per provider | Read from Grok Build | Read from OpenCode, per provider | Read from Antigravity |
+| Effort levels | Low to Max | Low to Max, plus Ultra on some models | pi's levels for each model | omp's levels for each model | The levels each model takes | Low to Extra High | The levels each model takes | The levels each model takes |
+| Fast mode | Opus 5.5 and Opus 5 | Models that offer it | No | No | Models that offer it | Grok 4.7 | No | No |
+| Permission modes | Ask every time, Plan, Auto, Bypass permissions | Ask every time, Auto, Bypass permissions | None | Ask every time, Plan, Auto, Bypass permissions | Ask every time, Auto, Bypass permissions | Ask every time, Auto, Bypass permissions | Ask every time, Plan, Auto, Bypass permissions | Ask every time, Plan, Auto, Bypass permissions |
+| Slash commands | Claude Code's commands and skills | Skills | pi's commands | omp's commands and skills | Skills | Grok Build's commands and skills | OpenCode's commands and skills | Antigravity's commands and skills |
+| Images in prompts | Yes | Yes, if the model takes them | Yes, if the model takes them | Yes, if the model takes them | No | Yes, from Grok Build 1.0.70 | Yes, if the model takes them | Yes |
+| Fork a session | Yes | Yes | Yes | Yes | Yes | Yes | In place only | Yes |
+| Worktrees | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| Change during a turn | Model, permission mode, fast mode | Nothing | Model, effort | Model, effort | Model, effort, permission mode, fast mode, for the next turn | Model, effort, fast mode | Model, effort | Model, effort |
+| A prompt sent during a turn | Joins the running turn | Joins the running turn | Joins at the next tool call | Joins at the next tool call | Waits for the turn to end | Joins at the next step | Waits for the turn to end | Joins the running turn |
 
 What the rows mean:
 
@@ -41,6 +41,7 @@ Models, effort, fast mode and permission modes are covered in [The composer](/us
 | Claude Code | `claude auth login` | Claude subscription, or an Anthropic Console account (billed per token) |
 | Codex | `codex login` | ChatGPT subscription, or paste an OpenAI API key |
 | pi | `pi auth login <provider>`, or run `pi`, type `/login` and pick a provider | Sign in to a provider, paste a provider's API key, or **Add an account** |
+| omp | `omp login`, then pick a provider | Sign in to a provider, paste a provider's API key, or **Add an account** |
 | fx | `fx login`, or `fx login vercel`, `fx login codex`, `fx login grok` | Vercel account, or an AI Gateway key |
 | Grok Build | `grok login`, or `grok login --device-auth` with no browser | Grok account, or Device code |
 | OpenCode | `opencode auth login`, then pick a provider | Sign in to a provider |
@@ -93,6 +94,24 @@ An open-source agent from [pi.dev](https://pi.dev) that works with many model pr
 - **Permissions.** pi has none of its own and runs what the model asks for, so there is no permission picker. A pi extension that gates tools can still ask, and its questions show as cards.
 - **Images** are sent. If the model takes text only, the composer warns you that the provider may refuse it.
 - **MCP servers.** Dray hands pi none. pi's own setup and extensions decide what tools it has.
+
+## omp
+
+oh-my-pi, an open-source fork of pi from [omp.sh](https://omp.sh). Like pi, it works with many model providers.
+
+- **Models** are whatever your signed-in providers serve, grouped by provider in the picker and read fresh every couple of minutes. The shortlist starts empty: choose **Shortlist models** and star the ones you want. Until you pick one, omp uses its own default.
+- **Effort** is the levels omp lists for each model.
+- **Permission modes** are omp's own approval modes, set when Dray starts it, so a change restarts omp behind the session and waits for the turn to end. **Ask every time** asks before every tool. **Auto** lets reads through and asks before anything that changes files or runs a command. **Plan** gives omp only tools that read, search, keep its to-do list and ask you questions. **Bypass permissions** asks nothing.
+- **A prompt sent during a turn** joins at the next tool call, as on pi. A shell command running at that moment moves to the background, and omp reports its result in a turn of its own.
+- **Questions.** When omp asks you something, it shows as a question card.
+- **Subagents** omp starts show in the chat and the side panel's **More** tab, where you can stop one.
+- **Slash commands.** `/` lists omp's commands and skills. Commands that would move the session away from what Dray shows, such as `/model`, `/effort`, `/fast`, `/rename`, `/session` and `/plan`, are hidden. Typed by hand they still run, so avoid them.
+- **MCP servers and extensions** are omp's own. Dray adds its own instructions to omp's system prompt.
+- **Session titles.** Dray names omp sessions with omp's small model: the one you set for omp's `smol` role, or omp's own pick for your provider.
+
+Limits:
+
+- Fast mode is not offered.
 
 ## fx
 
@@ -170,3 +189,41 @@ Google's coding agent, through its CLI, `agy`. Sign in once by running `agy` in 
 Limits:
 
 - Sign out in a terminal: run `agy` and type `/logout`.
+
+## Add an ACP agent
+
+Any agent that speaks ACP, the Agent Client Protocol, can run in Dray beside the built-in eight. You add it in Settings → Agents, on each machine you want it on.
+
+<Steps>
+  <Step title="Open Add agent">
+    Open Settings → Agents and press **Add agent**, at the right of the tab's title. The menu holds **Add custom**, then the agents listed in the public **ACP registry** that have a build for this machine. Agents Dray already runs itself, such as Claude Code, Codex and OpenCode, are left out of the list.
+  </Step>
+  <Step title="Pick a registry agent">
+    Click one. Dray installs it into its own folder, so nothing lands on your `PATH`, and adds it.
+  </Step>
+  <Step title="Or add your own command">
+    Pick **Add custom**, type the command that starts the agent in ACP mode, like `omp acp`, and press **Add**. Words like `NAME=value` before the program set environment variables for it. Dray starts the command once and adds it only if it answers as an ACP agent. It takes the name the agent gives itself.
+  </Step>
+</Steps>
+
+What Dray shows for an added agent:
+
+- **In Settings → Agents**, a block of its own with its name, the command it runs (or its version), "Not found" where the command is missing, a switch to show it in the picker, and **Remove**. Removing a registry agent also uninstalls it.
+- **In the model picker**, its mark joins the agent row after the built-in ones, and `⌘⇧A` steps to it.
+- **Models and effort** are whatever the agent offers. The shortlist starts empty. An agent that is signed out lists no models.
+- **Signing in.** When the agent says it needs a sign-in, the composer shows "… isn't signed in" with **Sign in**, which runs the agent's own sign-in in a terminal tab, or asks the agent to do it.
+- **Permission modes.** **Ask every time** and **Bypass permissions** always; under Bypass permissions Dray allows every request itself. **Auto** and **Plan** appear only where the agent has modes by those names.
+- **Questions** the agent asks show as a question card.
+- **Slash commands.** `/` lists the commands the agent publishes.
+- **A prompt sent during a turn** joins the running turn where the agent supports that. Otherwise it waits for the turn to end.
+- **Fork** works in place, and only where the agent supports it.
+
+Start a session on one from the command line with `--harness acp:<id>`, like `acp:goose`. The id is the registry's for a registry agent, and the program's name for a custom one, like `omp` for `omp acp`. See [Sessions](/cli/sessions).
+
+Limits:
+
+- Every control is locked while a turn runs.
+- Dray passes the agent no MCP servers.
+- Dray adds its own instructions to the first prompt of each new session.
+- An agent added on one machine is not on your others. A new task that starts on a sandbox adds the agent there first.
+- Sign out with the agent's own CLI.
