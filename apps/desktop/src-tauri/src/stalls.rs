@@ -749,7 +749,7 @@ pub async fn note_said(id: &str, reports: impl IntoIterator<Item = (String, Stri
     for (task, text) in reports {
         // A task busy again is already past what this report says.
         let idle = remote.facts.iter().any(|f| f.item.session_id == task && !f.busy);
-        if idle && !text.starts_with("Stall nudge:") {
+        if idle && !crate::remote_reports::is_stall_nudge(&text) {
             remote.said.insert(task, text);
             changed = true;
         }
@@ -805,6 +805,25 @@ pub async fn remote_down(id: &str) {
         return;
     }
     machine.offline = true;
+    save_remote(&state).await;
+    drop(state);
+    POKE.notify_one();
+}
+
+/// A settle this server sent to a task's machine landed. Its last facts say
+/// live until the next poll answers, and a machine that drops first keeps
+/// them for as long as it is down, so the card reads the task settled now.
+pub async fn remote_settled(task: &str) {
+    let mut state = STATE.lock().await;
+    load_remote(&mut state).await;
+    let mut changed = false;
+    for f in state.remote.values_mut().flat_map(|r| &mut r.facts).filter(|f| f.item.session_id == task) {
+        changed |= !f.item.archived;
+        f.item.archived = true;
+    }
+    if !changed {
+        return;
+    }
     save_remote(&state).await;
     drop(state);
     POKE.notify_one();
