@@ -3,6 +3,7 @@ import { BorderBeam } from "border-beam";
 
 import { useTheme } from "@/hooks/useTheme";
 import { useDriven } from "@/lib/browser";
+import { voiceLevel } from "@/lib/voiceLevel";
 
 /// The glow along a tab's edge while the agent drives it, beside the orb its
 /// favicon turns into.
@@ -80,9 +81,12 @@ const STRETCH = 2.6;
 /// `animation: none` stops the travel and a frame loop writes those properties
 /// straight onto the element: no React render per frame, and the package's
 /// colours, hue drift and bloom stay as on a tab. Smoothed like the old level
-/// bars (fast attack, slow release), so a syllable lights at once and a pause
-/// sinks rather than blinks out. `-h-` moves only inside the range the
-/// package's own breathe keyframes use.
+/// bars (fast attack, quicker release than the bars), so a syllable lights at
+/// once and a pause sinks within half a second rather than blinking out.
+///
+/// The level is mapped in decibels ([voiceLevel]) and every property swings
+/// wide — a faint short line at rest, a bright spread with a taller glow when
+/// loud — since the first take moved each a little and read as not listening.
 ///
 /// The package's `active` stays on, since its fade-out would stop the frame
 /// loop's properties applying; off is the wrapper's opacity instead. The masks
@@ -90,14 +94,14 @@ const STRETCH = 2.6;
 function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mode: "light" | "dark" }) {
   const el = useRef<HTMLDivElement>(null);
   const target = useRef(0);
-  target.current = active ? Math.min(1, level * 1.6) : 0;
+  target.current = active ? voiceLevel(level) : 0;
 
   useEffect(() => {
     let v = 0;
     let raf = 0;
     const step = () => {
       const t = target.current;
-      v = t > v ? v + (t - v) * 0.5 : v + (t - v) * 0.08;
+      v = t > v ? v + (t - v) * 0.5 : v + (t - v) * 0.12;
       const node = el.current;
       const id = node?.dataset.beam;
       if (node && id) {
@@ -105,10 +109,10 @@ function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mo
         set("x", 0.5);
         set("edge", 1);
         set("spike", 1);
-        set("spike2", 1);
-        set("opacity", 0.12 + v * 0.88);
-        set("w", 1.1 + v * 0.7);
-        set("h", 0.8 + v * 0.5);
+        set("spike2", 0.8 + v * 0.8);
+        set("opacity", 0.08 + v * 0.92);
+        set("w", 0.6 + v * 1.8);
+        set("h", 0.6 + v * 1.1);
       }
       raf = requestAnimationFrame(step);
     };
