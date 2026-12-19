@@ -260,7 +260,6 @@ export function useImportMachines(onto: ServerId) {
     return () => {
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, round, onto]);
   const machines: ImportMachine[] = ids.map((id) => ({
     id,
