@@ -313,6 +313,8 @@ struct ReplyMedia: Equatable {
         var seen = Set<String>()
         images = (marked.filter { $0.wholeMatch(of: /.*\.(?:mp4|mov|m4v|webm|mkv|avi)/.ignoresCase()) == nil } + paths)
             .filter { seen.insert($0).inserted }
+            // In the order the reply names them, markdown or bare.
+            .sorted { (reply.range(of: $0)?.lowerBound ?? reply.endIndex) < (reply.range(of: $1)?.lowerBound ?? reply.endIndex) }
             // A path is read off the reply's server; a URL as it is.
             .map { $0.hasPrefix("/") ? ImageRef(path: $0, url: nil, mimeType: nil) : ImageRef(path: nil, url: $0, mimeType: nil) }
         let lines = Set(marked)
