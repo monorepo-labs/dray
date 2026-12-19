@@ -112,7 +112,7 @@ export default function BotTranscript({
         time={time}
         // Replies in a row sit close, as a messenger stacks them; a new turn
         // after the reader's message keeps the full gap.
-        tight={!time && item.kind === "assistant" && !item.repliedTo && rows[i - 1]?.kind === "assistant"}
+        tight={!time && item.kind === "assistant" && !item.repliedTo && isBubble(rows[i - 1])}
         isNew={"event" in item && item.event.id === newFrom}
         bots={bots}
         taskOf={taskOf}
@@ -205,6 +205,10 @@ function sameRow(a: ChatRowProps, b: ChatRowProps): boolean {
   );
 }
 
+/// Whether a row draws the bot's reply bubble, which one after it stacks against.
+/// A reply to another bot draws its "Replied to" row alone.
+const isBubble = (row: BotRow | undefined) => row?.kind === "assistant" && !row.repliedTo;
+
 function sameItem(x: BotRow, y: BotRow): boolean {
   if (x.kind === "talk" || y.kind === "talk") {
     return (
@@ -279,24 +283,24 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
           onOpenSession={onOpenSession}
           onOpenBot={onOpenBot}
         />
+      ) : item.kind === "assistant" && item.repliedTo ? (
+        // Passed back to the bot that asked, so not said to the reader: the
+        // row alone, the words left to the other bot's chat (#2357).
+        item.repliedTo.map((to) => (
+          <BotLine
+            key={to.botId}
+            verb="Replied to"
+            bot={bots.find((b) => b.id === to.botId)}
+            fallback={{ id: to.botId, title: to.title }}
+            onOpenBot={onOpenBot}
+          />
+        ))
       ) : item.kind === "assistant" && item.event.payload.type === "assistant_text" ? (
-        <>
-          {/* Passed back to the bot that asked, so not said to the reader. */}
-          {item.repliedTo?.map((to) => (
-            <BotLine
-              key={to.botId}
-              verb="Replied to"
-              bot={bots.find((b) => b.id === to.botId)}
-              fallback={{ id: to.botId, title: to.title }}
-              onOpenBot={onOpenBot}
-            />
-          ))}
-          <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
-            <BotBubble className="max-w-full">
-              <AssistantMessage text={item.event.payload.text} />
-            </BotBubble>
-          </Reactable>
-        </>
+        <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
+          <BotBubble className="max-w-full">
+            <AssistantMessage text={item.event.payload.text} />
+          </BotBubble>
+        </Reactable>
       ) : (
         <EventRow event={item.event} resultByCallId={NO_RESULTS} onOpenSession={onOpenSession} onOpenBot={onOpenBot} />
       )}

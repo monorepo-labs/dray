@@ -61,7 +61,8 @@ sealed interface BotItem {
  * neither holds it, and the picture opens alone.
  */
 fun botShots(items: List<BotItem>, ref: ImageRef): List<Shot>? {
-    for (item in items) if (item is BotItem.Assistant) {
+    // A reply to another bot draws no bubble, so none of its pictures are on screen.
+    for (item in items) if (item is BotItem.Assistant && item.repliedTo.isEmpty()) {
         // One page per picture: a tap finds it by ref, so a repeat would open on the first.
         val seen = mutableSetOf<ImageRef>()
         val shots = messageShots(item.text).filter { seen.add(it.ref) }
