@@ -774,7 +774,7 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
         _ => None,
     };
     let settles = match &request {
-        Request::SettleSession(settle) if settle.settled => Some(settle.session_id.clone()),
+        Request::SettleSession(settle) if settle.settled => Some(settle.clone()),
         _ => None,
     };
     let wakes = match &request {
@@ -834,7 +834,7 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
     };
     let response = match (&settles, carried) {
         (_, Err(e)) => Err(e),
-        (Some(id), _) => elsewhere::forward_settle(machine, &forward, id).await,
+        (Some(settle), _) => elsewhere::forward_settle(machine, &forward, settle).await,
         (None, _) => elsewhere::forward(machine, &forward).await,
     };
     // Its machine is the task's alone, so one that never got the task goes.
@@ -918,7 +918,7 @@ async fn reach(_machine: &str, _request: Request, _app: &Sink) -> Result<Respons
 /// What a machine forwarding a request knows and the one it lands on cannot
 /// look up: the calling session, the sender, and which repository a path
 /// there names. The serve command `orchestrate` takes it as its arguments.
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Forward {
     /// The envelope, judged by version on the far side as the socket would.
@@ -1289,7 +1289,31 @@ pub(crate) mod elsewhere {
     /// worktree. A deleted machine never answers, so the call sat out its
     /// whole budget and failed a settle that had landed (#2218): its going is
     /// the answer instead.
-    pub async fn forward_settle(machine: &str, forward: &Forward, id: &str) -> Result<Response> {
+    pub async fn forward_settle(machine: &str, forward: &Forward, settle: &dray_proto::SettleSession) -> Result<Response> {
+        let answer = settle_there(machine, forward, settle).await?;
+        // A server from before #2336 refuses the flag on a session with no tree
+        // and settles nothing, so the settle asked for is sent again without it.
+        match answer {
+            Response::Error { message } if settle.delete_worktree && message.ends_with(OLD_NO_TREE_REFUSAL) => {
+                let plain = dray_proto::SettleSession { delete_worktree: false, ..settle.clone() };
+                let mut forward = forward.clone();
+                forward.line = encode_line(&Envelope::new(Request::SettleSession(plain.clone())))?.trim_end().to_string();
+                Ok(match settle_there(machine, &forward, &plain).await? {
+                    Response::Session { session, .. } => {
+                        let note = Some(super::no_tree_note(&session.session_id, false));
+                        Response::Session { session, note }
+                    }
+                    other => other,
+                })
+            }
+            answer => Ok(answer),
+        }
+    }
+
+    /// One settle sent to `machine`, answered by the row as it stood where a
+    /// task machine is deleted under the call.
+    async fn settle_there(machine: &str, forward: &Forward, settle: &dray_proto::SettleSession) -> Result<Response> {
+        let id = settle.session_id.as_str();
         let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
         let Some(mark) = saved.byo.clone() else { return forward_to(&saved, forward).await };
         // Read first: once the machine is gone there is nothing to read it from.
@@ -1314,9 +1338,12 @@ pub(crate) mod elsewhere {
                 // deleted machine's row only ever reads unreachable.
                 let _ = machines::remove(&saved.id).await;
                 row.archived = true;
+                // The machine going took any tree with it; one never there is said so.
+                let note = (settle.delete_worktree && !super::owns_worktree(&row))
+                    .then(|| super::no_tree_note(id, row.in_place));
                 let mut session = summarize(row);
                 session.machine = Some(saved.name.clone());
-                Ok(Response::Session { session, note: None })
+                Ok(Response::Session { session, note })
             }
         }
     }
@@ -2223,13 +2250,7 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
     // bots pass it to every finished task, and a refusal left them unsettled.
     // A task machine's task works in its checkout, and the machine itself is
     // what goes once its tasks settle (#1927).
-    let note = match (delete, owns_worktree(&item)) {
-        (true, false) if item.in_place => {
-            Some(format!("{id} works in its machine's checkout, which goes with the machine — no worktree to delete."))
-        }
-        (true, false) => Some(format!("{id} has no worktree of its own, so there was none to delete.")),
-        _ => None,
-    };
+    let note = (delete && !owns_worktree(&item)).then(|| no_tree_note(id, item.in_place));
     if delete && note.is_none() {
         let removed = manager().remove_worktree(id).await;
         // Removal moves `cwd` out of each tree, hidden children's first, so even
@@ -2246,6 +2267,18 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
 /// Whether the session runs in a worktree of its own that is still there.
 fn owns_worktree(item: &SessionIndexItem) -> bool {
     item.worktree_name.is_some() && !item.worktree_removed
+}
+
+/// The tail of what a server before #2336 answered `settle --delete-worktree`
+/// on a session with no tree, settling nothing.
+const OLD_NO_TREE_REFUSAL: &str = "has no worktree of its own to delete";
+
+/// What `settle --delete-worktree` says of a session it found no tree to delete.
+fn no_tree_note(id: &str, in_place: bool) -> String {
+    match in_place {
+        true => format!("{id} works in its machine's checkout, which goes with the machine — no worktree to delete."),
+        false => format!("{id} has no worktree of its own, so there was none to delete."),
+    }
 }
 
 /// `dray session detach`: the sidebar's Detach from parent, so a bot can hand
