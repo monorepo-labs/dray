@@ -346,7 +346,8 @@ export const frame = { id: "Wf0CD", title: "D on another machine: the Mac's vaul
 const VPS = "vps-fdc50c31";
 /// The VPS's own vault: nothing near the asked name.
 const HERE = ["DATABASE_URL", "RESEND_API_KEY"];
-const MAC_REST = SAVED.filter((n) => !NEAR.includes(n) && !HERE.includes(n)).slice(0, 4);
+/// RESEND_API_KEY on both is two secrets, so the Mac's stays, marked Mac.
+const MAC_REST = SAVED.filter((n) => !NEAR.includes(n));
 
 function Trigger({ open }: { open?: boolean }) {
   return (
