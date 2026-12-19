@@ -2028,6 +2028,11 @@ impl SessionManager {
             // back rather than returning empty — otherwise the frontend's first
             // render drops the user's own message.
             let events = list_session_events(session_id).await?;
+            // pi and omp started on no model have recorded the one they run,
+            // and the snapshot must not put the unset pick back over it.
+            if item.model.is_unset() && matches!(harness, Harness::Pi | Harness::Omp) {
+                item.model = session.model.clone();
+            }
             *self.slot(session_id).await.lock().await = Some(session);
 
             // Returned so the frontend learns the resolved worktree name and
