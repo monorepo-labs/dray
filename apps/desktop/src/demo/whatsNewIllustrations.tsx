@@ -1712,22 +1712,12 @@ function VaultKey() {
   );
 }
 
-/// omp's logo alone, as its repo's `assets/icon.svg` draws it, the plug in
-/// omp's orange. Drawn here rather than through `AgentIcon`, whose leg runs
-/// into the plug's prong holes: hidden at 16px, a black sliver at this size.
+/// omp's brand mark alone: `PiMark` from omp.sh's own site, copied whole
+/// into `demo/whats-new/omp-mark.svg`.
 function OmpLogo() {
   return (
     <div aria-hidden className={cn("flex items-center justify-center", PAD_BOX)}>
-      <svg viewBox="0 0 120 90" className="h-36 text-[#0A0A0A]" fill="currentColor">
-        <rect x="10" y="8" width="100" height="12" rx="2" />
-        <rect x="25" y="20" width="12" height="62" rx="2" />
-        <rect x="75" y="20" width="12" height="38" rx="2" />
-        <path
-          fillRule="evenodd"
-          fill="#f97316"
-          d="M74 55H88A3 3 0 0 1 91 58V68A3 3 0 0 1 88 71H74A3 3 0 0 1 71 68V58A3 3 0 0 1 74 55ZM76 59V67H79V59ZM82 59V67H85V59Z"
-        />
-      </svg>
+      <img src="/demo/whats-new/omp-mark.svg" alt="" className="size-40" />
     </div>
   );
 }
@@ -1738,7 +1728,7 @@ const ROWS: {
 }[] = [
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
   { title: "The vault", takes: { "vault-key": { name: "One key, its value hidden as dots, a blue lock", Art: VaultKey, pad: true } } },
-  { title: "omp built in", takes: { "omp-logo": { name: "omp's logo alone", Art: OmpLogo, pad: true } } },
+  { title: "omp built in", takes: { "omp-logo": { name: "omp's brand mark alone, from omp.sh", Art: OmpLogo, pad: true } } },
   { title: "Any ACP agent", takes: { "acp-agents": { name: "Amp, Gemini CLI and goose off the registry; omp, your own command, picked", Art: AcpAgents, card: true } } },
   {
     title: "Sandbox plugins",

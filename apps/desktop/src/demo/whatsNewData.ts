@@ -41,7 +41,7 @@ export const NEXT_RELEASE: Highlight[] = [
     "omp is built in",
     "Pick it like any agent, with its models, plans and questions. No command to add.",
     site("omp-logo"),
-    "omp's logo",
+    "omp's logo, a π in its pink-to-cyan gradient",
     { label: "Open Agents settings", target: "settings/accounts" },
   ),
 ];
