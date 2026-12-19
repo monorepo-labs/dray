@@ -385,43 +385,59 @@ pub const REFUSED: &str = "the server refused: ";
 
 /// Connects and says `hello`. Answers the admitted socket, or why not.
 pub async fn admit_with(url: &str, hello: Value) -> Result<(Socket, Welcome), String> {
+    // `Err(Ok(why))` is a connect that never reached the server, explained
+    // outside the timeout since asking Tailscale why takes time of its own.
     let attempt = async {
         // `true` is TCP_NODELAY: without it a small frame after another waits
         // for the server's delayed ACK, ~40ms.
         let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(url, None, true, tls())
             .await
-            .map_err(|e| unreached(url, format!("could not reach {url}: {e}")))?;
+            .map_err(|e| Ok(format!("could not reach {url}: {e}")))?;
         ws.send(Message::text(hello.to_string()))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| Err(e.to_string()))?;
         loop {
             match ws.next().await {
                 Some(Ok(Message::Text(text))) => {
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
                     return match frame.get("err").and_then(Value::as_str) {
-                        Some(err) => Err(format!("{REFUSED}{err}")),
+                        Some(err) => Err(Err(format!("{REFUSED}{err}"))),
                         None => Ok((ws, serde_json::from_value(frame).unwrap_or_default())),
                     };
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                Some(Err(e)) => return Err(e.to_string()),
-                _ => return Err("the server closed the connection".to_string()),
+                Some(Err(e)) => return Err(Err(e.to_string())),
+                _ => return Err(Err("the server closed the connection".to_string())),
             }
         }
     };
-    tokio::time::timeout(ADMIT, attempt)
-        .await
-        .unwrap_or_else(|_| Err(unreached(url, format!("{url} did not answer in time"))))
+    let why = match tokio::time::timeout(ADMIT, attempt).await {
+        Ok(Ok(admitted)) => return Ok(admitted),
+        Ok(Err(Err(e))) => return Err(e),
+        Ok(Err(Ok(why))) => why,
+        Err(_) => format!("{url} did not answer in time"),
+    };
+    match tailnet_host(url) {
+        Some(host) => Err(unreached(crate::tailscale::reach(host).await).into()),
+        None => Err(why),
+    }
 }
 
-/// A tailnet address answers nobody off the tailnet, and its server has no
-/// other way in by choice (#1712), so that is the whole of what to say.
-fn unreached(url: &str, otherwise: String) -> String {
+/// The `*.ts.net` name `url` points at. Such an address answers nobody off
+/// the tailnet, and its server has no other way in by choice (#1712).
+fn tailnet_host(url: &str) -> Option<&str> {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or_default();
-    if host.ends_with(".ts.net") {
-        "Only reachable over Tailscale. Turn Tailscale on here and it connects.".into()
-    } else {
-        otherwise
+    host.ends_with(".ts.net").then_some(host)
+}
+
+/// Why a tailnet machine did not answer, blaming Tailscale here only when it is off.
+fn unreached(reach: crate::tailscale::Reach) -> &'static str {
+    use crate::tailscale::Reach;
+    match reach {
+        Reach::Off => "Only reachable over Tailscale, and Tailscale isn't on here. Turn it on to reach it.",
+        Reach::Offline => "Offline on Tailscale. It may be asleep, or have Tailscale off.",
+        Reach::Online => "Online on Tailscale, but Dray isn't answering there.",
+        Reach::Unknown => "Not on this machine's tailnet.",
     }
 }
 
@@ -1001,10 +1017,20 @@ mod tests {
     }
 
     #[test]
-    fn a_tailnet_address_says_tailscale() {
-        assert!(unreached("wss://box.tail1a2b.ts.net", "x".into()).contains("Tailscale"));
-        assert!(unreached("wss://box.tail1a2b.ts.net:443/", "x".into()).contains("Tailscale"));
-        assert_eq!(unreached("wss://a.relay.drayhq.com:4433", "x".into()), "x");
+    fn a_tailnet_address_is_known_by_its_host() {
+        assert_eq!(tailnet_host("wss://box.tail1a2b.ts.net"), Some("box.tail1a2b.ts.net"));
+        assert_eq!(tailnet_host("wss://box.tail1a2b.ts.net:443/"), Some("box.tail1a2b.ts.net"));
+        assert_eq!(tailnet_host("wss://a.relay.drayhq.com:4433"), None);
+    }
+
+    /// Only Tailscale being off here tells the reader to turn it on (#2367).
+    #[test]
+    fn blames_tailscale_here_only_when_it_is_off() {
+        use crate::tailscale::Reach;
+        assert!(unreached(Reach::Off).contains("Turn it on"));
+        for reach in [Reach::Offline, Reach::Online, Reach::Unknown] {
+            assert!(!unreached(reach).contains("Turn"), "{reach:?}");
+        }
     }
 
     /// Sharing off still relays a machine holding a bot's task (#1660), or

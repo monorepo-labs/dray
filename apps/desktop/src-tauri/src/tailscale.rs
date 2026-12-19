@@ -146,6 +146,10 @@ struct Status {
     auth_url: String,
     #[serde(default, rename = "Self")]
     me: Option<Peer>,
+    /// Every other machine on the tailnet this one can see, by node key.
+    /// Null while signed out.
+    #[serde(default)]
+    peer: Option<std::collections::HashMap<String, Peer>>,
     /// Null or absent while the tailnet has HTTPS certificates off.
     #[serde(default)]
     cert_domains: Option<Vec<String>>,
@@ -155,6 +159,47 @@ struct Status {
 struct Peer {
     #[serde(default, rename = "DNSName")]
     dns_name: String,
+    /// Whether the coordination server holds it connected now.
+    #[serde(default, rename = "Online")]
+    online: bool,
+}
+
+/// What this machine's Tailscale knows of a tailnet machine that did not
+/// answer, so the error blames the side that is down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Tailscale here is not installed, not running, or not signed in.
+    Off,
+    /// Connected here, and the machine is on the tailnet and offline.
+    Offline,
+    /// Connected here, and the machine is online: Tailscale reaches it, Dray did not answer.
+    Online,
+    /// Connected here, and no machine on this tailnet has that name.
+    Unknown,
+}
+
+/// Where Tailscale here stands toward `host`, a `*.ts.net` name.
+pub async fn reach(host: &str) -> Reach {
+    let Some(bin) = binary() else { return Reach::Off };
+    let mut cmd = command(&bin, false);
+    cmd.args(["status", "--json"]);
+    match run(cmd, RUN_WAIT).await {
+        Ok((_, text)) => reach_of(parse_status(&text).as_ref(), host),
+        Err(_) => Reach::Off,
+    }
+}
+
+fn reach_of(status: Option<&Status>, host: &str) -> Reach {
+    let Some(status) = status.filter(|s| s.backend_state == "Running") else { return Reach::Off };
+    let named = |p: &&Peer| p.dns_name.trim_end_matches('.').eq_ignore_ascii_case(host);
+    if status.me.as_ref().is_some_and(|me| named(&me)) {
+        return Reach::Online;
+    }
+    match status.peer.iter().flat_map(|p| p.values()).find(named) {
+        Some(peer) if peer.online => Reach::Online,
+        Some(_) => Reach::Offline,
+        None => Reach::Unknown,
+    }
 }
 
 /// This machine's tailnet name, once Tailscale runs signed in with HTTPS on.
@@ -461,6 +506,23 @@ mod tests {
             Err(TailscaleNeed::SignIn { fix: false, url: Some("https://login.tailscale.com/a/abc".into()) })
         );
         assert_eq!(need_of(&status(r#"{"BackendState":"Stopped"}"#), true), Err(TailscaleNeed::Start { fix: true }));
+    }
+
+    #[test]
+    fn knows_which_side_of_the_tailnet_is_down() {
+        let running = r#"{"BackendState":"Running","Self":{"DNSName":"here.tail1a2b.ts.net.","Online":true},
+            "Peer":{"nodekey:a":{"DNSName":"mac.tail1a2b.ts.net.","Online":false},
+                    "nodekey:b":{"DNSName":"vps.tail1a2b.ts.net.","Online":true}}}"#;
+        let running = status(running);
+        assert_eq!(reach_of(Some(&running), "mac.tail1a2b.ts.net"), Reach::Offline);
+        assert_eq!(reach_of(Some(&running), "VPS.tail1a2b.ts.net"), Reach::Online);
+        assert_eq!(reach_of(Some(&running), "here.tail1a2b.ts.net"), Reach::Online);
+        assert_eq!(reach_of(Some(&running), "gone.tail1a2b.ts.net"), Reach::Unknown);
+        // Off here, whatever the peers last said.
+        let stopped = status(r#"{"BackendState":"Stopped","Peer":{"nodekey:a":{"DNSName":"mac.tail1a2b.ts.net.","Online":true}}}"#);
+        assert_eq!(reach_of(Some(&stopped), "mac.tail1a2b.ts.net"), Reach::Off);
+        assert_eq!(reach_of(Some(&status(r#"{"BackendState":"NeedsLogin","Peer":null}"#)), "mac.tail1a2b.ts.net"), Reach::Off);
+        assert_eq!(reach_of(None, "mac.tail1a2b.ts.net"), Reach::Off);
     }
 
     #[test]
