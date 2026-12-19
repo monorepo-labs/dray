@@ -64,6 +64,7 @@ function Composer({
   attach,
   recording,
   busy,
+  level,
 }: {
   text?: string;
   attach?: boolean;
@@ -90,7 +91,7 @@ function Composer({
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <DictateControl
               state={recording ? "recording" : "idle"}
-              startedAt={null}
+              level={level}
               savedAudio={null}
               onStart={noop}
               onStop={noop}
