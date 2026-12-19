@@ -449,7 +449,11 @@ fn put(s: &PackedSession, index: usize, staging: &Path, root: &Path, cwd: &str) 
         // Every fx line ends in a crc over the rest, and fx refuses to load a
         // session with one wrong. It runs a resumed session in the cwd it is
         // handed, whatever its log names, so the log moves byte for byte.
-        if rel.ends_with(".jsonl") && s.agent != Agent::Fx {
+        // agy resumes out of its database alone, so its logs, which only this
+        // import reads, can name the new checkout wherever they name a path.
+        if rel.ends_with(".jsonl") && s.agent == Agent::Antigravity {
+            std::fs::write(&dest, rebased(&std::fs::read_to_string(&from)?, &s.cwd, cwd))?;
+        } else if rel.ends_with(".jsonl") && s.agent != Agent::Fx {
             std::fs::write(&dest, moved(&std::fs::read_to_string(&from)?, &s.cwd, cwd))?;
         } else if s.agent == Agent::Grok && rel.ends_with("/summary.json") {
             std::fs::write(&dest, moved_summary(&std::fs::read(&from)?, &s.cwd, cwd))?;
@@ -512,6 +516,27 @@ fn rebase(value: &mut Value, from: &str, to: &str) {
         Value::Object(map) => map.values_mut().for_each(|v| rebase(v, from, to)),
         _ => {}
     }
+}
+
+/// `body` with every path under `from`, in any string of any line, under `to`
+/// instead. Other lines are left byte for byte.
+fn rebased(body: &str, from: &str, to: &str) -> String {
+    if from == to {
+        return body.to_string();
+    }
+    let mut out = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\n', '\r']);
+        match serde_json::from_str::<Value>(text) {
+            Ok(mut value) if text.contains(from) => {
+                rebase(&mut value, from, to);
+                out.push_str(&serde_json::to_string(&value).unwrap_or_else(|_| text.to_string()));
+                out.push_str(&line[text.len()..]);
+            }
+            _ => out.push_str(line),
+        }
+    }
+    out
 }
 
 /// `body` with every line's `cwd` (and Codex's `payload.cwd`) that read `from`
@@ -754,7 +779,11 @@ mod tests {
         let log = "brain/C1/.system_generated/logs/transcript_full.jsonl";
         std::fs::create_dir_all(staging.join("0/brain/C1/.system_generated/logs")).unwrap();
         std::fs::create_dir_all(staging.join("0/conversations")).unwrap();
-        std::fs::write(staging.join("0").join(log), "{\"type\":\"USER_INPUT\"}\n").unwrap();
+        let body = concat!(
+            "{\"type\":\"USER_INPUT\"}\n",
+            "{\"tool_calls\":[{\"args\":{\"Path\":\"/a/p/README.md\"}}],\"content\":\"made [x](file:///a/p/x.txt), not /a/pp\"}\n",
+        );
+        std::fs::write(staging.join("0").join(log), body).unwrap();
         std::fs::write(staging.join("0/conversations/C1.db"), "db").unwrap();
         let s = PackedSession {
             agent: Agent::Antigravity,
@@ -766,6 +795,12 @@ mod tests {
             files: vec![log.into(), "conversations/C1.db".into()],
         };
         assert_eq!(put(&s, 0, &staging, &store, "/b/q").unwrap(), store.join(log));
+        let landed = std::fs::read_to_string(store.join(log)).unwrap();
+        let lines: Vec<&str> = landed.lines().collect();
+        assert_eq!(lines[0], "{\"type\":\"USER_INPUT\"}");
+        let step: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(step["tool_calls"][0]["args"]["Path"], "/b/q/README.md");
+        assert_eq!(step["content"], "made [x](file:///b/q/x.txt), not /a/pp");
         assert_eq!(std::fs::read_to_string(store.join("conversations/C1.db")).unwrap(), "db");
         std::fs::remove_file(store.join(log)).unwrap();
         assert!(put(&s, 0, &staging, &store, "/b/q").is_err(), "a conversation agy holds stays, log or none");
