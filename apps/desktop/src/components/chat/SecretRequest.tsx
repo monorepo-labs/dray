@@ -339,12 +339,6 @@ export default function SecretRequest({
               </Button>
             </div>
           ) : null}
-          {locked && pick !== name && (
-            <p className="text-sm leading-5 text-muted-foreground">
-              Unlocks <span className="font-mono text-foreground">{pick}</span>, sent as{" "}
-              <span className="font-mono text-foreground">{name}</span>.
-            </p>
-          )}
           {resetting || locked ? null : fromElsewhere && elsewhere ? (
             <div className="flex min-w-0 items-center gap-2">
               <div className="flex min-w-0 gap-0.5">
