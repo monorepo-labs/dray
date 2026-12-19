@@ -335,7 +335,7 @@ export default function SecretRequest({
               />
               <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={busy || !unlockPass}>
                 <LockOpenIcon className="size-4" aria-hidden />
-                {sending === "saved" ? "Unlocking…" : "Unlock"}
+                {sending === "saved" ? "Unlocking…" : "Unlock and share"}
               </Button>
             </div>
           ) : null}
