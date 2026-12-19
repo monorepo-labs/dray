@@ -292,28 +292,35 @@ struct ReplyMedia: Equatable {
     let images: [ImageRef]
     let text: String
 
-    private static let videoPath = #/(?:^|[\s"'`(<>\[=:])(\/[^\/\s"'`()<>][^\s"'`()<>]*\.(?:mp4|mov|m4v|webm))(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#
+    /// Nothing left to show or say: a reply that only named a video.
+    var isEmpty: Bool { images.isEmpty && text.isEmpty }
+
+    /// The extensions the desktop's library counts as video.
+    private static let videoPath = #/(?:^|[\s"'`(<>\[=:])(\/[^\/\s"'`()<>][^\s"'`()<>]*\.(?:mp4|mov|m4v|webm|mkv|avi))(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#
         .ignoresCase()
-    private static let imageLine = /!\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/
+    private static let markdownImage = /!\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/
 
     init(_ reply: String) {
-        // A markdown image on a line of its own is a block, which `imagePaths` and `hiding` leave alone.
-        let blocks = markdownBlocks(reply).compactMap { block -> String? in
-            guard case .image(_, let url) = block else { return nil }
-            return url
+        // Every markdown image outside code, on its own line or inside a sentence: `imagePaths`
+        // takes bare paths alone, and leaves out one a markdown image line already names.
+        var fenced = false
+        let marked = reply.split(separator: "\n", omittingEmptySubsequences: false).flatMap { line -> [String] in
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { fenced.toggle(); return [] }
+            return fenced ? [] : line.matches(of: Self.markdownImage).map { String($0.output.1) }
         }
-        let lines = Set(blocks)
         let paths = imagePaths(in: reply)
         let videos = reply.matches(of: Self.videoPath).map { String($0.output.1) }
         var seen = Set<String>()
-        images = (blocks.filter { $0.wholeMatch(of: /.*\.(?:mp4|mov|m4v|webm)/.ignoresCase()) == nil } + paths)
+        images = (marked.filter { $0.wholeMatch(of: /.*\.(?:mp4|mov|m4v|webm|mkv|avi)/.ignoresCase()) == nil } + paths)
             .filter { seen.insert($0).inserted }
             // A path is read off the reply's server; a URL as it is.
             .map { $0.hasPrefix("/") ? ImageRef(path: $0, url: nil, mimeType: nil) : ImageRef(path: nil, url: $0, mimeType: nil) }
-        text = hiding(paths + videos, in: reply)
+        let lines = Set(marked)
+        // `hiding` keeps a markdown image line whole, so those go here.
+        text = hiding(marked + paths + videos, in: reply)
             .split(separator: "\n", omittingEmptySubsequences: false)
             .filter { line in
-                guard let m = line.trimmingCharacters(in: .whitespaces).wholeMatch(of: Self.imageLine) else { return true }
+                guard let m = line.trimmingCharacters(in: .whitespaces).wholeMatch(of: Self.markdownImage) else { return true }
                 return !lines.contains(String(m.1))
             }
             .joined(separator: "\n")
