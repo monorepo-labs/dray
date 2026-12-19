@@ -111,6 +111,18 @@ export function usableModel(models: Model[], picked: ModelId, harness: Harness):
   return models.some((m) => m.id === fallback) ? fallback : models[0].id;
 }
 
+/// [`usableModel`] for a composer showing an open task, whose own model is not
+/// the list's to take away (#2339). The task started on it and resumes on it,
+/// so a read that leaves it out (slow, partial, a provider still loading)
+/// says nothing about it. pi and omp name no default, so repairing it there
+/// drew "Select Model", and a later full read listed it unticked.
+///
+/// `started` is the open task's model where it runs on `harness`, else null.
+export function openTaskModel(models: Model[], picked: ModelId, harness: Harness, started: ModelId | null): ModelId {
+  if (started !== null && !isUnsetModel(started) && picked === started) return picked;
+  return usableModel(models, picked, harness);
+}
+
 /// fx's model repair, per provider. fx lists one provider at a time, so a pick
 /// made under another provider names a model this list cannot run — and unlike
 /// [`usableModel`], the fall-back is not the unset sentinel outright but the
