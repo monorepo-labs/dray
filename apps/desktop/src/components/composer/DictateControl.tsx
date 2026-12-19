@@ -106,7 +106,7 @@ export default function DictateControl({
       <div className={cn("flex items-center gap-1", ROW_H)}>
         <span className="flex items-center gap-1.5 px-1 text-ui text-muted-foreground tabular-nums">
           <span className="size-2 animate-rec-pulse rounded-full bg-destructive" aria-hidden />
-          {startedAt !== null && <Elapsed since={startedAt} />}
+          {startedAt != null && <Elapsed since={startedAt} />}
         </span>
 
         {discardArmed ? (

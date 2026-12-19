@@ -283,7 +283,7 @@ function Composer({
             ) : (
               <DictateControl
                 state="idle"
-                level={level}
+                startedAt={null}
                 savedAudio={null}
                 onStart={noop}
                 onStop={noop}

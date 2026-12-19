@@ -152,8 +152,10 @@ type ChatInputProps = {
   /// `App`, beside the settings page a first press has to open. It sits
   /// immediately left of Send, since both act on the message being written.
   dictation?: ReactNode;
-  /// Laid over the card while it is one, for the dictation beam on its bottom
-  /// edge. Mounted for the card's whole life, so it fades out on stop.
+  /// Laid over the card, for the dictation beam on its bottom edge — on a new
+  /// task too, where the box has no edge of its own, since the beam is the
+  /// only sign the microphone hears anything. Mounted for the card's whole
+  /// life, so it fades out on stop.
   beam?: ReactNode;
   /// A recording or a transcription is under way, which **hides Send**.
   ///
@@ -1104,7 +1106,7 @@ export default function ChatInput({
                 "border border-edge-surface bg-composer shadow-[var(--shadow-composer,var(--shadow-surface))] backdrop-blur-xl",
             )}
           >
-            {!isNewTask && beam}
+            {beam}
 
             {/* Covers the card rather than replacing anything, so the text and
                 the tray stay legible underneath and the box doesn't resize the

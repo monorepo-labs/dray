@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ChevronDown, FileText, Plus } from "lucide-react";
+import { Check, ChevronDown, FileText, Plus, X } from "lucide-react";
 
 import ContextMeter from "@/components/composer/ContextMeter";
 import DictateControl from "@/components/composer/DictateControl";
@@ -22,6 +22,22 @@ function useFakeLevel() {
     return () => clearInterval(id);
   }, []);
   return level;
+}
+
+/// The level bars as they shipped before the beam replaced them: nine,
+/// tallest in the middle, drawn here since the app no longer has them.
+function Bars({ level }: { level: number }) {
+  const v = Math.min(1, level * 1.6);
+  return (
+    <div className="flex h-4 items-center gap-[2px] px-1 text-foreground" aria-hidden>
+      {Array.from({ length: 9 }, (_, i) => {
+        const shape = 1 - (Math.abs(i - 4) / 4) * 0.55;
+        return (
+          <span key={i} className="w-[2px] rounded-full bg-current" style={{ height: `${Math.max(0.18, v * shape) * 100}%` }} />
+        );
+      })}
+    </div>
+  );
 }
 
 function State({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
@@ -89,18 +105,30 @@ function Composer({
             {text ?? "Follow-up. @ files, / commands, # issues"}
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            <DictateControl
-              state={recording ? "recording" : "idle"}
-              level={level}
-              savedAudio={null}
-              onStart={noop}
-              onStop={noop}
-              onCancel={noop}
-              onRetry={noop}
-              onReveal={noop}
-              canAgain={false}
-              onAgain={noop}
-            />
+            {recording ? (
+              <div className="flex h-7 items-center gap-1">
+                <Bars level={level} />
+                <Button variant="ghost" size="icon-sm" aria-label="Discard recording" className="rounded-full text-muted-foreground">
+                  <X strokeWidth={2} />
+                </Button>
+                <Button size="icon-sm" aria-label="Stop and transcribe" className="rounded-full">
+                  <Check strokeWidth={2.5} />
+                </Button>
+              </div>
+            ) : (
+              <DictateControl
+                state="idle"
+                startedAt={null}
+                savedAudio={null}
+                onStart={noop}
+                onStop={noop}
+                onCancel={noop}
+                onRetry={noop}
+                onReveal={noop}
+                canAgain={false}
+                onAgain={noop}
+              />
+            )}
             {!recording && (
               <SendButton stopping={busy && !text} disabled={!busy && !text} title={busy ? "Stop" : "Send"} />
             )}
