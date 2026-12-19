@@ -51,12 +51,24 @@ pub(super) fn convert(path: &Path) -> Result<Converted> {
     let mut t = Transcript::default();
     let mut custom_title = None;
     let mut summary = None;
+    // Each main-thread request's model and effort, newest last. Matched to the
+    // model the replies name, so a side request on another model (a title, a
+    // compaction) never sets it.
+    let mut requests: Vec<(String, Option<String>)> = Vec::new();
     for line in read_lines(path)? {
         let ts = line.get("timestamp").and_then(Value::as_str).map(str::to_string);
         match line.get("type").and_then(Value::as_str) {
             Some("custom-title") => custom_title = line.get("customTitle").and_then(Value::as_str).map(str::to_string),
             Some("summary") if summary.is_none() => {
                 summary = line.get("summary").and_then(Value::as_str).map(str::to_string)
+            }
+            // 2.1.3xx logs each request it sends; `output_config.effort` is the
+            // level, absent on a model that takes none.
+            Some("api-request") if !skipped(&line) => {
+                if let Some(model) = line.pointer("/params/model").and_then(Value::as_str) {
+                    let effort = line.pointer("/params/output_config/effort").and_then(Value::as_str);
+                    requests.push((model.to_string(), effort.map(str::to_string)));
+                }
             }
             Some("user") if !skipped(&line) => {
                 if t.meta().branch.is_none() {
@@ -109,6 +121,11 @@ pub(super) fn convert(path: &Path) -> Result<Converted> {
     }
     let mut out = t.finish();
     out.title = custom_title.or(summary);
+    out.effort = out
+        .model
+        .as_deref()
+        .and_then(|model| requests.into_iter().rev().find(|(m, _)| m.split('[').next() == Some(model)))
+        .and_then(|(_, effort)| effort);
     Ok(out)
 }
 

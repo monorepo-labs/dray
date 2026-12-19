@@ -72,8 +72,15 @@ pub(super) fn convert(path: &Path, harness: Harness) -> Result<Converted> {
 
     let mut t = Transcript::default();
     for entry in chain {
-        if entry.get("type").and_then(Value::as_str) != Some("message") {
-            continue;
+        match entry.get("type").and_then(Value::as_str) {
+            // The level the reader picked, on this branch: `/thinking` or
+            // `--thinking` both write one.
+            Some("thinking_level_change") => {
+                t.meta().effort = entry.get("thinkingLevel").and_then(Value::as_str).map(str::to_string);
+                continue;
+            }
+            Some("message") => {}
+            _ => continue,
         }
         let ts = entry.get("timestamp").and_then(Value::as_str).map(str::to_string);
         let message = entry.get("message").unwrap_or(&Value::Null);

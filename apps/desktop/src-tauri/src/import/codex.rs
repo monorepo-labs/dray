@@ -68,6 +68,8 @@ pub(super) fn convert(path: &Path) -> Result<Converted> {
             Some("turn_context") => {
                 if let Some(model) = payload.get("model").and_then(Value::as_str) {
                     t.meta().model = Some(model.to_string());
+                    // Absent where the turn ran at the model's own default.
+                    t.meta().effort = payload.get("effort").and_then(Value::as_str).map(str::to_string);
                 }
             }
             Some("response_item") => item(&mut t, ts, &payload),

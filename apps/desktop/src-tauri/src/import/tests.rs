@@ -535,3 +535,57 @@ fn an_older_machine_is_offered_only_the_agents_it_reads() {
     assert!(landing_on(Known::default(), Some(newer)).lands(Harness::Fx));
     assert!(landing_on(Known::default(), None).lands(Harness::Fx), "a local import reads every agent");
 }
+
+#[test]
+fn a_claude_session_carries_the_effort_its_main_requests_ran_at() {
+    // Claude Code 2.1.339's `api-request` line, as `claude -p --effort` wrote it,
+    // with a side request on another model that must not set the level.
+    let s = Scratch::new();
+    let body = [
+        r#"{"type":"user","message":{"role":"user","content":"hi"},"timestamp":"2026-12-19T03:22:31.000Z"}"#,
+        r#"{"type":"api-request","querySource":"sdk","params":{"model":"claude-haiku-5-5","output_config":{"effort":"high"}}}"#,
+        r#"{"type":"api-request","querySource":"sdk","params":{"model":"claude-haiku-5-5","output_config":{"effort":"low"}}}"#,
+        r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"hello"}]}}"#,
+        r#"{"type":"api-request","querySource":"title","params":{"model":"claude-sonnet-5-5","output_config":{"effort":"max"}}}"#,
+    ]
+    .join("\n");
+    let c = claude::convert(&s.write("c.jsonl", &body)).unwrap();
+    assert_eq!(c.effort.as_deref(), Some("low"));
+    assert_eq!(on_ladder(&model_for(Harness::ClaudeCode, c.model.as_deref()), Some(Effort::Low)), Some(Effort::Low));
+    let plain = claude::convert(&s.write("d.jsonl", CLAUDE)).unwrap();
+    assert_eq!(plain.effort, None, "a build that logs no requests records none");
+}
+
+#[test]
+fn a_codex_rollout_carries_its_newest_turns_effort() {
+    // `turn_context` as Codex 0.174 writes it under `-c model_reasoning_effort=low`,
+    // then a turn at the model's default, which writes no `effort`.
+    let s = Scratch::new();
+    let low = r#"{"type":"turn_context","payload":{"cwd":"/x","model":"gpt-6-luna","effort":"low","summary":"none"}}"#;
+    let default = r#"{"type":"turn_context","payload":{"cwd":"/x","model":"gpt-6-luna"}}"#;
+    let c = codex::convert(&s.write("a.jsonl", &format!("{CODEX}\n{low}"))).unwrap();
+    assert_eq!(c.effort.as_deref(), Some("low"));
+    let c = codex::convert(&s.write("b.jsonl", &format!("{CODEX}\n{low}\n{default}"))).unwrap();
+    assert_eq!(c.effort, None);
+    // Luna stops at max; a newer model the table does not know keeps any level.
+    assert_eq!(on_ladder(&ModelId::new("gpt-6-luna"), Some(Effort::Ultra)), None);
+    assert_eq!(on_ladder(&ModelId::new("gpt-6-luna"), Some(Effort::Low)), Some(Effort::Low));
+    assert_eq!(on_ladder(&ModelId::new("gpt-99"), Some(Effort::Ultra)), Some(Effort::Ultra));
+}
+
+#[test]
+fn pi_and_omp_carry_the_thinking_level_on_the_branch_taken() {
+    let s = Scratch::new();
+    assert_eq!(pi::convert(&s.write("p.jsonl", PI), Harness::Pi).unwrap().effort.as_deref(), Some("medium"));
+    assert_eq!(pi::convert(&s.write("o.jsonl", OMP), Harness::Omp).unwrap().effort.as_deref(), Some("high"));
+    let body = [
+        r#"{"type":"session","version":3,"id":"s1","cwd":"/x"}"#,
+        r#"{"type":"thinking_level_change","id":"t","parentId":null,"thinkingLevel":"low"}"#,
+        r#"{"type":"message","id":"a","parentId":"t","message":{"role":"user","content":"first"}}"#,
+        r#"{"type":"thinking_level_change","id":"u","parentId":"a","thinkingLevel":"xhigh"}"#,
+        r#"{"type":"message","id":"c","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"kept"}]}}"#,
+    ]
+    .join("\n");
+    let c = pi::convert(&s.write("b.jsonl", &body), Harness::Pi).unwrap();
+    assert_eq!(c.effort.as_deref(), Some("low"), "a level on an abandoned branch is not the session's");
+}
