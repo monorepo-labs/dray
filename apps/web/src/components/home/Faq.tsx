@@ -5,7 +5,7 @@ import { ArrowRight } from "lucide-react";
 import { posthog } from "@/lib/posthog";
 import { CARD, CARD_TEXT, Section, TITLE_TYPE } from "@/components/home/Section";
 
-/// Six questions as native disclosures, all closed to start, then a row out to
+/// Seven questions as native disclosures, all closed to start, then a row out to
 /// the full FAQ page; the glide is CSS alone.
 export function Faq() {
   return (
@@ -48,6 +48,10 @@ const FAQ: [string, string][] = [
   [
     "Which agents does Dray support?",
     "Dray supports Claude Code, Codex, pi, omp, fx, Grok Build, OpenCode and Antigravity, plus any ACP agent, your own included, added in Settings.",
+  ],
+  [
+    "Which sandboxes does Dray support?",
+    "Boat, E2B, Instabox and Agent37 are built in. Cubicle installs from the plugin marketplace. For any other provider, ask Dray to build a sandbox plugin for it.",
   ],
   [
     "Is Dray safe to use with my Claude subscription?",
