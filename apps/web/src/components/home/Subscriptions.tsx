@@ -1,71 +1,194 @@
-import type { ReactNode } from "react";
-import { AntigravityGlyph } from "@/components/AntigravityGlyph";
-import { ClaudeGlyph } from "@/components/ClaudeGlyph";
-import { FxGlyph } from "@/components/FxGlyph";
-import { GrokGlyph } from "@/components/GrokGlyph";
-import { OpenAIGlyph } from "@/components/OpenAIGlyph";
-import { OmpGlyph } from "@/components/OmpGlyph";
-import { OpenCodeGlyph } from "@/components/OpenCodeGlyph";
-import { PiGlyph } from "@/components/PiGlyph";
+"use client";
+
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { AGENTS } from "@/components/home/agents";
 import { CARD, CARD_TEXT, GRID, Section, Title } from "@/components/home/Section";
 
-export const AGENTS: [string, ReactNode][] = [
-  ["Claude Code", <ClaudeGlyph key="claude" className="size-10" />],
-  ["Codex", <OpenAIGlyph key="codex" className="size-10 opacity-80" />],
-  ["pi", <PiGlyph key="pi" className="size-10" />],
-  ["omp", <OmpGlyph key="omp" className="h-9 w-10" />],
-  ["OpenCode", <OpenCodeGlyph key="opencode" className="size-10 opacity-80" />],
-  ["Grok", <GrokGlyph key="grok" className="size-10 opacity-80" />],
-  ["fx", <FxGlyph key="fx" className="size-10 opacity-80" />],
-  ["Antigravity", <AntigravityGlyph key="antigravity" className="size-10" />],
-];
-
-// Every agent in the ACP registry that isn't one of the eight above, by its
+// Every agent in the ACP registry that isn't one of the eight built in, by its
 // registry id. Their marks are the registry's own single-colour SVGs, kept in
-// public/acp since its CDN sends no CORS header and a mask image needs one.
+// public/acp: its CDN sends no CORS header, and Firefox, as the spec says,
+// draws no cross-origin mask image without one.
 const ACP = [
   "amp-acp", "auggie", "autohand", "bob", "cline", "codebuddy-code", "cortex-code", "corust-agent", "crow-cli", "cursor",
   "deepagents", "devin", "dimcode", "dirac", "factory-droid", "fast-agent", "gemini", "github-copilot-cli", "gitlab-duo",
   "glm-acp-agent", "goose", "harn", "junie", "kilo", "kimchi", "kimi-code", "kiro", "minimax-code", "minion-code",
   "mistral-vibe", "muse-code", "nova", "poolside", "qoder", "qwen-code", "sigit", "stakpak", "vtcode",
 ];
-const ACP_ROWS = [ACP.slice(0, 13), ACP.slice(13, 26), ACP.slice(26)];
-const FADE = "linear-gradient(90deg, transparent 0, #000 18%, #000 82%, transparent 100%)";
 
-/// The agents a reader already pays for: a title, two rows of logo cards, a
-/// wall of ACP marks running off both edges of the last one, and the blue pixel
-/// field spilling off the rows' corner.
+/// The agents a reader already pays for: a title, two rows of logo cards, the
+/// ACP marks on a globe under them, and the blue pixel field spilling off the
+/// rows' corner. Every mark lights row by row from the top once in view, and
+/// the globe turns toward the pointer so marks at its edge come round.
 export function Subscriptions() {
+  const { ref, on, still } = useOnceInView();
+  const { wall, marks } = useGlobe(still);
   return (
     <Section id="subscriptions" className="py-20">
       <PixelField viewBox="0 0 480 300" className="pointer-events-none absolute top-0 left-[720px] h-[300px] w-[480px] max-lg:hidden" />
       <Title lead="Bring your own agent subscription." />
-      <div className={`relative grid-cols-2 sm:grid-cols-4 ${GRID}`}>
-        {AGENTS.map(([name, glyph]) => (
-          <div
-            key={name}
-            className={`flex h-[132px] flex-col justify-between p-6 sm:h-[180px] ${CARD}`}
-          >
-            {glyph}
+      <div ref={ref} className={`relative grid-cols-2 sm:grid-cols-4 ${GRID}`}>
+        {AGENTS.map(([name, glyph], i) => (
+          <div key={name} className={`flex h-[132px] flex-col justify-between p-6 sm:h-[180px] ${CARD}`}>
+            <span className="w-fit" style={light(on, still, Math.floor(i / 4), { filter: "grayscale(1)", opacity: 0.35 }, { filter: "grayscale(0)", opacity: 1 })}>
+              {glyph}
+            </span>
             <span className={CARD_TEXT}>{name}</span>
           </div>
         ))}
-        <div className={`col-span-full flex h-[300px] flex-col justify-between overflow-hidden py-6 ${CARD}`}>
-          <div aria-hidden className="flex flex-col gap-6 text-[#CFCFCF] light:text-[#52525B]" style={{ maskImage: FADE, WebkitMaskImage: FADE }}>
-            {ACP_ROWS.map((row, i) => (
-              <div key={i} className="flex justify-center gap-14" style={{ marginLeft: i === 1 ? 92 : 0 }}>
-                {row.map((id) => {
-                  const mask = `url("/acp/${id}.svg") center / contain no-repeat`;
-                  return <span key={id} className="block size-10 shrink-0 bg-current" style={{ mask, WebkitMask: mask }} />;
-                })}
-              </div>
-            ))}
+        <div ref={wall} className={`col-span-full flex h-[300px] flex-col justify-between overflow-hidden pb-6 ${CARD}`}>
+          <div className="relative flex-1 text-[#CFCFCF] light:text-[#52525B]">
+            {SPOTS.map((s, i) => {
+              const mask = `url("/acp/${s.id}.svg") center / contain no-repeat`;
+              return (
+                <span
+                  key={s.id}
+                  ref={(n) => {
+                    marks.current[i] = n;
+                  }}
+                  className="absolute top-1/2 left-1/2 block size-10 origin-center"
+                  style={place(s, { yaw: 0, pitch: TILT }, RX_AT_REST, RY)}
+                >
+                  <span
+                    title={s.id}
+                    className="block size-full bg-current"
+                    style={{ mask, WebkitMask: mask, ...light(on, still, TILE_ROWS + s.row, { opacity: 0.22 }, { opacity: 1 }) }}
+                  />
+                </span>
+              );
+            })}
           </div>
           <span className={`px-6 ${CARD_TEXT}`}>Any ACP agent, even your own</span>
         </div>
       </div>
     </Section>
   );
+}
+
+/// Plays once: off until the grid is a third on screen, then on for good.
+/// Reduced motion lands on the final state with no transition.
+function useOnceInView() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [on, setOn] = useState(false);
+  const [still, setStill] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setStill(true);
+      setOn(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        setOn(true);
+        io.disconnect();
+      },
+      { threshold: 0.35 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return { ref, on, still };
+}
+
+// The wave: top row to bottom over the whole grid, the two rows of tiles and
+// then the wall's three, each taking 0.3s to light and each row starting 0.12s
+// after the one above, so everything is lit in under 0.8s.
+const LIGHT_MS = 300;
+const ROW_MS = 120;
+const TILE_ROWS = 2;
+
+function light(on: boolean, still: boolean, row: number, off: CSSProperties, lit: CSSProperties): CSSProperties {
+  return {
+    ...(on ? lit : off),
+    transition: still ? "none" : `filter ${LIGHT_MS}ms ease-out ${row * ROW_MS}ms, opacity ${LIGHT_MS}ms ease-out ${row * ROW_MS}ms`,
+  };
+}
+
+// The wall as a band round a globe: three rows of marks at these latitudes,
+// spaced in longitude so the outer ones sit at the limb, half turned away.
+const LATS = [-0.36, 0, 0.36];
+const LON_STEP = 0.235;
+const ROWS = [ACP.slice(0, 13), ACP.slice(13, 26), ACP.slice(26)];
+const SPOTS = ROWS.flatMap((row, r) =>
+  row.map((id, i) => ({ id, row: r, lat: LATS[r], lon: (i - (row.length - 1) / 2 + (r === 1 ? 0.5 : 0)) * LON_STEP })),
+);
+// How far the pointer turns it, in radians, at the wall's very edge.
+const MAX_YAW = 0.6;
+const MAX_PITCH = 0.2;
+// Tipped toward the reader at rest, so the rows bow like lines of latitude.
+const TILT = 0.16;
+const MARK = 40;
+const RY = 185;
+// The server's guess at the wall's half-width; the first frame measures the real one.
+const RX_AT_REST = 552;
+
+type Turn = { yaw: number; pitch: number };
+
+/// Where a mark lands with the globe turned `turn`: its offset from the wall's
+/// centre (lowered by the rest tilt, so the wall sits centred), its size, and
+/// how much it fades for facing away.
+function place(s: (typeof SPOTS)[number], turn: Turn, rx: number, ry: number): CSSProperties {
+  const x = Math.cos(s.lat) * Math.sin(s.lon);
+  const y = Math.sin(s.lat);
+  const z = Math.cos(s.lat) * Math.cos(s.lon);
+  const x1 = x * Math.cos(turn.yaw) + z * Math.sin(turn.yaw);
+  const z1 = z * Math.cos(turn.yaw) - x * Math.sin(turn.yaw);
+  const y2 = y * Math.cos(turn.pitch) - z1 * Math.sin(turn.pitch);
+  const z2 = y * Math.sin(turn.pitch) + z1 * Math.cos(turn.pitch);
+  const scale = 0.45 + 0.55 * Math.max(z2, 0);
+  return {
+    transform: `translate(${(x1 * rx - MARK / 2).toFixed(1)}px, ${(y2 * ry + ry * Math.sin(TILT) - MARK / 2).toFixed(1)}px) scale(${scale.toFixed(3)})`,
+    opacity: Math.min(1, Math.max(0, (z2 - 0.08) / 0.45)).toFixed(3),
+  };
+}
+
+/// Turns the globe toward the pointer while it is over the wall, easing back
+/// to face front when it leaves. Writes straight to the marks, never React,
+/// and redraws when the wall's width changes.
+function useGlobe(still: boolean) {
+  const wall = useRef<HTMLDivElement>(null);
+  const marks = useRef<(HTMLSpanElement | null)[]>([]);
+  useEffect(() => {
+    const el = wall.current;
+    if (!el || still) return;
+    const now: Turn = { yaw: 0, pitch: TILT };
+    const goal: Turn = { yaw: 0, pitch: TILT };
+    let frame = 0;
+    const draw = () => {
+      now.yaw += (goal.yaw - now.yaw) * 0.12;
+      now.pitch += (goal.pitch - now.pitch) * 0.12;
+      const rx = el.clientWidth / 2 - 24;
+      SPOTS.forEach((s, i) => Object.assign(marks.current[i]?.style ?? {}, place(s, now, rx, RY)));
+      const done = Math.abs(goal.yaw - now.yaw) < 1e-3 && Math.abs(goal.pitch - now.pitch) < 1e-3;
+      frame = done ? 0 : requestAnimationFrame(draw);
+    };
+    const aim = (yaw: number, pitch: number) => {
+      goal.yaw = yaw;
+      goal.pitch = pitch;
+      if (!frame) frame = requestAnimationFrame(draw);
+    };
+    const move = (e: PointerEvent) => {
+      const r = el.getBoundingClientRect();
+      const px = ((e.clientX - r.left) / r.width) * 2 - 1;
+      const py = ((e.clientY - r.top) / r.height) * 2 - 1;
+      aim(-px * MAX_YAW, TILT + py * MAX_PITCH);
+    };
+    const leave = () => aim(0, TILT);
+    const resize = new ResizeObserver(() => aim(goal.yaw, goal.pitch));
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerleave", leave);
+    resize.observe(el);
+    aim(0, TILT);
+    return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerleave", leave);
+    };
+  }, [still]);
+  return { wall, marks };
 }
 
 // [column, row, shade] on a 20px grid, drawn once in Paper and kept as drawn:
