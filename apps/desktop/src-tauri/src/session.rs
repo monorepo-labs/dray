@@ -309,8 +309,8 @@ pub struct SendOutcome {
 /// worst possible first run.
 pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Model>> {
     Ok(match harness {
-        Harness::Pi => crate::harness::pi::models::find(model).await,
-        Harness::Omp => crate::harness::omp::models::find(model).await,
+        Harness::Pi => crate::harness::pi::models::spec(model).await,
+        Harness::Omp => crate::harness::omp::models::spec(model).await,
         Harness::Fx => crate::harness::fx::models::find(model).await,
         Harness::Grok => crate::harness::grok::models::find(model).await,
         Harness::OpenCode => crate::harness::opencode::models::find(model).await,
@@ -319,6 +319,18 @@ pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Mode
         Harness::Acp(id) => crate::harness::acp_agent::options::find(id, model).await,
         _ => Some(find_model(model).with_context(|| format!("unknown model {model}"))?),
     })
+}
+
+/// Whether `harness` itself lists `model`: the question routing a pick to an
+/// agent asks. pi and omp answer from their list alone, since [`model_spec`]
+/// reads a row off any `provider/id` they lack, and that row would claim
+/// another agent's model.
+pub async fn lists_model(harness: Harness, model: &ModelId) -> bool {
+    match harness {
+        Harness::Pi => crate::harness::pi::models::find(model).await.is_some(),
+        Harness::Omp => crate::harness::omp::models::find(model).await.is_some(),
+        _ => matches!(model_spec(harness, model).await, Ok(Some(_))),
+    }
 }
 
 /// [`model_spec`], refusing a model `harness` cannot run.
@@ -2016,6 +2028,11 @@ impl SessionManager {
             // back rather than returning empty — otherwise the frontend's first
             // render drops the user's own message.
             let events = list_session_events(session_id).await?;
+            // pi and omp started on no model have recorded the one they run,
+            // and the snapshot must not put the unset pick back over it.
+            if item.model.is_unset() && matches!(harness, Harness::Pi | Harness::Omp) {
+                item.model = session.model.clone();
+            }
             *self.slot(session_id).await.lock().await = Some(session);
 
             // Returned so the frontend learns the resolved worktree name and
@@ -2218,11 +2235,15 @@ impl SessionManager {
                 }
             }
 
-            // An index model this record doesn't hold was written by a refusal's
-            // fallback: the CLI moved itself. What the child runs is no longer
-            // known here, so the record is cleared and the pick below goes out
-            // whatever it is — under this lock, so no ordering can lose it.
-            if s.harness == Harness::ClaudeCode && indexed.as_ref().is_some_and(|i| i.model != s.model) {
+            // An index model this record doesn't hold was written by the child
+            // moving itself: Claude Code's refusal fallback, or a pi or omp
+            // `model_changed` (a typed `/model`, a fallback), which the read
+            // loop records where it cannot reach this struct. What the child
+            // runs is no longer known here, so the record is cleared and the
+            // pick below goes out whatever it is — under this lock, so no
+            // ordering can lose it.
+            let moves_itself = matches!(s.harness, Harness::ClaudeCode | Harness::Pi | Harness::Omp);
+            if moves_itself && indexed.as_ref().is_some_and(|i| i.model != s.model) {
                 s.model = ModelId::default();
             }
 

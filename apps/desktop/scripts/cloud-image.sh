@@ -135,7 +135,8 @@ case "$("$BIN/bun" --version)" in
 esac
 
 # The keyring's default alias names the login keyring, which keyring.sh
-# unlocks at each start; omp waits on a locked or missing default (#2296).
+# makes with no password at each start; omp waits on a locked or missing
+# default (#2296, #2351).
 mkdir -p "$HOME/.local/share/keyrings"
 printf login >"$HOME/.local/share/keyrings/default"
 

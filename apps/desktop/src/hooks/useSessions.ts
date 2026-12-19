@@ -44,7 +44,7 @@ import { isWindowFocused, onFocusChange } from "@/lib/focus";
 import { setShownChats, viewedElsewhere } from "@/lib/presence";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
-import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
+import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
@@ -509,6 +509,10 @@ export function useSessions() {
     // keeps one model/effort pair, so a level set on a model the reader then
     // switched away from would otherwise be gone on the way back.
     const unsentPicks = useRef(new Map<string, UnsentPick>());
+    // `session_model_changed`s seen per session. A send's reply mirrors the
+    // model it carried onto the row, which must not undo one announced while
+    // it was out: omp naming the model it chose at a resume, or a `/model`.
+    const modelMoves = useRef(new Map<string, number>());
     const rememberPick = (pick: UnsentPick) => {
       if (!selectedSessionId) return;
       unsentPicks.current.set(selectedSessionId, { ...unsentPicks.current.get(selectedSessionId), ...pick });
@@ -1030,6 +1034,7 @@ const handleSendMsg = async (
   // The unsent pick this send carries. A later edit made while it is out
   // replaces the map entry, and must survive this send landing.
   const sentPick = sessionId ? unsentPicks.current.get(sessionId) : undefined;
+  const movesAtSend = sessionId ? modelMoves.current.get(sessionId) ?? 0 : 0;
   // Kept until the send lands: one that fails before reaching the server —
   // a sandbox that will not resume — leaves the reader's pick standing.
   let heldAtSend = sessionId ? heldFlagFor(sessionId) : undefined;
@@ -1373,10 +1378,18 @@ const handleSendMsg = async (
       // Only onto the agent the row already names: the agent itself moves on
       // the server's word (`session_changed`, `agent_switched`), never on this
       // send's, which the server may have answered on another agent.
+      const moved = (modelMoves.current.get(sessionId) ?? 0) !== movesAtSend;
       setSessionIndexItems((prev) =>
         prev.map((i) =>
           i.sessionId === sessionId && i.harness === harness
-            ? { ...i, model: modelId, effort, permissionMode: stance, fast, aside: false, modified: new Date().toISOString() }
+            ? {
+                ...i,
+                ...(moved ? {} : { model: modelId, effort }),
+                permissionMode: stance,
+                fast,
+                aside: false,
+                modified: new Date().toISOString(),
+              }
             : i,
         ),
       );
@@ -2493,10 +2506,16 @@ useEffect(() => {
       // real list has just landed, rather than guessed at when the toggle moved.
       // fx repairs per provider, restoring that provider's last model — see
       // `landedFxModel` for the pick it must leave alone.
+      const open = selectedSessionIdRef.current;
+      const task = open
+        ? (sessionIndexItemsRef.current.find((i) => i.sessionId === open) ??
+          sessionsRef.current.find((s) => s.sessionId === open))
+        : undefined;
+      const started = task?.harness === harness ? task.model : null;
       setModelId((current) =>
         harness === "fx" && server === LOCAL
           ? landedFxModel(readFxModelCache(), list, current, readFxPicks())
-          : usableModel(list, current, harness),
+          : openTaskModel(list, current, harness, started),
       );
     })
     .finally(() => {
@@ -4240,6 +4259,7 @@ useEffect(() => {
 // `session_changed` row can lag a send the composer already made.
 const followModelPickRef = useRef((_: SessionIndexItem) => {});
 followModelPickRef.current = (item: SessionIndexItem) => {
+  modelMoves.current.set(item.sessionId, (modelMoves.current.get(item.sessionId) ?? 0) + 1);
   const pick = unsentPicks.current.get(item.sessionId);
   if (pick) {
     const { harness: _harness, model: _model, effort: _effort, efforts: _efforts, ...rest } = pick;

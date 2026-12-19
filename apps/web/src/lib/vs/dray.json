@@ -82,9 +82,9 @@
       "note": null
     },
     "agent_harnesses": {
-      "value": "Claude Code, Codex, OpenCode, fx, pi, Grok Build, Antigravity",
+      "value": "Claude Code, Codex, OpenCode, fx, pi, omp, Grok Build, Antigravity, any ACP agent",
       "label": null,
-      "detail": "The two frontier agents, Claude Code and Codex, plus OpenCode, fx, pi (open-source models and every provider), Grok Build and Antigravity.",
+      "detail": "The two frontier agents, Claude Code and Codex, plus OpenCode, fx, pi (open-source models and every provider), omp, Grok Build and Antigravity, and any ACP agent added in Settings, your own included.",
       "source": "https://www.drayhq.com/docs/using-dray/agents",
       "note": null
     },

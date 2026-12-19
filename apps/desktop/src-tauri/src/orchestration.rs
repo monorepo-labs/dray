@@ -1547,6 +1547,82 @@ pub(crate) mod elsewhere {
         tokio::task::spawn_blocking(dray_proto::machine_name).await.unwrap_or_else(|_| "another machine".into())
     }
 
+    /// `dray terminal` on a tab the app opened on `machine` in a row of a
+    /// session here (#2348): that machine holds it keyed on this session, and
+    /// answers its own name for the tab, which goes back with `machine` on it.
+    pub async fn terminal_step(machine: &str, step: dray_proto::TerminalRequest) -> Result<Response> {
+        let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
+        let asked = step.tab.clone().unwrap_or_default();
+        let forward = prepare(Request::Terminal(step)).await?;
+        Ok(match forward_to(&saved, &forward).await.map_err(|e| anyhow!("{machine}: {e:#}"))? {
+            Response::Terminal { output, tab } => {
+                let tab = tab.unwrap_or(asked);
+                let named = crate::terminal::elsewhere_name(&tab, machine);
+                // A `run` that outlived its wait names its tab for the next step.
+                let output = output.replace(&format!("--tab \"{tab}\""), &format!("--tab \"{named}\""));
+                Response::Terminal { output, tab: Some(named) }
+            }
+            Response::Error { message } if message.starts_with("no session") => {
+                Response::error(format!("this session has no terminals on {machine}"))
+            }
+            Response::Error { message } => Response::error(format!("{machine}: {message}")),
+            other => other,
+        })
+    }
+
+    /// The tabs every other machine holds for session `id`, each named with
+    /// its machine as [`terminal_step`] takes it, and the machines not asked,
+    /// each as (name, why): turned off, or not answering. Machines the app
+    /// opens no terminal on are left out: a Cloud or sandbox task's machine
+    /// is its task's own.
+    pub async fn terminals(id: &str) -> (Vec<String>, Vec<(String, String)>) {
+        let list: Vec<_> = machines::load()
+            .await
+            .into_iter()
+            .filter(|m| m.byo.is_none() && (m.cloud.is_none() || m.cloud_bot))
+            .collect();
+        // By id where two share a name, so the name it prints finds it again.
+        let named = |m: &machines::Saved| match list.iter().filter(|o| o.name == m.name).count() {
+            1 => m.name.clone(),
+            _ => m.id.clone(),
+        };
+        let (on, off): (Vec<_>, Vec<_>) = list.iter().partition(|m| !m.off);
+        let mut unasked: Vec<(String, String)> = off.iter().map(|m| (named(m), "turned off".to_string())).collect();
+        let Ok(forward) = prepare(Request::Terminal(dray_proto::TerminalRequest {
+            session_id: id.to_string(),
+            action: dray_proto::TerminalAction::List,
+            tab: None,
+        }))
+        .await
+        else {
+            return (Vec::new(), unasked);
+        };
+        let asks = on.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_to(m, &forward)));
+        let answers = futures_util::future::join_all(asks).await;
+        let mut tabs = Vec::new();
+        for (m, answer) in on.iter().zip(answers) {
+            let name = named(m);
+            let why = match answer {
+                Ok(Ok(Response::Terminal { output, .. })) => {
+                    tabs.extend(output.lines().filter_map(|line| {
+                        let (tab, state) = line.split_once('\t')?;
+                        Some(format!("{}\t{state}", crate::terminal::elsewhere_name(tab, &name)))
+                    }));
+                    continue;
+                }
+                // None there, or a server from before it held tabs for a session elsewhere.
+                Ok(Ok(Response::Error { message })) if message.starts_with("no session") => continue,
+                Ok(Ok(Response::Error { message })) => message,
+                Ok(Ok(_)) => "answered something else".to_string(),
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(_) => "did not answer in time".to_string(),
+            };
+            let why = why.strip_prefix(&format!("{}: ", m.name)).map(str::to_string).unwrap_or(why);
+            unasked.push((name, why));
+        }
+        (tabs, unasked)
+    }
+
     /// `session ls --machine all`: this machine's sessions, then each
     /// connected one's, every row naming where it runs.
     pub async fn list_everywhere(list: ListSessions) -> Result<Response> {
@@ -2547,7 +2623,7 @@ async fn set_model(set: dray_proto::SetModel, app: &Sink) -> Result<Response> {
         Some(alias) => {
             let here = resolve_model(Some(alias), None, harness).await;
             let listed = match &here {
-                Ok(model) => matches!(crate::session::model_spec(harness, model).await, Ok(Some(_))),
+                Ok(model) => crate::session::lists_model(harness, model).await,
                 Err(_) => false,
             };
             // Another agent's model moves the task there (#1414). pi, grok and
@@ -2670,7 +2746,7 @@ async fn lists_models(harness: Harness) -> bool {
 async fn other_agent_model(alias: &str, current: Harness) -> Option<(Harness, ModelId)> {
     for harness in Harness::ALL.into_iter().filter(|h| *h != current) {
         let Ok(model) = resolve_model(Some(alias), None, harness).await else { continue };
-        let listed = matches!(crate::session::model_spec(harness, &model).await, Ok(Some(_)));
+        let listed = crate::session::lists_model(harness, &model).await;
         if listed && crate::binpath::agent_available(harness).await {
             return Some((harness, model));
         }

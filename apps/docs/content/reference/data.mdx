@@ -35,6 +35,8 @@ The folder is readable by your user alone, and Dray does not upload it. For what
 | `cef/<version>/` | The Chromium framework Dray's browser runs on, downloaded after the first launch. |
 | `chromium/` | The headless browser `dray browser` drives where the app's own browser is not open, such as on a Linux server. |
 | `pi-sessions/` | pi's own transcript of each pi session, which is how pi resumes it. |
+| `omp-sessions/<session-id>/` | omp's own record of each omp session, which is how omp resumes it. For a session you imported, a link to omp's file. |
+| `acp-agents.json`, `acp-agents/` | The [ACP agents](/using-dray/agents#add-an-acp-agent) you added on this machine, and the ones Dray installed from the registry, one folder each. |
 | `opencode-rules/` | The instructions Dray gives each OpenCode session, written again each time it starts. |
 | `relay/`, `tunnel-url` | The identity behind your Remote access address, the key its encrypted connections end with, its certificate, and the current address. Deleting `relay/` gives you a new address. |
 | `share-links/` | One folder per public link: its identity, key and certificate, so sharing a port again gives the same link. `pool/` holds addresses ready for the next new links: a settled or deleted session's, with their old key removed, and one made ahead. Deleting it gives you new links. |
@@ -59,7 +61,7 @@ Deleting a session removes, from this machine:
 - its transcript and its row in the session list,
 - its attachments,
 - its browser profile and any browser recordings,
-- pi's copy of the conversation, for a pi session,
+- pi's or omp's copy of the conversation, for a pi or omp session,
 - its worktree and the worktree's branch, if it had one,
 - any hidden sessions it started, except the tasks a bot's task started, which keep running and report to the nearest task or bot still open.
 
@@ -98,6 +100,7 @@ Dray runs each agent's own CLI and does not store agent logins. Each agent keeps
 | Claude Code | `~/.claude` (transcripts in `~/.claude/projects`) |
 | Codex | `~/.codex` |
 | pi | `~/.pi/agent` |
+| omp | `~/.omp` (sign-ins encrypted in `~/.omp/agent/agent.db`) |
 | fx | `~/.fx` |
 | Grok Build | `~/.grok` |
 | OpenCode | `~/.local/share/opencode`, settings in `~/.config/opencode` |

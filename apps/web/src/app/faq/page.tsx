@@ -77,7 +77,7 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
     entries: [
       {
         q: "Which agents does Dray support?",
-        a: "Claude Code, Codex, pi, fx, Grok Build, OpenCode and Antigravity. Each session and each bot picks its own agent and model, so you can run several side by side.",
+        a: "Claude Code, Codex, pi, omp, fx, Grok Build, OpenCode and Antigravity are built in, and you can add any ACP agent, your own included, in Settings. Each session and each bot picks its own agent and model, so you can run several side by side.",
         link: { label: "Compare the agents", href: "/docs/using-dray/agents" },
       },
       {

@@ -781,6 +781,11 @@ to. Something you started and come back to is busy now, so name its tab:
 `read --tab` again. Run your own commands in your own shell: the terminal is
 for when the user asks you to work in it, or to read what they ran there.
 
+A tab the user opened in your chat on another machine is listed with that
+machine's name, "Terminal on mac", and every verb takes it by that name, no
+`--machine` needed: `dray terminal press ctrl-c --tab "Terminal on mac"`.
+Without `--tab` a verb stays on your own machine.
+
 ## Sharing a dev server
 
 ```bash

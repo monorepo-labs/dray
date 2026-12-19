@@ -1,0 +1,149 @@
+import type { ReactNode } from "react";
+
+import { Download, Sparkles } from "lucide-react";
+import { Section, Title } from "@/components/home/Section";
+
+// The homepage's label type, copied from home/Section.
+const LABEL = "font-mono text-[11px] leading-[14px] tracking-[0.06em] uppercase";
+
+/// Agent37's mark is black and white, so it has a light twin.
+function Logo({ name, className }: { name: string; className?: string }) {
+  if (name === "agent37")
+    return (
+      <>
+        <img alt="" src="/everywhere/logo-agent37.svg" className={`shrink-0 light:hidden ${className}`} />
+        <img alt="" src="/everywhere/logo-agent37-light.svg" className={`hidden shrink-0 light:block ${className}`} />
+      </>
+    );
+  return <img alt="" src={`/everywhere/logo-${name}.svg`} className={`shrink-0 ${className}`} />;
+}
+
+// Cubicle's icon from its plugin repo (the marketplace listing's `icon`), drawn inline.
+const CUBICLE_QUARTER = "M24 20H118a4 4 0 0 1 4 4V122a4 4 0 0 1-4 4H25a3 3 0 0 1-3-3V118a3 3 0 0 1 3-3H78V75A16 16 0 0 0 62 59H24a4 4 0 0 1-4-4V24a4 4 0 0 1 4-4Z";
+function CubicleMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 256 256" fill="#b05930" className={`shrink-0 ${className}`}>
+      <path d={CUBICLE_QUARTER} />
+      <path d={CUBICLE_QUARTER} transform="matrix(-1 0 0 1 256 0)" />
+      <path d={CUBICLE_QUARTER} transform="matrix(1 0 0 -1 0 256)" />
+      <path d={CUBICLE_QUARTER} transform="matrix(-1 0 0 -1 256 256)" />
+    </svg>
+  );
+}
+
+
+const SANDBOXES: [string, (c: string) => ReactNode][] = [
+  ["Boat", (c) => <Logo name="boat" className={c} />],
+  ["E2B", (c) => <Logo name="e2b" className={c} />],
+  ["Instabox", (c) => <Logo name="instabox" className={c} />],
+  ["Agent37", (c) => <Logo name="agent37" className={c} />],
+  ["Cubicle", (c) => <CubicleMark className={c} />],
+];
+
+function Page({ children }: { children: ReactNode }) {
+  return (
+    <div data-home className="min-h-screen bg-black font-inter text-white antialiased light:bg-white light:text-[#0A0A0A]">
+      <Section id="sandboxes" className="py-20">
+        <Title lead="Run tasks on any sandbox.">Built in, from the marketplace, or built for you.</Title>
+        {children}
+      </Section>
+    </div>
+  );
+}
+
+/// The reader's own message, as the Bots section draws it.
+function Sent({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <p className={`rounded-[18px] bg-[#1612F8] px-4 py-2.5 text-[17px] leading-6 text-white ${className}`}>{children}</p>;
+}
+
+// Daytona's mark, cut from the logotype in daytonaio/daytona's assets and
+// drawn as a mask, so it takes the text colour the way Daytona shows it.
+const DAYTONA = `url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAQAAAD2e2DtAAAAB3RJTUUH6gwTBjAe3ZPwFgAADs1JREFUeNrtnXuwVVUdxz/n3gsKomapWZpoKmmCWuiMOjY25hhamvlo0tE/LC4KIj7CRMUEHChS8QFCQvmYZrSxsibGIEt85CvKgVEnSiVBfOYLedq93Pvrj7Pvuede7jn7tdY5a639+55/xHP32nutz2evtfbj7A2aDJHyZ3/5vZxb/m9NgRLhHy6LRWStnKoKFCoR/v1kiZSzTk5TBQqT7fCrAkXKgPhVgaKkJn5VoAipi18VCD2x+FWBkBPhP0CWSv2oAiEmwn+wPC7xUQVCSwX/EwnwqwKhJTV+VSCkVPD/NQV+VSCUZMZfVuDbqoDXydT5V+ctOUsV8Da58asCPifCP1KezIFfFfA1Ef5R8mxO/KqAjzGKXxXwLcbxqwI+xQr+sgJnS4sK4His4RcRWS0jVQCnYxX/VpkqQ1QAh2MZ/7UyWOcADqcx+FUAR2MV/2aZonu/07GMf7K0KX6Ho/gLHcVf6FjGf2UZvwrgaHTvL3Qi/F+Svyn+AibC/2V5TvEXMI3BrwI4GsVf6GjnX+go/kJH8Rc6Ef7ROvYXMhH+4+QF3fsLmAr+VRbwb5ArFH9MxMAn99pt4Z8krf7ib2vYmkq05lha6Mq+KADHsYiDjddqI1O5gy4oGS+6MWmcAPtyA7tmXLaVh7k926KNwa+JiSCj5P0cHe292bpY7fzj0tKwNQnbcizdnW2VgHb+ddM4ARqeCP/xir9eGjcHaHAi/CdwJwcaL3wDU5kfxtgfqABW8X/AVdxVHpR83/8DFcAy/sncDSHAhyDnAIo/TYITQPGnS2ACWMd/D4SEPzABGoBfwsIflACKP0uCEcAq/vf4QZj4gzkMtIr/XS7jPggRfyA9gOLPngAEUPx54r0Aij9fPBdA8eeN1wJE+E9U/NnjsQAR/jEsUvzZ460AFfwL2M944YXB7+15gMbgx/P7/XpST2MvBbCM/0oeZMdm19FISnTRUf9PPBTAMv5L+SRLwrjdi1ZWMKW+At4JYL3zv595fLXZtTSWQXGzPM8mgQ0Z+zPdgu5oYnsyrwSI8J/BQrtTvyLFoyEgwn8m89jLeOHvcDn3N7uGzYhHAgC28L/NJfym2VVrTrwaAjjLLv7wT/tsH18EEOAs5ip+0/FFgBbOVPw24osABzFL8duILwK8xl1sMVym4scfAbZyMzOMKvCW4gd/BCixjTnMYKuh8tZwoeIHv84DdDIHuJ4huUtaw3iWguL3S4AeBX7E0FylKP6q+DIEEOHqZE7OuYDi7xOPBDCigOLvF68E6KNAlumg4t8unglQpcD01L2A4h8g3gmQeSB4VfEPFL+OAqKUkLRHBK9wIcvKy2qq42EPAKl7AcVfM54KkEoBxV8n3gqQWAHFXzceC1ClwDQ21/gTxR8TrwWoUmAqmwb4WvHHJuVRQO9v5Vxp0hICXcwFbmBYn68Uf4Kk6gEi/ENocelnkyUoK3Bdn15A8SdKCgEi5MNZxPlV/3YgAyig+BMm7YmgfZnPKYyhm1+CONO8/QaCfPg9nxf1SeyLuhIKEO3t+7KAU4BPcQs4qkCJ8/hhrr1/FY9a+HVwNzsxlHcbqlcrK+J+6ZiojfrhL+d9JnNv0qdnCozkEfbMXJV7uCB+PQIwmD15PXHVBiqhzcIJ8m52YhqHM4lVuV6fl369HbmHwejNW8PloX5vzfpAxkop2VuzBBkp7+R4Q9fdyWYceV8zaeIFlwN+hshPpENEHpWDrK3Dwis3e5tkhPxlACyJFWiUAK6lH36pVsCLVPA/VgNMQgWKKUDUejvJ7Ap+vxSIxZ9YgSIKELXeLjJPOvvVxg8FEuFPqEDxBKjgv0O6BqiP+wokxp9IgaIJEIPffQVS4U+gQLEESIBfROQJGeWoAqnxxypQJAES4hcRWS6HOahAVIFD5PGUkD6srUBxBEiB300FogocKk9lwFSzFyiKACnxu6dALvx1FCiGAFHr7SYLEuN3S4Hc+GsqUAQBKvh/Lt0pa+eGAhX8T+cAJTLgXCB8AXLgLytweJMVMIZ/QAVCFyAnfhcUMIhfROQDaZeW3uqELYAB/CIiz8noJiogyBdzjf39s14u7lUgZAEM4RcRWSFHNk0BGS1PGsQvIvJRrwLhCmAQf3MVkCWG8fdRQJBR8t/wBDCMvwkK9N78dBP7MNJw6bswC1hAN9DFR+yQ8Vn8g4w/I9BkduNGvmfs5sgjWEQ7/2jU/ZaVdQgcwyIONb6GDVzDAroZyiEMzryV77DaldtPqyOwO7O5wDCrlWUFGnpTuyDIsfKi5YGgWXe22Wu1k2S9hTZr/FwgauZjbCsQVgQZLFfIJlUgLhtksgwKTwFBkLbwFHjeQnW2yJSyAmElUmCSfBSSAkfJSlUgVYu1yETZEJICR8oKVSBVm6kC6RQIS4JIgYtVAVUgqLmADgRp20wVSKjA1TI4NAXE7kCwUo4OSYGtcr3soANBqrwoxzRHgSPkGQvV+VgV8EcBs7eKqAIeKpDvTuFYBcKKKqAKqALpFQhLgjAV0LlA2jazp8BXglQgrFhV4GU5sVkDgem7h4NVIGqxVrlIPrTQZq80S4EvpHpuQKEViNqsJO1WFFjdLAXSPToitQJhSaAKqAKqQHoFwooqUHAFxK4CTZsO2lNgRx0IUuU/cnJICvxPZsqQYBUYK+9ZaLO1ckpICnQErAByTq5fStfKmkAVCCtRm31XFVAFVIEECswKeCCwo0BwcwGHFZC8H1UgkQIzyweF7iW61DMo86et+dNBQ08giFY1goUcb7ydO7idGWx07x2AAjCO77At0+IlNjGVUczN8TKtWlnLBP5YXknDGiPqBZZZMLpLbpMh7vUBgiC35qjXJjlWkLPlTQttlnAgMPYWu8i0l2jnzxZaOtuzhRqRPFu2DQF+zUTeNL5dlZf8NX4u8Hl52KjL2+RWGebiLEAQZE6Omq3vubdPzpA3mtcLuK2As/iNCmBLgaadFzClQAV/uAKgCsTjdzOmBLCsgLcDgeP4TQpgXYHT/FPAefxmBbCswOtyenMU2F/+kGmDO2WOu2N/nzoaEyBUBT4rD6be2A6ZLUPdhl+poUEBVAGv8NsQQBXwCL8dARqjQKMbKbkCHuG3JYB1Bb7V4NZNoUAFf7EFsKzAOjmvd03GLgbVTnSZ6E0m8ru6f9jJLUxnC5Scu/Db6ET1f5BLLFwm2psTGl6hSi/w2/i935/Y6wGq2ux0ec3o/t8ti2SPZjUWspf8KhT8tgWotNk3DSrQJQtkt+a9mA5BPj2AAl7ity+AcQW6ZL7s0sR2rqGAZ1O/fvWxKoBRBSr4m/+C2moFPN37K7WxLIAxBbLt/blvfK712VPuj/D/pOe2b9OfXFgTLd8YASpb9I0cCtTE3xa79hJDLBwsbmIqwziZhcyhhWGGS9/Gx1kXrb4658rBaKm8VQ8xngV8LkMB3dzJFDYM9FW8ADtzKyMs3JTZzR50cjQPGNerlUeYlm2LI/xfYzR3sNlJBe5geMqFq/BvX594AQZxlPE3ivZmtJVS385GLsI/hnnsx+5MY4uDCmzlZxyUYsEu7uRqNtT6hUD83id0NbvyqZNpiyP8p7KQA2jlcqYxFIeOTSKAyxjHy4kX6uRmrqqNvyGngv1IBf/8aJRt61HAnUQQH0usQPnk+qZ6f6ICAH3w71P5n229vYArSaVA5dpKvR+IqQDUwA9+K5AIvwpAHfzgrwKJr6wWXoC6+MFPBTqZ04M/LgUXIBY/uK1AO6u2+3IbtzCj3PnHp9ACREDPYEEd/OCyAo/Tzj/7fNHBjUnG/p4UWIAI5pnMY+/YP3ZXgacYV6VAB7N79v5kp7AKK0AF/1w+k2iBNmdPDfUq0MFsZvFxmpvqCipAavzg8qmhp2hnFZ29+JMn/lpAgMmEH8oK4OQ1gqcZxxH8Iv1V0AIKkBk/9Cgw3cErhU/yZM+/06RwQ0Au/FBWYCbDHJwOkuWG+oL1ALnxA7QxkRLX1r/I0thk740K1QMYwQ/QysXlXsD/FEgAY/ghIAUKMwQYxQ9lBeAah59gmCgFEcA4figr0M3Oza5bvhRCACv4AVqZyMZm1y5fCjAHsIYfYB2vNLt++RK8AFbxr2U8TzS7hvkSuAAR/nOYZwX/RfzJmROCGRP0HKCC/zbM/yJ+DeNZinsvMUiZgHsAq/jXRvi9T8ACAPbwXxQG/tAF0L0/NvEClDycJ7QCcK61vX8JeD/4R4mH28FjrPPqhGcrf6ebc7jV4tQvEPxJBNjIpZ7VVihxPjfZ7Pz9apB6SdK9+/br4BLtzOYTxssNbu+HWAH8qqqUN9kO/tWML78Pza82iYt/E7waiY76S7TzU3Y1XvxqLuSR8grCSjACADbxj2NZeQWhJZDzAJXO39beHyj+QASwjj/Izr+cAIYAAWhhrOLPEs97gOh3eq2Mt4L/FcaFjd97AQBoZQI/toD/3yGP/T3xegiI9v4JzLRwa+aLjOMZCBu/1wJYxt/OsxA6fo+HAMVvJp4KoPhNxUsBFL+5eCiA4jcZ7wRQ/GbjlQBiF/9KxhYNv4+Hgbbwr6Cd56BY+L3qAazu/QXF75EAit9OPBFA8duKB3OA6GYvxW8lnvQAtHEpsxS/+TgvgAC0cRk3WHgkU+HxOy9ABf90C8/oVfw4LoDitx+HBVD8jYizAij+xsTlw8AdmGTl+fyKvyrO9gDA/lyk+G3HZQFe4jreNVym4u8XlwXo5j4m8obBEpfzfcXfN84KECF6gPG8bqjI5YxlRVXZGhwWoIJpMROMKLCcdl6oKlcDOC2AUQWW087zVWVqojgtgDEFljPWGv48RbY030eXzwMAlXdiLYa67/etl+WMtdj5v8W/Mj5FqcQGNtvYpHQb4UESveK5ViziF4Cdc5yr6GY9nV4gaHak/DlVXpN0eVoOE2svexUjH02iRM01Rl5NgX+ZjNBGDiaRAl9PrMAyOVDxB5VUCij+EJNYAcUfahIpsEwOUvzBJlYB3ftDT10FFH8RUlOBhxV/QTKgAktlf8VfmGynwFLZT/EXKpECJ8lqEVmi+AuYSIEzZbGe9M2W/wOJjKhjpkXXxwAAAABJRU5ErkJggg==") center / contain no-repeat`;
+function DaytonaMark({ className }: { className?: string }) {
+  return <span aria-hidden className={`block shrink-0 bg-current ${className}`} style={{ mask: DAYTONA, WebkitMask: DAYTONA }} />;
+}
+
+const BUILT_IN = SANDBOXES.slice(0, 4);
+const CUBICLE = SANDBOXES[4];
+
+/// A task as the sidebar draws it: the orb, its title, and the machine it runs on.
+function RunningTask({ title, className = "" }: { title: string; className?: string }) {
+  return (
+    <span className={`flex items-center gap-3 rounded-[14px] bg-[#1C1C1C] px-4 py-3 text-[15px] light:bg-white light:shadow-[0_1px_3px_#00000026] ${className}`}>
+      <span className="relative flex size-3 items-center justify-center">
+        <span className="absolute size-3 rounded-full bg-[#1612F8] opacity-40" />
+        <span className="size-1.5 rounded-full bg-[#3B38FF]" />
+      </span>
+      <span className="flex-1">{title}</span>
+      <span className="flex items-center gap-1.5 rounded-full bg-[#FFFFFF12] py-1 pr-2.5 pl-2 text-[13px] text-[#CFCFCF] light:bg-[#F2F2F4] light:text-[#3F3F46]">
+        <DaytonaMark className="size-3.5" />
+        Daytona
+      </span>
+    </span>
+  );
+}
+
+const TILE = "relative flex size-[88px] shrink-0 items-center justify-center rounded-[22px] bg-[#1A1A1A] shadow-[inset_0_1px_0_#FFFFFF14] light:bg-[#F2F2F4] light:shadow-none";
+const BADGE = "absolute -right-1.5 -bottom-1.5 flex size-7 items-center justify-center rounded-full border-[3px] border-black light:border-white";
+
+/// One sandbox tile. Built in is plain; a marketplace one wears a download
+/// badge; one Dray built is blue with a sparkle.
+function Tile({ children, kind = "builtin", className = "" }: { children: ReactNode; kind?: "builtin" | "market" | "built"; className?: string }) {
+  const built = kind === "built";
+  return (
+    <span
+      className={`${TILE} ${built ? "!bg-[#1612F8] text-white" : ""} ${className}`}
+      style={built ? { boxShadow: "0 16px 48px -8px #1612F8B3" } : undefined}
+    >
+      {children}
+      {kind === "market" && (
+        <span className={`${BADGE} bg-[#3A3A3A] text-white light:bg-[#0A0A0A]`}>
+          <Download className="size-3.5" strokeWidth={2.5} />
+        </span>
+      )}
+      {built && (
+        <span className={`${BADGE} bg-white text-[#1612F8]`}>
+          <Sparkles className="size-3.5" strokeWidth={2.5} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+const CAPTION = "font-mono text-[11px] tracking-[0.06em] uppercase text-[#7C7C7C]";
+
+export const frame = { id: "mXkd7", title: "Any sandbox · Ask Dray · In the chat", width: 1440, of: "frame:homepage-agents-sandboxes/sandbox-ask" };
+
+/// In the chat: the conversation is the picture. Dray's answer carries the
+/// sandbox list itself, three rows that look different at a glance, the new
+/// Daytona one lit, and the task now running on it.
+export default function SandboxAskInline() {
+  const row = "flex items-center gap-4 border-t border-[#FFFFFF12] py-4 first:border-t-0 light:border-[#0000000F]";
+  return (
+    <Page>
+      <div className="mx-auto mt-20 flex w-[640px] flex-col gap-4">
+        <Sent className="self-end">Run this on Daytona</Sent>
+        <p className="text-[17px] leading-6 text-[#CFCFCF] light:text-[#3F3F46]">Daytona wasn't installed, so I built a plugin for it.</p>
+        <div className="flex flex-col rounded-[22px] bg-[#141414] px-6 py-2 light:bg-[#F4F4F6]">
+          <div className={row}>
+            <span className={`w-[120px] ${CAPTION}`}>Built in</span>
+            {BUILT_IN.map(([name, mark]) => (
+              <Tile key={name} className="!size-14 !rounded-[16px]">{mark("size-7")}</Tile>
+            ))}
+          </div>
+          <div className={row}>
+            <span className={`w-[120px] ${CAPTION}`}>Marketplace</span>
+            <Tile kind="market" className="!size-14 !rounded-[16px]">{CUBICLE[1]("size-7")}</Tile>
+          </div>
+          <div className={row}>
+            <span className={`w-[120px] ${CAPTION} !text-[#3B38FF]`}>Built by Dray</span>
+            <Tile kind="built" className="!size-14 !rounded-[16px]">
+              <DaytonaMark className="size-7" />
+            </Tile>
+          </div>
+        </div>
+        <RunningTask title="Fix the flaky upload test" />
+      </div>
+    </Page>
+  );
+}
