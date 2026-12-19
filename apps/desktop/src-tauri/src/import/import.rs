@@ -560,20 +560,32 @@ async fn write_one(
     let cwd = crate::platform::canonicalize(&found.cwd).await?.to_string_lossy().into_owned();
     // Codex names a model by the argument its CLI takes, which only Codex's
     // own list, newer than any table here, can turn into Dray's id.
+    let recorded = converted.effort.as_deref().and_then(Effort::from_arg);
     let (model, effort, fast) = match (found.harness, converted.model.as_deref()) {
-        (Harness::Codex, Some(native)) => match crate::harness::codex::models::id_for_arg(native).await {
-            Some(id) => (id, None, false),
-            None => (model_for(found.harness, Some(native)), None, false),
-        },
+        (Harness::Codex, Some(native)) => {
+            let id = match crate::harness::codex::models::id_for_arg(native).await {
+                Some(id) => id,
+                None => model_for(found.harness, Some(native)),
+            };
+            // A turn at Codex's own default records none, and Dray's default
+            // for Codex is its own, so that one is resolved here.
+            let recorded = match recorded {
+                Some(effort) => Some(effort),
+                None => crate::harness::codex::models::cli_default_effort(native).await,
+            };
+            let effort = on_ladder(&id, recorded);
+            (id, effort, false)
+        }
         (Harness::Grok, native) => grok::model_of(native, converted.effort.as_deref()).await,
-        (Harness::Fx, native) => {
-            (model_for(Harness::Fx, native), converted.effort.as_deref().and_then(Effort::from_arg), converted.fast)
+        (Harness::Fx, native) => (model_for(Harness::Fx, native), recorded, converted.fast),
+        // OpenCode's variant is Dray's level where the names agree, and pi's
+        // and omp's thinking level where it is one (`off` and `minimal` are not).
+        (Harness::OpenCode | Harness::Pi | Harness::Omp, native) => (model_for(found.harness, native), recorded, false),
+        (harness, native) => {
+            let id = model_for(harness, native);
+            let effort = on_ladder(&id, recorded);
+            (id, effort, false)
         }
-        // OpenCode's variant is Dray's level where the names agree.
-        (Harness::OpenCode, native) => {
-            (model_for(found.harness, native), converted.effort.as_deref().and_then(Effort::from_arg), false)
-        }
-        (harness, native) => (model_for(harness, native), None, false),
     };
     // No worktree, even for a session that ran in one: a session's worktree is
     // one Dray made and removes with it, and this one is the reader's, which
@@ -671,8 +683,15 @@ async fn link_omp_session(source: &Path, native: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A recorded level the model's table row offers, or any level where the
+/// table does not know the model, Codex's live list running ahead of it.
+fn on_ladder(model: &ModelId, effort: Option<Effort>) -> Option<Effort> {
+    effort.filter(|e| crate::models::find_model(model).is_none_or(|m| m.efforts.contains(e)))
+}
+
 /// The model to record: the one the session ran on where Dray spells it the
 /// same, else the harness's default, which a resume moves it onto.
+
 fn model_for(harness: Harness, native: Option<&str>) -> ModelId {
     let fallback = || crate::models::default_model_for(harness).unwrap_or_default();
     let Some(native) = native.filter(|m| !m.is_empty() && !m.starts_with('<')) else { return fallback() };

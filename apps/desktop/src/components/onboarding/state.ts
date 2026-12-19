@@ -38,6 +38,12 @@ export function useBotOnboarding(): boolean {
   return useSyncExternalStore(changed.subscribe, () => botOn);
 }
 
+/// Whether either half of onboarding shows this run. Both start only from
+/// launch state, so the app reads this once, on mount.
+export function onboardingThisRun(): boolean {
+  return on || botOn;
+}
+
 /// The bot's pages are done; Dray Bot's chat is next.
 export function finishOnboarding() {
   localStorage.removeItem(BOT_STEPS);

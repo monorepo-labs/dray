@@ -91,7 +91,19 @@ function useHeldKeys(root: RefObject<HTMLDivElement | null> | null) {
     if (!root) return;
     const page = root.current;
     if (!page) return;
-    const home = () => (page.querySelector<HTMLElement>("input") ?? page).focus();
+    // Never re-entered: a focus trap open under the page (a Radix modal) takes
+    // focus back from inside `focus()`, and going home again from there
+    // recursed until the stack overflowed.
+    let homing = false;
+    const home = () => {
+      if (homing) return;
+      homing = true;
+      try {
+        (page.querySelector<HTMLElement>("input") ?? page).focus();
+      } finally {
+        homing = false;
+      }
+    };
     const hold = (e: KeyboardEvent) => {
       e.stopPropagation();
       if (e.target instanceof Node && page.contains(e.target)) return;
