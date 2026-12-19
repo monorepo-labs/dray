@@ -44,7 +44,7 @@ import { isWindowFocused, onFocusChange } from "@/lib/focus";
 import { setShownChats, viewedElsewhere } from "@/lib/presence";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
-import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
+import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
@@ -2493,10 +2493,16 @@ useEffect(() => {
       // real list has just landed, rather than guessed at when the toggle moved.
       // fx repairs per provider, restoring that provider's last model — see
       // `landedFxModel` for the pick it must leave alone.
+      const open = selectedSessionIdRef.current;
+      const task = open
+        ? (sessionIndexItemsRef.current.find((i) => i.sessionId === open) ??
+          sessionsRef.current.find((s) => s.sessionId === open))
+        : undefined;
+      const started = task?.harness === harness ? task.model : null;
       setModelId((current) =>
         harness === "fx" && server === LOCAL
           ? landedFxModel(readFxModelCache(), list, current, readFxPicks())
-          : usableModel(list, current, harness),
+          : openTaskModel(list, current, harness, started),
       );
     })
     .finally(() => {

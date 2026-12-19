@@ -31,11 +31,36 @@ pub async fn list() -> Vec<Model> {
 
 /// The model with this id from omp's last answer; `None` for the unset
 /// sentinel, where omp picks for itself.
+///
+/// An id the answer doesn't hold, a list that failed or timed out among them,
+/// still names its model: a `None` here spawned omp with no `--model` and no
+/// `--thinking`, on omp's own default, under a chat naming the pick (#2339).
 pub async fn find(id: &ModelId) -> Option<Model> {
     if id.is_unset() {
         return None;
     }
-    list().await.into_iter().find(|m| &m.id == id)
+    list().await.into_iter().find(|m| &m.id == id).or_else(|| from_id(id))
+}
+
+/// A model read off its own id, `provider/id`, with no row to describe it.
+/// The ladder is every level omp's `--thinking` takes, so the picked effort
+/// is passed on and omp, which knows the model, settles it.
+fn from_id(id: &ModelId) -> Option<Model> {
+    let (provider, arg) = id.as_str().split_once('/')?;
+    if provider.is_empty() || arg.is_empty() {
+        return None;
+    }
+    Some(Model {
+        id: id.clone(),
+        label: arg.rsplit('/').next().unwrap_or(arg).to_string(),
+        efforts: vec![Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max],
+        default_effort: None,
+        arg: arg.to_string(),
+        provider: provider.to_string(),
+        accepts_images: true,
+        secondary: false,
+        supports_fast: false,
+    })
 }
 
 /// omp's last answer while still fresh, never spawning to find out.
@@ -118,6 +143,16 @@ mod tests {
 
         let haiku = models.iter().find(|m| m.arg == "anthropic/claude-haiku-5.5").unwrap();
         assert_eq!(haiku.efforts.last(), Some(&Effort::Max));
+    }
+
+    #[test]
+    fn an_id_with_no_row_still_names_its_provider_and_model() {
+        let model = from_id(&ModelId::new("vercel-ai-gateway/google/gemini-2.5-flash-lite")).unwrap();
+        assert_eq!(model.provider, "vercel-ai-gateway");
+        assert_eq!(model.arg, "google/gemini-2.5-flash-lite");
+        assert_eq!(crate::models::resolve_effort(&model, Some(Effort::Low)), Some(Effort::Low));
+        assert!(from_id(&ModelId::new("opus")).is_none());
+        assert!(from_id(&ModelId::new("/x")).is_none());
     }
 
     #[test]
