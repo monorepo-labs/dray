@@ -2922,8 +2922,8 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
             }
         }
     };
-    // Boat's shared image predates omp, and a task picking it on a base
-    // without it has nothing to run (#2351). Not the build's failure.
+    // A base or sign-ins sandbox from an image before omp lacks it, and a
+    // task picking it there has nothing to run (#2351). Not the build's failure.
     if let Err(e) = install_missing(c, &id, agent_of("omp")?, &|_: &str| {}).await {
         eprintln!("[byo {}] couldn't install omp on {repo}'s base: {e}", p.id());
     }
