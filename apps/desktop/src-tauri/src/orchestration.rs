@@ -1542,15 +1542,23 @@ pub(crate) mod elsewhere {
     }
 
     /// The tabs every other machine holds for session `id`, each named with
-    /// its machine as [`terminal_step`] takes it, and the machines that could
-    /// not be asked, each as "name (why)". Machines the app opens no terminal
-    /// on are not asked: a Cloud or sandbox task's machine is its task's own.
-    pub async fn terminals(id: &str) -> (Vec<String>, Vec<String>) {
+    /// its machine as [`terminal_step`] takes it, and the machines not asked,
+    /// each as (name, why): turned off, or not answering. Machines the app
+    /// opens no terminal on are left out: a Cloud or sandbox task's machine
+    /// is its task's own.
+    pub async fn terminals(id: &str) -> (Vec<String>, Vec<(String, String)>) {
         let list: Vec<_> = machines::load()
             .await
             .into_iter()
-            .filter(|m| !m.off && m.byo.is_none() && (m.cloud.is_none() || m.cloud_bot))
+            .filter(|m| m.byo.is_none() && (m.cloud.is_none() || m.cloud_bot))
             .collect();
+        // By id where two share a name, so the name it prints finds it again.
+        let named = |m: &machines::Saved| match list.iter().filter(|o| o.name == m.name).count() {
+            1 => m.name.clone(),
+            _ => m.id.clone(),
+        };
+        let (on, off): (Vec<_>, Vec<_>) = list.iter().partition(|m| !m.off);
+        let mut unasked: Vec<(String, String)> = off.iter().map(|m| (named(m), "turned off".to_string())).collect();
         let Ok(forward) = prepare(Request::Terminal(dray_proto::TerminalRequest {
             session_id: id.to_string(),
             action: dray_proto::TerminalAction::List,
@@ -1558,29 +1566,30 @@ pub(crate) mod elsewhere {
         }))
         .await
         else {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), unasked);
         };
-        let asks = list.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_to(m, &forward)));
+        let asks = on.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_to(m, &forward)));
         let answers = futures_util::future::join_all(asks).await;
-        let (mut tabs, mut unasked) = (Vec::new(), Vec::new());
-        for (m, answer) in list.iter().zip(answers) {
-            // By id where two share a name, so the name it prints finds it again.
-            let name = match list.iter().filter(|o| o.name == m.name).count() {
-                1 => &m.name,
-                _ => &m.id,
-            };
-            match answer {
-                Ok(Ok(Response::Terminal { output, .. })) => tabs.extend(output.lines().filter_map(|line| {
-                    let (tab, state) = line.split_once('\t')?;
-                    Some(format!("{}\t{state}", crate::terminal::elsewhere_name(tab, name)))
-                })),
+        let mut tabs = Vec::new();
+        for (m, answer) in on.iter().zip(answers) {
+            let name = named(m);
+            let why = match answer {
+                Ok(Ok(Response::Terminal { output, .. })) => {
+                    tabs.extend(output.lines().filter_map(|line| {
+                        let (tab, state) = line.split_once('\t')?;
+                        Some(format!("{}\t{state}", crate::terminal::elsewhere_name(tab, &name)))
+                    }));
+                    continue;
+                }
                 // None there, or a server from before it held tabs for a session elsewhere.
-                Ok(Ok(Response::Error { message })) if message.starts_with("no session") => {}
-                Ok(Ok(Response::Error { message })) => unasked.push(format!("{name} ({message})")),
-                Ok(Ok(_)) => unasked.push(format!("{name} (answered something else)")),
-                Ok(Err(e)) => unasked.push(format!("{name} ({e:#})")),
-                Err(_) => unasked.push(format!("{name} (did not answer in time)")),
-            }
+                Ok(Ok(Response::Error { message })) if message.starts_with("no session") => continue,
+                Ok(Ok(Response::Error { message })) => message,
+                Ok(Ok(_)) => "answered something else".to_string(),
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(_) => "did not answer in time".to_string(),
+            };
+            let why = why.strip_prefix(&format!("{}: ", m.name)).map(str::to_string).unwrap_or(why);
+            unasked.push((name, why));
         }
         (tabs, unasked)
     }

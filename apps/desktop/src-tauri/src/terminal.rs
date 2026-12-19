@@ -702,13 +702,26 @@ pub async fn answer_cli(request: TerminalRequest, sink: &Sink) -> Result<Respons
             let (theirs, unasked) = elsewhere::terminals(&session_id).await;
             lines.extend(theirs);
             let mut output = if lines.is_empty() { NONE_OPEN.to_string() } else { lines.join("\n") };
-            if !unasked.is_empty() {
-                output.push_str(&format!("\n(could not ask {})", unasked.join(", ")));
-            }
+            output.push_str(&unasked_note(&unasked));
             return Ok(Response::Terminal { output, tab: None });
         }
     }
     step(request, false, sink).await
+}
+
+/// What `list` adds for the machines it could not ask, each (name, why), so
+/// a tab missing there never reads as no tab at all.
+#[cfg_attr(not(any(feature = "serve", feature = "desktop")), allow(dead_code))]
+fn unasked_note(unasked: &[(String, String)]) -> String {
+    if unasked.is_empty() {
+        return String::new();
+    }
+    let named: Vec<String> = unasked.iter().map(|(name, why)| format!("{name} ({why})")).collect();
+    let cure = match unasked.iter().any(|(_, why)| why == "turned off") {
+        true => "Try again, or turn one back on with `dray machine connect <name>`.",
+        false => "Try again.",
+    };
+    format!("\n\nCould not ask {}, so any tab there is missing from this list. {cure}", named.join(", "))
 }
 
 /// [`answer_cli`] on a terminal here: the session's own, or a `home` one.
@@ -918,6 +931,17 @@ mod tests {
         assert_eq!(on_machine("Terminal 2"), None);
         assert_eq!(on_machine("Terminal on "), None);
         assert_eq!(on_machine("Dev server on mac"), None);
+    }
+
+    #[test]
+    fn a_machine_not_asked_is_named() {
+        assert_eq!(unasked_note(&[]), "");
+        let down = [("mac".to_string(), "did not answer in time".to_string())];
+        assert_eq!(unasked_note(&down), "\n\nCould not ask mac (did not answer in time), so any tab there is missing from this list. Try again.");
+        let off = [("pc".to_string(), "turned off".to_string()), down[0].clone()];
+        let note = unasked_note(&off);
+        assert!(note.contains("pc (turned off), mac (did not answer in time)"), "{note}");
+        assert!(note.ends_with("`dray machine connect <name>`."), "{note}");
     }
 
     /// A session this index lacks is a row on another machine: its tabs

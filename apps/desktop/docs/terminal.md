@@ -230,7 +230,8 @@ answer's tab and a `run`'s hint come back named the same way. The far server
 answers a session its index lacks from the home tabs keyed on it, and only by
 name: an unnamed step there would open a shell no tab shows. A machine the
 session's server does not list cannot be reached this way, as with
-`--machine`; one that cannot be asked is named under the list. An unnamed
+`--machine`. A machine on the list that is turned off or does not answer is
+named under the list with why, so a tab missing there never reads as none. An unnamed
 step stays on the session's own machine.
 
 Settling or deleting a session ends every terminal it has on its own server
