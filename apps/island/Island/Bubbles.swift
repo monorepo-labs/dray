@@ -271,7 +271,7 @@ private struct Bubble: View {
                 // Clipped before the frame, so the corners are the picture's and not the bubble's.
                 RemoteImage(ref: ref)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .frame(maxWidth: .infinity, maxHeight: 220, alignment: .leading)
+                    .frame(maxHeight: 220, alignment: .leading)
             }
         }
         .padding(.horizontal, 14)
@@ -317,6 +317,8 @@ struct ReplyMedia: Equatable {
                 return !lines.contains(String(m.1))
             }
             .joined(separator: "\n")
+            // A picture's line gone leaves its blank lines either side of it.
+            .replacing(/\n{3,}/, with: "\n\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
