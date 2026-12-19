@@ -1152,17 +1152,21 @@ async fn relayed_delivery_key(_task: &crate::events::SecretTask) -> Result<Strin
     Err(anyhow::anyhow!("this build reaches no other machine").into())
 }
 
-/// A card on another machine asked for `name`, saved here: the value sealed
-/// to that card's `public_key`, which the reader's app carries across
-/// unopened. The reader's tap on that card is the consent.
+/// A card on another machine asked for `asked` (`name` where absent), and
+/// the reader picked `name`, saved here: the value sealed to that card's
+/// `public_key` under the asked name, which is the one the asking machine
+/// opens it by. The reader's app carries it across unopened, and the
+/// reader's tap on that card is the consent.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn seal_secret_for(name: String, public_key: String) -> Result<vault::transfer::Sealed, Fail> {
+pub async fn seal_secret_for(name: String, public_key: String, asked: Option<String>) -> Result<vault::transfer::Sealed, Fail> {
     check_name(&name)?;
+    let asked = asked.unwrap_or_else(|| name.clone());
+    check_name(&asked)?;
     if !is_saved(&name).await {
         return Err(anyhow::anyhow!("{name} is no longer saved on this machine").into());
     }
     let value = read_saved(&name).await.map_err(|e| if is_locked(&e) { anyhow::anyhow!("the vault on that machine is locked") } else { e })?;
-    Ok(vault::transfer::seal(&public_key, &name, value.as_bytes())?)
+    Ok(vault::transfer::seal(&public_key, &asked, value.as_bytes())?)
 }
 
 /// The reader answered a secret card: `value` saved (kept under its name with
