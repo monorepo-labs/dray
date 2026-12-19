@@ -1688,53 +1688,46 @@ function ImportSessions() {
   );
 }
 
-/// The vault: a key an agent asked for, its value hidden, saved to the
-/// machine picked in blue among the reader's others.
-function VaultSave() {
+/// The vault: one saved key, its name in Inter Light over its value hidden
+/// as dots, a blue lock in the corner.
+function VaultKey() {
   const { card, ink, dim } = INK;
   return (
-    <div aria-hidden className={cn("flex flex-col gap-[2px]", PAD_BOX)}>
-      <div className={cn("flex h-14 shrink-0 items-center gap-3 px-3", card, ink)}>
-        <KeyIcon className={cn("size-4 shrink-0", dim)} />
-        <span className="text-[20px] leading-6" style={HEAD}>
-          STRIPE_KEY
+    <div aria-hidden className={cn("relative flex flex-col justify-center gap-6 px-6", PAD_BOX, card, ink)}>
+      <span className="absolute top-0 right-0 flex size-14 items-center justify-center text-white" style={BLUE_FILL}>
+        <VaultIcon className="size-6" />
+      </span>
+      <span className="flex items-center gap-3">
+        <KeyIcon className={cn("size-5 shrink-0", dim)} />
+        <span className="text-[26px] leading-8" style={HEAD}>
+          OPENAI_API_KEY
         </span>
-        <span className={cn("ml-auto text-[18px] leading-6 tracking-[0.1em]", dim)}>••••••••</span>
-      </div>
-      <div className={cn("flex flex-1 flex-col gap-[2px] p-3", card)}>
-        <ListRow icon={<VaultIcon className="size-4" />} name="This Mac" note="Saved, encrypted" on />
-        <ListRow icon={<ServerFilledIcon className="size-4" />} name="devbox" />
-        <ListRow icon={<ServerFilledIcon className="size-4" />} name="studio" />
-      </div>
+      </span>
+      <span className="flex gap-2.5 pl-8">
+        {Array.from({ length: 14 }, (_, i) => (
+          <span key={i} className="block size-3 rounded-full bg-[#0A0A0A]" />
+        ))}
+      </span>
     </div>
   );
 }
 
-/// omp built in: its mark large in blue, and the three places it now runs
-/// with nothing to add: this machine, sandboxes and Cloud.
-function OmpBuiltIn() {
-  const { card, ink, dim } = INK;
-  const place = (icon: ReactNode, name: string) => (
-    <span className={cn("flex flex-1 items-center gap-3 px-3", card, ink)}>
-      <span className={cn("flex shrink-0", dim)}>{icon}</span>
-      <span className="text-[20px] leading-6" style={HEAD}>
-        {name}
-      </span>
-    </span>
-  );
+/// omp's logo alone, as its repo's `assets/icon.svg` draws it, the plug in
+/// omp's orange. Drawn here rather than through `AgentIcon`, whose leg runs
+/// into the plug's prong holes: hidden at 16px, a black sliver at this size.
+function OmpLogo() {
   return (
-    <div aria-hidden className={cn("flex gap-[2px]", PAD_BOX)}>
-      <span className="flex w-[150px] shrink-0 flex-col justify-between p-4 text-white" style={BLUE_FILL}>
-        <Mark harness="omp" className="size-12" />
-        <span className="text-[32px] leading-9" style={HEAD}>
-          omp
-        </span>
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
-        {place(<LaptopIcon className="size-4" />, "This Mac")}
-        {place(<BoatIcon className="size-4" />, "Sandboxes")}
-        {place(<CloudIcon className="size-4" />, "Cloud")}
-      </div>
+    <div aria-hidden className={cn("flex items-center justify-center", PAD_BOX)}>
+      <svg viewBox="0 0 120 90" className="h-36 text-[#0A0A0A]" fill="currentColor">
+        <rect x="10" y="8" width="100" height="12" rx="2" />
+        <rect x="25" y="20" width="12" height="62" rx="2" />
+        <rect x="75" y="20" width="12" height="38" rx="2" />
+        <path
+          fillRule="evenodd"
+          fill="#f97316"
+          d="M74 55H88A3 3 0 0 1 91 58V68A3 3 0 0 1 88 71H74A3 3 0 0 1 71 68V58A3 3 0 0 1 74 55ZM76 59V67H79V59ZM82 59V67H85V59Z"
+        />
+      </svg>
     </div>
   );
 }
@@ -1744,8 +1737,8 @@ const ROWS: {
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
-  { title: "The vault", takes: { "vault-save": { name: "A key, its value hidden, saved encrypted to This Mac", Art: VaultSave, pad: true } } },
-  { title: "omp built in", takes: { "omp-built-in": { name: "omp in blue, ready on This Mac, sandboxes and Cloud", Art: OmpBuiltIn, pad: true } } },
+  { title: "The vault", takes: { "vault-key": { name: "One key, its value hidden as dots, a blue lock", Art: VaultKey, pad: true } } },
+  { title: "omp built in", takes: { "omp-logo": { name: "omp's logo alone", Art: OmpLogo, pad: true } } },
   { title: "Any ACP agent", takes: { "acp-agents": { name: "Amp, Gemini CLI and goose off the registry; omp, your own command, picked", Art: AcpAgents, card: true } } },
   {
     title: "Sandbox plugins",
