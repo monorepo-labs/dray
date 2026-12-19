@@ -47,7 +47,7 @@ const FAQ: [string, string][] = [
   ],
   [
     "Which agents does Dray support?",
-    "Dray supports Claude Code, Codex, pi, fx, Grok Build, OpenCode and Antigravity.",
+    "Dray supports Claude Code, Codex, pi, omp, fx, Grok Build, OpenCode and Antigravity, plus any ACP agent, your own included, added in Settings.",
   ],
   [
     "Is Dray safe to use with my Claude subscription?",

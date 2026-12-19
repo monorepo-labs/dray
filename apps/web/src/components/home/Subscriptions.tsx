@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { Plus } from "lucide-react";
 import { AntigravityGlyph } from "@/components/AntigravityGlyph";
 import { ClaudeGlyph } from "@/components/ClaudeGlyph";
 import { FxGlyph } from "@/components/FxGlyph";
 import { GrokGlyph } from "@/components/GrokGlyph";
 import { OpenAIGlyph } from "@/components/OpenAIGlyph";
+import { OmpGlyph } from "@/components/OmpGlyph";
 import { OpenCodeGlyph } from "@/components/OpenCodeGlyph";
 import { PiGlyph } from "@/components/PiGlyph";
 import { CARD, CARD_TEXT, GRID, Section, Title } from "@/components/home/Section";
@@ -13,20 +13,34 @@ export const AGENTS: [string, ReactNode][] = [
   ["Claude Code", <ClaudeGlyph key="claude" className="size-10" />],
   ["Codex", <OpenAIGlyph key="codex" className="size-10 opacity-80" />],
   ["pi", <PiGlyph key="pi" className="size-10" />],
-  ["fx", <FxGlyph key="fx" className="size-10 opacity-80" />],
-  ["Grok", <GrokGlyph key="grok" className="size-10 opacity-80" />],
+  ["omp", <OmpGlyph key="omp" className="h-9 w-10" />],
   ["OpenCode", <OpenCodeGlyph key="opencode" className="size-10 opacity-80" />],
+  ["Grok", <GrokGlyph key="grok" className="size-10 opacity-80" />],
+  ["fx", <FxGlyph key="fx" className="size-10 opacity-80" />],
   ["Antigravity", <AntigravityGlyph key="antigravity" className="size-10" />],
 ];
 
-/// The agents a reader already pays for: a title, two rows of logo cards, and
-/// the blue pixel field spilling off the row's corner.
+// Every agent in the ACP registry that isn't one of the eight above, by its
+// registry id. Their marks are the registry's own single-colour SVGs, kept in
+// public/acp since its CDN sends no CORS header and a mask image needs one.
+const ACP = [
+  "amp-acp", "auggie", "autohand", "bob", "cline", "codebuddy-code", "cortex-code", "corust-agent", "crow-cli", "cursor",
+  "deepagents", "devin", "dimcode", "dirac", "factory-droid", "fast-agent", "gemini", "github-copilot-cli", "gitlab-duo",
+  "glm-acp-agent", "goose", "harn", "junie", "kilo", "kimchi", "kimi-code", "kiro", "minimax-code", "minion-code",
+  "mistral-vibe", "muse-code", "nova", "poolside", "qoder", "qwen-code", "sigit", "stakpak", "vtcode",
+];
+const ACP_ROWS = [ACP.slice(0, 13), ACP.slice(13, 26), ACP.slice(26)];
+const FADE = "linear-gradient(90deg, transparent 0, #000 18%, #000 82%, transparent 100%)";
+
+/// The agents a reader already pays for: a title, two rows of logo cards, a
+/// wall of ACP marks running off both edges of the last one, and the blue pixel
+/// field spilling off the rows' corner.
 export function Subscriptions() {
   return (
     <Section id="subscriptions" className="py-20">
       <PixelField viewBox="0 0 480 300" className="pointer-events-none absolute top-0 left-[720px] h-[300px] w-[480px] max-lg:hidden" />
       <Title lead="Bring your own agent subscription." />
-      <div className={`relative grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 ${GRID}`}>
+      <div className={`relative grid-cols-2 sm:grid-cols-4 ${GRID}`}>
         {AGENTS.map(([name, glyph]) => (
           <div
             key={name}
@@ -36,10 +50,18 @@ export function Subscriptions() {
             <span className={CARD_TEXT}>{name}</span>
           </div>
         ))}
-        {/* Fills the second row's last slot, so the grid ends square. */}
-        <div className={`flex h-[132px] flex-col justify-between p-6 sm:h-[180px] ${CARD}`}>
-          <Plus strokeWidth={1.5} className="size-10 text-[#5A5A5A] light:text-[#A1A1A1]" />
-          <span className={`${CARD_TEXT} !text-[#7C7C7C]`}>More coming</span>
+        <div className={`col-span-full flex h-[300px] flex-col justify-between overflow-hidden py-6 ${CARD}`}>
+          <div aria-hidden className="flex flex-col gap-6 text-[#CFCFCF] light:text-[#52525B]" style={{ maskImage: FADE, WebkitMaskImage: FADE }}>
+            {ACP_ROWS.map((row, i) => (
+              <div key={i} className="flex justify-center gap-14" style={{ marginLeft: i === 1 ? 92 : 0 }}>
+                {row.map((id) => {
+                  const mask = `url("/acp/${id}.svg") center / contain no-repeat`;
+                  return <span key={id} className="block size-10 shrink-0 bg-current" style={{ mask, WebkitMask: mask }} />;
+                })}
+              </div>
+            ))}
+          </div>
+          <span className={`px-6 ${CARD_TEXT}`}>Any ACP agent, even your own</span>
         </div>
       </div>
     </Section>
