@@ -309,8 +309,8 @@ pub struct SendOutcome {
 /// worst possible first run.
 pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Model>> {
     Ok(match harness {
-        Harness::Pi => crate::harness::pi::models::find(model).await,
-        Harness::Omp => crate::harness::omp::models::find(model).await,
+        Harness::Pi => crate::harness::pi::models::spec(model).await,
+        Harness::Omp => crate::harness::omp::models::spec(model).await,
         Harness::Fx => crate::harness::fx::models::find(model).await,
         Harness::Grok => crate::harness::grok::models::find(model).await,
         Harness::OpenCode => crate::harness::opencode::models::find(model).await,
@@ -319,6 +319,18 @@ pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Mode
         Harness::Acp(id) => crate::harness::acp_agent::options::find(id, model).await,
         _ => Some(find_model(model).with_context(|| format!("unknown model {model}"))?),
     })
+}
+
+/// Whether `harness` itself lists `model`: the question routing a pick to an
+/// agent asks. pi and omp answer from their list alone, since [`model_spec`]
+/// reads a row off any `provider/id` they lack, and that row would claim
+/// another agent's model.
+pub async fn lists_model(harness: Harness, model: &ModelId) -> bool {
+    match harness {
+        Harness::Pi => crate::harness::pi::models::find(model).await.is_some(),
+        Harness::Omp => crate::harness::omp::models::find(model).await.is_some(),
+        _ => matches!(model_spec(harness, model).await, Ok(Some(_))),
+    }
 }
 
 /// [`model_spec`], refusing a model `harness` cannot run.
