@@ -129,6 +129,20 @@ fn tab_number(name: &str) -> Option<u32> {
     rest.parse().ok().filter(|n| *n >= 1)
 }
 
+/// A tab in the session's row that runs on another machine (#2348), named
+/// as `dray terminal list` prints it: "Terminal 2 on mac" is ("Terminal 2",
+/// "mac"). The machine is the session's own server's name for it.
+pub fn on_machine(name: &str) -> Option<(&str, &str)> {
+    let (tab, machine) = name.trim().split_once(" on ")?;
+    let machine = machine.trim();
+    (tab_number(tab).is_some() && !machine.is_empty()).then_some((tab.trim(), machine))
+}
+
+/// [`on_machine`]'s inverse.
+pub fn elsewhere_name(tab: &str, machine: &str) -> String {
+    format!("{tab} on {machine}")
+}
+
 fn home_dir() -> String {
     std::env::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
 }
@@ -593,25 +607,29 @@ impl Drop for Claim {
 /// idle one no other step holds, or a new one where every one runs something:
 /// an agent typing into the reader's dev server would stop it or feed it the
 /// command. Chosen, started and claimed under one lock, so two steps at once
-/// never share a terminal; `claim` is for a step that types.
-async fn pick(session_id: &str, tab: Option<&str>, claim: bool, sink: &Sink) -> Result<(String, u32, Claim)> {
-    let cwd = cwd_of(session_id, false).await;
+/// never share a terminal; `claim` is for a step that types. `home` is a tab
+/// the app opened here for a session on another machine, which is only ever
+/// named, never opened: the reader opened it, and a new one would be a shell
+/// nobody sees.
+async fn pick(session_id: &str, home: bool, tab: Option<&str>, claim: bool, sink: &Sink) -> Result<(String, u32, Claim)> {
+    let cwd = cwd_of(session_id, home).await;
     let (n, fresh, claim) = {
         let mut terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
-        let ns = numbers(&terms, session_id, false);
+        let ns = numbers(&terms, session_id, home);
+        let open = || ns.iter().map(|n| tab_name(*n)).collect::<Vec<_>>().join(", ");
         let n = match tab {
             Some(name) => {
                 let n = tab_number(name).with_context(|| format!("no tab {name:?}: name one as \"Terminal\" or \"Terminal 2\""))?;
                 if !ns.contains(&n) {
-                    let open: Vec<String> = ns.iter().map(|n| tab_name(*n)).collect();
-                    let held = match open.is_empty() {
+                    let held = match ns.is_empty() {
                         true => "it has no terminals".to_string(),
-                        false => format!("its terminals: {}", open.join(", ")),
+                        false => format!("its terminals: {}", open()),
                     };
                     bail!("no tab {:?} open in this session; {held}", tab_name(n));
                 }
                 n
             }
+            None if home => bail!("session {session_id} runs on another machine; name one of its tabs here with --tab: {}", open()),
             None => {
                 let now = Instant::now();
                 let free = |t: &mut Term| t.claimed_until.is_none_or(|until| until <= now) && !busy(t);
@@ -619,8 +637,8 @@ async fn pick(session_id: &str, tab: Option<&str>, claim: bool, sink: &Sink) -> 
                 idle.unwrap_or_else(|| free_number(&ns))
             }
         };
-        let fresh = start(&mut terms, session_id, false, n, &cwd, None, sink)?;
-        let id = key(session_id, false, n);
+        let fresh = start(&mut terms, session_id, home, n, &cwd, None, sink)?;
+        let id = key(session_id, home, n);
         let claim = (claim && tab.is_none()).then(|| {
             if let Some(term) = terms.get_mut(&id) {
                 term.claimed_until = Some(Instant::now() + Duration::from_secs(3600));
@@ -630,21 +648,19 @@ async fn pick(session_id: &str, tab: Option<&str>, claim: bool, sink: &Sink) -> 
         (n, fresh, Claim(claim))
     };
     if fresh {
-        started(session_id, false, n, sink);
+        started(session_id, home, n, sink);
     }
-    Ok((key(session_id, false, n), n, claim))
+    Ok((key(session_id, home, n), n, claim))
 }
 
-/// `dray terminal list`: each of the session's terminals and what it runs.
-fn list(session_id: &str) -> String {
+/// `dray terminal list`: each of the session's terminals of a kind here,
+/// each as "Terminal 2\tidle" or "Terminal 2\tbusy: node".
+fn list(session_id: &str, home: bool) -> Vec<String> {
     let held: Vec<(u32, Option<Option<u32>>)> = {
         let mut terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
-        let ns = numbers(&terms, session_id, false);
-        ns.into_iter().map(|n| (n, terms.get_mut(&key(session_id, false, n)).and_then(front))).collect()
+        let ns = numbers(&terms, session_id, home);
+        ns.into_iter().map(|n| (n, terms.get_mut(&key(session_id, home, n)).and_then(front))).collect()
     };
-    if held.is_empty() {
-        return "no terminals open".into();
-    }
     // Named outside the lock: reading the process table spawns `ps`.
     held.into_iter()
         .map(|(n, front)| {
@@ -654,23 +670,57 @@ fn list(session_id: &str) -> String {
             };
             format!("{}\t{state}", tab_name(n))
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect()
 }
 
-/// `dray terminal`: one of the session's own terminals, opened first where
-/// none fits. Never a home one: those belong to whoever opened them, not to
-/// the task's agent.
+/// What `list` prints where a session has no terminal anywhere.
+const NONE_OPEN: &str = "no terminals open";
+
+/// `dray terminal`: one of the session's terminals. Its own, opened first
+/// where none fits, or one the app opened on another machine in its row,
+/// reached through that machine (#2348). A session this index lacks is
+/// such a row's here: answered from the home tabs keyed on it, never opened.
 pub async fn answer_cli(request: TerminalRequest, sink: &Sink) -> Result<Response> {
     // The caller's session as it stands, the id the app keys a bot row's tab
     // on; a bot's browser owner is its oldest chat, which no row shows.
+    let session_id = request.session_id.clone();
+    if crate::store::get_session_index_item(&session_id).await?.is_none() {
+        if numbers(&TERMS.lock().unwrap_or_else(|e| e.into_inner()), &session_id, true).is_empty() {
+            bail!("no session {session_id}");
+        }
+        return step(request, true, sink).await;
+    }
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    {
+        use crate::orchestration::elsewhere;
+        if let Some((tab, machine)) = request.tab.as_deref().and_then(on_machine) {
+            let step = TerminalRequest { tab: Some(tab.to_string()), ..request.clone() };
+            return elsewhere::terminal_step(machine, step).await;
+        }
+        if matches!(request.action, TerminalAction::List) {
+            let mut lines = list(&session_id, false);
+            let (theirs, unasked) = elsewhere::terminals(&session_id).await;
+            lines.extend(theirs);
+            let mut output = if lines.is_empty() { NONE_OPEN.to_string() } else { lines.join("\n") };
+            if !unasked.is_empty() {
+                output.push_str(&format!("\n(could not ask {})", unasked.join(", ")));
+            }
+            return Ok(Response::Terminal { output, tab: None });
+        }
+    }
+    step(request, false, sink).await
+}
+
+/// [`answer_cli`] on a terminal here: the session's own, or a `home` one.
+async fn step(request: TerminalRequest, home: bool, sink: &Sink) -> Result<Response> {
     let session_id = request.session_id;
-    crate::store::get_session_index_item(&session_id).await?.with_context(|| format!("no session {session_id}"))?;
     if matches!(request.action, TerminalAction::List) {
-        return Ok(Response::Terminal { output: list(&session_id), tab: None });
+        let lines = list(&session_id, home);
+        let output = if lines.is_empty() { NONE_OPEN.to_string() } else { lines.join("\n") };
+        return Ok(Response::Terminal { output, tab: None });
     }
     let types = matches!(request.action, TerminalAction::Run { .. } | TerminalAction::Type { .. } | TerminalAction::Press { .. });
-    let (id, n, _claim) = pick(&session_id, request.tab.as_deref(), types, sink).await?;
+    let (id, n, _claim) = pick(&session_id, home, request.tab.as_deref(), types, sink).await?;
     let tab = tab_name(n);
     let end_of = |id: &str| with(id, |t| Ok(t.screen.lock().unwrap_or_else(|e| e.into_inner()).end));
     let output = match request.action {
@@ -828,14 +878,14 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(busy_now());
-        assert_eq!(list(&session), "Terminal 2\tbusy: sleep");
+        assert_eq!(list(&session, false), ["Terminal 2\tbusy: sleep"]);
         write(&id, vec![3]).await.unwrap();
         let started = Instant::now();
         while busy_now() && started.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(!busy_now());
-        assert_eq!(list(&session), "Terminal 2\tidle");
+        assert_eq!(list(&session, false), ["Terminal 2\tidle"]);
         close_session(&session, &sink).await;
         assert!(numbers(&TERMS.lock().unwrap(), &session, false).is_empty());
     }
@@ -846,17 +896,58 @@ mod tests {
     async fn steps_at_once_never_share_a_terminal() {
         let sink = Sink::new(|_, _| {});
         let session = format!("test-{}", uuid::Uuid::new_v4());
-        let (a, b) = tokio::join!(pick(&session, None, true, &sink), pick(&session, None, true, &sink));
+        let (a, b) = tokio::join!(pick(&session, false, None, true, &sink), pick(&session, false, None, true, &sink));
         let ((a, na, claim_a), (b, nb, claim_b)) = (a.unwrap(), b.unwrap());
         assert_ne!(a, b);
         let mut ns = [na, nb];
         ns.sort_unstable();
         assert_eq!(ns, [1, 2]);
         drop((claim_a, claim_b));
-        let (_, n, _) = pick(&session, None, false, &sink).await.unwrap();
+        let (_, n, _) = pick(&session, false, None, false, &sink).await.unwrap();
         assert_eq!(n, 3, "both are held for the grace after their steps");
-        let (_, n, _) = pick(&session, Some("Terminal 2"), true, &sink).await.unwrap();
+        let (_, n, _) = pick(&session, false, Some("Terminal 2"), true, &sink).await.unwrap();
         assert_eq!(n, 2, "a named step takes its tab, held or not");
+        close_session(&session, &sink).await;
+    }
+
+    #[test]
+    fn a_tab_elsewhere_names_its_machine() {
+        assert_eq!(on_machine("Terminal 2 on mac"), Some(("Terminal 2", "mac")));
+        assert_eq!(on_machine("Terminal on Yogesh's Mac"), Some(("Terminal", "Yogesh's Mac")));
+        assert_eq!(on_machine(&elsewhere_name("Terminal 3", "bot on vps")), Some(("Terminal 3", "bot on vps")));
+        assert_eq!(on_machine("Terminal 2"), None);
+        assert_eq!(on_machine("Terminal on "), None);
+        assert_eq!(on_machine("Dev server on mac"), None);
+    }
+
+    /// A session this index lacks is a row on another machine: its tabs
+    /// here are read and named, never opened anew.
+    #[tokio::test]
+    async fn a_session_elsewhere_reaches_its_tabs_here() {
+        let sink = Sink::new(|_, _| {});
+        let session = format!("test-{}", uuid::Uuid::new_v4());
+        let ask = |action: TerminalAction, tab: Option<&str>| TerminalRequest {
+            session_id: session.clone(),
+            action,
+            tab: tab.map(str::to_string),
+        };
+        let err = answer_cli(ask(TerminalAction::List, None), &sink).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("no session {session}"), "none held here");
+        ensure(&session, true, 1, None, &sink).await.unwrap();
+        let Response::Terminal { output, .. } = answer_cli(ask(TerminalAction::List, None), &sink).await.unwrap() else {
+            panic!("a list answers a terminal")
+        };
+        assert_eq!(output, "Terminal\tidle");
+        let unnamed = answer_cli(ask(TerminalAction::Read { lines: None }, None), &sink).await.unwrap_err();
+        assert!(unnamed.to_string().contains("--tab: Terminal"), "{unnamed}");
+        let Response::Terminal { tab, .. } =
+            answer_cli(ask(TerminalAction::Read { lines: None }, Some("Terminal")), &sink).await.unwrap()
+        else {
+            panic!("a read answers a terminal")
+        };
+        assert_eq!(tab.as_deref(), Some("Terminal"));
+        assert!(answer_cli(ask(TerminalAction::Read { lines: None }, Some("Terminal 2")), &sink).await.is_err());
+        assert_eq!(numbers(&TERMS.lock().unwrap(), &session, true), [1], "nothing opened");
         close_session(&session, &sink).await;
     }
 

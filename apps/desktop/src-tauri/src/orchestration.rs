@@ -1518,6 +1518,73 @@ pub(crate) mod elsewhere {
         tokio::task::spawn_blocking(dray_proto::machine_name).await.unwrap_or_else(|_| "another machine".into())
     }
 
+    /// `dray terminal` on a tab the app opened on `machine` in a row of a
+    /// session here (#2348): that machine holds it keyed on this session, and
+    /// answers its own name for the tab, which goes back with `machine` on it.
+    pub async fn terminal_step(machine: &str, step: dray_proto::TerminalRequest) -> Result<Response> {
+        let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
+        let asked = step.tab.clone().unwrap_or_default();
+        let forward = prepare(Request::Terminal(step)).await?;
+        Ok(match forward_to(&saved, &forward).await.map_err(|e| anyhow!("{machine}: {e:#}"))? {
+            Response::Terminal { output, tab } => {
+                let tab = tab.unwrap_or(asked);
+                let named = crate::terminal::elsewhere_name(&tab, machine);
+                // A `run` that outlived its wait names its tab for the next step.
+                let output = output.replace(&format!("--tab \"{tab}\""), &format!("--tab \"{named}\""));
+                Response::Terminal { output, tab: Some(named) }
+            }
+            Response::Error { message } if message.starts_with("no session") => {
+                Response::error(format!("this session has no terminals on {machine}"))
+            }
+            Response::Error { message } => Response::error(format!("{machine}: {message}")),
+            other => other,
+        })
+    }
+
+    /// The tabs every other machine holds for session `id`, each named with
+    /// its machine as [`terminal_step`] takes it, and the machines that could
+    /// not be asked, each as "name (why)". Machines the app opens no terminal
+    /// on are not asked: a Cloud or sandbox task's machine is its task's own.
+    pub async fn terminals(id: &str) -> (Vec<String>, Vec<String>) {
+        let list: Vec<_> = machines::load()
+            .await
+            .into_iter()
+            .filter(|m| !m.off && m.byo.is_none() && (m.cloud.is_none() || m.cloud_bot))
+            .collect();
+        let Ok(forward) = prepare(Request::Terminal(dray_proto::TerminalRequest {
+            session_id: id.to_string(),
+            action: dray_proto::TerminalAction::List,
+            tab: None,
+        }))
+        .await
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let asks = list.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_to(m, &forward)));
+        let answers = futures_util::future::join_all(asks).await;
+        let (mut tabs, mut unasked) = (Vec::new(), Vec::new());
+        for (m, answer) in list.iter().zip(answers) {
+            // By id where two share a name, so the name it prints finds it again.
+            let name = match list.iter().filter(|o| o.name == m.name).count() {
+                1 => &m.name,
+                _ => &m.id,
+            };
+            match answer {
+                Ok(Ok(Response::Terminal { output, .. })) => tabs.extend(output.lines().filter_map(|line| {
+                    let (tab, state) = line.split_once('\t')?;
+                    Some(format!("{}\t{state}", crate::terminal::elsewhere_name(tab, name)))
+                })),
+                // None there, or a server from before it held tabs for a session elsewhere.
+                Ok(Ok(Response::Error { message })) if message.starts_with("no session") => {}
+                Ok(Ok(Response::Error { message })) => unasked.push(format!("{name} ({message})")),
+                Ok(Ok(_)) => unasked.push(format!("{name} (answered something else)")),
+                Ok(Err(e)) => unasked.push(format!("{name} ({e:#})")),
+                Err(_) => unasked.push(format!("{name} (did not answer in time)")),
+            }
+        }
+        (tabs, unasked)
+    }
+
     /// `session ls --machine all`: this machine's sessions, then each
     /// connected one's, every row naming where it runs.
     pub async fn list_everywhere(list: ListSessions) -> Result<Response> {

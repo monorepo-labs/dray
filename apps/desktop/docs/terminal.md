@@ -186,8 +186,8 @@ them above the prompt and the shell drew them again after it.
 
 ## The agent's side
 
-`dray terminal read|run|type|press|wait|list`, the task's own terminals only,
-never a home one.
+`dray terminal read|run|type|press|wait|list`, the task's own terminals, and
+the tabs the reader opened in its row on other machines (below).
 
 **Without `--tab` a verb takes the first idle terminal, or opens a new one**
 (`pick`): typed into a busy one, the command lands in the reader's dev server
@@ -217,6 +217,21 @@ The app puts a tab an agent opened up unlit (`terminal_started`). `read` is a
 `vt100` screen model kept beside the tail, so it answers what the user sees;
 `run` types the command and Enter, then answers the output once it has gone
 quiet for 800ms, 30s at most. The base prompt of every harness names it.
+
+**A tab in the row on another machine is reached through that machine**
+(#2348). Picked from + on a bot's or task's row, it is a home terminal there,
+keyed on this session (`<session>:home`), and that server holds no such
+session, so it answered "no session". Now `list` on the session's own server
+asks every machine on its list (`machines.rs`, the ones `--machine` names,
+bar Cloud and sandbox task machines) at once and adds their tabs as
+"Terminal on mac", by this server's name for the machine; `--tab "Terminal on
+mac"` sends the step straight there (`elsewhere::terminal_step`), and the
+answer's tab and a `run`'s hint come back named the same way. The far server
+answers a session its index lacks from the home tabs keyed on it, and only by
+name: an unnamed step there would open a shell no tab shows. A machine the
+session's server does not list cannot be reached this way, as with
+`--machine`; one that cannot be asked is named under the list. An unnamed
+step stays on the session's own machine.
 
 Settling or deleting a session ends every terminal it has on its own server
 (`close_session`), and the app ends the ones on other machines
