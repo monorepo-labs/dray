@@ -28,7 +28,7 @@ pub mod rpc;
 use crate::events::{AgentEventPayload, ApprovalPolicy, TurnStatus};
 use crate::harness::claude_code::permissions::PendingPermissions;
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Pi};
-use crate::models::{Effort, Model};
+use crate::models::{Effort, Model, ModelId};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::store::{self, next_seq_by_session_id};
 use anyhow::{Context, Result};
@@ -370,14 +370,22 @@ pub(crate) async fn attach_as(
         context_window.store(window, Relaxed);
     }
 
+    // Spawned on no model, the child ran its own configured default, and the
+    // handshake is the one place that names it. Recorded, or the composer and
+    // the row read "Select Model" over a session answering on a real one.
+    let running = running_model(&state);
+    if let (None, Some(running)) = (model, &running) {
+        follow_running_model(session_id, running.clone(), app).await;
+    }
+
     Ok(Session {
         id: session_id.to_string(),
         child,
         stdin: Transport::Pi(client),
         harness,
-        // The unset sentinel where pi chose for itself, which is what
-        // `models.rs` documents it for.
-        model: model.map(|m| m.id.clone()).unwrap_or_default(),
+        // What pi chose for itself where Dray named nothing, and the unset
+        // sentinel only where the handshake named no model either.
+        model: model.map(|m| m.id.clone()).or(running).unwrap_or_default(),
         effort,
         permission_mode,
         launch_stance: permission_mode,
@@ -389,6 +397,33 @@ pub(crate) async fn attach_as(
         pending_permissions: pending,
         queued,
     })
+}
+
+/// The model a pi-family `get_state` reports running, under the id the model
+/// lists give it: `provider/id`, since two providers can serve one name.
+fn running_model(state: &Value) -> Option<ModelId> {
+    let provider = state["model"]["provider"].as_str().filter(|p| !p.is_empty())?;
+    let id = state["model"]["id"].as_str().filter(|id| !id.is_empty())?;
+    Some(ModelId::new(format!("{provider}/{id}")))
+}
+
+/// Records `model` as `session_id`'s where the index names another, and tells
+/// the composer to take it over its own pick, as `dray session model` does.
+async fn follow_running_model(session_id: &str, model: ModelId, app: &Sink) {
+    use crate::orchestration::{SESSION_CHANGED, SESSION_MODEL_CHANGED};
+    match store::get_session_index_item(session_id).await {
+        Ok(Some(item)) if item.model != model => {}
+        Ok(_) => return,
+        Err(e) => return eprintln!("[pi] could not read {session_id}'s model: {e:#}"),
+    }
+    match store::set_session_model(session_id, model).await {
+        Ok(Some(item)) => {
+            app.emit(SESSION_CHANGED, &item).ok();
+            app.emit(SESSION_MODEL_CHANGED, &item).ok();
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("[pi] could not record {session_id}'s model: {e:#}"),
+    }
 }
 
 /// Proves the child is alive and speaking, and answers its state.
@@ -810,10 +845,10 @@ async fn read_stdout(
             continue;
         }
 
-        // The model moved under a running child through a pi extension calling
-        // `setModel`, which pi reports here. Dray's own `set_model` announces no
-        // such line and re-reads the window itself. The ring's denominator belongs to the
-        // model, so it is re-read rather than left describing the old one.
+        // The model moved under a running child: an extension calling
+        // `setModel`, a typed `/model`, a fallback, or on omp Dray's own
+        // `set_model`. The ring's denominator belongs to the model, so it is
+        // re-read rather than left describing the old one.
         //
         // Spawned, never awaited: a request is settled by a line off stdout and
         // this loop is what reads them, so awaiting one here waits on itself.
@@ -833,11 +868,19 @@ async fn read_stdout(
             let client = client.clone();
             let context_window = mapper.context_window();
             context_window.store(0, Relaxed);
+            let session_id = session_id.clone();
+            let app = app.clone();
             tokio::spawn(async move {
                 match client.request("get_state", Value::Null).await {
                     Ok(state) => {
                         if let Some(window) = state["model"]["contextWindow"].as_u64() {
                             context_window.store(window, Relaxed);
+                        }
+                        // A typed `/model` or a fallback moved the child, and
+                        // the index follows it. omp also announces Dray's own
+                        // `set_model`, which finds the index already agreeing.
+                        if let Some(model) = running_model(&state) {
+                            follow_running_model(&session_id, model, &app).await;
                         }
                     }
                     Err(error) => eprintln!("[pi] could not re-read the context window: {error:#}"),
@@ -967,6 +1010,24 @@ async fn read_stdout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// omp's handshake as captured on a spawn naming no model: the id is the
+    /// model list's `provider/id`, slashes in the model's own half kept.
+    #[test]
+    fn the_running_model_is_named_as_the_lists_name_it() {
+        let state = json!({"model": {
+            "id": "anthropic/claude-haiku-4.5",
+            "provider": "vercel-ai-gateway",
+            "name": "Claude Haiku 4.5",
+            "contextWindow": 200000,
+        }});
+        assert_eq!(
+            running_model(&state).unwrap().as_str(),
+            "vercel-ai-gateway/anthropic/claude-haiku-4.5"
+        );
+        assert_eq!(running_model(&json!({"model": null})), None);
+        assert_eq!(running_model(&json!({"model": {"id": "auto", "provider": ""}})), None);
+    }
 
     /// pi closes the reader's own Stop as `error` with a sentence. Inside the
     /// stop window that is an abort, which the transcript draws nothing for;

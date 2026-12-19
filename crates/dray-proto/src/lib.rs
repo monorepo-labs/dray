@@ -1085,7 +1085,8 @@ pub struct SessionRef {
 
 /// Settle or unsettle, the sidebar's own button. Settling is refused while a
 /// turn runs; `delete_worktree` takes the tree too, whatever it holds — the
-/// caller has asked first, since nothing on this side can.
+/// caller has asked first, since nothing on this side can. A session with no
+/// tree of its own settles all the same, the answer's `note` saying so.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettleSession {
@@ -1762,8 +1763,14 @@ pub enum Response {
     Model { session: SessionSummary, model: String, effort: Option<String>, changed: bool },
     /// The session's live links after the change, whichever verb asked.
     Shared { shares: Vec<SharedPort> },
-    /// The session a verb acted on, as it stands after.
-    Session { session: SessionSummary },
+    /// The session a verb acted on, as it stands after. `note` is a line for
+    /// the caller about what the verb skipped, like a settle's
+    /// `--delete-worktree` on a session with no tree to delete.
+    Session {
+        session: SessionSummary,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     /// The server a verb acted on, as it stands after — or as it stood, for
     /// one taken off the list.
     Server { server: ServerSummary },
@@ -1839,6 +1846,11 @@ pub struct SessionSummary {
     pub project_path: String,
     pub branch: Option<String>,
     pub worktree_name: Option<String>,
+    /// Runs in a worktree of its own, still on disk: what `settle
+    /// --delete-worktree` would delete. `None` from a server that predates it,
+    /// which is "unknown", never "no".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_worktree: Option<bool>,
     /// `idle`, `in_progress` or `completed`, as the app's own index spells them.
     pub status: String,
     pub modified: String,
@@ -2154,6 +2166,21 @@ mod tests {
         assert!(!is_scratch_path("/Users/me/code/2026-12-07-notes-a1b2c3"));
         assert!(!is_scratch_path("/Users/me/.dray/scratch/2026-12-07-notes-a1b2cz"));
         assert!(!is_scratch_path("/Users/me/.dray/scratch/2026-12-07-notes-a1b2c3/sub"));
+    }
+
+    /// A settle's note and a row's `ownWorktree` are both new: an older
+    /// server's answer, holding neither, still parses, and reads "unknown".
+    #[test]
+    fn a_session_answer_without_note_or_own_worktree_parses() {
+        let old = r#"{"status":"session","session":{"sessionId":"s","title":"t","cwd":"/p","projectPath":"/p",
+            "branch":null,"worktreeName":null,"status":"idle","modified":"m"}}"#;
+        let Response::Session { session, note } = serde_json::from_str(old).unwrap() else { panic!() };
+        assert_eq!((session.own_worktree, note), (None, None));
+
+        let new = Response::Session { session: SessionSummary { own_worktree: Some(false), ..session }, note: None };
+        let wire = serde_json::to_value(&new).unwrap();
+        assert_eq!(wire["session"]["ownWorktree"], false);
+        assert!(wire.get("note").is_none());
     }
 
     #[test]

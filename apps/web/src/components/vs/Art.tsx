@@ -1,6 +1,6 @@
 import { BOT_BUBBLE, Merge, Messaged, Sent, Waiting } from "@/components/home/Bots";
 import { MachinesCrop } from "@/components/home/Everywhere";
-import { AGENTS } from "@/components/home/Subscriptions";
+import { AGENTS } from "@/components/home/agents";
 import type { Art } from "@/lib/vs";
 
 /// A "Where Dray is different" card's drawing, each one borrowed from the

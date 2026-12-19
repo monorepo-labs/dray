@@ -396,7 +396,11 @@ as the task and have a chat already.
 unpushed work included, and nothing asks. Before passing it, check the tree
 yourself — `git -C <cwd> status --short` and `git -C <cwd> log @{u}..` or
 against `origin/<default>` — and ask the user, naming what would be lost. A
-session started with `--no-worktree` has none, and refuses the flag.
+session with no worktree of its own (started with `--no-worktree` or
+`--no-project`, or a sandbox task working in its machine's checkout) settles
+all the same, with a note that there was nothing to delete; a sandbox task's
+machine goes once its tasks settle. `ownWorktree` in `dray session ls --json`
+says whether a session has one.
 
 ## Handing a pull request to the user
 
@@ -776,6 +780,11 @@ to. Something you started and come back to is busy now, so name its tab:
 `run` waits 30s at most (`--timeout`), and one still going says which tab to
 `read --tab` again. Run your own commands in your own shell: the terminal is
 for when the user asks you to work in it, or to read what they ran there.
+
+A tab the user opened in your chat on another machine is listed with that
+machine's name, "Terminal on mac", and every verb takes it by that name, no
+`--machine` needed: `dray terminal press ctrl-c --tab "Terminal on mac"`.
+Without `--tab` a verb stays on your own machine.
 
 ## Sharing a dev server
 
