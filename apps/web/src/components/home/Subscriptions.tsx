@@ -123,6 +123,10 @@ const MARK = 40;
 const RY = 185;
 // The server's guess at the wall's half-width; the first frame measures the real one.
 const RX_AT_REST = 552;
+// The 960 wall's own radius, and the least the globe takes: squeezed onto a
+// phone, a row's marks pile into each other, where cut by the wall's edge they
+// read as more than fits.
+const RX_MIN = 456;
 
 type Turn = { yaw: number; pitch: number };
 
@@ -146,20 +150,21 @@ function place(s: (typeof SPOTS)[number], turn: Turn, rx: number, ry: number): C
 
 /// Turns the globe toward the pointer while it is over the wall, easing back
 /// to face front when it leaves. Writes straight to the marks, never React,
-/// and redraws when the wall's width changes.
+/// and redraws when the wall's width changes. Under reduced motion it still
+/// measures the wall, or the rest guess clips a narrow one, but never turns.
 function useGlobe(still: boolean) {
   const wall = useRef<HTMLDivElement>(null);
   const marks = useRef<(HTMLSpanElement | null)[]>([]);
   useEffect(() => {
     const el = wall.current;
-    if (!el || still) return;
+    if (!el) return;
     const now: Turn = { yaw: 0, pitch: TILT };
     const goal: Turn = { yaw: 0, pitch: TILT };
     let frame = 0;
     const draw = () => {
       now.yaw += (goal.yaw - now.yaw) * 0.12;
       now.pitch += (goal.pitch - now.pitch) * 0.12;
-      const rx = el.clientWidth / 2 - 24;
+      const rx = Math.max(el.clientWidth / 2 - 24, RX_MIN);
       SPOTS.forEach((s, i) => Object.assign(marks.current[i]?.style ?? {}, place(s, now, rx, RY)));
       const done = Math.abs(goal.yaw - now.yaw) < 1e-3 && Math.abs(goal.pitch - now.pitch) < 1e-3;
       frame = done ? 0 : requestAnimationFrame(draw);
@@ -176,11 +181,13 @@ function useGlobe(still: boolean) {
       aim(-px * MAX_YAW, TILT + py * MAX_PITCH);
     };
     const leave = () => aim(0, TILT);
+    // Fires once on observe too, which is the first measured draw.
     const resize = new ResizeObserver(() => aim(goal.yaw, goal.pitch));
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerleave", leave);
     resize.observe(el);
-    aim(0, TILT);
+    if (!still) {
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerleave", leave);
+    }
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();

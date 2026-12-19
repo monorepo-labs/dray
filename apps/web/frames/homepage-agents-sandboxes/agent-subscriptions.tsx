@@ -59,7 +59,9 @@ const ACP = [
   "glm-acp-agent", "goose", "harn", "junie", "kilo", "kimchi", "kimi-code", "kiro", "minimax-code", "minion-code",
   "mistral-vibe", "muse-code", "nova", "poolside", "qoder", "qwen-code", "sigit", "stakpak", "vtcode",
 ];
-const REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest";
+// The homepage's own copies: the registry CDN sends no CORS header, which a
+// cross-origin mask image needs in Firefox.
+const REGISTRY = "/acp";
 
 function AcpMark({ id }: { id: string }) {
   const mask = `url("${REGISTRY}/${id}.svg") center / contain no-repeat`;
