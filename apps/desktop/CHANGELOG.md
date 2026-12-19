@@ -34,6 +34,61 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.51.0 · 2026-12-19 · notify
+
+### New
+
+- **Import your existing sessions into Dray.** Import sessions from Claude
+  Code, Codex, pi, omp, OpenCode, Grok and fx, and carry on any of them
+  here.
+  ![Claude Code, Codex, pi, omp, OpenCode, Grok and fx, flowing into Dray](changelog/import-sessions.png)
+  <!-- highlight: desktop · action: Open Import settings → settings/import -->
+- **Keep your API keys in an encrypted vault.** Save the keys your agents
+  ask for, encrypted on the machine you pick, and use them from your
+  others.
+  ![OPENAI_API_KEY, its value hidden as dots, a blue lock beside it](changelog/vault-key.png)
+  <!-- highlight: desktop · action: Open Vault settings → settings/secrets -->
+- **omp is built in.** Pick it like any agent, with its models, plans and
+  questions. No command to add.
+  ![omp's logo, a π in its pink-to-cyan gradient](changelog/omp-logo.png)
+  <!-- highlight: desktop · action: Open Agents settings → settings/accounts -->
+
+### Improved
+
+- Imported sessions resume in their own agent with their old context,
+  model and effort. Import works from one machine onto another, and
+  onboarding offers it once.
+- A server's vault locks after a restart. The secret card asks for the
+  passphrase right there. Settings › Vault shows a card per machine, with
+  Lock, Change passphrase and Reset vault.
+- Save to Vault names the machine it saves to. A bot's task can save to
+  its own machine or the bot's.
+- omp signs in and runs on Boat sandboxes and Dray Cloud, and its
+  subagents show in the subagent panel with Stop.
+- The new tab's Terminal card has a menu: open a terminal in the task,
+  in any task tab open in a bot's row, or on any other connected machine.
+- When a bot answers another bot's question, its chat marks the answer
+  "Replied to" with that bot's name. On iPhone and Android too.
+- `dray session new --machine boat --project owner/repo` starts a task on
+  a sandbox with no checkout on your machine.
+
+### Fixed
+
+- Dray no longer spikes the CPU while it retries machines that are
+  stopped or gone.
+- Bot onboarding no longer freezes when What's New opens under it after
+  an update.
+- A draft's autosave is no longer lost to a reload.
+- Queued messages no longer show stale or swapped.
+- Permission cards are no longer dropped, or brought back after you
+  answered them.
+- The Changes panel no longer misses a turn's last write.
+- A hung `gh` no longer freezes the sidebar's PR marks until restart.
+- `dray login` during a browser sign-in no longer leaves a second server
+  row.
+- A run of calls to one MCP tool reads "MCP Computer Click", not the
+  tool's raw name.
+
 ## 0.50.0 · 2026-12-18 · notify
 
 ### New
