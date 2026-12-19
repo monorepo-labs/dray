@@ -12,6 +12,12 @@ final class ServerDedupeTests: XCTestCase {
     override func setUp() async throws {
         held = UserDefaults.standard.data(forKey: "servers")
         heldIdentities = UserDefaults.standard.data(forKey: "sharedIdentities")
+        // Every fold here matches on the token in the Keychain, which an unsigned build
+        // (CODE_SIGNING_ALLOWED=NO) cannot write: say so once rather than as a dozen missed folds.
+        let probe = "dedupe-probe-\(UUID().uuidString)"
+        Keychain.set("x", for: probe)
+        defer { Keychain.delete(probe) }
+        _ = try XCTUnwrap(Keychain.get(probe), "The Keychain refused a write: run DrayTests from a signed build, without CODE_SIGNING_ALLOWED=NO")
     }
 
     override func tearDown() async throws {

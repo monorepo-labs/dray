@@ -253,6 +253,10 @@ xcodebuild test -destination "id=$udid" …                             # or a t
 apps/ios/scripts/base-sim.sh clean                                   # deletes every clone, never the base
 ```
 
+**Tests run from a signed build, never `CODE_SIGNING_ALLOWED=NO`.** An unsigned
+simulator app cannot write the Keychain, so a paired server "refused the token"
+and `ServerDedupeTests` stops at its Keychain check.
+
 **A test opts into the paired server by leaving out `-servers ""`.** Most
 `DrayUITests` launch with `app.launchArguments = ["-servers", ""]`, which hides
 saved servers so a run starts empty; that test then pairs by hand as before,
