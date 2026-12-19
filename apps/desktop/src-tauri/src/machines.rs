@@ -367,6 +367,8 @@ impl Welcome {
 /// root added to the keychain later needs a relaunch.
 pub fn tls() -> Option<tokio_tungstenite::Connector> {
     static CONFIG: LazyLock<std::sync::Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+        // `main` installs it first, but a test reaching a `ws://` socket does not.
+        crate::install_tls();
         let mut roots = rustls::RootCertStore::empty();
         let found = rustls_native_certs::load_native_certs();
         if !found.errors.is_empty() {
@@ -977,7 +979,6 @@ mod tests {
 
     #[test]
     fn tls_reads_the_system_roots_once() {
-        crate::install_tls();
         let config = || match tls() {
             Some(tokio_tungstenite::Connector::Rustls(config)) => config,
             _ => panic!("no rustls connector"),
