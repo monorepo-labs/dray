@@ -6,7 +6,7 @@ import {
 import { Folder, Plus, Server, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 
-import AgentBeam from "@/components/browser/AgentBeam";
+import { DrivenBeam } from "@/components/browser/AgentBeam";
 import BotAvatar from "@/components/BotAvatar";
 import MachineMark from "@/components/MachineMark";
 import Favicon, { hostOf } from "@/components/browser/Favicon";
@@ -444,7 +444,7 @@ export default function ViewTabs({
       icon: <Favicon tab={page} />,
       label: pageLabel(page, browserId),
       active: own === "browser" && page.active && !pending,
-      overlay: <AgentBeam tab={page.id} top />,
+      overlay: <DrivenBeam tab={page.id} top />,
       fill: pageColour(page, browserId) ?? undefined,
       locked: page.id === recorded,
       pick: () => {

@@ -1133,6 +1133,8 @@
   --animate-shimmer: shimmer 2s linear infinite;
   /* A recording light: fades out and back rather than pinging outwards. */
   --animate-rec-blink: rec-blink 1.2s ease-in-out infinite alternate;
+  /* Dictation's light: breathes rather than blinks, beside a running timer. */
+  --animate-rec-pulse: rec-pulse 1.4s ease-in-out infinite;
   --animate-talk: talk 1.6s ease-in-out infinite;
   /* Subtasks working: the asterisk turned a sixth at a time, so its lit arm
      steps round like a spinner. Transform alone, off the main thread. */
@@ -1201,6 +1203,16 @@
     64% { transform: scale(1.08); }
     80% { transform: scale(1.02); }
     90% { transform: scale(1.09); }
+  }
+
+  @keyframes rec-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.3;
+    }
   }
 
   @keyframes rec-blink {
