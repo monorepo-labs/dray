@@ -93,7 +93,9 @@ export default function SecretRequest({
   // Saved on other machines the app reaches, sealed there to the machine
   // that asked — a relayed task's own machine. The asked name saved nowhere
   // here but on one of them is offered first; only an open vault can seal.
-  const others = useSavedElsewhere(server);
+  // A card offering the task machine's own copy lists that machine as its
+  // own, so the bot's machine is one more to seal from.
+  const others = useSavedElsewhere(server, !!task?.savedThere);
   const offered = closest ? null : (others.find((o) => o.name === name && !o.locked) ?? null);
   // A vault reset here leaves nothing of this machine's to pick.
   const [wasReset, setWasReset] = useState(false);
@@ -155,6 +157,10 @@ export default function SecretRequest({
   useEffect(() => {
     if (autoFocus && pasting && !fromElsewhere) inputRef.current?.focus({ preventScroll: true });
   }, [autoFocus, pasting, fromElsewhere]);
+  // Leaving the paste unmounts the field and its text: Share mustn't read it as filled.
+  useEffect(() => {
+    if (!pasting) setFilled(false);
+  }, [pasting]);
 
   const send = async (answer: Answer) => {
     const value = answer === "paste" ? inputRef.current?.value.trim() ?? "" : null;

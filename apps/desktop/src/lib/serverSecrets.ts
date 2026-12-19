@@ -55,14 +55,15 @@ function listenOnce() {
 export type SavedElsewhere = { name: string; server: ServerId; locked: boolean };
 
 /// Every other connected machine the card's machine `here` can take a value
-/// from, with each one's saved names, read on first use.
-function useOthers(here: ServerId): { machines: ServerId[]; known: ReadonlyMap<ServerId, string[]>; locked: (s: ServerId) => boolean } {
+/// from, with each one's saved names, read on first use. `withHere` counts
+/// `here` among them, for a card whose own names are another machine's.
+function useOthers(here: ServerId, withHere = false): { machines: ServerId[]; known: ReadonlyMap<ServerId, string[]>; locked: (s: ServerId) => boolean } {
   listenOnce();
   // A card's machine from before the vault mints no key to seal to.
   const takes = useVault(here) != null;
   const servers = useServers();
   const machines: ServerId[] = takes
-    ? [LOCAL, ...servers.filter((s) => !s.cloud && s.status === "connected").map((s) => s.id)].filter((s) => s !== here)
+    ? [LOCAL, ...servers.filter((s) => !s.cloud && s.status === "connected").map((s) => s.id)].filter((s) => withHere || s !== here)
     : [];
   const key = machines.join(",");
   useEffect(() => {
@@ -86,9 +87,11 @@ export function useHolders(here: ServerId): (name: string) => ServerId[] {
 }
 
 /// Every name saved on another machine the card can take one from, machine
-/// by machine in the order Use from offers them.
-export function useSavedElsewhere(here: ServerId): SavedElsewhere[] {
-  const { machines, known, locked } = useOthers(here);
+/// by machine in the order Use from offers them. `withHere` lists `here`'s
+/// too: a bot's card offering its task machine's copy draws that machine's
+/// names as the card's own, so the bot's machine is one more to seal from.
+export function useSavedElsewhere(here: ServerId, withHere = false): SavedElsewhere[] {
+  const { machines, known, locked } = useOthers(here, withHere);
   return machines.flatMap((server) => (known.get(server) ?? []).map((name) => ({ name, server, locked: locked(server) })));
 }
 

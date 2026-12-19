@@ -46,6 +46,7 @@ export default function VaultMenu({
   const [query, setQuery] = useState("");
   const [inSearch, setInSearch] = useState(false);
   const picked = useRef(false);
+  const contentRef = useRef<HTMLDivElement>(null);
   const shown = new Set(matchSecrets([...new Set(rows.map((r) => r.name))], query));
   const { likely, rest } = splitLikely(
     asked,
@@ -100,6 +101,7 @@ export default function VaultMenu({
         align={align}
         alignOffset={alignOffset}
         sideOffset={sideOffset}
+        ref={contentRef}
         className="w-80 max-h-[min(26rem,var(--radix-dropdown-menu-content-available-height))]"
         // A pick swaps the card's controls, the trigger among them: the card
         // puts the caret on what it now sends.
@@ -133,7 +135,15 @@ export default function VaultMenu({
                 }
                 return;
               }
-              if (e.key !== "ArrowDown" && e.key !== "Escape") e.stopPropagation();
+              // Radix moves into its items only from the content itself, never
+              // from a field inside it, so the search hands focus over.
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                e.stopPropagation();
+                contentRef.current?.querySelector<HTMLElement>("[role=menuitem]:not([data-disabled])")?.focus();
+                return;
+              }
+              if (e.key !== "Escape") e.stopPropagation();
             }}
           />
         </label>
