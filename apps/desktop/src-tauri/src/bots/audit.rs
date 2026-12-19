@@ -8,7 +8,8 @@
 //! turn. The bot's reply draws, unlike a review's: it says in one line what it
 //! fixed, or asks the user about a change to what they asked for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -50,6 +51,17 @@ struct Seen {
     #[serde(default)]
     quiet: u32,
 }
+
+/// What an audit in flight showed its bot, by bot id: the routines it named,
+/// by the fingerprint they were sent with, and every routine the bot had then.
+/// In memory: an audit cut off by a restart saves nothing and is asked again.
+#[derive(Debug, Default)]
+struct Sent {
+    named: HashMap<String, String>,
+    existed: HashSet<String>,
+}
+
+static SENT: LazyLock<std::sync::Mutex<HashMap<String, Sent>>> = LazyLock::new(Default::default);
 
 /// `routine-audits.json` is rewritten whole, by the pass and an audit's end.
 static LOCK: Mutex<()> = Mutex::const_new(());
@@ -156,14 +168,18 @@ async fn pass(sink: &Sink) -> Result<()> {
             }
             let names: Vec<&str> = looks.iter().map(|(r, _)| r.name.as_str()).collect();
             let said = format!("looking at {}; {} skipped", names.join(", "), mine.len() - looks.len());
-            owed.push((bot.clone(), prompt(&looks), said));
+            let sent = Sent {
+                named: looks.iter().map(|(r, _)| (r.id.clone(), fingerprint(r))).collect(),
+                existed: mine.iter().map(|r| r.id.clone()).collect(),
+            };
+            owed.push((bot.clone(), prompt(&looks), said, sent));
         }
         owed
     })
     .await?;
 
     let live = crate::serve::live_flags();
-    for (bot, prompt, said) in owed {
+    for (bot, prompt, said, sent) in owed {
         let Some(chat) = super::chat_of(&bot).await else { continue };
         let id = &chat.session_id;
         // Never mid-turn, ahead of a queued message or under a card: the next
@@ -175,7 +191,12 @@ async fn pass(sink: &Sink) -> Result<()> {
         {
             continue;
         }
-        crate::orchestration::send_review(id.clone(), prompt, sink.clone()).await?;
+        // Held before the send, since a quick turn can end before it returns.
+        SENT.lock().unwrap().insert(bot.id.clone(), sent);
+        if let Err(e) = crate::orchestration::send_review(id.clone(), prompt, sink.clone()).await {
+            SENT.lock().unwrap().remove(&bot.id);
+            return Err(e);
+        }
         eprintln!("[routine audit {}] {said}", bot.name);
         edit(|records| {
             if let Some(record) = records.get_mut(&bot.id) {
@@ -187,24 +208,45 @@ async fn pass(sink: &Sink) -> Result<()> {
     Ok(())
 }
 
-/// An audit's turn ended well in the chat at `cwd`: every routine the bot has
-/// now is taken as looked at, its own fixes included, so next week skips them.
+/// An audit's turn ended well in the chat at `cwd`: the routines it named, and
+/// any the bot made during it, are taken as looked at, so next week skips them.
 pub async fn settle(cwd: &str) {
     let Some(bot) = super::bot_at(cwd).await else { return };
+    let Some(sent) = SENT.lock().unwrap().remove(&bot.id) else { return };
     let mine = match crate::routines::list(Some(&bot.id)).await {
         Ok(mine) => mine,
         Err(e) => return eprintln!("[routine audit {}] {e:#}", bot.name),
     };
     let saved = edit(|records| {
         let record = records.entry(bot.id.clone()).or_insert_with(|| Record { at: Utc::now().to_rfc3339(), ..Default::default() });
-        record.routines =
-            mine.iter().map(|r| (r.id.clone(), Seen { fingerprint: fingerprint(r), quiet: r.quiet_runs })).collect();
+        settled(&mut record.routines, &sent, &mine)
     })
     .await;
     match saved {
-        Ok(()) => eprintln!("[routine audit {}] done; {} routines marked looked at", bot.name, mine.len()),
+        Ok(n) => eprintln!("[routine audit {}] done; {n} routines marked looked at", bot.name),
         Err(e) => eprintln!("[routine audit {}] {e:#}", bot.name),
     }
+}
+
+/// Records what an audit looked at, answering how many. A routine it skipped
+/// keeps its old record: taking its quiet streak now would raise the bar it is
+/// judged against each week without the bot ever seeing it. One named and
+/// edited in place during the turn keeps the fingerprint it was sent with, so
+/// an edit nobody showed the bot is looked at next time. One made during the
+/// turn is the bot's own fix, since only `dray bot routine add` makes one.
+fn settled(seen: &mut HashMap<String, Seen>, sent: &Sent, now: &[Routine]) -> usize {
+    seen.retain(|id, _| now.iter().any(|r| &r.id == id));
+    let mut marked = 0;
+    for r in now {
+        let fingerprint = match sent.named.get(&r.id) {
+            Some(as_sent) => as_sent.clone(),
+            None if !sent.existed.contains(&r.id) => fingerprint(r),
+            None => continue,
+        };
+        seen.insert(r.id.clone(), Seen { fingerprint, quiet: r.quiet_runs });
+        marked += 1;
+    }
+    marked
 }
 
 #[cfg(test)]
@@ -266,6 +308,40 @@ mod tests {
         assert!(text.starts_with(AUDIT));
         assert!(text.contains("- \"PR watch\" (id-PR watch), new since your last audit. Every 1h, no check, never run. Its job:\n  > look"));
         assert!(!text.contains("{routines}"));
+    }
+
+    #[test]
+    fn an_audit_marks_only_what_it_showed_and_what_the_bot_made() {
+        let shown = routine("Flag watch", None, 0);
+        let skipped = routine("Digest", Some("gh pr list"), 4);
+        let mut seen = HashMap::from([(skipped.id.clone(), seen(&skipped, 0))]);
+        let sent = Sent {
+            named: HashMap::from([(shown.id.clone(), fingerprint(&shown))]),
+            existed: HashSet::from([shown.id.clone(), skipped.id.clone()]),
+        };
+        // The bot replaced Flag watch with a checked copy; Digest ran on.
+        let made = routine("Flag watch 2", Some("test -f flag"), 0);
+        let mut skipped_now = skipped.clone();
+        skipped_now.quiet_runs = 7;
+        assert_eq!(settled(&mut seen, &sent, &[skipped_now.clone(), made.clone()]), 1);
+        assert_eq!(seen.get(&made.id), Some(&Seen { fingerprint: fingerprint(&made), quiet: 0 }));
+        assert_eq!(seen.get(&skipped.id), Some(&Seen { fingerprint: fingerprint(&skipped), quiet: 0 }), "skipped, untouched");
+        assert!(!seen.contains_key(&shown.id), "removed");
+        assert!(reason(&skipped_now, seen.get(&skipped.id)).is_some(), "its quiet streak still counts from 0");
+    }
+
+    #[test]
+    fn a_shown_routine_edited_mid_audit_is_looked_at_again() {
+        let shown = routine("CI", None, 0);
+        let sent = Sent {
+            named: HashMap::from([(shown.id.clone(), fingerprint(&shown))]),
+            existed: HashSet::from([shown.id.clone()]),
+        };
+        let mut edited = shown.clone();
+        edited.prompt = "something else".into();
+        let mut seen = HashMap::new();
+        settled(&mut seen, &sent, &[edited.clone()]);
+        assert_eq!(reason(&edited, seen.get(&edited.id)).as_deref(), Some("changed since your last audit"));
     }
 
     #[test]
