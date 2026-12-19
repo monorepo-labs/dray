@@ -8,6 +8,7 @@ import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
 import SignInRequest from "@/components/chat/SignInRequest";
+import VaultMenu, { type VaultRow } from "@/components/chat/VaultMenu";
 import { useVaultPick, VaultMachinePicker } from "@/components/chat/VaultMachinePicker";
 import { PassphraseInput } from "@/components/chat/VaultUnlock";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
@@ -30,7 +31,7 @@ import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
 import { passphraseProblem, resetVault, useLockedVaults, useVault } from "@/lib/serverVault";
-import { machineLabel, sealFrom, useHolders } from "@/lib/serverSecrets";
+import { machineLabel, sealFrom, useHolders, useSavedElsewhere } from "@/lib/serverSecrets";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { answerSecretCard } from "@/lib/heldAnswers";
 import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
@@ -78,10 +79,8 @@ export default function SecretRequest({
   // the chat, so a row saying so is noise.
   const asker: Party | null = task ? { id: task.sessionId, title: task.title, machine: task.machine } : null;
   const server = serverOfSession(sessionId);
-  const [pasting, setPasting] = useState(!closest);
-  const [pick, setPick] = useState(closest ?? savedNames[0] ?? name);
-  const [picking, setPicking] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLButtonElement>(null);
   const [filled, setFilled] = useState(false);
   const [keep, setKeep] = useState(true);
   const [auto, setAuto] = useState(false);
@@ -91,16 +90,36 @@ export default function SecretRequest({
   const autoId = useId();
   // Enter and a click can both submit before a render.
   const inFlight = useRef(false);
-  // Not saved here but saved on other machines the app reaches: offered first,
-  // sealed there to the machine that asked — a relayed task's own machine.
-  const holders = useHolders(server)(name);
-  const [source, setSource] = useState<ServerId | null>(null);
-  const lockedVault = useLockedVaults(holders);
-  // Only an open vault can seal: with every holder locked, the card asks for a paste.
-  const unlocked = holders.filter((h) => !lockedVault(h));
-  const elsewhere = closest ? null : (unlocked.find((h) => h === source) ?? unlocked[0] ?? null);
-  const [chosePaste, setChosePaste] = useState(false);
-  const fromElsewhere = elsewhere !== null && !chosePaste;
+  // Saved on other machines the app reaches, sealed there to the machine
+  // that asked — a relayed task's own machine. The asked name saved nowhere
+  // here but on one of them is offered first; only an open vault can seal.
+  // A card offering the task machine's own copy lists that machine as its
+  // own, so the bot's machine is one more to seal from.
+  const others = useSavedElsewhere(server, !!task?.savedThere);
+  const offered = closest ? null : (others.find((o) => o.name === name && !o.locked) ?? null);
+  // A vault reset here leaves nothing of this machine's to pick.
+  const [wasReset, setWasReset] = useState(false);
+  const rows: VaultRow[] = [...(wasReset ? [] : savedNames.map((n) => ({ name: n, server: null }))), ...others];
+  const [chosen, setChosen] = useState<VaultRow | "paste" | null>(null);
+  // Where Paste a new one's back arrow returns to.
+  const [back, setBack] = useState<VaultRow | null>(null);
+  const choice: VaultRow | "paste" =
+    chosen ?? (closest ? { name: closest, server: null } : offered ? { name, server: offered.server } : "paste");
+  const pasting = choice === "paste";
+  const elsewhere = choice !== "paste" && choice.server !== null ? { name: choice.name, server: choice.server } : null;
+  const fromElsewhere = elsewhere !== null;
+  const pick = choice !== "paste" && choice.server === null ? choice.name : (closest ?? name);
+  const toPaste = () => {
+    if (choice !== "paste") setBack(choice);
+    setChosen("paste");
+  };
+  const choose = (row: VaultRow) => {
+    setChosen(row);
+    setBack(null);
+    setWrong(false);
+    setError(null);
+    requestAnimationFrame(() => mainRef.current?.focus());
+  };
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
   const [unlockPass, setUnlockPass] = useState("");
   const [wrong, setWrong] = useState(false);
@@ -138,6 +157,10 @@ export default function SecretRequest({
   useEffect(() => {
     if (autoFocus && pasting && !fromElsewhere) inputRef.current?.focus({ preventScroll: true });
   }, [autoFocus, pasting, fromElsewhere]);
+  // Leaving the paste unmounts the field and its text: Share mustn't read it as filled.
+  useEffect(() => {
+    if (!pasting) setFilled(false);
+  }, [pasting]);
 
   const send = async (answer: Answer) => {
     const value = answer === "paste" ? inputRef.current?.value.trim() ?? "" : null;
@@ -152,7 +175,7 @@ export default function SecretRequest({
       const passphrase =
         answer === "decline" ? null : opens ? unlockPass : needsPassphrase ? newPass.passphrase : null;
       if (answer === "elsewhere" && elsewhere) {
-        const sealed = await sealFrom(sessionId, requestId, name, elsewhere);
+        const sealed = await sealFrom(sessionId, requestId, name, elsewhere.server, elsewhere.name);
         const kept = auto && keepsFromElsewhere;
         const answers = [{ ...sealed, keep: kept, always: kept }];
         await answerSecretCard("answer_secret_requests", { sessionId, answers, passphrase }, card, false);
@@ -174,6 +197,10 @@ export default function SecretRequest({
     } catch (e) {
       // A wrong passphrase reddens its field; the words would only repeat it.
       if (answer !== "decline" && opens && String(e).includes("wrong passphrase")) setWrong(true);
+      // A keeping machine from before sealed under its own name, which the
+      // asking one can't open as the asked name.
+      else if (answer === "elsewhere" && elsewhere && elsewhere.name !== name && String(e).includes("did not open"))
+        setError(`${machineLabel(elsewhere.server)} needs updating to send a secret under another name`);
       else setError(String(e));
       setSending(null);
     } finally {
@@ -192,7 +219,9 @@ export default function SecretRequest({
       setResetting(false);
       setWrong(false);
       setUnlockPass("");
-      setPasting(true);
+      setWasReset(true);
+      setBack(null);
+      setChosen("paste");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -208,6 +237,7 @@ export default function SecretRequest({
   };
 
   const busy = sending !== null;
+  const menu = { asked: name, rows, current: choice === "paste" ? null : choice, onPick: choose, disabled: busy };
   const decline = (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -233,7 +263,7 @@ export default function SecretRequest({
     </ShareButton>
   );
   const autoSwitch = (
-    <label htmlFor={autoId} className="flex items-center gap-2">
+    <label htmlFor={autoId} className="flex shrink-0 items-center gap-2 whitespace-nowrap">
       <Switch id={autoId} checked={auto} onCheckedChange={setAuto} disabled={busy} />
       Let agents use it without asking you
     </label>
@@ -311,47 +341,55 @@ export default function SecretRequest({
               />
               <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={busy || !unlockPass}>
                 <LockOpenIcon className="size-4" aria-hidden />
-                {sending === "saved" ? "Unlocking…" : "Unlock"}
+                {sending === "saved" ? "Unlocking…" : "Unlock and share"}
               </Button>
             </div>
-          ) : fromElsewhere && elsewhere ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <div className="flex min-w-0">
+          ) : null}
+          {resetting || locked ? null : fromElsewhere && elsewhere ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 gap-0.5">
                 <Button
+                  ref={mainRef}
                   type="submit"
                   autoFocus={autoFocus}
                   disabled={busy || !passReady}
                   size="sm"
-                  className={cn("h-8 min-w-0", holders.length > 1 && "rounded-r-none")}
+                  className={cn("h-8 min-w-0 shrink", rows.length > 1 && "rounded-r-none")}
                 >
-                  <MachineIcon server={elsewhere} className="size-4" />
+                  <MachineIcon server={elsewhere.server} className="size-4" />
                   <span className="truncate">
-                    {sending === "elsewhere" ? "Sending…" : `Use from ${machineLabel(elsewhere)}`}
+                    {sending === "elsewhere"
+                      ? "Sending…"
+                      : elsewhere.name === name
+                        ? `Use from ${machineLabel(elsewhere.server)}`
+                        : `Use ${elsewhere.name} from ${machineLabel(elsewhere.server)}`}
                   </span>
                 </Button>
-                {holders.length > 1 && (
-                  <HolderMenu holders={holders} current={elsewhere} onPick={setSource} disabled={busy} />
-                )}
+                {rows.length > 1 && <PickAnother {...menu} />}
               </div>
-              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={() => setChosePaste(true)}>
+              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={toPaste}>
                 Paste a new one
               </Button>
             </div>
           ) : pasting ? (
             <div className="flex min-w-0 items-center gap-2">
-              {(closest || elsewhere) && (
+              {back && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label={elsewhere ? `Use from ${machineLabel(elsewhere)}` : "Use saved"}
+                  aria-label={back.server !== null ? `Use from ${machineLabel(back.server)}` : "Use saved"}
                   className="-ml-2 shrink-0 text-muted-foreground"
                   disabled={busy}
-                  onClick={() => (elsewhere ? setChosePaste(false) : setPasting(false))}
+                  onClick={() => {
+                    setChosen(back);
+                    setBack(null);
+                  }}
                 >
                   <ArrowLeft />
                 </Button>
               )}
+              <div className="relative min-w-0 flex-1">
               <Input
                 ref={inputRef}
                 // Masked text rather than a password field, so no password manager
@@ -359,8 +397,11 @@ export default function SecretRequest({
                 type={MASKED_INPUT_TYPE}
                 name={`dray-secret-${requestId}`}
                 aria-label={label ?? name}
-                placeholder="Paste the value"
-                className="h-8 rounded-lg px-2.5 text-sm leading-[18px] [-webkit-text-security:disc] md:text-sm"
+                placeholder={rows.length > 0 ? "Paste the value, or pick a saved one" : "Paste the value"}
+                className={cn(
+                  "h-8 rounded-lg px-2.5 text-sm leading-[18px] [-webkit-text-security:disc] md:text-sm",
+                  rows.length > 0 && "pr-9",
+                )}
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="off"
@@ -373,35 +414,44 @@ export default function SecretRequest({
                 aria-invalid={error !== null || undefined}
                 onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
               />
+              {rows.length > 0 && (
+                <span className="absolute top-1/2 right-1 flex -translate-y-1/2">
+                  {/* Dropped from the field: its right edge, just under it. */}
+                  <VaultMenu {...menu} align="end" alignOffset={-4} sideOffset={9}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      aria-label="Use a saved secret"
+                      disabled={busy}
+                      className="h-6 gap-1 rounded-md px-1.5 text-muted-foreground data-[state=open]:bg-accent data-[state=open]:text-accent-foreground"
+                    >
+                      <KeyIcon className="size-3.5" aria-hidden />
+                      <ChevronDown className="size-3" aria-hidden />
+                    </Button>
+                  </VaultMenu>
+                </span>
+              )}
+              </div>
               {!needsPassphrase && !saveLocked && share}
             </div>
           ) : (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <div className="flex min-w-0 gap-0.5">
                 <Button
+                  ref={mainRef}
                   type="submit"
                   autoFocus={autoFocus}
                   disabled={busy || !passReady}
                   size="sm"
-                  className={cn("h-8 min-w-0", savedNames.length > 1 && "rounded-r-none")}
+                  className={cn("h-8 min-w-0 shrink", rows.length > 1 && "rounded-r-none")}
                 >
                   <KeyIcon className="size-4" />
                   <span className="truncate">Use saved {pick}</span>
                 </Button>
-                {savedNames.length > 1 && (
-                  <Button
-                    type="button"
-                    aria-label="Pick another saved secret"
-                    disabled={busy}
-                    size="icon-sm"
-                    className="size-8 rounded-l-none"
-                    onClick={() => setPicking(true)}
-                  >
-                    <ChevronDown />
-                  </Button>
-                )}
+                {rows.length > 1 && <PickAnother {...menu} />}
               </div>
-              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={() => setPasting(true)}>
+              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-sm" disabled={busy} onClick={toPaste}>
                 Paste a new one
               </Button>
             </div>
@@ -414,13 +464,13 @@ export default function SecretRequest({
               {autoSwitch}
               {wrong && resettable
                 ? textButton("Forgot passphrase", () => setResetting(true))
-                : textButton("Paste a new one", () => setPasting(true))}
+                : textButton("Paste a new one", toPaste)}
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-x-5 text-sm leading-5 text-muted-foreground">
               {pasting && !fromElsewhere && (
                 <div className="flex min-w-0 items-center gap-2">
-                  <label htmlFor={keepId} className="flex shrink-0 items-center gap-2">
+                  <label htmlFor={keepId} className="flex shrink-0 items-center gap-2 whitespace-nowrap">
                     <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
                     Save to Vault
                   </label>
@@ -468,17 +518,18 @@ export default function SecretRequest({
         </div>
       </form>
       <p className="px-[15px] text-ui text-muted-foreground">{life}</p>
-      {picking && (
-        <SecretPicker
-          names={savedNames}
-          pick={pick}
-          asked={name}
-          machine={machineOf(sessionId)}
-          onPick={setPick}
-          onClose={() => setPicking(false)}
-        />
-      )}
     </div>
+  );
+}
+
+/// The split button's ⌄: the vault menu, from under it and over the card.
+function PickAnother(props: Omit<ComponentProps<typeof VaultMenu>, "children">) {
+  return (
+    <VaultMenu {...props} align="end">
+      <Button type="button" aria-label="Pick another saved secret" disabled={props.disabled} size="icon-sm" className="size-8 rounded-l-none">
+        <ChevronDown />
+      </Button>
+    </VaultMenu>
   );
 }
 
@@ -517,42 +568,7 @@ function Reason({ reason, url }: { reason: string; url?: string }) {
   );
 }
 
-/// Use from's other machines, each with its lock: a locked one can't seal.
-function HolderMenu({
-  holders,
-  current,
-  onPick,
-  disabled,
-}: {
-  holders: ServerId[];
-  current: ServerId;
-  onPick: (server: ServerId) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          aria-label="Use from another machine"
-          disabled={disabled}
-          size="icon-sm"
-          className="size-8 rounded-l-none border-l border-l-primary-foreground/20"
-        >
-          <ChevronDown />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-56">
-        <DropdownMenuRadioGroup value={current} onValueChange={(v) => onPick(v as ServerId)}>
-          {holders.map((h) => (
-            <HolderItem key={h} server={h} />
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
+/// A machine in Use from's menu, with its lock: a locked one can't seal.
 function HolderItem({ server }: { server: ServerId }) {
   const locked = useVault(server)?.state === "locked";
   return (
