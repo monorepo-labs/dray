@@ -56,6 +56,8 @@ pub struct TurnNotes {
     review: bool,
     /// That review asked for the instructions to be tidied.
     tidying: bool,
+    /// A weekly routine audit is among the turn's prompts.
+    audit: bool,
     /// Anything not Dray's is too: the reader, a task or another bot. Kept
     /// apart from `review` so arrival order cannot hide it: a review queued
     /// behind the reader's message joins that same turn.
@@ -72,6 +74,11 @@ impl TurnNotes {
     /// A review asked for a tidy, which may change and remove rules.
     pub fn tidying(&self) -> bool {
         self.tidying
+    }
+
+    /// A routine audit was in the turn, whose end marks the routines looked at.
+    pub fn auditing(&self) -> bool {
+        self.audit
     }
 }
 
@@ -91,6 +98,7 @@ pub fn note_prompt(session_id: &str, prompt: &str, from: Option<&MessageSender>,
     if dray {
         notes.review |= prompt.starts_with(REVIEW);
         notes.tidying |= prompt.starts_with(REVIEW) && prompt.contains(TIDY_ASK);
+        notes.audit |= prompt.starts_with(super::audit::AUDIT);
         return;
     }
     notes.joined = true;
