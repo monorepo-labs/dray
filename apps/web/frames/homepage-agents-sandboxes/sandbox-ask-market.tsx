@@ -113,7 +113,7 @@ function Tile({ children, kind = "builtin", className = "" }: { children: ReactN
 
 const CAPTION = "font-mono text-[11px] tracking-[0.06em] uppercase text-[#7C7C7C]";
 
-export const frame = { id: "nreso", title: "Any sandbox · Ask Dray · Halves · marketplace", width: 1440, of: "frame:homepage-agents-sandboxes/sandbox-ask", status: "final" };
+export const frame = { id: "nreso", title: "Any sandbox · Ask Dray · Halves · marketplace", width: 1440, of: "frame:homepage-agents-sandboxes/sandbox-ask" };
 
 // The homepage's own grid, card and type classes, copied from home/Section;
 // the chat's bubble shapes from home/Bots, set larger.
