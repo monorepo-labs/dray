@@ -8,9 +8,10 @@ import SandboxIcon from "@/components/SandboxIcon";
 import Spinner from "@/components/ui/spinner";
 import { PROVIDERS, providerLabel, type SandboxProvider } from "@/lib/byoBoat";
 import { TERMINAL_FONT } from "@/lib/terminalEngine";
-import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
+import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, KeyIcon, LaptopIcon, VaultIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import type { Harness } from "@/types/events";
+import type { BuiltinHarness } from "@/lib/acpAgents";
 import BotAvatar from "@/components/BotAvatar";
 import BotFace from "@/components/BotFace";
 import BotFacesArt from "@/components/BotFacesArt";
@@ -54,6 +55,7 @@ function Frame({
   ground,
   card,
   bleed,
+  pad,
   children,
 }: {
   zoom?: number;
@@ -65,8 +67,19 @@ function Frame({
   card?: boolean;
   /// As `card`, the take drawing its own edges.
   bleed?: boolean;
+  /// As `card`, with the same 24px on top too, so the picture's padding is
+  /// equal on every side by itself. The take is laid out at 352×183.
+  pad?: boolean;
   children: ReactNode;
 }) {
+  if (pad)
+    return (
+      <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-white">
+        <div style={{ zoom: (400 * zoom) / 552 }} className="h-[310.5px] w-[552px] bg-white p-6 antialiased">
+          <div style={{ zoom: 504 / 352 }}>{children}</div>
+        </div>
+      </div>
+    );
   if (card || bleed)
     return (
       <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-white">
@@ -1637,10 +1650,85 @@ function MachinePick() {
   );
 }
 
+/// The next release's takes, in the 0.47 look with equal padding all round
+/// (`pad`): what a `pad` frame leaves inside its edges at 352px wide.
+const PAD_BOX = "h-[183px] w-[352px]";
+
+const RIGHT_ARROW = (
+  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden className="shrink-0 text-[#A1A1AA]">
+    <path d="M4 12h14M12 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" />
+  </svg>
+);
+
+/// Session import: the seven agents Dray imports from as a list, flowing into
+/// Dray in blue.
+function ImportSessions() {
+  const { card, ink, dim } = INK;
+  const agents: BuiltinHarness[] = ["claude_code", "codex", "pi", "omp", "opencode", "grok", "fx"];
+  return (
+    <div aria-hidden className={cn("flex items-center gap-3", PAD_BOX)}>
+      <div className="flex h-full min-w-0 flex-1 flex-col gap-[2px]">
+        {agents.map((h) => (
+          <span key={h} className={cn("flex flex-1 items-center gap-3 px-3", card, ink)}>
+            <Mark harness={h} className={cn("size-3.5", dim)} />
+            <span className="text-[16px] leading-5" style={HEAD}>
+              {AGENT_LABELS[h]}
+            </span>
+          </span>
+        ))}
+      </div>
+      {RIGHT_ARROW}
+      <span className="flex h-full w-[120px] shrink-0 flex-col justify-between p-3 text-white" style={BLUE_FILL}>
+        <ChatIcon className="size-5" />
+        <span className="text-[28px] leading-8" style={HEAD}>
+          Dray
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/// The vault: one saved key, its name in Inter Light over its value hidden
+/// as dots, a blue lock in the corner.
+function VaultKey() {
+  const { card, ink, dim } = INK;
+  return (
+    <div aria-hidden className={cn("relative flex flex-col justify-center gap-6 px-6", PAD_BOX, card, ink)}>
+      <span className="absolute top-0 right-0 flex size-14 items-center justify-center text-white" style={BLUE_FILL}>
+        <VaultIcon className="size-6" />
+      </span>
+      <span className="flex items-center gap-3">
+        <KeyIcon className={cn("size-5 shrink-0", dim)} />
+        <span className="text-[26px] leading-8" style={HEAD}>
+          OPENAI_API_KEY
+        </span>
+      </span>
+      <span className="flex gap-2.5 pl-8">
+        {Array.from({ length: 14 }, (_, i) => (
+          <span key={i} className="block size-3 rounded-full bg-[#0A0A0A]" />
+        ))}
+      </span>
+    </div>
+  );
+}
+
+/// omp's brand mark alone: `PiMark` from omp.sh's own site, copied whole
+/// into `demo/whats-new/omp-mark.svg`.
+function OmpLogo() {
+  return (
+    <div aria-hidden className={cn("flex items-center justify-center", PAD_BOX)}>
+      <img src="/demo/whats-new/omp-mark.svg" alt="" className="size-40" />
+    </div>
+  );
+}
+
 const ROWS: {
   title: string;
-  takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean }>;
+  takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
+  { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
+  { title: "The vault", takes: { "vault-key": { name: "One key, its value hidden as dots, a blue lock", Art: VaultKey, pad: true } } },
+  { title: "omp built in", takes: { "omp-logo": { name: "omp's brand mark alone, from omp.sh", Art: OmpLogo, pad: true } } },
   { title: "Any ACP agent", takes: { "acp-agents": { name: "Amp, Gemini CLI and goose off the registry; omp, your own command, picked", Art: AcpAgents, card: true } } },
   {
     title: "Sandbox plugins",
@@ -1735,9 +1823,9 @@ function Demo() {
   const one = new URLSearchParams(location.search).get("art");
   const art = ROWS.flatMap((r) => Object.entries(r.takes)).find(([id]) => id === one);
   if (art) {
-    const { Art, ground, card, bleed } = art[1];
+    const { Art, ground, card, bleed, pad } = art[1];
     return (
-      <Frame ground={ground} card={card} bleed={bleed}>
+      <Frame ground={ground} card={card} bleed={bleed} pad={pad}>
         <Art />
       </Frame>
     );
@@ -1748,9 +1836,9 @@ function Demo() {
         <section key={title} className="flex flex-col gap-4">
           <h2 className="text-lg text-white">{title}</h2>
           <div className="flex flex-wrap gap-6">
-            {Object.entries(takes).map(([id, { name, Art, ground, card, bleed }]) => (
+            {Object.entries(takes).map(([id, { name, Art, ground, card, bleed, pad }]) => (
               <figure key={id} className="flex flex-col gap-2">
-                <Frame zoom={1.4} ground={ground} card={card} bleed={bleed}>
+                <Frame zoom={1.4} ground={ground} card={card} bleed={bleed} pad={pad}>
                   <Art />
                 </Frame>
                 <figcaption className="text-ui text-white/60">
