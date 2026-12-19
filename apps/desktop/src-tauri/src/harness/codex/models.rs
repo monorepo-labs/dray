@@ -18,7 +18,8 @@ use crate::models::{codex_models, default_model_for, every_codex_model, Effort, 
 use anyhow::{bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 /// Kept for the life of the process, as the skill list next door is. Codex's
@@ -26,6 +27,10 @@ use std::time::Duration;
 /// neither happens mid-session, and a probe costs a child that starts every MCP
 /// server the reader has configured. `forget` is the cure for the rare case.
 static CACHE: LazyLock<ProbeCache<Vec<Model>>> = LazyLock::new(|| ProbeCache::new(Duration::MAX));
+
+/// Each model's own `defaultReasoningEffort` by `--model` argument, from the
+/// last answered probe. Kept apart from [`Model`], whose default is Dray's.
+static CLI_DEFAULTS: LazyLock<Mutex<HashMap<String, Effort>>> = LazyLock::new(Default::default);
 
 /// How many rows sit at the picker's top level, the rest folding into "More
 /// models".
@@ -150,6 +155,14 @@ pub async fn id_for_arg(alias: &str) -> Option<ModelId> {
         .map(|m| m.id)
 }
 
+/// The level Codex runs this model at when none is asked for: what a rollout
+/// whose turn recorded no `effort` ran at. `None` where Codex could not be
+/// asked.
+pub async fn cli_default_effort(arg: &str) -> Option<Effort> {
+    list().await;
+    CLI_DEFAULTS.lock().ok()?.get(arg).copied()
+}
+
 /// Drops the cached answer, so the next read asks Codex again.
 pub fn forget() {
     CACHE.forget();
@@ -187,6 +200,9 @@ async fn probe() -> Result<Vec<Model>> {
         }
     }
 
+    if let Ok(mut defaults) = CLI_DEFAULTS.lock() {
+        defaults.extend(cli_defaults(&rows));
+    }
     let models = fold(rows);
 
     // An answer this build cannot read is not an empty picker: the caller falls
@@ -212,6 +228,9 @@ struct Row {
     hidden: bool,
     #[serde(default)]
     supported_reasoning_efforts: Vec<Rung>,
+    /// Untyped for [`Rung`]'s reason.
+    #[serde(default)]
+    default_reasoning_effort: Value,
     #[serde(default)]
     input_modalities: Vec<String>,
     /// The speeds this model can be run at above its ordinary one — `["fast"]`
@@ -306,6 +325,13 @@ fn fold(rows: Vec<Row>) -> Vec<Model> {
     }
 
     models
+}
+
+/// Each row's own default level, where it names one Dray can spell.
+fn cli_defaults(rows: &[Row]) -> HashMap<String, Effort> {
+    rows.iter()
+        .filter_map(|row| Some((row.id.clone(), Effort::from_arg(row.default_reasoning_effort.as_str()?)?)))
+        .collect()
 }
 
 /// One page, for a caller that has the whole answer in hand — the tests.
@@ -496,6 +522,16 @@ mod tests {
     }
 
     /// Internal rows are not models anybody picked, and the capture carries two.
+    /// Codex's own default, kept apart from Dray's: Astra runs at Low unasked.
+    #[test]
+    fn each_rows_own_default_is_kept_by_its_argument() {
+        let defaults = cli_defaults(&read_page(&captured()).unwrap().data);
+        assert_eq!(defaults.get("gpt-6-astra"), Some(&Effort::Low));
+        assert_eq!(defaults.get("gpt-5.6-luna"), Some(&Effort::Medium));
+        let astra = read_rows(&captured()).into_iter().find(|m| m.arg == "gpt-6-astra").unwrap();
+        assert_eq!(astra.default_effort, Some(Effort::Medium));
+    }
+
     #[test]
     fn a_hidden_model_is_not_offered() {
         let models = read_rows(&captured());
@@ -709,7 +745,10 @@ mod tests {
 
         let mut rows = first.data;
         rows.extend(second.data);
-        let models = fold(rows);
+        if let Ok(mut defaults) = CLI_DEFAULTS.lock() {
+        defaults.extend(cli_defaults(&rows));
+    }
+    let models = fold(rows);
 
         let tiers: Vec<(&str, bool)> = models
             .iter()

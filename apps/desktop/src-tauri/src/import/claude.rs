@@ -51,9 +51,10 @@ pub(super) fn convert(path: &Path) -> Result<Converted> {
     let mut t = Transcript::default();
     let mut custom_title = None;
     let mut summary = None;
-    // Each main-thread request's model and effort, newest last. Matched to the
-    // model the replies name, so a side request on another model (a title, a
-    // compaction) never sets it.
+    // The level on the newest reply, where the build writes one there.
+    let mut replied_at = None;
+    // Else each request's model and effort, newest last, matched to the model
+    // the replies name, so a side request on another model never sets it.
     let mut requests: Vec<(String, Option<String>)> = Vec::new();
     for line in read_lines(path)? {
         let ts = line.get("timestamp").and_then(Value::as_str).map(str::to_string);
@@ -91,6 +92,12 @@ pub(super) fn convert(path: &Path) -> Result<Converted> {
                 if let Some(model) = line.pointer("/message/model").and_then(Value::as_str) {
                     if !model.starts_with('<') {
                         t.meta().model = Some(model.to_string());
+                        // `effort` is the session's level, `perTurnEffort` the
+                        // one this turn ran at where a keyword raised it.
+                        replied_at = ["effort", "perTurnEffort"]
+                            .iter()
+                            .find_map(|k| line.get(*k).and_then(Value::as_str))
+                            .map(str::to_string);
                     }
                 }
                 let blocks = line.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -121,11 +128,10 @@ pub(super) fn convert(path: &Path) -> Result<Converted> {
     }
     let mut out = t.finish();
     out.title = custom_title.or(summary);
-    out.effort = out
-        .model
-        .as_deref()
-        .and_then(|model| requests.into_iter().rev().find(|(m, _)| m.split('[').next() == Some(model)))
-        .and_then(|(_, effort)| effort);
+    out.effort = replied_at.or_else(|| {
+        let model = out.model.as_deref()?;
+        requests.into_iter().rev().find(|(m, _)| m.split('[').next() == Some(model))?.1
+    });
     Ok(out)
 }
 

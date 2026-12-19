@@ -567,6 +567,12 @@ async fn write_one(
                 Some(id) => id,
                 None => model_for(found.harness, Some(native)),
             };
+            // A turn at Codex's own default records none, and Dray's default
+            // for Codex is its own, so that one is resolved here.
+            let recorded = match recorded {
+                Some(effort) => Some(effort),
+                None => crate::harness::codex::models::cli_default_effort(native).await,
+            };
             let effort = on_ladder(&id, recorded);
             (id, effort, false)
         }

@@ -552,8 +552,9 @@ fn a_claude_session_carries_the_effort_its_main_requests_ran_at() {
     let c = claude::convert(&s.write("c.jsonl", &body)).unwrap();
     assert_eq!(c.effort.as_deref(), Some("low"));
     assert_eq!(on_ladder(&model_for(Harness::ClaudeCode, c.model.as_deref()), Some(Effort::Low)), Some(Effort::Low));
+    // 2.1.339's replies carry the level too, and the fixture logs no requests.
     let plain = claude::convert(&s.write("d.jsonl", CLAUDE)).unwrap();
-    assert_eq!(plain.effort, None, "a build that logs no requests records none");
+    assert_eq!(plain.effort.as_deref(), Some("low"));
 }
 
 #[test]
