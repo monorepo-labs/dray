@@ -296,9 +296,9 @@ struct Proof<'a> {
     name: String,
 }
 
-/// What a report can name that the chat draws: a recording, and a picture
-/// either as a bare screenshot path or a markdown image.
-const PROOF_EXTS: [&str; 6] = [".mp4", ".png", ".jpg", ".jpeg", ".gif", ".webp"];
+/// What a report can name that the chat draws: a video, and a picture either
+/// as a bare path, an `@` mention or a markdown image.
+const PROOF_EXTS: [&str; 9] = [".mp4", ".m4v", ".mov", ".webm", ".png", ".jpg", ".jpeg", ".gif", ".webp"];
 
 /// The videos and pictures report `id` names by absolute path, anywhere on
 /// the task's machine: a recording, or a screenshot the task saved in its home.
@@ -316,7 +316,7 @@ fn proof_paths<'a>(text: &'a str, id: &str) -> Vec<Proof<'a>> {
         let Some(start) = token.find('/') else { continue };
         // `docs/a.png`, `./a.png` and `~/a.png` lean on a folder only the task
         // knows; `https://…` and `file://…` name no file on its machine.
-        if token[..start].chars().any(|c| !"[]=:*,;".contains(c)) || token[start..].starts_with("//") {
+        if token[..start].chars().any(|c| !"[]=:*,;@".contains(c)) || token[start..].starts_with("//") {
             continue;
         }
         let lower = token.to_ascii_lowercase();
@@ -1317,10 +1317,19 @@ mod tests {
     #[test]
     fn a_report_names_proof_anywhere_on_its_machine() {
         let text = "Recorded /home/user/demo.mp4 and saved ![shot](/home/user/out/Shot.PNG).\n\
-            Also **/tmp/a b.jpeg**? no: /tmp/c.jpeg, [x](/srv/d.webp) and /srv/e.gif;";
+            Also **/tmp/a b.jpeg**? no: /tmp/c.jpeg, [x](/srv/d.webp) and /srv/e.gif;\n\
+            Mentioned @/srv/f.png and @/srv/g.webm.";
         assert_eq!(
             proof_of(text),
-            ["/home/user/demo.mp4", "/home/user/out/Shot.PNG", "/tmp/c.jpeg", "/srv/d.webp", "/srv/e.gif"]
+            [
+                "/home/user/demo.mp4",
+                "/home/user/out/Shot.PNG",
+                "/tmp/c.jpeg",
+                "/srv/d.webp",
+                "/srv/e.gif",
+                "/srv/f.png",
+                "/srv/g.webm",
+            ]
         );
     }
 
@@ -1335,8 +1344,9 @@ mod tests {
             "/h/browser/recordings/s/.part.mp4",
             "/h/a.png.bak",
             "/h/a.png/",
-            "/h/a.mov",
+            "/h/a.avi",
             "/h/.png",
+            "@a.png",
         ] {
             assert!(proof_of(text).is_empty(), "{text}");
         }

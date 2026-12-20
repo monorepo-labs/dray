@@ -721,7 +721,8 @@ marked with a ring and pauses between your actions are cut to a second, so
 don't rush or pad. Screenshots work while recording.
 
 **Every other video goes through `dray video add`.** A screen recording, a clip
-from a test run: the chat plays nothing else, and a path of your own draws a link.
+from a test run: the chat plays a path of your own too, but only while the file
+stays where it is and in a format the app plays, so keep a copy this way.
 
 ```bash
 dray video add ~/Desktop/run.mov "login flow"  # prints the path to put in your reply
