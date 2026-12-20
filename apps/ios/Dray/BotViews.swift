@@ -313,13 +313,18 @@ private struct BotRowView: View {
                 let said = SessionKey(server: key.server, id: sessionId)
                 // A routine's run sits in its bot's folder and draws as its chat, but the server refuses a reaction there.
                 let closed = store.items[said].map { $0.archived == true || $0.routineRun != nil } ?? false
-                VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    // Passed back to the bot that asked, so not said to the reader.
-                    ForEach(repliedTo, id: \.botId) { to in line("Replied to") { botChip(id: to.botId, name: to.title) } }
+                if repliedTo.isEmpty {
                     ReplyBubble(text: text, reaction: reaction, react: closed ? nil : { emoji in Task { await store.react(said, id, emoji) } },
                                 eventId: id, reply: reply.map { r in { r(ReplyRef(eventId: id, text: text)) } })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    // Passed back to the bot that asked, so not said to the reader: the row alone, the words
+                    // left to the other bot's chat (#2357).
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        ForEach(repliedTo, id: \.botId) { to in line("Replied to") { botChip(id: to.botId, name: to.title) } }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             case .notice(_, let text, _):
                 FailureRow(text: text)
             case .card(_, let card, _):

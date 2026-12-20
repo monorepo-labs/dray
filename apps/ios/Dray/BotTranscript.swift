@@ -179,6 +179,14 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
     return items
 }
 
+/// The bots each reply answers, by its event id: Dray passes it back to them, so it is
+/// not said to the reader and draws as "Replied to" alone (#2357).
+func repliesToBots(_ items: [BotItem]) -> [String: [AskingBot]] {
+    var out: [String: [AskingBot]] = [:]
+    for case .assistant(let id, _, _, _, _, let to) in items where !to.isEmpty { out[id] = to }
+    return out
+}
+
 /// Folds each run of task sends with nothing between into one "Messaged" row.
 func botRows(_ items: [BotItem]) -> [BotRow] {
     var out: [BotRow] = []
