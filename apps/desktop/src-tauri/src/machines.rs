@@ -437,7 +437,7 @@ fn unreached(reach: crate::tailscale::Reach) -> &'static str {
         Reach::Off => "Only reachable over Tailscale, and Tailscale isn't on here. Turn it on to reach it.",
         Reach::Offline => "Offline on Tailscale. It may be asleep, or have Tailscale off.",
         Reach::Online => "Online on Tailscale, but Dray isn't answering there.",
-        Reach::Unknown => "Not on this machine's tailnet.",
+        Reach::Unseen => "Tailscale here can't see this machine.",
     }
 }
 
@@ -1028,7 +1028,7 @@ mod tests {
     fn blames_tailscale_here_only_when_it_is_off() {
         use crate::tailscale::Reach;
         assert!(unreached(Reach::Off).contains("Turn it on"));
-        for reach in [Reach::Offline, Reach::Online, Reach::Unknown] {
+        for reach in [Reach::Offline, Reach::Online, Reach::Unseen] {
             assert!(!unreached(reach).contains("Turn"), "{reach:?}");
         }
     }

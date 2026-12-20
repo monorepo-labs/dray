@@ -174,8 +174,9 @@ pub enum Reach {
     Offline,
     /// Connected here, and the machine is online: Tailscale reaches it, Dray did not answer.
     Online,
-    /// Connected here, and no machine on this tailnet has that name.
-    Unknown,
+    /// Connected here, and no machine this one can see has that name: it is
+    /// on another tailnet, or access rules hide it from this one.
+    Unseen,
 }
 
 /// Where Tailscale here stands toward `host`, a `*.ts.net` name.
@@ -198,7 +199,7 @@ fn reach_of(status: Option<&Status>, host: &str) -> Reach {
     match status.peer.iter().flat_map(|p| p.values()).find(named) {
         Some(peer) if peer.online => Reach::Online,
         Some(_) => Reach::Offline,
-        None => Reach::Unknown,
+        None => Reach::Unseen,
     }
 }
 
@@ -517,7 +518,7 @@ mod tests {
         assert_eq!(reach_of(Some(&running), "mac.tail1a2b.ts.net"), Reach::Offline);
         assert_eq!(reach_of(Some(&running), "VPS.tail1a2b.ts.net"), Reach::Online);
         assert_eq!(reach_of(Some(&running), "here.tail1a2b.ts.net"), Reach::Online);
-        assert_eq!(reach_of(Some(&running), "gone.tail1a2b.ts.net"), Reach::Unknown);
+        assert_eq!(reach_of(Some(&running), "gone.tail1a2b.ts.net"), Reach::Unseen);
         // Off here, whatever the peers last said.
         let stopped = status(r#"{"BackendState":"Stopped","Peer":{"nodekey:a":{"DNSName":"mac.tail1a2b.ts.net.","Online":true}}}"#);
         assert_eq!(reach_of(Some(&stopped), "mac.tail1a2b.ts.net"), Reach::Off);
