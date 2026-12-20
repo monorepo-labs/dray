@@ -1,6 +1,6 @@
 import { defaultRehypePlugins, type StreamdownProps } from "streamdown";
 
-import { findPromptPaths, isFilePath, isRelativePath, splitLocator } from "@/lib/filePath";
+import { findAgentPaths, isFilePath, isRelativePath, splitLocator } from "@/lib/filePath";
 import { findBareUrls } from "@/lib/highlight";
 
 // `rehype-harden` drops the href of any link it cannot resolve, which is right,
@@ -160,7 +160,7 @@ const NOT_PROSE = new Set(["pre", "code", "a", "script", "style"]);
 function codePath(node: HastNode): HastNode | null {
   if (node.tagName !== "code" || node.children?.length !== 1) return null;
   const value = node.children[0].type === "text" ? node.children[0].value : undefined;
-  const matches = value ? findPromptPaths(value) : [];
+  const matches = value ? findAgentPaths(value) : [];
   if (!value || matches.length !== 1) return null;
   const { start, end, path, line } = matches[0];
   if (start !== 0 || end !== value.length) return null;
@@ -306,7 +306,7 @@ export function walk(node: HastNode) {
     // Relative paths too, the bubble's own reading. The pass has no working
     // directory to resolve one against, so the span carries it as written and
     // `FilePathSpan` resolves it against the chat's cwd, as a mention is.
-    const matches = value ? findPromptPaths(value) : [];
+    const matches = value ? findAgentPaths(value) : [];
     if (!value || matches.length === 0) {
       next?.push(child);
       continue;

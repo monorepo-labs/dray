@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { absolutePath, findFilePaths, isFilePath, normalizePath } from "@/lib/filePath";
+import { absolutePath, findFilePaths, findMediaMentions, isFilePath, normalizePath } from "@/lib/filePath";
+import { mediaKind } from "@/lib/mediaPath";
 
 const paths = (text: string) => findFilePaths(text).map((m) => m.path);
 
@@ -187,5 +188,30 @@ describe("normalizePath", () => {
   it("never climbs past the root", () => {
     expect(normalizePath("/a/../../b")).toBe("/b");
     expect(normalizePath("/..")).toBe("/");
+  });
+});
+
+describe("findMediaMentions", () => {
+  const mentions = (text: string) => findMediaMentions(text).map((m) => m.path);
+
+  it("reads a mention of a picture or video in any folder", () => {
+    expect(mentions("see @shot.png, @/tmp/a/demo.MP4 and (@out/c.jpeg).")).toEqual([
+      "shot.png",
+      "/tmp/a/demo.MP4",
+      "out/c.jpeg",
+    ]);
+  });
+
+  it("leaves handles, emails, packages, hosts and other files alone", () => {
+    expect(
+      mentions("@yogesh me@x.png @types/node @github.com/a.png @~/a.png @a.ts @.png @//h/a.png"),
+    ).toEqual([]);
+  });
+});
+
+describe("mediaKind", () => {
+  it("tells pictures and videos from other files by extension", () => {
+    const files = ["/a/b.PNG", "x.jpeg", "y.webp", "/a/b.mp4", "c.mov", "d.webm", "e.ts", "/a/.png", "f.mp4.bak"];
+    expect(files.map(mediaKind)).toEqual(["image", "image", "image", "video", "video", "video", null, null, null]);
   });
 });

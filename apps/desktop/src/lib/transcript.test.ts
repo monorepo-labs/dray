@@ -1091,6 +1091,13 @@ describe("segmentMedia", () => {
     expect(segmentMedia(items, null, results)).toEqual([{ video: moved }]);
   });
 
+  /// The final message plays an `@` mention of a recording too, so the row
+  /// under the summary must not play it a second time.
+  it("skips a recording the final message names as an @ mention", () => {
+    const items = [{ seq: 1, payload: { type: "assistant_text", text: `saved ${video}` } }] as never[];
+    expect(segmentMedia(items, `Proof: @${video}`, new Map())).toEqual([]);
+  });
+
   it("does not read a home-relative path as an absolute one", () => {
     const items = [
       { seq: 1, payload: { type: "assistant_text", text: "see ~/.dray/browser/recordings/s1/a.mp4 for it" } },
