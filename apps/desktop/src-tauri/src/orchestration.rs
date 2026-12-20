@@ -856,6 +856,10 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
         }
     }
     let response = response?;
+    // A refusal answers as `Response::Error`, so a row means it landed.
+    if let (Some(settle), Response::Session { .. }) = (&settles, &response) {
+        crate::stalls::remote_settled(&settle.session_id).await;
+    }
     // A settled task tracked here is asked after slowly; unsettled from here,
     // its next report is collected at the usual pace.
     if let Some(id) = &wakes {
