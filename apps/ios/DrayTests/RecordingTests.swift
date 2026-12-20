@@ -30,6 +30,12 @@ final class RecordingTests: XCTestCase {
         XCTAssertEqual(imagePaths(in: "Saved `/Users/me/Desktop/Shot.PNG`."), ["/Users/me/Desktop/Shot.PNG"])
     }
 
+    func testReadsAndHidesAnAtMention() {
+        let text = "Proof @/tmp/a.png and `@/tmp/b.jpg`, plus @shot.png"
+        XCTAssertEqual(imagePaths(in: text), ["/tmp/a.png", "/tmp/b.jpg"])
+        XCTAssertEqual(hiding(["/tmp/a.png", "/tmp/b.jpg"], in: text), "Proof and, plus @shot.png")
+    }
+
     func testIgnoresImagePathsInCodeAndUrls() {
         XCTAssertEqual(imagePaths(in: "```\ncp a.png /tmp/b.png\n```"), [])
         XCTAssertEqual(imagePaths(in: "https://example.com/a.png and /tmp/a.png.bak"), [])
