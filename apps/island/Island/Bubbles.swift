@@ -267,11 +267,23 @@ private struct Bubble: View {
                     .foregroundStyle(.white)
                     .lineLimit(8)
             }
-            ForEach(reply.images, id: \.self) { ref in
+            if let first = reply.images.first {
+                // One picture, the rest a stack of cards peeking out under it: Dray's chat holds them all.
+                let behind = min(reply.images.count - 1, 2)
                 // Clipped before the frame, so the corners are the picture's and not the bubble's.
-                RemoteImage(ref: ref)
+                RemoteImage(ref: first)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .frame(maxHeight: 220, alignment: .leading)
+                    .background {
+                        ForEach((0..<behind).reversed(), id: \.self) { i in
+                            let depth = CGFloat(i + 1)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(.white.opacity(0.55 - 0.2 * Double(i)))
+                                .padding(.horizontal, 7 * depth)
+                                .offset(y: 5 * depth)
+                        }
+                    }
+                    .padding(.bottom, 5 * CGFloat(behind))
+                    .frame(maxHeight: 220 + 5 * CGFloat(behind), alignment: .leading)
             }
         }
         .padding(.horizontal, 14)
@@ -296,7 +308,7 @@ struct ReplyMedia: Equatable {
     var isEmpty: Bool { images.isEmpty && text.isEmpty }
 
     /// The extensions the desktop's library counts as video.
-    private static let videoPath = #/(?:^|[\s"'`(<>\[=:])(\/[^\/\s"'`()<>][^\s"'`()<>]*\.(?:mp4|mov|m4v|webm|mkv|avi))(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#
+    private static let videoPath = #/(?:^|[\s"'`(<>\[=:])@?(\/[^\/\s"'`()<>][^\s"'`()<>]*\.(?:mp4|mov|m4v|webm|mkv|avi))(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#
         .ignoresCase()
     private static let markdownImage = /!\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/
 
