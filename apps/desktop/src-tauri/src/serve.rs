@@ -812,6 +812,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::analytics::read_cli_failures());
     tokio::spawn(crate::analytics::flush_local_turns());
     tokio::spawn(crate::bots::compact::run(sink.clone()));
+    tokio::spawn(crate::bots::audit::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
     tokio::spawn(crate::heap::keep_trimmed());
     // Agents this server spawns reach it through `dray`, so it serves the
@@ -2613,12 +2614,16 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         delete_secret(name: String) => crate::secrets::delete_secret(name, sink).await;
         vault_status() => crate::vault::vault_status().await;
         unlock_vault(passphrase: String) => crate::secrets::unlock_vault(passphrase, sink).await;
+        lock_vault() => crate::secrets::lock_vault(sink).await;
+        change_vault_passphrase(old: String, new: String) => crate::secrets::change_vault_passphrase(old, new, sink).await;
+        reset_vault() => crate::secrets::reset_vault(sink).await;
         // Use from another machine: the asking machine mints a key for its
         // card, the keeping machine seals the value to it, and the app
         // carries the sealed value back through `answer_secret_requests`.
         secret_delivery_key(session_id: String, request_id: String) =>
             crate::secrets::secret_delivery_key(session_id, request_id).await;
-        seal_secret_for(name: String, public_key: String) => crate::secrets::seal_secret_for(name, public_key).await;
+        seal_secret_for(name: String, public_key: String, asked: Option<String>) =>
+            crate::secrets::seal_secret_for(name, public_key, asked).await;
         approve_issue(session_id: String, card_id: String, number: u64) =>
             crate::issues::card::approve_issue(session_id, card_id, number, sink).await;
         send_issue_to_bot(bot_id: String, issue: crate::issues::IssueRef, note: Option<String>) =>
@@ -2683,8 +2688,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // rides this call alone and becomes a one-time grant in memory.
         secret_deliver(session_id: String, request_id: String, value: Option<String>) =>
             crate::secrets::deliver(session_id, request_id, value, sink).await;
-        secret_deliver_many(session_id: String, answers: Vec<crate::secrets::Delivery>) =>
-            crate::secrets::deliver_many(session_id, answers, sink).await;
+        secret_deliver_many(session_id: String, answers: Vec<crate::secrets::Delivery>, passphrase: Option<String>) =>
+            crate::secrets::deliver_many(session_id, answers, passphrase, sink).await;
         // An asking server collecting its questions' answers here (#1463).
         bot_answers(asks: Vec<String>, ack: Vec<String>, undelivered: Vec<String>) =>
             crate::remote_asks::take(asks, ack, undelivered, &sink).await;

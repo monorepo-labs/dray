@@ -396,7 +396,11 @@ as the task and have a chat already.
 unpushed work included, and nothing asks. Before passing it, check the tree
 yourself — `git -C <cwd> status --short` and `git -C <cwd> log @{u}..` or
 against `origin/<default>` — and ask the user, naming what would be lost. A
-session started with `--no-worktree` has none, and refuses the flag.
+session with no worktree of its own (started with `--no-worktree` or
+`--no-project`, or a sandbox task working in its machine's checkout) settles
+all the same, with a note that there was nothing to delete; a sandbox task's
+machine goes once its tasks settle. `ownWorktree` in `dray session ls --json`
+says whether a session has one.
 
 ## Handing a pull request to the user
 
@@ -512,9 +516,9 @@ card closes in every client and no answer comes. Never leave one open for the
 user to decline by hand. It finds only this chat's own cards, and says so when
 none was open for that name.
 
-A bot's task on another machine asks the same way. Its bot's machine keeps the
-secrets, the card shows in the bot's chat, and the value arrives as a one-time
-grant on the task's own machine. Its `cancel` closes the card in the bot's chat
+A bot's task on another machine asks the same way. Its own machine's saved
+secrets are looked in first, then the bot's machine's; the card shows in the
+bot's chat, and the value arrives as a grant on the task's own machine. Its `cancel` closes the card in the bot's chat
 too, within seconds.
 
 ## Asking the user to sign in
@@ -717,7 +721,8 @@ marked with a ring and pauses between your actions are cut to a second, so
 don't rush or pad. Screenshots work while recording.
 
 **Every other video goes through `dray video add`.** A screen recording, a clip
-from a test run: the chat plays nothing else, and a path of your own draws a link.
+from a test run: the chat plays a path of your own too, but only while the file
+stays where it is and in a format the app plays, so keep a copy this way.
 
 ```bash
 dray video add ~/Desktop/run.mov "login flow"  # prints the path to put in your reply
@@ -776,6 +781,11 @@ to. Something you started and come back to is busy now, so name its tab:
 `run` waits 30s at most (`--timeout`), and one still going says which tab to
 `read --tab` again. Run your own commands in your own shell: the terminal is
 for when the user asks you to work in it, or to read what they ran there.
+
+A tab the user opened in your chat on another machine is listed with that
+machine's name, "Terminal on mac", and every verb takes it by that name, no
+`--machine` needed: `dray terminal press ctrl-c --tab "Terminal on mac"`.
+Without `--tab` a verb stays on your own machine.
 
 ## Sharing a dev server
 

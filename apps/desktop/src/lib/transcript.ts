@@ -217,9 +217,10 @@ export function segmentWork(turn: Turn, resultByCallId?: Map<string, ToolResult>
 /// reads nothing else. Unanchored where Markdown's own test is anchored, since
 /// this searches prose and tool output rather than judging one path. Any home,
 /// since `DRAY_HOME` moves it. The group is the path, and what it must follow
-/// is what keeps `~/.dray/…` from reading as `/.dray/…`.
+/// is what keeps `~/.dray/…` from reading as `/.dray/…`; `@` is there since a
+/// reply's `@/…` mention plays too, and must count as already shown.
 const RECORDING_IN_TEXT =
-  /(?:^|[\s"'`(<>\[=:])(\/[^\s"'`()<>]*\/browser(?:-dev)?\/recordings\/[^/\s"'`()<>]+\/[^/\s"'`()<>]+\.mp4)/gm;
+  /(?:^|[\s"'`(<>\[=:@])(\/[^\s"'`()<>]*\/browser(?:-dev)?\/recordings\/[^/\s"'`()<>]+\/[^/\s"'`()<>]+\.mp4)/gm;
 
 /// A command that prints a recording's path, run as a command: opening it,
 /// after a shell separator, or quoted after `-c` the way Codex wraps every

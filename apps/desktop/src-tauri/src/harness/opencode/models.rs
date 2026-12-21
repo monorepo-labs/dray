@@ -115,8 +115,9 @@ fn merge(mut rows: Vec<Model>, ids: &[ModelId]) -> Vec<Model> {
     rows
 }
 
-/// One `opencode` run's stdout, or why it failed.
-async fn opencode(args: &[&str]) -> Result<String> {
+/// One `opencode` run's stdout, or why it failed. Session import reads
+/// OpenCode's sessions through it too.
+pub(crate) async fn opencode(args: &[&str]) -> Result<String> {
     super::service::touch();
     let bin = crate::binpath::opencode().await;
     let output = tokio::time::timeout(
@@ -131,8 +132,8 @@ async fn opencode(args: &[&str]) -> Result<String> {
             .output(),
     )
     .await
-    .context("opencode models timed out")?
-    .context("couldn't run opencode models")?;
+    .with_context(|| format!("opencode {} timed out", args.join(" ")))?
+    .with_context(|| format!("couldn't run opencode {}", args.join(" ")))?;
 
     anyhow::ensure!(
         output.status.success(),

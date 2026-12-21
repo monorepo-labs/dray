@@ -18,11 +18,11 @@ import { LOCAL, type ServerId } from "@/lib/transport";
 export default function ImportSettings() {
   const [from, setFrom] = useState<ServerId>(LOCAL);
   const [onto, setOnto] = useState<ServerId | null>(null);
-  const { machines, rescan } = useImportMachines(onto ?? from);
+  const { machines, refreshing, rescan } = useImportMachines(onto ?? from);
   // A machine that went away takes its pick with it.
   const fromHere = machines.some((m) => m.id === from) ? from : LOCAL;
   const ontoHere = onto && machines.some((m) => m.id === onto) ? onto : fromHere;
-  const { projects, picked, toggle, run, busy, error, missing } = useImportSessions(fromHere, ontoHere);
+  const { projects, picked, toggle, run, busy, scanning, error, missing } = useImportSessions(fromHere, ontoHere);
   const [done, setDone] = useState(false);
   useEffect(() => {
     if (!done) return;
@@ -46,11 +46,11 @@ export default function ImportSettings() {
           {count > 1 ? `Import ${count}` : "Import"}
         </Button>
       </SettingsHeaderAction>
-      <SettingsSection title="From">
+      <SettingsSection title="From" action={refreshing && machines.every((m) => m.found !== null) && <Refreshing />}>
         <MachineList machines={machines} picked={fromHere} onPick={busy ? undefined : setFrom} counts />
       </SettingsSection>
-      <SettingsSection title="Projects">
-        <SettingsCard>
+      <SettingsSection title="Projects" action={scanning && projects !== null && <Refreshing />}>
+        <SettingsCard className="overflow-hidden">
           {projects === null && <CardRow icon={<IconTile dim><FolderIcon /></IconTile>} title={<Spinner className="size-3.5" />} dim />}
           {projects?.length === 0 && <CardRow icon={<IconTile dim><FolderIcon /></IconTile>} title="No sessions to import" dim />}
           {projects?.map((p) => {
@@ -105,7 +105,7 @@ function MachineList({
   counts?: boolean;
 }) {
   return (
-    <SettingsCard>
+    <SettingsCard className="overflow-hidden">
       {machines.map((m) => {
         const on = m.id === picked;
         return (
@@ -125,6 +125,11 @@ function MachineList({
   );
 }
 
+/// A kept list on screen while a fresh scan runs behind it.
+function Refreshing() {
+  return <Spinner className="mr-1 size-3.5" />;
+}
+
 function Found({ found }: { found: ImportMachine["found"] }) {
   if (found === null) return <Spinner className="size-3" />;
   if (found === "old") return "Needs update";
@@ -132,7 +137,8 @@ function Found({ found }: { found: ImportMachine["found"] }) {
   return `${plural(found.projects, "project")} · ${plural(found.sessions, "session")}`;
 }
 
-/// A row picked by clicking it, or Space and Enter on it.
+/// A row picked by clicking it, or Space and Enter on it. Flat, like any
+/// card row: keyboard focus tints it, and the card clips the tint at its ends.
 function Pickable({
   role,
   on,
@@ -156,8 +162,11 @@ function Pickable({
       aria-disabled={!onPick}
       tabIndex={0}
       onClick={onPick}
+      // WebKit counts a click's focus as focus-visible, so a clicked row kept
+      // the keyboard tint; a click picks without focusing.
+      onMouseDown={(e) => e.preventDefault()}
       onKeyDown={key}
-      className="cursor-pointer rounded-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-disabled:cursor-default"
+      className="cursor-pointer outline-none focus-visible:bg-(--veil-raised) aria-disabled:cursor-default"
     >
       {children}
     </div>

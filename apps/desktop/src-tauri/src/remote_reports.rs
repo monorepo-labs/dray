@@ -145,6 +145,12 @@ pub async fn names_proof(real: &std::path::Path) -> bool {
     false
 }
 
+/// Whether a kept report is Dray's own stall nudge (`send_nudge`), not
+/// something the task wrote.
+pub fn is_stall_nudge(text: &str) -> bool {
+    text.starts_with("Stall nudge:")
+}
+
 /// How long a report waits for collecting. A bot's server that removed this
 /// machine, or never came back, says nothing, so nothing else clears its share.
 const KEEP_FOR: u64 = 7 * 24 * 60 * 60;
@@ -246,6 +252,10 @@ impl Outbox {
         let gone: Vec<String> = children.iter().filter(|c| !here(c) || !self.owed.contains(c)).cloned().collect();
         self.owed.retain(|c| !gone.contains(c));
         self.pending.retain(|r| !gone.contains(&r.child));
+        // A stall nudge kept before its task settled is about a stall that
+        // ended with the settle: handed over now, it told the bot of a task it
+        // had just closed (#2369). A report the task wrote still goes.
+        self.pending.retain(|r| !(settled.contains(&r.child) && is_stall_nudge(&r.text)));
         let paused = children.iter().filter(|c| settled.contains(c) && !gone.contains(c)).cloned().collect();
         let reports = self.pending.iter().filter(|r| children.contains(&r.child)).cloned().collect();
         Taken { reports, gone, facts: None, acts, secrets: Vec::new(), paused }
@@ -286,9 +296,9 @@ struct Proof<'a> {
     name: String,
 }
 
-/// What a report can name that the chat draws: a recording, and a picture
-/// either as a bare screenshot path or a markdown image.
-const PROOF_EXTS: [&str; 6] = [".mp4", ".png", ".jpg", ".jpeg", ".gif", ".webp"];
+/// What a report can name that the chat draws: a video, and a picture either
+/// as a bare path, an `@` mention or a markdown image.
+const PROOF_EXTS: [&str; 9] = [".mp4", ".m4v", ".mov", ".webm", ".png", ".jpg", ".jpeg", ".gif", ".webp"];
 
 /// The videos and pictures report `id` names by absolute path, anywhere on
 /// the task's machine: a recording, or a screenshot the task saved in its home.
@@ -306,7 +316,7 @@ fn proof_paths<'a>(text: &'a str, id: &str) -> Vec<Proof<'a>> {
         let Some(start) = token.find('/') else { continue };
         // `docs/a.png`, `./a.png` and `~/a.png` lean on a folder only the task
         // knows; `https://…` and `file://…` name no file on its machine.
-        if token[..start].chars().any(|c| !"[]=:*,;".contains(c)) || token[start..].starts_with("//") {
+        if token[..start].chars().any(|c| !"[]=:*,;@".contains(c)) || token[start..].starts_with("//") {
             continue;
         }
         let lower = token.to_ascii_lowercase();
@@ -718,9 +728,13 @@ mod collect {
         // machine's is not its to close.
         let gone: Vec<String> = taken.gone.into_iter().filter(|c| children.contains(c)).collect();
         untrack(&gone).await;
+        // What `Outbox::take` drops on a server from before #2369: acked
+        // unread, since the stall it names ended with the settle.
+        let (stale, reports): (Vec<Report>, Vec<Report>) =
+            taken.reports.into_iter().partition(|r| taken.paused.contains(&r.child) && is_stall_nudge(&r.text));
         mark_paused(&children, &pausable(taken.paused, &children, asked)).await;
         let mut by_child: HashMap<String, Vec<Report>> = HashMap::new();
-        for report in taken.reports {
+        for report in reports {
             by_child.entry(report.child.clone()).or_default().push(report);
         }
         // Each task's reports in turn order, the tasks side by side, so one
@@ -764,6 +778,7 @@ mod collect {
         });
         let mut acked: Vec<String> = futures_util::future::join_all(runs).await.into_iter().flatten().collect();
         acked.extend(acked_acts);
+        acked.extend(stale.into_iter().map(|r| r.id));
         if !acked.is_empty() {
             // Lost, the reports come again next poll, and are found logged.
             if let Err(e) = ask(saved, &[], &acked, &[]).await.and_then(|(answer, _)| answer) {
@@ -1154,6 +1169,20 @@ mod tests {
         assert_eq!(ids(&taken), ["2"]);
     }
 
+    /// A stall nudge kept before the settle is not handed over after it, and
+    /// never comes back on an unsettle; what the task wrote still goes (#2369).
+    #[test]
+    fn a_settled_tasks_kept_stall_nudge_is_dropped() {
+        let nudge = Report { text: "Stall nudge: this task has sat idle for 3m".into(), ..report("1", "a") };
+        let mut outbox = Outbox { owed: vec!["a".into(), "b".into()], ..Default::default() };
+        outbox.pending = vec![report("0", "a"), nudge.clone(), Report { id: "2".into(), ..nudge.clone() }, report("3", "b")];
+        outbox.pending[3].text = nudge.text.clone();
+        let taken = outbox.take(&["a".into(), "b".into()], &[], &[], &["b".into()], &["a".into()]);
+        assert_eq!(ids(&taken), ["0", "3"]);
+        let taken = outbox.take(&["a".into(), "b".into()], &[], &[], &["a".into(), "b".into()], &[]);
+        assert_eq!(ids(&taken), ["0", "3"]);
+    }
+
     /// A settled task the reader then detaches, or one never owed, is gone.
     #[test]
     fn a_settled_task_no_longer_owed_is_gone() {
@@ -1288,10 +1317,19 @@ mod tests {
     #[test]
     fn a_report_names_proof_anywhere_on_its_machine() {
         let text = "Recorded /home/user/demo.mp4 and saved ![shot](/home/user/out/Shot.PNG).\n\
-            Also **/tmp/a b.jpeg**? no: /tmp/c.jpeg, [x](/srv/d.webp) and /srv/e.gif;";
+            Also **/tmp/a b.jpeg**? no: /tmp/c.jpeg, [x](/srv/d.webp) and /srv/e.gif;\n\
+            Mentioned @/srv/f.png and @/srv/g.webm.";
         assert_eq!(
             proof_of(text),
-            ["/home/user/demo.mp4", "/home/user/out/Shot.PNG", "/tmp/c.jpeg", "/srv/d.webp", "/srv/e.gif"]
+            [
+                "/home/user/demo.mp4",
+                "/home/user/out/Shot.PNG",
+                "/tmp/c.jpeg",
+                "/srv/d.webp",
+                "/srv/e.gif",
+                "/srv/f.png",
+                "/srv/g.webm",
+            ]
         );
     }
 
@@ -1306,8 +1344,9 @@ mod tests {
             "/h/browser/recordings/s/.part.mp4",
             "/h/a.png.bak",
             "/h/a.png/",
-            "/h/a.mov",
+            "/h/a.avi",
             "/h/.png",
+            "@a.png",
         ] {
             assert!(proof_of(text).is_empty(), "{text}");
         }

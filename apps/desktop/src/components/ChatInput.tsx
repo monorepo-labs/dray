@@ -132,7 +132,8 @@ type ChatInputProps = {
   /// Takes back the newest prompt still waiting on the CLI, resolving to it so
   /// its text can go back in the box. `null` when the flush got there first.
   onCancelQueued?: () => Promise<QueuedMessage | null>;
-  /// Throws away a recording in flight, answering whether there was one.
+  /// Esc on a recording in flight — the first arms its discard, the second
+  /// throws it away — answering whether there was one.
   ///
   /// A prop rather than a hook here because the recorder lives in `App`, beside
   /// the settings page a first press has to open. Escape is bound in this
@@ -151,6 +152,11 @@ type ChatInputProps = {
   /// `App`, beside the settings page a first press has to open. It sits
   /// immediately left of Send, since both act on the message being written.
   dictation?: ReactNode;
+  /// Laid over the card, for the dictation beam on its bottom edge — on a new
+  /// task too, where the box has no edge of its own, since the beam is the
+  /// only sign the microphone hears anything. Mounted for the card's whole
+  /// life, so it fades out on stop.
+  beam?: ReactNode;
   /// A recording or a transcription is under way, which **hides Send**.
   ///
   /// Dictation takes the row over while it runs: recording already offers a
@@ -287,6 +293,7 @@ export default function ChatInput({
   queuedCount = 0,
   toolbar,
   dictation,
+  beam,
   dictating = false,
   notice,
   pending,
@@ -715,9 +722,7 @@ export default function ChatInput({
   // text back, since taking a prompt back is the start of editing it.
   const escapeRef = useRef<() => boolean>(() => false);
   escapeRef.current = () => {
-    // First, because it is the only state here holding a device open. Losing
-    // the words is the point — a recording escaped is one the reader has
-    // decided against.
+    // First, because it is the only state here holding a device open.
     if (onCancelRecording?.()) return true;
 
     // Shuts the picker without clearing what was typed.
@@ -1101,6 +1106,8 @@ export default function ChatInput({
                 "border border-edge-surface bg-composer shadow-[var(--shadow-composer,var(--shadow-surface))] backdrop-blur-xl",
             )}
           >
+            {beam}
+
             {/* Covers the card rather than replacing anything, so the text and
                 the tray stay legible underneath and the box doesn't resize the
                 moment a file crosses the window. Inert to pointer events — the

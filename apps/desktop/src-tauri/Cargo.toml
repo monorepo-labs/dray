@@ -1,6 +1,6 @@
 [package]
 name = "dray"
-version = "0.50.0"
+version = "0.51.2"
 description = "A Tauri App"
 edition = "2021"
 license = "Apache-2.0"
@@ -128,6 +128,9 @@ http-body-util = "0.1"
 tauri-plugin-window-state = { version = "2", optional = true }
 # `dray-serve`'s WebSocket. The server half alone, and no TLS: it binds localhost.
 tokio-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
+# The system's roots, read once for every `wss://` connect (`machines::tls`).
+# Already in the tree under `tokio-tungstenite`.
+rustls-native-certs = { version = "0.8", optional = true }
 # The file route's query string. Already in the tree under `reqwest`'s `url`.
 form_urlencoded = { version = "1", optional = true }
 # Unpacks the headless Chromium a server downloads, since a fresh Ubuntu has no
@@ -259,6 +262,7 @@ desktop = [
   "dep:tokio-tungstenite",
   "tokio-tungstenite/connect",
   "tokio-tungstenite/rustls-tls-native-roots",
+  "dep:rustls-native-certs",
   "dep:form_urlencoded",
   # The app's binary is also the Mac's background server (`dray --serve`),
   # which falls back to headless Chromium while the app is closed. See
@@ -282,6 +286,7 @@ serve = [
   "dep:tokio-tungstenite",
   "tokio-tungstenite/connect",
   "tokio-tungstenite/rustls-tls-native-roots",
+  "dep:rustls-native-certs",
   "dep:form_urlencoded",
   "dep:zip",
   "dep:flate2",

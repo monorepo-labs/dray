@@ -4,6 +4,7 @@ import {
   HARNESS_ORDER,
   isUnsetModel,
   nextHarness,
+  openTaskModel,
   rememberedModel,
   UNSET_MODEL,
   usableEffort,
@@ -20,6 +21,22 @@ const model = (id: string, provider?: string): Model =>
 
 const CODEX = [model("gpt6_astra"), model("gpt55")];
 const CLAUDE = [model("fable"), model("opus"), model("haiku")];
+
+describe("openTaskModel", () => {
+  const STARTED = "vercel-ai-gateway/google/gemini-2.5-flash-lite" as never;
+  const PARTIAL = [model("vercel-ai-gateway/openai/gpt-5.6-sol")];
+
+  /// #2339: a read missing the task's model drew "Select Model", and the
+  /// full read after it listed the model with no tick.
+  it("keeps the open task's model through a read that leaves it out", () => {
+    expect(openTaskModel(PARTIAL, STARTED, "omp", STARTED)).toBe(STARTED);
+  });
+
+  it("still repairs a pick that is not the task's own", () => {
+    expect(openTaskModel(PARTIAL, "opus" as never, "omp", STARTED)).toBe(UNSET_MODEL);
+    expect(openTaskModel(PARTIAL, STARTED, "omp", null)).toBe(UNSET_MODEL);
+  });
+});
 
 describe("usableModel", () => {
   it("keeps a pick the harness can run", () => {

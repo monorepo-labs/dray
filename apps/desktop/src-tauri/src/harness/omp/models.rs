@@ -30,12 +30,31 @@ pub async fn list() -> Vec<Model> {
 }
 
 /// The model with this id from omp's last answer; `None` for the unset
-/// sentinel, where omp picks for itself.
+/// sentinel, where omp picks for itself, and for an id omp did not list.
 pub async fn find(id: &ModelId) -> Option<Model> {
     if id.is_unset() {
         return None;
     }
     list().await.into_iter().find(|m| &m.id == id)
+}
+
+/// [`find`], or for an id omp's answer lacks — a list that failed or timed
+/// out among them — a row read off the id. `None` there spawned omp with no
+/// `--model` and no `--thinking` under a chat naming the pick (#2339).
+pub async fn spec(id: &ModelId) -> Option<Model> {
+    match find(id).await {
+        Some(model) => Some(model),
+        None if id.is_unset() => None,
+        None => from_id(id),
+    }
+}
+
+/// Every rung omp's `--thinking` takes; omp settles the pick onto the
+/// model's own.
+const LADDER: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max];
+
+fn from_id(id: &ModelId) -> Option<Model> {
+    crate::harness::pi::models::from_id(id, LADDER)
 }
 
 /// omp's last answer while still fresh, never spawning to find out.
@@ -118,6 +137,16 @@ mod tests {
 
         let haiku = models.iter().find(|m| m.arg == "anthropic/claude-haiku-5.5").unwrap();
         assert_eq!(haiku.efforts.last(), Some(&Effort::Max));
+    }
+
+    #[test]
+    fn an_id_with_no_row_still_names_its_provider_and_model() {
+        let model = from_id(&ModelId::new("vercel-ai-gateway/google/gemini-2.5-flash-lite")).unwrap();
+        assert_eq!(model.provider, "vercel-ai-gateway");
+        assert_eq!(model.arg, "google/gemini-2.5-flash-lite");
+        assert_eq!(crate::models::resolve_effort(&model, Some(Effort::Low)), Some(Effort::Low));
+        assert!(from_id(&ModelId::new("opus")).is_none());
+        assert!(from_id(&ModelId::new("/x")).is_none());
     }
 
     #[test]

@@ -62,7 +62,7 @@ No imports needed. Use them sparingly.
 | Folder | Covers |
 |---|---|
 | `get-started/` | Install, first launch and sign-in, first session, updates and channels |
-| `using-dray/` | Agents (one page for all six), composer, prompts, permissions, worktrees, sessions, bots, pull requests, spaces |
+| `using-dray/` | Agents (one page for all of them, ACP agents included), composer, prompts, permissions, worktrees, sessions, bots, pull requests, spaces |
 | `cli/` | The `dray` command line, every command and flag, bots, orchestration |
 | `settings/` | Accounts, issue trackers, dictation, appearance, notifications, shortcuts |
 | `reference/` | Remote access and sharing, data on disk, privacy, troubleshooting |

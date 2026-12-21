@@ -1,18 +1,21 @@
+import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 
 import EventRow from "@/components/chat/EventRow";
+import MachineIcon from "@/components/MachineIcon";
 import PermissionRequest from "@/components/chat/PermissionRequest";
 import SecretRequest, { SecretGroupRequest } from "@/components/chat/SecretRequest";
 import VaultUnlockCard from "@/components/chat/VaultUnlock";
+import { SettingsHeaderSlot } from "@/components/settings/headerAction";
 import SecretsSettings, { SecretDialog } from "@/components/settings/SecretsSettings";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { SecretPartiesContext, type SecretParties } from "@/hooks/useSecretParties";
 import { noteSession } from "@/lib/transport";
-import type { AgentEvent, ServerInfo } from "@/types/events";
+import type { AgentEvent, ServerInfo, VaultStatus } from "@/types/events";
 import "../App.css";
 
 /// Every state of a secret card, the lines a closed one leaves, and Settings →
@@ -34,6 +37,7 @@ const parties: SecretParties = {
 
 const SERVERS: ServerInfo[] = [
   { id: "remotebox", name: "remotebox", status: "connected" } as ServerInfo,
+  { id: "boat-dray", name: "boat-dray", status: "connected", kind: "boat" } as ServerInfo,
 ];
 const SAVED: Record<string, { name: string; modified: string; always?: boolean }[]> = {
   local: [
@@ -41,45 +45,119 @@ const SAVED: Record<string, { name: string; modified: string; always?: boolean }
     { name: "NPM_TOKEN", modified: "2026-11-02T16:40:00Z" },
     { name: "OPENAI_API_KEY", modified: "2026-10-28T11:05:00Z" },
   ],
-  remotebox: [{ name: "CLOUDFLARE_API_TOKEN", modified: "2026-11-24T18:30:00Z" }],
+  remotebox: [
+    { name: "CLOUDFLARE_API_TOKEN", modified: "2026-11-24T18:30:00Z" },
+    { name: "DATABASE_URL", modified: "2026-10-30T10:00:00Z" },
+    { name: "RESEND_API_KEY", modified: "2026-12-09T15:20:00Z" },
+  ],
+  "boat-dray": [],
 };
+/// Each machine's vault, moved by the Settings page's buttons: This Mac's is
+/// the Keychain's, remotebox's a passphrase one (correct horse) that starts
+/// locked, boat-dray's a passphrase one with none set yet.
+const VAULT: Record<string, VaultStatus> = {
+  local: { keeper: "keychain", state: "open" },
+  remotebox: { keeper: "passphrase", state: "locked" },
+  "boat-dray": { keeper: "passphrase", state: "no_passphrase" },
+};
+const PASSPHRASE: Record<string, string> = { remotebox: "correct horse" };
 
-mockIPC(async (cmd, args) => {
-  const call =
-    cmd === "server_invoke"
-      ? (args as { server: string; cmd: string; args: Record<string, unknown> })
-      : { server: "local", cmd, args: args as Record<string, unknown> };
-  switch (call.cmd) {
-    case "list_servers":
-      return SERVERS;
-    case "local_server":
-      return null;
-    case "list_secrets":
-      return SAVED[call.server] ?? [];
-    case "vault_status":
-      return { keeper: call.server === "local" ? "keychain" : "passphrase", state: call.server === "local" ? "open" : "locked" };
-    case "unlock_vault":
-      await new Promise((r) => setTimeout(r, 600));
-      // This Mac's vault is the Keychain's: Unlock asks it again, no passphrase.
-      if (call.server === "local") return { keeper: "keychain", state: "open" };
-      if (call.args.passphrase !== "correct horse") throw "wrong passphrase";
-      return { keeper: "passphrase", state: "open" };
-    case "secret_delivery_key":
-      return "demo-public-key";
-    case "seal_secret_for":
-      await new Promise((r) => setTimeout(r, 600));
-      return { ephemeral: "demo-ephemeral", sealed: "demo-sealed" };
-    case "answer_secret_request":
-    case "answer_secret_requests":
-    case "save_secret":
-    case "delete_secret":
-    case "set_secret_always":
-      await new Promise((r) => setTimeout(r, 600));
-      return null;
-    default:
-      return null;
-  }
-});
+/// An event from `server`, as the app's transport receives one.
+const tell = (server: string, event: string, payload: unknown) =>
+  void (server === "local" ? emit(event, payload) : emit("server_event", { server, event, payload }));
+const moveVault = (server: string, next: Partial<VaultStatus>) => {
+  VAULT[server] = { ...VAULT[server], ...next };
+  tell(server, "vault_changed", VAULT[server]);
+  return VAULT[server];
+};
+const changed = (server: string) => tell(server, "secrets_changed", null);
+const wait = () => new Promise((r) => setTimeout(r, 600));
+
+mockIPC(
+  async (cmd, args) => {
+    const call =
+      cmd === "server_invoke"
+        ? (args as { server: string; cmd: string; args: Record<string, unknown> })
+        : { server: "local", cmd, args: args as Record<string, unknown> };
+    const { server } = call;
+    const a = call.args ?? {};
+    switch (call.cmd) {
+      case "list_servers":
+        return SERVERS;
+      case "local_server":
+        return null;
+      case "list_secrets":
+        return [...(SAVED[server] ?? [])];
+      case "vault_status":
+        return VAULT[server];
+      case "unlock_vault": {
+        await wait();
+        const vault = VAULT[server];
+        // A keystore's Unlock asks it again, no passphrase.
+        if (vault.keeper !== "passphrase") return moveVault(server, { state: "open" });
+        const passphrase = String(a.passphrase ?? "");
+        if (vault.state === "no_passphrase") {
+          if (passphrase.length < 8) throw "use at least 8 characters";
+          PASSPHRASE[server] = passphrase;
+        } else if (passphrase !== PASSPHRASE[server]) {
+          throw "wrong passphrase";
+        }
+        return moveVault(server, { state: "open" });
+      }
+      case "lock_vault":
+        if (VAULT[server].keeper !== "passphrase") throw "the Keychain keeps this vault's key, so it cannot be locked";
+        return moveVault(server, { state: "locked" });
+      case "change_vault_passphrase":
+        await wait();
+        if (a.old !== PASSPHRASE[server]) throw "wrong passphrase";
+        PASSPHRASE[server] = String(a.new);
+        return moveVault(server, { state: "open" });
+      case "reset_vault":
+        await wait();
+        SAVED[server] = [];
+        delete PASSPHRASE[server];
+        changed(server);
+        return moveVault(server, { state: VAULT[server].keeper === "passphrase" ? "no_passphrase" : "open" });
+      case "save_secret": {
+        await wait();
+        if (VAULT[server].state === "locked") throw "the vault on this machine is locked";
+        if (VAULT[server].state === "no_passphrase") {
+          PASSPHRASE[server] = String(a.passphrase);
+          moveVault(server, { state: "open" });
+        }
+        const name = String(a.name);
+        const old = SAVED[server].find((s) => s.name === name);
+        SAVED[server] = [
+          ...SAVED[server].filter((s) => s.name !== name),
+          { name, modified: new Date().toISOString(), always: old?.always },
+        ].sort((x, y) => x.name.localeCompare(y.name));
+        changed(server);
+        return null;
+      }
+      case "delete_secret":
+        await wait();
+        SAVED[server] = SAVED[server].filter((s) => s.name !== a.name);
+        changed(server);
+        return null;
+      case "set_secret_always":
+        SAVED[server] = SAVED[server].map((s) => (s.name === a.name ? { ...s, always: !!a.on } : s));
+        changed(server);
+        return null;
+      case "secret_delivery_key":
+        return "demo-public-key";
+      case "seal_secret_for":
+        await wait();
+        return { ephemeral: "demo-ephemeral", sealed: "demo-sealed" };
+      case "answer_secret_request":
+      case "answer_secret_requests":
+        await wait();
+        return null;
+      default:
+        return null;
+    }
+  },
+  { shouldMockEvents: true },
+);
 
 let seq = 0;
 const event = (sessionId: string, payload: unknown): AgentEvent =>
@@ -94,7 +172,14 @@ const event = (sessionId: string, payload: unknown): AgentEvent =>
     payload,
   }) as AgentEvent;
 
-const remote = { sessionId: REMOTE_TASK, title: "Deploy the worker", machine: "remotebox", machineId: "remotebox", requestId: "r1" };
+const remote = {
+  sessionId: REMOTE_TASK,
+  title: "Deploy the worker",
+  machine: "remotebox",
+  machineId: "remotebox",
+  requestId: "r1",
+  keeps: true,
+};
 const answered = (sessionId: string, outcome: string, extra: Record<string, unknown> = {}) =>
   event(sessionId, { type: "secret_answered", requestId: `a${seq}`, name: "GITHUB_TOKEN", outcome, ...extra });
 
@@ -137,7 +222,10 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 /// `?dialog=replace` opens one on load for a screenshot.
 function Dialogs() {
   const [open, setOpen] = useState(() => new URLSearchParams(location.search).get("dialog"));
-  const saved = SAVED.local;
+  const machines = [
+    { id: "local", name: "This Mac", icon: <MachineIcon server="local" /> },
+    ...SERVERS.map((s) => ({ id: s.id, name: s.name, icon: <MachineIcon server={s.id} /> })),
+  ];
   return (
     <div className="flex gap-2">
       <Button variant="secondary" size="sm" onClick={() => setOpen("add")}>
@@ -146,15 +234,44 @@ function Dialogs() {
       <Button variant="secondary" size="sm" onClick={() => setOpen("replace")}>
         Replace NPM_TOKEN
       </Button>
-      {open === "add" && <SecretDialog server="local" saved={saved} onClose={() => setOpen(null)} />}
-      {open === "replace" && (
-        <SecretDialog server="local" secret={saved[1]} saved={saved} onClose={() => setOpen(null)} />
-      )}
+      {open === "add" && <SecretDialog server="local" machines={machines} onClose={() => setOpen(null)} />}
+      {open === "replace" && <SecretDialog server="local" secret={SAVED.local[1]} onClose={() => setOpen(null)} />}
     </div>
   );
 }
 
+/// Settings › Vault as its page draws it: the title row holding the tab's
+/// header slot, over the page's 576px column.
+function VaultPage() {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return (
+    <div className="flex w-144 flex-col gap-4">
+      <div className="flex h-8 items-center gap-2">
+        <h1 className="text-lg font-medium tracking-[-0.01em]">Vault</h1>
+        <div ref={setSlot} className="contents" />
+      </div>
+      <SettingsHeaderSlot.Provider value={slot}>
+        <SecretsSettings />
+      </SettingsHeaderSlot.Provider>
+    </div>
+  );
+}
+
+/// `?only=vault` draws Settings › Vault alone at the top left, for
+/// screenshots beside its frames.
+const ONLY_VAULT = new URLSearchParams(location.search).get("only") === "vault";
+
 function Demo() {
+  if (ONLY_VAULT) {
+    return (
+      <TooltipProvider>
+        <div id="vault-page" className="w-fit p-8">
+          <VaultPage />
+        </div>
+        <DemoThemeBar />
+      </TooltipProvider>
+    );
+  }
   const base = { requestId: "q", url: "https://github.com/settings/tokens" };
   return (
     <TooltipProvider>
@@ -290,6 +407,18 @@ function Demo() {
               autoFocus={false}
             />
           </Section>
+          <Section title="Saved on the task's machine" note="remotebox has NPM_TOKEN saved, and the task looks there before the bot's machine: Use saved reads it on remotebox.">
+            <SecretRequest
+              sessionId={BOT_CHAT}
+              requestId="q-there"
+              name="NPM_TOKEN"
+              reason="Publish the package"
+              savedNames={["NPM_TOKEN"]}
+              closest="NPM_TOKEN"
+              task={{ ...remote, requestId: "r-there", savedThere: true }}
+              autoFocus={false}
+            />
+          </Section>
 
           <Section title="Lines a closed card leaves" note="Same size as Started a new task; chips open their chat.">
             <div className="flex flex-col gap-4">
@@ -302,12 +431,12 @@ function Demo() {
             </div>
           </Section>
 
-          <Section title="Settings → Vault" note="The machine picker at the top; Auto is the switch; ⋯ holds Replace and Delete, Replace and Add secret open the dialogs below.">
-            <div className="max-w-xl rounded-xl border border-border p-6">
-              <SecretsSettings />
+          <Section title="Settings → Vault" note="A card per machine: This Mac's vault is the Keychain's, remotebox's is locked (correct horse), boat-dray's has no passphrase yet. Each ⋯ holds what its vault can do.">
+            <div id="vault-page" className="rounded-xl bg-background p-6">
+              <VaultPage />
             </div>
           </Section>
-          <Section title="Add and replace dialogs" note="Add takes a name; Replace keeps it fixed. A name already saved says it will be replaced.">
+          <Section title="Add and replace dialogs" note="Add picks the machine; Replace keeps the name and machine fixed.">
             <Dialogs />
           </Section>
         </div>

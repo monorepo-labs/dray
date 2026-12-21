@@ -774,7 +774,7 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
         _ => None,
     };
     let settles = match &request {
-        Request::SettleSession(settle) if settle.settled => Some(settle.session_id.clone()),
+        Request::SettleSession(settle) if settle.settled => Some(settle.clone()),
         _ => None,
     };
     let wakes = match &request {
@@ -834,7 +834,7 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
     };
     let response = match (&settles, carried) {
         (_, Err(e)) => Err(e),
-        (Some(id), _) => elsewhere::forward_settle(machine, &forward, id).await,
+        (Some(settle), _) => elsewhere::forward_settle(machine, &forward, settle).await,
         (None, _) => elsewhere::forward(machine, &forward).await,
     };
     // Its machine is the task's alone, so one that never got the task goes.
@@ -856,6 +856,10 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
         }
     }
     let response = response?;
+    // A refusal answers as `Response::Error`, so a row means it landed.
+    if let (Some(settle), Response::Session { .. }) = (&settles, &response) {
+        crate::stalls::remote_settled(&settle.session_id).await;
+    }
     // A settled task tracked here is asked after slowly; unsettled from here,
     // its next report is collected at the usual pace.
     if let Some(id) = &wakes {
@@ -918,7 +922,7 @@ async fn reach(_machine: &str, _request: Request, _app: &Sink) -> Result<Respons
 /// What a machine forwarding a request knows and the one it lands on cannot
 /// look up: the calling session, the sender, and which repository a path
 /// there names. The serve command `orchestrate` takes it as its arguments.
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Forward {
     /// The envelope, judged by version on the far side as the socket would.
@@ -1289,7 +1293,31 @@ pub(crate) mod elsewhere {
     /// worktree. A deleted machine never answers, so the call sat out its
     /// whole budget and failed a settle that had landed (#2218): its going is
     /// the answer instead.
-    pub async fn forward_settle(machine: &str, forward: &Forward, id: &str) -> Result<Response> {
+    pub async fn forward_settle(machine: &str, forward: &Forward, settle: &dray_proto::SettleSession) -> Result<Response> {
+        let answer = settle_there(machine, forward, settle).await?;
+        // A server from before #2336 refuses the flag on a session with no tree
+        // and settles nothing, so the settle asked for is sent again without it.
+        match answer {
+            Response::Error { message } if settle.delete_worktree && message.ends_with(OLD_NO_TREE_REFUSAL) => {
+                let plain = dray_proto::SettleSession { delete_worktree: false, ..settle.clone() };
+                let mut forward = forward.clone();
+                forward.line = encode_line(&Envelope::new(Request::SettleSession(plain.clone())))?.trim_end().to_string();
+                Ok(match settle_there(machine, &forward, &plain).await? {
+                    Response::Session { session, .. } => {
+                        let note = Some(super::no_tree_note(&session.session_id, false));
+                        Response::Session { session, note }
+                    }
+                    other => other,
+                })
+            }
+            answer => Ok(answer),
+        }
+    }
+
+    /// One settle sent to `machine`, answered by the row as it stood where a
+    /// task machine is deleted under the call.
+    async fn settle_there(machine: &str, forward: &Forward, settle: &dray_proto::SettleSession) -> Result<Response> {
+        let id = settle.session_id.as_str();
         let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
         let Some(mark) = saved.byo.clone() else { return forward_to(&saved, forward).await };
         // Read first: once the machine is gone there is nothing to read it from.
@@ -1314,9 +1342,12 @@ pub(crate) mod elsewhere {
                 // deleted machine's row only ever reads unreachable.
                 let _ = machines::remove(&saved.id).await;
                 row.archived = true;
+                // The machine going took any tree with it; one never there is said so.
+                let note = (settle.delete_worktree && !super::owns_worktree(&row))
+                    .then(|| super::no_tree_note(id, row.in_place));
                 let mut session = summarize(row);
                 session.machine = Some(saved.name.clone());
-                Ok(Response::Session { session })
+                Ok(Response::Session { session, note })
             }
         }
     }
@@ -1366,7 +1397,7 @@ pub(crate) mod elsewhere {
         })?;
         let mut response: Response = serde_json::from_value(answer)?;
         let rows: Vec<&mut SessionSummary> = match &mut response {
-            Response::Created { session, .. } | Response::Session { session } | Response::Model { session, .. } => {
+            Response::Created { session, .. } | Response::Session { session, .. } | Response::Model { session, .. } => {
                 vec![session]
             }
             Response::Listed { sessions, .. } => sessions.iter_mut().collect(),
@@ -1408,6 +1439,7 @@ pub(crate) mod elsewhere {
                 project_path: String::new(),
                 branch: None,
                 worktree_name: None,
+                own_worktree: None,
                 status: "idle".into(),
                 modified: held.at,
                 parent_session_id: None,
@@ -1415,6 +1447,7 @@ pub(crate) mod elsewhere {
                 machine: Some(saved.name),
                 held: true,
             },
+            note: None,
         })
     }
 
@@ -1516,6 +1549,82 @@ pub(crate) mod elsewhere {
     /// hold under a name of its own.
     async fn this_machine() -> String {
         tokio::task::spawn_blocking(dray_proto::machine_name).await.unwrap_or_else(|_| "another machine".into())
+    }
+
+    /// `dray terminal` on a tab the app opened on `machine` in a row of a
+    /// session here (#2348): that machine holds it keyed on this session, and
+    /// answers its own name for the tab, which goes back with `machine` on it.
+    pub async fn terminal_step(machine: &str, step: dray_proto::TerminalRequest) -> Result<Response> {
+        let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
+        let asked = step.tab.clone().unwrap_or_default();
+        let forward = prepare(Request::Terminal(step)).await?;
+        Ok(match forward_to(&saved, &forward).await.map_err(|e| anyhow!("{machine}: {e:#}"))? {
+            Response::Terminal { output, tab } => {
+                let tab = tab.unwrap_or(asked);
+                let named = crate::terminal::elsewhere_name(&tab, machine);
+                // A `run` that outlived its wait names its tab for the next step.
+                let output = output.replace(&format!("--tab \"{tab}\""), &format!("--tab \"{named}\""));
+                Response::Terminal { output, tab: Some(named) }
+            }
+            Response::Error { message } if message.starts_with("no session") => {
+                Response::error(format!("this session has no terminals on {machine}"))
+            }
+            Response::Error { message } => Response::error(format!("{machine}: {message}")),
+            other => other,
+        })
+    }
+
+    /// The tabs every other machine holds for session `id`, each named with
+    /// its machine as [`terminal_step`] takes it, and the machines not asked,
+    /// each as (name, why): turned off, or not answering. Machines the app
+    /// opens no terminal on are left out: a Cloud or sandbox task's machine
+    /// is its task's own.
+    pub async fn terminals(id: &str) -> (Vec<String>, Vec<(String, String)>) {
+        let list: Vec<_> = machines::load()
+            .await
+            .into_iter()
+            .filter(|m| m.byo.is_none() && (m.cloud.is_none() || m.cloud_bot))
+            .collect();
+        // By id where two share a name, so the name it prints finds it again.
+        let named = |m: &machines::Saved| match list.iter().filter(|o| o.name == m.name).count() {
+            1 => m.name.clone(),
+            _ => m.id.clone(),
+        };
+        let (on, off): (Vec<_>, Vec<_>) = list.iter().partition(|m| !m.off);
+        let mut unasked: Vec<(String, String)> = off.iter().map(|m| (named(m), "turned off".to_string())).collect();
+        let Ok(forward) = prepare(Request::Terminal(dray_proto::TerminalRequest {
+            session_id: id.to_string(),
+            action: dray_proto::TerminalAction::List,
+            tab: None,
+        }))
+        .await
+        else {
+            return (Vec::new(), unasked);
+        };
+        let asks = on.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_to(m, &forward)));
+        let answers = futures_util::future::join_all(asks).await;
+        let mut tabs = Vec::new();
+        for (m, answer) in on.iter().zip(answers) {
+            let name = named(m);
+            let why = match answer {
+                Ok(Ok(Response::Terminal { output, .. })) => {
+                    tabs.extend(output.lines().filter_map(|line| {
+                        let (tab, state) = line.split_once('\t')?;
+                        Some(format!("{}\t{state}", crate::terminal::elsewhere_name(tab, &name)))
+                    }));
+                    continue;
+                }
+                // None there, or a server from before it held tabs for a session elsewhere.
+                Ok(Ok(Response::Error { message })) if message.starts_with("no session") => continue,
+                Ok(Ok(Response::Error { message })) => message,
+                Ok(Ok(_)) => "answered something else".to_string(),
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(_) => "did not answer in time".to_string(),
+            };
+            let why = why.strip_prefix(&format!("{}: ", m.name)).map(str::to_string).unwrap_or(why);
+            unasked.push((name, why));
+        }
+        (tabs, unasked)
     }
 
     /// `session ls --machine all`: this machine's sessions, then each
@@ -1720,8 +1829,8 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
         Request::DetachSession(detach) => job(move || async move { detach_session(&detach.session_id, app).await }),
         Request::AttachSession(attach) => job(move || async move {
             match attach_to_bot(&attach.session_id, &attach.bot, app).await? {
-                Attached::Here(item) => Ok(Response::Session { session: summarize(item) }),
-                Attached::There(session) => Ok(Response::Session { session }),
+                Attached::Here(item) => Ok(Response::Session { session: summarize(item), note: None }),
+                Attached::There(session) => Ok(Response::Session { session, note: None }),
             }
         }),
         Request::CreateBot(create) => job(move || async move {
@@ -2215,13 +2324,14 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
         }
     }
     // A turn running is refused inside, under the lock a send holds (#2123).
-    // A task machine's first task works in its checkout, not a tree, and the
-    // machine itself is what goes once its tasks settle (#1927).
-    if settle.settled && settle.delete_worktree && item.worktree_name.is_none() && !item.in_place {
-        bail!("session {id} has no worktree of its own to delete");
-    }
     crate::set_session_flags(id, Some(settle.settled), None, None, None, app.clone()).await?;
-    if settle.settled && settle.delete_worktree && !item.in_place {
+    let delete = settle.settled && settle.delete_worktree;
+    // The flag is a cleanup, so a session with no tree settles all the same:
+    // bots pass it to every finished task, and a refusal left them unsettled.
+    // A task machine's task works in its checkout, and the machine itself is
+    // what goes once its tasks settle (#1927).
+    let note = (delete && !owns_worktree(&item)).then(|| no_tree_note(id, item.in_place));
+    if delete && note.is_none() {
         let removed = manager().remove_worktree(id).await;
         // Removal moves `cwd` out of each tree, hidden children's first, so even
         // a refusal partway has entries past what the settle announced.
@@ -2230,7 +2340,25 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
         announce_change(&moved, app).await;
         removed.context("settled, but the worktree was not deleted")?;
     }
-    answer_session(id).await
+    let item = store::get_session_index_item(id).await?.with_context(|| format!("no session {id}"))?;
+    Ok(Response::Session { session: summarize(item), note })
+}
+
+/// Whether the session runs in a worktree of its own that is still there.
+fn owns_worktree(item: &SessionIndexItem) -> bool {
+    item.worktree_name.is_some() && !item.worktree_removed
+}
+
+/// The tail of what a server before #2336 answered `settle --delete-worktree`
+/// on a session with no tree, settling nothing.
+const OLD_NO_TREE_REFUSAL: &str = "has no worktree of its own to delete";
+
+/// What `settle --delete-worktree` says of a session it found no tree to delete.
+fn no_tree_note(id: &str, in_place: bool) -> String {
+    match in_place {
+        true => format!("{id} works in its machine's checkout, which goes with the machine — no worktree to delete."),
+        false => format!("{id} has no worktree of its own, so there was none to delete."),
+    }
 }
 
 /// `dray session detach`: the sidebar's Detach from parent, so a bot can hand
@@ -2323,7 +2451,7 @@ async fn attach_from_afar(id: &str, bot: &bots::Bot) -> Result<SessionSummary> {
     // task now reports to, which that machine holds no row for.
     forward.caller = Some(Caller { session: chat.clone(), depth: 0, bot_tree: true });
     let session = match elsewhere::forward(&machine, &forward).await? {
-        Response::Session { session } => session,
+        Response::Session { session, .. } => session,
         Response::Error { message } => bail!(message),
         other => bail!("{} answered the attach with {other:?}", saved.name),
     };
@@ -2499,7 +2627,7 @@ async fn set_model(set: dray_proto::SetModel, app: &Sink) -> Result<Response> {
         Some(alias) => {
             let here = resolve_model(Some(alias), None, harness).await;
             let listed = match &here {
-                Ok(model) => matches!(crate::session::model_spec(harness, model).await, Ok(Some(_))),
+                Ok(model) => crate::session::lists_model(harness, model).await,
                 Err(_) => false,
             };
             // Another agent's model moves the task there (#1414). pi, grok and
@@ -2622,7 +2750,7 @@ async fn lists_models(harness: Harness) -> bool {
 async fn other_agent_model(alias: &str, current: Harness) -> Option<(Harness, ModelId)> {
     for harness in Harness::ALL.into_iter().filter(|h| *h != current) {
         let Ok(model) = resolve_model(Some(alias), None, harness).await else { continue };
-        let listed = matches!(crate::session::model_spec(harness, &model).await, Ok(Some(_)));
+        let listed = crate::session::lists_model(harness, &model).await;
         if listed && crate::binpath::agent_available(harness).await {
             return Some((harness, model));
         }
@@ -2657,7 +2785,7 @@ fn effort_for(
 
 async fn answer_session(id: &str) -> Result<Response> {
     let item = store::get_session_index_item(id).await?.with_context(|| format!("no session {id}"))?;
-    Ok(Response::Session { session: summarize(item) })
+    Ok(Response::Session { session: summarize(item), note: None })
 }
 
 /// One `dray browser` step: CEF's tabs in the Mac app, a headless Chromium
@@ -4520,12 +4648,14 @@ fn summarize_draft(draft: StoredDraft) -> DraftSummary {
 }
 
 fn summarize(item: SessionIndexItem) -> SessionSummary {
+    let own_worktree = Some(owns_worktree(&item));
     SessionSummary {
         session_id: item.session_id,
         title: item.title,
         cwd: item.cwd,
         project_path: item.project_path,
         branch: item.branch,
+        own_worktree,
         worktree_name: item.worktree_name,
         // Through serde rather than a match, so a status added to the enum
         // cannot leave this arm reporting the wrong one.

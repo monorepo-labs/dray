@@ -1,4 +1,4 @@
-import { fileSrc, qualify } from "@/lib/transport";
+import { qualify } from "@/lib/transport";
 import { memo, useMemo, useState } from "react";
 import { Streamdown, defaultComponents, type Components, type ThemeInput } from "streamdown";
 
@@ -11,12 +11,13 @@ import ImageGallery, {
 } from "@/components/chat/ImageGallery";
 import { MarkdownTable } from "@/components/chat/MarkdownTable";
 import ProofImage from "@/components/chat/ProofImage";
-import VideoPlayer from "@/components/chat/VideoPlayer";
+import ProofVideo from "@/components/chat/ProofVideo";
 import { useCodeTheme } from "@/hooks/useCodeTheme";
 import { createSharedCodePlugin, streamingCodePlugin } from "@/lib/codePlugin";
 import type { CodeThemePair } from "@/lib/codeTheme";
 import { pathServer, useChatSession } from "@/hooks/useChatSession";
-import { absolutePath, isFilePath, isRelativePath } from "@/lib/filePath";
+import { absolutePath, isFilePath, isMediaMention, isRelativePath } from "@/lib/filePath";
+import { mediaKind, RECORDING, SCREENSHOT } from "@/lib/mediaPath";
 import { basename } from "@/lib/format";
 import { SEGMENT_COLOR } from "@/lib/highlight";
 import { openLink } from "@/lib/openLink";
@@ -262,14 +263,6 @@ function MarkdownImpl({
   return linkFilePaths === true ? <MessageMedia>{rendered}</MessageMedia> : rendered;
 }
 
-/// Where `dray browser record` and `dray video add` write, the one place the
-/// asset protocol lets a video be read from. Any home, since `DRAY_HOME` moves
-/// it; one that holds no video draws no player.
-const RECORDING = /\/browser(-dev)?\/recordings\/[^/]+\/[^/]+\.mp4$/;
-/// A screenshot `dray image add` filed there, under the extension it gave it,
-/// or a picture a remote task's report named, copied there (remote_reports.rs).
-const SCREENSHOT = /\/browser(-dev)?\/recordings\/[^/]+\/[^/]+\.(png|jpg|gif|webp)$/;
-
 /// Every `span` in the rendered markdown, passed through untouched unless
 /// `rehypeFilePaths` or `rehypeLocalImages` marked it.
 ///
@@ -311,7 +304,7 @@ function FilePathSpan({
   }
   const opens = trusted
     ? classes.includes(FILE_LINK_CLASS)
-    : isFilePath(title ?? "") || isRelativePath(title ?? "");
+    : isFilePath(title ?? "") || isRelativePath(title ?? "") || isMediaMention(title ?? "");
   if (classes.includes(FILE_PATH_CLASS) && title && opens) {
     const path = absolutePath(title, cwd);
     const line = Number(dataLine);
@@ -324,7 +317,9 @@ function FilePathSpan({
     // is copied as a literal. The locator is what is left of the marked text
     // past the path, so `:12` and `#L12` come through as typed.
     const label = textOf(children);
-    const locator = label?.startsWith(title) ? label.slice(title.length) : "";
+    // An `@` mention's match keeps its `@`, which the face below puts back.
+    const read = label?.startsWith(`@${title}`) ? label.slice(1) : label;
+    const locator = read?.startsWith(title) ? read.slice(title.length) : "";
     const name = basename(title);
     const body = asWritten ? children : `@${name}${locator}`;
     // The face is not what was written, so a copy reads the text it replaced.
@@ -352,17 +347,25 @@ function FilePathSpan({
       </FileLink>
     );
     const qualified = qualify(path, server);
-    // A recording plays and a screenshot shows where the agent names it, so
-    // checking its work is looking, not finding a file.
-    if (RECORDING.test(path)) {
+    // A video plays and a picture shows where the agent names it, from any
+    // folder on its machine, so checking its work is looking, not finding a
+    // file. A document's own links preview recordings alone, as they did.
+    const media = trusted
+      ? RECORDING.test(path)
+        ? "video"
+        : SCREENSHOT.test(path)
+          ? "image"
+          : null
+      : mediaKind(path);
+    if (media === "video") {
       return (
         <>
           {link}
-          <VideoPlayer src={fileSrc(qualified)} name={name} />
+          <ProofVideo path={qualified} name={name} />
         </>
       );
     }
-    if (SCREENSHOT.test(path)) {
+    if (media === "image") {
       return (
         <>
           {link}

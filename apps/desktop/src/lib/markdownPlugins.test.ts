@@ -135,6 +135,21 @@ describe("rehypeFilePaths", () => {
     expect(tree.children?.[0].children?.at(-1)).toEqual({ type: "text", value: " there" });
   });
 
+  /// Bots name their proof as a mention, and a mention of a picture or video
+  /// is the one bare name that reads as a file. `@me` and `@foo.ts` stay prose.
+  it("marks an @ mention of a picture or video, keeping the @ in the label", () => {
+    const tree = paragraph([
+      { type: "text", value: "Proof: @shot.png, @/home/u/out/demo.mp4 and @out/b.webm. Ping @me about @foo.ts" },
+    ]);
+    walk(tree);
+
+    expect(marked(tree).map((s) => [s.properties?.title, s.children?.[0].value])).toEqual([
+      ["shot.png", "@shot.png"],
+      ["/home/u/out/demo.mp4", "@/home/u/out/demo.mp4"],
+      ["out/b.webm", "@out/b.webm"],
+    ]);
+  });
+
   /// A relative path is marked as written — the pass has no cwd — and prose
   /// that only shares its shape is not. The bubble's own rule, so the two
   /// surfaces link the same words.

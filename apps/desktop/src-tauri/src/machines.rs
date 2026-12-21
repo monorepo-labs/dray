@@ -252,7 +252,7 @@ pub async fn relay(id: &str, mut hello: Value) -> Result<Socket, String> {
     let (url, token) = reach(&saved).await?;
     hello["token"] = token.into();
     let attempt = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async_with_config(&url, None, true).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(&url, None, true, tls()).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
         ws.send(Message::text(hello.to_string())).await.map_err(|e| e.to_string())?;
         Ok(ws)
     };
@@ -360,48 +360,84 @@ impl Welcome {
     }
 }
 
+/// The TLS setup every `wss://` connect shares. Left to tokio-tungstenite, each
+/// connect reads the system's roots afresh, which on a Mac parses every
+/// certificate's trust settings plist: ~75ms of CPU per connect, which relayed
+/// machines retrying made most of the app's idle CPU (#2314). Read once, so a
+/// root added to the keychain later needs a relaunch.
+pub fn tls() -> Option<tokio_tungstenite::Connector> {
+    static CONFIG: LazyLock<std::sync::Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+        // `main` installs it first, but a test reaching a `ws://` socket does not.
+        crate::install_tls();
+        let mut roots = rustls::RootCertStore::empty();
+        let found = rustls_native_certs::load_native_certs();
+        if !found.errors.is_empty() {
+            eprintln!("[tls] some system roots did not load: {:?}", found.errors);
+        }
+        roots.add_parsable_certificates(found.certs);
+        std::sync::Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth())
+    });
+    Some(tokio_tungstenite::Connector::Rustls(CONFIG.clone()))
+}
+
 /// How `admit_with` opens a refusal: the server answered, so retrying cannot help.
 pub const REFUSED: &str = "the server refused: ";
 
 /// Connects and says `hello`. Answers the admitted socket, or why not.
 pub async fn admit_with(url: &str, hello: Value) -> Result<(Socket, Welcome), String> {
+    // `Err(Ok(why))` is a connect that never reached the server, explained
+    // outside the timeout since asking Tailscale why takes time of its own.
     let attempt = async {
         // `true` is TCP_NODELAY: without it a small frame after another waits
         // for the server's delayed ACK, ~40ms.
-        let (mut ws, _) = tokio_tungstenite::connect_async_with_config(url, None, true)
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(url, None, true, tls())
             .await
-            .map_err(|e| unreached(url, format!("could not reach {url}: {e}")))?;
+            .map_err(|e| Ok(format!("could not reach {url}: {e}")))?;
         ws.send(Message::text(hello.to_string()))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| Err(e.to_string()))?;
         loop {
             match ws.next().await {
                 Some(Ok(Message::Text(text))) => {
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
                     return match frame.get("err").and_then(Value::as_str) {
-                        Some(err) => Err(format!("{REFUSED}{err}")),
+                        Some(err) => Err(Err(format!("{REFUSED}{err}"))),
                         None => Ok((ws, serde_json::from_value(frame).unwrap_or_default())),
                     };
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                Some(Err(e)) => return Err(e.to_string()),
-                _ => return Err("the server closed the connection".to_string()),
+                Some(Err(e)) => return Err(Err(e.to_string())),
+                _ => return Err(Err("the server closed the connection".to_string())),
             }
         }
     };
-    tokio::time::timeout(ADMIT, attempt)
-        .await
-        .unwrap_or_else(|_| Err(unreached(url, format!("{url} did not answer in time"))))
+    let why = match tokio::time::timeout(ADMIT, attempt).await {
+        Ok(Ok(admitted)) => return Ok(admitted),
+        Ok(Err(Err(e))) => return Err(e),
+        Ok(Err(Ok(why))) => why,
+        Err(_) => format!("{url} did not answer in time"),
+    };
+    match tailnet_host(url) {
+        Some(host) => Err(unreached(crate::tailscale::reach(host).await).into()),
+        None => Err(why),
+    }
 }
 
-/// A tailnet address answers nobody off the tailnet, and its server has no
-/// other way in by choice (#1712), so that is the whole of what to say.
-fn unreached(url: &str, otherwise: String) -> String {
+/// The `*.ts.net` name `url` points at. Such an address answers nobody off
+/// the tailnet, and its server has no other way in by choice (#1712).
+fn tailnet_host(url: &str) -> Option<&str> {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or_default();
-    if host.ends_with(".ts.net") {
-        "Only reachable over Tailscale. Turn Tailscale on here and it connects.".into()
-    } else {
-        otherwise
+    host.ends_with(".ts.net").then_some(host)
+}
+
+/// Why a tailnet machine did not answer, blaming Tailscale here only when it is off.
+fn unreached(reach: crate::tailscale::Reach) -> &'static str {
+    use crate::tailscale::Reach;
+    match reach {
+        Reach::Off => "Only reachable over Tailscale, and Tailscale isn't on here. Turn it on to reach it.",
+        Reach::Offline => "Offline on Tailscale. It may be asleep, or have Tailscale off.",
+        Reach::Online => "Online on Tailscale, but Dray isn't answering there.",
+        Reach::Unseen => "Tailscale here can't see this machine.",
     }
 }
 
@@ -957,6 +993,15 @@ pub async fn set_on(name: &str, on: bool) -> Result<Row, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tls_reads_the_system_roots_once() {
+        let config = || match tls() {
+            Some(tokio_tungstenite::Connector::Rustls(config)) => config,
+            _ => panic!("no rustls connector"),
+        };
+        assert!(std::sync::Arc::ptr_eq(&config(), &config()));
+    }
+
     /// A `dray-serve` with a model says `dictation` too now, which alone used
     /// to mean Dray.app — and a local build of one carries no `release`. Its
     /// `app: false` is what keeps it from being updated as a Mac.
@@ -972,10 +1017,20 @@ mod tests {
     }
 
     #[test]
-    fn a_tailnet_address_says_tailscale() {
-        assert!(unreached("wss://box.tail1a2b.ts.net", "x".into()).contains("Tailscale"));
-        assert!(unreached("wss://box.tail1a2b.ts.net:443/", "x".into()).contains("Tailscale"));
-        assert_eq!(unreached("wss://a.relay.drayhq.com:4433", "x".into()), "x");
+    fn a_tailnet_address_is_known_by_its_host() {
+        assert_eq!(tailnet_host("wss://box.tail1a2b.ts.net"), Some("box.tail1a2b.ts.net"));
+        assert_eq!(tailnet_host("wss://box.tail1a2b.ts.net:443/"), Some("box.tail1a2b.ts.net"));
+        assert_eq!(tailnet_host("wss://a.relay.drayhq.com:4433"), None);
+    }
+
+    /// Only Tailscale being off here tells the reader to turn it on (#2367).
+    #[test]
+    fn blames_tailscale_here_only_when_it_is_off() {
+        use crate::tailscale::Reach;
+        assert!(unreached(Reach::Off).contains("Turn it on"));
+        for reach in [Reach::Offline, Reach::Online, Reach::Unseen] {
+            assert!(!unreached(reach).contains("Turn"), "{reach:?}");
+        }
     }
 
     /// Sharing off still relays a machine holding a bot's task (#1660), or

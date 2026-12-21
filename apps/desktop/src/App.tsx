@@ -107,7 +107,7 @@ import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
-import { type DrayBotAsk, takeDrayBotAsk, useDrayBotAsk } from "@/components/onboarding/state";
+import { type DrayBotAsk, onboardingThisRun, takeDrayBotAsk, useDrayBotAsk } from "@/components/onboarding/state";
 import SplitView, { DragGhost, DropZone, type PaneChat } from "@/components/SplitView";
 import SplitPanes, { cardOrder, SplitFile } from "@/components/SplitPanes";
 import { pruneSplits, removeSplit, useLitGroup, useSplitGroups, useSplitPanes, useSplitWeight } from "@/lib/splitPanes";
@@ -127,6 +127,7 @@ import {
 } from "@/lib/groups";
 import ComposerToolbar from "@/components/composer/ComposerToolbar";
 import DictateControl from "@/components/composer/DictateControl";
+import AgentBeam from "@/components/browser/AgentBeam";
 import { DEVICE, HAS_DICTATION, IS_MAC, localNow } from "@/lib/platform";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
@@ -927,7 +928,12 @@ function App() {
   // card.
   const [whatsNew, setWhatsNew] = useState<Announcement | null>(null);
   const starPrompt = useStarPrompt();
+  // Not on a run that shows onboarding; the next launch announces it, since
+  // only a dismissal marks it seen. The page is a modal dialog: under the bot's
+  // pages its focus trap and theirs took focus off each other until the stack
+  // overflowed (#2331), and opened as they end it kept focus off the composer.
   useEffect(() => {
+    if (onboardingThisRun()) return;
     checkChangelog().then(setWhatsNew, () => {});
   }, []);
   const closeWhatsNew = (view: boolean) => {
@@ -5120,16 +5126,18 @@ function App() {
           cwd={composerCwd}
           onStop={handleInterrupt}
           onCancelQueued={handleCancelQueued}
-          onCancelRecording={() => {
-            if (recorder.state !== "recording") return false;
-            void recorder.cancel();
-            return true;
-          }}
+          onCancelRecording={recorder.escape}
           dictating={recorder.state !== "idle"}
+          beam={
+            HAS_DICTATION && (
+              <AgentBeam active={recorder.state === "recording"} level={recorder.level} />
+            )
+          }
           dictation={
             HAS_DICTATION && <DictateControl
               state={recorder.state}
-              level={recorder.level}
+              startedAt={recorder.startedAt}
+              discardArmed={recorder.discardArmed}
               savedAudio={recorder.savedAudio}
               onStart={() => void recorder.start()}
               onStop={() => void recorder.stop()}

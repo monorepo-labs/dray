@@ -3,7 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { wakeIfAsleep } from "@/lib/boat";
 import { IS_MAC } from "@/lib/platform";
 import { serverName, useServers } from "@/lib/servers";
-import { useVault } from "@/lib/serverVault";
+import { useLockedVaults, useVault } from "@/lib/serverVault";
 import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 
 /// The names each connected machine has saved, never a value, so a card on
@@ -51,23 +51,20 @@ function listenOnce() {
   void listen("vault_changed", ({ server }) => void read(server));
 }
 
-/// Another connected machine with `name` saved, this one first, or null.
-/// `here` is the card's own machine, which the card already offers.
-export function useSavedElsewhere(name: string, here: ServerId): ServerId | null {
-  return useElsewhere(here)(name);
-}
+/// A name saved on another connected machine, for the card's vault menu.
+export type SavedElsewhere = { name: string; server: ServerId; locked: boolean };
 
-/// [`useSavedElsewhere`] for a card with a row per name: one lookup, asked per name.
-export function useElsewhere(here: ServerId): (name: string) => ServerId | null {
+/// Every other connected machine the card's machine `here` can take a value
+/// from, with each one's saved names, read on first use. `withHere` counts
+/// `here` among them, for a card whose own names are another machine's.
+function useOthers(here: ServerId, withHere = false): { machines: ServerId[]; known: ReadonlyMap<ServerId, string[]>; locked: (s: ServerId) => boolean } {
   listenOnce();
   // A card's machine from before the vault mints no key to seal to.
   const takes = useVault(here) != null;
-  const machines: ServerId[] = [
-    LOCAL,
-    ...useServers()
-      .filter((s) => !s.cloud && s.status === "connected")
-      .map((s) => s.id),
-  ].filter((s) => s !== here);
+  const servers = useServers();
+  const machines: ServerId[] = takes
+    ? [LOCAL, ...servers.filter((s) => !s.cloud && s.status === "connected").map((s) => s.id)].filter((s) => withHere || s !== here)
+    : [];
   const key = machines.join(",");
   useEffect(() => {
     for (const server of key.split(",")) if (server && !names.has(server)) void read(server);
@@ -79,19 +76,35 @@ export function useElsewhere(here: ServerId): (name: string) => ServerId | null 
     },
     () => snapshot,
   );
-  return (name) => (takes ? (machines.find((m) => known.get(m)?.includes(name)) ?? null) : null);
+  return { machines, known, locked: useLockedVaults(machines) };
 }
 
-/// Seals `name`, saved on `from`, to the key the card `requestId` mints on
-/// the machine the value is for, and answers the card with it. The value
-/// never reaches this app.
-export async function sealFrom(sessionId: string, requestId: string, name: string, from: ServerId) {
+/// Every other connected machine with `name` saved, this one first: Use from's menu.
+export function useHolders(here: ServerId): (name: string) => ServerId[] {
+  const { machines, known, locked } = useOthers(here);
+  // A locked vault can't seal, so it comes last and is never the one offered.
+  return (name) => machines.filter((m) => known.get(m)?.includes(name)).sort((a, b) => Number(locked(a)) - Number(locked(b)));
+}
+
+/// Every name saved on another machine the card can take one from, machine
+/// by machine in the order Use from offers them. `withHere` lists `here`'s
+/// too: a bot's card offering its task machine's copy draws that machine's
+/// names as the card's own, so the bot's machine is one more to seal from.
+export function useSavedElsewhere(here: ServerId, withHere = false): SavedElsewhere[] {
+  const { machines, known, locked } = useOthers(here, withHere);
+  return machines.flatMap((server) => (known.get(server) ?? []).map((name) => ({ name, server, locked: locked(server) })));
+}
+
+/// Seals `saved`, kept on `from`, to the key the card `requestId` mints on
+/// the machine the value is for, under the `name` the card asked for, and
+/// answers the card with it. The value never reaches this app.
+export async function sealFrom(sessionId: string, requestId: string, name: string, from: ServerId, saved = name) {
   // The key is minted on the card's machine, so a stopped sandbox wakes
   // first, as it does for a pasted value.
   await wakeIfAsleep(serverOfSession(sessionId));
   const publicKey = await invoke<string>("secret_delivery_key", { sessionId, requestId });
   // The keeping machine says "that machine"; the reader knows it by name.
-  const sealed = await invoke("seal_secret_for", { name, publicKey }, from).catch((e) => {
+  const sealed = await invoke("seal_secret_for", { name: saved, publicKey, asked: name }, from).catch((e) => {
     throw String(e).replace("that machine", machineLabel(from));
   });
   return { requestId, sealed, machine: machineLabel(from) };

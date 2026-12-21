@@ -416,8 +416,9 @@ fn route_for(cloud: &CloudFile, sandbox: Option<String>) -> Option<serde_json::V
     Some(serde_json::json!({ "url": url, "machine": cloud.machine, "sandbox": sandbox }))
 }
 
-/// Opens the login keyring on a sandbox, where nobody is there to answer its
-/// unlock prompt ([keyring.sh]). Every sandbox Dray makes carries `cloud.json`.
+/// Opens a login keyring with no password on a sandbox, where nobody is there
+/// to answer a keyring's prompt ([keyring.sh]). Every sandbox Dray makes
+/// carries `cloud.json`.
 #[cfg(target_os = "linux")]
 pub async fn open_keyring(home: &Path) {
     if !tokio::fs::try_exists(home.join(CLOUD_FILE)).await.unwrap_or(false) {

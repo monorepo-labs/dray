@@ -226,8 +226,8 @@ private struct TableLayout: Layout {
 // screenshot, a file the agent wrote: drawn where the reply names it, and paged
 // in its turn's gallery. Here rather than beside `recordingPaths`, since the
 // island compiles this file and `Transcript.swift`'s gallery reads it. A `//`
-// start is a URL's host, not a path.
-private let imagePattern = #/(?:^|[\s"'`(<>\[=:])(\/[^\/\s"'`()<>][^\s"'`()<>]*\.(?:png|jpe?g|gif|webp))(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#
+// start is a URL's host, not a path. An `@` before it is the desktop's file mention (#2372).
+private let imagePattern = #/(?:^|[\s"'`(<>\[=:])@?(\/[^\/\s"'`()<>][^\s"'`()<>]*\.(?:png|jpe?g|gif|webp))(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#
     .ignoresCase()
 
 /// Each line, and whether it is code: inside a fence, or the fence itself.
@@ -277,9 +277,9 @@ func hiding(_ paths: [String], in text: String) -> String {
         // never takes a bite out of `/a.png.bak`.
         let spared = original
             .replacing(/!?\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/) { named.contains(String($0.1)) ? "" : String($0.0) }
-            .replacing(/`([^`]+)`/) { named.contains(String($0.1)) ? "" : String($0.0) }
+            .replacing(/`@?([^`]+)`/) { named.contains(String($0.1)) ? "" : String($0.0) }
         let out = outsideCodeSpans(spared) {
-            $0.replacing(#/(^|[\s"'(<>\[=:])(\/[^\s"'`()<>]*[^\s"'`()<>\].,;:!?])(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#) {
+            $0.replacing(#/(^|[\s"'(<>\[=:])@?(\/[^\s"'`()<>]*[^\s"'`()<>\].,;:!?])(?=$|[\s"'`()<>\],;:!?]|\.(?:$|\s))/#) {
                 named.contains(String($0.2)) ? String($0.1) : String($0.0)
             }
         }

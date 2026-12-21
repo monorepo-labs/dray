@@ -204,6 +204,9 @@ export type RecorderState = "idle" | "recording" | "transcribing";
 /// smoothness and spends an IPC round trip per frame to say so.
 const LEVEL_MS = 50;
 
+/// How long a first Esc keeps the discard armed before it settles back.
+const DISARM_MS = 3000;
+
 /// Drives one press of the mic button.
 ///
 /// Every way this can fail to produce words is a *message*, not a silent
@@ -242,6 +245,10 @@ export function useRecorder<T>({
   const [state, setState] = useState<RecorderState>("idle");
   /// Loudest sample in the last window, 0–1. Drives the bars.
   const [level, setLevel] = useState(0);
+  /// When the microphone opened, for the timer beside the recording light.
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  /// A first Esc landed: the next one, or a click on the pill, discards.
+  const [discardArmed, setDiscardArmed] = useState(false);
   /// What a run that could not answer left on disk, and the whole of what Retry
   /// needs. Held here rather than sent out through `onMessage`, which takes a
   /// sentence and has nowhere to put a path.
@@ -366,6 +373,7 @@ export function useRecorder<T>({
       // refusals took Retry off screen with the file still on disk, in the one
       // case (`needsModel`) where the retry is the whole point.
       setSavedAudio(null);
+      setStartedAt(Date.now());
       setState("recording");
       // After the refusals, never before: a tone that plays and is then
       // followed by "Dray needs microphone access" has already told the reader
@@ -466,6 +474,16 @@ export function useRecorder<T>({
     };
   }, []);
 
+  // Disarmed by any way out of recording, and by three seconds untouched.
+  useEffect(() => {
+    if (state !== "recording") setDiscardArmed(false);
+  }, [state]);
+  useEffect(() => {
+    if (!discardArmed) return;
+    const timer = setTimeout(() => setDiscardArmed(false), DISARM_MS);
+    return () => clearTimeout(timer);
+  }, [discardArmed]);
+
   /// Runs the kept recording through the model again.
   ///
   /// Same states as a stop, since from the reader's side it is the same wait —
@@ -555,6 +573,18 @@ export function useRecorder<T>({
     }
   }, []);
 
+  /// Esc while recording, answering whether it was one. The first arms the
+  /// discard rather than doing it, since one stray press would otherwise throw
+  /// away everything said; the second discards.
+  const armedRef = useRef(false);
+  armedRef.current = discardArmed;
+  const escape = useCallback(() => {
+    if (!recording.current) return false;
+    if (armedRef.current) void cancel();
+    else setDiscardArmed(true);
+    return true;
+  }, [cancel]);
+
   /// What the button and the shortcut both do: start, or finish.
   const toggle = useCallback(() => {
     if (state === "idle") return start();
@@ -564,5 +594,19 @@ export function useRecorder<T>({
     return Promise.resolve();
   }, [state, start, stop]);
 
-  return { state, level, toggle, start, stop, cancel, retry, savedAudio, again, kept };
+  return {
+    state,
+    level,
+    startedAt,
+    discardArmed,
+    toggle,
+    start,
+    stop,
+    cancel,
+    escape,
+    retry,
+    savedAudio,
+    again,
+    kept,
+  };
 }

@@ -678,7 +678,7 @@ impl Mapper {
 ///
 /// Keyed on the name because there is no kind to key on; a rename costs these
 /// two readings and nothing else.
-pub(super) fn tool_type(kind: ToolKind, name: &str) -> ToolType {
+pub(crate) fn tool_type(kind: ToolKind, name: &str) -> ToolType {
     match name {
         "subagent" => return ToolType::SubagentSpawn,
         "glob_files" => return ToolType::Search,
@@ -727,7 +727,7 @@ fn status_word(status: ToolStatus) -> &'static str {
 /// `action`, `profile`, `yield_time_ms`, and the session's own `cwd` — which
 /// gave every shell row an expanded body of machinery under one line of
 /// command. The command is the whole input, and it is already the summary.
-pub(super) fn tool_input(kind: ToolKind, raw: Option<Value>) -> Value {
+pub(crate) fn tool_input(kind: ToolKind, raw: Option<Value>) -> Value {
     let mut input = match raw {
         Some(Value::Object(map)) => Value::Object(map),
         Some(Value::Null) | None => json!({}),

@@ -52,10 +52,42 @@ export function useVault(server: ServerId): VaultStatus | null | undefined {
   ).get(server);
 }
 
+/// Whether each of `servers`' vaults is locked, as each last said.
+export function useLockedVaults(servers: ServerId[]): (server: ServerId) => boolean {
+  listenOnce();
+  const key = servers.join(",");
+  useEffect(() => {
+    for (const server of key.split(",")) if (server) void ask(server);
+  }, [key]);
+  const known = useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => snapshot,
+  );
+  return (server) => known.get(server)?.state === "locked";
+}
+
 /// Unlocks `server`'s vault, or sets its passphrase where it has none. Every
 /// Unlock vault card on it closes and the asks behind them go ahead.
 export async function unlockVault(server: ServerId, passphrase: string): Promise<void> {
   set(server, await invoke<VaultStatus>("unlock_vault", { passphrase }, server));
+}
+
+/// Locks `server`'s passphrase vault: saved values stop reading until unlocked.
+export async function lockVault(server: ServerId): Promise<void> {
+  set(server, await invoke<VaultStatus>("lock_vault", {}, server));
+}
+
+/// Rewraps `server`'s vault key under `next`, once `current` opens it.
+export async function changeVaultPassphrase(server: ServerId, current: string, next: string): Promise<void> {
+  set(server, await invoke<VaultStatus>("change_vault_passphrase", { old: current, new: next }, server));
+}
+
+/// Deletes every secret saved on `server` and starts its vault over.
+export async function resetVault(server: ServerId): Promise<void> {
+  set(server, await invoke<VaultStatus>("reset_vault", {}, server));
 }
 
 /// The fewest characters a new passphrase takes, as the server checks it.

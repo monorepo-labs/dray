@@ -141,15 +141,14 @@ pub enum PiEvent {
     },
 
     /// pi reporting a setting moved: its thinking level on Dray's own commands,
-    /// its model where an extension called `setModel` — Dray's own `set_model`
-    /// announces nothing.
+    /// its model where an extension called `setModel`, a typed `/model` or a
+    /// fallback moved it. pi's answer to Dray's own `set_model` announces
+    /// nothing; omp's announces this too.
     ///
-    /// Not read back into `Session`'s copy, deliberately, and that is the same
-    /// call Claude Code's `system/init` documents: reconciling app state *from*
-    /// a report quietly fails, because the app's own record is what the picker
-    /// draws and what a resume replays. The read loop re-reads the context
-    /// window on a model change; past that, modelled so the failure log stays
-    /// a list of real gaps.
+    /// It carries no model, so the read loop asks `get_state` for one and
+    /// records it on the index, which the composer and a resume both follow:
+    /// left alone, the picker named a model the child had left. The thinking
+    /// level is not read back, since only Dray's own commands move it.
     ModelChanged,
     ThinkingLevelChanged,
 

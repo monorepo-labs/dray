@@ -6,6 +6,7 @@ import com.yogesh.dray.model.BotRow
 import com.yogesh.dray.model.SentTo
 import com.yogesh.dray.model.Unread
 import com.yogesh.dray.model.botItems
+import com.yogesh.dray.model.AskingBot
 import com.yogesh.dray.model.botShots
 import com.yogesh.dray.model.botRows
 import com.yogesh.dray.model.chatTime
@@ -424,5 +425,15 @@ class BotTest {
         // The reader's own pictures still page among themselves, and nothing else.
         assertEquals(listOf(ImageRef(path = "/att/mine.png")), botShots(items, ImageRef(path = "/att/mine.png"))!!.map { it.ref })
         assertNull(botShots(items, ImageRef(path = "/tmp/elsewhere.png")))
+    }
+
+    @Test
+    fun aReplyToAnotherBotPagesNoPicturesSinceItDrawsNoBubble() {
+        val items = listOf(
+            BotItem.Assistant("passed", "Sent /tmp/p.png and /tmp/q.png", null, repliedTo = listOf(AskingBot("b1", "Ops"))),
+            BotItem.Assistant("mine", "Here /tmp/q.png", null),
+        )
+        assertEquals(listOf(ImageRef(path = "/tmp/q.png")), botShots(items, ImageRef(path = "/tmp/q.png"))!!.map { it.ref })
+        assertNull(botShots(items, ImageRef(path = "/tmp/p.png")))
     }
 }
