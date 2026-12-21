@@ -617,6 +617,17 @@ struct SecretRequest: Decodable, Hashable {
     let task: SecretTask?
     /// Shared by the names one `dray secret request` asked together, which draw as one card.
     let group: String?
+    /// Set by `dray secret signin`: a sign-in at `url` in place of a value.
+    let signIn: SignIn?
+}
+
+/// What a sign-in card shows beside its link: a device code to copy, or a field
+/// to paste back the code the page shows.
+struct SignIn: Decodable, Hashable {
+    /// "Sign in to GitHub".
+    let service: String
+    let code: String?
+    let paste: Bool?
 }
 
 /// The task on another machine a bot's secret card answers.
@@ -634,9 +645,11 @@ struct SecretAnswer: Decodable, Hashable {
     let kept: Bool?
     let auto: Bool?
     let task: SecretTask?
+    /// The service a sign-in card named: its line reads "Signed in to GitHub".
+    let signIn: String?
 
     /// A card a newer one replaced, or the agent took back, closes silently.
-    var draws: Bool { ["saved", "declined", "used"].contains(outcome) }
+    var draws: Bool { ["saved", "declined", "used", "signed_in"].contains(outcome) }
 }
 
 /// A picture on a prompt or a tool result. `path` is the archived copy under
