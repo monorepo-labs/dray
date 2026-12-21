@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -159,14 +161,15 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Open and Done share the row, each half a target big enough to hit.
+            // Open over Done, each the card's width: the host is the agent's to name, so it shows
+            // whole, wrapping rather than cut, and a long subdomain can't hide the site.
             val actions = @Composable {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SoftButton("Open $host", enabled = !busy, Modifier.weight(1f)) { open() }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SoftButton("Open $host", enabled = !busy, Modifier.fillMaxWidth()) { open() }
                     FilledButton(
                         if (sending == SignInAnswer.Done) "Done…" else "Done",
                         enabled = !busy,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                         icon = { Icon(Icons.Filled.Check, null, Modifier.size(18.dp), tint = Dray.onPrimary) },
                     ) { send(SignInAnswer.Done) }
                 }
@@ -176,7 +179,7 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                 signIn.paste -> Column(Modifier.fillMaxWidth().bleed(12.dp).clip(RoundedCornerShape(TILE_RADIUS)).background(secretTileFill)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Step(1)
-                        Text(host, Modifier.weight(1f), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(host, Modifier.weight(1f), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         SoftButton("Open", enabled = !busy) { open() }
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Dray.well))
@@ -194,9 +197,11 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                                 singleLine = true,
                                 textStyle = Dray.Font.subhead,
                                 cursorBrush = SolidColor(Dray.text),
+                                // Hidden like a secret's value: it signs the agent in, so it must not show in a screen share.
+                                visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
-                                    keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Send,
+                                    keyboardType = KeyboardType.Password, imeAction = ImeAction.Send,
                                 ),
                                 keyboardActions = KeyboardActions(onSend = { send(SignInAnswer.Send) }),
                             )
@@ -246,16 +251,17 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
     }
 }
 
-/** The card's grey button, beside FilledButton's light one: Open. */
+/** The card's grey button, beside FilledButton's light one: Open. Grows past 40dp to wrap a long host. */
 @Composable
 private fun SoftButton(label: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        modifier.height(CONTROL).clip(controlShape).background(Dray.raised).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp),
+        modifier.heightIn(min = CONTROL).clip(controlShape).background(Dray.raised).clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(18.dp), tint = Dray.text)
-        Text(label, Modifier.weight(1f, fill = false), style = Dray.Font.pill, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, Modifier.weight(1f, fill = false), style = Dray.Font.pill.copy(textAlign = TextAlign.Center))
     }
 }
 
