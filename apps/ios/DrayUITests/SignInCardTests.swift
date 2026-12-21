@@ -2,13 +2,15 @@ import XCTest
 
 /// The sign-in card (#2288), against a real server with real agents. Wants three tasks,
 /// each with a card from `dray secret signin` run under its id:
-/// "Sign in code" (GitHub, `--code`), "Sign in link" (Vercel) and "Sign in paste" (Claude, `--paste`).
-///   TEST_RUNNER_DRAY_URL=ws://127.0.0.1:… TEST_RUNNER_DRAY_TOKEN=… xcodebuild test -only-testing:DrayUITests/SignInCardTests
+/// "Sign in code" (GitHub, `--code`), "Sign in link" (Vercel, a long host) and "Sign in paste" (Claude, `--paste`).
+///   TEST_RUNNER_DRAY_URL=ws://127.0.0.1:… TEST_RUNNER_DRAY_TOKEN=… TEST_RUNNER_DRAY_SIGNIN=1 xcodebuild test -only-testing:DrayUITests/SignInCardTests
 final class SignInCardTests: XCTestCase {
     private var app: XCUIApplication!
     private var env: [String: String] { ProcessInfo.processInfo.environment }
 
     private func pair() throws {
+        // A server without the three cards seeded would fail every step, so the run opts in.
+        guard env["DRAY_SIGNIN"] == "1" else { throw XCTSkip("no sign-in fixture") }
         guard let url = env["DRAY_URL"], let token = env["DRAY_TOKEN"] else { throw XCTSkip("no server") }
         app = XCUIApplication()
         app.launchArguments = ["-servers", "", "-list.hideSessions", "NO"]
@@ -58,7 +60,7 @@ final class SignInCardTests: XCTestCase {
 
         open("Sign in link")
         XCTAssertTrue(waitFor("Sign in to Vercel"), "no link card")
-        XCTAssertTrue(button("Open vercel.com").exists, "no Open")
+        XCTAssertTrue(button("Open auth.preview-deployments.vercel.com").exists, "no Open with the whole host")
         sleep(1)
         attach("link")
         app.buttons["Decline"].tap()
@@ -71,7 +73,7 @@ final class SignInCardTests: XCTestCase {
         XCTAssertTrue(waitFor("Sign in to Claude"), "no paste card")
         sleep(1)
         attach("paste")
-        let field = app.textFields["Code from Claude"]
+        let field = app.secureTextFields["Code from Claude"]
         field.tap()
         field.typeText("dummy-code-123")
         attach("paste-filled")

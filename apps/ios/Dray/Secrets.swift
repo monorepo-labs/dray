@@ -337,21 +337,17 @@ struct SignInAsk: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Open and Done sharing the row, half each; a host too long for half the phone's
-    /// width puts Done under Open rather than cutting the host short.
+    /// Open and Done sharing the row, half each, at every width: a long host is cut
+    /// short at its end, as the desktop's is.
     private var actions: some View {
-        ViewThatFits(in: .horizontal) {
-            Halves { open(whole: true); doneButton }
-            VStack(spacing: Theme.Space.s) { open(whole: false); doneButton }
-        }
+        HStack(spacing: Theme.Space.s) { openButton; doneButton }
     }
 
-    /// `whole` refuses to cut the host short, so the row gives way to the stack.
-    private func open(whole: Bool) -> some View {
+    private var openButton: some View {
         Button(action: openLink) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.up.right").imageScale(.small)
-                Text("Open \(host)").lineLimit(1).truncationMode(.middle).fixedSize(horizontal: whole, vertical: false)
+                Text("Open \(host)").lineLimit(1)
             }
             .frame(maxWidth: .infinity)
         }
@@ -412,7 +408,8 @@ struct SignInAsk: View {
             Theme.well.frame(height: 1)
             HStack(spacing: Theme.Space.s) {
                 step(2)
-                TextField("", text: $value, prompt: Text("Paste the code").foregroundStyle(Theme.tertiary))
+                // Hidden like a secret's value: it signs the agent in, so it must not show in a screen share.
+                SecureField("", text: $value, prompt: Text("Paste the code").foregroundStyle(Theme.tertiary))
                     .textContentType(.oneTimeCode)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -477,28 +474,6 @@ struct SignInAsk: View {
                 error = sentence(e.localizedDescription)
                 sending = nil
             }
-        }
-    }
-}
-
-/// Two views side by side at half the width each, never narrower than the wider one
-/// wants: that asks for more than it is offered, so `ViewThatFits` passes it by.
-private struct Halves: Layout {
-    var spacing = Theme.Space.s
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let ideal = subviews.map { $0.sizeThatFits(.unspecified) }
-        let half = ideal.map(\.width).max() ?? 0
-        let need = half * CGFloat(subviews.count) + spacing * CGFloat(max(subviews.count - 1, 0))
-        return CGSize(width: max(proposal.width ?? need, need), height: ideal.map(\.height).max() ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let n = CGFloat(subviews.count)
-        let w = (bounds.width - spacing * (n - 1)) / n
-        for (i, v) in subviews.enumerated() {
-            v.place(at: CGPoint(x: bounds.minX + CGFloat(i) * (w + spacing), y: bounds.minY),
-                    proposal: ProposedViewSize(width: w, height: bounds.height))
         }
     }
 }
