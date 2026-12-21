@@ -337,19 +337,20 @@ struct SignInAsk: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Open and Done sharing the row, half each, at every width: a long host is cut
-    /// short at its end, as the desktop's is.
+    /// Open over Done, each the card's width: the host is the agent's to name, so it
+    /// shows whole, wrapping rather than cut, and a long subdomain can't hide the site.
     private var actions: some View {
-        HStack(spacing: Theme.Space.s) { openButton; doneButton }
+        VStack(spacing: Theme.Space.s) { openButton; doneButton }
     }
 
     private var openButton: some View {
         Button(action: openLink) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.up.right").imageScale(.small)
-                Text("Open \(host)").lineLimit(1)
+                Text("Open \(host)").multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
         }
         .buttonStyle(FilledStyle(fill: Theme.raised, ink: Theme.text))
     }
@@ -828,7 +829,8 @@ private struct FilledStyle: ButtonStyle {
             .font(Theme.Font.pill)
             .foregroundStyle(ink)
             .padding(.horizontal, width == nil ? 14 : 0)
-            .frame(width: width, height: 40)
+            .frame(width: width)
+            .frame(minHeight: 40)
             .background(fill, in: UnevenRoundedRectangle(
                 topLeadingRadius: leading, bottomLeadingRadius: leading,
                 bottomTrailingRadius: trailing, topTrailingRadius: trailing, style: .continuous))
