@@ -34,6 +34,28 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.51.3 · 2026-12-21
+
+### Improved
+
+- Agent and bot replies preview any picture or video path they name, with
+  or without `@`, from any folder.
+- The dictation beam follows your voice clearly, even a soft one, and
+  fades out when you stop.
+- When a Tailscale machine doesn't answer, Dray says which side is down:
+  Tailscale off here, the machine offline, or Dray not answering on it.
+- Dray Island shows one picture per bubble, with a stack under it when a
+  reply names more.
+- A bot's reply to another bot shows as its "Replied to" line alone in
+  Dray Island and on iPhone too.
+- Sign-in requests draw their own card on iPhone, with Open and Done, a
+  device code to copy, or a code to paste back. On Android the card shows
+  the whole address.
+
+### Fixed
+
+- A bot no longer gets nudged about a stalled task it already settled.
+
 ## 0.51.2 · 2026-12-19
 
 ### Improved
