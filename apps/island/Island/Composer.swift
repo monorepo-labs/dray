@@ -102,16 +102,19 @@ final class Composer {
             replied[key] = Date()
         }
     }
-    /// A bot's events since its last turn ended, read whole once it ends.
+    /// Each session's events since its last turn ended, read whole once it ends.
     @ObservationIgnored private var turnSoFar: [SessionKey: [AgentEvent]] = [:]
 
     /// The turn `e` ends passed its reply back to a bot that asked with `--ask`: not said to
-    /// the reader, so neither drawn nor read aloud, as the chat draws it (#2357).
+    /// the reader, so neither drawn nor read aloud, as the chat draws it (#2357). Kept for every
+    /// session and the bot looked up at the end: an ask that opens a bot's chat lands before
+    /// the island knows the session is one.
     private func answeredBot(_ key: SessionKey, _ e: AgentEvent) -> Bool {
-        guard e.subagent == nil, !e.payload.isTransient, store.bot(key) != nil else { return false }
+        guard e.subagent == nil, !e.payload.isTransient else { return false }
         turnSoFar[key, default: []].append(e)
         guard case .turnCompleted = e.payload else { return false }
-        return !repliesToBots(botItems(turnSoFar.removeValue(forKey: key) ?? [])).isEmpty
+        let turn = turnSoFar.removeValue(forKey: key) ?? []
+        return store.bot(key) != nil && !repliesToBots(botItems(turn)).isEmpty
     }
 
     /// When a turn's reply last became a bubble or a voice, so Dray's Done for that turn is not shown twice.
