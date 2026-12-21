@@ -89,8 +89,9 @@ final class Composer {
     func heard(_ key: SessionKey, _ e: AgentEvent) {
         let text = bubbles.finished(key, e)
         let asked = voice.heard(key, e)
+        let toBot = answeredBot(key, e)
         // A reply that only named a video has nothing to show or say, so Done says it instead.
-        guard let text, asked || !Self.drayInFront, !reportsToBot(key), !ReplyMedia(text).isEmpty else { return }
+        guard let text, asked || !Self.drayInFront, !reportsToBot(key), !toBot, !ReplyMedia(text).isEmpty else { return }
         let bot = store.bot(key)
         // A bot's reply read aloud shows its bubble with its first sound, through `voice.started`.
         if let bot, speaks {
@@ -101,6 +102,21 @@ final class Composer {
             replied[key] = Date()
         }
     }
+    /// Each session's events since its last turn ended, read whole once it ends.
+    @ObservationIgnored private var turnSoFar: [SessionKey: [AgentEvent]] = [:]
+
+    /// The turn `e` ends passed its reply back to a bot that asked with `--ask`: not said to
+    /// the reader, so neither drawn nor read aloud, as the chat draws it (#2357). Kept for every
+    /// session and the bot looked up at the end: an ask that opens a bot's chat lands before
+    /// the island knows the session is one.
+    private func answeredBot(_ key: SessionKey, _ e: AgentEvent) -> Bool {
+        guard e.subagent == nil, !e.payload.isTransient else { return false }
+        turnSoFar[key, default: []].append(e)
+        guard case .turnCompleted = e.payload else { return false }
+        let turn = turnSoFar.removeValue(forKey: key) ?? []
+        return store.bot(key) != nil && !repliesToBots(botItems(turn)).isEmpty
+    }
+
     /// When a turn's reply last became a bubble or a voice, so Dray's Done for that turn is not shown twice.
     @ObservationIgnored private var replied: [SessionKey: Date] = [:]
 

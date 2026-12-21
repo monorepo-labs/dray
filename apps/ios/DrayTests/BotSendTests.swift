@@ -67,4 +67,20 @@ final class BotSendTests: XCTestCase {
         }
         XCTAssertEqual(sent, [id])
     }
+
+    func testAReplyToAnotherBotsAskIsPassedBackNotSaid() {
+        func e(_ id: String, _ p: Payload) -> AgentEvent {
+            AgentEvent(id: id, sessionId: "s", ts: nil, harness: nil, subagent: nil, payload: p)
+        }
+        let events = [
+            e("ask", .userMessage(text: "Is main green?", fromTitle: "Ops", fromId: "c", queued: false, images: [],
+                                  fromBot: "b1", fromAsk: true)),
+            e("reply", .assistantText("Yes, green.")),
+            e("done", .turnCompleted(failed: false, finalText: "Yes, green.")),
+            e("me", .userMessage(text: "And you?", fromTitle: nil, fromId: nil, queued: false, images: [])),
+            e("mine", .assistantText("All good.")),
+            e("done2", .turnCompleted(failed: false, finalText: "All good.")),
+        ]
+        XCTAssertEqual(repliesToBots(botItems(events)), ["reply": [AskingBot(botId: "b1", title: "Ops")]])
+    }
 }
