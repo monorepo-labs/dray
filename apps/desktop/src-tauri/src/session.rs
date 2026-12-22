@@ -4682,14 +4682,15 @@ impl std::fmt::Display for Undelivered {
     }
 }
 
-/// `err` as the agent's own reason where it is a send marked [`Undelivered`].
-/// A command's error shows its outermost message alone, so the marker hid a
-/// signed-out pi's "No API key found" (#2398).
+/// `err` as the agent's own reason, where it refused a send marked
+/// [`Undelivered`]. A command's error shows its outermost message alone, so
+/// the marker hid a signed-out pi's "No API key found" (#2398). An agent that
+/// died gave no reason, and keeps the marker over a bare "Broken pipe".
 fn undelivered_reason(err: anyhow::Error) -> anyhow::Error {
-    if err.is::<Undelivered>() {
-        return anyhow::anyhow!("{}", err.root_cause());
+    match crate::harness::rpc::refusal(&err) {
+        Some(reason) if err.is::<Undelivered>() => anyhow::anyhow!(reason),
+        _ => err,
     }
-    err
 }
 
 /// A bot chat's hand-over, taken for one send and put back unless that send
@@ -6600,10 +6601,29 @@ mod tests {
         let sent = Err::<(), _>(anyhow::anyhow!("broken pipe")).context(Undelivered).unwrap_err();
         assert!(sent.is::<Undelivered>());
         assert_eq!(format!("{sent:#}"), "couldn't hand the prompt to the agent: broken pipe");
-        assert_eq!(undelivered_reason(sent).to_string(), "broken pipe");
-        let unread = anyhow::anyhow!("missing").context("attachment unreadable");
-        assert!(!unread.is::<Undelivered>());
-        assert_eq!(undelivered_reason(unread).to_string(), "attachment unreadable");
+        assert!(!anyhow::anyhow!("attachment unreadable").is::<Undelivered>());
+    }
+
+    /// Only a refusal is the agent's own words: one that died left an io error
+    /// or an unanswered request, and the reader keeps the plain sentence.
+    #[tokio::test]
+    async fn a_failed_send_shows_the_agents_reason_only_where_it_gave_one() {
+        let pending = crate::harness::rpc::Pending::<u8, String>::new();
+        let wait = |rx| pending.wait(&1, rx, Duration::from_secs(30), "prompt", "pi");
+        let shown = |sent: Result<serde_json::Value>| {
+            undelivered_reason(sent.context(Undelivered).unwrap_err()).to_string()
+        };
+
+        let rx = pending.register(1);
+        pending.settle(&1, Err("No API key found".into()));
+        assert_eq!(shown(wait(rx).await), "prompt failed: No API key found");
+
+        let rx = pending.register(1);
+        pending.fail_all();
+        assert_eq!(shown(wait(rx).await), "couldn't hand the prompt to the agent");
+
+        let broken = std::io::Error::from_raw_os_error(32);
+        assert_eq!(shown(Err(broken.into())), "couldn't hand the prompt to the agent");
     }
 
     /// A send holding one session's lock across a respawn — seconds of kill,
