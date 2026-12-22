@@ -4752,10 +4752,13 @@ async fn settle_held(
     drop(handover);
 
     let Some(slot) = manager().existing(&session_id).await else { return };
-    // The reader's own Stop, which draws nothing.
-    let refused = refused.filter(|_| !client.stopping());
+    // The reader's own Stop draws nothing, and is no success whatever pi
+    // answers: a routine's run would count its input as looked at.
+    let stopped = client.stopping();
+    let refused = refused.filter(|_| !stopped);
     if opened {
         let closing = match &refused {
+            _ if stopped => closing_turn("aborted", None),
             Some(why) => closing_turn("error", Some(&format!("This message could not be sent: {why}"))),
             None => AgentEventPayload::TurnCompleted {
                 status: TurnStatus::Success,

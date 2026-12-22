@@ -89,11 +89,13 @@ async fn a_prompt_held_by_a_question_lets_go_of_the_session() {
     assert_eq!(next(&events, "turn_completed").await["status"], "success");
     assert!(soon("a settle", manager().lock_idle(id)).await.is_ok());
 
-    // Stop takes the question back, which ends it the same way.
+    // Stop takes the question back, and that is a stopped turn, never a
+    // success, though pi answers the same.
     soon("a later send", send("/askme", false)).await.unwrap();
     next(&events, "questions_asked").await;
     soon("Stop", manager().interrupt(id, &sink)).await.unwrap();
-    assert_eq!(next(&events, "turn_completed").await["status"], "success");
+    let end = next(&events, "turn_completed").await;
+    assert_eq!((&end["status"], &end["stopReason"]), (&json!("error"), &json!("aborted")));
 
     // A refusal the send is no longer there to return says why itself.
     soon("a later send", send("/refuse", false)).await.unwrap();
