@@ -41,7 +41,7 @@ describe("upload", () => {
     invoke.mockResolvedValueOnce("/srv/1/b.txt").mockResolvedValueOnce("/srv/2/b.txt");
 
     await expect(upload("vps", "/b.txt", 10)).resolves.toBe("/srv/1/b.txt");
-    forget("vps", ["/b.txt"]);
+    forget(["/b.txt"]);
     await expect(upload("vps", "/b.txt", 10)).resolves.toBe("/srv/2/b.txt");
   });
 
@@ -53,7 +53,7 @@ describe("upload", () => {
       .mockResolvedValueOnce("/srv/c.log");
 
     const first = upload("vps", "/c.log", 10);
-    forget("vps", ["/c.log"]);
+    forget(["/c.log"]);
     const second = upload("vps", "/c.log", 10);
     failFirst("reset");
     await expect(first).rejects.toBe("reset");
@@ -69,14 +69,54 @@ describe("upload", () => {
     let pinned = [{ path: "/d.png", size: 10 }];
     const stop = keepUploading("vps", () => pinned);
     await upload("vps", "/d.png", 10);
-    forget("vps", ["/d.png"]);
+    forget(["/d.png"]);
     expect(invoke).toHaveBeenCalledTimes(2);
 
     // Taken off the tray before the tray re-renders: forgotten, and left so.
     pinned = [];
-    forget("vps", ["/d.png"]);
+    forget(["/d.png"]);
     expect(invoke).toHaveBeenCalledTimes(2);
     stop();
+  });
+
+  it("sends nothing to a server passed before the wait is out", async () => {
+    vi.useFakeTimers();
+    invoke.mockReset();
+    invoke.mockResolvedValue("/srv/e.png");
+    const pinned = () => [{ path: "/e.png", size: 10 }];
+
+    const leave = keepUploading("vps", pinned, 1000);
+    vi.advanceTimersByTime(900);
+    // Another tray's upload wakes every one, and must not cut the wait short.
+    forget(["/other.png"]);
+    leave();
+    const stop = keepUploading("box", pinned, 1000);
+    vi.advanceTimersByTime(999);
+    expect(invoke).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(invoke.mock.calls.map(([, args]) => args.server)).toEqual(["box"]);
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("refuses a file over the cap during the wait, so its tile says so", () => {
+    vi.useFakeTimers();
+    invoke.mockReset();
+    const stop = keepUploading("vps", () => [{ path: "/huge.mov", size: MAX_UPLOAD_BYTES + 1 }], 1000);
+    const refused = upload("vps", "/huge.mov", 10);
+    expect(invoke).toHaveBeenCalledTimes(0);
+    stop();
+    vi.useRealTimers();
+    return expect(refused).rejects.toThrow("100MB");
+  });
+
+  it("forgets a file on every server it went to", async () => {
+    invoke.mockReset();
+    invoke.mockResolvedValue("/srv/f.txt");
+    await Promise.all([upload("vps", "/f.txt", 10), upload("box", "/f.txt", 10)]);
+    forget(["/f.txt"]);
+    await Promise.all([upload("vps", "/f.txt", 10), upload("box", "/f.txt", 10)]);
+    expect(invoke).toHaveBeenCalledTimes(4);
   });
 
   it("refuses a file over the cap without sending it", async () => {

@@ -1292,12 +1292,14 @@ const handleSendMsg = async (
       uploadsAhead.set(sessionId, settled);
       try {
         sentPaths = await gate;
-        if (remote) forget(server, attachmentPaths);
       } finally {
         stopWaiting(provisional);
         if (uploadsAhead.get(sessionId) === settled) uploadsAhead.delete(sessionId);
       }
     }
+    // A local send too: a new task can have uploaded them to a machine it was
+    // on before this one.
+    if (attachments.length) forget(attachmentPaths);
     // A task moving agent moves ahead of its send, once its machine is awake,
     // so a server from before #1414 refuses it rather than the old agent
     // answering under the new one's name.
