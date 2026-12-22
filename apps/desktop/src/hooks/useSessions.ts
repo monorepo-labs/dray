@@ -46,6 +46,7 @@ import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
+import { lineUp } from "@/lib/sendLine";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
 import { setCallReader, setOlderDropper, setOlderLoader } from "@/lib/olderPages";
@@ -201,11 +202,6 @@ export const sessionsAnswered = (server: ServerId): boolean => answered.has(`${s
 /// events leave on separate queues, so a read can answer after a newer change
 /// and has to be able to tell.
 const indexWrites = new Map<string, number>();
-
-/// Per session, a send still waiting on its uploads. A later send there waits
-/// behind it, or a prompt typed after one carrying a screenshot would arrive
-/// first.
-const uploadsAhead = new Map<string, Promise<void>>();
 
 /// Whether a remote server has been taken off the list since a read began.
 const removed = (server: ServerId): boolean =>
@@ -1281,36 +1277,36 @@ const handleSendMsg = async (
     );
   }
 
+  const { ahead, leave } = lineUp(sessionId);
+  let hasTask = true;
+
   try {
     // An attachment is a path on this Mac, which a remote server cannot read,
     // so the send names the copy uploaded when it was pinned — its bubble
     // dimmed here until any still on its way lands.
     const server = serverOfPath(cwd);
     const remote = attachments.length > 0 && server !== LOCAL;
-    const ahead = uploadsAhead.get(sessionId);
+    if (remote) waitFor(provisional, server, attachmentPaths);
     let sentPaths = attachmentPaths;
-    if (remote || ahead || asleep) {
-      if (remote) waitFor(provisional, server, attachmentPaths);
-      const gate = (async () => {
-        await ahead;
-        if (asleep) {
-          await resumeBoat(server).catch((e) => {
-            throw isCloud(server) ? new CloudError(`Couldn't resume its cloud machine: ${e}`) : e;
-          });
-        }
-        return remote ? Promise.all(attachments.map((a) => upload(server, a.path, a.size))) : attachmentPaths;
-      })();
-      const settled = gate.then(
-        () => {},
-        () => {},
-      );
-      uploadsAhead.set(sessionId, settled);
-      try {
-        sentPaths = await gate;
-      } finally {
-        stopWaiting(provisional);
-        if (uploadsAhead.get(sessionId) === settled) uploadsAhead.delete(sessionId);
+    try {
+      if (!(await ahead)) {
+        // The task never started, so its words go back to the New task composer
+        // behind the prompt that failed, which the caller puts there first.
+        hasTask = false;
+        await new Promise((resolve) => setTimeout(resolve));
+        const there = readDraft(null);
+        writeDraft(null, there ? `${there}\n\n${message}` : message);
+        restoreAttachments(null, attachments);
+        return true;
       }
+      if (asleep) {
+        await resumeBoat(server).catch((e) => {
+          throw isCloud(server) ? new CloudError(`Couldn't resume its cloud machine: ${e}`) : e;
+        });
+      }
+      if (remote) sentPaths = await Promise.all(attachments.map((a) => upload(server, a.path, a.size)));
+    } finally {
+      stopWaiting(provisional);
     }
     // A local send too: a new task can have uploaded them to a machine it was
     // on before this one.
@@ -1476,6 +1472,7 @@ const handleSendMsg = async (
     // composer back where the reader typed, with `useDraft` still holding the
     // text under the new-task key.
     if (isNewSession) {
+      hasTask = false;
       setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
       dropHeld(sessionId);
       if (selectionRequestRef.current === sessionId) {
@@ -1508,6 +1505,7 @@ const handleSendMsg = async (
     return false;
   } finally {
     letGo?.();
+    leave(hasTask);
   }
 };
 

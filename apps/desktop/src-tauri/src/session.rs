@@ -369,7 +369,9 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
 /// final: sent anyway, the prompt would resume an agent behind a row the
 /// reader closed, working where nobody looks (#2124).
 fn refuse_send(row: Option<&SessionIndexItem>, harness: Harness) -> Result<()> {
-    let Some(row) = row else { return Ok(()) };
+    // A start that failed or a task since deleted. Resumed anyway, it would run
+    // an agent in the project's own checkout behind no row at all.
+    let Some(row) = row else { bail!("This task didn't start or was deleted, so the message wasn't sent.") };
     if row.harness != harness {
         bail!("This task just moved to {}. Send again.", row.harness.label());
     }
@@ -678,6 +680,9 @@ pub struct StatusTracker {
     /// `init` never sets it, which is how [`Self::prompt_waiting`] tells the
     /// two kinds of turn apart.
     prompt_waiting: bool,
+    /// The child has opened a turn of its own, so whatever it does first, its
+    /// worktree included, is done. See [`making_tree`].
+    announced: bool,
     /// The outstanding background tasks. Only whether the set is empty is read
     /// in anger — by `has_outstanding_work` and by the stranded-task sweep a
     /// dying child runs — and the ids are kept rather than a count because the
@@ -748,6 +753,7 @@ impl StatusTracker {
             // must be able to go straight back to in-progress here.
             AgentEventPayload::TurnStarted(_) => {
                 self.model_call_open = true;
+                self.announced = true;
                 self.epoch += 1;
                 self.quiet_since = Some(Instant::now());
                 self.limit_reset = None;
@@ -1306,6 +1312,17 @@ async fn require_dir(dir: &str, what: &str) -> Result<()> {
         return Ok(());
     }
     bail!("{what} {dir} no longer exists. Restore it, or remove the project from Dray.")
+}
+
+/// Whether a live child is still making the worktree `item` records, as Claude
+/// Code's `-w` does after its first prompt is already out. The folder is missing
+/// then because it is on its way, not because it is gone (#2399).
+async fn making_tree(session: Option<&Session>, item: Option<&SessionIndexItem>) -> bool {
+    let (Some(s), Some(item)) = (session, item) else { return false };
+    s.harness.caps().creates_own_worktree
+        && item.worktree_name.is_some()
+        && !s.status.lock().await.announced
+        && !tokio::fs::try_exists(&item.cwd).await.unwrap_or(false)
 }
 
 /// The live session in a locked slot, or the error every caller answers a dead
@@ -2214,6 +2231,11 @@ impl SessionManager {
                 None => (false, false, false, false),
             };
 
+        // Stop can close the turn with the tree still half made, and replacing
+        // the child then would leave it that way.
+        let making_tree = making_tree(slot_guard.as_ref(), get_session_index_item(session_id).await?.as_ref()).await;
+        let busy = busy || making_tree;
+
         // Effort is fixed at spawn — the CLI has no `set_effort` control request
         // — so changing it means replacing the child. Resuming by id keeps the
         // conversation, and the log continues from the persisted seq.
@@ -2276,8 +2298,9 @@ impl SessionManager {
             None => cwd.to_string(),
         };
         // A fork into a new worktree has no folder until this send makes one,
-        // further down; only its project has to be there already.
-        match indexed.as_ref().filter(|i| i.fork_from.is_some() && i.worktree_name.is_some()) {
+        // further down, nor has a task whose child is still making it; only
+        // the project has to be there already.
+        match indexed.as_ref().filter(|i| i.worktree_name.is_some() && (i.fork_from.is_some() || making_tree)) {
             Some(unmade) => require_dir(&unmade.project_path, "The project folder").await?,
             None => require_dir(&session_cwd, "This session's folder").await?,
         }
@@ -2462,7 +2485,10 @@ impl SessionManager {
             // Last thing before the prompt goes down the pipe: the child is idle
             // but alive, so the narrower the gap the less of the user's own
             // editing lands on the turn's side of the diff.
-            let baseline = git::snapshot_tree(&session_cwd).await;
+            let baseline = match (making_tree, &indexed) {
+                (true, Some(item)) => git::base_ref_tree(&item.project_path).await,
+                _ => git::snapshot_tree(&session_cwd).await,
+            };
             s.send_msg(prompt, attachment_paths, issues, baseline, from, origin, app)
                 .await?;
             return Ok(SendOutcome {
@@ -7078,7 +7104,7 @@ mod tests {
     }
 
     /// A settled row refuses the send read under the session's lock, as a
-    /// moved one does; an open one, or none, sends (#2124).
+    /// moved one does and one never written; an open one sends (#2124).
     #[test]
     fn a_settled_task_takes_no_send() {
         let row = |archived: bool, harness: &str| -> SessionIndexItem {
@@ -7093,7 +7119,44 @@ mod tests {
         assert_eq!(settled.to_string(), "This task is settled. Unsettle it to send.");
         assert!(refuse_send(Some(&row(false, "codex")), Harness::ClaudeCode).unwrap_err().to_string().contains("moved"));
         assert!(refuse_send(Some(&row(false, "claude_code")), Harness::ClaudeCode).is_ok());
-        assert!(refuse_send(None, Harness::ClaudeCode).is_ok());
+        assert!(refuse_send(None, Harness::ClaudeCode).unwrap_err().to_string().contains("didn't start"));
+    }
+
+    /// A send right after a start finds the folder `-w` has yet to make, and
+    /// only then is a missing folder not a missing one (#2399).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_worktree_on_its_way_is_not_a_missing_one() {
+        let row = |worktree: Option<&str>, cwd: &str| -> SessionIndexItem {
+            serde_json::from_value(json!({
+                "sessionId": "s", "harness": "claude_code", "cwd": cwd, "projectPath": "/p",
+                "title": "s", "status": "idle", "created": "2026-01-01T00:00:00Z",
+                "modified": "2026-01-01T00:00:00Z", "worktreeName": worktree, "archived": false, "pinned": false,
+            }))
+            .unwrap()
+        };
+        let coming = row(Some("w"), "/nowhere/w");
+        let manager = SessionManager::default();
+        let mut tracker = StatusTracker::default();
+        tracker.on_send();
+        let slot = child_with(&manager, "s", tracker).await;
+        let mut guard = slot.lock().await;
+
+        assert!(making_tree(guard.as_ref(), Some(&coming)).await);
+        // Stop can close the turn first.
+        let status = guard.as_ref().unwrap().status.clone();
+        status.lock().await.on_event(&turn_completed());
+        assert!(making_tree(guard.as_ref(), Some(&coming)).await);
+
+        assert!(!making_tree(guard.as_ref(), Some(&row(None, "/nowhere"))).await, "a folder no child makes");
+        assert!(!making_tree(guard.as_ref(), Some(&row(Some("w"), "/"))).await, "a tree already there");
+        assert!(!making_tree(None, Some(&coming)).await, "no child to make it");
+        guard.as_mut().unwrap().harness = Harness::Codex;
+        assert!(!making_tree(guard.as_ref(), Some(&coming)).await, "Dray makes Codex's before the row");
+        guard.as_mut().unwrap().harness = Harness::ClaudeCode;
+
+        status.lock().await.on_event(&AgentEventPayload::TurnStarted(Default::default()));
+        assert!(!making_tree(guard.as_ref(), Some(&coming)).await, "made, then deleted");
     }
 
     /// Only a child with nothing running and nothing waiting on it is stopped,
