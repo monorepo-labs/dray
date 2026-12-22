@@ -393,6 +393,8 @@ async fn base(repo: &str, id: &Option<String>) -> Result<BoatBase, String> {
         built_at: None,
         error: None,
         dray: None,
+        agents: None,
+        agents_checked_at: None,
         job: None,
         auto: None,
         auto_from: None,

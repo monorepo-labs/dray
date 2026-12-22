@@ -670,6 +670,7 @@ pub enum SandboxJob {
     Task,
     Build,
     UpdateDray,
+    UpdateAgents,
     SignIns,
 }
 
@@ -688,6 +689,7 @@ pub enum SandboxPhase {
     Resize,
     Save,
     UpdateDray,
+    UpdateAgents,
     SignIns,
 }
 

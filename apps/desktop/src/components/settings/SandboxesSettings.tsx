@@ -53,6 +53,7 @@ import {
   autoToUtc,
   clockTime,
   DAYS,
+  agentsBehind,
   drayBehind,
   latestDray,
   machineHere,
@@ -335,6 +336,9 @@ function Overview({
   const [refused, setRefused] = useState(false);
   const tooOld = refused || olderThan({ id: server, release: release ?? null }, since(id));
   const upkeep = !olderThan({ id: server, release: release ?? null }, SINCE.boatUpkeep);
+  const agentUpkeep = !olderThan({ id: server, release: release ?? null }, SINCE.agentUpkeep);
+  // The base whose agents were just checked and are all current.
+  const [current, setCurrent] = useState<string | null>(null);
 
   const follow = useRef(onServer);
   follow.current = onServer;
@@ -414,15 +418,34 @@ function Overview({
   const firstUnset = repos.find((r) => (baseOf(r)?.status ?? "setup") === "setup");
   // Update Dray, per base and on the sign-ins sandbox new bases fork from.
   const offerUpdate = (base: BoatBase | undefined) =>
-    upkeep && !!base && (!!base.snapshot || !!base.kept) && base.status !== "building" && drayBehind(base.dray, latest);
+    upkeep &&
+    !!base &&
+    (!!base.snapshot || !!base.kept) &&
+    base.status !== "building" &&
+    (drayBehind(base.dray, latest) || agentsBehind(base));
   const behindBases = bases.filter(offerUpdate);
   const homeBehind = !!home?.exists && !home.updating && drayBehind(home.dray, latest);
-  const updateBase = (repo: string) => latest && act(api.updateDray(server, repo, channel, latest));
-  const updateHome = () => latest && act(api.updateHomeDray(server, channel, latest));
+  const homeAgentsBehind = !!home?.exists && !home.updating && agentsBehind(home);
+  const updateBase = (base: BoatBase) =>
+    latest && drayBehind(base.dray, latest)
+      ? act(api.updateDray(server, base.repo, channel, latest))
+      : act(api.updateAgents(server, base.repo));
+  const updateHome = () =>
+    latest && homeBehind ? act(api.updateHomeDray(server, channel, latest)) : act(api.updateHomeAgents(server));
   const updateAll = () => {
-    for (const base of behindBases) void updateBase(base.repo);
-    if (homeBehind) void updateHome();
+    for (const base of behindBases) void updateBase(base);
+    if (homeBehind || homeAgentsBehind) void updateHome();
   };
+  // Asked for from the menu: with nothing behind no job starts, so the row
+  // says it looked.
+  const updateAgents = (repo: string) =>
+    act(
+      api.updateAgents(server, repo).then((base) => {
+        if (base.status === "building") return;
+        setCurrent(repo);
+        setTimeout(() => setCurrent((now) => (now === repo ? null : now)), 4000);
+      }),
+    );
   const watched = watching ? baseOf(watching) : undefined;
 
   return (
@@ -498,7 +521,9 @@ function Overview({
                 {home?.updating ? (
                   <Spinner className="size-4" />
                 ) : (
-                  homeBehind && latest && <UpdateChip label={latest} onClick={() => void updateHome()} />
+                  (homeBehind || homeAgentsBehind) && (
+                    <UpdateChip label={homeBehind && latest ? latest : UPDATE_AGENTS} onClick={() => void updateHome()} />
+                  )
                 )}
                 <AddAgentMenu agents={addable} onPick={setSigning} />
               </>
@@ -565,15 +590,18 @@ function Overview({
                     base={base ?? null}
                     locked={!!missing}
                     primary={!missing && repo === firstUnset}
-                    update={offerUpdate(base) ? latest : null}
+                    update={offerUpdate(base) ? (drayBehind(base?.dray, latest) ? latest : UPDATE_AGENTS) : null}
                     upkeep={upkeep}
+                    agentUpkeep={agentUpkeep}
+                    current={current === repo}
                     onEdit={() => onEdit(repo)}
                     onWatch={() => onWatch(repo)}
                     onRebuild={() => {
                       onWatch(repo);
                       void act(api.build(server, repo, true));
                     }}
-                    onUpdate={() => void updateBase(repo)}
+                    onUpdate={() => base && void updateBase(base)}
+                    onUpdateAgents={() => void updateAgents(repo)}
                     onAuto={(local) => {
                       const auto = local && autoToUtc(local);
                       setBases((all) => all.map((b) => (sameRepo(b.repo, repo) ? { ...b, auto } : b)));
@@ -700,10 +728,13 @@ function BaseRow({
   primary,
   update,
   upkeep,
+  agentUpkeep,
+  current,
   onEdit,
   onWatch,
   onRebuild,
   onUpdate,
+  onUpdateAgents,
   onAuto,
 }: {
   name: string;
@@ -711,14 +742,20 @@ function BaseRow({
   /// GitHub or an agent not signed in yet: a new base can't be set up.
   locked: boolean;
   primary: boolean;
-  /// The newer Dray out, where this base's is behind it.
+  /// The Update chip's label where Dray or an agent on this base is behind:
+  /// the newer Dray, else Update agents.
   update: string | null;
   /// The server answers Update Dray and auto rebuilds.
   upkeep: boolean;
+  /// The server updates a base's agents.
+  agentUpkeep: boolean;
+  /// Its agents were just checked, and none is behind.
+  current: boolean;
   onEdit: () => void;
   onWatch: () => void;
   onRebuild: () => void;
   onUpdate: () => void;
+  onUpdateAgents: () => void;
   /// The reader's local schedule, none for off.
   onAuto: (local: AutoRebuild | null) => void;
 }) {
@@ -732,7 +769,9 @@ function BaseRow({
   // A cancel puts the base back as it was, so the row says it happened.
   const cancelled = !building && base?.status !== "failed" && !!base?.cancelledAt;
   const detail = building ? (
-    base?.job === "updateDray" || base?.job === "signIns" ? "Updating" : "Building"
+    base?.job === "updateDray" || base?.job === "signIns" || base?.job === "updateAgents" ? "Updating" : "Building"
+  ) : current ? (
+    "Up to date"
   ) : base?.status === "failed" ? (
     <button type="button" className="cursor-pointer text-destructive" onClick={onWatch}>
       Failed
@@ -792,6 +831,11 @@ function BaseRow({
             <DropdownMenuItem className="text-ui" onSelect={onEdit}>
               Edit
             </DropdownMenuItem>
+            {agentUpkeep && (
+              <DropdownMenuItem className="text-ui" disabled={building} onSelect={onUpdateAgents}>
+                {UPDATE_AGENTS}
+              </DropdownMenuItem>
+            )}
             {upkeep && (
               <>
                 <DropdownMenuSeparator />
@@ -880,6 +924,8 @@ function AutoRebuildMenu({ auto, onChange }: { auto: AutoRebuild | null; onChang
     </DropdownMenuSub>
   );
 }
+
+const UPDATE_AGENTS = "Update agents";
 
 /// Update Dray, as Settings › Servers' row offers a newer release.
 function UpdateChip({ label, onClick }: { label: string; onClick: () => void }) {

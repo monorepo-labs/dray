@@ -113,18 +113,18 @@ fn no_installer(harness: Harness) -> String {
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUpdate {
-    harness: Harness,
-    label: String,
-    current: String,
-    latest: String,
+    pub(crate) harness: Harness,
+    pub(crate) label: String,
+    pub(crate) current: String,
+    pub(crate) latest: String,
 }
 
 /// One agent's answer. `update` is `None` where it is current or not installed.
 #[derive(Serialize, TS)]
 #[ts(export, export_to = "events.ts")]
 pub struct AgentCheck {
-    harness: Harness,
-    update: Option<AgentUpdate>,
+    pub(crate) harness: Harness,
+    pub(crate) update: Option<AgentUpdate>,
 }
 
 /// Every agent that could be asked. One that could not is **absent**, never
@@ -155,6 +155,11 @@ pub async fn update_agent(harness: Harness) -> Result<Option<AgentUpdate>, Strin
     if !bin.is_absolute() {
         return Err(format!("{} is not installed", harness.label()));
     }
+    // The app's button, this server's own round and a row's Update agents can
+    // each ask, and two updaters on one agent overwrite each other's files.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let _updating = crate::idle::Updating::start();
     let output = tokio::time::timeout(
         UPDATE_TIMEOUT,
         command(&bin).args(update_args(harness)).output(),
@@ -362,7 +367,7 @@ pub async fn recheck_agent(harness: Harness) -> bool {
     binpath::agent_installed(harness).await
 }
 
-fn update_args(harness: Harness) -> &'static [&'static str] {
+pub(crate) fn update_args(harness: Harness) -> &'static [&'static str] {
     match harness {
         Harness::ClaudeCode => &["update"],
         Harness::Codex => &["update"],
@@ -435,22 +440,27 @@ async fn versions(harness: Harness, bin: &std::path::Path) -> Option<(String, St
 
     let out = command(bin).arg("--version").output().await.ok()?;
     let current = version_in(&String::from_utf8_lossy(&out.stdout))?;
+    let latest = vendor_latest(harness, &current, &claude_channel()).await?;
+    Some((current, latest))
+}
+
+/// The newest release `harness`'s vendor has out, asked of the source its own
+/// updater reads and with no binary here, so a sandbox base's agents can be
+/// measured with no sandbox started. `current` picks OpenCode's package, and
+/// `claude_channel` is the `autoUpdatesChannel` where Claude Code is installed.
+pub(crate) async fn vendor_latest(harness: Harness, current: &str, claude_channel: &str) -> Option<String> {
     let latest = match harness {
-        Harness::ClaudeCode => {
-            get(&format!(
-                "https://downloads.claude.ai/claude-code-releases/{}",
-                claude_channel()
-            ))
-            .await?
-        }
+        Harness::ClaudeCode => get(&format!("https://downloads.claude.ai/claude-code-releases/{claude_channel}")).await?,
         Harness::Codex => json_version("https://registry.npmjs.org/@openai/codex/latest").await?,
         Harness::Pi => json_version("https://pi.dev/api/latest-version").await?,
         // omp's installer and `omp update` both follow this package.
         Harness::Omp => json_version("https://registry.npmjs.org/@oh-my-pi/pi-coding-agent/latest").await?,
         Harness::Fx => get("https://releases.fx.sh/latest.txt").await?,
+        // The channel file its installer reads.
+        Harness::Grok => get("https://x.ai/cli/stable").await?,
         // `opencode-ai` is OpenCode 1 alone; 2 ships as `@opencode/cli`. Read
         // off the one running, so 2 is never told to "update" to 1.19.
-        Harness::OpenCode if parse(&current).is_some_and(|(major, _, _)| major < 2) => {
+        Harness::OpenCode if parse(current).is_some_and(|(major, _, _)| major < 2) => {
             json_version("https://registry.npmjs.org/opencode-ai/latest").await?
         }
         Harness::OpenCode => json_version("https://registry.npmjs.org/@opencode/cli/latest").await?,
@@ -460,9 +470,9 @@ async fn versions(harness: Harness, bin: &std::path::Path) -> Option<(String, St
             json_version("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json")
                 .await?
         }
-        _ => return None,
+        Harness::Acp(_) | Harness::Other(_) => return None,
     };
-    Some((current, version_in(&latest)?))
+    version_in(&latest)
 }
 
 /// Claude Code's own `autoUpdatesChannel`, so a reader on `stable` is not told
@@ -515,7 +525,7 @@ pub(crate) fn parse(version: &str) -> Option<(u64, u64, u64)> {
 
 // ponytail: numeric x.y.z only, prerelease suffixes ignored — none of the five
 // publish one on the channels read here; reach for the `semver` crate if one does.
-fn newer(latest: &str, current: &str) -> bool {
+pub(crate) fn newer(latest: &str, current: &str) -> bool {
     matches!((parse(latest), parse(current)), (Some(l), Some(c)) if l > c)
 }
 

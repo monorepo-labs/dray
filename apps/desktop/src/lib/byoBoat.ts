@@ -494,6 +494,8 @@ function makeApi(p: SandboxId) {
     home: (server: ServerId) => call<BoatHome>(p, "boat_home", {}, server),
     updateHomeDray: (server: ServerId, channel: UpdateChannel, atLeast: string) =>
       call<BoatHome>(p, "boat_home_update_dray", { channel, atLeast }, server),
+    updateAgents: (server: ServerId, repo: string) => call<BoatBase>(p, "boat_base_update_agents", { repo }, server),
+    updateHomeAgents: (server: ServerId) => call<BoatHome>(p, "boat_home_update_agents", {}, server),
     homeConnect: (server: ServerId) => call<string>(p, "boat_home_connect", {}, server),
     homeDisconnect: (server: ServerId) => call<null>(p, "boat_home_disconnect", {}, server),
     homeAcpBegin: (server: ServerId, agent: string) => call<null>(p, "boat_home_acp_begin", { agent }, server),
@@ -517,6 +519,11 @@ export function drayBehind(have: string | null | undefined, latest: string | nul
   if (!latest) return false;
   return !have || compareVersions(have, latest) < 0;
 }
+
+/// Whether a newer version of an agent on a base or the sign-ins sandbox is
+/// out, as its server's daily check last found. Unread or from an older
+/// server, no.
+export const agentsBehind = (on: Pick<BoatBase, "agents"> | null | undefined): boolean => !!on?.agents?.behind.length;
 
 /// A base's auto rebuild schedule, server side in UTC and here in the
 /// reader's own day and time; `day` is Monday 0 to Sunday 6 either way.

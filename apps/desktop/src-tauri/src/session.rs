@@ -1363,7 +1363,7 @@ impl SessionManager {
     /// so one of the two always sees the other.
     pub async fn close_if_idle(&self) -> bool {
         CLOSING.store(true, SeqCst);
-        if SENDS.load(SeqCst) == 0 && !self.any_turn_in_flight().await {
+        if SENDS.load(SeqCst) == 0 && !self.any_turn_in_flight().await && !crate::idle::updating() {
             return true;
         }
         CLOSING.store(false, SeqCst);
@@ -1594,6 +1594,7 @@ impl SessionManager {
             Some(i) => (i.harness, i.model, i.effort, i.permission_mode, i.fast),
             None => (harness, model, effort, permission_mode, fast),
         };
+        crate::agent_upkeep::wait_out_update(harness).await;
         // A bot's composer draws no stance picker, so a chat it opens again (an
         // agent switch, or the first after a settle) takes the bot's saved one
         // rather than whatever the composer last held. A new bot has none yet

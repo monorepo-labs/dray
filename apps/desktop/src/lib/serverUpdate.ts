@@ -29,6 +29,9 @@ export const SINCE = {
   /// omp signed in on a Cloud machine or a Boat sandbox. cli-v0.34.0 was
   /// tagged before the omp harness landed, so the next release is the first.
   omp: "0.35.0",
+  /// A server updating its own agents and its sandbox bases' (#2378).
+  /// cli-v0.35.3 shipped without it, so the next release is the first.
+  agentUpkeep: "0.35.4",
 } as const;
 
 /// Whether `server` says it runs a release older than `since`. One that has

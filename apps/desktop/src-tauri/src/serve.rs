@@ -195,6 +195,8 @@ pub async fn run(port: u16) -> Result<()> {
     }
     let sink = Sink::new(|event, payload| HUB.publish(event, &payload));
     let home = start_core(sink.clone()).await?;
+    // Here and not in `start_core`: This Mac's agents are the app's to update.
+    tokio::spawn(crate::agent_upkeep::run(sink.clone()));
     // A login shell, which a heavy profile makes slow, so not before the bind.
     // The heartbeat reads it, and a cloud machine's welcome (`wake_route`).
     let beat_home = home.clone();
@@ -594,9 +596,9 @@ async fn auto_update(home: PathBuf) {
             continue;
         }
         eprintln!("[update] {running} -> {newest} on {channel}, installing while idle");
-        crate::idle::set_updating(true);
+        let updating = crate::idle::Updating::start();
         let installed = install_update(channel).await;
-        crate::idle::set_updating(false);
+        drop(updating);
         match installed {
             Err(e) => eprintln!("[update] failed: {e}"),
             Ok(false) => eprintln!("[update] dray update left the binary as it was"),
@@ -2731,6 +2733,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         sign_out_agent(harness: Harness, provider: Option<String>) =>
             crate::accounts::sign_out_agent(harness, provider).await;
         check_agent_updates() => ok(crate::agent_updates::check_agent_updates().await);
+        update_agents() => ok(crate::agent_upkeep::update_agents(sink).await);
+        set_auto_update_agents(on: bool) => crate::agent_upkeep::set_auto_update_agents(on).await;
         update_agent(harness: Harness) => crate::agent_updates::update_agent(harness).await;
         install_agent(harness: Harness) => crate::agent_updates::install_agent(harness).await;
         recheck_agent(harness: Harness) => ok(crate::agent_updates::recheck_agent(harness).await);
@@ -2897,6 +2901,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_base_log(repo: String, step: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_log(repo, step, provider).await;
         boat_base_delete(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_delete(repo, provider).await;
         boat_base_update_dray(repo: String, channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_update_dray(repo, channel, at_least, provider).await;
+        boat_base_update_agents(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_update_agents(repo, provider).await;
+        boat_home_update_agents(provider: Option<String>) => crate::byo_boat::boat_home_update_agents(provider).await;
         boat_base_set_auto(repo: String, auto: Option<crate::byo_boat::AutoRebuild>, provider: Option<String>) => crate::byo_boat::boat_base_set_auto(repo, auto, provider).await;
         boat_home(provider: Option<String>) => crate::byo_boat::boat_home(provider).await;
         boat_home_update_dray(channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_home_update_dray(channel, at_least, provider).await;
