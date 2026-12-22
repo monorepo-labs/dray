@@ -733,7 +733,12 @@ impl StatusTracker {
             // a `local_bash` task that never ends: a dev server, a Monitor, a
             // poll loop kept the Stop button, the indicator and the completion
             // notice hanging until the reader clicked Stop.
-            AgentEventPayload::TurnCompleted { auth_failed, .. } => {
+            AgentEventPayload::TurnCompleted { auth_failed, status, .. } => {
+                // The turn got through, so the limit reported in it stopped
+                // nothing and there is nothing to pick up again.
+                if *status == TurnStatus::Success {
+                    self.limit_reset = None;
+                }
                 self.model_call_open = false;
                 self.prompt_waiting = false;
                 self.epoch += 1;
@@ -7048,8 +7053,9 @@ mod tests {
         turn_completed_auth(false)
     }
 
-    /// A limit with nothing to fall back on schedules the auto-continue, once;
-    /// overage in use carried the turn on and schedules nothing.
+    /// A limit that refused the turn schedules the auto-continue, once. Overage
+    /// in use, or a turn that finished under the report, schedules nothing: with
+    /// v2.1.340 against a stand-in API, a surfaced limit can precede either end.
     #[test]
     fn only_a_blocking_limit_schedules_a_continue() {
         let limited = |using_overage| AgentEventPayload::RateLimited {
@@ -7068,8 +7074,20 @@ mod tests {
 
         tracker.on_event(&limited(false));
         tracker.on_event(&turn_completed());
+        assert_eq!(tracker.take_limit_reset(), None, "the turn finished anyway");
+
+        tracker.on_event(&limited(false));
+        tracker.on_event(&turn_refused());
         assert_eq!(tracker.take_limit_reset().as_deref(), Some("2026-10-12T20:00:00.000Z"));
         assert_eq!(tracker.take_limit_reset(), None, "taken once");
+    }
+
+    fn turn_refused() -> AgentEventPayload {
+        let mut refused = turn_completed();
+        if let AgentEventPayload::TurnCompleted { status, .. } = &mut refused {
+            *status = TurnStatus::Error;
+        }
+        refused
     }
 
     fn turn_completed_auth(auth_failed: bool) -> AgentEventPayload {
