@@ -141,7 +141,7 @@ import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@
 import { lightNewTaskBrowser, useNewTaskBrowser } from "@/lib/newTaskBrowser";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { attachmentKey, clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
+import { clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
 import { useCodeTheme } from "@/hooks/useCodeTheme";
 import { docsFor, filesDocKey, isDirty, refreshActiveDoc, saveActiveDoc, saveDoc, useDocs } from "@/hooks/useDocs";
 import { isMarkdownPath } from "@/lib/markdown";
@@ -516,7 +516,6 @@ function App() {
     }
     const id = openDraftRef.current;
     if (!id || selectedSessionId) {
-      const trayKey = attachmentKey(selectedSessionId, composerCwd);
       // Taken with the text, and put back with it if the send fails.
       const reply = readReply(selectedSessionId);
       clearReply(selectedSessionId);
@@ -526,7 +525,7 @@ function App() {
       // is no reason to type the message or pick the files again.
       if (!(await sending) && nav === navGen.current) {
         if (!readDraft(selectedSessionId)) writeDraft(selectedSessionId, message);
-        restoreAttachments(trayKey, attachments);
+        restoreAttachments(selectedSessionId, attachments);
         if (reply && selectedSessionId && !readReply(selectedSessionId)) setReply(selectedSessionId, reply);
       }
       return;
@@ -538,7 +537,7 @@ function App() {
     // empty-draft sweep would delete a draft whose send may yet fail.
     leftDraft.current = null;
     setOpenDraftId(null);
-    const sending = handleSendMsg(message, attachments, base);
+    const sending = handleSendMsg(message, attachments, base, null, true);
     // Taken after the send's own bump, so only a move the reader makes while
     // it is out counts as leaving.
     const nav = navGen.current;
@@ -555,13 +554,12 @@ function App() {
 
   /// Sends what a failed cloud step left in the composer, as Enter would.
   const retryCloud = () => {
-    const trayKey = attachmentKey(selectedSessionId, composerCwd);
     const text = readDraft(composerKey).trim();
-    const attachments = readAttachments(trayKey);
+    const attachments = readAttachments(composerKey);
     setCloudFailure(null);
     if (!text && !attachments.length) return;
     writeDraft(composerKey, "");
-    clearAttachments(trayKey);
+    clearAttachments(composerKey);
     void sendFromComposer(text, attachments);
   };
 
@@ -1507,7 +1505,7 @@ function App() {
       chat && (statusBySession[chat.sessionId] ?? chat.status) === "completed" ? chat.sessionId : null,
     );
     goToSession(() =>
-      chat ? void handleSelectSessionIndexItem(chat.sessionId) : handleNewBotSession(bot.path),
+      chat ? void handleSelectSessionIndexItem(chat.sessionId) : handleNewBotSession(bot),
     );
   };
   const [openedUnread, setOpenedUnread] = useState<string | null>(null);
@@ -5329,7 +5327,7 @@ function App() {
               worktreeBranch={worktreeBranch}
               onSelectWorktreeBranch={(branch) => setWorktreeBranch(branch)}
               onOpenWorktreeBranches={refreshBranches}
-              onAttach={() => void pickAttachments(attachmentKey(composerKey, composerCwd))}
+              onAttach={() => void pickAttachments(composerKey)}
               contextUsage={contextUsage}
               tasks={selectedBot ? { counts: taskCount, onOpen: () => showPanel("tasks") } : undefined}
               isNewSession={!selectedSessionId}

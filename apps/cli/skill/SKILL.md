@@ -608,7 +608,8 @@ Start or remove only drafts the user named. The list is theirs.
 ## Bots
 
 ```bash
-dray bot new "Ops" --shape sun --colour teal   # prints the bot id; shape and colour optional
+dray bot new "Ops" --shape cloud --colour teal   # prints the bot id; shape and colour optional
+dray bot new "Ops" --harness claude_code --model haiku --effort low   # what its first chat runs on
 dray bot ls                                    # id, chat, name, role, open tasks; --json
 dray bot send "Ops" "<message>"                # by name or id
 dray bot send --ask "Ops" "<question>"         # its answer comes back to you
@@ -619,6 +620,12 @@ dray bot rm "Ops"                              # settles its chat, deletes its f
 A bot is one long-lived chat with instructions and memory of its own, listed
 at the top of the user's sidebar. A bot is named by its name, in any case, or
 by its id; two bots cannot share a name.
+
+`--harness`, `--model` and `--effort` on `bot new` take what they take on
+`dray session new`, and are kept for the bot's first chat, whoever's message
+starts it. Name one and the others come from your session; name none and the
+first message's sender decides. Pass them only when the user named an agent,
+model or effort. Later, switch its chat with `dray session model`.
 
 `dray bot send` lands in the bot's chat, signed as you, and starts its turn
 (or queues behind the one running). A bot nobody has written to yet starts its
