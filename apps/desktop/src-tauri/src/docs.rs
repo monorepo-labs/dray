@@ -90,7 +90,12 @@ pub async fn save_doc(
 
 /// The live watchers, held so they are not dropped — dropping one stops it.
 ///
-/// One per **scope**, never one for the app: the Docs panel and the Files view
+/// One per client and **scope**. Per client because two apps on one server
+/// each hold a Docs panel of their own, and keyed on the scope alone the one
+/// that opened last took the other's watch away. `client` is the connection,
+/// whose watches go with it ([`unwatch_client`]).
+///
+/// Never one for the app: the Docs panel and the Files view
 /// each hold their own open set, and a single watcher replaced outright by
 /// whichever opened last would silently take the other's watch away. The
 /// `doc_changed` event stays shared, since each listener already filters on the
@@ -99,7 +104,7 @@ pub async fn save_doc(
 /// Within a scope the watcher is still replaced outright whenever that set
 /// changes. Re-arming is cheaper to get right than adding and removing paths
 /// one at a time, and the set is a handful of files.
-static WATCH: LazyLock<Mutex<HashMap<String, RecommendedWatcher>>> =
+static WATCH: LazyLock<Mutex<HashMap<(u64, String), RecommendedWatcher>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Watches one scope's open docs, emitting `doc_changed` with the path of any
@@ -114,14 +119,11 @@ static WATCH: LazyLock<Mutex<HashMap<String, RecommendedWatcher>>> =
 /// Best effort throughout: a path whose directory cannot be watched is skipped,
 /// and the panel is left with the Refresh button it already had.
 ///
-/// **`(async)` on a synchronous body, and it is load-bearing.** A plain
-/// `#[tauri::command]` runs on the **main thread**, and this one both builds an
-/// FSEvents watcher and *drops* the scope's previous one — a drop that stops
-/// that stream and joins its thread. Re-arming happens whenever an open set
-/// changes, which since the Files view arrived is every session switch as well,
-/// so the freeze this buys is one the reader meets while doing nothing unusual.
-#[cfg_attr(feature = "desktop", tauri::command(async))]
-pub fn watch_docs(app: Sink, scope: String, paths: Vec<String>) -> Result<(), String> {
+/// **Blocking, so off the runtime's workers.** It both builds an FSEvents
+/// watcher and *drops* the scope's previous one — a drop that stops that stream
+/// and joins its thread — and re-arming happens on every session switch.
+pub fn watch_docs(app: Sink, client: u64, scope: String, paths: Vec<String>) -> Result<(), String> {
+    let scope = (client, scope);
     let mut held = WATCH.lock().map_err(|e| e.to_string())?;
     if paths.is_empty() {
         held.remove(&scope);
@@ -162,6 +164,12 @@ pub fn watch_docs(app: Sink, scope: String, paths: Vec<String>) -> Result<(), St
 
     held.insert(scope, watcher);
     Ok(())
+}
+
+/// Drops every watch a client held, for its connection closing. Blocking, as
+/// [`watch_docs`] is.
+pub fn unwatch_client(client: u64) {
+    WATCH.lock().unwrap_or_else(|e| e.into_inner()).retain(|(owner, _), _| *owner != client);
 }
 
 /// The files to recognise in an event, and the directories to watch to see one.
@@ -282,6 +290,36 @@ mod tests {
 
     fn at(dir: &PathBuf, name: &str) -> String {
         dir.join(name).to_str().unwrap().to_string()
+    }
+
+    /// Two apps on one server each hold a Docs panel: the second one's watch
+    /// must not end the first's, and one leaving takes only its own.
+    #[test]
+    fn each_client_keeps_its_own_watch() {
+        let dir = scratch();
+        let (mine, theirs) = (at(&dir, "mine.md"), at(&dir, "theirs.md"));
+        std::fs::write(&mine, "a").unwrap();
+        std::fs::write(&theirs, "a").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink = Sink::new(move |_, path| tx.send(path.as_str().unwrap_or_default().to_string()).unwrap_or(()));
+        let heard = |path: &str| {
+            while rx.try_recv().is_ok() {}
+            std::fs::write(path, "b").unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            std::iter::from_fn(|| rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).ok())
+                .any(|heard| heard == path)
+        };
+
+        watch_docs(sink.clone(), u64::MAX, "docs".into(), vec![mine.clone()]).unwrap();
+        watch_docs(sink, u64::MAX - 1, "docs".into(), vec![theirs.clone()]).unwrap();
+        assert!(heard(&mine), "the second client's watch ended the first's");
+        assert!(heard(&theirs));
+
+        unwatch_client(u64::MAX - 1);
+        assert!(heard(&mine));
+        assert!(!WATCH.lock().unwrap().keys().any(|(client, _)| *client == u64::MAX - 1));
+        unwatch_client(u64::MAX);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

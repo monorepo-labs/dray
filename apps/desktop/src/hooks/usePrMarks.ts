@@ -25,7 +25,9 @@ const FRESH_MS = 120_000;
 ///
 /// Looser than the panel's 15s for [FRESH_MS]'s reason — a mark arriving half a
 /// minute late costs nothing, where a merge button showing stale checks does.
-const OPEN_POLL_MS = 30_000;
+/// A second short of 30, since the server reads several repos in one query,
+/// which answers later than one repo's.
+const OPEN_POLL_MS = 29_000;
 
 /// The background poll's gap, for repos whose marks drive something off
 /// screen: a bot's stalled tasks, judged every minute against a 2-minute

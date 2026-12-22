@@ -827,26 +827,32 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     Ok(home)
 }
 
-/// One event on its way to every client.
-#[derive(Clone)]
-struct Said {
-    frame: Arc<str>,
-    /// A piece of streamed text, which a client may turn away: see [`Hello::deltas`].
-    delta: bool,
-}
-
 /// What every client of this process hears: each event the core emits, and
 /// [`Live`] beside it for a client that connects later. Both servers,
 /// `dray-serve` and the Mac's `dray --serve`, build their `Sink` on [`HUB`].
 #[derive(Clone)]
 pub struct Hub {
-    events: broadcast::Sender<Said>,
+    events: broadcast::Sender<Event>,
     /// Terminal output, by terminal id, apart from `events`: a connection
     /// forwards only the terminals it opened (#1988). Broadcast whole, a
     /// `seq` flood in one terminal held every client's webview at full CPU
     /// throwing it away, and could push a client past `EVENT_BACKLOG`.
     terminals: broadcast::Sender<Arc<TerminalChunk>>,
     live: Arc<Mutex<Live>>,
+}
+
+/// One event as every client is sent it.
+#[derive(Clone, Debug)]
+struct Event {
+    frame: Arc<str>,
+    /// A streamed word, which a client that draws none is not sent.
+    delta: bool,
+}
+
+/// Whether an event is one of a reply's streamed words. The committed event
+/// carries the same text, so a client without them misses nothing.
+fn is_delta(event: &str, payload: &Value) -> bool {
+    event == "agent_event" && payload["payload"]["type"] == "delta"
 }
 
 impl Default for Hub {
@@ -884,8 +890,7 @@ impl Hub {
         // No receivers is ordinary — nobody connected, or the app not
         // serving — and the frame would be built for nobody.
         if self.events.receiver_count() > 0 {
-            let delta = event == "agent_event" && payload["payload"]["type"] == "delta";
-            let _ = self.events.send(Said { frame: event_frame(event, payload).into(), delta });
+            let _ = self.events.send(Event { frame: event_frame(event, payload).into(), delta: is_delta(event, payload) });
         }
     }
 }
@@ -1083,11 +1088,12 @@ struct Hello {
     /// The client inflates binary frames: see [`frame_out`].
     #[serde(default)]
     deflate: bool,
-    /// `false` from a client that draws no streaming text, the Linux and
-    /// Windows island: with five agents running that text was all it woke for.
-    /// Every committed event still reaches it. Absent sends everything.
-    #[serde(default)]
-    deltas: Option<bool>,
+    /// `false` from a client that draws no streamed words (the phones, Dray
+    /// Island, another server), which are then not sent: they are most of what
+    /// a running turn puts on the wire. Said by no client from before it, so
+    /// absent means they are wanted.
+    #[serde(default = "wanted")]
+    deltas: bool,
     /// This socket carries one connection to a port on this machine, rather
     /// than being a client: see [`pipe`].
     #[serde(default)]
@@ -1096,6 +1102,10 @@ struct Hello {
     /// relayed through here. See [`relay`].
     #[serde(default)]
     via: Option<String>,
+}
+
+fn wanted() -> bool {
+    true
 }
 
 /// What the app can answer when it connects as the host.
@@ -1473,7 +1483,7 @@ where
     W: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
-    let mut theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts });
+    let mut theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts, "deltas": hello.deltas });
     if let Some(kind) = crate::analytics::Client::of_hello(hello.client.as_deref(), hello.counts) {
         theirs["client"] = json!(kind);
     }
@@ -2053,7 +2063,7 @@ async fn connection(
     // knows whether this server understood `deflate` at all.
     let hello = serde_json::from_str::<Hello>(&hello).ok();
     let deflate = hello.as_ref().is_some_and(|h| h.deflate);
-    let deltas = hello.as_ref().and_then(|h| h.deltas).unwrap_or(true);
+    let deltas = hello.as_ref().is_none_or(|h| h.deltas);
     write.send(Message::text(welcome.to_string())).await?;
     write.send(frame_out(snapshot, deflate)).await?;
 
@@ -2067,8 +2077,8 @@ async fn connection(
                     None => break,
                 },
                 event = events.recv() => match event {
-                    Ok(said) if said.delta && !deltas => continue,
-                    Ok(said) => said.frame.to_string(),
+                    Ok(event) if event.delta && !deltas => continue,
+                    Ok(event) => event.frame.to_string(),
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         eprintln!("[serve] client fell {n} events behind; dropping it");
                         break;
@@ -2223,6 +2233,14 @@ async fn connection(
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
                 "island_links" => island_links(island).await.into_reply(),
+                "watch_docs" => {
+                    let answer = watch_docs(connection, args, sink).await;
+                    // Armed after the client left, so nothing else drops it.
+                    if replies.is_closed() {
+                        let _ = tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection)).await;
+                    }
+                    answer
+                }
                 _ => dispatch(&call.cmd, args, sink).await,
             };
             if island && answer.is_ok() {
@@ -2248,6 +2266,7 @@ async fn connection(
     }
 
     crate::push::connection_closed(connection);
+    tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection));
     // Dropping its waiters answers every call still out on it.
     let left = host_list().leave(connection);
     if left != Left::Unseen {
@@ -2284,6 +2303,23 @@ fn viewing(connection: u64, args: Value) -> Answer {
         serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_viewing: {e}")))?;
     crate::push::set_viewing(connection, sessions);
     Ok(Json::from(Value::Null))
+}
+
+/// `watch_docs {scope, paths}`: the files this client has open, watched until
+/// it names others or leaves. Off the runtime's workers, since replacing a
+/// watcher joins its thread.
+async fn watch_docs(connection: u64, args: Value, sink: Sink) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        scope: String,
+        paths: Vec<String>,
+    }
+    let Args { scope, paths } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to watch_docs: {e}")))?;
+    tokio::task::spawn_blocking(move || crate::docs::watch_docs(sink, connection, scope, paths))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .into_reply()
 }
 
 /// `set_present {present}`: whether this client's reader used their computer
@@ -2931,14 +2967,6 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
-        watch_docs(scope: String, paths: Vec<String>) => {
-            let sink = sink.clone();
-            // Synchronous and it joins a watcher thread on replace, so off
-            // the runtime's workers — the desktop's `(async)` for the same reason.
-            tokio::task::spawn_blocking(move || crate::docs::watch_docs(sink, scope, paths))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-        };
 
         // GitHub and issues.
         prs_for_branch(cwd: String, branch: String) => github::prs_for_branch(cwd, branch).await;
@@ -3390,47 +3418,47 @@ mod tests {
             assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))), "a small snapshot");
 
             let big = json!({ "event": "agent_event", "payload": "x".repeat(DEFLATE_FLOOR * 2) }).to_string();
-            hub.events.send(Said { frame: big.as_str().into(), delta: false }).map_err(|_| ()).unwrap();
+            hub.events.send(Event { frame: big.as_str().into(), delta: false }).unwrap();
             let frame = ws.next().await.unwrap().unwrap();
             assert_eq!(matches!(frame, Message::Binary(_)), deflate);
             assert_eq!(frame_in(frame).as_deref(), Some(big.as_str()));
         }
     }
 
-    /// The island's hello turns streamed text away and still hears what was
-    /// committed; a hello that says nothing, every client before it, hears both.
+    /// Streamed words go to every client but one that says it draws none, so
+    /// an app from before the flag still gets them.
     #[cfg(feature = "desktop")]
     #[tokio::test]
-    async fn a_client_that_turns_deltas_away_hears_the_rest() {
-        for deltas in [None, Some(true), Some(false)] {
+    async fn only_a_client_that_draws_none_misses_streamed_words() {
+        use crate::events::{AgentEventPayload, BlockRef, DeltaEvent};
+        let delta = serde_json::to_value(AgentEventPayload::Delta(DeltaEvent::TextDelta {
+            block: BlockRef { message_id: "m".into(), index: 0 },
+            text: "word".into(),
+        }))
+        .unwrap();
+        for (asked, wanted) in [(None, true), (Some(true), true), (Some(false), false)] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("ws://{}", listener.local_addr().unwrap());
             let hub = Hub::default();
             let served = hub.clone();
             tokio::spawn(async move {
                 let (tcp, _) = listener.accept().await.unwrap();
-                let sink = Sink::new(|_, _| {});
-                connection(tcp, sink, served, "tok", Path::new("/nonexistent"), false).await.ok();
+                connection(tcp, Sink::new(|_, _| {}), served, "tok", Path::new("/nonexistent"), false).await.ok();
             });
             let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
-            let mut hello = json!({ "v": PROTOCOL, "token": "tok", "client": "island" });
-            if let Some(deltas) = deltas {
-                hello["deltas"] = json!(deltas);
+            let mut hello = json!({ "v": PROTOCOL, "token": "tok" });
+            if let Some(asked) = asked {
+                hello["deltas"] = asked.into();
             }
             ws.send(Message::text(hello.to_string())).await.unwrap();
-            ws.next().await.unwrap().unwrap();
-            ws.next().await.unwrap().unwrap();
-
-            let event = |kind: &str| json!({ "sessionId": "s", "payload": { "type": kind } });
-            hub.publish("agent_event", &event("delta"));
-            hub.publish("agent_event", &event("assistant_text"));
-            let mut heard = Vec::new();
-            while heard.last().is_none_or(|kind| kind != "assistant_text") {
-                let frame: Value = serde_json::from_str(&frame_in(ws.next().await.unwrap().unwrap()).unwrap()).unwrap();
-                heard.push(frame["payload"]["payload"]["type"].as_str().unwrap().to_string());
+            for _ in ["welcome", "snapshot"] {
+                ws.next().await.unwrap().unwrap();
             }
-            let all = ["delta", "assistant_text"];
-            assert_eq!(heard, if deltas == Some(false) { &all[1..] } else { &all[..] });
+
+            hub.publish("agent_event", &json!({ "id": "1", "payload": delta }));
+            hub.publish("agent_event", &json!({ "id": "2", "payload": { "type": "assistant_text", "text": "word" } }));
+            let frame: Value = serde_json::from_str(&frame_in(ws.next().await.unwrap().unwrap()).unwrap()).unwrap();
+            assert_eq!(frame["payload"]["id"], if wanted { "1" } else { "2" }, "{asked:?}");
         }
     }
 

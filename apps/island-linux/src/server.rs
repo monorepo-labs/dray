@@ -219,9 +219,7 @@ fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller
     let stream = TcpStream::connect(url.trim_start_matches("ws://")).map_err(|_| Gone::Unreachable)?;
     let (mut socket, _) = tungstenite::client(url.as_str(), stream).map_err(|_| Gone::Unreachable)?;
     // `client` is what the server counts the island's use by, and is what
-    // `island_links` answers to.
-    // `deltas` turns the text agents stream away; a server too old to know it
-    // sends it still, and `read` drops it.
+    // `island_links` answers to. `deltas`: no streamed words, it draws none.
     let hello = json!({ "v": PROTOCOL, "token": token, "client": "island", "deltas": false });
     socket.send(Message::text(hello.to_string())).map_err(|_| Gone::Unreachable)?;
     let welcome = next_json(&mut socket).ok_or(Gone::Unreachable)?;
