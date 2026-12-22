@@ -1368,6 +1368,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "log",
+ "polling",
  "ptts",
  "raw-window-handle",
  "regex",

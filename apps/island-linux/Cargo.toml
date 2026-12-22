@@ -20,6 +20,9 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures = "0.3"
 log = "0.4"
+# Waits on the server's socket and a call to send at once, on Linux and Windows
+# alike. Already in the tree under GPUI's event loop.
+polling = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = "0.30"
