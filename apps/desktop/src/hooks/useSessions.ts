@@ -59,7 +59,8 @@ import { forgetTranscript, keepTranscript, takeTranscript } from "@/lib/keptTran
 import { playNotification } from "@/lib/sound";
 import { activeSpace, allowedInSpace, moveSpace, orderProjects, PROJECT_ORDER_KEY, SPACE_KEY, SPACE_LIST_KEY } from "@/lib/space";
 import { FIRST_MOUNT } from "@/lib/turnWindow";
-import { forget, originalOf, stopWaiting, upload, waitFor } from "@/lib/uploads";
+import { queueRows } from "@/lib/queueRows";
+import { forget, stopWaiting, upload, waitFor } from "@/lib/uploads";
 import type { Draft } from "./useDrafts";
 import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, Bot, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, ReplyRef, SendOutcome, SessionIndexItem, SessionPage, SessionDeletedEvent, SessionSnapshot, SessionStatus, SessionServingEvent, SessionStatusEvent, SessionTitleEvent } from "../types/events";
 
@@ -4107,21 +4108,7 @@ const applyQueue = async (sessionId: string, queued: QueuedMessage[]) => {
       const { [sessionId]: _, ...rest } = prev;
       return rest;
     }
-    const next = queued.map(
-      (m) =>
-        cur.find((q) => q.message.id === m.id) ?? {
-          message: m,
-          // Named as the file here where this app uploaded it, so a cancel
-          // sends that file as it is by then: this read often outlasts the
-          // send's own reply, whose attachments then find no row to land on.
-          // Any other is qualified as the server's own copy, which `upload`
-          // passes through rather than reading this Mac.
-          attachments: read
-            .filter((a) => m.attachmentPaths.includes(a.path))
-            .map((a) => ({ ...a, path: originalOf(server, a.path) ?? qualify(a.path, server) })),
-        },
-    );
-    return { ...prev, [sessionId]: next };
+    return { ...prev, [sessionId]: queueRows(cur, queued, read, server) };
   });
 };
 
