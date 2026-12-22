@@ -1313,7 +1313,6 @@ async fn mark_session_read(
 }
 
 #[cfg(feature = "desktop")]
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Before the builder, so a panic while the app is still coming up — the
     // window nobody could report from — is covered like any other.

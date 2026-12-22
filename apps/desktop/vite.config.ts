@@ -6,7 +6,6 @@ import { configDefaults, defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-// @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 // Set by `scripts/tauri.mjs`, which is the only place that can know the port
 // before either server starts. Absent under a bare `pnpm dev`.
