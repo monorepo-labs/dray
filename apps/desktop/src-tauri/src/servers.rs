@@ -582,6 +582,16 @@ async fn local_address() -> Result<(String, String, bool), String> {
     Ok((format!("ws://127.0.0.1:{port}"), token.trim().to_string(), stale))
 }
 
+/// Whether the server met on this Mac runs older code than it should. The
+/// app's own server is this binary, so `stamp_moved` says it; a `dray-serve`
+/// already serving this home never matches that stamp and speaks for itself.
+fn outdated(stamp_moved: bool, met: &Welcome) -> bool {
+    match met.app {
+        Some(false) => met.stale,
+        _ => stamp_moved,
+    }
+}
+
 async fn save() -> Result<(), String> {
     let list: Vec<Saved> = conns().iter().filter(|c| c.saved.id != LOCAL && c.via.is_none()).map(|c| c.saved.clone()).collect();
     crate::machines::save(&list).await
@@ -841,8 +851,8 @@ async fn run(id: String) {
         if id == LOCAL {
             match local_address().await {
                 Ok((url, token, stale)) => match admit_as_host(&url, &token).await {
-                    Ok((mut ws, _)) => {
-                        if stale || crate::launchd::reload_pending() {
+                    Ok((mut ws, welcome)) => {
+                        if outdated(stale, &welcome) || crate::launchd::reload_pending() {
                             // The reply has no waiter and is dropped.
                             let restart = json!({ "id": 0, "cmd": "restart_when_idle", "args": {} });
                             let _ = ws.send(Message::text(restart.to_string())).await;
@@ -3768,6 +3778,18 @@ mod tests {
         assert!(behind(&mac("0.28.9", false), false, &out), "another Mac's app is measured on app releases");
         assert!(!behind(&mac("0.29.0", false), false, &out));
         assert!(!behind(&mac("0.28.9", true), false, &out), "a dev build is never offered one");
+    }
+
+    /// A `dray-serve` found running as This Mac was asked to restart on every
+    /// connect, since its binary is never the app's.
+    #[test]
+    fn a_dray_serve_is_not_judged_by_the_apps_own_binary() {
+        let met = |app: Option<bool>, stale: bool| Welcome { app, stale, ..Default::default() };
+        assert!(!outdated(true, &met(Some(false), false)));
+        assert!(outdated(false, &met(Some(false), true)), "its own binary moved under it");
+        assert!(outdated(true, &met(Some(true), false)), "the app's own server after an update");
+        assert!(!outdated(false, &met(Some(true), false)));
+        assert!(outdated(true, &met(None, false)), "a server too old to say is judged as before");
     }
 
     /// Against GitHub itself, which refuses a request with no User-Agent.
