@@ -1899,6 +1899,12 @@ impl SessionManager {
             // session's own row, so an orphan here is one nothing in the app can
             // ever reach and `git worktree remove` by hand is the only recovery.
             // The spawn below is deliberately *not* covered — by then the row
+            // Held from before the row exists until the child is in the slot: a
+            // send arriving off that row would find the slot empty and start a
+            // second child on the same id.
+            let slot = self.slot(session_id).await;
+            let mut slot_guard = slot.lock().await;
+
             // exists, and deleting the session already takes the tree with it.
             //
             // Only a tree Dray made. A `-w` one does not exist yet, and the
@@ -2022,7 +2028,7 @@ impl SessionManager {
                 .send_msg(&sent, attachment_paths, issues, baseline, from, origin, app)
                 .await
             {
-                // Nothing has this session yet — it is inserted below — so
+                // Nothing has this session yet — the slot is filled below — so
                 // returning here is the last anything can reach that child, and
                 // a `Child` is not reaped on drop. Reachable with the child
                 // alive and well on Codex, where the send is a request the
@@ -2045,7 +2051,7 @@ impl SessionManager {
             if item.model.is_unset() && matches!(harness, Harness::Pi | Harness::Omp) {
                 item.model = session.model.clone();
             }
-            *self.slot(session_id).await.lock().await = Some(session);
+            *slot_guard = Some(session);
 
             // Returned so the frontend learns the resolved worktree name and
             // the backend-truncated title rather than guessing either.
