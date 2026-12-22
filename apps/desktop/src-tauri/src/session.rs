@@ -3729,7 +3729,8 @@ impl Session {
             &self.stdin,
             app,
         )
-        .await?;
+        .await
+        .map_err(undelivered_reason)?;
 
         // After the write: a prompt that never reached the child starts
         // nothing, and the command's error is what the frontend acts on.
@@ -4679,6 +4680,16 @@ impl std::fmt::Display for Undelivered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("couldn't hand the prompt to the agent")
     }
+}
+
+/// `err` as the agent's own reason where it is a send marked [`Undelivered`].
+/// A command's error shows its outermost message alone, so the marker hid a
+/// signed-out pi's "No API key found" (#2398).
+fn undelivered_reason(err: anyhow::Error) -> anyhow::Error {
+    if err.is::<Undelivered>() {
+        return anyhow::anyhow!("{}", err.root_cause());
+    }
+    err
 }
 
 /// A bot chat's hand-over, taken for one send and put back unless that send
@@ -6129,6 +6140,7 @@ async fn flush_one_per_turn(
             {
                 Ok((text, _)) => texts.push(text),
                 Err(err) => {
+                    let err = undelivered_reason(err);
                     eprintln!("[queued flush err] {err}");
                     report_send_failure(session_id, harness, &err.to_string(), seq, app)
                         .await;
@@ -6207,6 +6219,7 @@ async fn deliver_batch(
         {
             Ok(_) => *delivered += 1,
             Err(err) => {
+                let err = undelivered_reason(err);
                 eprintln!("[queued flush err] {err}");
                 // Drawn, not only logged. The prompt is already on screen and in
                 // the log — `deliver_prompt` writes the user's own event before
@@ -6587,7 +6600,10 @@ mod tests {
         let sent = Err::<(), _>(anyhow::anyhow!("broken pipe")).context(Undelivered).unwrap_err();
         assert!(sent.is::<Undelivered>());
         assert_eq!(format!("{sent:#}"), "couldn't hand the prompt to the agent: broken pipe");
-        assert!(!anyhow::anyhow!("attachment unreadable").is::<Undelivered>());
+        assert_eq!(undelivered_reason(sent).to_string(), "broken pipe");
+        let unread = anyhow::anyhow!("missing").context("attachment unreadable");
+        assert!(!unread.is::<Undelivered>());
+        assert_eq!(undelivered_reason(unread).to_string(), "attachment unreadable");
     }
 
     /// A send holding one session's lock across a respawn — seconds of kill,
