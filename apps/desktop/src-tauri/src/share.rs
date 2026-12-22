@@ -243,7 +243,7 @@ fn retire(root: &Path, session: &str) {
 }
 
 /// The link's key, the same every time it is shared, made on its first.
-fn link_key(dir: &Path) -> std::io::Result<String> {
+pub(crate) fn link_key(dir: &Path) -> std::io::Result<String> {
     let path = dir.join("key");
     if let Ok(key) = std::fs::read_to_string(&path) {
         let key = key.trim();

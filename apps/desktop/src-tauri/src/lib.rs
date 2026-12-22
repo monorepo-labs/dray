@@ -121,6 +121,9 @@ pub mod stalls;
 #[path = "mcp/mcp.rs"]
 pub mod mcp;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+#[path = "slack/slack.rs"]
+pub mod slack;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod org_link;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod dray_account;
