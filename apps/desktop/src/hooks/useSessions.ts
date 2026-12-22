@@ -1008,6 +1008,9 @@ const handleSendMsg = async (
   baseRef: string | null = null,
   // The message or open question the composer's quote strip names.
   replyTo: ReplyRef | null = null,
+  // A saved draft being started: the server takes back the row of a start that
+  // failed, or starting it again would list the task twice.
+  fromDraft = false,
 ): Promise<boolean> => {
   const attachmentPaths = attachments.map((a) => a.path);
 
@@ -1345,6 +1348,7 @@ const handleSendMsg = async (
       ...(replyTo ? { replyTo } : {}),
       // `handleNewBotSession` drew it, so these picks are the reader's own.
       firstPickShown: true,
+      ...(isNewSession && fromDraft ? { fromDraft } : {}),
     });
     if (heldAtSend) {
       void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));
@@ -1471,7 +1475,12 @@ const handleSendMsg = async (
       if (!switching) {
         const failed = sessionId;
         void invoke<SessionIndexItem | null>("session_index_item", { sessionId: failed })
-          .then((item) => item === null && giveBackNewTaskId(failed))
+          .then((item) => {
+            if (item !== null) return;
+            // An index read while the start was out may have listed it.
+            setSessionIndexItems((prev) => prev.filter((i) => i.sessionId !== failed));
+            giveBackNewTaskId(failed);
+          })
           .catch(() => undefined);
       }
     } else {

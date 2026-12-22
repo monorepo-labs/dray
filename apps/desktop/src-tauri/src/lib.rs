@@ -305,6 +305,9 @@ async fn send_msg(
     // is the reader's own. Absent from a phone or an older app, which send
     // their defaults with the bot's pick never shown.
     first_pick_shown: Option<bool>,
+    // A new session started from a saved draft, which stays on the list if the
+    // start fails.
+    from_draft: Option<bool>,
     sink: Sink,
 ) -> Result<SendOutcome, Fail> {
     // The tolerant `Deserialize` reads a name this build doesn't know as
@@ -404,7 +407,17 @@ async fn send_msg(
             None,
             &sink,
         );
-    let outcome = analytics::CLIENT.scope(client, sending).await?;
+    let outcome = match analytics::CLIENT.scope(client, sending).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            // No `session_deleted`: the app reads the row's absence off this
+            // error, and may retry under the same id.
+            if is_new_session && from_draft == Some(true) {
+                manager().undo_start(session_id).await;
+            }
+            return Err(e.into());
+        }
+    };
     if !analytics::client_counts() {
         analytics::message_sent(session_id.to_string());
     }

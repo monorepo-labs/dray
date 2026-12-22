@@ -3390,6 +3390,8 @@ async fn start_draft(start: StartDraft, caller: Option<&Caller>, app: &Sink) -> 
     Err(error)
 }
 
+/// Starts `draft` as a session. A start that fails leaves no row: the draft goes
+/// back on the list, and starting it again would list the task twice.
 async fn start_session(
     draft: &StoredDraft,
     parent: Option<&str>,
@@ -3445,7 +3447,16 @@ async fn start_session(
             None,
             app,
         )
-        .await?;
+        .await;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if manager().undo_start(&session_id).await {
+                app.emit(SESSION_DELETED, &SessionDeletedEvent { session_id }).ok();
+            }
+            return Err(error);
+        }
+    };
     let item = outcome
         .snapshot
         .map(|s| s.index_item)
