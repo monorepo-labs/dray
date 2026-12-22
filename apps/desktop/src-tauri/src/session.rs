@@ -5136,11 +5136,6 @@ async fn deliver_prompt(
         handover.sent();
         return Ok((given, Delivered::Runs));
     }
-    // OpenCode 2 takes a prompt into the running turn through
-    // `_session/steering`. A turn that ended under the caller's check answers
-    // "promptRequired", and the prompt opens the next turn instead: written
-    // before the last turn's answer was read, it takes over the id that
-    // closes the turn, so the two read as one.
     // agy takes a second `session/prompt` into the running turn.
     if let (Transport::Antigravity(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
         crate::harness::antigravity::steer(session, &given, &prepared.images)
@@ -5149,6 +5144,9 @@ async fn deliver_prompt(
         handover.sent();
         return Ok((given, Delivered::Runs));
     }
+    // OpenCode 2 takes a prompt into the running turn through
+    // `_session/steering`. Where that turn ended under the caller's check, the
+    // prompt opens the next one instead.
     if let (Transport::OpenCode(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
         let injected = crate::harness::opencode::steer(session, &given, &prepared.images)
             .await

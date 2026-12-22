@@ -562,22 +562,11 @@ fn prompt_blocks(text: &str, images: &[PreparedImage]) -> Vec<Value> {
     prompt
 }
 
-/// Hands a prompt to the running turn through `_session/steering`, which the
-/// agent reads at the turn's next step. `false` where the turn had already
-/// ended ("promptRequired"), which leaves the prompt to open the next turn.
+/// Hands a prompt to the running turn, where the agent advertises it. See
+/// [`acp::steer`].
 pub async fn steer(session: &AcpSession, text: &str, images: &[PreparedImage]) -> Result<bool> {
-    let answer = session
-        .client
-        .request("_session/steering", json!({"sessionId": session.id, "prompt": prompt_blocks(text, images)}))
-        .await?;
-    match answer.get("outcome").and_then(Value::as_str) {
-        Some("injected") => Ok(true),
-        Some("failed") => {
-            let reason = answer.get("reason").and_then(Value::as_str).unwrap_or("no reason given");
-            anyhow::bail!("the agent couldn't take this message into its turn: {reason}")
-        }
-        _ => Ok(false),
-    }
+    let running = || session.prompt_id.lock().expect("acp prompt id poisoned").is_some();
+    acp::steer(&session.client, &session.id, prompt_blocks(text, images), running).await
 }
 
 /// Stops the running turn; the agent answers the prompt `cancelled`.

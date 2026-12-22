@@ -675,16 +675,10 @@ fn prompt_blocks(text: &str, images: &[PreparedImage]) -> Vec<Value> {
     prompt
 }
 
-/// Hands a prompt to the running turn through OpenCode 2's `_session/steering`,
-/// which it reads at the turn's next step. `false` where the turn had already
-/// ended — "promptRequired" — which leaves the prompt for the caller to open a
-/// turn with.
+/// Hands a prompt to the running turn, on OpenCode 2 alone. See [`acp::steer`].
 pub async fn steer(session: &OpenCodeSession, text: &str, images: &[PreparedImage]) -> Result<bool> {
-    let answer = session
-        .client
-        .request("_session/steering", json!({"sessionId": session.id, "prompt": prompt_blocks(text, images)}))
-        .await?;
-    Ok(answer.get("outcome").and_then(Value::as_str) == Some("injected"))
+    let running = || session.prompt_id.lock().expect("opencode prompt id poisoned").is_some();
+    acp::steer(&session.client, &session.id, prompt_blocks(text, images), running).await
 }
 
 /// Stops the running turn. OpenCode aborts the running tool and answers the
