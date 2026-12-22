@@ -2211,7 +2211,7 @@ async fn connection(
                     let answer = watch_docs(connection, args, sink).await;
                     // Armed after the client left, so nothing else drops it.
                     if replies.is_closed() {
-                        crate::docs::unwatch_client(connection);
+                        let _ = tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection)).await;
                     }
                     answer
                 }
