@@ -429,6 +429,7 @@ mod tests {
             greeting: Vec::new(),
             order: None,
             auto_merge: None,
+            first_pick: None,
         };
         let manifest =
             Manifest { format: FORMAT, bot, routines: Vec::new(), library: serde_json::Value::Null, user_name: Some("Sam".into()), chats: Vec::new() };

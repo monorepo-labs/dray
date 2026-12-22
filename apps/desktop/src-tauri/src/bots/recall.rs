@@ -303,6 +303,7 @@ mod tests {
             greeting: Vec::new(),
             order: None,
             auto_merge: None,
+            first_pick: None,
         }
     }
 

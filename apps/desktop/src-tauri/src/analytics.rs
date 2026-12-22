@@ -1241,8 +1241,8 @@ fn remote_usage_events(counted: Value, remote: Remote) -> Option<Vec<(&'static s
 
 /// Reports a bot made: `via` `app` from New bot (desktop or phone), `cli`
 /// from `dray bot new`. The harness rides only where it is known: a bot made
-/// from the CLI gets its agent at its first message, and that chat's
-/// `session_started` (`bot: true`) says which.
+/// from the CLI with no pick gets its agent at its first message, and that
+/// chat's `session_started` (`bot: true`) says which.
 pub fn bot_created(harness: Option<Harness>, via: &'static str) {
     let mut props = json!({ "via": via });
     if let Some(harness) = harness {
