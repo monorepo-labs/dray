@@ -2573,12 +2573,18 @@ fn building_here(p: Account, repo: &str) -> bool {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_bases(provider: Option<String>) -> Result<Vec<BoatBase>, String> {
     let p = Account::from_arg(provider)?;
-    let orphans: Vec<String> = read_bases(p)
-        .await
-        .into_iter()
-        .filter(|b| b.status == BaseStatus::Building && !building_here(p, &b.repo))
-        .map(|b| b.repo)
-        .collect();
+    let bases = read_bases(p).await;
+    let orphan = |b: &BoatBase| b.status == BaseStatus::Building && !building_here(p, &b.repo);
+    if !bases.iter().any(orphan) {
+        return Ok(bases);
+    }
+    if let Ok(c) = conn(p).await {
+        drop_cut_off_agents(&c).await;
+    }
+    // A job starting says building before its handle is in `builds`: judged
+    // without this, a read landing between the two called it dead.
+    let _one = STARTING.lock().await;
+    let orphans: Vec<String> = read_bases(p).await.into_iter().filter(orphan).map(|b| b.repo).collect();
     for repo in orphans {
         edit_base(p, &repo, |b| {
             b.status = BaseStatus::Failed;
@@ -4386,9 +4392,6 @@ async fn drop_cut_off_agents(c: &Conn) {
         .into_iter()
         .filter(|b| b.status == BaseStatus::Building && b.job == Some(BaseJob::UpdateAgents) && !building_here(p, &b.repo));
     for base in cut_off {
-        if let Some(id) = &base.sandbox {
-            delete_soon(c, id).await;
-        }
         let _ = edit_base(p, &base.repo, |b| {
             b.status = BaseStatus::Ready;
             b.job = None;
@@ -4396,6 +4399,11 @@ async fn drop_cut_off_agents(c: &Conn) {
             b.steps.clear();
         })
         .await;
+        // Its retries must hold up neither a read nor a job starting.
+        if let Some(id) = base.sandbox {
+            let c = c.clone();
+            tokio::spawn(async move { delete_soon(&c, &id).await });
+        }
     }
 }
 
