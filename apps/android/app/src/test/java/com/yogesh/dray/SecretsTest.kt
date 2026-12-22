@@ -1,15 +1,23 @@
 package com.yogesh.dray
 
 import com.yogesh.dray.model.SecretField
+import com.yogesh.dray.model.VaultNeed
 import com.yogesh.dray.model.cardAsks
 import com.yogesh.dray.model.matchSecrets
+import com.yogesh.dray.model.passphraseProblem
 import com.yogesh.dray.model.secretCard
 import com.yogesh.dray.model.secretCardReady
 import com.yogesh.dray.model.secretReply
 import com.yogesh.dray.model.signInHost
 import com.yogesh.dray.model.signInReply
+import com.yogesh.dray.model.vaultNeed
+import com.yogesh.dray.model.wrongPassphrase
+import com.yogesh.dray.net.inTheClear
 import com.yogesh.dray.wire.AgentEvent
 import com.yogesh.dray.wire.Payload
+import com.yogesh.dray.wire.SecretTask
+import com.yogesh.dray.wire.VaultStatus
+import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.wireJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -116,5 +124,65 @@ class SecretsTest {
         assertEquals("github.com", signInHost("https://www.github.com/login/device"))
         assertEquals("claude.ai", signInHost("https://claude.ai/oauth/authorize?x=1&y=2"))
         assertEquals("not a url", signInHost("not a url"))
+    }
+
+    private val lockedVault = VaultStatus("passphrase", "locked")
+    private val newVault = VaultStatus("passphrase", "no_passphrase")
+    private val openVault = VaultStatus("passphrase", "open")
+    private val paste = SecretField(pasting = true, pick = "A", value = "x")
+    private val saved = SecretField(pasting = false, pick = "A")
+
+    @Test fun aSaveOrASavedOneNeedsTheVaultsPassphrase() {
+        for ((vault, need) in listOf(lockedVault to VaultNeed.Unlock, newVault to VaultNeed.New, openVault to VaultNeed.None, null to VaultNeed.None)) {
+            assertEquals(need, vaultNeed(vault, null, paste.copy(keep = true)))
+            assertEquals(need, vaultNeed(vault, null, paste.copy(auto = true)))
+            assertEquals(need, vaultNeed(vault, null, saved))
+            // One-time, or declined: the vault is never touched.
+            assertEquals(VaultNeed.None, vaultNeed(vault, null, paste))
+            assertEquals(VaultNeed.None, vaultNeed(vault, null, saved.copy(declined = true)))
+        }
+        // A keystore's vault takes no passphrase.
+        assertEquals(VaultNeed.None, vaultNeed(VaultStatus("keychain", "locked"), null, saved))
+    }
+
+    @Test fun aSavedOneOnTheTasksMachineAsksForThatMachines() {
+        val there = SecretTask("t", savedThere = true)
+        assertEquals(VaultNeed.None, vaultNeed(lockedVault, there, saved))
+        assertEquals(VaultNeed.Unlock, vaultNeed(openVault, there.copy(locked = true), saved))
+        // A pasted one is kept on the card's own machine.
+        assertEquals(VaultNeed.Unlock, vaultNeed(lockedVault, there, paste.copy(keep = true)))
+    }
+
+    @Test fun aCardAsksForOnePassphrase() {
+        assertEquals(VaultNeed.None, vaultNeed(emptyList()))
+        assertEquals(VaultNeed.New, vaultNeed(listOf(VaultNeed.None, VaultNeed.New)))
+        assertEquals(VaultNeed.Unlock, vaultNeed(listOf(VaultNeed.New, VaultNeed.Unlock, VaultNeed.None)))
+    }
+
+    @Test fun aNewPassphraseIsLongEnoughAndRepeated() {
+        assertEquals("At least 8 characters", passphraseProblem("short", "short"))
+        assertEquals("Passphrases differ", passphraseProblem("long enough", "long enouf"))
+        assertNull(passphraseProblem("long enough", "long enough"))
+        assertTrue(wrongPassphrase("wrong passphrase"))
+        assertFalse(wrongPassphrase(null))
+    }
+
+    @Test fun theVaultReadsOffTheWire() {
+        val vault = decodeOrNull<VaultStatus>(wireJson.parseToJsonElement("""{"keeper":"passphrase","state":"locked"}"""))!!
+        assertTrue(vault.locked && vault.takesPassphrase && !vault.unset)
+        assertNull(decodeOrNull<VaultStatus>(null))
+        val unlock = event("""{"type":"vault_unlock_requested","requestId":"v1","names":["GH_TOKEN"]}""")
+        assertEquals("v1", unlock.askId)
+        assertEquals(listOf("GH_TOKEN"), (unlock as Payload.VaultUnlockRequested).request.names)
+        val opened = event("""{"type":"secret_answered","requestId":"v1","name":"","outcome":"unlocked"}""")
+        assertFalse((opened as Payload.SecretAnswered).answer.draws)
+    }
+
+    @Test fun aPassphraseNeverCrossesANetworkInPlainText() {
+        for (open in listOf("ws://192.168.1.20:7317", "example.com:7317", "ws://100.128.0.1:7317", "http://10.0.2.2:7317")) assertTrue(open, inTheClear(open))
+        for (safe in listOf(
+            "ws://127.0.0.1:7317", "ws://localhost:7317", "ws://[::1]:7317", "ws://100.101.2.3:7317",
+            "ws://box.tail1234.ts.net:7317", "ws://[fd7a:115c:a1e0::1]:7317", "wss://x.relay.drayhq.com",
+        )) assertFalse(safe, inTheClear(safe))
     }
 }
