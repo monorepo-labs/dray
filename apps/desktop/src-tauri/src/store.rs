@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -54,6 +54,11 @@ pub struct SessionIndexItem {
     /// whatever else is going on in it, not this session's work.
     #[serde(default)]
     pub worktree_removed: bool,
+    /// A task on a machine made for it, given its branch in the checkout itself
+    /// rather than a worktree (#1927). Once settled, the next task may move that
+    /// checkout, so from then on `branch` is believed over its HEAD.
+    #[serde(default)]
+    pub in_place: bool,
     pub title: String,
     /// The reader renamed this session, so no generated title may replace it —
     /// neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -136,6 +141,16 @@ pub struct SessionIndexItem {
     /// written *before* the child answers. This is read by resume alone.
     #[serde(default)]
     pub thread_id: Option<String>,
+    /// The id Claude Code files this conversation under, where it is not ours:
+    /// a session started on a warm spare runs under the id the spare was
+    /// spawned with, since `claim_session` cannot change it
+    /// ([`spare`](crate::harness::claude_code::spare)). Its own field, not
+    /// `thread_id`, so an agent switch can never resume one agent on the
+    /// other's id. On an unspawned fork it names the parent's conversation,
+    /// cleared with `fork_from`. Read by resume, fork and archive alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub claude_id: Option<String>,
     /// The issues this session's work is against, newest link last.
     ///
     /// A list because one session really does carry several — three tags in one
@@ -184,6 +199,38 @@ pub struct SessionIndexItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub need: Option<TaskNeed>,
+    /// The nearest live session above a bot's sub-task while the task that
+    /// started it is settled or deleted, written by [`readopt`]. A bot's task outlives its parent
+    /// task, and a client holding the index's active side alone cannot walk
+    /// through a settled parent to find the bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub adopted_by: Option<String>,
+    /// The routine this session is one run of (#972). A run lives in its bot's
+    /// folder, which otherwise makes a session part of the bot's chat, so every
+    /// reader of "the chat" and "the tasks" skips a session carrying this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub routine_run: Option<String>,
+    /// Agents this session ran on before a switch (#1414). Claude Code, grok
+    /// and pi keep their conversation under this session's id, so a switch
+    /// back to one listed here resumes it. A fork starts with none, since its
+    /// copy of the conversation lives only on its current agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub other_agents: Vec<Harness>,
+    /// The log holds an `agent_switched` marker, so a spawn has a hand-over to
+    /// look for; a task never switched skips reading its log for one. A fork
+    /// inherits it with the copied log.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub switched: bool,
+    /// Brought in from another agent's own store (#2294), so its native
+    /// session still counts toward an import's newest 20 and the older ones
+    /// behind it are never offered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub imported: bool,
     /// Every key this build does not know, carried through untouched.
     ///
     /// The index is rewritten **whole**, and `INDEX_LOCK` is an in-process
@@ -240,6 +287,12 @@ pub struct SessionSnapshot {
     pub events: Vec<AgentEvent>,
     /// Where the log's unread older part ends, when `events` is only its tail.
     pub older_before: Option<u64>,
+    /// `events` is a first frame from [`crate::thin`]: bodies shortened, and
+    /// maybe the page's oldest events missing. The same read without `lite`
+    /// is what completes it. Absent from a server older than the argument,
+    /// which answered whole.
+    #[serde(default)]
+    pub lite: bool,
 }
 
 static INDEX_LOCK: Mutex<()> = Mutex::const_new(());
@@ -302,8 +355,10 @@ pub async fn config_dir() -> Result<PathBuf> {
 /// The `<name>` of a path under `.claude/worktrees/<name>/`, the innermost
 /// where worktrees nest.
 fn worktree_name(dir: &str) -> Option<&str> {
-    let (_, rest) = dir.rsplit_once("/.claude/worktrees/")?;
-    rest.split('/').next().filter(|name| !name.is_empty())
+    let (_, rest) = dir
+        .rsplit_once("/.claude/worktrees/")
+        .or_else(|| dir.rsplit_once("\\.claude\\worktrees\\"))?;
+    rest.split(['/', '\\']).next().filter(|name| !name.is_empty())
 }
 
 async fn make_home_app_dir() -> Result<PathBuf> {
@@ -344,9 +399,7 @@ async fn make_home_app_dir() -> Result<PathBuf> {
 /// Best-effort: a directory that cannot be narrowed is worth carrying on with,
 /// since the alternative is an app that refuses to start.
 pub(crate) async fn restrict_to_owner(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-
-    if let Err(e) = fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).await {
+    if let Err(e) = crate::platform::set_mode(path, 0o700) {
         eprintln!("[app dir permissions err] {e}");
     }
 }
@@ -434,6 +487,84 @@ pub async fn delete_pi_session_file(session_id: &str) -> Result<()> {
     }
 }
 
+/// `~/.dray/omp-sessions`, creating it if needed.
+pub async fn get_omp_sessions_dir() -> Result<PathBuf> {
+    app_subdir("omp-sessions").await
+}
+
+/// The directory omp keeps this session in, `--session-dir` on its spawn.
+///
+/// One per session rather than one shared: omp names its file
+/// `<timestamp>_<id>.jsonl` beside a folder of the same name, so the id alone
+/// does not give the path, and a directory per session is what a fork copies
+/// and a delete removes whole.
+pub async fn omp_session_dir(session_id: &str) -> Result<PathBuf> {
+    let dir = get_omp_sessions_dir().await?.join(session_id);
+    fs::create_dir_all(&dir)
+        .await
+        .with_context(|| format!("could not create {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Copies omp's session onto a fork's id, which for omp is the fork.
+///
+/// omp opens a session by the id inside its file, so the copy is renamed and
+/// its `session` header rewritten; verified live, an omp spawned on the copy
+/// with the new id reports it and answers from the parent's history. A parent
+/// with no session yet is a failure for the caller, as pi's is.
+pub async fn copy_omp_session(from: &str, to: &str) -> Result<()> {
+    let source = omp_session_dir(from).await?;
+    let destination = omp_session_dir(to).await?;
+    let mut copied = false;
+
+    let mut entries = fs::read_dir(&source)
+        .await
+        .with_context(|| format!("could not read {}", source.display()))?;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let target = destination.join(name.replace(from, to));
+        if entry.file_type().await?.is_dir() {
+            copy_dir(&entry.path(), &target).await?;
+        } else if name.ends_with(".jsonl") && name.contains(from) {
+            let text = fs::read_to_string(entry.path()).await?;
+            fs::write(&target, rename_omp_session(&text, from, to)).await?;
+            copied = true;
+        } else {
+            fs::copy(entry.path(), &target).await?;
+        }
+    }
+
+    anyhow::ensure!(copied, "omp has no session file for {from}");
+    Ok(())
+}
+
+/// Points the copy's `session` header at the fork's id; every other line,
+/// the conversation, stays as it was.
+pub(crate) fn rename_omp_session(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut renamed = false;
+    for line in text.split_inclusive('\n') {
+        if !renamed && line.contains(r#""type":"session""#) {
+            out.push_str(&line.replacen(&format!(r#""id":"{from}""#), &format!(r#""id":"{to}""#), 1));
+            renamed = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Removes omp's session directory for a session being deleted. Missing is
+/// success: only an omp session has one.
+pub async fn delete_omp_session(session_id: &str) -> Result<()> {
+    let path = get_omp_sessions_dir().await?.join(session_id);
+    match fs::remove_dir_all(&path).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("could not delete {}", path.display())),
+    }
+}
+
 /// Reads and parses `index.json`. Missing or empty file reads as no sessions,
 /// not an error.
 pub async fn read_index() -> Result<Vec<SessionIndexItem>> {
@@ -451,9 +582,19 @@ struct IndexStamp {
 }
 
 impl IndexStamp {
-    fn of(meta: &std::fs::Metadata) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        Some(Self { dev: meta.dev(), ino: meta.ino(), mtime: meta.modified().ok()?, len: meta.len() })
+    async fn at(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).await.ok()?;
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        };
+        // NTFS's file id, as std gives none there. Not mtime alone: its clock
+        // ticks every ~15.6ms, so two writes can share one, and not creation
+        // time, which NTFS carries onto a file renamed over another.
+        #[cfg(windows)]
+        let (dev, ino) = crate::platform::file_id(path)?;
+        Some(Self { dev, ino, mtime: meta.modified().ok()?, len: meta.len() })
     }
 }
 
@@ -476,7 +617,7 @@ async fn cached_index() -> Result<Arc<Vec<SessionIndexItem>>> {
 async fn cached_index_at(path: &Path) -> Result<Arc<Vec<SessionIndexItem>>> {
     // Stamped before the read, so a file replaced between the two is cached
     // under the older stamp — which costs a re-read, never a stale answer.
-    let stamp = fs::metadata(path).await.ok().and_then(|m| IndexStamp::of(&m));
+    let stamp = IndexStamp::at(path).await;
     if let Some(stamp) = stamp {
         if let Some((cached, items)) = &*INDEX_CACHE.lock().unwrap() {
             if *cached == stamp {
@@ -523,8 +664,7 @@ pub async fn lock_across_processes(name: &str) -> Option<std::fs::File> {
     let path = config_dir().await.ok()?.join(format!("{name}.lock"));
     tokio::task::spawn_blocking(move || {
         let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
-        let locked = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) } == 0;
-        locked.then_some(file)
+        file.lock().is_ok().then_some(file)
     })
     .await
     .ok()
@@ -578,7 +718,7 @@ async fn write_atomic_stamped(path: &Path, contents: impl AsRef<[u8]>) -> Result
     fs::write(&tmp, contents)
         .await
         .with_context(|| format!("could not write {}", tmp.display()))?;
-    let stamp = fs::metadata(&tmp).await.ok().and_then(|m| IndexStamp::of(&m));
+    let stamp = IndexStamp::at(&tmp).await;
 
     if let Err(e) = fs::rename(&tmp, path).await {
         // Or the next write inherits a stale temp file it never wrote.
@@ -655,15 +795,15 @@ fn project_root_of(project_path: &str) -> &str {
 /// it and answers `None`, which is right: the entry's recorded project is what
 /// names the repo in that case, and it is tried first anyway.
 ///
-/// A `/` separator rather than `Path::components`, because this reads paths the
-/// app itself wrote on the only platform it runs on: CEF, the app picker, the
-/// notification centre and the output mute are all macOS-only, and the release
-/// workflow builds `universal-apple-darwin` and nothing else. A Windows port
-/// has this to fix and a great deal more beside it.
-fn worktree_root_of(path: &str) -> Option<&str> {
-    let (root, name) = path.split_once("/.claude/worktrees/")?;
-    let name = name.trim_end_matches('/');
-    (!name.is_empty() && !name.contains('/')).then_some(root)
+/// Both separators, since [`worktree_path`] writes with `Path::join` and git
+/// writes with `/` everywhere. Still a split rather than `Path::components`:
+/// the first `.claude/worktrees/` segment is what names the outermost repo,
+/// and the name after it must be a direct child.
+pub(crate) fn worktree_root_of(path: &str) -> Option<&str> {
+    let at = [path.find("/.claude/worktrees/"), path.find("\\.claude\\worktrees\\")].into_iter().flatten().min()?;
+    let (root, name) = (&path[..at], &path[at + "/.claude/worktrees/".len()..]);
+    let name = name.trim_end_matches(['/', '\\']);
+    (!name.is_empty() && !name.contains('/') && !name.contains('\\')).then_some(root)
 }
 
 impl SessionIndexItem {
@@ -691,6 +831,7 @@ impl SessionIndexItem {
             // Nothing has spawned yet, so no harness has minted anything. A
             // Codex session fills this when `thread/start` answers.
             thread_id: None,
+            claude_id: None,
             cwd: cwd.to_string(),
             project_path: project_path.to_string(),
             // A worktree's branch is the CLI's to name, so it's derived rather
@@ -701,6 +842,7 @@ impl SessionIndexItem {
             },
             worktree_name: worktree_name.map(str::to_string),
             worktree_removed: false,
+            in_place: false,
             title: title_from_prompt(first_prompt),
             title_locked: false,
             model,
@@ -722,6 +864,11 @@ impl SessionIndexItem {
             continue_at: None,
             continue_off: false,
             need: None,
+            adopted_by: None,
+            routine_run: None,
+            other_agents: Vec::new(),
+            switched: false,
+            imported: false,
             unknown: Default::default(),
         }
     }
@@ -755,6 +902,10 @@ impl SessionIndexItem {
             // the parent's here would make the fork's first send resume the
             // parent's thread and write into the conversation it copied.
             thread_id: None,
+            // The conversation the fork's first spawn copies, where the parent
+            // runs under a spare's id. That spawn names the fork's own id, so
+            // it is cleared with `fork_from`.
+            claude_id: self.claude_id.clone(),
             cwd: match worktree_name {
                 Some(name) => worktree_path(&self.project_path, name),
                 None => self.cwd.clone(),
@@ -772,6 +923,7 @@ impl SessionIndexItem {
             // same reason the parent carries the flag. A fork into a new tree
             // has one of its own and reads HEAD straight.
             worktree_removed: worktree_name.is_none() && self.worktree_removed,
+            in_place: worktree_name.is_none() && self.in_place,
             title: fork_title(&self.title),
             // Inherited: a name the reader gave the conversation still names it.
             title_locked: self.title_locked,
@@ -816,6 +968,11 @@ impl SessionIndexItem {
             continue_at: None,
             continue_off: false,
             need: None,
+            adopted_by: None,
+            routine_run: None,
+            other_agents: Vec::new(),
+            switched: self.switched,
+            imported: false,
             unknown: Default::default(),
         }
     }
@@ -943,6 +1100,10 @@ pub async fn resolve_unclaimed_worktree_name(
 /// reader's own editor, so HEAD there answers "what is this checkout on" and
 /// never "where did this session's work land".
 ///
+/// A tree still on its own `worktree-<name>` loses to a record naming another
+/// branch: the server records the branch an agent pushed its work to under a
+/// name of its own ([`crate::task_pr`], #1838), and the PR is on that one.
+///
 /// The guess itself is just `branch`, with no `worktree-<name>` rebuild beside
 /// it: [`SessionIndexItem::new`] and [`SessionIndexItem::fork`] both write that
 /// name into the field at creation, so the record already holds it. `pr.ts`
@@ -951,11 +1112,26 @@ pub fn session_branch(item: &SessionIndexItem, observed: Option<&str>) -> Option
     if item.worktree_removed {
         return item.branch.clone();
     }
+    let own = item.worktree_name.as_deref().map(crate::git::worktree_branch);
+    match observed.filter(|b| !b.is_empty()) {
+        Some(b) if own.as_deref() == Some(b) && item.branch.is_some() => item.branch.clone(),
+        Some(b) => Some(b.to_string()),
+        None => item.branch.clone(),
+    }
+}
 
-    observed
-        .filter(|b| !b.is_empty())
-        .map(str::to_string)
-        .or_else(|| item.branch.clone())
+/// Records the branch a session's PR is on, where its agent pushed under a
+/// name of its own. Answers the row where that changed it.
+pub async fn set_session_branch(session_id: &str, branch: String) -> Result<Option<SessionIndexItem>> {
+    let changed = edit_item(session_id, |item| match item.branch.as_deref() == Some(branch.as_str()) {
+        true => (None, false),
+        false => {
+            item.branch = Some(branch);
+            (Some(item.clone()), true)
+        }
+    })
+    .await?;
+    Ok(changed.flatten())
 }
 
 /// `claude -w <name>` places the tree here and names its branch
@@ -1007,7 +1183,7 @@ fn random_worktree_name() -> String {
 }
 
 /// Char-based so a multi-byte prompt can't panic on a byte-index slice.
-fn title_from_prompt(prompt: &str) -> String {
+pub(crate) fn title_from_prompt(prompt: &str) -> String {
     const MAX: usize = 60;
     let title = prompt.trim().replace('\n', " ");
 
@@ -1023,23 +1199,69 @@ fn title_from_prompt(prompt: &str) -> String {
 pub async fn append_session_index_item(session: SessionIndexItem) -> Result<()> {
     let _guard = INDEX_LOCK.lock().await;
 
+    if crate::cloud_machine::is_task_machine().await {
+        note_worked_in(&session.cwd).await?;
+    }
     let mut sessions = read_index().await?;
     sessions.push(session);
 
     write_session_index(sessions).await
 }
 
+/// Adds imported rows in one rewrite, skipping any id the index already has,
+/// so two imports racing cannot list a session twice. Answers what was added.
+pub async fn append_session_index_items(items: Vec<SessionIndexItem>) -> Result<Vec<SessionIndexItem>> {
+    let _guard = INDEX_LOCK.lock().await;
+    let mut sessions = read_index().await?;
+    let mut added = Vec::new();
+    for item in items {
+        if sessions.iter().any(|s| s.session_id == item.session_id) {
+            continue;
+        }
+        sessions.push(item.clone());
+        added.push(item);
+    }
+    if !added.is_empty() {
+        write_session_index(sessions).await?;
+    }
+    Ok(added)
+}
+
+/// Every folder a session was recorded in on a task machine, one per line.
+/// Outlives the row: a checkout a deleted session ran in may still hold its
+/// uncommitted work, which `session::checkout_free` must never take for what
+/// the base left.
+const WORKED_IN: &str = "worked-in";
+
+async fn note_worked_in(cwd: &str) -> Result<()> {
+    let path = get_home_app_dir().await?.join(WORKED_IN);
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(&path).await?;
+    file.write_all(format!("{cwd}\n").as_bytes()).await?;
+    Ok(())
+}
+
+/// The folders [`note_worked_in`] recorded, as written.
+pub async fn worked_in() -> Result<Vec<String>> {
+    let text = match fs::read_to_string(get_home_app_dir().await?.join(WORKED_IN)).await {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+}
+
 /// Records the settable per-session fields, writing only when one changed —
 /// the whole index is serialized on every write, and an unchanged send is the
 /// ordinary case. `modified` is left to the `InProgress` the send publishes.
+/// Answers the entry only where it changed, for the caller to announce.
 pub async fn touch_session_index_item(
     session_id: &str,
     model: ModelId,
     effort: Option<Effort>,
     permission_mode: ApprovalPolicy,
     fast: bool,
-) -> Result<()> {
-    edit_item(session_id, |item| {
+) -> Result<Option<SessionIndexItem>> {
+    let item = edit_item(session_id, |item| {
         // An unset pick means "no explicit model" — the truth for a new session,
         // but touching an existing one it must not *erase* a model already recorded.
         // fx's model list is its active provider's and global, so switching provider
@@ -1063,10 +1285,10 @@ pub async fn touch_session_index_item(
         item.effort = effort;
         item.permission_mode = permission_mode;
         item.fast = fast;
-        ((), changed)
+        (changed.then(|| item.clone()), changed)
     })
     .await?;
-    Ok(())
+    Ok(item.flatten())
 }
 
 /// Brings a set-aside session back, for a queued prompt reaching the child:
@@ -1133,17 +1355,24 @@ pub async fn take_continue_at(session_id: &str, at: &str) -> Result<Option<(Sess
 /// Cuts a session loose from the parent that spawned it, so the sidebar draws
 /// it as a top-level row rather than nested.
 ///
-/// One-way on purpose: there is no re-attach. Parentage records who *created*
-/// a session, which is a fact about the past — a session detached and then
-/// re-parented somewhere else would describe a history that never happened,
-/// and nothing in the app needs that.
+/// Nothing re-parents it to another session. The one way back under anyone is
+/// [`attach_session`], to a bot, which the reader asks for by name.
 ///
 /// `modified` is left alone for [`set_session_flags`]'s reason: it orders the
 /// list, and detaching must not jump the row to the top of it.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn detach_session(session_id: &str) -> Result<Option<SessionIndexItem>, Fail> {
+    // A bot's task here whose bot runs on another machine reports through the
+    // outbox, not its parent link, so clearing the link alone kept it the bot's.
+    // First, so a failure leaves the link standing and a retry can finish.
+    crate::remote_reports::disown(session_id).await?;
+    // An attach's note to a child still running, not yet sent: it now names a
+    // bot this task no longer reports to.
+    crate::bots::take_handover(session_id);
     Ok(update_item(session_id, |item| {
         item.parent_session_id = None;
+        // Or the walk would still find a way up through it.
+        item.adopted_by = None;
         // No parent to surface beside, so a hidden session would show nowhere.
         item.hidden = false;
         item.clone()
@@ -1151,16 +1380,192 @@ pub async fn detach_session(session_id: &str) -> Result<Option<SessionIndexItem>
     .await?)
 }
 
+/// Detach's reverse, for a task the reader hands to a bot (#1395): `chat` becomes
+/// its parent, and it and everything below it run hidden, as a bot's own tasks
+/// do. Answers the ids written, the task first, or `None` for an unknown id.
+///
+/// The one place parentage stops meaning "who created it". `modified` moves so
+/// the stall clock starts at the hand-over: the bot is told where the task
+/// stands then, and a nudge for a week it already heard of says nothing new.
+pub async fn attach_session(session_id: &str, chat: &str) -> Result<Option<Vec<String>>> {
+    let _guard = INDEX_LOCK.lock().await;
+    let mut sessions = read_index().await?;
+    let Some(changed) = attach_in(&mut sessions, session_id, chat, now_rfc3339()) else {
+        return Ok(None);
+    };
+    write_session_index(sessions).await?;
+    Ok(Some(changed))
+}
+
+/// [`attach_session`] on a held index.
+fn attach_in(sessions: &mut [SessionIndexItem], session_id: &str, chat: &str, now: String) -> Option<Vec<String>> {
+    let task = sessions.iter_mut().find(|i| i.session_id == session_id)?;
+    task.parent_session_id = Some(chat.to_string());
+    task.adopted_by = None;
+    task.hidden = true;
+    // Neither means anything on a row the sidebar no longer draws, and either
+    // would come back with it on a detach.
+    task.pinned = false;
+    task.aside = false;
+    task.modified = now;
+    let mut changed = vec![session_id.to_string()];
+    let mut queue = std::collections::VecDeque::from([session_id.to_string()]);
+    while let Some(parent) = queue.pop_front() {
+        let kids: Vec<usize> = (0..sessions.len())
+            .filter(|&k| tree_parent_in(sessions, &sessions[k]).is_some_and(|p| p.session_id == parent))
+            .collect();
+        for k in kids {
+            let id = sessions[k].session_id.clone();
+            // A cycle in the index cannot queue a session twice.
+            if changed.contains(&id) {
+                continue;
+            }
+            sessions[k].hidden = true;
+            changed.push(id.clone());
+            queue.push_back(id);
+        }
+    }
+    // Hidden now, so an open session under a settled one is listed only by
+    // its adopter: the Tasks tab skips the settled step it would walk through.
+    for id in readopt_in(sessions, session_id, None) {
+        if !changed.contains(&id) {
+            changed.push(id);
+        }
+    }
+    Some(changed)
+}
+
 /// The hidden sessions `parent_id` started directly — the ones that follow it
 /// through settle, delete and worktree removal, since nothing on screen lists them.
 pub async fn hidden_children(parent_id: &str) -> Result<Vec<SessionIndexItem>> {
-    Ok(read_index()
-        .await?
-        .into_iter()
-        .filter(|i| {
-            i.hidden && i.parent_session_id.as_deref() == Some(parent_id) && i.session_id != parent_id
-        })
+    let items = read_index().await?;
+    Ok(items
+        .iter()
+        .filter(|i| i.hidden && tree_parent_in(&items, i).is_some_and(|p| p.session_id == parent_id))
+        .cloned()
         .collect())
+}
+
+/// One step up `item`'s tree: its parent while the index holds it, else the
+/// session that adopted it when the parent was deleted.
+pub async fn tree_parent(item: &SessionIndexItem) -> Result<Option<SessionIndexItem>> {
+    let items = cached_index().await?;
+    Ok(tree_parent_in(&items, item).cloned())
+}
+
+/// The session a report from `item` goes to: its parent while that is live,
+/// else the nearest live ancestor. `None` where nothing above it is live.
+pub async fn live_ancestor(item: &SessionIndexItem) -> Result<Option<SessionIndexItem>> {
+    let items = cached_index().await?;
+    Ok(tree_parent_in(&items, item).and_then(|p| live_from_in(&items, p, None)).cloned())
+}
+
+/// `from` where it is live, else its nearest live ancestor.
+pub async fn live_from(from: &SessionIndexItem) -> Result<Option<SessionIndexItem>> {
+    let items = cached_index().await?;
+    Ok(live_from_in(&items, from, None).cloned())
+}
+
+/// Whether `item` or any session above it is `hit`, crossing an adoption
+/// where a parent is gone.
+pub async fn reaches(item: &SessionIndexItem, hit: impl Fn(&SessionIndexItem) -> bool) -> Result<bool> {
+    let items = cached_index().await?;
+    Ok(reaches_in(&items, item, hit))
+}
+
+fn reaches_in(items: &[SessionIndexItem], item: &SessionIndexItem, hit: impl Fn(&SessionIndexItem) -> bool) -> bool {
+    let mut at = Some(item);
+    for _ in 0..8 {
+        let Some(item) = at else { return false };
+        if hit(item) {
+            return true;
+        }
+        at = tree_parent_in(items, item);
+    }
+    false
+}
+
+fn tree_parent_in<'a>(items: &'a [SessionIndexItem], item: &SessionIndexItem) -> Option<&'a SessionIndexItem> {
+    let find = |id: &str| items.iter().find(|i| i.session_id == id && i.session_id != item.session_id);
+    match item.parent_session_id.as_deref().and_then(find) {
+        Some(parent) => Some(parent),
+        None => item.adopted_by.as_deref().and_then(find),
+    }
+}
+
+/// Live is unsettled and not `gone`, the session a delete is about to remove.
+fn live(item: &SessionIndexItem, gone: Option<&str>) -> bool {
+    !item.archived && gone != Some(item.session_id.as_str())
+}
+
+/// Bounded at 8 like every tree walk here, so a cycle costs a wrong answer.
+pub(crate) fn live_from_in<'a>(
+    items: &'a [SessionIndexItem],
+    from: &'a SessionIndexItem,
+    gone: Option<&str>,
+) -> Option<&'a SessionIndexItem> {
+    let mut at = Some(from);
+    for _ in 0..8 {
+        let item = at?;
+        if live(item, gone) {
+            return Some(item);
+        }
+        at = tree_parent_in(items, item);
+    }
+    None
+}
+
+/// What `item`'s [`SessionIndexItem::adopted_by`] should read: none while its
+/// parent is live, else the nearest live ancestor. A deleted parent is crossed
+/// by the adoption already written.
+fn adoption_in(items: &[SessionIndexItem], item: &SessionIndexItem, gone: Option<&str>) -> Option<String> {
+    let parent = item.parent_session_id.as_deref().and_then(|id| items.iter().find(|i| i.session_id == id));
+    let start = match parent {
+        Some(p) if live(p, gone) => return None,
+        Some(p) => tree_parent_in(items, p),
+        None => items.iter().find(|i| Some(i.session_id.as_str()) == item.adopted_by.as_deref()),
+    };
+    Some(live_from_in(items, start?, gone)?.session_id.clone())
+}
+
+/// Rewrites [`SessionIndexItem::adopted_by`] on every session below
+/// `root`, after `root` was settled, unsettled, or is about to be deleted
+/// (`gone`). Answers the ids whose entry changed, for the caller to announce.
+pub async fn readopt(root: &str, gone: Option<&str>) -> Result<Vec<String>> {
+    let _guard = INDEX_LOCK.lock().await;
+    let mut sessions = read_index().await?;
+    let changed = readopt_in(&mut sessions, root, gone);
+    if !changed.is_empty() {
+        write_session_index(sessions).await?;
+    }
+    Ok(changed)
+}
+
+/// [`readopt`] on a held index, top down, so each level reads the adoptions
+/// written above it.
+fn readopt_in(sessions: &mut [SessionIndexItem], root: &str, gone: Option<&str>) -> Vec<String> {
+    let mut changed = Vec::new();
+    let mut seen = std::collections::HashSet::from([root.to_string()]);
+    let mut queue = std::collections::VecDeque::from([root.to_string()]);
+    while let Some(at) = queue.pop_front() {
+        let kids: Vec<usize> = (0..sessions.len())
+            .filter(|&k| tree_parent_in(&sessions, &sessions[k]).is_some_and(|p| p.session_id == at))
+            .collect();
+        for k in kids {
+            if !seen.insert(sessions[k].session_id.clone()) {
+                continue;
+            }
+            queue.push_back(sessions[k].session_id.clone());
+            // Settled ones too: a settled child is still the step its own
+            // live children's walk takes up to the bot.
+            let next = adoption_in(&sessions, &sessions[k], gone);
+            if next != sessions[k].adopted_by {
+                sessions[k].adopted_by = next;
+                changed.push(sessions[k].session_id.clone());
+            }
+        }
+    }
+    changed
 }
 
 /// Moves every hidden descendant of `parent_id` to `archived`, answering their
@@ -1313,6 +1718,7 @@ pub async fn unlink_session_issue(session_id: &str, key: &str) -> Result<Vec<Iss
 /// Index first: a log with no entry is invisible, an entry with no log reads
 /// back as a session with no events. Only one of those is a lie the UI shows.
 pub async fn delete_session(session_id: &str) -> Result<bool> {
+    crate::secrets::forget(session_id).await;
     let existed = {
         let _guard = INDEX_LOCK.lock().await;
 
@@ -1366,6 +1772,37 @@ pub async fn set_session_model(
 ) -> Result<Option<SessionIndexItem>> {
     update_item(session_id, |item| {
         item.model = model;
+        item.clone()
+    })
+    .await
+}
+
+/// Records a stance picked outside the composer — Edit bot — for the next send
+/// to carry out, leaving every other field as it was.
+pub async fn set_session_stance(
+    session_id: &str,
+    permission_mode: ApprovalPolicy,
+) -> Result<Option<SessionIndexItem>> {
+    update_item(session_id, |item| {
+        item.permission_mode = permission_mode;
+        item.clone()
+    })
+    .await
+}
+
+/// Records a model and effort picked from outside the composer — `dray session
+/// model` — for the session's next send to carry out, as a picker's pick is.
+pub async fn set_session_pick(
+    session_id: &str,
+    model: ModelId,
+    effort: Option<Effort>,
+) -> Result<Option<SessionIndexItem>> {
+    update_item(session_id, |item| {
+        item.model = model;
+        item.effort = effort;
+        // A level a newer build wrote is replaced by this explicit one, or
+        // that build would read its own back over it.
+        item.effort_above = None;
         item.clone()
     })
     .await
@@ -1543,11 +1980,50 @@ pub async fn rename_session(session_id: &str, title: &str) -> Result<Option<Sess
     .await
 }
 
+/// How a session runs on the agent it moves to: picks that belong to one agent.
+pub struct AgentPick {
+    pub model: ModelId,
+    pub effort: Option<Effort>,
+    pub permission_mode: ApprovalPolicy,
+    pub fast: bool,
+}
+
+/// Moves a session onto `to` and its picks in one write, so a failed send
+/// never leaves an agent beside another's model. Remembers the agent it
+/// leaves where `remember`: that agent holds a conversation here to resume.
+pub async fn set_session_agent(
+    session_id: &str,
+    to: Harness,
+    pick: AgentPick,
+    remember: bool,
+) -> Result<Option<SessionIndexItem>> {
+    update_item(session_id, |item| {
+        if remember && !item.other_agents.contains(&item.harness) {
+            item.other_agents.push(item.harness);
+        }
+        item.harness = to;
+        item.model = pick.model;
+        item.effort = pick.effort;
+        item.effort_above = None;
+        item.permission_mode = pick.permission_mode;
+        item.fast = pick.fast;
+        item.switched = true;
+        item.clone()
+    })
+    .await
+}
+
 /// Records the id the harness knows this session by.
 ///
 /// Written once, when `thread/start` answers. A session whose entry has gone —
 /// deleted while its child was starting — answers `Ok` rather than erroring:
 /// there is nothing to record it on and nothing has gone wrong.
+/// Records the id Claude Code knows this session by, or drops it.
+pub async fn set_session_claude_id(session_id: &str, claude_id: Option<&str>) -> Result<()> {
+    update_item(session_id, |item| item.claude_id = claude_id.map(str::to_string)).await?;
+    Ok(())
+}
+
 pub async fn set_session_thread_id(session_id: &str, thread_id: &str) -> Result<()> {
     update_item(session_id, |item| item.thread_id = Some(thread_id.to_string())).await?;
     Ok(())
@@ -1678,6 +2154,13 @@ pub async fn get_session_index_item(session_id: &str) -> Result<Option<SessionIn
 /// is normal — it was written before its process spawned — and yields empty
 /// `events` rather than `None`.
 ///
+/// `bot` asks for the page as a bot's chat draws it, which is all of what its
+/// client holds: see [`crate::thin::chat`]. Not `lite`, since nothing follows.
+///
+/// `lite` asks for a first frame, small enough to cross a slow link in one
+/// flight; see [`crate::thin`]. It may hold fewer turns than asked for, and
+/// `older_before` is where those begin, so it pages like any other read.
+///
 /// `turns` asks for the newest that many turns alone, read off the end of the
 /// log, with `older_before` saying where the rest begins. Opening a long
 /// session is otherwise the whole log parsed twice — here and by the
@@ -1687,6 +2170,8 @@ pub async fn get_session_index_item(session_id: &str) -> Result<Option<SessionIn
 pub async fn get_session_by_id(
     session_id: &str,
     turns: Option<u32>,
+    lite: Option<bool>,
+    bot: Option<bool>,
 ) -> Result<Option<SessionSnapshot>, Fail> {
     let Some(index_item) = get_session_index_item(session_id).await? else {
         return Ok(None);
@@ -1700,10 +2185,29 @@ pub async fn get_session_by_id(
         },
     };
 
+    let (events, older_before, lite) = match (bot, lite) {
+        (Some(true), _) => (crate::thin::chat(page.events), page.older_before, false),
+        (_, Some(true)) => {
+            let thin = crate::thin::thin(page.events);
+            // The frame is the page of the turns it kept, so what is above it
+            // is read like any page's. Read again rather than reckoned: the
+            // offset is the log's and the events here are parsed. A turn
+            // landing between the two reads moves this later, which overlaps
+            // the page above and never leaves a gap.
+            let older_before = match thin.turns {
+                Some(turns) => read_session_page(session_id, None, turns).await?.older_before,
+                None => page.older_before,
+            };
+            (thin.events, older_before, thin.lost)
+        }
+        _ => (page.events, page.older_before, false),
+    };
+
     Ok(Some(SessionSnapshot {
         index_item,
-        events: page.events,
-        older_before: page.older_before,
+        events,
+        older_before,
+        lite,
     }))
 }
 
@@ -1714,8 +2218,104 @@ pub async fn get_session_page(
     session_id: &str,
     before: u64,
     turns: u32,
+    bot: Option<bool>,
+    lite: Option<bool>,
 ) -> Result<SessionPage, Fail> {
-    Ok(read_session_page(session_id, Some(before), turns).await?)
+    let mut page = read_session_page(session_id, Some(before), turns).await?;
+    if bot == Some(true) {
+        page.events = crate::thin::chat(page.events);
+    } else if lite == Some(true) {
+        page.events = crate::thin::cut(page.events).0;
+    }
+    Ok(page)
+}
+
+/// Every event of the tool calls `call_ids` names, whole: what a row out of a
+/// first frame asks for when its body is wanted, so one call's output is read
+/// and not the transcript's. The log is scanned for the ids as bytes and only
+/// the lines naming one are parsed.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn get_session_calls(session_id: &str, call_ids: Vec<String>) -> Result<Vec<AgentEvent>, Fail> {
+    let buf = match fs::read(get_session_path(session_id).await?).await {
+        Ok(buf) => buf,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(anyhow::Error::from(e).context("could not open session file").into()),
+    };
+    let needles: Vec<String> = call_ids
+        .iter()
+        .filter_map(|id| serde_json::to_string(id).ok())
+        .map(|id| format!("\"callId\":{id}"))
+        .collect();
+    Ok(buf
+        .split(|&b| b == b'\n')
+        .filter(|line| needles.iter().any(|needle| memchr::memmem::find(line, needle.as_bytes()).is_some()))
+        .filter_map(parse_line::<AgentEvent>)
+        .collect())
+}
+
+/// Whether `session_id`'s log holds an event `hit` accepts, parsing only the
+/// lines that contain `needle`. Read a chunk at a time, so a long chat costs
+/// one buffer rather than its whole parse (#1896).
+pub async fn log_holds(session_id: &str, needle: &[u8], hit: impl Fn(&AgentEvent) -> bool) -> Result<bool> {
+    let Some((mut file, _)) = open_log(session_id).await? else { return Ok(false) };
+    holds(&mut file, 256 * 1024, needle, hit).await
+}
+
+/// The text of the message `id` names in `session_id`'s chat, for an agent
+/// told only that id when the reader replied to it (#2020). A reply naming it
+/// wins, since its text is what the reader saw quoted — a folded turn's whole
+/// closing text, or a question with no message of its own — and the message
+/// itself answers an id nobody replied to.
+pub async fn find_message(session_id: &str, id: &str) -> Result<Option<String>> {
+    let Some((mut file, _)) = open_log(session_id).await? else { return Ok(None) };
+    message_in(&mut file, 256 * 1024, id).await
+}
+
+async fn message_in(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    chunk: usize,
+    id: &str,
+) -> Result<Option<String>> {
+    let finder = memchr::memmem::Finder::new(id.as_bytes());
+    let (mut quoted, mut own) = (None, None);
+    scan_forward(file, 0, chunk, |line| {
+        if finder.find(line).is_none() {
+            return true;
+        }
+        let Some(event) = parse_line::<AgentEvent>(line) else { return true };
+        match event.payload {
+            AgentEventPayload::UserMessage { reply_to: Some(reply), .. }
+                if reply.event_id.as_deref() == Some(id) || reply.question_id.as_deref() == Some(id) =>
+            {
+                quoted = Some(reply.text);
+            }
+            AgentEventPayload::AssistantText { text, .. } | AgentEventPayload::UserMessage { text, .. }
+                if event.id == id =>
+            {
+                own = Some(text);
+            }
+            _ => {}
+        }
+        quoted.is_none()
+    })
+    .await?;
+    Ok(quoted.or(own))
+}
+
+async fn holds(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    chunk: usize,
+    needle: &[u8],
+    hit: impl Fn(&AgentEvent) -> bool,
+) -> Result<bool> {
+    let finder = memchr::memmem::Finder::new(needle);
+    let mut found = false;
+    scan_forward(file, 0, chunk, |line| {
+        found = finder.find(line).is_some() && parse_line::<AgentEvent>(line).is_some_and(|event| hit(&event));
+        !found
+    })
+    .await?;
+    Ok(found)
 }
 
 /// The last thing a session's main thread said, and how many replies it has
@@ -1726,29 +2326,531 @@ pub async fn get_session_page(
 /// or a kickoff is not theirs, so neither resets it.
 pub async fn last_reply(session_id: &str) -> Result<(Option<String>, u32)> {
     let page = read_session_page(session_id, None, 20).await?;
-    let mut last = None;
-    let mut since = 0;
-    // The count stops at the reader's own last message; the preview reads on
-    // past it, or a turn still running would blank the row.
+    let tail = tail_of(&page.events);
+    Ok((tail.reply, tail.since))
+}
+
+/// A bot chat's inbox row, read off the end of its log: the line it shows,
+/// one plain line, and the replies since the reader last wrote.
+pub async fn inbox_line(session_id: &str) -> Result<(Option<String>, u32)> {
+    let page = read_session_page(session_id, None, 20).await?;
+    let tail = tail_of(&page.events);
+    Ok((tail.line, tail.since))
+}
+
+/// How much of the reader's message a reaction's line quotes: cut any later
+/// and the row's own truncation takes the closing quote mark.
+const INBOX_QUOTE: usize = 40;
+
+/// How long an inbox line runs: well past what a row draws, short enough
+/// that a long reply is not sent whole on every read.
+const INBOX_LINE: usize = 200;
+
+/// What the end of a chat's log says, read in one walk so the inbox row's
+/// unread count and a task's report can never count replies differently.
+#[derive(Debug, Default, PartialEq)]
+struct Tail {
+    /// The main thread's newest reply, read on past the reader's last
+    /// message, or a turn still running would have none.
+    reply: Option<String>,
+    /// The inbox row's line: the newest of the reader's own message
+    /// (`You: …`), the bot's reaction to it, or its reply.
+    line: Option<String>,
+    /// Replies since the reader last wrote.
+    since: u32,
+}
+
+/// Hidden notes — a review's turn, a kickoff, a task's report — are no one's
+/// line; the reader's reaction to the bot is a badge, read past like the
+/// hidden note telling the bot of it. A message showing nothing is read past.
+///
+/// The bot's reaction is the line only where it said nothing after the
+/// reader's message: a reply, then 👀 turning into ✅ on that message, still
+/// shows the reply, the newest thing it said.
+fn tail_of(events: &[AgentEvent]) -> Tail {
+    let review = crate::bots::learn::in_review(events);
+    let mut tail = Tail::default();
     let mut counting = true;
-    let review = crate::bots::learn::in_review(&page.events);
-    for (event, review) in page.events.into_iter().zip(review).rev() {
+    // Held until the reader's message is reached, so a reply in between wins.
+    let mut reaction = None;
+    for (event, review) in events.iter().zip(review).rev() {
         if event.subagent.is_some() || review {
             continue;
         }
-        match event.payload {
-            AgentEventPayload::AssistantText { text, .. } if crate::events::has_text(&text) => {
-                since += u32::from(counting);
-                last.get_or_insert(text);
+        match &event.payload {
+            AgentEventPayload::AssistantText { text, .. } if crate::events::has_text(text) => {
+                tail.since += u32::from(counting);
+                tail.reply.get_or_insert_with(|| text.clone());
+                tail.line.get_or_insert_with(|| cut(&plain(text), INBOX_LINE));
             }
-            AgentEventPayload::UserMessage { from: None, kickoff: false, .. } => counting = false,
+            AgentEventPayload::Reaction { message_id, emoji, by_user: false }
+                if tail.line.is_none() && reaction.is_none() =>
+            {
+                let reacted = events.iter().find(|e| &e.id == message_id).map(|e| match &e.payload {
+                    AgentEventPayload::UserMessage { text, images, .. } => said(text, images.len(), INBOX_QUOTE),
+                    _ => None,
+                });
+                reaction = match reacted {
+                    Some(Some(Said::Text(quote))) => Some(format!("Reacted {emoji} to \"{quote}\"")),
+                    Some(Some(Said::Images(1))) => Some(format!("Reacted {emoji} to an image")),
+                    Some(Some(Said::Images(n))) => Some(format!("Reacted {emoji} to {n} images")),
+                    Some(None) => None,
+                    // Its message is older than the page read.
+                    None => Some(format!("Reacted {emoji} to your message")),
+                };
+            }
+            AgentEventPayload::UserMessage { from: None, kickoff: false, text, images, .. } => {
+                counting = false;
+                if tail.line.is_none() {
+                    tail.line = reaction.take().or_else(|| {
+                        said(text, images.len(), INBOX_LINE).map(|said| match said {
+                            Said::Text(text) => format!("You: {text}"),
+                            Said::Images(1) => "You: Image".into(),
+                            Said::Images(n) => format!("You: {n} images"),
+                        })
+                    });
+                }
+            }
             _ => {}
         }
-        if !counting && last.is_some() {
+        if !counting && tail.reply.is_some() && tail.line.is_some() {
             break;
         }
     }
-    Ok((last, since))
+    // The page ran out before the reader's message: nothing came after it here.
+    tail.line = tail.line.or(reaction);
+    tail
+}
+
+enum Said {
+    Text(String),
+    Images(usize),
+}
+
+/// A message of the reader's on one line, cut to `cap` characters, in their
+/// own words: a `*` they typed is theirs, not markdown. Its images where it
+/// holds no words; `None` where it shows nothing at all.
+fn said(text: &str, images: usize, cap: usize) -> Option<Said> {
+    if crate::events::has_text(text) {
+        Some(Said::Text(cut(&text.split_whitespace().collect::<Vec<_>>().join(" "), cap)))
+    } else {
+        (images > 0).then_some(Said::Images(images))
+    }
+}
+
+/// `line` cut to `cap` characters as a reader counts them, so an emoji
+/// joined with ZWJ or a flag is never split, at the last word break where
+/// the cut lands inside a word.
+fn cut(line: &str, cap: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let Some((at, next)) = line.grapheme_indices(true).nth(cap) else {
+        return line.to_string();
+    };
+    let head = &line[..at];
+    let head = match next.chars().all(char::is_whitespace) {
+        true => head,
+        false => head.rsplit_once(' ').map_or(head, |(words, _)| words),
+    };
+    format!("{}…", head.trim_end())
+}
+
+/// A reply as one plain line with its markdown marks out, by the rule the
+/// clients' `previewLine` follows for a server too old to send this.
+fn plain(text: &str) -> String {
+    let mut unfenced = String::with_capacity(text.len());
+    let mut rest = text;
+    // Fences go in pairs; an unclosed one only loses its backticks below.
+    while let Some(open) = rest.find("```") {
+        let Some(close) = rest[open + 3..].find("```") else { break };
+        unfenced.push_str(&rest[..open]);
+        unfenced.push(' ');
+        rest = &rest[open + 3 + close + 3..];
+    }
+    unfenced.push_str(rest);
+    let unmarked: String = unfenced
+        .lines()
+        .map(line_marks_out)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        // Underscores stay: `parse_args` is a name, and agents bold with `*`.
+        .filter(|&c| c != '*' && c != '`')
+        .collect();
+    unlinked(&unmarked).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A line without its heading and quote marks — by their place at the line's
+/// start alone, since `#908` mid-line is a PR.
+fn line_marks_out(line: &str) -> &str {
+    let mut rest = line.trim_start();
+    loop {
+        let hashes = rest.len() - rest.trim_start_matches('#').len();
+        if (1..=6).contains(&hashes) && rest[hashes..].starts_with(char::is_whitespace) {
+            rest = rest[hashes..].trim_start();
+        } else if let Some(quoted) = rest.strip_prefix('>') {
+            rest = quoted.strip_prefix(char::is_whitespace).unwrap_or(quoted);
+        } else {
+            return rest;
+        }
+    }
+}
+
+/// Every `[words](target)` as its words.
+fn unlinked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find(']').and_then(|close| {
+            let target = after[close + 1..].strip_prefix('(')?;
+            let end = target.find(')')?;
+            Some((close, after.len() - target.len() + end + 1))
+        });
+        match link {
+            Some((close, end)) => {
+                out.push_str(&rest[..open]);
+                out.push_str(&after[..close]);
+                rest = &after[end..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What `find` picks out of a session's log, read back from the end a few
+/// turns at a time, so a long log is parsed only as far back as the answer.
+pub async fn find_newest<T>(session_id: &str, find: impl Fn(&[AgentEvent]) -> Option<T>) -> Result<Option<T>> {
+    let mut end = None;
+    loop {
+        let page = read_session_page(session_id, end, 8).await?;
+        if let Some(found) = find(&page.events) {
+            return Ok(Some(found));
+        }
+        match page.older_before {
+            Some(before) if end != Some(before) => end = Some(before),
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// A session's log opened for reading, with its length; `None` where it has none.
+pub async fn open_log(session_id: &str) -> Result<Option<(fs::File, u64)>> {
+    match fs::File::open(get_session_path(session_id).await?).await {
+        Ok(file) => {
+            let len = file.metadata().await?.len();
+            Ok(Some((file, len)))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).context("could not open session file"),
+    }
+}
+
+/// Hands `visit` a log `chunk` bytes of whole lines at a time, newest first,
+/// with the byte offset each starts at, until it answers or reading back
+/// reaches `limit` bytes from the end, `len`. Starts at byte `before` where
+/// given. Nothing is parsed here, so a caller searching each chunk for a
+/// needle walks a long log at the speed of that search.
+pub async fn scan_back<T>(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    len: u64,
+    before: Option<u64>,
+    limit: u64,
+    chunk: u64,
+    mut visit: impl FnMut(&[u8], u64) -> Option<T>,
+) -> Result<Option<T>> {
+    use std::io::SeekFrom;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let floor = len.saturating_sub(limit);
+    let mut start = before.map_or(len, |b| b.min(len));
+    // The older end of the last chunk read, up to its first newline: a line
+    // the next chunk finishes.
+    let mut carry = Vec::new();
+    while start > floor {
+        let from = start.saturating_sub(chunk).max(floor);
+        let mut buf = vec![0; (start - from) as usize];
+        file.seek(SeekFrom::Start(from)).await?;
+        file.read_exact(&mut buf).await?;
+        buf.extend_from_slice(&carry);
+        start = from;
+        let (carry_end, first) = match memchr::memchr(b'\n', &buf) {
+            _ if from == 0 => (0, 0),
+            Some(i) => (i, i + 1),
+            None => (buf.len(), buf.len()),
+        };
+        if let Some(found) = visit(&buf[first..], from + first as u64) {
+            return Ok(Some(found));
+        }
+        buf.truncate(carry_end);
+        carry = buf;
+    }
+    Ok(None)
+}
+
+/// Hands `visit` a log's lines from byte `from` on, oldest first, `chunk`
+/// bytes read at a time, until it answers `false` or the log ends.
+pub async fn scan_forward(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    from: u64,
+    chunk: usize,
+    mut visit: impl FnMut(&[u8]) -> bool,
+) -> Result<()> {
+    use std::io::SeekFrom;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    file.seek(SeekFrom::Start(from)).await?;
+    let mut buf = Vec::new();
+    let mut read_into = vec![0; chunk];
+    loop {
+        let read = file.read(&mut read_into).await?;
+        buf.extend_from_slice(&read_into[..read]);
+        // At the end, a last line with no newline yet is whole as far as it goes.
+        let end = if read == 0 { buf.len() } else { memchr::memrchr(b'\n', &buf).map_or(0, |i| i + 1) };
+        for line in buf[..end].split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            if !visit(line) {
+                return Ok(());
+            }
+        }
+        if read == 0 {
+            return Ok(());
+        }
+        buf.drain(..end);
+    }
+}
+
+/// One subagent a session ran, read off its log rather than off a transcript,
+/// so a bot's Tasks tab can list runs older than the chat has loaded.
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentSummary {
+    /// The spawning call's id, as on `SubagentRun`.
+    pub id: String,
+    pub session_id: String,
+    pub task_id: Option<String>,
+    pub label: Option<String>,
+    pub description: Option<String>,
+    pub started_at: String,
+    /// `None` for a run the log never closed: still going, or its child died.
+    pub ended_at: Option<String>,
+}
+
+/// Where the next page of [`list_subagents`] starts reading back from.
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentCursor {
+    /// Index into the session list the first page was asked with.
+    pub session: u32,
+    /// Byte offset to read back from; the file's end where `None`.
+    pub before: Option<u64>,
+    /// Completions already read whose starts lie further back, by run id. A
+    /// run's two lines can straddle a page, and dropping these would read the
+    /// run back as never finished.
+    pub ends: Vec<(String, String)>,
+}
+
+/// A page of [`SubagentSummary`], newest first, and where the next one starts.
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentList {
+    pub runs: Vec<SubagentSummary>,
+    pub next: Option<SubagentCursor>,
+}
+
+/// The subagents `session_id` and then each of `also` ran, newest first, read
+/// backwards from `cursor` until `limit` finished ones are in hand and every
+/// task in `live` has been met: a running run older than both the loaded chat
+/// and the newest finished ones would otherwise show nowhere. Background
+/// shells are left out: a finished one is done with, and a running one is in
+/// the loaded tail.
+///
+/// A page costs what it shows rather than a scan of the log: chunks are read
+/// from the end, and only lifecycle lines, found by a substring check, are
+/// parsed.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn list_subagents(
+    session_id: String,
+    also: Vec<String>,
+    cursor: Option<SubagentCursor>,
+    limit: u32,
+    live: Option<Vec<String>>,
+) -> Result<SubagentList, Fail> {
+    let mut live: HashSet<String> = live.unwrap_or_default().into_iter().collect();
+    let ids: Vec<&String> = std::iter::once(&session_id).chain(&also).collect();
+    let mut cur = cursor.unwrap_or(SubagentCursor { session: 0, before: None, ends: Vec::new() });
+    let mut runs = Vec::new();
+    let want = limit.max(1) as usize;
+    while let Some(id) = ids.get(cur.session as usize) {
+        let path = get_session_path(id).await?;
+        let mut ends = cur.ends.drain(..).collect();
+        let stop = match fs::File::open(&path).await {
+            Ok(mut file) => {
+                let len = file.metadata().await.map_err(anyhow::Error::from)?.len();
+                let end = cur.before.map_or(len, |b| b.min(len));
+                subagents_back(id, &mut file, end, 256 * 1024, &mut ends, &mut live, want, &mut runs).await?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(anyhow::Error::from(e).context("could not open session file").into()),
+        };
+        match stop {
+            Some(at) => {
+                cur.before = Some(at);
+                cur.ends = ends.into_iter().collect();
+                return Ok(SubagentList { runs, next: Some(cur) });
+            }
+            None => {
+                cur.session += 1;
+                cur.before = None;
+            }
+        }
+    }
+    Ok(SubagentList { runs, next: None })
+}
+
+/// Reads one log back from byte `end`, newest line first, pushing each agent
+/// run onto `out` as its start is met and crossing off each task of `live` it
+/// meets. Once `out` holds `want` finished runs the page is full: reading goes
+/// on only while `live` is not empty, keeping just the running runs it finds,
+/// and the answer is still the offset where the page filled, with `ends` as it
+/// stood there, so the next page reads what was passed over. `None` where the
+/// top of the file came first.
+async fn subagents_back(
+    session_id: &str,
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    end: u64,
+    chunk: u64,
+    ends: &mut HashMap<String, String>,
+    live: &mut HashSet<String>,
+    want: usize,
+    out: &mut Vec<SubagentSummary>,
+) -> Result<Option<u64>> {
+    use std::io::SeekFrom;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let mut finished = out.iter().filter(|r| r.ended_at.is_some()).count();
+    let mut start = end;
+    // The older end of the last chunk read, up to its first newline: a line
+    // the next chunk finishes.
+    let mut carry = Vec::new();
+    // Where the page filled, and the completions pending there.
+    let mut full: Option<(u64, HashMap<String, String>)> = None;
+    while start > 0 {
+        let from = start.saturating_sub(chunk);
+        let mut buf = vec![0; (start - from) as usize];
+        file.seek(SeekFrom::Start(from)).await?;
+        file.read_exact(&mut buf).await?;
+        buf.extend_from_slice(&carry);
+        start = from;
+        // Whole lines begin after the chunk's first newline, or at 0 at the
+        // top; what precedes it is finished by the next chunk.
+        let (carry_end, first) = match buf.iter().position(|&b| b == b'\n') {
+            _ if from == 0 => (0, 0),
+            Some(i) => (i, i + 1),
+            None => (buf.len(), buf.len()),
+        };
+        carry = buf[..carry_end].to_vec();
+        let mut lines = Vec::new();
+        let mut at = first;
+        for line in buf[first..].split(|&b| b == b'\n') {
+            lines.push((at, line));
+            at += line.len() + 1;
+        }
+        for (line_start, line) in lines.into_iter().rev() {
+            let at = from + line_start as u64;
+            match &full {
+                None => {
+                    finished += usize::from(subagent_line(session_id, line, ends, live, out));
+                    if finished >= want {
+                        if live.is_empty() {
+                            return Ok(Some(at));
+                        }
+                        full = Some((at, ends.clone()));
+                    }
+                }
+                Some((filled, kept)) => {
+                    let mut passed = Vec::new();
+                    subagent_line(session_id, line, ends, live, &mut passed);
+                    out.extend(passed.into_iter().filter(|r| r.ended_at.is_none()));
+                    if live.is_empty() {
+                        *ends = kept.clone();
+                        return Ok(Some(*filled));
+                    }
+                }
+            }
+        }
+    }
+    Ok(full.map(|(filled, kept)| {
+        *ends = kept;
+        filled
+    }))
+}
+
+/// Folds one log line into the walk. True where it completed a finished run.
+fn subagent_line(
+    session_id: &str,
+    line: &[u8],
+    ends: &mut HashMap<String, String>,
+    live: &mut HashSet<String>,
+    out: &mut Vec<SubagentSummary>,
+) -> bool {
+    let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+    let (started, completed) = (has(br#""subagent_started""#), has(br#""subagent_completed""#));
+    if !started && !completed {
+        return false;
+    }
+    let Ok(event) = serde_json::from_slice::<AgentEvent>(line) else { return false };
+    let Some(sub) = event.subagent else { return false };
+    // A task is known by its harness handle, or by the spawning call's id
+    // where the harness names none (fx).
+    live.remove(&sub.id);
+    match event.payload {
+        // Codex logs no start, only a main-thread spawn call, so its run is
+        // known from the completion alone, which names the agent on the
+        // envelope.
+        AgentEventPayload::SubagentCompleted { agent_id, .. } if event.harness == Harness::Codex => {
+            live.remove(&agent_id);
+            out.push(SubagentSummary {
+                id: sub.id,
+                session_id: session_id.to_string(),
+                task_id: (!agent_id.is_empty()).then_some(agent_id),
+                label: sub.label,
+                description: None,
+                started_at: event.ts.clone(),
+                ended_at: Some(event.ts),
+            });
+            true
+        }
+        AgentEventPayload::SubagentCompleted { .. } => {
+            ends.insert(sub.id, event.ts);
+            false
+        }
+        AgentEventPayload::SubagentStarted { agent_id, label, description, .. } => {
+            live.remove(&agent_id);
+            let ended_at = ends.remove(&sub.id);
+            if label == "local_bash" || label == "bash" {
+                return false;
+            }
+            let done = ended_at.is_some();
+            out.push(SubagentSummary {
+                id: sub.id,
+                session_id: session_id.to_string(),
+                task_id: (!agent_id.is_empty()).then_some(agent_id),
+                label: sub.label.or(Some(label)),
+                description,
+                started_at: event.ts,
+                ended_at,
+            });
+            done
+        }
+        _ => false,
+    }
 }
 
 /// Events from one stretch of a session's log, and the byte offset the
@@ -1760,6 +2862,111 @@ pub async fn last_reply(session_id: &str) -> Result<(Option<String>, u32)> {
 pub struct SessionPage {
     pub events: Vec<AgentEvent>,
     pub older_before: Option<u64>,
+}
+
+/// The main thread's pictures and recordings written before byte `before`,
+/// newest first, about `limit` of them: for the attachment grid's Load more,
+/// which starts where the loaded transcript does and pages back from there.
+///
+/// Reads backwards in chunks and stops once it has `limit`, so a page costs
+/// what it shows rather than a scan of the log. Only lines that can carry
+/// media are parsed and sent, found by a substring check, plus the calls that
+/// print a recording's path, since the client reads a recording off its call,
+/// and the call behind each pictured result, which names the file it read.
+/// A page always opens on a turn, so such a call and its result never land in
+/// two different pages.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn list_attachments(session_id: &str, before: u64, limit: u32) -> Result<SessionPage, Fail> {
+    let path = get_session_path(session_id).await?;
+    let mut file = match fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SessionPage { events: Vec::new(), older_before: None })
+        }
+        Err(e) => return Err(anyhow::Error::from(e).context("could not open session file").into()),
+    };
+    let len = file.metadata().await.map_err(anyhow::Error::from)?.len();
+    Ok(read_attachments(&mut file, before.min(len), limit, 256 * 1024).await?)
+}
+
+async fn read_attachments(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    end: u64,
+    limit: u32,
+    chunk: u64,
+) -> Result<SessionPage> {
+    let cut = |buf: &[u8], at_top: bool| {
+        let mut found = 0;
+        newest_line(buf, at_top, |line| {
+            found += media_in(line);
+            found >= limit.max(1) as usize && opens_turn(line)
+        })
+        .map(|(start, _)| start)
+        .or(at_top.then_some(0))
+    };
+    let Some((buf, begins)) = read_back_bytes(file, end, chunk, cut).await? else {
+        return Ok(SessionPage { events: Vec::new(), older_before: None });
+    };
+    // Every call's opening line is parsed too, so a pictured result can bring
+    // its call: the client names the picture by the file that call read.
+    let parsed: Vec<(bool, AgentEvent)> = buf
+        .split(|&b| b == b'\n')
+        .filter_map(|line| {
+            let keep = carries_media(line) || prints_recording(line);
+            (keep || starts_call(line)).then(|| parse_line::<AgentEvent>(line)).flatten().map(|e| (keep, e))
+        })
+        .filter(|(_, event)| event.subagent.is_none())
+        .collect();
+    let pictured: HashSet<String> = parsed
+        .iter()
+        .filter_map(|(_, e)| match &e.payload {
+            AgentEventPayload::ToolCallCompleted { call_id, result } if !result.images.is_empty() => Some(call_id.clone()),
+            _ => None,
+        })
+        .collect();
+    let named = |e: &AgentEvent| {
+        matches!(&e.payload, AgentEventPayload::ToolCallStarted { call_id, .. } if pictured.contains(call_id))
+    };
+    let events = parsed.into_iter().filter(|(keep, e)| *keep || named(e)).map(|(_, e)| e).collect();
+    Ok(SessionPage { events, older_before: (begins > 0).then_some(begins) })
+}
+
+/// A line that may hold a picture or name a recording: the cheap test that
+/// decides which lines are worth parsing.
+fn carries_media(line: &[u8]) -> bool {
+    let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+    has(br#""images":[{"#) || (has(b"/recordings/") && has(b".mp4"))
+}
+
+/// Any call's opening line, parsed so a pictured result can bring its call.
+fn starts_call(line: &[u8]) -> bool {
+    let needle = br#""tool_call_started""#;
+    line.windows(needle.len()).any(|w| w == needle)
+}
+
+/// A call that may be `dray browser record stop` or `dray video add`, whose
+/// result names the recording.
+fn prints_recording(line: &[u8]) -> bool {
+    let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+    has(br#""tool_call_started""#) && has(b"dray")
+}
+
+/// How many pictures and recordings a main-thread line holds, near enough to
+/// size a page: a recording is counted wherever its path appears.
+fn media_in(line: &[u8]) -> usize {
+    if !carries_media(line) {
+        return 0;
+    }
+    let Some(event) = parse_line::<AgentEvent>(line).filter(|e| e.subagent.is_none()) else {
+        return 0;
+    };
+    let videos = |text: &str| if text.contains("/recordings/") { text.matches(".mp4").count() } else { 0 };
+    match event.payload {
+        AgentEventPayload::UserMessage { images, .. } => images.len(),
+        AgentEventPayload::ToolCallCompleted { result, .. } => result.images.len() + videos(&result.text),
+        AgentEventPayload::AssistantText { text, .. } => videos(&text),
+        _ => 0,
+    }
 }
 
 /// Reads the newest `turns` turns ending at byte `end` (the file's end where
@@ -1776,17 +2983,18 @@ async fn read_session_page(session_id: &str, end: Option<u64>, turns: u32) -> Re
     };
     let len = file.metadata().await?.len();
 
-    read_page(&mut file, end.map_or(len, |end| end.min(len)), turns, 256 * 1024).await
+    read_page(session_id, &mut file, end.map_or(len, |end| end.min(len)), turns, 256 * 1024).await
 }
 
 async fn read_page(
+    session_id: &str,
     file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
     end: u64,
     turns: u32,
     chunk: u64,
 ) -> Result<SessionPage> {
     let cut = |buf: &[u8], at_top: bool| turn_cut(buf, at_top, turns.max(1)).or(at_top.then_some(0));
-    let (events, begins) = read_back(file, end, chunk, cut).await?.unwrap_or_default();
+    let (events, begins) = read_back(session_id, file, end, chunk, cut).await?.unwrap_or_default();
 
     Ok(SessionPage { events, older_before: (begins > 0).then_some(begins) })
 }
@@ -1795,11 +3003,25 @@ async fn read_page(
 /// in what is in hand to start, and parses only from there. `None` where `cut`
 /// finds nothing all the way to the top.
 async fn read_back(
+    session_id: &str,
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    end: u64,
+    chunk: u64,
+    cut: impl Fn(&[u8], bool) -> Option<usize>,
+) -> Result<Option<(Vec<AgentEvent>, u64)>> {
+    Ok(read_back_bytes(file, end, chunk, cut)
+        .await?
+        .map(|(buf, begins)| (parse_log(session_id, &buf), begins)))
+}
+
+/// [`read_back`] without the parse: the bytes from the cut to `end`, and the
+/// offset they begin at.
+async fn read_back_bytes(
     file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
     end: u64,
     mut chunk: u64,
     cut: impl Fn(&[u8], bool) -> Option<usize>,
-) -> Result<Option<(Vec<AgentEvent>, u64)>> {
+) -> Result<Option<(Vec<u8>, u64)>> {
     use std::io::SeekFrom;
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -1822,14 +3044,43 @@ async fn read_back(
         }
     };
 
-    let events = std::str::from_utf8(&buf[cut..])
-        .context("malformed session file")?
-        .lines()
-        .map(serde_json::from_str::<AgentEvent>)
-        .collect::<Result<Vec<_>, _>>()
-        .context("malformed session file")?;
+    buf.drain(..cut);
+    Ok(Some((buf, start + cut as u64)))
+}
 
-    Ok(Some((events, start + cut as u64)))
+/// Every event in a stretch of log, skipping lines that hold none rather than
+/// failing the read: one torn line must never make a whole chat unopenable.
+fn parse_log(session_id: &str, buf: &[u8]) -> Vec<AgentEvent> {
+    let mut skipped = 0;
+    let events = buf
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.trim_ascii().is_empty())
+        .filter_map(|line| {
+            let event = parse_line(line);
+            skipped += usize::from(event.is_none());
+            event
+        })
+        .collect();
+    if skipped > 0 {
+        eprintln!("[session log] {session_id}: skipped {skipped} unreadable line(s)");
+    }
+    events
+}
+
+/// One log line read as `T`, recovering the event a torn line carries.
+///
+/// A process killed mid-append leaves a fragment with no newline, and the next
+/// append used to land on the same line (`…"subagent":null{"id":…`). Every
+/// event opens with `{"id":"`, which can only be the log's own structure since
+/// quotes inside strings are escaped, so the event is the first such suffix
+/// that parses whole. A fragment alone parses as nothing.
+fn parse_line<T: serde::de::DeserializeOwned>(line: &[u8]) -> Option<T> {
+    const OPEN: &[u8] = br#"{"id":""#;
+    serde_json::from_slice(line).ok().or_else(|| {
+        (1..line.len())
+            .filter(|&at| line[at..].starts_with(OPEN))
+            .find_map(|at| serde_json::from_slice(&line[at..]).ok())
+    })
 }
 
 /// The newest whole line in `buf` that `matches`, as its start and its end
@@ -1869,9 +3120,7 @@ fn after_held(buf: &[u8], at_top: bool, held: &HashSet<String>) -> Option<usize>
     struct Line {
         id: String,
     }
-    newest_line(buf, at_top, |line| {
-        serde_json::from_slice::<Line>(line).is_ok_and(|line| held.contains(&line.id))
-    })
+    newest_line(buf, at_top, |line| parse_line::<Line>(line).is_some_and(|line| held.contains(&line.id)))
     .map(|(_, end)| end)
 }
 
@@ -1897,7 +3146,7 @@ async fn read_since(session_id: &str, held: HashSet<String>) -> Result<Option<Ve
         Err(e) => return Err(e).context("could not open session file"),
     };
     let len = file.metadata().await?.len();
-    let found = read_back(&mut file, len, 64 * 1024, |buf, at_top| after_held(buf, at_top, &held)).await?;
+    let found = read_back(session_id, &mut file, len, 64 * 1024, |buf, at_top| after_held(buf, at_top, &held)).await?;
 
     Ok(found.map(|(events, _)| events))
 }
@@ -1921,11 +3170,9 @@ fn opens_turn(line: &[u8]) -> bool {
         queued: bool,
     }
 
-    let Ok(line) = std::str::from_utf8(line) else {
-        return false;
-    };
-    line.contains(r#""type":"user_message""#)
-        && serde_json::from_str::<Line>(line).is_ok_and(|line| {
+    const NEEDLE: &[u8] = br#""type":"user_message""#;
+    line.windows(NEEDLE.len()).any(|w| w == NEEDLE)
+        && parse_line::<Line>(line).is_some_and(|line| {
             line.subagent.is_none() && line.payload.kind == "user_message" && !line.payload.queued
         })
 }
@@ -1935,19 +3182,13 @@ fn opens_turn(line: &[u8]) -> bool {
 pub async fn list_session_events(session_id: &str) -> Result<Vec<AgentEvent>> {
     let path = get_session_path(session_id).await?;
 
-    let buffer = match fs::read_to_string(&path).await {
+    let buffer = match fs::read(&path).await {
         Ok(buf) => buf,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).context("could not open session file"),
     };
 
-    let events = buffer
-        .lines()
-        .map(serde_json::from_str::<AgentEvent>)
-        .collect::<Result<Vec<_>, _>>()
-        .context("malformed session file")?;
-
-    Ok(events)
+    Ok(parse_log(session_id, &buffer))
 }
 
 /// Copies a session's log onto a new id, repointing every archived image at the
@@ -1996,7 +3237,7 @@ pub async fn copy_session_log(from: &str, to: &str, from_cwd: &str) -> Result<Ve
 
 /// Rewrites a copied log to belong to `to`. Split out from the copy so it can be
 /// tested without a `~/.dray` to write into.
-fn repoint_events(
+pub(crate) fn repoint_events(
     events: &mut [AgentEvent],
     to: &str,
     from_dir: &Path,
@@ -2059,29 +3300,54 @@ async fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 /// Returns whether the entry was found; an unknown id means the session was
 /// deleted between the spawn and this write, which is nothing to report.
 pub async fn clear_fork_from(session_id: &str) -> Result<bool> {
-    Ok(update_item(session_id, |item| item.fork_from = None).await?.is_some())
+    Ok(update_item(session_id, |item| {
+        item.fork_from = None;
+        item.claude_id = None;
+    })
+    .await?
+    .is_some())
 }
 
 /// Appends one event as a line to the session's `.jsonl` log.
-pub async fn append_session_event(session_id: &str, event: AgentEvent) -> Result<()> {
-    let path = get_session_path(session_id).await?;
+///
+/// One blocking hop that opens `O_APPEND`, writes and closes. Four tokio fs
+/// calls plus a `create_dir_all` were ~10 thread handoffs per event. No handle
+/// is kept between events: delete, fork repointing and worktree relocation all
+/// rely on each append opening the file afresh.
+pub async fn append_session_event(session_id: &str, mut event: AgentEvent) -> Result<()> {
+    crate::secrets::mask(&mut event);
+    let dir = get_home_app_dir().await?.join("sessions");
+    let path = dir.join(format!("{session_id}.jsonl"));
+    let mut line = serde_json::to_vec(&event)?;
+    line.push(b'\n');
 
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await
-        .context("failed to open session file")?;
+    tokio::task::spawn_blocking(move || append_line(&dir, &path, &line)).await?
+}
 
-    let line = format!("{}\n", serde_json::to_string(&event)?);
-
-    file.write_all(line.as_bytes()).await?;
-    // tokio's `write_all` answers once the bytes are handed to a blocking task,
-    // not once they are written. The flush waits for that write and carries its
-    // error, so a full disk is reported and two appends keep their order.
-    file.flush().await?;
-
-    Ok(())
+/// `line` onto `path`, creating `dir` only when the open finds it missing, as
+/// `get_sessions_dir` would have before every append.
+fn append_line(dir: &Path, path: &Path, line: &[u8]) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let open = || std::fs::OpenOptions::new().read(true).create(true).append(true).open(path);
+    let mut file = match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("could not create {}", dir.display()))?;
+            open()
+        }
+        opened => opened,
+    }
+    .context("failed to open session file")?;
+    // A process killed mid-append leaves a line with no newline; writing on
+    // after it glues this event onto the fragment.
+    let mut last = [b'\n'];
+    if file.seek(SeekFrom::End(-1)).is_ok() {
+        file.read_exact(&mut last).context("failed to read session file")?;
+    }
+    if last[0] != b'\n' {
+        file.write_all(b"\n").context("failed to write session file")?;
+    }
+    file.write_all(line).context("failed to write session file")
 }
 
 /// One unreadable line, kept for investigation.
@@ -2149,13 +3415,49 @@ pub async fn record_parse_failure(
 pub async fn next_seq_by_session_id(session_id: &str) -> Result<u64> {
     let path = get_session_path(session_id).await?;
 
-    let buf = match fs::read_to_string(&path).await {
-        Ok(buf) => buf,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e).context("could not read session file"),
-    };
+    let seq = tokio::task::spawn_blocking(move || match std::fs::File::open(&path) {
+        Ok(file) => max_seq_of(file),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    })
+    .await?
+    .context("could not read session file")?;
 
-    Ok(max_seq(&buf).map_or(0, |seq| seq + 1))
+    Ok(seq.map_or(0, |seq| seq + 1))
+}
+
+/// [`max_seq`] over a log read a megabyte at a time rather than whole: a 40MB
+/// log was a 40MB buffer faulted in, a third of the resume. Cut at newlines,
+/// so the lines and the UTF-8 check are the ones a whole read would see.
+fn max_seq_of(mut file: impl std::io::Read) -> std::io::Result<Option<u64>> {
+    let mut buf = vec![0; 1 << 20];
+    let (mut held, mut max) = (0, None);
+    loop {
+        if held == buf.len() {
+            buf.resize(buf.len() * 2, 0);
+        }
+        let read = match file.read(&mut buf[held..]) {
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let end = held + read;
+        let whole = match buf[..end].iter().rposition(|&b| b == b'\n') {
+            _ if read == 0 => end,
+            Some(newline) => newline + 1,
+            None => {
+                held = end;
+                continue;
+            }
+        };
+        // Lossy, since a write cut mid-character must not block a resume.
+        max = max.max(max_seq(&String::from_utf8_lossy(&buf[..whole])));
+        if read == 0 {
+            return Ok(max);
+        }
+        buf.copy_within(whole..end, 0);
+        held = end - whole;
+    }
 }
 
 /// The highest `seq`, never the last line's: a Claude Code subagent's events
@@ -2176,7 +3478,7 @@ fn max_seq(buf: &str) -> Option<u64> {
     }
 
     buf.lines()
-        .filter_map(|line| serde_json::from_str::<SeqLine>(line).ok())
+        .filter_map(|line| parse_line::<SeqLine>(line.as_bytes()))
         .map(|line| line.seq)
         .max()
 }
@@ -2193,6 +3495,149 @@ pub async fn get_session_path(session_id: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fork's copy names the fork in its `session` header alone; a message
+    /// quoting the parent's id is the conversation and stays as it was.
+    #[test]
+    fn an_omp_fork_renames_only_its_session_header() {
+        let text = concat!(
+            r#"{"type":"title","v":1,"title":""}"#, "\n",
+            r#"{"type":"session","version":3,"id":"aaa","timestamp":"t","cwd":"/w"}"#, "\n",
+            r#"{"type":"message","id":"m1","text":"\"id\":\"aaa\""}"#, "\n",
+        );
+        let renamed = rename_omp_session(text, "aaa", "bbb");
+        let lines: Vec<&str> = renamed.lines().collect();
+        assert!(lines[1].contains(r#""id":"bbb""#));
+        assert_eq!(lines[2], text.lines().nth(2).unwrap());
+        assert_eq!(lines[0], text.lines().next().unwrap());
+    }
+
+    /// Newest first, a page ending on its `want`-th finished run, a run whose
+    /// completion and start straddle a page still closed, a shell left out,
+    /// and a Codex run known by its completion alone, across tiny chunks.
+    #[tokio::test]
+    async fn subagents_back_pages_newest_first() {
+        let line = |harness: &str, sub: &str, payload: &str, ts: &str| {
+            format!(r#"{{"id":"e","sessionId":"s","harness":"{harness}","seq":0,"ts":"{ts}","turnId":null,"subagent":{{"id":"{sub}","label":"{sub}"}},"payload":{payload}}}"#)
+        };
+        let start = |sub: &str, label: &str, ts: &str| {
+            line("claude_code", sub, &format!(r#"{{"type":"subagent_started","agentId":"x{sub}","label":"{label}","description":"do {sub}","prompt":null}}"#), ts)
+        };
+        let end = |harness: &str, sub: &str, ts: &str| {
+            line(harness, sub, r#"{"type":"subagent_completed","agentId":"y","status":"completed","summary":null,"usage":null}"#, ts)
+        };
+        let log = [
+            start("a", "Explore", "t1"),
+            start("b", "Explore", "t2"),
+            start("sh", "local_bash", "t3"),
+            end("claude_code", "b", "t4"),
+            start("c", "Explore", "t5"),
+            end("claude_code", "c", "t6"),
+            end("claude_code", "a", "t7"),
+            end("codex", "k", "t8"),
+            start("d", "Explore", "t9"),
+        ]
+        .join("\n")
+            + "\n";
+        let len = log.len() as u64;
+
+        let mut file = std::io::Cursor::new(log.into_bytes());
+        let (mut ends, mut out, mut live) = (HashMap::new(), Vec::new(), HashSet::new());
+        let stop = subagents_back("s", &mut file, len, 64, &mut ends, &mut live, 2, &mut out).await.unwrap();
+        // d is running, k (Codex) and c finished: the page ends at c's start.
+        assert_eq!(out.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["d", "k", "c"]);
+        assert_eq!(out[0].ended_at, None);
+        assert_eq!(out[2].ended_at.as_deref(), Some("t6"));
+        assert!(ends.contains_key("a"), "a's completion rides the cursor");
+
+        let mut rest = Vec::new();
+        let top = subagents_back("s", &mut file, stop.unwrap(), 64, &mut ends, &mut live, 10, &mut rest).await.unwrap();
+        assert_eq!(top, None);
+        assert_eq!(rest.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        assert_eq!(rest[1].ended_at.as_deref(), Some("t7"));
+        assert_eq!(rest[1].description.as_deref(), Some("do a"));
+
+        // A live task older than the full page keeps the read going until it
+        // is met, keeping only it: `d2` runs past c and b, and the page still
+        // resumes at c's start, as if nothing were hunted.
+        let log2 = [start("d2", "Explore", "t0"), String::from_utf8(file.into_inner()).unwrap()].join("\n");
+        let len2 = log2.len() as u64;
+        let mut file = std::io::Cursor::new(log2.into_bytes());
+        let (mut ends, mut out) = (HashMap::new(), Vec::new());
+        let mut live = HashSet::from(["xd2".to_string()]);
+        let hunted = subagents_back("s", &mut file, len2, 64, &mut ends, &mut live, 2, &mut out).await.unwrap();
+        assert!(live.is_empty());
+        assert_eq!(out.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["d", "k", "c", "d2"]);
+        assert_eq!(hunted, stop.map(|at| at + (len2 - len)));
+        assert!(ends.contains_key("a"), "ends as they stood where the page filled");
+    }
+
+    /// Read in chunks, the answer is the whole read's: lines across a chunk's
+    /// edge, a last line with no newline, a torn line, a payload's own `seq`.
+    #[test]
+    fn max_seq_read_in_chunks_is_the_whole_reads() {
+        struct Trickle<'a>(&'a [u8], usize);
+        impl std::io::Read for Trickle<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.1.min(out.len()).min(self.0.len());
+                out[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let log = [
+            r#"{"seq":3,"payload":{"seq":900}}"#,
+            r#"{"payload":{"text":"é ✓"},"seq":7}"#,
+            r#"{"seq":2}"#,
+            "",
+            r#"not json {"seq":50}"#,
+            r#"{"seq":5,"payload":{"te"#,
+            "{\"seq\":6}\r",
+            r#"{"seq":4}"#,
+        ]
+        .join("\n");
+        assert_eq!(max_seq(&log), Some(7));
+        for chunk in [1, 2, 3, 7, 64, 4096] {
+            assert_eq!(max_seq_of(Trickle(log.as_bytes(), chunk)).unwrap(), Some(7), "{chunk}-byte reads");
+        }
+        let big = (0..40_000).map(|seq| format!(r#"{{"seq":{seq},"payload":{{"pad":"{}"}}}}"#, "x".repeat(seq % 90))).collect::<Vec<_>>().join("\n");
+        assert_eq!(max_seq_of(big.as_bytes()).unwrap(), max_seq(&big));
+        assert_eq!(max_seq_of(&b""[..]).unwrap(), None);
+        assert_eq!(max_seq_of(&b"{\"seq\":1}\n\xff\n{\"seq\":2}\n"[..]).unwrap(), Some(2));
+    }
+
+    /// An append after a write cut short starts a line of its own, and an
+    /// append onto a whole line or an empty file adds no blank one.
+    #[test]
+    fn an_append_after_a_torn_line_starts_a_new_one() {
+        let dir = std::env::temp_dir().join(format!("dray-torn-{}", Uuid::now_v7()));
+        let path = dir.join("s.jsonl");
+        append_line(&dir, &path, b"one\n").unwrap();
+        append_line(&dir, &path, b"two\n").unwrap();
+        std::fs::write(&path, b"one\ntw").unwrap();
+        append_line(&dir, &path, b"three\n").unwrap();
+        append_line(&dir, &path, b"four\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntw\nthree\nfour\n");
+        std::fs::write(&path, b"").unwrap();
+        append_line(&dir, &path, b"five\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "five\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An append after the sessions directory went away recreates it and the
+    /// file, as `get_sessions_dir`'s `create_dir_all` before every append did,
+    /// and a later append lands after the first rather than over it.
+    #[test]
+    fn an_append_recreates_a_removed_directory_and_appends() {
+        let dir = std::env::temp_dir().join(format!("dray-append-{}", Uuid::now_v7())).join("sessions");
+        let path = dir.join("s.jsonl");
+        append_line(&dir, &path, b"one\n").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        append_line(&dir, &path, b"two\n").unwrap();
+        append_line(&dir, &path, b"three\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\nthree\n");
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
 
     #[test]
     fn a_worktree_build_names_its_own_dev_home() {
@@ -2238,6 +3683,173 @@ mod tests {
         fs::remove_dir_all(&dir).await.unwrap();
     }
 
+    fn tree_item(id: &str, parent: Option<&str>) -> SessionIndexItem {
+        let mut item = SessionIndexItem::new(
+            id,
+            Harness::ClaudeCode,
+            "/p",
+            "/p",
+            None,
+            None,
+            "hi",
+            ModelId::new("opus"),
+            None,
+            ApprovalPolicy::Auto,
+            false,
+            None,
+        );
+        item.title = format!("{id} title");
+        item.parent_session_id = parent.map(str::to_string);
+        item.hidden = parent.is_some();
+        item
+    }
+
+    fn adopted<'a>(items: &'a [SessionIndexItem], id: &str) -> Option<&'a str> {
+        items.iter().find(|i| i.session_id == id)?.adopted_by.as_deref()
+    }
+
+    /// bot → task → sub → subsub. Settling the task hands `sub` to the bot;
+    /// `subsub` still has a live parent and stays put.
+    #[test]
+    fn a_settled_parent_hands_its_sub_task_to_the_nearest_live_ancestor() {
+        let mut items = vec![
+            tree_item("bot", None),
+            tree_item("task", Some("bot")),
+            tree_item("sub", Some("task")),
+            tree_item("subsub", Some("sub")),
+        ];
+        items[1].archived = true;
+        assert_eq!(readopt_in(&mut items, "task", None), ["sub"]);
+        assert_eq!(adopted(&items, "sub"), Some("bot"));
+        assert_eq!(adopted(&items, "subsub"), None);
+        assert_eq!(live_ancestor_in(&items, "sub"), Some("bot"));
+        assert_eq!(live_ancestor_in(&items, "subsub"), Some("sub"));
+
+        // Unsettled, the task takes its sub-task back.
+        items[1].archived = false;
+        assert_eq!(readopt_in(&mut items, "task", None), ["sub"]);
+        assert_eq!(adopted(&items, "sub"), None);
+        assert_eq!(live_ancestor_in(&items, "sub"), Some("task"));
+    }
+
+    /// A task handed to a bot hangs under its chat, hidden, and so does what it
+    /// started; nothing else moves.
+    #[test]
+    fn an_attached_task_and_its_sub_tasks_go_hidden_under_the_chat() {
+        let mut items = vec![
+            tree_item("chat", None),
+            tree_item("task", None),
+            tree_item("sub", Some("task")),
+            tree_item("other", None),
+        ];
+        items[2].hidden = false;
+        items[1].pinned = true;
+        let changed = attach_in(&mut items, "task", "chat", "now".into()).unwrap();
+        assert_eq!(changed, ["task", "sub"]);
+        assert_eq!(items[1].parent_session_id.as_deref(), Some("chat"));
+        assert!(items[1].hidden && items[2].hidden && !items[1].pinned);
+        assert_eq!(items[1].modified, "now");
+        assert!(!items[3].hidden);
+        assert!(attach_in(&mut items, "gone", "chat", "now".into()).is_none());
+    }
+
+    /// An open session under a settled one is adopted by the attached task, or
+    /// it would be hidden with no list left that reaches it.
+    #[test]
+    fn attaching_adopts_what_hangs_under_a_settled_sub_task() {
+        let mut items = vec![
+            tree_item("chat", None),
+            tree_item("task", None),
+            tree_item("sub", Some("task")),
+            tree_item("leaf", Some("sub")),
+        ];
+        items[2].archived = true;
+        items[3].hidden = false;
+        let changed = attach_in(&mut items, "task", "chat", "now".into()).unwrap();
+        assert_eq!(changed, ["task", "sub", "leaf"]);
+        assert!(items[3].hidden);
+        assert_eq!(adopted(&items, "leaf"), Some("task"));
+    }
+
+    /// A bot's task from another machine is the top of its tree here, its
+    /// parent being in no index this server holds.
+    #[test]
+    fn a_walk_reaches_a_root_through_a_deleted_parent() {
+        let mut items = vec![
+            tree_item("task", Some("far-bot")),
+            tree_item("sub", Some("task")),
+            tree_item("gone-mid", Some("sub")),
+            tree_item("subsub", Some("gone-mid")),
+            tree_item("other", None),
+        ];
+        items[3].adopted_by = Some("sub".into());
+        items.retain(|i| i.session_id != "gone-mid");
+        let owed = |i: &SessionIndexItem| i.session_id == "task";
+        for id in ["task", "sub", "subsub"] {
+            let item = items.iter().find(|i| i.session_id == id).unwrap();
+            assert!(reaches_in(&items, item, owed), "{id}");
+        }
+        assert!(!reaches_in(&items, &items[3], owed));
+    }
+
+    /// The task is deleted after its sub-task was adopted: the adoption is the
+    /// only bridge left to the bot.
+    #[test]
+    fn a_deleted_parent_is_bridged_by_the_adoption() {
+        let mut items = vec![
+            tree_item("bot", None),
+            tree_item("mid", Some("bot")),
+            tree_item("task", Some("mid")),
+            tree_item("sub", Some("task")),
+        ];
+        assert_eq!(readopt_in(&mut items, "task", Some("task")), ["sub"]);
+        assert_eq!(adopted(&items, "sub"), Some("mid"));
+        items.retain(|i| i.session_id != "task");
+        assert_eq!(live_ancestor_in(&items, "sub"), Some("mid"));
+        let sub = items.iter().find(|i| i.session_id == "sub").unwrap();
+        assert_eq!(tree_parent_in(&items, sub).map(|p| p.session_id.as_str()), Some("mid"));
+
+        // `mid` settled next: the walk crosses the missing task through the
+        // adoption.
+        items[1].archived = true;
+        assert_eq!(readopt_in(&mut items, "mid", None), ["sub"]);
+        assert_eq!(adopted(&items, "sub"), Some("bot"));
+    }
+
+    /// bot → task → settled child → live grandchild, then the task deleted:
+    /// the settled child keeps a bridge too, or the grandchild's walk stops at
+    /// it with no way on to the bot.
+    #[test]
+    fn a_settled_middle_keeps_the_bridge_for_what_runs_below_it() {
+        let mut items = vec![
+            tree_item("bot", None),
+            tree_item("task", Some("bot")),
+            tree_item("child", Some("task")),
+            tree_item("grand", Some("child")),
+        ];
+        items[2].archived = true;
+        readopt_in(&mut items, "task", Some("task"));
+        items.retain(|i| i.session_id != "task");
+        assert_eq!(adopted(&items, "child"), Some("bot"));
+        assert_eq!(live_ancestor_in(&items, "grand"), Some("bot"));
+    }
+
+    /// Nothing live above it — the bot's chat settled too — is no adoption.
+    #[test]
+    fn nothing_live_above_is_no_adoption() {
+        let mut items = vec![tree_item("bot", None), tree_item("task", Some("bot")), tree_item("sub", Some("task"))];
+        items[0].archived = true;
+        items[1].archived = true;
+        assert!(readopt_in(&mut items, "task", None).is_empty());
+        assert_eq!(live_ancestor_in(&items, "sub"), None);
+    }
+
+    fn live_ancestor_in<'a>(items: &'a [SessionIndexItem], id: &str) -> Option<&'a str> {
+        let item = items.iter().find(|i| i.session_id == id)?;
+        let parent = tree_parent_in(items, item)?;
+        live_from_in(items, parent, None).map(|i| i.session_id.as_str())
+    }
+
     /// A redraw loop runs inside one millisecond, where v7's counter bytes hold
     /// still — so the name must be drawn from the random tail, or every retry
     /// keeps the same adjective and colour. 16 draws over 1024 prefixes all
@@ -2250,6 +3862,7 @@ mod tests {
             .collect();
         assert!(prefixes.len() > 1, "only drew {prefixes:?}");
     }
+    #[cfg_attr(windows, allow(unused_imports))]
     use crate::events::{AgentEventPayload, ImageRef, ToolResult};
 
     /// A field a *newer* build wrote has to survive being read and written back
@@ -2300,6 +3913,7 @@ mod tests {
             "branch": "worktree-calm-owl",
             "worktreeName": "calm-owl",
             "worktreeRemoved": true,
+            "inPlace": true,
             "title": "Add the issue panel (fork)",
             "titleLocked": true,
             "model": "gpt56_sol",
@@ -2797,6 +4411,11 @@ mod tests {
             session_branch(&worktree, Some("fix/thing")).as_deref(),
             Some("fix/thing")
         );
+        // Pushed as `HEAD:my-fix` from a tree still on its own branch (#1838).
+        let mut pushed = worktree.clone();
+        pushed.branch = Some("my-fix".into());
+        assert_eq!(session_branch(&pushed, Some("worktree-calm-owl")).as_deref(), Some("my-fix"));
+        assert_eq!(session_branch(&pushed, Some("fix/thing")).as_deref(), Some("fix/thing"));
 
         let plain = SessionIndexItem::new(
             "b",
@@ -2887,6 +4506,37 @@ mod tests {
 
     /// The suffix is the whole point of the title, so truncation takes its room
     /// from the parent's text rather than from the mark.
+    /// A session started on a warm spare resumes under the spare's id, and a
+    /// fork of it copies that conversation, not one filed under ours.
+    #[test]
+    fn a_spare_born_session_keeps_the_id_claude_files_it_under() {
+        let mut parent = SessionIndexItem::new(
+            "parent",
+            Harness::ClaudeCode,
+            "/p",
+            "/p",
+            None,
+            None,
+            "hi",
+            ModelId::new("opus"),
+            None,
+            ApprovalPolicy::Auto,
+            false,
+            None,
+        );
+        assert_eq!(serde_json::to_value(&parent).unwrap().get("claudeId"), None, "absent unless set");
+
+        parent.claude_id = Some("spare-id".into());
+        let json = serde_json::to_value(&parent).unwrap();
+        assert_eq!(json["claudeId"], "spare-id");
+        let read: SessionIndexItem = serde_json::from_value(json).unwrap();
+        assert_eq!(read.claude_id.as_deref(), Some("spare-id"));
+
+        let fork = parent.fork("child", None);
+        assert_eq!(fork.fork_from.as_deref(), Some("parent"));
+        assert_eq!(fork.claude_id.as_deref(), Some("spare-id"), "the conversation the fork copies");
+    }
+
     #[test]
     fn a_long_title_keeps_its_fork_mark() {
         let long = "a".repeat(80);
@@ -2914,6 +4564,7 @@ mod tests {
     /// under two session ids, and an image still pointing into its attachment
     /// directory goes blank the moment the parent is deleted.
     #[test]
+    #[cfg(unix)]
     fn a_copied_log_belongs_to_the_fork_that_replays_it() {
         let from_dir = Path::new("/home/.dray/attachments/parent");
         let to_dir = Path::new("/home/.dray/attachments/child");
@@ -2944,6 +4595,7 @@ mod tests {
                 from: None,
                 cwd: None,
                 kickoff: false,
+                reply_to: None,
             }),
             // Already carried a cwd, so this copy is a fork of a fork. The
             // first ancestor to record one is the tree the message was
@@ -2957,6 +4609,7 @@ mod tests {
                 from: None,
                 cwd: Some("/repo/grandparent".into()),
                 kickoff: false,
+                reply_to: None,
             }),
             event(AgentEventPayload::ToolCallCompleted {
                 call_id: "c1".into(),
@@ -3160,6 +4813,7 @@ mod tests {
     /// A fork into a new tree is indexed before the tree exists, and a server
     /// restart in between must not read that as a tree someone deleted.
     #[test]
+    #[cfg(unix)]
     fn a_fork_whose_tree_is_not_made_yet_keeps_its_worktree() {
         let parent = SessionIndexItem::new(
             "parent",
@@ -3221,6 +4875,24 @@ mod tests {
         assert_eq!(worktree_root_of("/repo"), None);
     }
 
+    /// `worktree_path` writes backslashes on Windows, where the same repair
+    /// must find the root rather than leave a session pointing at a tree that
+    /// is gone.
+    #[test]
+    fn a_worktree_root_is_found_with_either_separator() {
+        assert_eq!(worktree_root_of(r"C:\repo\.claude\worktrees\calm-owl"), Some(r"C:\repo"));
+        assert_eq!(worktree_root_of(r"C:\repo\.claude\worktrees\calm-owl\"), Some(r"C:\repo"));
+        assert_eq!(worktree_root_of(r"C:\repo\.claude\worktrees\proj\subrepo"), None);
+        assert_eq!(
+            worktree_root_of(r"C:\repo\.claude\worktrees\caller\.claude\worktrees\mine"),
+            None
+        );
+        // git writes `/` even on Windows, so a path can carry either spelling.
+        assert_eq!(worktree_root_of(r"C:\repo/.claude/worktrees/calm-owl"), Some(r"C:\repo"));
+        // The outermost segment names the repo whichever spelling each carries.
+        assert_eq!(worktree_root_of(r"C:\repo\.claude\worktrees\caller/.claude/worktrees/mine"), None);
+    }
+
     /// The caller's worktree recorded as the project is usually a *live*
     /// session's checkout, so taking `project_path` at its word would put two
     /// sessions in one directory — the one thing a worktree per session exists
@@ -3271,6 +4943,7 @@ mod tests {
             index_item: item,
             events: vec![],
             older_before: None,
+            lite: false,
         })
         .unwrap();
 
@@ -3365,6 +5038,60 @@ mod page_tests {
         assert_eq!(turn_cut(&buf.as_bytes()[1..], false, 2), None);
     }
 
+    /// Load more's pages: newest first, about `limit` pictures each, opening on
+    /// a turn, and carrying no line without one.
+    #[tokio::test]
+    async fn pages_attachments_back() {
+        let shot = |seq: u64| {
+            line(seq, false, serde_json::json!({
+                "type": "user_message", "text": "look", "images": [{"path": format!("/p/{seq}.png"), "url": null, "mimeType": null}],
+                "issues": [], "baseline": null, "queued": false, "from": null, "cwd": null,
+            }))
+        };
+        // Turns 0..6, a picture on each even one; every turn has a reply.
+        let log: String = (0..6u64)
+            .flat_map(|t| [if t % 2 == 0 { shot(t * 2) } else { prompt(t * 2, false) }, text(t * 2 + 1, false)])
+            .collect();
+        let mut file = std::io::Cursor::new(log.clone().into_bytes());
+        let paths = |page: &SessionPage| page.events.iter().map(|e| e.seq).collect::<Vec<_>>();
+
+        let first = read_attachments(&mut file, log.len() as u64, 2, 7).await.unwrap();
+        assert_eq!(paths(&first), [4, 8]);
+        let second = read_attachments(&mut file, first.older_before.unwrap(), 2, 7).await.unwrap();
+        assert_eq!((paths(&second), second.older_before), (vec![0], None));
+    }
+
+    /// A pictured result's page carries its call, which names the file the
+    /// picture came from, and no other call.
+    #[tokio::test]
+    async fn an_attachment_page_brings_the_call_that_read_it() {
+        let call = |seq: u64, id: &str, file: &str| {
+            line(seq, false, serde_json::json!({
+                "type": "tool_call_started", "callId": id, "name": "Read", "toolType": "file_read",
+                "input": { "file_path": file }, "rawInput": null, "title": null,
+            }))
+        };
+        let done = |seq: u64, id: &str, images: serde_json::Value| {
+            line(seq, false, serde_json::json!({
+                "type": "tool_call_completed", "callId": id,
+                "result": { "text": "", "isError": false, "structured": null, "exitCode": null, "durationMs": 1, "images": images },
+            }))
+        };
+        let shot = serde_json::json!([{ "path": "/att/a.png", "url": null, "mimeType": "image/png" }]);
+        let log = [
+            prompt(0, false),
+            call(1, "a", "/tmp/dashboard.png"),
+            done(2, "a", shot),
+            call(3, "b", "/tmp/notes.md"),
+            done(4, "b", serde_json::json!([])),
+            text(5, false),
+        ]
+        .concat();
+        let mut file = std::io::Cursor::new(log.clone().into_bytes());
+        let page = read_attachments(&mut file, log.len() as u64, 10, 64).await.unwrap();
+        assert_eq!(page.events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+    }
+
     /// Pages walked back from the end, through chunks far smaller than a line,
     /// put the whole log back together in order and stop at the top.
     #[tokio::test]
@@ -3376,7 +5103,7 @@ mod page_tests {
         let mut end = log.len() as u64;
         let mut pages = 0;
         loop {
-            let page = read_page(&mut file, end, 2, 7).await.unwrap();
+            let page = read_page("s", &mut file, end, 2, 7).await.unwrap();
             pages += 1;
             let mut these: Vec<u64> = page.events.iter().map(|e| e.seq).collect();
             these.extend(seqs);
@@ -3391,6 +5118,47 @@ mod page_tests {
         assert_eq!(seqs, (0..10).collect::<Vec<_>>());
     }
 
+    /// Lines straddling chunks are still found, and a line holding the needle
+    /// only counts where the parsed event is the one asked about.
+    #[tokio::test]
+    async fn finds_an_event_by_needle_across_chunks() {
+        let log: String = (0..5u64).flat_map(|t| [prompt(t * 2, false), text(t * 2 + 1, false)]).collect();
+        let holds_seq = |seq: u64, needle: &'static str| {
+            let mut file = std::io::Cursor::new(log.clone().into_bytes());
+            async move { holds(&mut file, 7, needle.as_bytes(), |e| e.seq == seq).await.unwrap() }
+        };
+
+        assert!(holds_seq(9, r#""type":"assistant_text""#).await);
+        assert!(!holds_seq(8, r#""type":"assistant_text""#).await, "seq 8 is a prompt");
+        assert!(!holds_seq(9, "nowhere in the log").await);
+    }
+
+    /// A message is read back by its own id, or as the reply naming it quoted
+    /// it, that quote winning; a question with no message is found by its id.
+    #[tokio::test]
+    async fn reads_a_message_back_by_id() {
+        let reply = |seq: u64, reply_to: Value| {
+            line(seq, false, serde_json::json!({
+                "type": "user_message", "text": "yes", "images": [], "issues": [], "replyTo": reply_to,
+            }))
+        };
+        let log = [
+            line(1, false, serde_json::json!({ "type": "assistant_text", "text": "Done. Ship it?" })),
+            line(11, false, serde_json::json!({ "type": "assistant_text", "text": "eleven" })),
+            reply(12, serde_json::json!({ "eventId": "e11", "text": "Whole turn\n\neleven" })),
+            reply(13, serde_json::json!({ "eventId": null, "text": "Ship it?", "questionId": "q1" })),
+        ]
+        .concat();
+        let find = |id: &'static str| {
+            let mut file = std::io::Cursor::new(log.clone().into_bytes());
+            async move { message_in(&mut file, 9, id).await.unwrap() }
+        };
+        assert_eq!(find("e1").await.as_deref(), Some("Done. Ship it?"));
+        assert_eq!(find("e11").await.as_deref(), Some("Whole turn\n\neleven"));
+        assert_eq!(find("q1").await.as_deref(), Some("Ship it?"));
+        assert_eq!(find("e9").await, None);
+    }
+
     /// A kept copy gets back what follows the newest event it holds, whatever
     /// older ids it also names, and nothing where none of them were logged.
     #[tokio::test]
@@ -3403,7 +5171,7 @@ mod page_tests {
             let held: HashSet<String> = held.iter().cloned().collect();
             let len = log.len() as u64;
             async move {
-                read_back(&mut file, len, 7, |buf, top| after_held(buf, top, &held))
+                read_back("s", &mut file, len, 7, |buf, top| after_held(buf, top, &held))
                     .await
                     .unwrap()
                     .map(|(events, _)| events.iter().map(|e| e.seq).collect::<Vec<_>>())
@@ -3413,5 +5181,259 @@ mod page_tests {
         assert_eq!(since(&[id(&events[1]), id(&events[3]), "unlogged".into()]).await, Some(vec![4, 5]));
         assert_eq!(since(&[id(&events[5])]).await, Some(vec![]));
         assert_eq!(since(&["unlogged".into()]).await, None);
+    }
+
+    /// A log as a server killed mid-append leaves it: a line cut off with the
+    /// next event glued on, one cut inside a character, and a fragment at the
+    /// end. Every reader keeps each whole event, glued ones included.
+    #[tokio::test]
+    async fn torn_lines_cost_only_themselves() {
+        // `json!` sorts keys; the log is written in field order, `id` first.
+        let real = |line: String| {
+            let event: AgentEvent = serde_json::from_str(&line).unwrap();
+            format!("{}\n", serde_json::to_string(&event).unwrap())
+        };
+        let prompt = |seq| real(prompt(seq, false));
+        let text = |seq| real(text(seq, false));
+        let torn = |line: String, at: usize| line[..at].as_bytes().to_vec();
+        let cut_prompt = prompt(2);
+        let cut_prompt = torn(cut_prompt.clone(), cut_prompt.find(r#""subagent":null"#).unwrap() + 15);
+        let wide = real(line(5, false, serde_json::json!({ "type": "assistant_text", "text": "é ✓ done" })));
+        let mut cut_wide = wide.as_bytes()[..wide.find('✓').unwrap() + 1].to_vec();
+        let tail = text(8);
+        let log: Vec<u8> = [
+            prompt(0).into_bytes(),
+            text(1).into_bytes(),
+            cut_prompt,
+            text(3).into_bytes(),
+            prompt(4).into_bytes(),
+            {
+                cut_wide.extend(prompt(6).into_bytes());
+                cut_wide
+            },
+            text(7).into_bytes(),
+            torn(tail.clone(), tail.len() / 2),
+        ]
+        .concat();
+        let seqs = |events: &[AgentEvent]| events.iter().map(|e| e.seq).collect::<Vec<_>>();
+
+        assert_eq!(seqs(&parse_log("s", &log)), [0, 1, 3, 4, 6, 7]);
+        assert_eq!(max_seq_of(&log[..]).unwrap(), Some(7));
+
+        let mut file = std::io::Cursor::new(log.clone());
+        let page = read_page("s", &mut file, log.len() as u64, 1, 7).await.unwrap();
+        assert_eq!(seqs(&page.events), [6, 7], "the glued prompt opens a turn");
+        let page = read_page("s", &mut file, page.older_before.unwrap(), 2, 7).await.unwrap();
+        assert_eq!((seqs(&page.events), page.older_before), (vec![0, 1, 3, 4], None));
+
+        let held = HashSet::from(["e3".to_string()]);
+        let since = read_back("s", &mut file, log.len() as u64, 7, |buf, top| after_held(buf, top, &held)).await;
+        assert_eq!(seqs(&since.unwrap().unwrap().0), [4, 6, 7]);
+    }
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use super::*;
+    use crate::events::ImageRef;
+    use crate::harness::Harness;
+
+    fn event(payload: AgentEventPayload) -> AgentEvent {
+        AgentEvent::mint("s".into(), Harness::ClaudeCode, 0, None, None, payload)
+    }
+
+    fn typed(text: &str) -> AgentEvent {
+        user(text, None, false, 0)
+    }
+
+    fn user(text: &str, from: Option<&str>, kickoff: bool, images: usize) -> AgentEvent {
+        event(AgentEventPayload::UserMessage {
+            text: text.into(),
+            images: vec![ImageRef { path: Some("/a.png".into()), url: None, mime_type: None }; images],
+            issues: vec![],
+            baseline: None,
+            queued: false,
+            from: from.map(|title| serde_json::from_value(serde_json::json!({"sessionId": "t", "title": title})).unwrap()),
+            cwd: None,
+            kickoff,
+            reply_to: None,
+        })
+    }
+
+    fn reply(text: &str) -> AgentEvent {
+        event(AgentEventPayload::AssistantText { block: None, text: text.into() })
+    }
+
+    fn reaction(on: &AgentEvent, emoji: &str, by_user: bool) -> AgentEvent {
+        event(AgentEventPayload::Reaction { message_id: on.id.clone(), emoji: emoji.into(), by_user })
+    }
+
+    fn inbox_line_of(events: &[AgentEvent]) -> (Option<String>, u32) {
+        let tail = tail_of(events);
+        (tail.line, tail.since)
+    }
+
+    #[test]
+    fn the_reply_reads_on_past_the_readers_message_and_the_line_does_not() {
+        let events = [typed("hi"), reply("Hello"), typed("and now?")];
+        let tail = tail_of(&events);
+        assert_eq!(tail, Tail { reply: Some("Hello".into()), line: Some("You: and now?".into()), since: 0 });
+    }
+
+    #[test]
+    fn the_readers_own_words_keep_their_marks() {
+        assert_eq!(inbox_line_of(&[typed("2*3 is 6")]).0.as_deref(), Some("You: 2*3 is 6"));
+        assert_eq!(inbox_line_of(&[typed("```\nls -la\n```")]).0.as_deref(), Some("You: ``` ls -la ```"));
+    }
+
+    #[test]
+    fn a_reply_loses_its_markdown() {
+        let said = "## Done\n**Merged** — see [the PR](https://x/1) and `parse_args`, #908.\n\n```rust\nfn x() {}\n```\n> quoted";
+        assert_eq!(
+            inbox_line_of(&[typed("go"), reply(said)]).0.as_deref(),
+            Some("Done Merged — see the PR and parse_args, #908. quoted")
+        );
+        // An unclosed fence keeps its words; `[` with no link stays.
+        assert_eq!(plain("```sh\nmake [all]"), "sh make [all]");
+    }
+
+    #[test]
+    fn a_quote_keeps_a_word_that_ends_at_the_cap() {
+        let asked = typed("one two three four five six seven eights nine");
+        let events = [asked.clone(), reaction(&asked, "👍", false)];
+        assert_eq!(
+            inbox_line_of(&events).0.as_deref(),
+            Some("Reacted 👍 to \"one two three four five six seven eights…\"")
+        );
+    }
+
+    #[test]
+    fn a_cut_never_splits_an_emoji() {
+        assert_eq!(cut("👨‍👩‍👧 family", 1), "👨‍👩‍👧…");
+        assert_eq!(cut("🇳🇵🇳🇵🇳🇵", 2), "🇳🇵🇳🇵…");
+        assert_eq!(cut("short", 40), "short");
+    }
+
+    /// A message with nothing to show — a lone zero-width space, no images —
+    /// is no line, and nor is a reaction on one; the walk reads on past both.
+    #[test]
+    fn a_message_showing_nothing_is_read_past() {
+        let blank = typed(" \u{200B} ");
+        assert_eq!(inbox_line_of(&[reply("Hello"), blank.clone()]), (Some("Hello".into()), 0));
+        let events = [reply("Hi"), blank.clone(), reaction(&blank, "👍", false)];
+        assert_eq!(inbox_line_of(&events), (Some("Hi".into()), 0));
+    }
+
+    #[test]
+    fn the_readers_own_message_is_the_line_once_it_is_newest() {
+        let events = [reply("Hello"), typed("fix the\n  build   please")];
+        assert_eq!(inbox_line_of(&events), (Some("You: fix the build please".into()), 0));
+    }
+
+    #[test]
+    fn the_bots_reply_is_the_line_once_it_answers() {
+        let events = [typed("hi"), reply("one"), reply("two")];
+        assert_eq!(inbox_line_of(&events), (Some("two".into()), 2));
+    }
+
+    #[test]
+    fn a_reaction_in_place_of_a_reply_quotes_the_message_it_is_on() {
+        let asked = typed("thanks, that looks great to me and I will merge it after lunch today");
+        let events = [reply("Done"), asked.clone(), reaction(&asked, "👍", false)];
+        assert_eq!(
+            inbox_line_of(&events),
+            (Some("Reacted 👍 to \"thanks, that looks great to me and I…\"".into()), 0)
+        );
+    }
+
+    #[test]
+    fn a_reply_after_the_reaction_wins() {
+        let asked = typed("ok");
+        let events = [asked.clone(), reaction(&asked, "👀", false), reply("On it")];
+        assert_eq!(inbox_line_of(&events), (Some("On it".into()), 1));
+    }
+
+    /// 👀 turning into ✅ once the work is done lands after the bot's reply,
+    /// and must not hide it: the reply is the newest thing the bot said.
+    #[test]
+    fn a_reaction_after_a_reply_leaves_the_reply_as_the_line() {
+        let asked = typed("fix the build");
+        let events = [
+            asked.clone(),
+            reaction(&asked, "👀", false),
+            reply("Fixed, PR is up"),
+            reaction(&asked, "✅", false),
+        ];
+        assert_eq!(inbox_line_of(&events), (Some("Fixed, PR is up".into()), 1));
+    }
+
+    #[test]
+    fn a_reaction_on_a_message_out_of_the_page_still_says_what_it_is() {
+        let gone = typed("old");
+        let events = [reaction(&gone, "✅", false)];
+        assert_eq!(inbox_line_of(&events).0.as_deref(), Some("Reacted ✅ to your message"));
+    }
+
+    #[test]
+    fn images_alone_are_named() {
+        let pic = user("", None, false, 1);
+        assert_eq!(inbox_line_of(&[pic.clone()]).0.as_deref(), Some("You: Image"));
+        let reacted = [pic.clone(), reaction(&pic, "❤️", false)];
+        assert_eq!(inbox_line_of(&reacted).0.as_deref(), Some("Reacted ❤️ to an image"));
+        assert_eq!(inbox_line_of(&[user(" ", None, false, 3)]).0.as_deref(), Some("You: 3 images"));
+    }
+
+    /// A kickoff (the note telling the bot of the reader's reaction, Dray's
+    /// own prompts), a task's report and the reader's own reaction are no one's line.
+    #[test]
+    fn hidden_notes_are_read_past() {
+        let said = reply("Here is the plan");
+        let events = [
+            typed("plan it"),
+            said.clone(),
+            reaction(&said, "❤️", true),
+            user("The user reacted ❤️ (love) to your message", None, true, 0),
+            user("Task finished", Some("fix-build"), false, 0),
+        ];
+        assert_eq!(inbox_line_of(&events), (Some("Here is the plan".into()), 1));
+    }
+
+    #[test]
+    fn a_reviews_turn_is_read_past() {
+        let events = [
+            typed("hi"),
+            reply("Hello"),
+            user(&format!("{} look back", crate::bots::learn::REVIEW), None, true, 0),
+            reply("I learned nothing"),
+        ];
+        assert_eq!(inbox_line_of(&events), (Some("Hello".into()), 1));
+    }
+
+    /// A subagent's hand-back opens a turn with no prompt logged, after the
+    /// review's turn closed: its reply is the reader's (#2239).
+    #[test]
+    fn a_handback_after_a_review_is_the_line() {
+        let done = || {
+            event(AgentEventPayload::TurnCompleted {
+                status: crate::events::TurnStatus::Success,
+                stop_reason: None,
+                final_text: None,
+                auth_failed: false,
+                usage: None,
+                duration_ms: None,
+                head: None,
+            })
+        };
+        let events = [
+            typed("hi"),
+            reply("Started it."),
+            done(),
+            user(&format!("{} look back", crate::bots::learn::REVIEW), None, true, 0),
+            reply("I learned nothing"),
+            done(),
+            reply("Subagent says: 42"),
+            done(),
+        ];
+        assert_eq!(inbox_line_of(&events), (Some("Subagent says: 42".into()), 2));
     }
 }

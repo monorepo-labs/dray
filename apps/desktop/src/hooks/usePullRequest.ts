@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { invoke } from "@/lib/transport";
 
+import { noteMergeForStar } from "@/hooks/useStarPrompt";
 import { useWindowFocused } from "@/lib/focus";
-import { isSettling } from "@/lib/pr";
+import { asUnavailable, cliMissing, isSettling } from "@/lib/pr";
 import { branchChanged, inRepo, panelRead } from "@/lib/prSync";
 import type { MergeMethod, PrUnavailable, PullRequest } from "@/types/events";
 
@@ -60,30 +61,27 @@ const latest = new Map<string, number>();
 /// Reads in flight per branch, counted rather than flagged: a forced read may
 /// start over one still out, and the first to land must not clear the other.
 const reading = new Map<string, number>();
+/// The sequence of the newest read issued per branch. Behind [latest] once a
+/// change passed it over, and then it no longer stands in for a fresh read.
+const issuedSeq = new Map<string, number>();
 
 // The sidebar's read saw this branch change. Every cwd's stamp for it under
 // that repo goes, not just the selected one: the marks are keyed by repo root
 // and the panel by cwd, which differ for a worktree session, and a stale stamp
 // anywhere is a stale panel the next time that session is opened. The rows
-// stay — a dropped stamp means "re-read on next look", never "blank".
+// stay — a dropped stamp means "re-read on next look", never "blank". A read
+// already out was asked before the change, so its sequence is passed too, or
+// it lands and stamps the old answer fresh.
 branchChanged.subscribe(({ repo, branch }) => {
-  for (const key of fetchedAt.keys()) {
+  for (const key of new Set([...fetchedAt.keys(), ...latest.keys()])) {
     const parts = partsOf(key);
-    if (parts.branch === branch && inRepo(parts.cwd, repo)) fetchedAt.delete(key);
+    if (parts.branch !== branch || !inRepo(parts.cwd, repo)) continue;
+    fetchedAt.delete(key);
+    if (reading.get(key)) latest.set(key, (latest.get(key) ?? 0) + 1);
   }
 });
 
 const isOpen = (pr: PullRequest) => pr.state === "OPEN";
-
-/// What `invoke` rejected with, as the backend meant it.
-///
-/// Tauri hands the serialized `Err` back, so this is already the right shape —
-/// except when the bridge itself failed, which arrives as a string and has no
-/// kind of its own.
-function asUnavailable(e: unknown): PrUnavailable {
-  if (e && typeof e === "object" && "kind" in e) return e as PrUnavailable;
-  return { kind: "other", detail: String(e) };
-}
 
 /// Whether the tab should exist at all for this session.
 ///
@@ -104,7 +102,7 @@ function asUnavailable(e: unknown): PrUnavailable {
 /// tab that can only ever say "this went wrong" is one the eye skips past on
 /// every session that will never have a PR.
 export function prTabVisible(prs: PullRequest[], error: PrUnavailable | null): boolean {
-  if (error?.kind === "no_cli" || error?.kind === "not_authenticated") return true;
+  if (cliMissing(error)) return true;
   return prs.length > 0;
 }
 
@@ -198,13 +196,14 @@ export function usePullRequest(
       }
       // A switch runs two effects that both ask, and each started a `gh` of
       // its own for the one answer — out of a budget every agent shares.
-      if (!force && reading.get(key)) return;
+      if (!force && reading.get(key) && issuedSeq.get(key) === latest.get(key)) return;
 
       commit(key, (prev) => ({ ...prev, loading: true }));
       reading.set(key, (reading.get(key) ?? 0) + 1);
 
       const seq = (latest.get(key) ?? 0) + 1;
       latest.set(key, seq);
+      issuedSeq.set(key, seq);
 
       try {
         const prs = await invoke<PullRequest[]>("prs_for_branch", { cwd, branch });
@@ -301,6 +300,7 @@ export function usePullRequest(
       try {
         if (action.kind === "merge") {
           await invoke("merge_pr", { cwd, number, method: action.method });
+          noteMergeForStar();
         } else if (action.kind === "delete_branch") {
           await invoke("delete_branch", { cwd, number });
         } else {

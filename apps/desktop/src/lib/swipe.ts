@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { IS_MAC } from "@/lib/platform";
+import { scrollsSideways } from "@/lib/swipeReply";
 import { listen } from "@/lib/transport";
 
 /// Whether `trackpad_swipe` ever arrives, so hints name the gesture only where
@@ -10,17 +11,6 @@ export const HAS_SWIPE = IS_MAC;
 /// Finger travel, in scroll pixels, before a swipe takes its one step. Short
 /// nudges measured at 17–29 and the shortest deliberate flick at about 40.
 export const SWIPE_DISTANCE = 30;
-
-/// Whether a swipe starting over `el` belongs to something that scrolls
-/// sideways — a diff with long lines, a wide table — rather than to the swipe.
-function scrollsSideways(el: Element | null, stop: Element) {
-  for (; el && el !== stop; el = el.parentElement) {
-    if (el.scrollWidth <= el.clientWidth) continue;
-    const { overflowX } = getComputedStyle(el);
-    if (overflowX === "auto" || overflowX === "scroll") return true;
-  }
-  return false;
-}
 
 type Swipe = { phase: "began" | "changed" | "ended" | "cancelled"; dx: number };
 

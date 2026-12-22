@@ -1,4 +1,6 @@
+import { acpStances, isAcpHarness } from "@/lib/acpAgents";
 import type { ApprovalPolicy, Harness } from "@/types/events";
+import type { ServerId } from "@/lib/transport";
 
 /// The stances a harness can actually honour, for one that cannot honour them
 /// all. Absent means every stance in the picker applies.
@@ -28,11 +30,21 @@ import type { ApprovalPolicy, Harness } from "@/types/events";
 const HONOURED: Partial<Record<Harness, ApprovalPolicy[]>> = {
   codex: ["bypassPermissions", "manual", "auto"],
   pi: [],
+  // omp's own `--approval-mode`, fixed at spawn: `always-ask` for Ask, `write`
+  // for Auto, `yolo` for Bypass, and Plan a read-only tool allowlist. `dontAsk`
+  // falls to Bypass below, which omp.rs runs it as.
+  omp: ["manual", "auto", "plan", "bypassPermissions"],
   fx: ["manual", "auto", "bypassPermissions"],
   // Three, and `plan` is the one missing: grok has a plan *mode* of its own
   // that it enters by asking (`_x.ai/exit_plan_mode` raises the card), which is
   // the model's decision rather than a stance the composer can set it to.
   grok: ["manual", "auto", "bypassPermissions"],
+  // Four, as OpenCode permission rules set at spawn: Plan is its `plan` agent,
+  // Auto lets edits through and asks for shell and web. No `dontAsk`.
+  opencode: ["manual", "auto", "plan", "bypassPermissions"],
+  // agy's own modes: `default` asks before commands, `auto` before anything
+  // irreversible, `plan` plans; Bypass is its skip-permissions flag.
+  antigravity: ["manual", "auto", "plan", "bypassPermissions"],
 };
 
 /// The stance a harness actually runs when handed one it does not honour.
@@ -53,11 +65,15 @@ const FALLBACK: Partial<Record<Harness, (mode: ApprovalPolicy) => ApprovalPolicy
   // session inherits its parent's stance, so a `plan` parent landing on
   // `bypassPermissions` would come out ungated by inheriting a narrower one.
   grok: (mode) => (mode === "plan" ? "manual" : "bypassPermissions"),
+  // `dontAsk` is the only one missing, and opencode.rs runs it as Auto.
+  opencode: () => "auto",
+  // `dontAsk` is the only one missing, and antigravity.rs runs it as Auto.
+  antigravity: () => "auto",
 };
 
 /// Whether this harness honours this stance.
-export function honoursMode(harness: Harness, mode: ApprovalPolicy): boolean {
-  const honoured = HONOURED[harness];
+export function honoursMode(harness: Harness, mode: ApprovalPolicy, server?: ServerId): boolean {
+  const honoured = isAcpHarness(harness) ? acpStances(harness, server) : HONOURED[harness];
   return !honoured || honoured.includes(mode);
 }
 
@@ -75,20 +91,18 @@ export function honoursMode(harness: Harness, mode: ApprovalPolicy): boolean {
 /// what the CLI will do. A session recorded `plan` that is not passed `--tools`
 /// would be the same lie pointed the other way, and the more alarming direction
 /// to be wrong in.
-export function stanceFor(harness: Harness, mode: ApprovalPolicy): ApprovalPolicy {
-  if (honoursMode(harness, mode)) return mode;
+export function stanceFor(harness: Harness, mode: ApprovalPolicy, server?: ServerId): ApprovalPolicy {
+  if (honoursMode(harness, mode, server)) return mode;
+  // An added agent's narrowest stance is Ask, which it always has.
+  if (isAcpHarness(harness)) return "manual";
   return FALLBACK[harness]?.(mode) ?? "bypassPermissions";
 }
 
-/// The stance a bot chat runs on: always Auto, so the reader never picks one
-/// for a chat that is talked to like a person. The composer's pick counts only
-/// on a harness with no Auto.
-export function botStance(harness: Harness, mode: ApprovalPolicy): ApprovalPolicy {
-  return honoursMode(harness, "auto") ? "auto" : stanceFor(harness, mode);
-}
-
-/// Whether a bot chat on `harness` shows the stance picker: only where there
-/// is no Auto to hold it on.
-export function botPicksStance(harness: Harness): boolean {
-  return !honoursMode(harness, "auto");
+/// [`stanceFor`] for a send to a task that already exists. A pi task recorded
+/// `plan` keeps it: pi.rs runs it read-only, and it got there by moving from a
+/// `plan` task, which must not come out able to write. A new pi task never
+/// takes `plan` from the saved default, since pi draws no stance control to
+/// leave it by.
+export function taskStance(harness: Harness, mode: ApprovalPolicy, server?: ServerId): ApprovalPolicy {
+  return harness === "pi" && mode === "plan" ? "plan" : stanceFor(harness, mode, server);
 }

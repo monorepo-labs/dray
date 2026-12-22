@@ -14,6 +14,16 @@ import "../App.css";
 /// a draft, a merged one, a task waiting on the reader, one working, one idle
 /// with a background task still running, one pinned and one set aside. Merge waits a second and resolves, so its busy
 /// and done states can be watched; the real one is `merge_pr`.
+// Takes on the "waiting on you" title colour, `--accent-command`, side by side
+// on the real panel. The first is what ships in Default light.
+const ASKING_TAKES = [
+  { name: "A · was", colour: "oklch(0.65 0.14 78)" },
+  { name: "B · deep amber", colour: "oklch(0.55 0.12 65)" },
+  { name: "C · orange", colour: "oklch(0.6 0.17 45)" },
+  { name: "D · blue (picked)", colour: "oklch(0.55 0.16 250)" },
+  { name: "E · ink", colour: "oklch(0.22 0 0)" },
+];
+
 const task = (id: string, title: string, flags: Partial<SessionIndexItem> = {}): SessionIndexItem =>
   ({
     sessionId: `01a1d000-0000-7000-8000-00000000000${id}`,
@@ -27,6 +37,16 @@ const task = (id: string, title: string, flags: Partial<SessionIndexItem> = {}):
     branch: `worktree-task-${id}`,
     ...flags,
   }) as unknown as SessionIndexItem;
+
+const asking = (id: string, title: string): CrewRow => ({
+  item: task(id, title), busy: false, asking: true, unread: false, background: false, serving: [],
+});
+const TAKE_ROWS: CrewRow[] = [
+  asking("6", "Pick a size"),
+  asking("7", "Choose a colour"),
+  asking("8", "Touch a marker file"),
+  { item: task("9", "Suggest a button label"), busy: false, asking: false, unread: false, background: false, serving: [] },
+];
 
 const pr = (number: number, more: Partial<PrMark>): PrMark => ({
   number,
@@ -42,19 +62,20 @@ const pr = (number: number, more: Partial<PrMark>): PrMark => ({
 });
 
 const ROWS: { row: CrewRow; pr?: PrMark }[] = [
-  { row: { item: task("1", "Fix the pricing page copy", { pinned: true }), busy: false, asking: false, unread: false, background: false }, pr: pr(912, {}) },
-  { row: { item: task("2", "Ask which launch date to use"), busy: false, asking: true, unread: false, background: false } },
-  { row: { item: task("3", "Audit the landing page"), busy: true, asking: false, unread: false, background: false } },
-  { row: { item: task("a", "Run the docs dev server"), busy: false, asking: false, unread: false, background: true } },
-  { row: { item: task("4", "Ship the changelog page"), busy: false, asking: false, unread: true, background: false }, pr: pr(915, {}) },
-  { row: { item: task("5", "Add dark mode to docs"), busy: false, asking: false, unread: false, background: false }, pr: pr(916, { checksState: "RUNNING", mergeStateStatus: "BLOCKED" }) },
-  { row: { item: task("6", "Rename the CLI flags"), busy: false, asking: false, unread: false, background: false }, pr: pr(917, { mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) },
-  { row: { item: task("7", "Draft the onboarding email"), busy: false, asking: false, unread: false, background: false }, pr: pr(918, { isDraft: true, mergeStateStatus: "DRAFT" }) },
-  { row: { item: task("b", "Fix the flaky login test"), busy: false, asking: false, unread: false, background: false }, pr: pr(919, { checksState: "FAILING", mergeStateStatus: "UNSTABLE" }) },
-  { row: { item: task("c", "Tighten the footer spacing"), busy: false, asking: false, unread: false, background: false }, pr: pr(920, { mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED" }) },
-  { row: { item: task("d", "Add a pricing FAQ"), busy: false, asking: false, unread: false, background: false }, pr: pr(921, { mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" }) },
-  { row: { item: task("8", "Bump the Shiki version"), busy: false, asking: false, unread: false, background: false }, pr: pr(901, { state: "MERGED", mergeable: null, mergeStateStatus: null }) },
-  { row: { item: task("9", "Try a new sidebar font", { aside: true }), busy: false, asking: false, unread: false, background: false } },
+  { row: { item: task("1", "Fix the pricing page copy", { pinned: true }), busy: false, asking: false, unread: false, background: false, serving: [] }, pr: pr(912, {}) },
+  { row: { item: task("2", "Ask which launch date to use"), busy: false, asking: true, unread: false, background: false, serving: [] } },
+  { row: { item: task("3", "Audit the landing page"), busy: true, asking: false, unread: false, background: false, serving: [] } },
+  { row: { item: task("a", "Run the docs build"), busy: false, asking: false, unread: false, background: true, serving: [] } },
+  { row: { item: task("e", "Run the docs dev server"), busy: false, asking: false, unread: false, background: false, serving: [4321] } },
+  { row: { item: task("4", "Ship the changelog page"), busy: false, asking: false, unread: true, background: false, serving: [] }, pr: pr(915, {}) },
+  { row: { item: task("5", "Add dark mode to docs"), busy: false, asking: false, unread: false, background: false, serving: [] }, pr: pr(916, { checksState: "RUNNING", mergeStateStatus: "BLOCKED" }) },
+  { row: { item: task("6", "Rename the CLI flags"), busy: false, asking: false, unread: false, background: false, serving: [] }, pr: pr(917, { mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) },
+  { row: { item: task("7", "Draft the onboarding email"), busy: false, asking: false, unread: false, background: false, serving: [] }, pr: pr(918, { isDraft: true, mergeStateStatus: "DRAFT" }) },
+  { row: { item: task("b", "Fix the flaky login test"), busy: false, asking: false, unread: false, background: false, serving: [] }, pr: pr(919, { checksState: "FAILING", mergeStateStatus: "UNSTABLE" }) },
+  { row: { item: task("c", "Tighten the footer spacing"), busy: false, asking: false, unread: false, background: false, serving: [] }, pr: pr(920, { mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED" }) },
+  { row: { item: task("d", "Add a pricing FAQ"), busy: false, asking: false, unread: false, background: false, serving: [] }, pr: pr(921, { mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" }) },
+  { row: { item: task("8", "Bump the Shiki version"), busy: false, asking: false, unread: false, background: false, serving: [] }, pr: pr(901, { state: "MERGED", mergeable: null, mergeStateStatus: null }) },
+  { row: { item: task("9", "Try a new sidebar font", { aside: true }), busy: false, asking: false, unread: false, background: false, serving: [] } },
 ];
 
 // Fixes the app asked for by nudging the bot. Cleared first, or an ask kept
@@ -77,7 +98,35 @@ function Demo() {
   return (
     <TooltipProvider>
       <div className="flex flex-col gap-4 p-10">
-        <h1 className="text-lg font-medium">Bot Tasks tab</h1>
+        <h1 className="text-lg font-medium">Waiting-on-you title colour</h1>
+        <div className="flex flex-wrap gap-4">
+          {ASKING_TAKES.map((take) => (
+            <div key={take.name} className="flex flex-col gap-2">
+              <span className="text-ui text-muted-foreground">
+                {take.name} <span className="font-mono text-[11px]">{take.colour}</span>
+              </span>
+              <div
+                className="flex flex-col rounded-xl bg-(--surface-sheet) shadow-(--shadow-sheet)"
+                style={{ width: 260, height: 190, "--task-asking": take.colour } as React.CSSProperties}
+              >
+                <TasksPanel
+                  rows={TAKE_ROWS}
+                  prOf={() => undefined}
+                  mergeBlock={() => null}
+                  onOpen={() => {}}
+                  onSetFlags={setFlags}
+                  onFork={async () => {}}
+                  onDelete={async () => {}}
+                  onDetach={async () => {}}
+                  onFixConflicts={async () => {}}
+                  now={Date.now()}
+                  onMerge={async () => {}}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+        <h1 className="mt-6 text-lg font-medium">Bot Tasks tab</h1>
         <p className="max-w-xl text-ui text-muted-foreground">
           #912 and #915 are ready, so they draw Merge. The PR glyph carries draft, merged and failing checks, a spinner
           running ones; words for conflicts and review. #917, #919 and #920 were nudged to fix their PRs, so each says
@@ -90,6 +139,7 @@ function Demo() {
           <TasksPanel
             rows={rows.map((r) => r.row)}
             prOf={(row) => prs.get(row.item.sessionId)}
+            mergeBlock={() => null}
             onOpen={() => {}}
             onSetFlags={setFlags}
             onFork={async () => {}}

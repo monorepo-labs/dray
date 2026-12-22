@@ -6,13 +6,15 @@ use crate::events::{
     AgentEvent, AgentEventPayload, BlockRef, BlockType, DeltaEvent, PermissionBehavior,
     PermissionOption, PermissionOptionKind, ToolType,
 };
-use crate::harness::claude_code::permissions::{PendingRequest, Reply, ResolvedOption};
+use crate::harness::claude_code::permissions::{PendingPermissions, PendingRequest, Reply, ResolvedOption};
+use crate::harness::codex::rpc::{Incoming, RpcClient};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufRead, Lines};
 
 /// An ACP content block. Only text is drawn; anything else is kept from failing
 /// the line and drawn as nothing.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text {
@@ -149,10 +151,12 @@ pub fn block_ref(id: &str) -> BlockRef {
 
 /// Closes a streaming block, committing its whole text: the deltas were a
 /// preview and this is what the transcript keeps.
+///
+/// The commit goes ahead of the stop, as Claude Code sends them: the frontend
+/// retires the preview inside the commit's own render, while a stop first
+/// retired it alone and left a frame with the block drawn nowhere.
 pub fn commit(block: OpenBlock, mut event: impl FnMut(AgentEventPayload) -> AgentEvent) -> Vec<AgentEvent> {
-    let stop = event(AgentEventPayload::Delta(DeltaEvent::BlockStop {
-        block: block_ref(&block.id),
-    }));
+    let id = block.id.clone();
     let committed = match block.kind {
         BlockType::Thinking => event(AgentEventPayload::Reasoning {
             block: Some(block_ref(&block.id)),
@@ -164,7 +168,8 @@ pub fn commit(block: OpenBlock, mut event: impl FnMut(AgentEventPayload) -> Agen
             text: block.text,
         }),
     };
-    vec![stop, committed]
+    let stop = event(AgentEventPayload::Delta(DeltaEvent::BlockStop { block: block_ref(&id) }));
+    vec![committed, stop]
 }
 
 /// Builds a held `session/request_permission` and its buttons in one pass.
@@ -196,6 +201,31 @@ pub fn pending_for(
     };
 
     (pending, offered)
+}
+
+/// ACP's notification for an agent taking back a request it sent. OpenCode 2
+/// sends it for an open permission or question card when the turn is stopped.
+pub const CANCEL_REQUEST: &str = "$/cancel_request";
+
+/// Drops the card a `$/cancel_request` withdraws and answers the event that
+/// retires it, or `None` where nothing waits on that id — already answered, the
+/// race with a button press being real. No reply is written: the agent has
+/// stopped waiting, which is what makes the card's buttons dead.
+pub fn withdraw(pending: &PendingPermissions, params: &Value) -> Option<AgentEventPayload> {
+    let rpc_id = params.get("requestId")?.as_i64()?;
+    let mut guard = pending.lock().expect("pending permissions mutex poisoned");
+    let request_id = guard
+        .iter()
+        .find(|(_, p)| p.reply == Reply::Rpc(rpc_id))
+        .map(|(id, _)| id.clone())?;
+    let withdrawn = guard.remove(&request_id)?;
+    Some(AgentEventPayload::PermissionDecided {
+        request_id,
+        tool_use_id: withdrawn.tool_use_id,
+        behavior: PermissionBehavior::Deny,
+        label: "Withdrawn".to_string(),
+        automatic: true,
+    })
 }
 
 /// The reply `session/request_permission` wants for a picked option.
@@ -254,4 +284,119 @@ fn build_options(prefix: &str, choices: &[PermissionChoice]) -> Vec<ResolvedOpti
     }
 
     options
+}
+
+/// Routes the handshake's answers until a read loop learns its session, which
+/// a warm spare's waits on for as long as it is parked. `None` where the
+/// sender was dropped, a spare discarded unused.
+///
+/// An exit before the session is known still waits for it, so a session bound
+/// to a dead child is closed by its read loop as any other is.
+pub async fn await_bind<R: AsyncBufRead + Unpin, B>(
+    lines: &mut Lines<R>,
+    client: &RpcClient,
+    mut bound: tokio::sync::oneshot::Receiver<B>,
+) -> Option<B> {
+    loop {
+        tokio::select! {
+            biased;
+            bound = &mut bound => return bound.ok(),
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => {
+                    // Nothing can be asked of a session that does not exist
+                    // yet, but silence would stall the agent all the same.
+                    if let Incoming::Request { id, .. } = client.accept(&line).await {
+                        let _ = client.respond_err(id, -32601, "This client cannot answer that request yet.");
+                    }
+                }
+                _ => {
+                    client.fail_pending();
+                    return bound.await.ok();
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::rpc::Outbound;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio::sync::{mpsc, oneshot};
+
+    /// A client, the agent's end of its stdout, and a read loop waiting for
+    /// its session.
+    fn parked() -> (
+        RpcClient,
+        mpsc::UnboundedReceiver<Outbound>,
+        DuplexStream,
+        oneshot::Sender<&'static str>,
+        tokio::task::JoinHandle<Option<&'static str>>,
+    ) {
+        let (tx, out) = mpsc::unbounded_channel();
+        let client = RpcClient::over(tx);
+        let (agent, ours) = tokio::io::duplex(4096);
+        let (bind, bound) = oneshot::channel();
+        let reader = tokio::spawn({
+            let client = client.clone();
+            async move { await_bind(&mut BufReader::new(ours).lines(), &client, bound).await }
+        });
+        (client, out, agent, bind, reader)
+    }
+
+    async fn sent(out: &mut mpsc::UnboundedReceiver<Outbound>) -> String {
+        match out.recv().await {
+            Some(Outbound::Line(line)) => line,
+            _ => panic!("nothing was written"),
+        }
+    }
+
+    /// A spare's handshake is answered before it has a session, and the loop
+    /// then waits for one, refusing anything asked of it meanwhile.
+    #[tokio::test]
+    async fn a_parked_reader_answers_the_handshake_and_waits_for_its_session() {
+        let (client, mut out, mut agent, bind, reader) = parked();
+        let hello = tokio::spawn({
+            let client = client.clone();
+            async move { client.request("initialize", json!({})).await }
+        });
+        assert!(sent(&mut out).await.contains("initialize"));
+        agent.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}\n").await.unwrap();
+        assert_eq!(hello.await.unwrap().unwrap()["protocolVersion"], 1);
+
+        agent
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/request_permission\",\"params\":{}}\n")
+            .await
+            .unwrap();
+        let refusal = sent(&mut out).await;
+        assert!(refusal.contains("\"id\":9") && refusal.contains("-32601"), "{refusal}");
+        assert!(!reader.is_finished());
+
+        bind.send("session").unwrap();
+        assert_eq!(reader.await.unwrap(), Some("session"));
+    }
+
+    /// A child that dies parked fails what waits on it at once, and still
+    /// hands its session to the loop, whose cleanup is what closes it.
+    #[tokio::test]
+    async fn an_exit_before_the_session_still_binds() {
+        let (client, mut out, agent, bind, reader) = parked();
+        let hello = tokio::spawn(async move { client.request("initialize", json!({})).await });
+        sent(&mut out).await;
+        drop(agent);
+        let error = hello.await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("exited"), "{error}");
+
+        bind.send("session").unwrap();
+        assert_eq!(reader.await.unwrap(), Some("session"));
+    }
+
+    /// A spare discarded unused ends its loop.
+    #[tokio::test]
+    async fn a_discarded_spare_ends_its_reader() {
+        let (_client, _out, _agent, bind, reader) = parked();
+        drop(bind);
+        assert_eq!(reader.await.unwrap(), None);
+    }
 }

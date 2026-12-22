@@ -1,20 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botPicksStance, botStance, honoursMode, stanceFor } from "./permission";
-
-describe("botStance", () => {
-  it("holds a bot chat on Auto wherever the agent has one", () => {
-    for (const harness of ["claude_code", "codex", "fx", "grok"] as const) {
-      expect(botStance(harness, "bypassPermissions")).toBe("auto");
-      expect(botPicksStance(harness)).toBe(false);
-    }
-  });
-
-  it("falls back to the ordinary stance on an agent with no Auto", () => {
-    expect(botStance("pi", "plan")).toBe(stanceFor("pi", "plan"));
-    expect(botPicksStance("pi")).toBe(true);
-  });
-});
+import { honoursMode, stanceFor, taskStance } from "./permission";
 
 describe("honoursMode", () => {
   it("offers every stance where a harness takes every stance", () => {
@@ -67,6 +53,14 @@ describe("stanceFor", () => {
     for (const mode of ["plan", "manual", "auto", "bypassPermissions"] as const) {
       expect(stanceFor("pi", mode)).toBe("bypassPermissions");
     }
+  });
+
+  /// A pi task moved there from a `plan` one stays read-only; anything else is
+  /// `stanceFor`.
+  it("keeps plan on an existing pi task alone", () => {
+    expect(taskStance("pi", "plan")).toBe("plan");
+    expect(taskStance("pi", "auto")).toBe("bypassPermissions");
+    expect(taskStance("codex", "plan")).toBe("manual");
   });
 
   /// A session can arrive on a stance its harness never offered — a spawned one

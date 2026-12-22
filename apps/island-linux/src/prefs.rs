@@ -27,11 +27,12 @@ pub enum Key {
 }
 
 impl Key {
-    /// The key's name as a Linux keyboard prints it.
+    /// The key's name as a Linux or Windows keyboard prints it.
     pub fn label(self) -> &'static str {
         match self {
             Key::Control => "Ctrl",
             Key::Option => "Alt",
+            Key::Command if cfg!(windows) => "Win",
             Key::Command => "Super",
         }
     }
@@ -105,6 +106,17 @@ pub fn set(name: &str, value: impl serde::Serialize) {
     if let Err(err) = write() {
         eprintln!("island: could not save {name}: {err}");
     }
+}
+
+/// Labs, off until turned on in Dray's Settings, which writes `on` or `off`
+/// under the Mac's names: `hold`, `voice`, `bubbles`.
+pub fn lab(name: &str) -> bool {
+    get::<String>(name).as_deref() == Some("on")
+}
+
+/// The Phonon voice Settings picked, as its download names the file.
+pub fn phonon_voice() -> String {
+    get::<String>("phononVoice").filter(|v| !v.is_empty()).unwrap_or_else(|| "zoey".into())
 }
 
 pub fn set_placement(placement: Placement) {

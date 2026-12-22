@@ -72,6 +72,36 @@ pub enum Incoming {
 
 /// The write side of the connection, plus the map of what we are waiting on.
 ///
+/// Which member of the pi family is on the other end.
+///
+/// omp forked pi's RPC and kept most of it: the same commands, events and
+/// dialogs, with a few renamed or added. Where the two answer differently, the
+/// code asks this rather than growing a second copy of everything around the
+/// difference, and every pi path reads exactly as it did before omp joined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    Pi,
+    Omp,
+}
+
+impl Dialect {
+    /// The harness this dialect drives.
+    pub fn harness(self) -> crate::harness::Harness {
+        match self {
+            Dialect::Pi => crate::harness::Harness::Pi,
+            Dialect::Omp => crate::harness::Harness::Omp,
+        }
+    }
+
+    /// The CLI's name, for sentences and logs.
+    pub fn label(self) -> &'static str {
+        match self {
+            Dialect::Pi => "pi",
+            Dialect::Omp => "omp",
+        }
+    }
+}
+
 /// Cloneable because the read loop needs it: pi's one inbound request —
 /// `extension_ui_request` — has to be answered from where it is read, exactly
 /// as Claude's unanswerable `control_request` is, and pi blocks the tool call
@@ -105,16 +135,23 @@ pub struct PiClient {
     /// `stopping`'s reason: the mapper reads it and an in-place model switch
     /// writes it, and the client is what both hold.
     context_window: Arc<AtomicU64>,
+    dialect: Dialect,
 }
 
 impl PiClient {
     /// Takes the child's stdin and spawns the one task allowed to write to it.
     pub fn new(stdin: ChildStdin) -> Self {
-        Self::over(spawn_writer(stdin))
+        Self::with_dialect(stdin, Dialect::Pi)
     }
 
-    fn over(tx: mpsc::UnboundedSender<Outbound>) -> Self {
+    /// [`PiClient::new`] for a pi-family CLI speaking `dialect`.
+    pub fn with_dialect(stdin: ChildStdin, dialect: Dialect) -> Self {
+        Self::over(spawn_writer(stdin), dialect)
+    }
+
+    fn over(tx: mpsc::UnboundedSender<Outbound>, dialect: Dialect) -> Self {
         Self {
+            dialect,
             tx,
             next_id: Arc::new(AtomicU64::new(1)),
             closed: Arc::new(std::sync::Mutex::new(false)),
@@ -122,6 +159,11 @@ impl PiClient {
             pending: Pending::new(),
             context_window: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Which CLI this client talks to.
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     /// The shared context window; `0` until the handshake fills it.
@@ -137,7 +179,7 @@ impl PiClient {
     #[cfg(test)]
     pub fn detached() -> Self {
         let (tx, _rx) = mpsc::unbounded_channel();
-        Self::over(tx)
+        Self::over(tx, Dialect::Pi)
     }
 
     /// Opens the window in which extension dialogs are refused on sight.
@@ -207,7 +249,7 @@ impl PiClient {
         // pi names exactly what was wrong — `Model not found: nope/nope` —
         // which is why `models.rs` leaves pi's ids unvalidated and lets the
         // failure report them.
-        self.pending.wait(&id, rx, timeout, command, "pi").await
+        self.pending.wait(&id, rx, timeout, command, self.dialect.label()).await
     }
 
     /// Writes a line built by the caller.
@@ -221,12 +263,12 @@ impl PiClient {
         // Held across the queue write, so a `close` cannot land between the two.
         let closed = self.closed.lock().expect("pi stdin flag poisoned");
         if *closed {
-            bail!("pi's stdin is closed");
+            bail!("{}'s stdin is closed", self.dialect.label());
         }
 
         self.tx
             .send(Outbound::Line(line))
-            .context("pi's stdin writer has stopped")
+            .with_context(|| format!("{}'s stdin writer has stopped", self.dialect.label()))
     }
 
     /// Closes pi's stdin, which is how pi is asked to exit.
@@ -314,6 +356,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             pending: Pending::new(),
             context_window: Arc::new(AtomicU64::new(0)),
+            dialect: Dialect::Pi,
         }
     }
 
@@ -325,6 +368,7 @@ mod tests {
     /// pi — what is being pinned is that [`PiClient::close`] closes stdin, and
     /// a reader that ends on EOF is the only witness to that.
     #[tokio::test]
+    #[cfg(unix)]
     async fn close_ends_the_child_rather_than_leaving_it_running() {
         let mut child = tokio::process::Command::new("/bin/cat")
             .stdin(std::process::Stdio::piped())
@@ -493,6 +537,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             pending: Pending::new(),
             context_window: Arc::new(AtomicU64::new(0)),
+            dialect: Dialect::Pi,
         };
 
         client
@@ -520,6 +565,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             pending: Pending::new(),
             context_window: Arc::new(AtomicU64::new(0)),
+            dialect: Dialect::Pi,
         };
 
         client.send(&json!({"type": "before"})).expect("stdin is open");
@@ -552,6 +598,7 @@ mod tests {
             stopping: Arc::new(AtomicBool::new(false)),
             pending: Pending::new(),
             context_window: Arc::new(AtomicU64::new(0)),
+            dialect: Dialect::Pi,
         };
         let reader = client.clone();
 

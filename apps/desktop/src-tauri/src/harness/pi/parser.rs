@@ -42,10 +42,19 @@ pub enum PiEvent {
 
     /// Dray's turn opens. One per prompt, however many model calls it takes.
     AgentStart,
-    /// **Not** a turn boundary. pi may still retry after this, so a reader that
-    /// closes the turn here reopens it on the next attempt — which draws as the
-    /// session finishing and then starting again on its own.
-    AgentEnd,
+    /// **Not** a turn boundary on pi. pi may still retry after this, so a reader
+    /// that closes the turn here reopens it on the next attempt — which draws as
+    /// the session finishing and then starting again on its own.
+    ///
+    /// On omp it is the boundary, read off `yielded`: omp has no
+    /// `agent_settled`, and says on this line whether the agent handed the turn
+    /// back. Both flags are absent from pi's.
+    AgentEnd {
+        #[serde(default)]
+        is_terminal: Option<bool>,
+        #[serde(default)]
+        yielded: Option<bool>,
+    },
     /// Dray's turn closes. Landed in pi 0.80.6; on an older CLI it does not
     /// exist at all and a turn never ends. Nothing gates on that yet —
     /// `binpath::pi` says what will.
@@ -118,18 +127,28 @@ pub enum PiEvent {
         message: Option<String>,
         #[serde(default)]
         options: Option<Vec<Value>>,
+        /// omp: set on a tool-approval `select`, beside the call it gates.
+        #[serde(default)]
+        approval: Option<bool>,
+        #[serde(default)]
+        tool_call_id: Option<String>,
+        /// omp: the whole `<form>` of an `ask` tool call or `ui.formDialog`.
+        #[serde(default)]
+        html: Option<String>,
+        /// omp: the dialog a `cancel` takes back.
+        #[serde(default)]
+        target_id: Option<String>,
     },
 
     /// pi reporting a setting moved: its thinking level on Dray's own commands,
-    /// its model where an extension called `setModel` — Dray's own `set_model`
-    /// announces nothing.
+    /// its model where an extension called `setModel`, a typed `/model` or a
+    /// fallback moved it. pi's answer to Dray's own `set_model` announces
+    /// nothing; omp's announces this too.
     ///
-    /// Not read back into `Session`'s copy, deliberately, and that is the same
-    /// call Claude Code's `system/init` documents: reconciling app state *from*
-    /// a report quietly fails, because the app's own record is what the picker
-    /// draws and what a resume replays. The read loop re-reads the context
-    /// window on a model change; past that, modelled so the failure log stays
-    /// a list of real gaps.
+    /// It carries no model, so the read loop asks `get_state` for one and
+    /// records it on the index, which the composer and a resume both follow:
+    /// left alone, the picker named a model the child had left. The thinking
+    /// level is not read back, since only Dray's own commands move it.
     ModelChanged,
     ThinkingLevelChanged,
 
@@ -217,9 +236,110 @@ pub enum PiEvent {
         error: Option<String>,
     },
 
+    // omp's own lines. pi sends none of them, so each is read only on omp.
+
+    /// The first line omp writes, before it reads a command.
+    Ready,
+    /// A prompt's work ended. `agentInvoked: false` with no run opened is an
+    /// extension command that finished locally, the one case nothing else closes.
+    PromptResult {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default = "invoked")]
+        agent_invoked: bool,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        error: Option<Value>,
+    },
+    /// Nothing more can wake the agent. Later than the turn's end whenever a
+    /// background job runs, so it closes nothing: a dev server would hold the
+    /// turn open for good.
+    SessionSettled,
+    /// What a built-in slash command printed, `/model`'s answer and the like.
+    CommandOutput {
+        #[serde(default)]
+        text: String,
+    },
+    /// omp's compaction pair, split by who asked. Same shape as pi's at the
+    /// end, bar `skipped`, which closes the indicator having done nothing.
+    ManualCompactionStart,
+    ManualCompactionEnd {
+        #[serde(default)]
+        result: Option<CompactionResult>,
+        #[serde(default)]
+        aborted: bool,
+        #[serde(default)]
+        skipped: bool,
+    },
+    AutoCompactionStart,
+    AutoCompactionEnd {
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        result: Option<CompactionResult>,
+        #[serde(default)]
+        aborted: bool,
+        #[serde(default)]
+        skipped: bool,
+    },
+    /// A notice for the host: a session-persistence failure, or a model a
+    /// resume could not restore.
+    Notice {
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        message: Option<String>,
+    },
+    /// An event too large for the transport even chunked.
+    RpcFrameError,
+    /// Status lines with nothing for a transcript: the slash-command list, the
+    /// advisor, cache warming, rule injection, goals and the rest of omp's
+    /// side channels. Modelled so the failure log stays a list of real gaps.
+    AvailableCommandsUpdate,
+    AdvisorCostChanged,
+    AdvisorYielded,
+    AdvisorCatchupStart,
+    AdvisorCatchupEnd,
+    CacheWarmingStart,
+    CacheWarmingEnd,
+    RetryFallbackApplied,
+    RetryFallbackSucceeded,
+    ConfigWarningsChanged,
+    TtsrTriggered,
+    TodoReminder,
+    TodoAutoClear,
+    IrcMessage,
+    GoalUpdated,
+    ToolStreamUpdate,
+    SessionInfoUpdate,
+    ConfigUpdate,
+    /// omp's `task` subagents, sent once `set_subagent_subscription` asks:
+    /// one starting or ending, its running tally, and at level `events` each
+    /// of its own session events. Kept as JSON: [`crate::harness::omp::subagents`]
+    /// reads them field by field, so a changed field costs that field.
+    SubagentLifecycle {
+        #[serde(default)]
+        payload: Value,
+    },
+    SubagentProgress {
+        #[serde(default)]
+        payload: Value,
+    },
+    SubagentEvent {
+        #[serde(default)]
+        payload: Value,
+    },
+    BtwDelta,
+    BtwRecord,
+
     /// A line this build has never seen. Filed, and costs nothing else.
     #[serde(other)]
     Unknown,
+}
+
+fn invoked() -> bool {
+    true
 }
 
 /// What a compaction saved, where it got far enough to say.
@@ -343,10 +463,17 @@ pub enum AssistantEvent {
     /// Names the tool before any argument has arrived, which is what lets the
     /// header of a tool row be drawn from the stream while its body waits for
     /// the committed block.
+    ///
+    /// omp sends neither field on the frame itself, only the message so far
+    /// as `partial`, whose block at `contentIndex` names both.
     ToolcallStart {
         content_index: u32,
-        id: String,
-        tool_name: String,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        tool_name: Option<String>,
+        #[serde(default)]
+        partial: Option<serde_json::Value>,
     },
     /// The raw argument JSON, in fragments. On the captured provider this
     /// arrived as **one** frame carrying the whole object — so the streaming

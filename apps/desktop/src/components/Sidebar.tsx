@@ -1,16 +1,15 @@
-import { Cog6ToothIcon, SignalSlashIcon } from "@heroicons/react/16/solid";
+import { Cog6ToothIcon, FolderIcon, SignalSlashIcon, Square3Stack3DIcon } from "@heroicons/react/16/solid";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  MessageCirclePlus,
   Archive,
   ArchiveRestore,
   Check,
   CheckCheck,
   Circle,
   CircleDashed,
-  CircleDot,
   Ellipsis,
   GitBranchPlus,
+  Link2,
   Unlink,
   Pin,
   Plus,
@@ -18,13 +17,18 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import LineageRails from "@/components/LineageRails";
+import { SubtaskSpinner } from "@/components/SubtaskIcons";
+import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
-import BotAvatar from "@/components/BotAvatar";
-import { TypingDots } from "@/components/chat/BotTranscript";
-import { previewLine, type BotEntry } from "@/lib/bots";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
+import { setFaceFinish, useFaceFinish } from "@/lib/faceFinish";
+import { botAt, botBadge, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
 import PrStateIcon, { ChecksRunningIcon, prStateLabel } from "@/components/PrStateIcon";
 import UpdateRow from "@/components/UpdateRow";
+import { setRailSlot } from "@/components/RailPop";
+import { IssuesIcon, NewBotIcon, NewTaskIcon, PullsIcon } from "@/components/icons/SidebarIcons";
 import PanelLeftIcon from "@/components/icons/PanelLeftIcon";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,6 +49,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import ShortcutKeys, { DigitKeys } from "@/components/ShortcutKeys";
+import DotTrack from "@/components/DotTrack";
 import { HAS_SWIPE, useSwipe } from "@/lib/swipe";
 import { playSwipeTick } from "@/lib/tick";
 import { Kbd } from "@/components/ui/kbd";
@@ -54,17 +59,21 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { draftTitle, type Draft } from "@/hooks/useDrafts";
+import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import { burstConfetti } from "@/lib/confetti";
 import type { ManualCheck } from "@/hooks/useUpdater";
+import { useDragReorder } from "@/hooks/useDragReorder";
 import { startSessionDrag, type DropTarget } from "@/lib/dragSession";
 import { basename, isToday, relativeTime } from "@/lib/format";
 import { groupName, members, type SplitGroup } from "@/lib/groups";
 import { sessionBranch } from "@/lib/pr";
 import { checkoutsOf, groupProjects, keyOfPath, leadPath, soleServer } from "@/lib/projectGroups";
+import { NO_PROJECT_KEY, NO_PROJECT_LABEL } from "@/lib/scratch";
 import { offlineLine, projectLabel, serverName, shownOffline, useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath } from "@/lib/transport";
 import { useResizable } from "@/components/ResizeHandle";
 import { useJumpDigit } from "@/lib/digitChords";
+import type { ShortcutId } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import type {
   Bot,
@@ -87,8 +96,12 @@ type SidebarProps = {
   items: SessionIndexItem[];
   /// The Bots section: every bot with its ongoing chat, if it has one.
   bots?: BotEntry[];
+  /// The bot whose first chat the empty composer is aimed at: open, though it
+  /// has no chat session yet for `selectedSessionId` to name.
+  newBotId?: string;
   onOpenBot?: (bot: Bot) => void;
   onDeleteBot?: (bot: Bot) => void;
+  onEditBot?: (bot: Bot) => void;
   onNewBot?: () => void;
   // The live search query. Owned by the caller, because the list it narrows is
   // the caller's — the ⌘⇧↑/↓ walk reads the same array, and a query kept in here
@@ -112,6 +125,9 @@ type SidebarProps = {
   // status machine still reads these as `in_progress`, and it is right to —
   // the turn is open, it is only the agent that has stopped.
   askingSessions: Set<string>;
+  /// Each session's hidden subtasks, which have no row here, for the spinner
+  /// that says the session is waiting on one at work.
+  subtasks?: ReadonlyMap<string, Kids>;
   /// The pull request this session's branch is marked with — open, draft or
   /// merged — or nothing. A lookup rather than a field on the item, because
   /// pull requests are read per repo and the index knows nothing about them.
@@ -120,7 +136,6 @@ type SidebarProps = {
   collapsed: boolean;
   onSelect: (sessionId: string) => void;
   /// See `SessionRow`'s own.
-  onPrefetch?: (sessionId: string) => void;
   /// The split groups of the active space, drawn as runs of their own ahead
   /// of everything else. Each holds only sessions in `items`.
   groups: SplitGroup[];
@@ -138,6 +153,9 @@ type SidebarProps = {
   /// one. Read here rather than derived from the selection, which the page
   /// deliberately leaves alone.
   issuesOpen: boolean;
+  /// Opens the pull requests page, the issues page's way.
+  onOpenPulls: () => void;
+  pullsOpen: boolean;
   /// Saved tasks not yet started, scoped by the caller like `items`. Drawn in
   /// the drafts view alone, grouped under their projects.
   drafts: Draft[];
@@ -156,6 +174,9 @@ type SidebarProps = {
   onFork: (sessionId: string, worktree: boolean) => Promise<void>;
   onDelete: (sessionId: string) => Promise<void>;
   onDetach: (sessionId: string) => Promise<void>;
+  /// Hands a task to a bot on its own server (#1395): it leaves this list for
+  /// the bot's Tasks.
+  onAttach?: (sessionId: string, bot: Bot) => Promise<void>;
   /// Puts the unread mark back on a session the reader has already read, so it
   /// rejoins the Completed run.
   onMarkUnread: (sessionId: string) => void;
@@ -181,6 +202,10 @@ type SidebarProps = {
   projects: Project[];
   /// `null` is every project, whatever space it is filed under.
   space: string | null;
+  /// Every space there is, for the rail's own switcher: the titlebar's sits
+  /// over the sidebar's end, which the rail puts under the traffic lights.
+  spaces: string[];
+  onSpaceChange: (space: string | null) => void;
   // `null` is every project, and it is the entry the filter opens on.
   projectFilter: string | null;
   onProjectFilterChange: (path: string | null) => void;
@@ -192,11 +217,14 @@ type SidebarProps = {
   /// hidden once a session exists.
   onNewSessionInProject: (projectPath: string) => void;
   updateStatus: UpdateStatus | null;
-  // Any session mid-turn, not just the open one — installing relaunches the
+  // Any session mid-turn on this machine, not just the open one — installing relaunches the
   // whole app.
   updateBlocked: boolean;
   updateManual: ManualCheck;
   onInstallUpdate: () => void;
+  /// The rail draws Settings at its foot, since the titlebar gear sits over
+  /// the sidebar's end and the rail has no end clear of the traffic lights.
+  onOpenSettings: () => void;
 };
 
 /// One drawn row: the session, how deep it sits, and the flags its connector
@@ -764,10 +792,31 @@ export function isNested(item: SessionIndexItem, items: SessionIndexItem[]): boo
   );
 }
 
+/// A bot a row can be handed to, and its machine where that is not the row's.
+export type AttachTarget = { bot: Bot; where: string | null };
+
+/// The bots a row can be handed to: every bot with a chat to hang it under,
+/// which its server refuses without, on any server. A bot on another machine
+/// collects the task's reports from there, so the attach is refused where that
+/// machine cannot reach the row's, and says so. The row's own server's come
+/// first. None for a settled row or a bot's own chat; a bot's tasks never
+/// reach the sidebar.
+export function attachTargets(bots: readonly BotEntry[], item: SessionIndexItem): AttachTarget[] {
+  if (item.archived || botAt(bots.map((b) => b.bot), item.cwd)) return [];
+  const server = serverOfPath(item.cwd);
+  const targets = bots
+    .filter((b) => b.session)
+    .map((b) => {
+      const at = serverOfPath(b.bot.path);
+      return { bot: b.bot, where: at === server ? null : serverName(at) };
+    });
+  return [...targets.filter((t) => !t.where), ...targets.filter((t) => t.where)];
+}
+
 /// Sidebar toggle. Lives outside `Sidebar` because a collapsed sidebar renders
 /// nothing at all — the button has to survive its own pane disappearing, so the
 /// app header owns it and its y position never moves.
-export function SidebarToggle({ onToggle }: { onToggle: () => void }) {
+export function SidebarToggle({ onToggle, className }: { onToggle: () => void; className?: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -780,7 +829,7 @@ export function SidebarToggle({ onToggle }: { onToggle: () => void }) {
           aria-label="Toggle sidebar"
           // The chat tab's mark colour, open or shut: the pane itself says
           // which, and a strength flip read backwards on a sidebar kept open.
-          className="text-muted-foreground transition-colors hover:text-foreground"
+          className={cn("text-muted-foreground transition-colors hover:text-foreground", className)}
         >
           <PanelLeftIcon className="size-4.5" />
         </Button>
@@ -881,12 +930,14 @@ export function SpaceSwitcher({
   // Wraps: a click has no direction and no dot to slide, so a dead end at the
   // last space would just look broken. With nothing made yet there is only the
   // one place to go, and the dialog covers the strip once it opens.
+  const menu = useHoverMenu();
   const cycle = () => {
+    menu.clicked();
     if (offersNew) return onNew();
     onChange(entries[(activeIndex + 1) % entries.length]);
   };
 
-  return (
+  const face = (
     // No tooltip, unlike the two icon buttons beside it: this one draws its
     // answer in words, so one would only repeat the label. Unselectable because
     // the name is the target's face, not prose.
@@ -938,6 +989,45 @@ export function SpaceSwitcher({
       </div>
     </div>
   );
+
+  // Nothing to list before the first space, where the click is New space, nor
+  // while a few clicks reach every one.
+  if (offersNew || spaces.length < SPACE_MENU_FROM) return face;
+
+  // A click steps and resting opens the list, as the project filter does.
+  return (
+    <DropdownMenu {...menu.root}>
+      <DropdownMenuTrigger asChild {...menu.trigger}>
+        {face}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-52" {...menu.content}>
+        <SpaceList spaces={spaces} space={value} onChange={onChange} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/// The spaces as a picked-from list, All first, for both switchers' menus.
+function SpaceList({
+  spaces,
+  space,
+  onChange,
+}: {
+  spaces: string[];
+  space: string | null;
+  onChange: (space: string | null) => void;
+}) {
+  return (
+    // Radix radio values are strings, so All rides on the empty one, as in
+    // the project filter's list.
+    <DropdownMenuRadioGroup value={space ?? ""} onValueChange={(next) => onChange(next === "" ? null : next)}>
+      {spaceEntries(spaces).map((entry) => (
+        <DropdownMenuRadioItem key={entry ?? ""} value={entry ?? ""} className="text-ui">
+          <span className="truncate">{entry ?? "All Spaces"}</span>
+        </DropdownMenuRadioItem>
+      ))}
+    </DropdownMenuRadioGroup>
+  );
 }
 
 /// What the dev badge says for a given branch.
@@ -964,26 +1054,74 @@ function devBadgeLabel(branch: string | null): string {
 /// not beside the app's name, and the orange it wore made the corner's quietest
 /// fact its loudest. One line — a long branch truncates rather than pushing the
 /// row, with `title` restoring it.
+///
+/// Beside it, a dev build switch for the bot faces' finish, flat or gradient,
+/// so a look can be judged in the running app before anyone picks one.
 function DevBadge() {
+  const finish = useFaceFinish();
   return (
-    <div
-      title={__DEV_BRANCH__ ?? undefined}
-      className="shrink-0 truncate px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60"
-    >
-      {devBadgeLabel(__DEV_BRANCH__)}
+    <div data-rail-hide data-dev-badge className="flex shrink-0 items-center gap-2 px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60">
+      <span title={__DEV_BRANCH__ ?? undefined} className="min-w-0 truncate">
+        {devBadgeLabel(__DEV_BRANCH__)}
+      </span>
+      <button
+        type="button"
+        onClick={() => setFaceFinish(finish === "flat" ? "gradient" : "flat")}
+        className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
+      >
+        Faces: {finish}
+      </button>
     </div>
   );
 }
 
-/// The sidebar's floor, and the width the crew counts on it holding when it
-/// judges whether there is room to stand beside the chat.
+/// The sidebar's floor and its default, and the width the crew counts on it
+/// holding when it judges whether there is room to stand beside the chat.
+/// Narrower, the rows' timestamps and marks eat the titles beside them, so a
+/// drag under it goes to the rail instead.
 export const SIDEBAR_MIN = 240;
+/// The icon-only sidebar: the top buttons, the bots and the tasks as icons.
+export const SIDEBAR_RAIL = 56;
+
+/// Names a control in the icon rail, where its label is gone; held shut in the
+/// full sidebar. One shape either way, so folding the rail mid-click never
+/// remounts the button the press landed on.
+function RailTip({
+  on,
+  label,
+  keys,
+  children,
+}: {
+  on: boolean;
+  label: React.ReactNode;
+  keys?: ShortcutId[];
+  children: React.ReactElement;
+}) {
+  return (
+    <Tooltip open={on ? undefined : false}>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="right">
+        {label}
+        {keys && <ShortcutKeys ids={keys} />}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// The top strip's buttons, drawn as session rows: see the note where they
+/// render. `--rail` (0 full, 1 rail) moves the 16px icon from 6px in to centred
+/// in the rail's 40px button, a frame at a time with the edge. The filled icons
+/// sit at 80% beside a label and at full strength alone in the rail.
+const STRIP =
+  "w-full justify-start pr-[calc(6px-6px*var(--rail,0))] pl-[calc(6px+5px*var(--rail,0))] transition-[color,background-color] [&_svg:not([class*='size-'])]:size-4 [&_svg]:opacity-[calc(0.8+0.2*var(--rail,0))] text-ui text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/80 dark:hover:bg-sidebar-accent/50";
 
 export default function Sidebar({
   items,
   bots = [],
+  newBotId,
   onOpenBot,
   onDeleteBot,
+  onEditBot,
   onNewBot,
   search,
   onSearchChange,
@@ -992,17 +1130,19 @@ export default function Sidebar({
   statusBySession,
   unreadWorking,
   askingSessions,
+  subtasks,
   prFor,
   selectedSessionId,
   collapsed,
   onSelect,
-  onPrefetch,
   groups: splits,
   onDropSession,
   splitLearned,
   onNewSession,
   onOpenIssues,
   issuesOpen,
+  onOpenPulls,
+  pullsOpen,
   onSetFlags,
   onFork,
   onDelete,
@@ -1012,8 +1152,11 @@ export default function Sidebar({
   onToggleArchived,
   projects,
   space,
+  spaces,
+  onSpaceChange,
   projectFilter,
   onDetach,
+  onAttach,
   onProjectFilterChange,
   onStepProjectFilter,
   onNewSessionInProject,
@@ -1021,6 +1164,7 @@ export default function Sidebar({
   updateBlocked,
   updateManual,
   onInstallUpdate,
+  onOpenSettings,
   drafts,
   openDraftId,
   onOpenDraft,
@@ -1028,13 +1172,14 @@ export default function Sidebar({
   draftsShown,
   onToggleDrafts,
 }: SidebarProps) {
-  // `SIDEBAR_MIN` is `w-60`, the width this opened at before it could be dragged — and
-  // its floor as well as its default: narrower, the rows' timestamps and marks
-  // start eating the title they sit beside, so this only ever widens.
-  const { style, handle } = useResizable({
+  const { style, handle, width, snap } = useResizable({
     storageKey: "ade.sidebarWidth",
     initial: SIDEBAR_MIN,
     min: SIDEBAR_MIN,
+    rail: SIDEBAR_RAIL,
+    // The search field needs the full sidebar, so the rail opens out while it
+    // is up and folds back when it closes.
+    widen: searchOpen,
     edge: "right",
     label: "Resize the sidebar",
     // Dropped while collapsed, which is not an unmount: this component returns
@@ -1043,6 +1188,22 @@ export default function Sidebar({
     // on screen.
     pane: collapsed ? undefined : "sidebar",
   });
+  // The full sidebar stays drawn while it folds, clipped by the narrowing
+  // aside, and turns into the rail once it lands.
+  const iconOnly = width === SIDEBAR_RAIL && snap !== "toRail";
+  // How far toward the rail the drawn width is, 0 to 1. The strip's icons take
+  // their padding and size from it each frame, so they move in step with the
+  // edge rather than on a transition of their own.
+  const towardRail = Math.min(1, Math.max(0, (SIDEBAR_MIN - Number(style.width)) / (SIDEBAR_MIN - SIDEBAR_RAIL)));
+  // The rail's foot slides in after a fold, never on a launch already there.
+  const folded = useRef(false);
+  if (snap === "toRail" || snap === "fromRail") folded.current = snap === "toRail";
+  // A fold the search field's blur left waiting on the pointer's release.
+  const pendingFold = useRef<() => void>(undefined);
+  const cancelFold = () => {
+    if (pendingFold.current) window.removeEventListener("pointerup", pendingFold.current);
+    pendingFold.current = undefined;
+  };
 
   const closeSearch = () => {
     onSearchOpenChange(false);
@@ -1087,7 +1248,8 @@ export default function Sidebar({
   useLayoutEffect(() => {
     const el = listRef.current;
     if (el) setNoGutter(el.offsetWidth === el.clientWidth);
-  }, [collapsed]);
+  // The rail unmounts the list too, so coming off it measures again.
+  }, [collapsed, iconOnly]);
   // Reset on the press, not on the rows landing: the request moves first, so
   // the window is already at its first step by the time the settled rows
   // arrive, and the read's commit draws one step rather than wherever the
@@ -1153,7 +1315,9 @@ export default function Sidebar({
     const observer = new ResizeObserver(openMore);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [more, settledLimit]);
+  // `iconOnly` too: the rail unmounts the list, and the one drawn after it
+  // needs an observer of its own.
+  }, [more, settledLimit, iconOnly]);
 
   // Keys for a run's own break and heading. Rows are keyed by session id
   // alone, as siblings across every run, so these may change freely.
@@ -1190,7 +1354,7 @@ export default function Sidebar({
   const projectName = useMemo(() => {
     const named = new Map(projects.map((p) => [p.path, p.name]));
     return (path: string) =>
-      named.get(path) ?? basename(path);
+      path === NO_PROJECT_KEY ? NO_PROJECT_LABEL : (named.get(path) ?? basename(path));
   }, [projects]);
 
   // A filtered list that comes up empty is a different fact from an empty app,
@@ -1219,6 +1383,15 @@ export default function Sidebar({
           ? "Nothing settled yet."
           : "No tasks yet.";
 
+  // The filter is where project grouping went. With no project attached it has
+  // nothing to filter, so it goes — unless something it controls is still in
+  // force: a stored filter still narrows the list, and its toggles are the only
+  // way back from drafts or settled, `archivedShown` included since it lags the
+  // request until the read lands. The empty text goes with it, under the bots
+  // "No tasks yet." is a line about nothing.
+  const filterShown =
+    projects.length > 0 || projectFilter !== null || draftsShown || archivedRequested || archivedShown;
+
   const asideRef = useRef<HTMLElement>(null);
   // The step ticks for itself, in `App`, where the chords land too.
   useSwipe(asideRef, onStepProjectFilter);
@@ -1229,9 +1402,25 @@ export default function Sidebar({
 
   return (
     <aside
-      className="relative flex shrink-0 flex-col"
-      style={style}
+      className={cn(
+        "relative flex shrink-0 flex-col",
+        // While a rail snap springs, every child keeps the full width and the
+        // aside clips it, so rows slide under the edge instead of re-wrapping
+        // each frame. No edge mask: at rail width it covered the icons, which
+        // flashed back to full strength as the fold landed.
+        (snap === "toRail" || snap === "fromRail") &&
+          "overflow-hidden [&>:not([role=separator],[data-rail-foot],[data-rail-keep])]:w-60",
+        // What the rail drops fades before the narrowing edge could show it cut
+        // off behind the icons, and back in on the way out.
+        snap === "toRail" && "[&_[data-rail-hide]]:opacity-0 [&_[data-rail-hide]]:transition-opacity [&_[data-rail-hide]]:duration-100",
+        snap === "fromRail" && "[&_[data-rail-hide]]:animate-in [&_[data-rail-hide]]:fade-in [&_[data-rail-hide]]:duration-300",
+      )}
+      style={{ ...style, "--rail": towardRail } as React.CSSProperties}
       ref={asideRef}
+      // The rail holds no text field and no link, so WebKit's own menu there
+      // only ever offers Reload and Inspect. A row's menu has already taken
+      // the event by the time it bubbles here.
+      onContextMenu={iconOnly ? (e) => e.preventDefault() : undefined}
     >
       {handle}
       {/* All three buttons are drawn as session rows: `/80` text and `--sidebar-accent`
@@ -1243,127 +1432,181 @@ export default function Sidebar({
           brightened where a row's does not. The dark hover is named too, since
           `dark:hover:bg-muted/50` on the variant out-specifies an unprefixed
           `hover:` and `tailwind-merge` cannot fold the two together. */}
-      <div className="flex flex-col gap-px px-2 pt-3">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onNewSession}
-          className="w-full justify-start px-1.5 text-ui text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/80 dark:hover:bg-sidebar-accent/50"
-        >
-          <Plus />
-          New Task
-          <ShortcutKeys ids={["session.new"]} className="ml-auto" />
-        </Button>
+      {/* Kept to the aside's width through a snap, unlike the list below: its
+          icons and highlights track the moving edge rather than being cut off. */}
+      <div data-rail-keep className="flex flex-col gap-px px-2 pt-3">
+        <RailTip on={iconOnly} label="New Task" keys={["session.new"]}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onNewSession}
+            aria-label={iconOnly ? "New Task" : undefined}
+            className={STRIP}
+          >
+            <NewTaskIcon />
+            {!iconOnly && <>
+              <span data-rail-hide className="flex flex-1 items-center">
+                New Task
+                <ShortcutKeys ids={["session.new"]} className="ml-auto" />
+              </span>
+            </>}
+          </Button>
+        </RailTip>
 
         {/* Under New Task, because it is the other way a task starts — an
             issue is a task somebody already wrote down. Drawn whether or not a
             tracker is connected: the page's own empty state is where connecting
             is offered, and a row that only appears once you have found the
             settings page can only be found by people who did not need it. */}
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onOpenIssues}
-          data-active={issuesOpen || undefined}
-          className="w-full justify-start px-1.5 text-ui text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/80 dark:hover:bg-sidebar-accent/50 data-[active]:bg-sidebar-accent data-[active]:text-sidebar-accent-foreground"
-        >
-          <CircleDot />
-          Issues
-          <ShortcutKeys ids={["issues.open"]} className="ml-auto" />
-        </Button>
-
-        {/* The button *becomes* the field, on the same row at the same height:
-            the icon holds its place, the caret lands where the label was, and
-            nothing below it moves. Bare on purpose — a fill, a border or a
-            focus ring here would draw a second kind of control into a strip
-            that is otherwise plain buttons. The transparent border is what holds
-            that promise to the pixel: every button carries one, so the icon
-            would sit a pixel further out without it. */}
-        {searchOpen ? (
-          <div className="group flex h-7 w-full items-center gap-1 border border-transparent px-1.5 text-ui">
-            <Search className="size-3.5 shrink-0" />
-            <input
-              autoFocus
-              id={SEARCH_INPUT_ID}
-              type="text"
-              value={search}
-              placeholder="Search"
-              aria-label="Search tasks"
-              onChange={(e) => onSearchChange(e.target.value)}
-              // Escape is the way out, and it takes the query with it: leaving
-              // a filter behind an input that has closed would hide rows with
-              // nothing on screen saying why.
-              onKeyDown={(e) => {
-                if (e.key !== "Escape") return;
-                e.preventDefault();
-                closeSearch();
-              }}
-              // Only where there is nothing to lose. Clicking away from a query
-              // that is narrowing the list is not a request to drop it.
-              onBlur={() => {
-                if (!search) onSearchOpenChange(false);
-              }}
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-            />
-            {/* The slot keeps naming whichever key does something here, and
-                which one that is turns on focus alone: Escape reaches this
-                input and nothing else, where ⌘F is what brings focus back to a
-                field left holding a query. Esc is withheld over an empty field,
-                which is the one state neither key has anything to do in. CSS
-                rather than a `focused` state: the browser already knows. */}
-            {search && (
-              <Kbd className="hidden group-focus-within:inline-flex">Esc</Kbd>
-            )}
-            <ShortcutKeys ids={["search"]} className="group-focus-within:hidden" />
-          </div>
-        ) : (
+        <RailTip on={iconOnly} label="Issues" keys={["issues.open"]}>
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => onSearchOpenChange(true)}
-            className="w-full justify-start px-1.5 text-ui text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/80 dark:hover:bg-sidebar-accent/50"
+            onClick={onOpenIssues}
+            data-active={issuesOpen || undefined}
+            aria-label={iconOnly ? "Issues" : undefined}
+            className={cn(
+              STRIP,
+              "data-[active]:bg-sidebar-accent data-[active]:text-sidebar-accent-foreground",
+            )}
           >
-            <Search />
-            Search
-            <ShortcutKeys ids={["search"]} className="ml-auto" />
+            <IssuesIcon />
+            {!iconOnly && <>
+              <span data-rail-hide className="flex flex-1 items-center">
+                Issues
+                <ShortcutKeys ids={["issues.open"]} className="ml-auto" />
+              </span>
+            </>}
           </Button>
-        )}
+        </RailTip>
 
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onNewBot}
-          className="w-full justify-start px-1.5 text-ui text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/80 dark:hover:bg-sidebar-accent/50"
-        >
-          <MessageCirclePlus />
-          New bot
-        </Button>
+        {/* Under Issues: where the work those tasks became waits to land.
+            Drawn whether or not `gh` works, for the Issues row's reason — the
+            page's empty state is where the cure is offered. */}
+        <RailTip on={iconOnly} label="Pull requests" keys={["pulls.open"]}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onOpenPulls}
+            data-active={pullsOpen || undefined}
+            aria-label={iconOnly ? "Pull requests" : undefined}
+            className={cn(
+              STRIP,
+              "data-[active]:bg-sidebar-accent data-[active]:text-sidebar-accent-foreground",
+            )}
+          >
+            <PullsIcon />
+            {!iconOnly && <>
+              <span data-rail-hide className="flex flex-1 items-center">
+                Pull requests
+                <ShortcutKeys ids={["pulls.open"]} className="ml-auto" />
+              </span>
+            </>}
+          </Button>
+        </RailTip>
+
+        <RailTip on={iconOnly} label="New bot">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onNewBot}
+            aria-label={iconOnly ? "New bot" : undefined}
+            className={STRIP}
+          >
+            <NewBotIcon />
+            {!iconOnly && <span data-rail-hide>New bot</span>}
+          </Button>
+        </RailTip>
       </div>
 
       {/* Above the project filter: a bot belongs to no project, it hands work
           to any of them. No heading — the face on a row is what says it is a
           bot. New bot sits in the strip above, beside the other ways in. */}
-      {bots.length > 0 && <div className="mt-4 flex flex-col gap-px px-2">
-        {bots.map(({ bot, session, preview }) => {
-          const status = session ? (statusBySession[session.sessionId] ?? session.status) : "idle";
-          return <BotRow
-            key={bot.id}
-            bot={bot}
-            preview={preview}
-            sessionId={session?.sessionId}
-            modified={session?.modified}
-            status={status}
-            unread={status === "completed" || (!!session && unreadWorking.has(session.sessionId))}
-            asking={!!session && askingSessions.has(session.sessionId)}
-            active={!!session && session.sessionId === selectedSessionId}
-            onOpen={() => onOpenBot?.(bot)}
-            onDelete={() => onDeleteBot?.(bot)}
-          />;
-        })}
-      </div>}
+      {bots.length > 0 && <BotList
+        bots={bots}
+        statusBySession={statusBySession}
+        unreadWorking={unreadWorking}
+        askingSessions={askingSessions}
+        selectedSessionId={selectedSessionId}
+        newBotId={newBotId}
+        onOpenBot={onOpenBot}
+        onDeleteBot={onDeleteBot}
+        onEditBot={onEditBot}
+        iconOnly={iconOnly}
+      />}
 
-      {/* The filter is where project grouping went. */}
-      <div className="mt-4 flex items-start justify-between py-1 pr-2 pl-3">
+      {/* The rail draws the same runs as the list, one icon per row: no
+          headings and no lineage, the break between runs is the grouping. */}
+      {iconOnly ? <>
+        {filterShown && <div className="mt-4 flex justify-center px-2">
+          <ProjectFilter
+            iconOnly
+            projects={projects}
+            value={projectFilter}
+            onChange={onProjectFilterChange}
+          />
+        </div>}
+        {/* The list's own ref and scroll handler, so the settled window opens
+            as the rail scrolls just as it does in the list. */}
+        <div
+          ref={listRef}
+          onScroll={more ? openMore : undefined}
+          className="scrollbar-none flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pt-1 pb-3"
+        >
+          {runs.flatMap((group, index) => [
+            index > 0 && <div key={`gap ${groupKeys[index]}`} aria-hidden className="h-4 shrink-0" />,
+            ...(group.kind === "drafts"
+              ? group.drafts.map((draft) => (
+                  <RailTask
+                    key={draft.id}
+                    label={draftTitle(draft)}
+                    active={draft.id === openDraftId}
+                    onOpen={() => onOpenDraft(draft.id)}
+                    menu={(trigger) => <DraftMenu onDelete={() => onDeleteDraft(draft.id)}>{trigger}</DraftMenu>}
+                  />
+                ))
+              : group.rows.map(({ item, depth }) => {
+                  const status = statusBySession[item.sessionId] ?? item.status;
+                  const aside = !archivedShown && ((group.kind === "stage" && group.state === "aside") || item.aside);
+                  const gone = offline(item.cwd);
+                  return (
+                    <RailTask
+                      key={item.sessionId}
+                      sessionId={item.sessionId}
+                      label={item.title}
+                      // Its last status is all a dropped server left, so the
+                      // dot claims no work, as the row's orb does not.
+                      status={gone && status === "in_progress" ? "idle" : status}
+                      asking={askingSessions.has(item.sessionId)}
+                      active={item.sessionId === selectedSessionId}
+                      dim={aside ? "opacity-30" : ((archivedShown && !isToday(item.modified)) || gone) ? "opacity-50" : undefined}
+                      onOpen={() => void onSelect(item.sessionId)}
+                      menu={(trigger) => (
+                        <SessionMenu
+                          item={item}
+                          status={status}
+                          aside={aside}
+                          nested={isNested(item, items)}
+                          inheritsPin={group.kind === "pinned" && depth > 0 && !item.pinned}
+                          onSetFlags={onSetFlags}
+                          onFork={onFork}
+                          onDelete={onDelete}
+                          onDetach={onDetach}
+                          attachBots={onAttach && attachTargets(bots, item)}
+                          onAttach={onAttach}
+                          onMarkUnread={onMarkUnread}
+                          rail
+                        >
+                          {trigger}
+                        </SessionMenu>
+                      )}
+                    />
+                  );
+                })),
+          ])}
+        </div>
+      </> : <>
+      {filterShown && <div data-rail-hide className="mt-4 flex items-start justify-between py-1 pr-2 pl-3">
         <ProjectFilter
           projects={projects}
           value={projectFilter}
@@ -1371,6 +1614,20 @@ export default function Sidebar({
         />
 
         <div className="flex items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Search"
+            aria-pressed={searchOpen}
+            // Keeps the field's focus, or its blur would close an empty
+            // search and this click would open it straight back up.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => (searchOpen ? closeSearch() : onSearchOpenChange(true))}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <Search />
+          </Button>
+
           {/* Same bargain as settled beside it: the glyph names where the press
               goes, so it swaps to `Undo2` while the drafts are what is shown.
               A dashed circle, Linear's backlog shape in lucide's stroke: not yet on
@@ -1413,12 +1670,65 @@ export default function Sidebar({
             </TooltipContent>
           </Tooltip>
         </div>
-      </div>
+      </div>}
+
+      {/* Opened by the search button beside Drafts, or ⌘F. Bare on purpose: a
+          fill, a border or a focus ring would draw a second kind of control
+          over a pane that is otherwise one list. */}
+      {searchOpen && <div data-rail-hide className="px-2">
+        <div className="group flex h-7 w-full items-center gap-1 border border-transparent px-1.5 text-ui">
+          <input
+            autoFocus
+            id={SEARCH_INPUT_ID}
+            type="text"
+            value={search}
+            placeholder="Search"
+            aria-label="Search tasks"
+            onChange={(e) => onSearchChange(e.target.value)}
+            // Escape is the way out, and it takes the query with it: leaving
+            // a filter behind an input that has closed would hide rows with
+            // nothing on screen saying why.
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              closeSearch();
+            }}
+            // Only where there is nothing to lose. Clicking away from a query
+            // that is narrowing the list is not a request to drop it.
+            //
+            // Closing moves everything under a press that took the focus —
+            // the field's own row goes, and over the rail the sidebar folds —
+            // so the close waits for the release: the click then lands on
+            // what was pressed.
+            // Focus coming back takes it away, or a query typed after a Tab
+            // out would be closed over by the next click, still filtering.
+            onFocus={cancelFold}
+            onBlur={() => {
+              if (search) return;
+              cancelFold();
+              const fold = () => {
+                pendingFold.current = undefined;
+                onSearchOpenChange(false);
+              };
+              pendingFold.current = fold;
+              window.addEventListener("pointerup", fold, { once: true });
+            }}
+            className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+          />
+          {/* Esc only while focused and holding a query, the one state it does
+              something in. CSS rather than a `focused` state: the browser
+              already knows. */}
+          {search && (
+            <Kbd className="hidden group-focus-within:inline-flex">Esc</Kbd>
+          )}
+        </div>
+      </div>}
 
       {/* With classic scrollbars the reserved gutter is the right-hand spacing,
           and the rows balance the track's extra width with `pr-0.5`. Overlay
           scrollbars reserve none, so the list takes `pr-2` to match above. */}
       <div
+        data-rail-hide
         ref={listRef}
         className={cn(
           "scrollbar-overlay flex min-h-0 flex-1 flex-col gap-px overflow-y-auto pb-3 pl-2",
@@ -1430,7 +1740,8 @@ export default function Sidebar({
         onScroll={more ? openMore : undefined}
       >
         {runs.length === 0 ? (
-          <p className="px-2 py-6 text-ui text-muted-foreground">{emptyText}</p>
+          // A typed query still gets its answer: silence there reads as broken.
+          (filterShown || search.trim()) && <p className="px-2 py-6 text-ui text-muted-foreground">{emptyText}</p>
         ) : (
           runs.flatMap((group, index) => {
             // A project heading is drawn only where the list spans projects:
@@ -1501,6 +1812,7 @@ export default function Sidebar({
                     opens={opens}
                     status={statusBySession[item.sessionId] ?? item.status}
                     asking={askingSessions.has(item.sessionId)}
+                    kids={archivedShown ? undefined : subtasks?.get(item.sessionId)}
                     pr={prFor(item.projectPath, sessionBranch(item))}
                     active={item.sessionId === selectedSessionId}
                     // The settled list is a history, and the question asked of it is
@@ -1534,7 +1846,6 @@ export default function Sidebar({
                       group.kind === "pinned" && depth > 0 && !item.pinned
                     }
                     onSelect={onSelect}
-                    onPrefetch={onPrefetch}
                     onDragStart={
                       !archivedShown
                         ? (e) => startSessionDrag(e, item.sessionId, item.title, onDropSession)
@@ -1544,6 +1855,8 @@ export default function Sidebar({
                     onFork={onFork}
                     onDelete={onDelete}
                     onDetach={onDetach}
+                    attachBots={onAttach && attachTargets(bots, item)}
+                    onAttach={onAttach}
                     onMarkUnread={onMarkUnread}
                   />
                 )) : []),
@@ -1564,6 +1877,7 @@ export default function Sidebar({
           />
         )}
       </div>
+      </>}
 
       {/* Outside the scroll container, unlike the shortcut hint above it: that
           is a one-time tip that has earned its way off screen, and this is an
@@ -1573,11 +1887,32 @@ export default function Sidebar({
         blocked={updateBlocked}
         manual={updateManual}
         onInstall={onInstallUpdate}
+        iconOnly={iconOnly}
       />
 
       {/* Under the update row, and last in the column: both are standing
           information, and this is the half nobody is waiting on. */}
-      {import.meta.env.DEV && <DevBadge />}
+      {import.meta.env.DEV && !iconOnly && <DevBadge />}
+
+      {/* Kept through an unfold so it can slide back out, laid over the full
+          sidebar's foot rather than pushing it up. */}
+      {(iconOnly || snap === "fromRail") && (
+        <div
+          data-rail-foot
+          className={cn(
+            "flex shrink-0 flex-col items-center gap-0.5 pb-3",
+            folded.current && "animate-in duration-200 fade-in slide-in-from-bottom-3 motion-reduce:animate-none",
+            !iconOnly &&
+              "pointer-events-none absolute bottom-0 left-0 w-14 animate-out fill-mode-forwards duration-200 fade-out slide-out-to-bottom-3 motion-reduce:hidden",
+          )}
+        >
+          {/* The floating cards land here: pinned bottom-left they would
+              cover the chat, the rail being narrower than any of them. */}
+          <div ref={iconOnly ? setRailSlot : undefined} className="flex flex-col items-center gap-0.5 empty:hidden" />
+          {spaces.length > 0 && <RailSpaces spaces={spaces} space={space} onChange={onSpaceChange} />}
+          <SettingsButton onOpen={onOpenSettings} />
+        </div>
+      )}
     </aside>
   );
 }
@@ -1666,76 +2001,9 @@ export const HINT_KEYS = "[&_kbd]:bg-muted/40 [&_kbd]:text-muted-foreground/60";
 /// through a long list is a scrub rather than a pick, and the dots stop being
 /// countable.
 const PROJECT_MENU_FROM = 3;
-
-// Dot geometry, in px, kept here because the track's offset is computed from it
-// rather than measured: `size-1` plus `gap-1`.
-const DOT = 4;
-const DOT_GAP = 4;
-const DOT_PITCH = DOT + DOT_GAP;
-// Five slots. Odd, so there is a real middle for the active dot to sit in.
-const DOT_TRACK_W = DOT_PITCH * 5 - DOT_GAP;
-
-/// The map under a switcher's label: one dot per entry, **the active one always
-/// in the middle**, so the row slides under a fixed centre rather than a marker
-/// travelling along a fixed row. That is what keeps the indicator readable once
-/// there are more entries than dots that fit.
-///
-/// The track holds its width whatever the count, and the row always slides.
-/// Hugging the dots to centre the *group* while they fit was tried and is why
-/// this comment exists: with the group centred there is nothing left to move,
-/// so a switch became a colour change and the whole control stopped feeling
-/// like anything. The sliding row **is** the smoothness.
-///
-/// Shared by the two controls that scope the session list, since a reader
-/// meeting the same shape twice should not have to learn it twice.
-function DotTrack({
-  count,
-  activeIndex,
-  className,
-}: {
-  count: number;
-  activeIndex: number;
-  className?: string;
-}) {
-  // Reserved height, so revealing the track never shifts what is under it. One
-  // entry is the whole story already — a lone dot would offer a step that
-  // can't go anywhere.
-  return (
-    <div className="h-1.5">
-      {count > 1 && (
-        <div
-          className={cn("flex h-full items-center overflow-hidden", className)}
-          style={{
-            width: DOT_TRACK_W,
-            // Faded at both ends, so a dot leaving the track reads as sliding
-            // out rather than as being cut off.
-            maskImage:
-              "linear-gradient(to right, transparent, black 30%, black 70%, transparent)",
-          }}
-        >
-          <div
-            className="flex items-center transition-transform duration-200 ease-out"
-            style={{
-              gap: DOT_GAP,
-              // Puts the active dot's centre on the track's centre.
-              transform: `translateX(${DOT_TRACK_W / 2 - DOT / 2 - activeIndex * DOT_PITCH}px)`,
-            }}
-          >
-            {Array.from({ length: count }, (_, i) => (
-              <span
-                key={i}
-                className={cn(
-                  "size-1 shrink-0 rounded-full transition-colors",
-                  i === activeIndex ? "bg-foreground/80" : "bg-muted-foreground/30",
-                )}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+/// The spaces' own threshold, one higher: there are fewer of them, and
+/// stepping through three is still a pick.
+const SPACE_MENU_FROM = 4;
 
 /// A group heading, and where the group is a project, the button that starts a
 /// task in it. The plus only appears under the cursor: the row is a label first
@@ -1758,6 +2026,66 @@ function cutout(width: number, height: number, face = 40, gap = 2): string {
 const DOT_CUTOUT = cutout(10, 10, 32);
 const COUNT_CUTOUT = cutout(16, 16, 32);
 
+/// The bots, in the order the reader dragged them into.
+function BotList({
+  bots,
+  statusBySession,
+  unreadWorking,
+  askingSessions,
+  selectedSessionId,
+  newBotId,
+  onOpenBot,
+  onDeleteBot,
+  onEditBot,
+  iconOnly,
+}: {
+  bots: BotEntry[];
+  statusBySession: Record<string, SessionStatus>;
+  unreadWorking: ReadonlySet<string>;
+  askingSessions: ReadonlySet<string>;
+  selectedSessionId: string | null | undefined;
+  newBotId?: string | null;
+  onOpenBot?: (bot: Bot) => void;
+  onDeleteBot?: (bot: Bot) => void;
+  onEditBot?: (bot: Bot) => void;
+  iconOnly: boolean;
+}) {
+  const { list, shown, drag, start, offset } = useDragReorder(
+    bots,
+    (b) => b.bot.id,
+    (b, _delta, to) => moveBot(b.bot, to),
+    "y",
+    undefined,
+    true,
+  );
+  return (
+    <div ref={list} data-rail-keep className="mt-4 flex flex-col gap-px px-2">
+      {shown.map(({ bot, session, preview }, i) => {
+        const status = session ? (statusBySession[session.sessionId] ?? session.status) : "idle";
+        return <BotRow
+          key={bot.id}
+          bot={bot}
+          preview={preview}
+          sessionId={session?.sessionId}
+          modified={session?.modified}
+          status={status}
+          unread={status === "completed" || (!!session && unreadWorking.has(session.sessionId))}
+          asking={!!session && askingSessions.has(session.sessionId)}
+          active={(!!session && session.sessionId === selectedSessionId) || bot.id === newBotId}
+          onOpen={() => onOpenBot?.(bot)}
+          onDelete={() => onDeleteBot?.(bot)}
+          onEdit={() => onEditBot?.(bot)}
+          iconOnly={iconOnly}
+          onDragStart={(e) => start(e, i)}
+          transform={offset(i)}
+          held={drag?.from === i}
+          gliding={!!drag && drag.from !== i}
+        />;
+      })}
+    </div>
+  );
+}
+
 function BotRow({
   bot,
   preview,
@@ -1769,11 +2097,27 @@ function BotRow({
   active,
   onOpen,
   onDelete,
+  onEdit,
+  iconOnly = false,
+  onDragStart,
+  transform,
+  held = false,
+  gliding = false,
 }: {
   bot: Bot;
-  /// The chat's last reply and the replies since the reader last wrote.
+  /// The rail: the face alone, the name in a tooltip.
+  iconOnly?: boolean;
+  /// The list's reorder: a press dragged past the dead zone.
+  onDragStart?: (e: React.PointerEvent<HTMLElement>) => void;
+  transform?: string;
+  /// The row in hand, lifted over the rest.
+  held?: boolean;
+  /// A row sliding aside for the one in hand.
+  gliding?: boolean;
+  /// The chat's newest line — the reader's own, the bot's reaction, or its
+  /// reply — and the replies since the reader last wrote.
   preview?: BotPreview;
-  /// Its chat, for the jump digit; absent before the first message.
+  /// Its chat, for the jump digit and the hover read; absent before the first message.
   sessionId?: string;
   modified?: string;
   status: SessionStatus;
@@ -1783,32 +2127,53 @@ function BotRow({
   active: boolean;
   onOpen: () => void;
   onDelete: () => void;
+  onEdit: () => void;
 }) {
   const digit = useJumpDigit(sessionId ?? "");
-  const [hovered, setHovered] = useState(false);
-  const badge = asking ? "asking" : unread ? "unread" : null;
-  const mask = badge === "asking" ? DOT_CUTOUT : badge === "unread" ? COUNT_CUTOUT : undefined;
-  // Before its first chat, Dray Bot's welcome is what its chat opens on.
-  const last = preview?.text || (!sessionId && bot.welcome);
-  const glimpse = last && previewLine(last);
+  const badge = botBadge(asking, unread, preview?.replies);
+  const mask = !badge ? undefined : badge.kind === "count" ? COUNT_CUTOUT : DOT_CUTOUT;
+  // Before its first chat, Dray Bot's greeting is what its chat opens on.
+  // A server that words the line sends it plain: cleaning it again would eat
+  // the reader's own `*`. An older one sends the raw reply.
+  const last = preview?.text || (!sessionId && greetingOf(bot).at(-1));
+  const glimpse = last && (preview?.plain && preview.text ? last : previewLine(last));
   const offline = offlineLine(serverOfPath(bot.path));
+  const prefetch = useHoverPrefetch(offline ? null : sessionId);
 
   // StalledTasks' row layout, so a bot and its stalled tasks read alike.
+  // The tooltip's root sits outside the menu and its trigger inside, since
+  // `asChild` cannot pass a ref through a provider. Held shut off the rail.
   return (
+    <Tooltip open={iconOnly ? undefined : false}>
     <ContextMenu>
       <ContextMenuTrigger asChild>
+        <TooltipTrigger asChild>
         <button
           type="button"
           onClick={onOpen}
-          onPointerEnter={() => setHovered(true)}
-          onPointerLeave={() => setHovered(false)}
+          onPointerEnter={prefetch.onPointerEnter}
+          onPointerLeave={prefetch.onPointerLeave}
+          onPointerDown={(e) => {
+            prefetch.onPointerDown();
+            onDragStart?.(e);
+          }}
+          style={transform ? { transform } : undefined}
+          aria-label={iconOnly ? bot.name : undefined}
           className={cn(
-            "group relative flex w-full cursor-pointer items-center gap-2 rounded-md py-1 pr-[5px] pl-1 text-left",
+            // The drag hook holds back a left press's selection, not a right
+            // press's, which WebKit takes as "select this word".
+            "group relative flex w-full cursor-pointer touch-none items-center gap-2 rounded-md text-left select-none",
+            // One height both ways, so a snap never moves the rows under it.
+            "h-11", iconOnly ? "justify-center px-1" : "pr-[5px] pl-1",
             "transition-[color,background-color] focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none",
             active
               ? "bg-sidebar-accent text-sidebar-accent-foreground"
               : "text-sidebar-foreground/80 hover:bg-sidebar-accent/50",
             offline && "opacity-50",
+            // Only the rows making room glide; the one in hand tracks the pointer.
+            gliding && "transition-[color,background-color,transform] duration-150 ease-out",
+            // Filled while held, or it draws its text over the rows it passes.
+            held && "z-10 cursor-grabbing bg-sidebar-accent shadow-(--shadow-button) hover:bg-sidebar-accent",
           )}
         >
           <span className="relative shrink-0">
@@ -1820,28 +2185,39 @@ function BotRow({
                   : undefined
               }
             >
-              <BotAvatar seed={bot.id} avatar={bot.avatar} follow={hovered} className="block size-8 scale-[1.18]" />
+              <BotAvatar
+                seed={bot.id}
+                avatar={bot.avatar}
+                {...faceOf({ busy: status === "in_progress", asking, unread })}
+                className="block size-8"
+              />
             </span>
-            {badge === "asking" && (
+            {badge?.kind === "asking" && (
               <span
                 role="img"
                 aria-label="Waiting for you"
                 className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-accent-command"
               />
             )}
-            {badge === "unread" && (
+            {(badge?.kind === "count" || badge?.kind === "unread") && (
               <span
                 role="img"
-                aria-label={`${preview?.replies || 1} unread`}
+                aria-label={badge.kind === "count" ? `${badge.replies} unread` : "Unread"}
                 // One colour for every bot: in the face's own hue it read as part of the face.
                 // Dray theme: green in light; red in dark, deeper than its own red, which is too pale under white text.
-                className="absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full bg-foreground text-[10px] leading-none font-semibold text-background tabular-nums [[data-theme=default][data-mode=light]_&]:bg-accent-add [[data-theme=default][data-mode=dark]_&]:bg-[oklch(0.55_0.2_25)] [[data-theme=default]_&]:text-white"
+                className={cn(
+                  "absolute -right-0.5 -bottom-0.5 flex items-center justify-center rounded-full bg-foreground text-[10px] leading-none font-semibold text-background tabular-nums [[data-theme=default][data-mode=light]_&]:bg-accent-add [[data-theme=default][data-mode=dark]_&]:bg-[oklch(0.55_0.2_25)] [[data-theme=default]_&]:text-white",
+                  badge.kind === "count" ? "size-4" : "size-2.5",
+                )}
               >
-                {preview?.replies || ""}
+                {badge.kind === "count" && badge.replies}
               </span>
             )}
+            {iconOnly && digit && (
+              <Kbd className="absolute top-1/2 left-1/2 -translate-1/2">{digit}</Kbd>
+            )}
           </span>
-          <span className="flex min-w-0 flex-1 flex-col">
+          {!iconOnly && <span data-rail-hide className="flex min-w-0 flex-1 flex-col">
             <span className="relative flex items-baseline gap-2">
               <span
                 className={cn(
@@ -1869,23 +2245,120 @@ function BotRow({
                   taller than the time, and swapping them moved the whole row. */}
               {digit && <Kbd className="absolute top-1/2 right-0 -translate-y-1/2">{digit}</Kbd>}
             </span>
-            {/* A messenger's typing dots stand in for the last message while it works. */}
-            {status === "in_progress" && !asking ? (
-              <span className="flex h-[1lh] items-center text-ui">
-                <TypingDots small />
-              </span>
-            ) : (
-              glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>
-            )}
-          </span>
+            {/* The face's typing-dot eyes say it works; the line keeps its last message. */}
+            {glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>}
+          </span>}
         </button>
+        </TooltipTrigger>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-44">
+        <ContextMenuItem className="text-ui" onSelect={onEdit}>
+          Edit…
+        </ContextMenuItem>
         <ContextMenuItem className="text-ui text-destructive" onSelect={onDelete}>
           Delete bot…
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
+    <TooltipContent side="right">{bot.name}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// A filter's pick on the rail, where its name has no room: the first letter
+/// or digit knocked out of a filled square, a 16px glyph like the icons beside it.
+function Initial({ name }: { name: string }) {
+  return (
+    <span className="flex size-4 items-center justify-center rounded-[4px] bg-current">
+      <span className="text-[10px] leading-none font-semibold text-background">
+        {name.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase() ?? "?"}
+      </span>
+    </span>
+  );
+}
+
+/// A task on the rail: a status dot in a bot row's box, the title in the
+/// tooltip, and the full row's right-click menu through `menu`.
+function RailTask({
+  sessionId,
+  label,
+  status = "idle",
+  asking = false,
+  active,
+  dim,
+  onOpen,
+  menu,
+}: {
+  /// Wraps the dot in the row's menu, `SessionMenu` or `DraftMenu`. A render
+  /// prop because the menu's trigger has to sit inside the tooltip's root.
+  menu: (trigger: React.ReactElement) => React.ReactNode;
+  /// Absent on a draft, which has no transcript to warm or digit to answer.
+  sessionId?: string;
+  label: string;
+  status?: SessionStatus;
+  asking?: boolean;
+  active: boolean;
+  dim?: string;
+  onOpen: () => void;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  const prefetch = useHoverPrefetch(sessionId);
+  const digit = useJumpDigit(sessionId ?? "");
+  // An asking agent has stopped, so it keeps its yellow mark and no shimmer.
+  const working = status === "in_progress" && !asking;
+
+  return (
+    <Tooltip>
+      {menu(
+      <TooltipTrigger asChild>
+      <button
+        ref={ref}
+        type="button"
+        onClick={onOpen}
+        onPointerEnter={prefetch.onPointerEnter}
+        onPointerLeave={prefetch.onPointerLeave}
+        onPointerDown={prefetch.onPointerDown}
+        aria-label={label}
+        className={cn(
+          "group/task relative flex h-8 w-full shrink-0 cursor-pointer items-center justify-center rounded-md",
+          "transition-[color,background-color,opacity] focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none",
+          active
+            ? "bg-sidebar-accent text-sidebar-accent-foreground"
+            : cn(
+                "text-sidebar-foreground/80 hover:bg-sidebar-accent/50 data-[state=open]:bg-sidebar-accent/50",
+                dim && cn(dim, "hover:opacity-100 data-[state=open]:opacity-100"),
+              ),
+        )}
+      >
+        {/* One dot that is the status: the full row's yellow and green for
+            asking and unread, muted otherwise, and `shimmer-text`'s band
+            passing over it while working. */}
+        <span
+          role="img"
+          aria-label={asking ? "Waiting for you" : status === "completed" ? "Unread" : working ? "Working" : undefined}
+          className={cn(
+            "relative size-2 overflow-hidden rounded-full transition-colors",
+            asking
+              ? "bg-accent-command"
+              : status === "completed"
+                ? "bg-accent-add"
+                : working || !active
+                  ? "bg-muted-foreground/60 group-hover/task:bg-muted-foreground"
+                  : "bg-foreground/70",
+            digit && "invisible",
+          )}
+        >
+          {working && <span className="shimmer-mask absolute inset-0 bg-foreground" />}
+        </span>
+        {digit && <Kbd className="absolute top-1/2 left-1/2 -translate-1/2">{digit}</Kbd>}
+      </button>
+      </TooltipTrigger>,
+      )}
+      <TooltipContent side="right">{label}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -1944,6 +2417,153 @@ function HeadingRow({
   );
 }
 
+/// Hover-to-open for a filter's menu whose click does something else (steps to
+/// the next pick). Radix only opens on a press, and a pass-by must not open
+/// it, so both edges wait a beat. Spread `root` on the `DropdownMenu`,
+/// `trigger` on its trigger, `content` on its content; call `clicked` from the
+/// click.
+function useHoverMenu() {
+  const [open, setOpen] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // Somebody clicking through picks is not asking for the list, so a click
+  // holds hover-open off until the pointer leaves and comes back.
+  const clicked = useRef(false);
+  // A hover-opened list leaves focus where it was: taking it would pull the
+  // caret out of a draft the reader is mid-sentence in.
+  const byHover = useRef(false);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const hover = (next: boolean) => {
+    clearTimeout(timer.current);
+    if (next && clicked.current) return;
+    timer.current = setTimeout(() => {
+      if (next) byHover.current = true;
+      setOpen(next);
+    }, next ? 600 : 200);
+  };
+
+  return {
+    // Not modal: a modal menu locks pointer events on everything else, so
+    // leaving it could never close it.
+    root: {
+      open,
+      // Radix only opens it from the keyboard here, the press being ours.
+      onOpenChange: (next: boolean) => {
+        if (next) byHover.current = false;
+        setOpen(next);
+      },
+      modal: false,
+    },
+    trigger: {
+      onPointerEnter: () => hover(true),
+      onPointerLeave: () => {
+        clicked.current = false;
+        hover(false);
+      },
+      // Skips Radix's own toggle on press, so the click is the caller's alone.
+      onPointerDown: (e: React.PointerEvent) => e.preventDefault(),
+    },
+    content: {
+      // Focus handed back to the trigger on close opened its tooltip, which
+      // then sat there until the pointer left and came back.
+      onCloseAutoFocus: (e: Event) => e.preventDefault(),
+      // Untyped on purpose: Radix keeps `onOpenAutoFocus` off the public
+      // props but spreads it through to the focus scope all the same.
+      ...{ onOpenAutoFocus: (e: Event) => byHover.current && e.preventDefault() },
+      onPointerEnter: () => clearTimeout(timer.current),
+      onPointerLeave: () => hover(false),
+    },
+    clicked: () => {
+      clicked.current = true;
+      clearTimeout(timer.current);
+      setOpen(false);
+    },
+  };
+}
+
+/// Whether a filter's dots should be showing for a switch: true for a beat
+/// after `activeIndex` moves. The dots are the one thing on screen that says
+/// which entry of how many, which is exactly what a switch raises, and a chord
+/// or swipe moves the filter with the pointer nowhere near it. Skipped on
+/// mount, since arriving is not switching — and held as the index last flashed
+/// for rather than a "have we mounted" flag, or StrictMode replaying the mount
+/// effect over a ref that survives it reads the replay as a switch.
+function useFlash(activeIndex: number): boolean {
+  const [flashing, setFlashing] = useState(false);
+  const flashed = useRef(activeIndex);
+  useEffect(() => {
+    if (flashed.current === activeIndex) return;
+    flashed.current = activeIndex;
+    setFlashing(true);
+    const done = setTimeout(() => setFlashing(false), 1200);
+    return () => clearTimeout(done);
+  }, [activeIndex]);
+  return flashing;
+}
+
+/// The rail's space switcher: a click steps to the next space, as the
+/// titlebar's does, and resting on it opens the list, as the project filter's
+/// does. The space in force by its initial, the stack icon for All.
+function RailSpaces({
+  spaces,
+  space,
+  onChange,
+}: {
+  spaces: string[];
+  space: string | null;
+  onChange: (space: string | null) => void;
+}) {
+  const menu = useHoverMenu();
+  const label = space ?? "All Spaces";
+  const entries = spaceEntries(spaces);
+  const activeIndex = Math.max(0, entries.indexOf(space));
+  const flashing = useFlash(activeIndex);
+  const cycle = () => {
+    menu.clicked();
+    onChange(entries[(activeIndex + 1) % entries.length]);
+  };
+  // The rail project filter's band: the glyph over its dot track.
+  const band = (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={`Space: ${label}`}
+      onClick={cycle}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          cycle();
+        }
+      }}
+      className="group/spaces flex w-10 cursor-pointer flex-col items-center gap-1 rounded-md pt-2 pb-1 text-muted-foreground transition-colors select-none hover:bg-sidebar-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+    >
+      {space === null ? <Square3Stack3DIcon className="size-4" /> : <Initial name={space} />}
+      <DotTrack
+        count={entries.length}
+        activeIndex={activeIndex}
+        className={cn(
+          "transition-opacity duration-150 group-hover/spaces:opacity-100",
+          flashing ? "opacity-100" : "opacity-0",
+        )}
+      />
+    </div>
+  );
+
+  if (spaces.length < SPACE_MENU_FROM) return <RailTip on label={label}>{band}</RailTip>;
+
+  return (
+    <DropdownMenu {...menu.root}>
+      <RailTip on={!menu.root.open} label={label}>
+        <DropdownMenuTrigger asChild {...menu.trigger}>
+          {band}
+        </DropdownMenuTrigger>
+      </RailTip>
+      <DropdownMenuContent side="right" align="end" className="min-w-52" {...menu.content}>
+        <SpaceList spaces={spaces} space={space} onChange={onChange} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /// The project filter. The label names the current scope and the dots under it
 /// are the map: one per entry, **the active one always in the middle**, so the
 /// row slides under a fixed centre rather than a marker travelling along a fixed
@@ -1956,10 +2576,14 @@ function ProjectFilter({
   projects,
   value,
   onChange,
+  iconOnly = false,
 }: {
   projects: Project[];
   value: string | null;
   onChange: (path: string | null) => void;
+  /// The rail's form: a folder for All, the project's initial otherwise, its
+  /// name in the tooltip.
+  iconOnly?: boolean;
 }) {
   // "All" is an entry rather than a special case, so the tap, the dots and
   // the menu all walk one list and can't disagree about what's next.
@@ -2006,23 +2630,7 @@ function ProjectFilter({
     onChange(entries[next].path);
   };
 
-  // The dots are the one thing on screen that says which entry of how many,
-  // which is exactly what a switch raises — so a switch shows them for a beat
-  // whether or not the cursor is anywhere near. ⌘⌥←/→ moves this control with
-  // the pointer nowhere near it, and hover-only left that step invisible.
-  // Skipped on mount, since arriving is not switching — and held as the index
-  // last flashed for rather than as a "have we mounted" flag, or StrictMode
-  // replaying the mount effect over a ref that survives it reads the replay as
-  // a switch and flashes the dots on every open.
-  const [flashing, setFlashing] = useState(false);
-  const flashed = useRef(activeIndex);
-  useEffect(() => {
-    if (flashed.current === activeIndex) return;
-    flashed.current = activeIndex;
-    setFlashing(true);
-    const done = setTimeout(() => setFlashing(false), 1200);
-    return () => clearTimeout(done);
-  }, [activeIndex]);
+  const flashing = useFlash(activeIndex);
 
   // The band is the control, not the label: aiming at 20 characters of text
   // is what read as the tap working only sometimes. Nothing inside is a button
@@ -2049,7 +2657,13 @@ function ProjectFilter({
       // stray frame rather than as the label being focused. Unselectable
       // because the label is the target's face, not prose — a double-click
       // aimed at the band highlighting it is only ever an accident.
-      className="group/projects -my-1 flex min-w-0 flex-1 cursor-pointer flex-col items-start py-1 pl-1 select-none focus-visible:outline-none"
+      aria-label={iconOnly ? `Project: ${active.name}` : undefined}
+      className={cn(
+        "group/projects flex cursor-pointer flex-col select-none focus-visible:outline-none",
+        iconOnly
+          ? "w-full items-center rounded-md pt-2 pb-1 transition-colors hover:bg-sidebar-accent/50 focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+          : "-my-1 min-w-0 flex-1 items-start py-1 pl-1",
+      )}
     >
       {/* Hugs its own contents, so the dots stay centred under the label rather
           than under the band. */}
@@ -2057,7 +2671,13 @@ function ProjectFilter({
         {/* Lit from the band's hover rather than its own, so reaching anywhere
             on the strip says the strip is what answers. */}
         <span className="flex items-center gap-1 text-ui text-muted-foreground transition-colors group-hover/projects:text-foreground">
-          <span className="max-w-40 truncate">{active.name}</span>
+          {!iconOnly ? (
+            <span className="max-w-40 truncate">{active.name}</span>
+          ) : active.path === null ? (
+            <FolderIcon className="size-4" />
+          ) : (
+            <Initial name={active.name} />
+          )}
         </span>
 
         <DotTrack
@@ -2081,8 +2701,14 @@ function ProjectFilter({
   // the only thing a bare icon has to say for itself, where this control names
   // itself on its face. Passing over it on the way to the list below should not
   // put a chip on screen.
-  const withHint = (trigger: React.ReactNode) =>
-    entries.length < 2 ? (
+  const withHint = (trigger: React.ReactElement) =>
+    iconOnly ? (
+      // The name alone, the rail's face being an initial. Shut while the menu
+      // is open, which lists the same thing where the tip would sit.
+      <RailTip on={!menuOpen} label={active.name}>
+        {trigger}
+      </RailTip>
+    ) : entries.length < 2 ? (
       trigger
     ) : (
       <Tooltip delayDuration={400}>
@@ -2094,72 +2720,33 @@ function ProjectFilter({
       </Tooltip>
     );
 
-  // Hover-open state lives here rather than in the menu: Radix only opens on a
-  // press, and a pass-by must not open it, so both edges wait a beat.
-  const [menuOpen, setMenuOpen] = useState(false);
-  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  // Somebody clicking through projects is not asking for the list, so a click
-  // holds hover-open off until the pointer leaves and comes back.
-  const clicked = useRef(false);
-  // A hover-opened list leaves focus where it was: taking it would pull the
-  // caret out of a draft the reader is mid-sentence in.
-  const byHover = useRef(false);
-  useEffect(() => () => clearTimeout(hoverTimer.current), []);
-  const hover = (open: boolean) => {
-    clearTimeout(hoverTimer.current);
-    if (open && clicked.current) return;
-    hoverTimer.current = setTimeout(() => {
-      if (open) byHover.current = true;
-      setMenuOpen(open);
-    }, open ? 600 : 200);
-  };
+  const menu = useHoverMenu();
+  const menuOpen = menu.root.open;
 
   // Below the threshold there is no menu, and closing one does nothing.
   function tap() {
-    clicked.current = true;
-    clearTimeout(hoverTimer.current);
-    setMenuOpen(false);
+    menu.clicked();
     cycle();
   }
 
   if (!menuMode) return withHint(band);
 
+  const trigger = (
+    <DropdownMenuTrigger asChild {...menu.trigger}>
+      {band}
+    </DropdownMenuTrigger>
+  );
+
   // A tap steps, as below the threshold, and a hover opens the list; the
-  // keyboard still opens it through the trigger. Not modal: a modal menu locks
-  // pointer events on everything else, so leaving it could never close it.
+  // keyboard still opens it through the trigger.
   return (
-    <DropdownMenu
-      open={menuOpen}
-      onOpenChange={(open) => {
-        // Radix only opens it from the keyboard here, the press being ours.
-        if (open) byHover.current = false;
-        setMenuOpen(open);
-      }}
-      modal={false}
-    >
-      <DropdownMenuTrigger
-        asChild
-        onPointerEnter={() => hover(true)}
-        onPointerLeave={() => {
-          clicked.current = false;
-          hover(false);
-        }}
-        // Skips Radix's own toggle on press, so the click is the tap's alone.
-        onPointerDown={(e) => e.preventDefault()}
-      >
-        {band}
-      </DropdownMenuTrigger>
-      {/* Focus handed back to the band on close opened its tooltip, which then
-          sat there until the pointer left and came back. */}
+    <DropdownMenu {...menu.root}>
+      {iconOnly ? withHint(trigger) : trigger}
       <DropdownMenuContent
         align="start"
+        side={iconOnly ? "right" : undefined}
         className="min-w-52"
-        onCloseAutoFocus={(e) => e.preventDefault()}
-        // Untyped on purpose: Radix keeps `onOpenAutoFocus` off the public
-        // props but spreads it through to the focus scope all the same.
-        {...{ onOpenAutoFocus: (e: Event) => byHover.current && e.preventDefault() }}
-        onPointerEnter={() => clearTimeout(hoverTimer.current)}
-        onPointerLeave={() => hover(false)}
+        {...menu.content}
       >
         <DropdownMenuRadioGroup
           // Radix radio values are strings, so All rides on the empty one — no
@@ -2259,8 +2846,12 @@ export function RowMenu({
   onSetAside,
   onDelete,
   onDetach,
+  detachLabel = "Detach from parent",
+  attachBots,
+  onAttach,
   onMarkUnread,
   onSettle,
+  onUnsettle,
   pin,
   children,
 }: {
@@ -2276,13 +2867,21 @@ export function RowMenu({
   /// a disabled item on every row in the list would be noise rather than a
   /// promise of something coming.
   onDetach?: () => void;
+  /// What the parent is called, where "parent" undersells it: a bot.
+  detachLabel?: string;
+  /// The bots this row can be handed to. Absent or empty draws no item: a
+  /// bot's own chat or task, or no bot with a chat.
+  attachBots?: AttachTarget[];
+  onAttach?: (bot: Bot) => void;
   /// Absent where the mark would say nothing: a settled session is a history
   /// row with no Completed run to rejoin, and one already unread or mid-turn
   /// has nothing to take back.
   onMarkUnread?: () => void;
-  /// Absent where the row draws Settle itself, as every sidebar row does.
+  /// Absent where the row draws Settle itself, as every full sidebar row does.
   onSettle?: () => void;
-  pin?: { pinned: boolean; toggle: () => void };
+  /// Settle's reverse, absent for the same reason.
+  onUnsettle?: () => void;
+  pin?:{ pinned: boolean; toggle: () => void };
   /// Whether the row reads as set aside, and so which way the item turns.
   /// Absent where the item would move nothing.
   aside?: boolean;
@@ -2321,7 +2920,9 @@ export function RowMenu({
           the two elements the key lands on.
       */}
       <ContextMenuContent
-        className="w-40"
+        // Wider where one bot is named on its item, so the name has room; still
+        // fixed per row, which is what the width is for.
+        className={onAttach && attachBots?.length === 1 ? (attachBots[0].where ? "w-64" : "w-56") : "w-40"}
         onKeyDown={(e) => {
           if (!forkOpen) return;
           const picked = forkRefs.current[Number(e.key) - 1];
@@ -2418,11 +3019,43 @@ export function RowMenu({
               </ContextMenuItem>
             )}
 
+            {onUnsettle && (
+              <ContextMenuItem className="text-ui" onSelect={onUnsettle}>
+                <Undo2 />
+                Unsettle
+              </ContextMenuItem>
+            )}
+
             {onDetach && (
               <ContextMenuItem className="text-ui" onSelect={onDetach}>
                 <Unlink />
-                Detach from parent
+                {detachLabel}
               </ContextMenuItem>
+            )}
+
+            {/* One bot is a pick already made, so it is named on the item itself. */}
+            {onAttach && attachBots?.length === 1 && (
+              <ContextMenuItem className="text-ui" onSelect={() => onAttach(attachBots[0].bot)}>
+                <Link2 />
+                <span className="shrink-0">Attach to</span>
+                <AttachBotName target={attachBots[0]} />
+              </ContextMenuItem>
+            )}
+
+            {onAttach && attachBots && attachBots.length > 1 && (
+              <ContextMenuSub>
+                <ContextMenuSubTrigger className="text-ui">
+                  <Link2 />
+                  Attach to bot
+                </ContextMenuSubTrigger>
+                <ContextMenuSubContent className="max-w-64">
+                  {attachBots.map((target) => (
+                    <ContextMenuItem key={target.bot.id} className="text-ui" onSelect={() => onAttach(target.bot)}>
+                      <AttachBotName target={target} />
+                    </ContextMenuItem>
+                  ))}
+                </ContextMenuSubContent>
+              </ContextMenuSub>
             )}
 
             {/* `preventDefault` holds the menu open — an item select closes it by
@@ -2445,16 +3078,24 @@ export function RowMenu({
   );
 }
 
+/// A bot in the Attach menu: its face and name, and its machine after them
+/// where that is not the row's, so two bots of one name tell apart.
+function AttachBotName({ target: { bot, where } }: { target: AttachTarget }) {
+  return (
+    <>
+      <BotAvatar seed={bot.id} avatar={bot.avatar} still className="size-4 shrink-0" />
+      <span className="truncate">{bot.name}</span>
+      {where && <span className="ml-auto shrink-0 pl-2 text-muted-foreground">{where}</span>}
+    </>
+  );
+}
+
 /// Connector geometry, in px from the row's left edge. `RAIL_X` sits just
 /// inside the unread rail's own 8px slot, `STEP` is one level of nesting, and
 /// `ELBOW` is how far the horizontal reaches before the title starts.
 const RAIL_X = 12;
 const STEP = 12;
 const ELBOW = 10;
-
-/// How long the pointer rests on a row before its transcript is read ahead of
-/// the click. Long enough that sweeping down the list reads nothing.
-const PREFETCH_HOVER_MS = 100;
 
 /// A saved task, drawn as a session row with its created time. No mark says
 /// "draft": the drafts view is the only place one is drawn. No rail and no
@@ -2471,15 +3112,13 @@ function DraftRow({
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
-  const [confirming, setConfirming] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
   return (
-    <ContextMenu onOpenChange={(open) => open && setConfirming(false)}>
-      <ContextMenuTrigger asChild>
+    <DraftMenu onDelete={() => onDelete(draft.id)}>
       <div
         ref={ref}
         role="button"
@@ -2505,7 +3144,17 @@ function DraftRow({
           {relativeTime(draft.created)}
         </span>
       </div>
-      </ContextMenuTrigger>
+    </DraftMenu>
+  );
+}
+
+/// A draft's right-click menu: Delete, asking first. Shared by the drafts
+/// view's row and the rail's dot.
+function DraftMenu({ onDelete, children }: { onDelete: () => void; children: React.ReactNode }) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <ContextMenu onOpenChange={(open) => open && setConfirming(false)}>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent className="w-40">
         {confirming ? (
           <>
@@ -2514,7 +3163,7 @@ function DraftRow({
               <ContextMenuItem className="flex-1 justify-center text-ui">Cancel</ContextMenuItem>
               <ContextMenuItem
                 variant="destructive"
-                onSelect={() => onDelete(draft.id)}
+                onSelect={onDelete}
                 className="flex-1 justify-center bg-destructive/10 text-ui"
               >
                 Delete
@@ -2539,106 +3188,51 @@ function DraftRow({
   );
 }
 
-function SessionRow({
+/// A session's right-click menu, worked out from the row's own state. One
+/// place for the full row and the rail's dot, so the two can never offer
+/// different verbs on the same session.
+function SessionMenu({
   item,
-  depth,
-  guides,
-  opens,
   status,
-  asking,
-  pr,
-  active,
-  faded = false,
-  offline = null,
-  aside = false,
-  marksLive = true,
-  onSelect,
-  onPrefetch,
-  onDragStart,
-  nested = false,
-  inheritsPin = false,
+  aside,
+  nested,
+  inheritsPin,
   onSetFlags,
   onFork,
   onDelete,
   onDetach,
+  attachBots,
+  onAttach,
   onMarkUnread,
-}: {
-  item: SessionIndexItem;
-  /// Levels below the top; 0 draws no connector at all. See [`sessionRows`] —
-  /// these three come out of the same walk that ordered the list.
-  depth: number;
-  guides: boolean[];
-  opens: boolean;
-  status: SessionStatus;
-  asking: boolean;
-  /// The pull request this row is marked with, already narrowed to one where
-  /// the branch carries several. Undefined covers both "no PR" and "we couldn't
-  /// ask" — the mark is decoration, so the two read the same.
-  pr?: PrMark;
-  active: boolean;
-  faded?: boolean;
-  /// Its server is not connected, said as the mark's tooltip. The row is what
-  /// the server last answered, so nothing on it is live.
-  offline?: string | null;
-  /// Drawn in its project's set-aside run, or flagged aside itself. Faded
-  /// further than `faded`, since the reader asked for it out of the way.
-  aside?: boolean;
-  /// Something is still refreshing this row's mark. False in the archived view,
-  /// which asks for no repos — see the call site.
-  marksLive?: boolean;
-  onSelect: (sessionId: string) => void;
-  /// Warms the row's transcript once the pointer has rested on it, so the click
-  /// finds it loaded. Loads without selecting.
-  onPrefetch?: (sessionId: string) => void;
-  /// Wires the row for dragging onto the transcript column. See `startSessionDrag`.
-  onDragStart?: (e: React.PointerEvent<HTMLDivElement>) => void;
-  /// This row has a parent in the same list, so 'Detach from parent' is a real
-  /// offer. Kept apart from `depth` only because a cyclic index draws a row at
-  /// the top level that still has a link worth cutting.
-  nested?: boolean;
-  /// This row is in the Pinned group through an ancestor *and* carries no pin
-  /// of its own. Pinning it would then decide nothing on screen — the row stays
-  /// where it is either way — so the action is dropped rather than left
-  /// offering a verb that moves nothing and leaves a flag behind. A row holding
-  /// its own pin keeps the action whatever its ancestor does: that flag is the
-  /// one thing there the reader can still be surprised by later.
-  inheritsPin?: boolean;
-  onSetFlags: (
-    sessionId: string,
-    flags: { archived?: boolean; pinned?: boolean; aside?: boolean },
-  ) => Promise<void>;
-  onFork: (sessionId: string, worktree: boolean) => Promise<void>;
-  onDelete: (sessionId: string) => Promise<void>;
-  onDetach: (sessionId: string) => Promise<void>;
-  onMarkUnread: (sessionId: string) => void;
+  rail = false,
+  children,
+}: Pick<
+  React.ComponentProps<typeof SessionRow>,
+  | "item"
+  | "status"
+  | "aside"
+  | "nested"
+  | "inheritsPin"
+  | "onSetFlags"
+  | "onFork"
+  | "onDelete"
+  | "onDetach"
+  | "attachBots"
+  | "onAttach"
+  | "onMarkUnread"
+> & {
+  /// The rail's dot, which has no room for the row's own Settle button.
+  rail?: boolean;
+  children: React.ReactNode;
 }) {
-  // The keyboard shortcut can walk the selection past the fold, and `nearest`
-  // means a row selected by click — already in view — doesn't scroll at all.
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (active) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [active]);
-
-  const hover = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(hover.current), []);
-
-  // The rail this row elbows onto is its parent's, one step to the left of the
-  // one it opens for its own children.
-  const ownRail = RAIL_X + (depth - 1) * STEP;
-  const parentCarriesOn = guides[depth - 1] ?? false;
-  // The trailing slot is drawing a spinner or an orb rather than a timestamp.
-  // An offline row's mark stays under the cursor like the orb does, since its
-  // tooltip is the only place the reason is said.
-  const live = !!offline || (marksLive && pr?.checksState === "RUNNING") || status === "in_progress";
-  // While the jump modifier is held, this row's digit takes the slot.
-  const digit = useJumpDigit(item.sessionId);
-
   return (
     <RowMenu
       onFork={(worktree) => void onFork(item.sessionId, worktree)}
       forkDisabled={status === "in_progress"}
       onDelete={() => void onDelete(item.sessionId)}
       onDetach={nested ? () => void onDetach(item.sessionId) : undefined}
+      attachBots={attachBots}
+      onAttach={onAttach && ((bot) => void onAttach(item.sessionId, bot))}
       // Never on a settled row, whose list draws no aside run.
       aside={item.archived ? undefined : aside}
       onSetAside={(v) =>
@@ -2662,6 +3256,13 @@ function SessionRow({
           ? () => onMarkUnread(item.sessionId)
           : undefined
       }
+      // Never mid-turn, for the reason the row's own button is hidden then.
+      onSettle={
+        rail && !item.archived && status !== "in_progress"
+          ? () => void onSetFlags(item.sessionId, { archived: true })
+          : undefined
+      }
+      onUnsettle={rail && item.archived ? () => void onSetFlags(item.sessionId, { archived: false }) : undefined}
       // Absent on a row that follows a pinned ancestor: it sits in Pinned
       // whichever way its own flag reads, so the verb would move nothing and
       // leave a flag behind. Absent on a settled row too, where the list draws
@@ -2679,6 +3280,123 @@ function SessionRow({
             }
       }
     >
+      {children}
+    </RowMenu>
+  );
+}
+
+function SessionRow({
+  item,
+  depth,
+  guides,
+  opens,
+  status,
+  asking,
+  kids,
+  pr,
+  active,
+  faded = false,
+  offline = null,
+  aside = false,
+  marksLive = true,
+  onSelect,
+  onDragStart,
+  nested = false,
+  inheritsPin = false,
+  onSetFlags,
+  onFork,
+  onDelete,
+  onDetach,
+  attachBots,
+  onAttach,
+  onMarkUnread,
+}: {
+  item: SessionIndexItem;
+  /// Levels below the top; 0 draws no connector at all. See [`sessionRows`] —
+  /// these three come out of the same walk that ordered the list.
+  depth: number;
+  guides: boolean[];
+  opens: boolean;
+  status: SessionStatus;
+  asking: boolean;
+  /// Its hidden subtasks, drawn as a spinner while any works.
+  kids?: Kids;
+  /// The pull request this row is marked with, already narrowed to one where
+  /// the branch carries several. Undefined covers both "no PR" and "we couldn't
+  /// ask" — the mark is decoration, so the two read the same.
+  pr?: PrMark;
+  active: boolean;
+  faded?: boolean;
+  /// Its server is not connected, said as the mark's tooltip. The row is what
+  /// the server last answered, so nothing on it is live.
+  offline?: string | null;
+  /// Drawn in its project's set-aside run, or flagged aside itself. Faded
+  /// further than `faded`, since the reader asked for it out of the way.
+  aside?: boolean;
+  /// Something is still refreshing this row's mark. False in the archived view,
+  /// which asks for no repos — see the call site.
+  marksLive?: boolean;
+  onSelect: (sessionId: string) => void;
+  /// Warms the row's transcript once the pointer has rested on it, so the click
+  /// finds it loaded. Loads without selecting.
+  /// Wires the row for dragging onto the transcript column. See `startSessionDrag`.
+  onDragStart?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  /// This row has a parent in the same list, so 'Detach from parent' is a real
+  /// offer. Kept apart from `depth` only because a cyclic index draws a row at
+  /// the top level that still has a link worth cutting.
+  nested?: boolean;
+  /// This row is in the Pinned group through an ancestor *and* carries no pin
+  /// of its own. Pinning it would then decide nothing on screen — the row stays
+  /// where it is either way — so the action is dropped rather than left
+  /// offering a verb that moves nothing and leaves a flag behind. A row holding
+  /// its own pin keeps the action whatever its ancestor does: that flag is the
+  /// one thing there the reader can still be surprised by later.
+  inheritsPin?: boolean;
+  onSetFlags: (
+    sessionId: string,
+    flags: { archived?: boolean; pinned?: boolean; aside?: boolean },
+  ) => Promise<void>;
+  onFork: (sessionId: string, worktree: boolean) => Promise<void>;
+  onDelete: (sessionId: string) => Promise<void>;
+  onDetach: (sessionId: string) => Promise<void>;
+  attachBots?: AttachTarget[];
+  onAttach?: (sessionId: string, bot: Bot) => Promise<void>;
+  onMarkUnread: (sessionId: string) => void;
+}) {
+  // The keyboard shortcut can walk the selection past the fold, and `nearest`
+  // means a row selected by click — already in view — doesn't scroll at all.
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
+  const prefetch = useHoverPrefetch(item.sessionId);
+
+  // The rail this row elbows onto is its parent's, one step to the left of the
+  // one it opens for its own children.
+  const ownRail = RAIL_X + (depth - 1) * STEP;
+  // The trailing slot is drawing a spinner or an orb rather than a timestamp.
+  // An offline row's mark stays under the cursor like the orb does, since its
+  // tooltip is the only place the reason is said.
+  const live = !!offline || (marksLive && pr?.checksState === "RUNNING") || status === "in_progress";
+  // While the jump modifier is held, this row's digit takes the slot.
+  const digit = useJumpDigit(item.sessionId);
+
+  return (
+    <SessionMenu
+      item={item}
+      status={status}
+      aside={aside}
+      nested={nested}
+      inheritsPin={inheritsPin}
+      onSetFlags={onSetFlags}
+      onFork={onFork}
+      onDelete={onDelete}
+      onDetach={onDetach}
+      attachBots={attachBots}
+      onAttach={onAttach}
+      onMarkUnread={onMarkUnread}
+    >
       {/* A button can't nest a button, so the row is a div with a click handler
           and the pin/settle controls are the only real buttons inside it. */}
       <div
@@ -2686,12 +3404,12 @@ function SessionRow({
         role="button"
         tabIndex={0}
         onClick={() => void onSelect(item.sessionId)}
-        onPointerEnter={() => {
-          clearTimeout(hover.current);
-          hover.current = setTimeout(() => onPrefetch?.(item.sessionId), PREFETCH_HOVER_MS);
+        onPointerEnter={prefetch.onPointerEnter}
+        onPointerLeave={prefetch.onPointerLeave}
+        onPointerDown={(e) => {
+          prefetch.onPointerDown();
+          onDragStart?.(e);
         }}
-        onPointerLeave={() => clearTimeout(hover.current)}
-        onPointerDown={onDragStart}
         onKeyDown={(e) => {
           // Keys bubbling up from the hover buttons are theirs: taking Enter
           // here would cancel the button's own click and select the row.
@@ -2764,63 +3482,7 @@ function SessionRow({
           )}
         </span>
 
-        {/* The lineage, drawn as rails: this row elbows onto its parent's, and
-            an ancestor's carries straight through to the last row of its
-            subtree. Aria-hidden and never a target — it is a picture of the
-            list's own shape, and a screen reader reads the rows in the order
-            they are drawn anyway.
-
-            Every piece sits on its own pixel and no two overlap.
-            `--sidebar-border` is white at 8%, so two segments sharing a column
-            stack to ~15% and read as a bright patch halfway down the rail. */}
-
-        {/* One pass-through per ancestor above this row's own parent whose line
-            is still open, each on its own column. */}
-        {guides.slice(0, -1).map(
-          (open, level) =>
-            open && (
-              <span
-                key={level}
-                aria-hidden
-                className="pointer-events-none absolute top-0 -bottom-px w-px bg-sidebar-border"
-                style={{ left: RAIL_X + level * STEP }}
-              />
-            ),
-        )}
-
-        {depth > 0 && (
-          <>
-            {/* Stops at the elbow unless the parent's rail carries on below —
-                never a full-height line with the corner drawn over half of it.
-                Rows sit in a `gap-px` column, so a piece that carries on has to
-                reach 1px past its own bottom edge or the rail reads dashed. */}
-            <span
-              aria-hidden
-              className="pointer-events-none absolute top-0 w-px bg-sidebar-border"
-              style={{
-                left: ownRail,
-                height: parentCarriesOn ? "calc(100% + 1px)" : "50%",
-              }}
-            />
-            {/* Square corner, started one pixel clear of the vertical's own
-                column. */}
-            <span
-              aria-hidden
-              className="pointer-events-none absolute h-px bg-sidebar-border"
-              style={{ left: ownRail + 1, top: "50%", width: ELBOW - 5 }}
-            />
-          </>
-        )}
-
-        {/* The rail this row opens for the rows under it, from its own centre
-            down. Without it a parent's line would start a row late. */}
-        {opens && (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute -bottom-px w-px bg-sidebar-border"
-            style={{ left: RAIL_X + depth * STEP, top: "50%" }}
-          />
-        )}
+        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} on="frame" />
 
         {/* A fixed slot rather than padding, so every row at a level starts its
             title on the same column whatever else the row is carrying. */}
@@ -2862,6 +3524,10 @@ function SessionRow({
             <PrStateIcon pr={pr} strokeWidth={1.5} />
           </span>
         )}
+
+        {/* Its hidden subtasks at work, beside the PR's mark for the same
+            reason: taking no room where there is nothing to say. */}
+        {kids?.working && <SubtaskSpinner className="mr-1" />}
 
         {/* The hover buttons float over this title's tail, and a mask fades
             the text out under them. A mask rather than a filled backdrop: the
@@ -2990,6 +3656,6 @@ function SessionRow({
           </div>
         </div>
       </div>
-    </RowMenu>
+    </SessionMenu>
   );
 }

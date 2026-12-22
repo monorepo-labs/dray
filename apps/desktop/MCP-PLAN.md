@@ -116,7 +116,7 @@ its own OAuth; drayhq.com only answers "who is this, and may they".
 - **The assertion is an Ed25519 JWT** from Better Auth's `jwt` plugin, keys in
   the site's `jwks` table: `aud` the server's row id, `nonce` the pushed flow's,
   `access`, `sub` the user, two minutes' life. The server checks it against
-  `<site>/api/auth/jwks` with `ring`, refetching on an unknown `kid` at most
+  `<site>/api/auth/jwks` with `aws-lc-rs`, refetching on an unknown `kid` at most
   every 30s, and pins `EdDSA`. `iss` is not read: the key came from the site
   this server is linked to.
 - **Every `/mcp` call asks again** (`/api/mcp/access`), so removal from the

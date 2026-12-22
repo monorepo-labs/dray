@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { invoke } from "@/lib/transport";
-import { open } from "@tauri-apps/plugin-dialog";
+import { pickPaths } from "@/lib/filePicker";
 
 import { channel } from "@/lib/channel";
 import type { Attachment } from "@/types/events";
@@ -80,10 +80,10 @@ export async function pasteAttachments(sessionId: string | null): Promise<boolea
 /// Opens the system file picker and pins whatever comes back. Resolves to
 /// nothing when the user cancels.
 export async function pickAttachments(sessionId: string | null) {
-  const picked = await open({ multiple: true, title: "Attach files" });
-  if (!picked) return;
+  const picked = await pickPaths({ multiple: true, title: "Attach files" });
+  if (!picked.length) return;
 
-  await addAttachmentPaths(sessionId, Array.isArray(picked) ? picked : [picked]);
+  await addAttachmentPaths(sessionId, picked);
 }
 
 export function removeAttachment(sessionId: string | null, path: string) {

@@ -1,5 +1,5 @@
 import { basename } from "@/lib/format";
-import type { PrCheck, PrChecksState, PrMark, PullRequest } from "@/types/events";
+import type { MergeMethod, PrCheck, PrChecksState, PrMark, PrUnavailable, PullRequest, ServerKind } from "@/types/events";
 
 /// The branch a session's work lands on, for the PR lookup and the header.
 ///
@@ -26,6 +26,11 @@ import type { PrCheck, PrChecksState, PrMark, PullRequest } from "@/types/events
 /// The recorded `branch` survives the removal for this, and the sidebar's mark
 /// kept working throughout because it never had an `observed` to be misled by.
 ///
+/// The record outranks the name. Every index entry since the first release
+/// records a worktree session's branch at creation — `worktree-<name>`, or the
+/// pull request's head a tree from the pull requests page was made on — so the
+/// name is rebuilt only for an object with no record yet.
+///
 /// One function because the header and the PR lookup have to agree about which
 /// branch the session is on; two rebuilding it apart is how they come to
 /// disagree about which PR it has.
@@ -34,12 +39,18 @@ export function sessionBranch(
     branch: string | null;
     worktreeName: string | null;
     worktreeRemoved?: boolean;
+    inPlace?: boolean;
+    archived?: boolean;
   },
   observed?: string | null,
 ): string | null {
-  if (session.worktreeRemoved) return session.branch;
-  if (observed) return observed;
-  return session.worktreeName ? `worktree-${session.worktreeName}` : session.branch;
+  // A settled sandbox task's checkout is the next task's to move (#1927).
+  if (session.worktreeRemoved || (session.inPlace && session.archived)) return session.branch;
+  const own = session.worktreeName ? `worktree-${session.worktreeName}` : null;
+  // A tree still on its own branch whose record names another pushed its work
+  // there, and the server recorded that branch for its PR (#1838).
+  if (observed && !(observed === own && session.branch)) return observed;
+  return session.branch ?? own;
 }
 
 /// Which pull request a sidebar row draws, out of every one on its branch.
@@ -126,6 +137,120 @@ export function markDisagrees(mark: PrMark | undefined, prs: PullRequest[]): boo
   if (mark.checksState === "RUNNING") return !pending;
   if (mark.checksState === "FAILING") return !failing;
   return failing && !pending;
+}
+
+/// `gh`'s refusal as the backend types it, or the text of anything else.
+export function asUnavailable(e: unknown): PrUnavailable {
+  if (e && typeof e === "object" && "kind" in e) return e as PrUnavailable;
+  return { kind: "other", detail: String(e) };
+}
+
+/// A GitLab merge request's URL, `https://host/group/sub/project/-/merge_requests/7`,
+/// as its host and project path.
+export function mergeRequestProject(url: string | undefined): { host: string; path: string } | undefined {
+  const match = url?.match(/^https?:\/\/([^/]+)\/(.+?)\/-\/merge_requests\/\d+/);
+  return match ? { host: match[1].toLowerCase(), path: match[2] } : undefined;
+}
+
+/// The repo a pull request's URL names, as `gh --repo` takes it: `owner/name`
+/// on github.com, `host/owner/name` on any other host. A GitLab merge request
+/// names its project as the whole `gitlab:host/path` key, since a GitLab path
+/// has no fixed depth; [slugKey] passes one through as it is.
+export function prRepoSlug(url: string | undefined): string | undefined {
+  const project = mergeRequestProject(url);
+  if (project) return `gitlab:${project.host}/${project.path}`;
+  const match = url?.match(/^https?:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pull\/\d+/);
+  if (!match) return undefined;
+  const [, host, owner, name] = match;
+  return host.toLowerCase() === "github.com" ? `${owner}/${name}` : `${host}/${owner}/${name}`;
+}
+
+/// A marks key for `slug` read through This Mac's `gh`, which needs no
+/// checkout: how a task's PR is read and merged while its machine is down.
+export const slugKey = (slug: string): string => (slug.startsWith("gitlab:") ? slug : `github:${slug}`);
+
+/// The slug a [slugKey] names, or nothing for a checkout's path.
+export const slugOf = (key: string): string | null =>
+  key.startsWith("github:") ? key.slice("github:".length) : key.startsWith("gitlab:") ? key : null;
+
+/// The GitHub repo a marks read answered for, `host/owner/name`, off its PRs'
+/// URLs. Nothing for a repo with no PRs: there is no URL to read it from.
+///
+/// What lets one read serve every key naming the same repo — this Mac's
+/// checkout, the same path on each Boat, a merge card's `github:` slug — since
+/// the marks are the repo's and not the checkout's.
+export function marksRepo(prs: readonly PrMark[]): string | undefined {
+  const project = mergeRequestProject(prs[0]?.url);
+  // Without the port, as git's own remote key spells the host, so a
+  // `localhost:8929` MR still matches its checkout's `remote`.
+  if (project) return `${project.host.replace(/:\d+$/, "")}/${project.path}`.toLowerCase();
+  const match = prs[0]?.url.match(/^https?:\/\/([^/]+\/[^/]+\/[^/]+)\/pull\/\d+/);
+  return match?.[1].toLowerCase();
+}
+
+/// How long a marks read that failed `failures` times in a row waits before
+/// the next try: 15s, doubling, at most 10 minutes. Long enough apart that a
+/// spent rate limit is not hammered, short enough that a PR opened during one
+/// shows up soon after it resets.
+export function marksRetryDelay(failures: number): number {
+  return Math.min(15_000 * 2 ** Math.max(0, failures - 1), 10 * 60_000);
+}
+
+/// Whether a failed marks read is one no retry can mend: no `gh` (or `glab`)
+/// here, or no remote. Logged out is retried, since logging in mends it.
+export function marksGaveUp(error: unknown): boolean {
+  const kind = (error as { kind?: unknown } | null)?.kind;
+  return kind === "no_cli" || kind === "no_glab" || kind === "no_remote";
+}
+
+/// The refusals that mean a CLI to install or sign in to, which keep the tab
+/// and draw [MissingCli] rather than an error line.
+export type CliMissing = Extract<PrUnavailable, { kind: "no_cli" | "not_authenticated" | "no_glab" | "glab_not_authenticated" }>;
+
+export function cliMissing(error: PrUnavailable | null | undefined): CliMissing | null {
+  switch (error?.kind) {
+    case "no_cli":
+    case "not_authenticated":
+    case "no_glab":
+    case "glab_not_authenticated":
+      return error;
+    default:
+      return null;
+  }
+}
+
+/// The merge menu's first pick: a GitLab MR's own squash setting, else
+/// squash, as GitHub's has always started.
+export function defaultMergeMethod(pr: { squashOnMerge?: boolean } | null | undefined): MergeMethod {
+  return pr?.squashOnMerge === false ? "merge" : "squash";
+}
+
+/// The OS a missing CLI is installed on, for [cliFixCommand].
+export type CliOs = "mac" | "linux" | "windows";
+
+/// A server's OS off its kind. A Boat or Cloud machine is Linux underneath,
+/// and so is a server that never said: only an old `dray-serve` says nothing.
+export function cliOsOf(kind: ServerKind | undefined): CliOs {
+  return kind === "mac" ? "mac" : kind === "windows" ? "windows" : "linux";
+}
+
+/// The command that cures a missing or logged-out CLI. Homebrew on this Mac,
+/// since that is how `gh` arrives here; `dray setup` for `gh` on a server,
+/// which installs it whatever the distribution. glab by the machine's own OS
+/// (#2007): Homebrew on a Mac, winget on Windows, and the Snap Store on Linux,
+/// the one way glab's docs give that does not depend on the distribution. Its
+/// login names the host it is logged out of.
+export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: string, os: CliOs = "mac"): string {
+  switch (kind) {
+    case "glab_not_authenticated":
+      return `glab auth login${host ? ` -h ${host}` : ""}`;
+    case "no_glab":
+      return os === "windows" ? "winget install glab.glab" : os === "linux" ? "sudo snap install glab" : "brew install glab";
+    case "not_authenticated":
+      return "gh auth login";
+    case "no_cli":
+      return local ? "brew install gh" : "dray setup";
+  }
 }
 
 /// What the tab's badge says, or nothing.

@@ -12,15 +12,29 @@ pub mod codex;
 #[path = "pi/pi.rs"]
 pub mod pi;
 
+#[path = "omp/omp.rs"]
+pub mod omp;
+
 #[path = "fx/fx.rs"]
 pub mod fx;
 
 #[path = "grok/grok.rs"]
 pub mod grok;
 
+#[path = "opencode/opencode.rs"]
+pub mod opencode;
+
+#[path = "antigravity/antigravity.rs"]
+pub mod antigravity;
+
 pub mod rpc;
 
 pub mod acp;
+
+#[path = "acp_agent/acp_agent.rs"]
+pub mod acp_agent;
+
+pub mod warm;
 
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +73,12 @@ use std::{
 /// beside rather than another harness's — a Claude on nvm's node 18 must not
 /// pick the interpreter for a pi installed against fnm's node 22.
 pub fn agent_path(bin: &std::path::Path) -> String {
+    crate::binpath::child_path(agent_dirs(bin))
+}
+
+/// The dirs [`agent_path`] adds for `bin`, each once: its own first, then
+/// every resolved CLI's and `node`'s.
+pub fn agent_dirs(bin: &std::path::Path) -> Vec<std::path::PathBuf> {
     // A bare-name fallback's parent is `""`, and an empty `PATH` segment is
     // the working directory — a same-named file in the project would run.
     let mut dirs: Vec<std::path::PathBuf> = bin
@@ -67,8 +87,12 @@ pub fn agent_path(bin: &std::path::Path) -> String {
         .flatten()
         .into_iter()
         .collect();
-    dirs.extend(crate::binpath::resolved_bin_dirs());
-    crate::binpath::child_path(dirs)
+    for dir in crate::binpath::resolved_bin_dirs() {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
 }
 
 /// Whether a harness's failure text names a login problem, case-insensitively.
@@ -96,7 +120,34 @@ fn first_of_its_kind(key: String) -> bool {
 
 #[cfg(test)]
 mod report_tests {
-    use super::first_of_its_kind;
+    use super::{first_of_its_kind, request_name, wire_name};
+
+    /// A refused request names its method on the report — the one thing the
+    /// first Codex report lacked. A pi dialog title or a serde message in that
+    /// slot does not leave the machine.
+    #[test]
+    fn a_refused_request_reports_its_method_alone() {
+        assert_eq!(
+            request_name("mcpServer/elicitation/request"),
+            Some(("method", "mcpServer/elicitation/request"))
+        );
+        assert_eq!(request_name("can_use_tool"), Some(("method", "can_use_tool")));
+        assert_eq!(request_name("Delete the branch?"), None);
+        assert_eq!(request_name("missing field `itemId` at line 1 column 80"), None);
+        assert_eq!(request_name(""), None);
+    }
+
+    /// A method or subtype rides the report; a message, or any other stage's
+    /// detail, never does.
+    #[test]
+    fn only_a_wire_name_leaves_the_machine() {
+        assert_eq!(wire_name("unknown_method", "$/cancel_request"), Some(("method", "$/cancel_request")));
+        assert_eq!(wire_name("unknown_subtype", "compaction_update"), Some(("subtype", "compaction_update")));
+        assert_eq!(wire_name("unknown_subtype", "unmodeled system subtype"), None);
+        assert_eq!(wire_name("map", "missing_field"), None);
+        assert_eq!(wire_name("unknown_method", ""), None);
+        assert_eq!(wire_name("unknown_method", &"x".repeat(65)), None);
+    }
 
     /// The whole of the parse-failure report's volume guard: a wire format that
     /// moved fails every line of a live session, and the second failure says
@@ -110,6 +161,25 @@ mod report_tests {
     }
 }
 
+/// The property and value a failure may name on its report: the method or
+/// subtype the CLI sent, the protocol's word and never the reader's. Without
+/// it, OpenCode's `unknown_method` reports could not say which method. Held to
+/// an identifier's characters, so a detail that is really a message stays here.
+fn wire_name<'a>(stage: &str, detail: &'a str) -> Option<(&'static str, &'a str)> {
+    let field = match stage {
+        "unknown_method" => "method",
+        "unknown_subtype" => "subtype",
+        _ => return None,
+    };
+    is_wire_word(detail).then_some((field, detail))
+}
+
+fn is_wire_word(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= 64
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-/.$:".contains(c))
+}
+
 /// Logs a line this build could not use and files it for investigation, with
 /// the raw line beside it. One file and one set of stages for every harness,
 /// because the question it answers is the same: how well does *this build*
@@ -117,23 +187,67 @@ mod report_tests {
 /// the read loop must survive anything.
 ///
 /// Reported here rather than at [`crate::store::record_parse_failure`] one call
-/// down, which is the same chokepoint and cannot name the harness. Two closed
-/// tags go out and nothing else: `raw` is the whole CLI line, carrying prompts,
-/// file contents and tool results, and `detail` is a serde message free to
-/// embed the value it choked on. Neither leaves the machine.
+/// down, which is the same chokepoint and cannot name the harness. Closed tags
+/// go out and nothing else: `raw` is the whole CLI line, carrying prompts, file
+/// contents and tool results, and `detail` is mostly a serde message free to
+/// embed the value it choked on. Neither leaves the machine — bar a `detail`
+/// that is a wire name, see [`wire_name`].
 pub async fn record_failure(harness: Harness, session_id: &str, stage: &str, detail: &str, line: &str) {
+    record(harness, session_id, stage, detail, line, wire_name(stage, detail)).await;
+}
+
+/// Files a request the CLI is blocked on that this build refused, as stage
+/// `unsupported_request`, with its method on the report — Claude Code's
+/// control-request subtype stands in for one. The urgent stage, and its report
+/// said nothing without the name. `why` is the local reason, often a serde
+/// message, and stays on the machine with the line.
+pub async fn record_unsupported_request(
+    harness: Harness,
+    session_id: &str,
+    method: &str,
+    why: &str,
+    line: &str,
+) {
+    let detail = match (method, why) {
+        (_, "") => method.to_string(),
+        ("", _) => why.to_string(),
+        _ if why == method => method.to_string(),
+        _ => format!("{method}: {why}"),
+    };
+    record(harness, session_id, "unsupported_request", &detail, line, request_name(method)).await;
+}
+
+/// The method an `unsupported_request` report may carry: the request's own
+/// name, held to the same identifier test as [`wire_name`].
+fn request_name(method: &str) -> Option<(&'static str, &str)> {
+    is_wire_word(method).then_some(("method", method))
+}
+
+async fn record(
+    harness: Harness,
+    session_id: &str,
+    stage: &str,
+    detail: &str,
+    line: &str,
+    named: Option<(&'static str, &str)>,
+) {
     let name = harness.wire_name();
     eprintln!("[{name} {stage} err] {detail}\n[{stage} err] raw line: {line}");
 
-    if first_of_its_kind(format!("{name}/{stage}")) {
+    let key = match named {
+        Some((_, wire)) => format!("{name}/{stage}/{wire}"),
+        None => format!("{name}/{stage}"),
+    };
+    if first_of_its_kind(key) {
         // Volume is the reason: a wire format that moved fails *every* line, so
         // reporting each one is one HTTPS request per line of a live session
         // for an answer the first already gave. What the event says is that
         // this build stopped covering the format, which is true once per run.
-        crate::analytics::error(
-            "parse_failure",
-            serde_json::json!({ "stage": stage, "harness": name }),
-        );
+        let mut props = serde_json::json!({ "stage": stage, "harness": name });
+        if let Some((field, wire)) = named {
+            props[field] = wire.into();
+        }
+        crate::analytics::error("parse_failure", props);
     }
 
     if let Err(err) = crate::store::record_parse_failure(session_id, stage, detail, line).await {
@@ -234,10 +348,15 @@ mod path_tests {
     /// `PATH`, ahead of every other harness's cached dir — so its `env node`
     /// lands on the node it was installed beside.
     #[test]
+    #[cfg(unix)]
     fn the_spawned_binary_dir_leads_the_additions() {
         let bin = std::path::Path::new("/home/u/.fnm/node-versions/v22/installation/bin/pi");
-        let inherited: Vec<std::path::PathBuf> =
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+        let mut inherited: Vec<std::path::PathBuf> = Vec::new();
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+            if !inherited.contains(&dir) {
+                inherited.push(dir);
+            }
+        }
 
         let path = super::agent_path(bin);
         let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
@@ -277,7 +396,7 @@ mod wire_tests {
     /// recognise — the worse half of this failure, not a lesser one.
     #[test]
     fn an_unknown_name_survives_a_round_trip() {
-        for name in ["some_future_agent", "claude_code", "codex", "pi", "fx"] {
+        for name in ["some_future_agent", "claude_code", "codex", "pi", "omp", "fx", "opencode"] {
             let json = format!("\"{name}\"");
             let parsed: Harness = serde_json::from_str(&json).expect("parses");
 
@@ -351,7 +470,15 @@ mod capability_tests {
     /// change on a harness whose wire cannot carry it.
     #[test]
     fn only_harnesses_with_an_effort_request_apply_it_in_place() {
-        const IN_PLACE: [Harness; 4] = [Harness::Codex, Harness::Fx, Harness::Grok, Harness::Pi];
+        const IN_PLACE: [Harness; 7] = [
+            Harness::Codex,
+            Harness::Fx,
+            Harness::Grok,
+            Harness::Pi,
+            Harness::Omp,
+            Harness::OpenCode,
+            Harness::Antigravity,
+        ];
 
         for harness in Harness::ALL {
             assert_eq!(
@@ -402,9 +529,22 @@ mod install_tests {
     fn every_agent_names_its_own_cure() {
         for harness in Harness::ALL {
             assert!(!harness.label().is_empty());
+            #[cfg(not(windows))]
             assert!(
                 harness.install_command().starts_with("curl -fsSL "),
                 "{:?} has no copyable install command",
+                harness
+            );
+            // PowerShell on Windows, and nothing where the vendor publishes no
+            // installer there; the docs link below is the cure then.
+            #[cfg(windows)]
+            assert!(
+                matches!(harness, Harness::Fx | Harness::OpenCode)
+                    == harness.install_command().is_empty()
+                    && (harness.install_command().is_empty()
+                        || harness.install_command().starts_with("irm https://")
+                            && harness.install_command().ends_with(".ps1 | iex")),
+                "{:?} has the wrong Windows install command",
                 harness
             );
             assert!(
@@ -420,11 +560,13 @@ mod install_tests {
         // Codex's installer and this still passes.
         for (i, a) in Harness::ALL.iter().enumerate() {
             for b in &Harness::ALL[i + 1..] {
-                assert_ne!(
-                    a.install_command(),
-                    b.install_command(),
-                    "{a:?} and {b:?} share an install command"
-                );
+                if !a.install_command().is_empty() {
+                    assert_ne!(
+                        a.install_command(),
+                        b.install_command(),
+                        "{a:?} and {b:?} share an install command"
+                    );
+                }
                 assert_ne!(a.docs_url(), b.docs_url(), "{a:?} and {b:?} share a docs URL");
                 assert_ne!(a.label(), b.label(), "{a:?} and {b:?} share a label");
             }
@@ -442,7 +584,9 @@ mod install_tests {
                 .find(|a| a.id == harness.wire_name())
                 .unwrap_or_else(|| panic!("{harness:?} is missing from dray_proto::AGENTS"));
             assert_eq!(agent.name, harness.label());
-            assert_eq!(agent.install, harness.install_command());
+            let install = if cfg!(windows) { agent.install_windows } else { agent.install };
+            assert_eq!(install, harness.install_command());
+            assert_eq!(agent.docs, harness.docs_url());
             assert_eq!(agent.login, harness.login_command());
         }
     }
@@ -493,15 +637,30 @@ use ts_rs::TS;
 /// [`Harness::names_a_cli`].
 ///
 /// [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "events.ts")]
-#[serde(rename_all = "snake_case", into = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
+#[ts(
+    export,
+    export_to = "events.ts",
+    type = r#""claude_code" | "codex" | "pi" | "omp" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`"#
+)]
+// Serialized through `wire_name` alone, so no variant attribute renames it.
+#[serde(into = "String")]
 pub enum Harness {
     ClaudeCode,
     Codex,
     Pi,
+    /// oh-my-pi, a fork of pi driven over its own dialect of pi's RPC.
+    Omp,
     Fx,
     Grok,
+    /// One word on the wire, as the CLI spells itself.
+    OpenCode,
+    /// Google's Antigravity CLI, `agy`.
+    Antigravity,
+    /// An agent the reader added that speaks ACP, from the registry or as a
+    /// command of their own, by its id in [`acp_agent`]'s list. `acp:<id>` on
+    /// the wire, so no id can shadow a built-in. Interned like `Other`.
+    Acp(&'static str),
     /// A harness some other build named and this one has never heard of, with
     /// its spelling kept so a round trip does not lose it.
     ///
@@ -509,8 +668,6 @@ pub enum Harness {
     /// this type stays `Copy`. It is passed by value through most of
     /// `session.rs`, and a `String` here put a `.clone()` on 44 call sites —
     /// permanent reader load on the hot path, to carry a tag.
-    #[serde(skip)]
-    #[ts(skip)]
     Other(&'static str),
 }
 
@@ -520,10 +677,13 @@ pub enum Harness {
 /// [`Harness::Other`] stay `Copy`. Bounded by the number of *distinct* harness
 /// names any build ever writes — one or two in practice — so this is a fixed
 /// cost, not a leak that grows with use.
+/// What marks an added ACP agent's wire name.
+pub const ACP_PREFIX: &str = "acp:";
+
 static UNKNOWN_NAMES: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> =
     std::sync::Mutex::new(None);
 
-fn intern(name: &str) -> &'static str {
+pub(crate) fn intern(name: &str) -> &'static str {
     let mut guard = UNKNOWN_NAMES.lock().unwrap_or_else(|e| e.into_inner());
     let names = guard.get_or_insert_with(Default::default);
 
@@ -556,12 +716,15 @@ impl Harness {
     /// [`Harness::Other`] is deliberately absent: it is a value read off disk,
     /// never one to pick, so a picker or an availability read built from this
     /// cannot offer it.
-    pub const ALL: [Harness; 5] = [
+    pub const ALL: [Harness; 8] = [
         Harness::ClaudeCode,
         Harness::Codex,
         Harness::Pi,
+        Harness::Omp,
         Harness::Fx,
         Harness::Grok,
+        Harness::OpenCode,
+        Harness::Antigravity,
     ];
 
     /// How the wire spells it — what `dray new --harness` takes and what an
@@ -580,15 +743,32 @@ impl Harness {
             Harness::ClaudeCode => "claude_code".to_string(),
             Harness::Codex => "codex".to_string(),
             Harness::Pi => "pi".to_string(),
+            Harness::Omp => "omp".to_string(),
             Harness::Fx => "fx".to_string(),
             Harness::Grok => "grok".to_string(),
+            Harness::OpenCode => "opencode".to_string(),
+            Harness::Antigravity => "antigravity".to_string(),
+            Harness::Acp(id) => format!("{ACP_PREFIX}{id}"),
             Harness::Other(name) => name.to_string(),
         }
     }
 
-    /// The harness that spelling names, if this build has one.
+    /// The harness that spelling names, if this build has one. An `acp:` name
+    /// always does, whether or not this machine has that agent added: a send
+    /// to one it lacks is refused at spawn with a sentence that says so.
     pub fn from_wire_name(name: &str) -> Option<Harness> {
+        if let Some(id) = name.strip_prefix(ACP_PREFIX) {
+            return acp_agent::valid_id(id).then(|| Harness::Acp(intern(id)));
+        }
         Harness::ALL.into_iter().find(|h| h.wire_name() == name)
+    }
+
+    /// The added agent's id, where this is one.
+    pub fn acp_id(self) -> Option<&'static str> {
+        match self {
+            Harness::Acp(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// Whether this build has a CLI to spawn for it.
@@ -695,6 +875,28 @@ pub struct Capabilities {
     pub fork_needs_cli: bool,
 }
 
+/// OpenCode 2 on Windows. OpenCode publishes no `install.ps1` (404), but its
+/// `install` script does this same thing under Git Bash: the newest
+/// `@opencode/cli` binary package off npm's registry (`-baseline` for a CPU
+/// without AVX2), its `opencode.exe` into `~/.opencode/bin`, which `binpath`
+/// knows. The user `PATH` gets the folder too, for the reader's own
+/// terminals. Needs nothing but PowerShell and Windows' own `tar`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const OPENCODE_WINDOWS_INSTALL: &str = concat!(
+    "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';",
+    "$a=if($env:PROCESSOR_ARCHITECTURE -eq 'ARM64'){'arm64'}else{'x64'};",
+    "if($a -eq 'x64' -and -not (Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool IsProcessorFeaturePresent(int f);' -Name K -Namespace OpenCodeInstall -PassThru)::IsProcessorFeaturePresent(40)){$a='x64-baseline'};",
+    "$v=(Invoke-RestMethod https://registry.npmjs.org/@opencode/cli/latest).version;",
+    "$t=Join-Path $env:TEMP \"opencode-install-$v\";New-Item -ItemType Directory -Force $t|Out-Null;",
+    "Invoke-WebRequest \"https://registry.npmjs.org/@opencode/cli-windows-$a/-/cli-windows-$a-$v.tgz\" -OutFile \"$t\\cli.tgz\";",
+    "tar -xzf \"$t\\cli.tgz\" -C $t;if($LASTEXITCODE){throw 'could not unpack OpenCode'};",
+    "$d=Join-Path $HOME '.opencode\\bin';New-Item -ItemType Directory -Force $d|Out-Null;",
+    "Move-Item -Force \"$t\\package\\bin\\opencode.exe\" \"$d\\opencode.exe\";Remove-Item -Recurse -Force $t;",
+    "$p=[Environment]::GetEnvironmentVariable('Path','User');",
+    "if(\";$p;\" -notlike \"*;$d;*\"){$n=(@($d,$p)|Where-Object{$_}) -join ';';[Environment]::SetEnvironmentVariable('Path',$n,'User')};",
+    "Write-Output \"installed OpenCode $v\"",
+);
+
 impl Harness {
     /// The one table. Exhaustive, so a harness added later is asked every
     /// question the last one was asked.
@@ -739,6 +941,20 @@ impl Harness {
             // fork. Verified live — a pi spawned on a copy reports the new path,
             // counts the parent's messages, and quotes its first prompt back.
             Harness::Pi => Capabilities {
+                creates_own_worktree: false,
+                applies_model_in_place: true,
+                applies_effort_in_place: true,
+                applies_permission_in_place: false,
+                fast_mode: FastMode::Unsupported,
+                expands_at_mentions: false,
+                forkable: true,
+                fork_needs_cli: false,
+            },
+            // pi's, measured on omp 19.8: `set_model` and `set_thinking_level`
+            // land mid-run, and the stance is `--approval-mode` (or `--tools`
+            // for Plan), fixed at spawn. Forked by copying its session folder
+            // under a new id, which `--session-id` then opens.
+            Harness::Omp => Capabilities {
                 creates_own_worktree: false,
                 applies_model_in_place: true,
                 applies_effort_in_place: true,
@@ -815,6 +1031,57 @@ impl Harness {
                 forkable: true,
                 fork_needs_cli: true,
             },
+            // ACP, and plain ACP. `session/set_config_option` moves model and
+            // effort on a running child, mid-turn included, measured on 1.19.5.
+            // The stance is permission rules read from `OPENCODE_PERMISSION` at
+            // spawn, so it is a respawn. No fast tier.
+            //
+            // Forked by Codex's lazy route: `session/fork` names the parent's
+            // OpenCode id, which the fork's entry takes at the press, and runs
+            // on the first send's own spawn. In place only — OpenCode keeps the
+            // copy in the parent's folder whatever `cwd` it is handed.
+            Harness::OpenCode => Capabilities {
+                creates_own_worktree: false,
+                applies_model_in_place: true,
+                applies_effort_in_place: true,
+                applies_permission_in_place: false,
+                fast_mode: FastMode::Unsupported,
+                expands_at_mentions: false,
+                forkable: true,
+                fork_needs_cli: true,
+            },
+            // ACP once more, through `agy acp`. `session/set_config_option`
+            // moves `model`, `thought_level` and `mode` on a live session,
+            // measured on 1.5.26. The stance is `mode` (default, auto, plan),
+            // except Bypass, which is `--dangerously-skip-permissions` at spawn:
+            // see `stance_in_place`. Forked by `session/fork` on the fork's
+            // first send, OpenCode's lazy route. No fast tier.
+            Harness::Antigravity => Capabilities {
+                creates_own_worktree: false,
+                applies_model_in_place: true,
+                applies_effort_in_place: true,
+                applies_permission_in_place: true,
+                fast_mode: FastMode::Unsupported,
+                expands_at_mentions: false,
+                forkable: true,
+                fork_needs_cli: true,
+            },
+            // Plain ACP, driven by what the agent says on the wire: model and
+            // level are config options (or the older `session/set_model`), the
+            // stance is its own mode or Dray answering its asks. Forked by
+            // `session/fork` on the fork's first send, OpenCode's lazy route —
+            // but ACP's fork is unstable and per agent, so `SessionManager::fork`
+            // asks the agent's own `initialize` and refuses one without it.
+            Harness::Acp(_) => Capabilities {
+                creates_own_worktree: false,
+                applies_model_in_place: true,
+                applies_effort_in_place: true,
+                applies_permission_in_place: true,
+                fast_mode: FastMode::Unsupported,
+                expands_at_mentions: false,
+                forkable: true,
+                fork_needs_cli: true,
+            },
             // A session some other build wrote and this one cannot run. `false`
             // throughout: the row still draws, so the reader can see the session
             // is there and read its transcript, and `names_a_cli` is what stops
@@ -838,10 +1105,14 @@ impl Harness {
             Harness::ClaudeCode => "Claude Code",
             Harness::Codex => "Codex",
             Harness::Pi => "pi",
+            Harness::Omp => "omp",
             Harness::Fx => "fx",
             // xAI's own name for the product, which is what its docs and its
             // installer call it — `grok` alone is the chat assistant.
             Harness::Grok => "Grok Build",
+            Harness::OpenCode => "OpenCode",
+            Harness::Antigravity => "Antigravity",
+            Harness::Acp(id) => acp_agent::label_of(id),
             // Its own spelling, the only thing known about it — and the honest
             // thing to put in a sentence, since the name a newer build wrote is
             // the one its reader will recognise.
@@ -849,7 +1120,8 @@ impl Harness {
         }
     }
 
-    /// The command that installs it, for a reader to copy into a terminal.
+    /// The command that installs it: run by onboarding's Install, or copied into
+    /// a terminal by the reader.
     ///
     /// Each vendor's own installer, not npm: it is the one route that needs
     /// nothing already on the machine (no Node, no package manager) and it is
@@ -857,11 +1129,17 @@ impl Harness {
     /// update`'s pattern for itself — already points at. Both verified live
     /// (`curl -fsSL … | sh -n`, a dry parse, not a run) before landing here.
     ///
-    /// Dray never runs this. Choosing the method for somebody installs a
-    /// second copy beside one they may already have, and a failure inside our
-    /// installer is ours to debug where a failure on the vendor's page is
-    /// theirs to follow.
+    /// Run only for an agent that is not on the machine at all, so it never puts
+    /// a second copy beside one the reader installed some other way.
+    #[cfg(not(windows))]
     pub fn install_command(self) -> &'static str {
+        self.unix_install_command()
+    }
+
+    /// [`install_command`](Self::install_command) for a Mac or Linux machine,
+    /// whatever this one runs: a Boat sandbox is Linux even when the server
+    /// driving it is on Windows.
+    pub fn unix_install_command(self) -> &'static str {
         match self {
             Harness::ClaudeCode => "curl -fsSL https://claude.ai/install.sh | bash",
             Harness::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
@@ -869,13 +1147,57 @@ impl Harness {
             // anyone who wants it. This is the one that needs nothing already
             // installed, which is the rule the other two follow.
             Harness::Pi => "curl -fsSL https://pi.dev/install.sh | sh",
+            // The prebuilt binary to `~/.local/bin/omp`, checksum-verified.
+            Harness::Omp => "curl -fsSL https://omp.sh/install | sh",
             // Vercel's own installer, off fx.sh/docs/getting-started/installation.
             Harness::Fx => "curl -fsSL https://fx.sh/setup.sh | bash",
             Harness::Grok => "curl -fsSL https://x.ai/cli/install.sh | bash",
+            // OpenCode 2's. `/install` is OpenCode 1's and stays 1's. Both
+            // install to `~/.opencode/bin`, which `binpath` knows.
+            Harness::OpenCode => "curl -fsSL https://opencode.ai/v2/install | bash",
+            // Installs to `~/.local/bin/agy`, and agy updates itself from there.
+            Harness::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            // Installed from Settings, from the registry's own listing.
+            Harness::Acp(_) => "",
             // Empty, because there is nothing to install: the CLI is not what
             // is missing, this build is. A command guessed from the name would
             // be the one thing worse than no command.
             Harness::Other(_) => "",
+        }
+    }
+
+    /// On Windows, the PowerShell installer each vendor publishes beside its
+    /// `install.sh`, which Git Bash cannot stand in for: Claude Code's refuses
+    /// MINGW. fx runs on macOS and Linux alone (its docs, and no Windows build
+    /// on releases.fx.sh), so it answers empty.
+    #[cfg(windows)]
+    pub fn install_command(self) -> &'static str {
+        match self {
+            Harness::ClaudeCode => "irm https://claude.ai/install.ps1 | iex",
+            Harness::Codex => "irm https://chatgpt.com/codex/install.ps1 | iex",
+            Harness::Pi => "irm https://pi.dev/install.ps1 | iex",
+            Harness::Omp => "irm https://omp.sh/install.ps1 | iex",
+            Harness::Grok => "irm https://x.ai/cli/install.ps1 | iex",
+            Harness::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
+            Harness::OpenCode => OPENCODE_WINDOWS_INSTALL,
+            Harness::Fx | Harness::Acp(_) | Harness::Other(_) => "",
+        }
+    }
+
+    /// Whether the CLI runs on this OS at all: fx has no Windows build.
+    pub fn runs_here(self) -> bool {
+        !(cfg!(windows) && self == Harness::Fx)
+    }
+
+    /// "Install it with `…`", or the vendor's page where there is no command
+    /// to give, for a sentence that goes on to say what to do next. A command
+    /// too long to read in a sentence, OpenCode's on Windows, gives the page.
+    pub fn install_advice(self) -> String {
+        match (self.install_command(), self.docs_url()) {
+            ("", "") => format!("Dray can't install {}", self.label()),
+            ("", docs) => format!("Install it from {docs}"),
+            (command, docs) if command.len() > 100 && !docs.is_empty() => format!("Install it from {docs}"),
+            (command, _) => format!("Install it with `{command}`"),
         }
     }
 
@@ -888,8 +1210,12 @@ impl Harness {
             Harness::ClaudeCode => "https://code.claude.com/docs/en/quickstart",
             Harness::Codex => "https://learn.chatgpt.com/docs/codex/cli",
             Harness::Pi => "https://pi.dev/docs/latest",
+            Harness::Omp => "https://github.com/can1357/oh-my-pi#install",
             Harness::Fx => "https://fx.sh/docs/getting-started/installation",
             Harness::Grok => "https://docs.x.ai/build/quickstart",
+            Harness::OpenCode => "https://opencode.ai/docs/",
+            Harness::Antigravity => "https://antigravity.google/docs/cli/overview",
+            Harness::Acp(_) => "",
             // Empty, so the notice draws no link rather than a wrong one: the
             // cure here is a newer Dray, not a CLI to install.
             Harness::Other(_) => "",
@@ -912,12 +1238,21 @@ impl Harness {
             // `/login` there. The Accounts tab knows the provider and uses
             // `pi auth login <provider>`.
             Harness::Pi => "pi",
+            // `omp login` asks which provider, then runs its sign-in.
+            Harness::Omp => "omp login",
             // `fx login [vercel|codex|grok]` — bare, it asks which. Verified
             // against `fx --help`.
             Harness::Fx => "fx login",
             // A browser flow against `auth.x.ai`, or `--device-auth` where
             // there is no browser to open. The plain form is the one to name.
             Harness::Grok => "grok login",
+            // Asks which provider, then for its key or a browser sign-in.
+            Harness::OpenCode => "opencode auth login",
+            // agy has no login subcommand: run bare, it signs in before anything
+            // else, and `/login` there switches account.
+            Harness::Antigravity => "agy",
+            // Its own business, done in its own CLI.
+            Harness::Acp(_) => "",
             // Nothing to log in to, for the same reason there is nothing to
             // install: this build cannot name the CLI, let alone drive it.
             Harness::Other(_) => "",
@@ -936,9 +1271,12 @@ impl Harness {
             Harness::ClaudeCode => &["auth", "login"],
             Harness::Codex => &["login"],
             Harness::Pi => &[],
+            Harness::Omp => &["login"],
             Harness::Fx => &["login"],
             Harness::Grok => &["login"],
-            Harness::Other(_) => &[],
+            Harness::OpenCode => &["auth", "login"],
+            Harness::Antigravity => &[],
+            Harness::Acp(_) | Harness::Other(_) => &[],
         }
     }
 
@@ -960,8 +1298,9 @@ impl Harness {
             Harness::Pi => Some("then type /login and pick the provider"),
             // Per provider too, and the command asks which. A working Codex
             // login says nothing about fx: it keeps its own store.
-            Harness::Fx => Some("and pick the provider it asks for"),
-            Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::Other(_) => None,
+            Harness::Fx | Harness::OpenCode | Harness::Omp => Some("and pick the provider it asks for"),
+            Harness::Antigravity => Some("and sign in with Google"),
+            Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::Acp(_) | Harness::Other(_) => None,
         }
     }
 }
@@ -1004,8 +1343,49 @@ mod login_tests {
     /// tests above cannot cover it.
     #[test]
     fn an_unknown_harness_offers_nothing() {
-        let unknown = Harness::Other("opencode");
+        let unknown = Harness::Other("some_future_agent");
         assert!(unknown.login_command().is_empty());
         assert!(unknown.login_hint().is_none());
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    /// A harness missing the line is an agent that answers "Dray can't do
+    /// that" and stops there, on that harness alone.
+    #[test]
+    fn every_prompt_offers_a_feature_request() {
+        for prompt in [
+            include_str!("claude_code/system_prompt.md"),
+            include_str!("codex/developer_instructions.md"),
+            include_str!("fx/system_prompt.md"),
+            include_str!("grok/system_prompt.md"),
+            include_str!("pi/system_prompt.md"),
+            include_str!("omp/system_prompt.md"),
+            include_str!("opencode/system_prompt.md"),
+            include_str!("antigravity/system_prompt.md"),
+        ] {
+            assert!(prompt.contains("gh issue create --repo monorepo-labs/dray"));
+            assert!(prompt.contains("https://github.com/monorepo-labs/dray/issues/new?title="));
+        }
+    }
+
+    /// A harness missing the line is an agent that never knows the user's
+    /// terminal tab is there to read.
+    #[test]
+    fn every_prompt_and_the_skill_name_the_terminal() {
+        for prompt in [
+            include_str!("claude_code/system_prompt.md"),
+            include_str!("codex/developer_instructions.md"),
+            include_str!("fx/system_prompt.md"),
+            include_str!("grok/system_prompt.md"),
+            include_str!("pi/system_prompt.md"),
+            include_str!("omp/system_prompt.md"),
+            include_str!("opencode/system_prompt.md"),
+            include_str!("antigravity/system_prompt.md"),
+            include_str!("../../../../cli/skill/SKILL.md"),
+        ] {
+            assert!(prompt.contains("dray terminal run"));
+        }
     }
 }

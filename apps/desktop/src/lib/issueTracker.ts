@@ -32,7 +32,8 @@ const bumped = channel<void>();
 /// answers with, narrowed to the one question this file asks.
 ///
 /// [useIntegrations]: ../hooks/useIntegrations.ts
-export type Connected = { linear: boolean; github: boolean };
+/// GitLab is never a listing pick, so nothing connects it here (#2007).
+export type Connected = { linear: boolean; github: boolean; gitlab?: false };
 
 export function connectedTrackers(integrations: IntegrationsView | null): Connected {
   return { linear: !!integrations?.linear, github: !!integrations?.github };
@@ -53,10 +54,8 @@ export function setIssueTracker(tracker: IssueTracker): void {
   bumped.emit();
 }
 
-/// The repository the GitHub half is reading, or `null` for one nobody has
-/// picked. `null` is an ordinary state and the page's own empty state: the list
-/// of repositories is what the reader attached projects for, and reading every
-/// one of them is a `gh` spawn per repo for a list nobody asked for.
+/// The repository the GitHub half is reading, or `null` for all of them — one
+/// search across GitHub, the page's default (#2048).
 export function readIssueRepo(): string | null {
   return readLocalStorage<string | null>(REPO_KEY, null) || null;
 }
@@ -98,4 +97,32 @@ export function effectiveTracker(pick: IssueTracker, connected: Connected): Issu
 /// second tracker exists at all.
 export function canSwitchTracker(connected: Connected): boolean {
   return connected.linear && connected.github;
+}
+
+/// What the composer's `#` menu lists: issues, or pull requests.
+export type MentionKind = "issues" | "prs";
+
+const KIND_KEY = "ade.mentionKind";
+
+/// The `#` menu's Issues / PRs pick, kept across launches like the tracker's.
+export function readMentionKind(): MentionKind {
+  return readLocalStorage<MentionKind>(KIND_KEY, "issues") === "prs" ? "prs" : "issues";
+}
+
+export function setMentionKind(kind: MentionKind): void {
+  writeLocalStorage(KIND_KEY, kind);
+  bumped.emit();
+}
+
+/// The repository each bot's `#` menu reads, by the bot's folder. A bot's
+/// folder holds its notes and has no remote, so the reader picks one.
+const BOT_REPO_KEY = "ade.botMentionRepo";
+
+export function readBotRepo(folder: string): string | null {
+  return readLocalStorage<Record<string, string>>(BOT_REPO_KEY, {})[folder] ?? null;
+}
+
+export function setBotRepo(folder: string, repo: string): void {
+  writeLocalStorage(BOT_REPO_KEY, { ...readLocalStorage<Record<string, string>>(BOT_REPO_KEY, {}), [folder]: repo });
+  bumped.emit();
 }

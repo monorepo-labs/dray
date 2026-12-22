@@ -180,3 +180,68 @@ describe("planAsked", () => {
     expect(planAsked("exit_plan_mode", {})).toBeNull();
   });
 });
+
+describe("omp's todo", () => {
+  // As captured off omp 19.8.2: the arguments are edits, the list is the result.
+  const started = (callId: string, input: unknown) =>
+    ({ payload: { type: "tool_call_started", callId, name: "todo", input } }) as unknown as AgentEvent;
+  const completed = (callId: string, tasks: { content: string; status: string }[]) =>
+    ({
+      payload: {
+        type: "tool_call_completed",
+        callId,
+        result: { text: "", isError: false, structured: { details: { phases: [{ name: "Tasks", tasks }] } } },
+      },
+    }) as unknown as AgentEvent;
+
+  it("reads the list off each call's result, the newest winning", () => {
+    const events = [
+      started("a", { op: "init", list: [{ phase: "Tasks", items: ["read notes", "write summary"] }] }),
+      completed("a", [
+        { content: "read notes", status: "in_progress" },
+        { content: "write summary", status: "pending" },
+      ]),
+      started("b", { op: "done", task: "read notes" }),
+      completed("b", [
+        { content: "read notes", status: "completed" },
+        { content: "write summary", status: "in_progress" },
+        { content: "dropped", status: "abandoned" },
+      ]),
+    ];
+    expect(currentTodos(events)).toEqual([
+      { content: "read notes", status: "completed" },
+      { content: "write summary", status: "in_progress" },
+    ]);
+  });
+
+  it("clears when the last task is removed or abandoned", () => {
+    const events = [
+      started("a", { op: "init" }),
+      completed("a", [{ content: "only", status: "in_progress" }]),
+      started("b", { op: "abandon", task: "only" }),
+      completed("b", [{ content: "only", status: "abandoned" }]),
+    ];
+    expect(currentTodos(events)).toBeNull();
+
+    const noPhases = {
+      payload: { type: "tool_call_completed", callId: "c", result: { text: "", isError: false, structured: { details: { phases: [] } } } },
+    } as unknown as AgentEvent;
+    expect(currentTodos([...events.slice(0, 2), started("c", { op: "remove" }), noPhases])).toBeNull();
+    expect(todoList("todo", { op: "remove" }, { details: { phases: [] } })).toBeNull();
+  });
+
+  it("keeps the list through a result that says nothing about it", () => {
+    const silent = {
+      payload: { type: "tool_call_completed", callId: "b", result: { text: "failed", isError: true, structured: null } },
+    } as unknown as AgentEvent;
+    const events = [started("a", {}), completed("a", [{ content: "x", status: "pending" }]), started("b", {}), silent];
+    expect(currentTodos(events)).toEqual([{ content: "x", status: "pending" }]);
+  });
+
+  it("draws the row's checklist from its result, and nothing before one", () => {
+    expect(isTodoCall("todo")).toBe(true);
+    expect(todoList("todo", { op: "done", task: "x" })).toBeNull();
+    const structured = { details: { phases: [{ name: "P", tasks: [{ content: "x", status: "pending" }] }] } };
+    expect(todoList("todo", { op: "done", task: "x" }, structured)).toEqual([{ content: "x", status: "pending" }]);
+  });
+});

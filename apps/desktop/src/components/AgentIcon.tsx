@@ -1,3 +1,6 @@
+import { useSyncExternalStore } from "react";
+
+import { acpInfo, acpLabel, type AcpHarness, isAcpHarness, onAcpAgentsChanged } from "@/lib/acpAgents";
 import { cn } from "@/lib/utils";
 import type { Harness } from "@/types/events";
 
@@ -95,6 +98,32 @@ function PiIcon({ className }: { className?: string }) {
   );
 }
 
+/// omp's own mark from its repo (`assets/icon.svg`, MIT), redrawn on
+/// `currentColor`: pi's symbol with a plug on its right leg. The plug keeps
+/// its orange under `brand`, as Claude's rust does. The plug's prongs are holes
+/// (`evenodd`), and the decorative dots are left out, lost at 16px anyway.
+function OmpIcon({ className, brand }: { className?: string; brand?: boolean }) {
+  return (
+    <svg
+      viewBox="0 -15 120 120"
+      className={cn("size-4 shrink-0", className)}
+      fill="currentColor"
+      role="img"
+      aria-label="omp"
+    >
+      <rect x="10" y="8" width="100" height="12" rx="2" />
+      <rect x="25" y="20" width="12" height="62" rx="2" />
+      <rect x="75" y="20" width="12" height="40" rx="2" />
+      <path
+        fillRule="evenodd"
+        className={cn(brand && "text-[#f97316]")}
+        fill="currentColor"
+        d="M74 55H88A3 3 0 0 1 91 58V68A3 3 0 0 1 88 71H74A3 3 0 0 1 71 68V58A3 3 0 0 1 74 55ZM76 59V67H79V59ZM82 59V67H85V59Z"
+      />
+    </svg>
+  );
+}
+
 /// Claude's own rust. The one saturated colour allowed on these marks, and it
 /// is a brand constant rather than a theme token — no palette should be able to
 /// move it, and no other surface should be able to reach for it. OpenAI's mark
@@ -118,6 +147,7 @@ export default function AgentIcon({
   className?: string;
   brand?: boolean;
 }) {
+  if (isAcpHarness(harness)) return <AcpAgentIcon harness={harness} className={className} />;
   switch (harness) {
     case "codex":
       return <OpenAiIcon className={className} />;
@@ -125,6 +155,8 @@ export default function AgentIcon({
     // `currentColor` and the row still reads as one set.
     case "pi":
       return <PiIcon className={className} />;
+    case "omp":
+      return <OmpIcon className={className} brand={brand} />;
     case "fx":
       return <FxIcon className={className} />;
     case "grok":
@@ -132,9 +164,87 @@ export default function AgentIcon({
       // component rather than two: it names xAI's model either way, and a
       // second copy is a second thing to redraw when the logo moves.
       return <GrokIcon className={className} />;
+    case "opencode":
+      return <OpenCodeIcon className={className} />;
+    case "antigravity":
+      return <AntigravityIcon className={className} brand={brand} />;
     default:
       return <ClaudeIcon className={cn(brand && CLAUDE_RUST, className)} />;
   }
+}
+
+/// An added agent: the registry's own icon where it has one, else its first
+/// letter on a tile, so two added agents still read apart.
+function AcpAgentIcon({ harness, className }: { harness: AcpHarness; className?: string }) {
+  const info = useSyncExternalStore(onAcpAgentsChanged, () => acpInfo(harness));
+  const label = acpLabel(harness);
+  if (info?.icon) {
+    // Registry icons are one-colour SVGs on `currentColor`, which an `<img>`
+    // paints black. As a mask they take the text colour like the other marks.
+    const mask = `url("${info.icon}") center / contain no-repeat`;
+    return (
+      <span
+        role="img"
+        aria-label={label}
+        className={cn("block size-4 shrink-0 bg-current", className)}
+        style={{ mask, WebkitMask: mask }}
+      />
+    );
+  }
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      className={cn(
+        "flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-current/15 text-[9px] font-semibold leading-none uppercase",
+        className,
+      )}
+    >
+      {label.slice(0, 1)}
+    </span>
+  );
+}
+
+/// OpenCode's block letter: a tall frame with the lower half of its counter
+/// filled in a lighter shade. Monochrome, so it stays on `currentColor`.
+function OpenCodeIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={cn("size-4 shrink-0", className)}
+      fill="currentColor"
+      role="img"
+      aria-label="OpenCode"
+    >
+      <path fillRule="evenodd" d="M4 1h16v22H4Zm4 4v14h8V5Z" />
+      <path d="M8 12h8v7H8Z" opacity="0.45" />
+    </svg>
+  );
+}
+
+/// Antigravity's arch, the one path of its favicon. Google paints it in its
+/// four colours, so `brand` lays them on as one gradient; elsewhere it is
+/// `currentColor` like the rest.
+function AntigravityIcon({ className, brand }: { className?: string; brand: boolean }) {
+  const fill = brand ? "url(#agy-brand)" : "currentColor";
+  return (
+    <svg viewBox="11.8 13 88 88" className={cn("size-4 shrink-0", className)} role="img" aria-label="Antigravity">
+      {brand && (
+        <defs>
+          <linearGradient id="agy-brand" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor="#00B95C" />
+            <stop offset="0.35" stopColor="#FBBC04" />
+            <stop offset="0.6" stopColor="#FC413D" />
+            <stop offset="0.85" stopColor="#3186FF" />
+          </linearGradient>
+        </defs>
+      )}
+      <path
+        fill={fill}
+        d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"
+      />
+    </svg>
+  );
 }
 
 /// Vercel's triangle, for fx's gateway provider.

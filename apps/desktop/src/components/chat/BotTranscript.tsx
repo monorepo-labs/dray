@@ -1,9 +1,11 @@
 import { Undo2 } from "lucide-react";
-import { memo, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
-import BotAvatar from "@/components/BotAvatar";
+import AssistantMessage from "@/components/chat/AssistantMessage";
 import DiffView from "@/components/chat/DiffView";
 import EventRow from "@/components/chat/EventRow";
+import { PartyChip, type Party } from "@/components/chat/PartyChip";
+import { Reactable } from "@/components/chat/Reactions";
 import { Button } from "@/components/ui/button";
 import UserMessage from "@/components/chat/UserMessage";
 import { OrbLine } from "@/components/chat/WorkingIndicator";
@@ -25,14 +27,14 @@ import {
   type BotSegment,
   type TalkItem,
 } from "@/lib/botTranscript";
-import { AGENT_LABELS } from "@/lib/model";
 import { isModClick } from "@/lib/platform";
-import { stripSenderPrefix } from "@/lib/relay";
+import { clampLines, stripSenderPrefix } from "@/lib/relay";
 import { streamingCall } from "@/lib/streaming";
 import { streamingLabel, toolArgument, toolLabel } from "@/lib/tools";
+import { rowId } from "@/lib/provisional";
 import { invoke } from "@/lib/transport";
 import { cn } from "@/lib/utils";
-import type { AgentEvent, Bot, BotAvatar as Avatar, Harness, LearnedDiff, LearnedFile, ToolResult } from "@/types/events";
+import type { AgentEvent, Bot, LearnedDiff, LearnedFile, ToolResult } from "@/types/events";
 
 /// A task a bot started, as its card names it.
 /// A task as its chat draws it. `sessionId` is the full id, since the bot may
@@ -110,7 +112,7 @@ export default function BotTranscript({
         time={time}
         // Replies in a row sit close, as a messenger stacks them; a new turn
         // after the reader's message keeps the full gap.
-        tight={!time && item.kind === "assistant" && rows[i - 1]?.kind === "assistant"}
+        tight={!time && item.kind === "assistant" && !item.repliedTo && isBubble(rows[i - 1])}
         isNew={"event" in item && item.event.id === newFrom}
         bots={bots}
         taskOf={taskOf}
@@ -171,7 +173,7 @@ export default function BotTranscript({
   );
 }
 
-const rowKey = (row: BotRow): string => ("key" in row ? row.key : row.event.id);
+const rowKey = (row: BotRow): string => ("key" in row ? row.key : rowId(row.event));
 
 type ChatRowProps = {
   item: BotRow;
@@ -203,6 +205,10 @@ function sameRow(a: ChatRowProps, b: ChatRowProps): boolean {
   );
 }
 
+/// Whether a row draws the bot's reply bubble, which one after it stacks against.
+/// A reply to another bot draws its "Replied to" row alone.
+const isBubble = (row: BotRow | undefined) => row?.kind === "assistant" && !row.repliedTo;
+
 function sameItem(x: BotRow, y: BotRow): boolean {
   if (x.kind === "talk" || y.kind === "talk") {
     return (
@@ -211,6 +217,11 @@ function sameItem(x: BotRow, y: BotRow): boolean {
       x.items.length === y.items.length &&
       x.items.every((t, i) => itemKey(t) === itemKey(y.items[i]))
     );
+  }
+  if (x.kind === "user") return y.kind === "user" && x.event === y.event && x.reaction === y.reaction;
+  // A reply learns it answered an ask only once its turn ends.
+  if (x.kind === "assistant") {
+    return y.kind === "assistant" && x.event === y.event && x.repliedTo?.map((b) => b.botId).join() === y.repliedTo?.map((b) => b.botId).join();
   }
   if ("event" in x) return "event" in y && x.event === y.event;
   if (x.kind === "learned") return y.kind === "learned" && x.key === y.key && x.undone === y.undone;
@@ -223,14 +234,12 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
     <>
       {isNew && <NewDivider />}
       {time && <TimeLabel at={time} />}
-      {item.kind === "switch" ? (
-        <SwitchLine harness={item.harness} />
-      ) : item.kind === "learned" ? (
+      {item.kind === "learned" ? (
         <LearnedLine sessionId={item.sessionId} commit={item.commit} file={item.file} undone={item.undone} />
       ) : item.kind === "botMessage" ? (
         <>
           <BotLine
-            verb="Message from"
+            verb={item.event.payload.type === "user_message" && item.event.payload.from?.reply ? "Reply from" : "Message from"}
             incoming
             bot={bots.find((b) => b.id === item.botId)}
             fallback={{ id: item.botId, title: item.title }}
@@ -242,6 +251,7 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
               text={stripSenderPrefix(item.event.payload.text, item.event.payload.from)}
               images={item.event.payload.images}
               issues={item.event.payload.issues}
+              lines={clampLines(item.event.payload.from)}
               onOpenSession={onOpenSession}
               onOpenBot={onOpenBot}
             />
@@ -258,13 +268,39 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
         <TalkLine items={item.items} taskOf={taskOf} onOpenSession={onOpenSession} onOpenBot={onOpenBot} />
       ) : item.kind === "task" ? (
         <StartedLine
-          party={{ id: item.sessionId, title: taskOf?.(item.sessionId)?.title ?? "Task" }}
+          party={{ id: item.sessionId, title: taskOf?.(item.sessionId)?.title ?? item.title ?? "Task" }}
           onOpen={(alone) => onOpenSession(item.sessionId, alone)}
         />
-      ) : item.kind === "assistant" ? (
-        <BotBubble tight={tight}>
-          <EventRow event={item.event} resultByCallId={NO_RESULTS} onOpenSession={onOpenSession} onOpenBot={onOpenBot} />
-        </BotBubble>
+      ) : item.kind === "user" && item.event.payload.type === "user_message" ? (
+        <UserMessage
+          eventId={item.event.id}
+          text={item.event.payload.text}
+          images={item.event.payload.images}
+          issues={item.event.payload.issues}
+          cwd={item.event.payload.cwd}
+          replyTo={item.event.payload.replyTo}
+          reaction={item.reaction}
+          onOpenSession={onOpenSession}
+          onOpenBot={onOpenBot}
+        />
+      ) : item.kind === "assistant" && item.repliedTo ? (
+        // Passed back to the bot that asked, so not said to the reader: the
+        // row alone, the words left to the other bot's chat (#2357).
+        item.repliedTo.map((to) => (
+          <BotLine
+            key={to.botId}
+            verb="Replied to"
+            bot={bots.find((b) => b.id === to.botId)}
+            fallback={{ id: to.botId, title: to.title }}
+            onOpenBot={onOpenBot}
+          />
+        ))
+      ) : item.kind === "assistant" && item.event.payload.type === "assistant_text" ? (
+        <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
+          <BotBubble className="max-w-full">
+            <AssistantMessage text={item.event.payload.text} />
+          </BotBubble>
+        </Reactable>
       ) : (
         <EventRow event={item.event} resultByCallId={NO_RESULTS} onOpenSession={onOpenSession} onOpenBot={onOpenBot} />
       )}
@@ -272,8 +308,6 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
   );
 }, sameRow);
 
-/// Who a line names: a task, by its session id, or a bot, with its own face.
-type Party = { id: string; title: string; avatar?: Avatar | null };
 
 /// The task a message went to or came from. A send may name its task by an id
 /// prefix, which `taskOf` resolves.
@@ -358,6 +392,7 @@ function TalkLine({
                     text={stripSenderPrefix(item.event.payload.text, item.event.payload.from)}
                     images={item.event.payload.images}
                     issues={item.event.payload.issues}
+                    lines={clampLines(item.event.payload.from)}
                     onOpenSession={onOpenSession}
                     onOpenBot={onOpenBot}
                   />
@@ -376,50 +411,6 @@ function TalkLine({
   );
 }
 
-/// Who a line is about: one task's face and name, or several faces stacked
-/// and a count.
-export function PartyChip({
-  parties,
-  expanded,
-  onClick,
-}: {
-  parties: Party[];
-  /// Set where the chip opens messages rather than a task.
-  expanded?: boolean;
-  onClick: (e: React.MouseEvent) => void;
-}) {
-  const single = parties.length === 1 ? parties[0] : null;
-  return (
-    <button
-      type="button"
-      aria-expanded={expanded}
-      onClick={onClick}
-      className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full py-0.5 pr-1.5 pl-1 transition-colors hover:bg-(--party-wash) hover:text-(--party-ink)"
-      style={single ? partyColours(single) : NEUTRAL}
-    >
-      <span className="flex shrink-0 -space-x-2">
-        {parties.slice(0, 3).map((p) => (
-          <span key={p.id} className="size-5">
-            <BotAvatar still seed={p.id} avatar={p.avatar ?? seededAvatar(p.id)} className="block size-5 scale-[1.18]" />
-          </span>
-        ))}
-      </span>
-      <span className="truncate">{single ? single.title : `${parties.length} tasks`}</span>
-    </button>
-  );
-}
-
-const NEUTRAL = { "--party-wash": "var(--muted)", "--party-ink": "var(--foreground)" } as CSSProperties;
-
-/// A party's name, on hover, in a pill of its own face's colour.
-function partyColours(party: Party): CSSProperties {
-  const { hue } = party.avatar ?? seededAvatar(party.id);
-  return {
-    "--party-wash": `oklch(0.7 0.12 ${hue} / 0.16)`,
-    "--party-ink": `oklch(0.78 0.12 ${hue})`,
-  } as CSSProperties;
-}
-
 /// The time a run of messages began, centred and quiet, as a messenger draws it.
 function TimeLabel({ at }: { at: string }) {
   // `data-bot-passing`: a page landing above can take it away, so the chat
@@ -433,22 +424,27 @@ function TimeLabel({ at }: { at: string }) {
 
 /// A bot's reply as a messenger draws the other side: a bubble on the left,
 /// quieter than the reader's own card.
-export function BotBubble({ tight = false, children }: { tight?: boolean; children: ReactNode }) {
+export function BotBubble({
+  tight = false,
+  className,
+  children,
+}: {
+  tight?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
   return (
     <div
+      data-ring
       className={cn(
-        "max-w-[85%] self-start rounded-xl bg-muted/50 px-3 py-2",
+        "bot-bubble max-w-[85%] self-start rounded-xl bg-muted/50 px-3 py-2",
         tight && "-mt-2.5",
+        className,
       )}
     >
       {children}
     </div>
   );
-}
-
-/// Where the chat moved to another agent, said as quietly as a time label.
-function SwitchLine({ harness }: { harness: Harness }) {
-  return <p className="self-center text-[12px] text-muted-foreground/70">Switched to {AGENT_LABELS[harness]}</p>;
 }
 
 /// Where the replies the reader has not seen begin, as a messenger marks it.
@@ -581,7 +577,7 @@ export function LearnedLine({
 }
 
 /// A message between this bot and another: "Message from" on the side a
-/// relayed message lands, "Messaged" on the bot's own. The name opens the
+/// relayed message lands, "Messaged" or "Replied to" on the bot's own. The name opens the
 /// other bot's chat; one since deleted or renamed draws the name it was sent
 /// under, with nothing to open.
 function BotLine({
@@ -609,27 +605,5 @@ function BotLine({
       <span className="shrink-0">{verb}</span>
       <PartyChip parties={[party]} onClick={() => bot && onOpenBot?.(bot)} />
     </div>
-  );
-}
-
-/// Three dots taking turns, the way a messenger says the other side is typing.
-export function TypingDots({ small = false }: { small?: boolean }) {
-  return (
-    <span
-      role="img"
-      aria-label="Working"
-      className={cn("flex items-center", small ? "gap-0.5" : "h-[1lh] gap-1 text-ui")}
-    >
-      {[0, 160, 320].map((delay) => (
-        <span
-          key={delay}
-          className={cn(
-            "rounded-full bg-muted-foreground/70 motion-safe:animate-[typing-dot_1.2s_ease-in-out_infinite]",
-            small ? "size-1" : "size-1.5",
-          )}
-          style={{ animationDelay: `${delay}ms` }}
-        />
-      ))}
-    </span>
   );
 }

@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { groupLabel, isRoutineError, mcpCall, skillBrief, streamingLabel, subagentBrief, toolLabel, toolSummary } from "./tools";
+import { groupLabel, isRoutineError, mcpCall, runSettings, skillBrief, streamingLabel, subagentBrief, toolLabel, toolSummary, verbName } from "./tools";
+
+// Codex 0.172's spawn row, as the mapper writes it, beside fx's nested one.
+describe("runSettings", () => {
+  it("reads a Codex spawn and an fx request the same way", () => {
+    expect(runSettings({ description: "Say words", model: "gpt-6-luna", effort: "low" })).toBe(
+      "gpt 6 luna low",
+    );
+    expect(runSettings({ request: { task: "x", model: "gpt-5.6-luna", effort: "high" } })).toBe(
+      "gpt 5.6 luna high",
+    );
+    expect(runSettings({ description: "Say words", model: null, effort: null })).toBe("");
+  });
+});
 
 // Every input here is a real `Skill` call taken out of `~/.dray/sessions`. The
 // harness classifies the tool as `other` and leaves `title` null, so the name
@@ -93,6 +106,18 @@ describe("isRoutineError", () => {
   it("treats a call with no text as worth marking", () => {
     expect(isRoutineError(undefined)).toBe(false);
     expect(isRoutineError("")).toBe(false);
+  });
+});
+
+describe("MCP labels", () => {
+  it("name an MCP call as its row does, never by wire id", () => {
+    expect(groupLabel("mcp__computer__click", 2, false)).toBe("MCP Computer Click 2 calls");
+    expect(streamingLabel("mcp__computer__get_window_state")).toBe("MCP Computer Get Window State");
+    expect(toolLabel("mcp__linear-server__save_issue", true)).toBe("MCP Linear Server Save Issue");
+  });
+
+  it("leave other unlisted tools named as sent", () => {
+    expect(groupLabel("ToolSearch", 4, false)).toBe("ToolSearch 4 calls");
   });
 });
 
@@ -198,6 +223,18 @@ describe("fx's own tools", () => {
     expect(groupLabel("skill", 2, false)).toBe("Read 2 skills");
     expect(groupLabel("capability_search", 3, false)).toBe("Searched 3 capabilities");
   });
+
+  // fx 0.0.17's toolbox, as captured in `toolbox.jsonl`.
+  it("names a toolbox call by what it did", () => {
+    const search = { search: "echo" };
+    expect(toolLabel(verbName("toolbox", "other", search), false)).toBe("Searched tools");
+    expect(toolSummary("toolbox", "other", search)).toBe("echo");
+    const skill = { open: "caveman-help", kind: "skill" };
+    expect(toolLabel(verbName("toolbox", "other", skill), false)).toBe("Read Skill");
+    expect(toolSummary("toolbox", "other", skill)).toBe("caveman-help");
+    expect(toolLabel(verbName("toolbox", "other", { open: "mcp_echo_echo" }), true)).toBe("Opening");
+    expect(groupLabel("toolbox", 2, false)).toBe("Used toolbox 2 calls");
+  });
 });
 
 /// What a delegated run was asked to do, and what it was asked to do it with.
@@ -215,7 +252,35 @@ describe("subagentBrief", () => {
           task: "Reply with exactly: hi",
         },
       }),
-    ).toEqual({ task: "Reply with exactly: hi", model: "gpt-5.6-luna", effort: "high" });
+    ).toEqual({ task: "Reply with exactly: hi", model: "gpt-5.6-luna", effort: "high", agent: null });
+  });
+
+  it("names fx's wait for what it does, not as a delegation", () => {
+    expect(toolLabel(verbName("subagent", "other", { action: "wait", agent: "files" }), false)).toBe(
+      "Waited for subagents",
+    );
+    expect(verbName("subagent", "subagent_spawn", { action: "message" })).toBe("subagent");
+    expect(toolSummary("subagent", "subagent_spawn", { action: "message", agent: "w", message: "List" })).toBe("List");
+  });
+
+  // fx 0.0.17's other actions, as captured in `subagent_stop.jsonl`.
+  it("names the child fx 0.0.17 checks, stops or messages mid-work", () => {
+    const stop = { action: "stop", agent: "sleeper" };
+    expect(toolLabel(verbName("subagent", "other", stop), false)).toBe("Stopped");
+    expect(toolSummary("subagent", "other", stop)).toBe("sleeper");
+    expect(toolLabel(verbName("subagent", "other", { action: "status", agent: "s" }), false)).toBe("Checked");
+    expect(toolLabel(verbName("subagent", "other", { action: "message", agent: "s", message: "m" }), true)).toBe(
+      "Messaging",
+    );
+    expect(toolSummary("subagent", "other", { action: "wait", agent: "s" })).toBeNull();
+  });
+
+  // fx 0.0.17, as captured: a message to a named child, not a nested request.
+  it("reads fx 0.0.17's message to a named child", () => {
+    expect(
+      subagentBrief({ action: "message", agent: "worker", message: "List the files", report: "final" }),
+    ).toEqual({ task: "List the files", model: null, effort: null, agent: "worker" });
+    expect(subagentBrief({ action: "wait" })).toBeNull();
   });
 
   it("leaves model and effort null where the child took the session's own", () => {
@@ -223,6 +288,7 @@ describe("subagentBrief", () => {
       task: "Run `pwd`",
       model: null,
       effort: null,
+      agent: null,
     });
   });
 

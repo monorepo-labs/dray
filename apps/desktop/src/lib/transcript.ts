@@ -1,4 +1,5 @@
-import { toolSummary } from "@/lib/tools";
+import { rowId } from "@/lib/provisional";
+import { subagentBrief, toolSummary } from "@/lib/tools";
 import type { AgentEvent, FileEdit, ImageRef, ToolResult, Usage } from "@/types/events";
 
 export type SubagentRun = {
@@ -33,16 +34,24 @@ export type SubagentRun = {
   /// spawning call *is* the whole run, and a row that only navigates would send
   /// the reader to a panel holding what they were already looking at. Every
   /// other harness streams the child's work, where the link is the point.
+  /// fx 0.0.17 names its child, which `fx session` reads back, so only an
+  /// older fx's run stays inline.
   ///
   /// Keyed on the harness rather than on "has this run filed any events yet",
   /// which is true of every run for its first frame and would flip the row out
   /// from under a Claude subagent the moment it started working.
   inline: boolean;
+  /// The run's tab has nothing to show until the run ends: fx saves a child's
+  /// conversation only when its turn does, so its rows open once it is done.
+  opensWhenDone: boolean;
   /// The main-thread `tool_call_started` that spawned this run. It is the only
   /// place a `local_bash` task's command and output live — such a task reports
   /// no events of its own, so a run built from the envelope alone is empty —
   /// and for an agent run it carries the prompt and the final report.
   spawn: AgentEvent | null;
+  /// When the run last filed anything, its completion included: the time a
+  /// finished row shows.
+  lastAt?: string;
 };
 
 /// A run of consecutive same-tool calls, collapsed behind one row. Built from
@@ -79,11 +88,35 @@ type QuestionsAskedPayload = Extract<
   { type: "questions_asked" }
 >;
 
-/// Something the agent is blocked on until the user answers. Two shapes, one
-/// list: they arrive on the same channel, share a `requestId` space, and are
-/// retired by the same `permission_decided`, so splitting them would mean two
-/// pending sets that have to stay ordered against each other.
-export type PendingAsk = PermissionRequestPayload | QuestionsAskedPayload;
+export type SecretRequestedPayload = Extract<
+  AgentEvent["payload"],
+  { type: "secret_requested" }
+>;
+
+export type VaultUnlockPayload = Extract<
+  AgentEvent["payload"],
+  { type: "vault_unlock_requested" }
+>;
+
+/// Something the agent is blocked on until the user answers. The first two
+/// arrive on the same channel, share a `requestId` space, and are retired by
+/// the same `permission_decided`, so splitting them would mean two pending
+/// sets that have to stay ordered against each other. A secret card, and the
+/// Unlock vault card a locked vault puts up instead, is logged and retired by
+/// its own `secret_answered`, so it outlives its turn.
+export type PendingAsk = PermissionRequestPayload | QuestionsAskedPayload | SecretRequestedPayload | VaultUnlockPayload;
+
+/// The secret asks one card draws, led by `ask`: its whole group where it is
+/// the group's first, none where another ask leads, and itself where it was
+/// asked alone. Each stays its own pending ask, so a field answered elsewhere
+/// leaves the card and the rest stay up.
+export function secretCard(asks: PendingAsk[], ask: SecretRequestedPayload): SecretRequestedPayload[] {
+  if (!ask.group) return [ask];
+  const group = asks.filter(
+    (a): a is SecretRequestedPayload => a.type === "secret_requested" && a.group === ask.group,
+  );
+  return group[0] === ask ? group : [];
+}
 
 export function isToolGroup(item: WorkItem): item is ToolGroup {
   return "kind" in item && item.kind === "tool_group";
@@ -184,9 +217,10 @@ export function segmentWork(turn: Turn, resultByCallId?: Map<string, ToolResult>
 /// reads nothing else. Unanchored where Markdown's own test is anchored, since
 /// this searches prose and tool output rather than judging one path. Any home,
 /// since `DRAY_HOME` moves it. The group is the path, and what it must follow
-/// is what keeps `~/.dray/…` from reading as `/.dray/…`.
+/// is what keeps `~/.dray/…` from reading as `/.dray/…`; `@` is there since a
+/// reply's `@/…` mention plays too, and must count as already shown.
 const RECORDING_IN_TEXT =
-  /(?:^|[\s"'`(<>\[=:])(\/[^\s"'`()<>]*\/browser(?:-dev)?\/recordings\/[^/\s"'`()<>]+\/[^/\s"'`()<>]+\.mp4)/gm;
+  /(?:^|[\s"'`(<>\[=:@])(\/[^\s"'`()<>]*\/browser(?:-dev)?\/recordings\/[^/\s"'`()<>]+\/[^/\s"'`()<>]+\.mp4)/gm;
 
 /// A command that prints a recording's path, run as a command: opening it,
 /// after a shell separator, or quoted after `-c` the way Codex wraps every
@@ -248,7 +282,9 @@ export function segmentMedia(
 }
 
 /// `byYou` is the reader's own attachment, against anything the agent produced.
-export type SessionMedia = Media & { byYou: boolean };
+/// `at` is the event's timestamp, empty where the harness sent none. `name` is
+/// the file a tool read the picture from: the copy kept is named by an id.
+export type SessionMedia = Media & { byYou: boolean; at?: string; name?: string };
 
 /// Every picture and recording in a session, newest first, for the More tab's
 /// attachment grid: what the reader attached and what the agent produced.
@@ -261,27 +297,44 @@ export function sessionMedia(events: AgentEvent[]): SessionMedia[] {
     seen.add(key);
     media.push(m);
   };
-  const scan = (text: string) => {
-    for (const [, path] of text.matchAll(RECORDING_IN_TEXT)) add(path, { video: path, byYou: false });
+  const scan = (text: string, at: string) => {
+    for (const [, path] of text.matchAll(RECORDING_IN_TEXT)) add(path, { video: path, byYou: false, at });
   };
-  const images = (list: ImageRef[], byYou: boolean) => {
+  const images = (list: ImageRef[], byYou: boolean, at: string, name?: string) => {
     for (const image of list) {
       const key = image.path ?? image.url;
-      if (key) add(key, { image, byYou });
+      if (key) add(key, { image, byYou, at, name });
     }
   };
   const stops = new Set(events.map(recordStopId));
-  for (const { subagent, payload } of events) {
+  const readFrom = new Map<string, string>();
+  for (const { subagent, payload, ts } of events) {
     if (subagent) continue;
     // A relayed `dray send` arrives as a user message too, but another
     // session sent it, so it counts as the agent's.
-    if (payload.type === "user_message") images(payload.images, payload.from === null);
-    else if (payload.type === "tool_call_completed") {
-      images(payload.result.images, false);
-      if (stops.has(payload.callId)) scan(payload.result.text);
-    } else if (payload.type === "assistant_text") scan(payload.text);
+    if (payload.type === "user_message") images(payload.images, payload.from === null, ts);
+    else if (payload.type === "tool_call_started") {
+      const input = payload.input as Record<string, unknown> | null;
+      const path = input?.file_path ?? input?.path;
+      if (typeof path === "string") readFrom.set(payload.callId, path.split("/").pop() ?? path);
+    } else if (payload.type === "tool_call_completed") {
+      const from = readFrom.get(payload.callId);
+      images(payload.result.images, false, ts, payload.result.images.length === 1 ? from : undefined);
+      if (stops.has(payload.callId)) scan(payload.result.text, ts);
+    } else if (payload.type === "assistant_text") scan(payload.text, ts);
   }
   return media.reverse();
+}
+
+/// The media a bot's chat draws nowhere, so the More tab is still their home:
+/// tool-result screenshots and task reports' pictures, which the chat hides,
+/// and a recording no reply names. The reader's own pictures and the videos
+/// a reply names play in the chat.
+export function hiddenInBotChat(events: AgentEvent[], media: SessionMedia[]): SessionMedia[] {
+  const said = events
+    .flatMap(({ subagent, payload }) => (!subagent && payload.type === "assistant_text" ? [payload.text] : []))
+    .join("\n");
+  return media.filter((m) => ("video" in m ? !said.includes(m.video) : !m.byYou));
 }
 
 export type Turn = {
@@ -331,7 +384,13 @@ const RENDERS = new Set([
   "rate_limited",
   "permission_denied",
   "notice",
+  "secret_answered",
 ]);
+
+/// A card a newer one replaced closes silently: the newer card is the row.
+export function drawsSecretAnswer(outcome: string): boolean {
+  return outcome === "saved" || outcome === "declined" || outcome === "used" || outcome === "signed_in";
+}
 
 /// Whether an item draws a row. A group always does — it is built from tool
 /// calls, which always draw.
@@ -346,6 +405,9 @@ export function rendersRow(item: WorkItem): boolean {
   // encrypted or empty block — which Claude Code and Codex both send — so by
   // content it is no row: it must not split a tool run or take a live slot.
   if (payload.type === "reasoning") return !payload.encrypted && payload.text.trim() !== "";
+  if (payload.type === "secret_answered") return drawsSecretAnswer(payload.outcome);
+  if (payload.type === "secret_requested") return !!payload.bot;
+  if (payload.type === "context_compacted") return !payload.aborted;
   return RENDERS.has(payload.type);
 }
 
@@ -643,9 +705,12 @@ function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
 
     if (event.payload.type === "user_message" && !inlineQueued) {
       if (current) close(current);
-      current = open(event, event.id);
+      current = open(event, rowId(event));
       continue;
     }
+    // Draws nothing: the reader just picked the agent (#1414). Kept out of
+    // `work` so it neither opens a head turn nor splits a tool run.
+    if (event.payload.type === "agent_switched") continue;
 
     // Events before any prompt still need a home — a resumed session replays
     // the log from wherever it was truncated.
@@ -659,10 +724,20 @@ function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
       continue;
     }
 
-    if (event.payload.type === "merge_card") {
+    if (event.payload.type === "merge_card" || event.payload.type === "issue_card") {
       current.cards.push(event);
       continue;
     }
+    // Where a secret went is always in view, never folded behind tool calls.
+    if (
+      (event.payload.type === "secret_answered" && drawsSecretAnswer(event.payload.outcome)) ||
+      (event.payload.type === "secret_requested" && event.payload.bot)
+    ) {
+      current.cards.push(event);
+      continue;
+    }
+    // Drawn on its card, never as a row of its own.
+    if (event.payload.type === "issue_approved") continue;
     if (event.payload.type === "tool_call_started") current.toolCalls += 1;
     if (event.payload.type === "assistant_text") current.messages += 1;
     // Only a *rendered* row unseats the flag. A replayed log carries trailing
@@ -843,9 +918,12 @@ function build(
     ) {
       asks.set(event.payload.requestId, event.payload);
     }
-    if (event.payload.type === "permission_decided") {
+    if (event.payload.type === "permission_decided" || event.payload.type === "secret_answered") {
       asks.delete(event.payload.requestId);
     }
+    // A task's ask of its bot on another machine is that chat's card, not this one's.
+    if (event.payload.type === "secret_requested" && !event.payload.bot) asks.set(event.payload.requestId, event.payload);
+    if (event.payload.type === "vault_unlock_requested") asks.set(event.payload.requestId, event.payload);
   }
 
   const pendingAsks = [...asks.values()];
@@ -872,6 +950,7 @@ function build(
         background: false,
         usage: null,
         inline: event.harness === "fx",
+        opensWhenDone: false,
         events: [],
         spawn: null,
       };
@@ -881,6 +960,7 @@ function build(
     // The envelope label is null on some events (the completion, notably), so
     // keep the first non-null rather than letting a later one erase it.
     run.label ??= ref.label;
+    if (event.ts) run.lastAt = event.ts;
 
     switch (event.payload.type) {
       // An empty `agentId` is "this harness names no handle for the child",
@@ -888,10 +968,13 @@ function build(
       // mean the same thing to the Stop button, which is that there is nothing
       // to name in the request. fx is the case: its children are reported only
       // through the call that spawned them.
+      // A start after an end is the run brought back (omp messages an idle
+      // subagent back to work under its old id), so it is running again.
       case "subagent_started":
         run.taskId = event.payload.agentId || null;
         run.label ??= event.payload.label;
-        run.description = event.payload.description;
+        run.description = event.payload.description ?? run.description;
+        run.done = false;
         break;
       case "subagent_progress":
         run.taskId = event.payload.agentId || null;
@@ -919,6 +1002,16 @@ function build(
   for (const run of subagentById.values()) {
     run.spawn = callById.get(run.id) ?? null;
     run.background = !run.done && resultByCallId.has(run.id);
+    // fx 0.0.17 names its child, and `fx session <id>/<agent>` reads the
+    // child's conversation back, so the run has a tab to open after all. Its
+    // call answers at once, so that answer is fx taking the work, not a
+    // backgrounded run: the child ends, and the run is working until it does.
+    const input = run.spawn?.payload.type === "tool_call_started" ? run.spawn.payload.input : null;
+    if (run.inline && input && subagentBrief(input)?.agent) {
+      run.inline = false;
+      run.opensWhenDone = true;
+      run.background = false;
+    }
   }
 
   // Applied last, and only where no real result exists. A background subagent
@@ -928,8 +1021,8 @@ function build(
   // because the task id lives on the run and not on the call.
   for (const callId of abandoned) {
     if (resultByCallId.has(callId)) continue;
-    const taskId = subagentById.get(callId)?.taskId;
-    if (taskId !== null && taskId !== undefined && liveTaskIds.has(taskId)) continue;
+    const run = subagentById.get(callId);
+    if (run && liveTaskIds.has(taskHandle(run))) continue;
     resultByCallId.set(callId, ABANDONED);
   }
 
@@ -937,7 +1030,7 @@ function build(
   // `subagent_completed` only arrives from a child still alive to send it.
   // After the abandoned marks, since a stand-in is an answer here too.
   for (const run of subagentById.values()) {
-    if (run.done || (run.taskId !== null && liveTaskIds.has(run.taskId))) continue;
+    if (run.done || liveTaskIds.has(taskHandle(run))) continue;
     run.done = resultByCallId.has(run.id);
   }
 
@@ -968,6 +1061,42 @@ function build(
   };
 }
 
+/// The id a run's live background task goes by. fx names no handle for its
+/// child, so its mapper lists the task under the spawning call's id, which a
+/// harness's own task id never equals.
+function taskHandle(run: SubagentRun): string {
+  return run.taskId ?? run.id;
+}
+
+/// Whether a click can open the run's tab now: one that has a conversation and
+/// can already show it.
+export function canOpenTab(run: SubagentRun): boolean {
+  return opensTab(run) && !(run.opensWhenDone && !run.done);
+}
+
+/// The runs the More tab lists: every subagent, and the shells still running
+/// plus the one the reader has open. A finished shell is done with; a finished
+/// subagent is a conversation the reader may still want to open. The open one
+/// stays, or a run finishing while the reader reads it would vanish from under
+/// them.
+export function runningRuns(runs: SubagentRun[], openId: string | null): SubagentRun[] {
+  return runs.filter((run) => !run.done || run.id === openId || !isShellRun(run));
+}
+
+/// A backgrounded shell — Claude Code's `Bash` or `Monitor`, which register
+/// as `local_bash` tasks, or a grok task-list run, labelled `bash` — rather
+/// than an agent with a conversation of its own.
+export function isShellRun(run: SubagentRun): boolean {
+  const name = run.spawn?.payload.type === "tool_call_started" ? run.spawn.payload.name : null;
+  return name === "Bash" || name === "Monitor" || run.label === "local_bash" || run.label === "bash";
+}
+
+/// Whether a run has a conversation to open as a tab. A shell's whole account
+/// is its spawning call, and an older fx's run names no child to read back.
+export function opensTab(run: SubagentRun): boolean {
+  return !run.inline && !isShellRun(run);
+}
+
 /// What a turn draws from: the turn and the maps its rows look calls up in.
 type TurnView = {
   turn: Turn;
@@ -975,6 +1104,9 @@ type TurnView = {
   resultByCallId: Map<string, ToolResult>;
   editsByCallId?: Map<string, FileEdit[]>;
 };
+
+/// What a row reads besides its own events, each rebuilt on every event.
+export type RowMaps = Omit<TurnView, "turn">;
 
 /// Whether a turn would draw exactly what it drew last time, as far as its data
 /// goes — `TurnBlock`'s memo.
@@ -1007,24 +1139,25 @@ export function drawsSameTurn(a: TurnView, b: TurnView): boolean {
     return false;
   }
 
-  const calls: string[] = [];
-  for (let i = 0; i < t.work.length; i++) {
-    const x = t.work[i];
-    const y = u.work[i];
-    if (isToolGroup(x) || isToolGroup(y)) {
-      if (!isToolGroup(x) || !isToolGroup(y) || !sameItems(x.calls, y.calls)) return false;
-      for (const call of x.calls) if (call.payload.type === "tool_call_started") calls.push(call.payload.callId);
-    } else {
-      if (x !== y) return false;
-      if (x.payload.type === "tool_call_started") calls.push(x.payload.callId);
-    }
-  }
+  return t.work.every((item, i) => drawsSameItem(item, u.work[i], a, b));
+}
 
-  return calls.every(
-    (id) =>
-      a.resultByCallId.get(id) === b.resultByCallId.get(id) &&
-      sameItems(a.editsByCallId?.get(id), b.editsByCallId?.get(id)) &&
-      sameRun(a.subagentById.get(id), b.subagentById.get(id)),
+/// [`drawsSameTurn`] for one row of the work: its own events, and the map
+/// entries its calls read.
+export function drawsSameItem(x: WorkItem, y: WorkItem, a: RowMaps, b: RowMaps): boolean {
+  if (isToolGroup(x)) {
+    return isToolGroup(y) && sameItems(x.calls, y.calls) && x.calls.every((call) => drawsSameCall(call, a, b));
+  }
+  return x === y && drawsSameCall(x, a, b);
+}
+
+function drawsSameCall({ payload }: AgentEvent, a: RowMaps, b: RowMaps): boolean {
+  if (payload.type !== "tool_call_started") return true;
+  const id = payload.callId;
+  return (
+    a.resultByCallId.get(id) === b.resultByCallId.get(id) &&
+    sameItems(a.editsByCallId?.get(id), b.editsByCallId?.get(id)) &&
+    sameRun(a.subagentById.get(id), b.subagentById.get(id))
   );
 }
 

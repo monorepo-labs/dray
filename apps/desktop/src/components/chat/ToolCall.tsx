@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 
 import Orb from "@/components/Orb";
@@ -9,6 +9,8 @@ import { basename, truncate } from "@/lib/format";
 import { isTodoCall, todoList } from "@/lib/todos";
 import { cn } from "@/lib/utils";
 import { countChanges, countUnifiedChanges, editSides, readRange } from "@/lib/diff";
+import { completeCall } from "@/lib/olderPages";
+import { isCut } from "@/lib/thin";
 import {
   fileTarget,
   formatToolInput,
@@ -16,7 +18,9 @@ import {
   namedParts,
   isRoutineError,
   skillBrief,
+  runSettings,
   subagentBrief,
+  verbName,
   toolLabel,
   toolSummary,
 } from "@/lib/tools";
@@ -82,8 +86,9 @@ const READ_FIELDS = [...SUMMARY_FIELDS, "offset", "limit"];
 const SKILL_FIELDS = [...SUMMARY_FIELDS, "skill", "args"];
 
 // The checklist above the body is the whole call, and `merge` is grok's own
-// bookkeeping about how it wrote the list rather than anything in it.
-const TODO_FIELDS = [...SUMMARY_FIELDS, "todos", "merge"];
+// bookkeeping about how it wrote the list rather than anything in it. omp's
+// call is an edit to the list (`op`, `list`, `task`), drawn as the list after.
+const TODO_FIELDS = [...SUMMARY_FIELDS, "todos", "merge", "op", "list", "task", "phase", "items"];
 
 // Long results are the norm — reads come back in the thousands of characters —
 // so expanding shows a head and the rest scrolls rather than pushing the
@@ -109,6 +114,8 @@ type ToolCallProps = {
   /// — repeating "Edited" down all 30 rows is noise, and the path is the only
   /// thing that varies.
   hideLabel?: boolean;
+  /// Whose call this is, for a row out of a first frame to ask for its body by.
+  source?: { sessionId: string; callId: string };
   /// Starts the row expanded. Initial state only, so the reader's own closes
   /// stick. For a row the reader reached deliberately — the call a subagent
   /// panel row opens onto — where making them click a second time to see the
@@ -124,10 +131,23 @@ export default function ToolCall({
   rawInput,
   result,
   edits,
+  source,
   hideLabel = false,
   defaultOpen = false,
 }: ToolCallProps) {
   const [open, setOpen] = useState(defaultOpen);
+
+  // A row out of a first frame, its arguments or output cut by the server.
+  // It asks for its own call and nothing else, and only once that is needed:
+  // opened, or an edit, whose collapsed row draws a size counted from the
+  // arguments. Until the call lands the row shows no figure counted from a
+  // fragment and opens onto nothing.
+  const cut = isCut(input) || isCut(result?.structured);
+  const wanted = cut && (open || (toolType === "file_edit" && isCut(input)));
+  // On `open` too, so a read that failed is asked again by opening the row.
+  useEffect(() => {
+    if (wanted && source) completeCall(source.sessionId, source.callId);
+  }, [wanted, open, source?.sessionId, source?.callId]);
 
   // An MCP call names a server and a method, and both harnesses spell that for
   // a machine. The label becomes "MCP" the way a shell row's is "Bash", and the
@@ -159,7 +179,7 @@ export default function ToolCall({
   // A file edit renders as a diff rather than as its raw arguments. `rawInput`
   // wins when present — it means the call is still streaming and the JSON has
   // not parsed yet, so there is nothing to diff.
-  const sides = toolType === "file_edit" && !rawInput ? editSides(input) : null;
+  const sides = toolType === "file_edit" && !rawInput && !cut ? editSides(input) : null;
 
   // Shown on the collapsed row, so the size of an edit is legible without
   // opening it. Memoized because it parses the diff to stay consistent with the
@@ -242,7 +262,7 @@ export default function ToolCall({
   // row asking only "does this draw a checklist" expanded onto its own JSON.
   // Whether it draws one is the second, answered below.
   const todoCall = isTodoCall(name);
-  const todos = rawInput ? null : todoList(name, input);
+  const todos = rawInput ? null : todoList(name, input, result?.structured);
 
   // A namespaced tool id, drawn as two coloured halves rather than as one wire
   // string. The MCP reading wins where the row is already typed as one; grok
@@ -262,9 +282,7 @@ export default function ToolCall({
   // sentence the row already is — "Delegating gpt 5.6 luna high Reply with…".
   // An id punctuated for a machine, or a `·` between two words, both frame this
   // as a field rather than as part of the line.
-  const settings = [delegated?.model?.replace(/-/g, " "), delegated?.effort]
-    .filter(Boolean)
-    .join(" ");
+  const settings = delegated ? runSettings(input) : "";
 
   const omit = sides
     ? EDIT_FIELDS
@@ -391,7 +409,7 @@ export default function ToolCall({
                 pending && "shimmer-text",
               )}
             >
-              {mcp ? "MCP" : toolLabel(name, pending)}
+              {mcp ? "MCP" : toolLabel(verbName(name, toolType, input), pending)}
             </span>
           )}
 
@@ -499,7 +517,7 @@ export default function ToolCall({
 
       {todos && <TodoList todos={todos} />}
 
-      {open && sides && (
+      {open && !cut && sides && (
         <Suspense fallback={null}>
           <DiffView sides={sides} />
         </Suspense>
@@ -507,9 +525,9 @@ export default function ToolCall({
 
       {/* The harness reported the change itself, so this is a real unified diff
           rather than two sides reconstructed from the call's arguments. */}
-      {open && edits && edits.length > 0 && <FileEdits edits={edits} />}
+      {open && !cut && edits && edits.length > 0 && <FileEdits edits={edits} />}
 
-      {open && range && (
+      {open && !cut && range && (
         <Suspense fallback={null}>
           <CodeView range={range} />
         </Suspense>
@@ -517,17 +535,17 @@ export default function ToolCall({
 
       {/* Unboxed and sans, for the reason an answered question is: this is a
           sentence somebody wrote, and a code box frames prose as output. */}
-      {open && brief && (
+      {open && !cut && brief && (
         <p className="whitespace-pre-wrap text-chat text-foreground/90">{brief}</p>
       )}
 
-      {open && command && (
+      {open && !cut && command && (
         <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-surface-raised px-2.5 py-2 font-mono text-tool text-muted-foreground">
           {command}
         </pre>
       )}
 
-      {open && body && (
+      {open && !cut && body && (
         <pre className="overflow-x-auto rounded-md bg-surface-raised px-2.5 py-2 font-mono text-tool text-muted-foreground">
           {body}
         </pre>
@@ -539,7 +557,7 @@ export default function ToolCall({
           it as a sentence and a code box would frame prose as output. Neither is
           tinted — the "Error:" lead-in names the text on its own, which is also
           what carries a routine failure that the label above left uncoloured. */}
-      {open && shown && (
+      {open && !cut && shown && (
         <pre
           className={cn(
             "max-h-96 overflow-auto whitespace-pre-wrap",

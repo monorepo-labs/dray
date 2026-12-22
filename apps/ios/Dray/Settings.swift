@@ -1,23 +1,29 @@
 import AVFoundation
 import SwiftUI
 import UIKit
+import UserNotifications
 
-/// Where Settings can go: a server's page, Dictation, Notifications.
+/// Where Settings can go: a server's page, every server, Dictation, Notifications, Vault.
 enum SettingsPage: Hashable {
     case server(UUID)
+    case servers
     case dictation
     case notifications
+    case secrets
+    case sandboxes
+    case sandbox(KeyAt)
 }
 
-/// The one Settings screen: a card per server, then Add server, Dictation,
-/// Notifications and about. Opened on one server's page when a banner's Fix asks.
+/// The one Settings screen: a card per server, then Add server, Dictation, Notifications, Vault
+/// and about. Opened on one server's page when a banner's Fix asks.
 struct SettingsView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var path: [SettingsPage]
-    @State private var adding = false
     @AppStorage(Dictations.serverKey) private var dictationPick = ""
-    @AppStorage(NotificationSettings.allowKey) private var notify = true
+    @AppStorage(Push.allowKey) private var notify = true
+    @AppStorage(LaunchBot.key) private var launchBot = ""
+    @Environment(Sandboxes.self) private var sandboxes
 
     init(focus: UUID?) { _path = State(initialValue: focus.map { [.server($0)] } ?? []) }
 
@@ -25,26 +31,33 @@ struct SettingsView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 28) {
-                    VStack(spacing: Theme.Space.s) {
-                        ForEach(store.servers) { s in
-                            NavigationLink(value: SettingsPage.server(s.id)) { ServerCard(server: s) }
-                                .buttonStyle(RowButtonStyle())
-                        }
-                        Button { adding = true } label: { AddServerCard(first: store.servers.isEmpty) }
-                            .buttonStyle(RowButtonStyle())
-                    }
+                    ServerCards(limit: 3)
 
                     RowGroup {
                         NavigationLink(value: SettingsPage.dictation) {
                             SettingsRow("Dictation", icon: "mic",
-                                        value: store.dictationServer(dictationPick).map { store.name(of: $0) } ?? "None")
+                                        value: store.dictationEngine(dictationPick).map { store.name(of: $0) } ?? "None")
                         }
                         RowDivider(inset: 48)
                         NavigationLink(value: SettingsPage.notifications) {
                             SettingsRow("Notifications", icon: "bell", value: notify ? "On" : "Off")
                         }
+                        RowDivider(inset: 48)
+                        NavigationLink(value: SettingsPage.secrets) {
+                            SettingsRow("Vault", icon: "lock")
+                        }
+                        RowDivider(inset: 48)
+                        NavigationLink(value: SettingsPage.sandboxes) {
+                            SettingsRow("Sandboxes", icon: "cloud", value: sandboxes.connected.isEmpty ? "Off" : Sandbox.providers.filter { p in sandboxes.connected.contains { $0.provider == p } }.map(Sandbox.label).joined(separator: ", "))
+                        }
+                        if !store.allBots.isEmpty || !launchBot.isEmpty {
+                            RowDivider(inset: 48)
+                            launchBotRow
+                        }
                     }
                     .buttonStyle(RowButtonStyle())
+
+                    autoMerge
 
                     RowGroup {
                         SettingsRow("Version", value: version, trailing: nil)
@@ -52,6 +65,10 @@ struct SettingsView: View {
                         Link(destination: URL(string: "https://drayhq.com")!) { SettingsRow("Website", trailing: "arrow.up.right") }
                         RowDivider()
                         Link(destination: URL(string: "https://drayhq.com/docs")!) { SettingsRow("Docs", trailing: "arrow.up.right") }
+                        RowDivider()
+                        Link(destination: URL(string: "https://drayhq.com/docs/reference/privacy")!) { SettingsRow("Privacy Policy", trailing: "arrow.up.right") }
+                        RowDivider()
+                        Link(destination: URL(string: "https://drayhq.com/terms")!) { SettingsRow("Terms of Service", trailing: "arrow.up.right") }
                     }
                     .buttonStyle(RowButtonStyle())
                 }
@@ -67,12 +84,53 @@ struct SettingsView: View {
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {
                 case .server(let id): ServerDetail(id: id)
+                case .servers:
+                    ScrollView { ServerCards(limit: nil).padding(.horizontal, Theme.Space.l).padding(.vertical, Theme.Space.m) }
+                        .background(Theme.card.ignoresSafeArea())
+                        .navigationTitle("Servers")
+                        .navigationBarTitleDisplayMode(.inline)
                 case .dictation: DictationSettings()
                 case .notifications: NotificationSettings()
+                case .secrets: SecretsSettings()
+                case .sandboxes: SandboxesSettings()
+                case .sandbox(let at): SandboxAccountPage(at: at)
                 }
             }
-            .sheet(isPresented: $adding) { AddServerView(link: nil) }
             .task { await Releases.shared.refresh() }
+            .task { await sandboxes.readUnread() }
+        }
+    }
+
+    /// Each bot's Auto merge switch, the same one its chat's merge cards carry. Only bots whose agent takes the permission.
+    @ViewBuilder private var autoMerge: some View {
+        let bots = store.allBots.filter { $0.bot.autoMerge != nil }
+        if !bots.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                GroupLabel("Auto merge").padding(.horizontal, Theme.Space.m)
+                RowGroup {
+                    ForEach(Array(bots.enumerated()), id: \.element.bot.id) { i, b in
+                        if i > 0 { RowDivider() }
+                        AutoMergeSwitch(server: b.server, bot: b.bot, machine: store.live.count > 1 ? store.name(of: b.server) : nil)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Off, or the bot whose chat a launch opens; Back is the list as ever.
+    private var launchBotRow: some View {
+        let bots = store.allBots
+        let picked = bots.first { LaunchBot.id($0.server, $0.bot) == launchBot }
+        return Menu {
+            Picker("Open bot at launch", selection: $launchBot) {
+                Text("Off").tag("")
+                ForEach(bots, id: \.bot.id) { b in
+                    Text(store.live.count > 1 ? "\(b.bot.name) · \(store.name(of: b.server))" : b.bot.name)
+                        .tag(LaunchBot.id(b.server, b.bot))
+                }
+            }
+        } label: {
+            SettingsRow("Open bot at launch", icon: "bubble.left", value: picked?.bot.name ?? "Off", trailing: "chevron.up.chevron.down")
         }
     }
 
@@ -83,6 +141,38 @@ struct SettingsView: View {
 }
 
 // MARK: Pieces
+
+/// A card per server and Add server. Past `limit`, the rest sit behind an All servers row.
+private struct ServerCards: View {
+    @Environment(Store.self) private var store
+    let limit: Int?
+    @State private var adding = false
+
+    var body: some View {
+        // The full page leads with Add server; Settings keeps it under its few.
+        let addCard = Button { adding = true } label: { AddServerCard(first: store.servers.isEmpty) }
+        // Connected first, each group in saved order, so the few shown are the live ones.
+        let live = { (s: Server) in store.serverState[s.id] == .connected }
+        let servers = store.servers.filter(live) + store.servers.filter { !live($0) }
+        VStack(spacing: Theme.Space.s) {
+            if limit == nil { addCard }
+            ForEach(servers.prefix(limit ?? .max)) { s in
+                NavigationLink(value: SettingsPage.server(s.id)) { ServerCard(server: s) }
+            }
+            if let limit, store.servers.count > limit {
+                RowGroup {
+                    NavigationLink(value: SettingsPage.servers) {
+                        SettingsRow("All servers", value: "\(store.servers.count)")
+                    }
+                }
+                .accessibilityIdentifier("settings.allServers")
+            }
+            if limit != nil { addCard }
+        }
+        .buttonStyle(RowButtonStyle())
+        .sheet(isPresented: $adding) { AddServerView(link: nil, scanFirst: true) }
+    }
+}
 
 /// A server: two stacked units, each with its light. The holes are cut, so
 /// whatever the glyph sits on shows through.
@@ -512,30 +602,55 @@ struct ServerDetail: View {
     }
 }
 
-/// The newest stable releases on GitHub, read as the desktop's `servers.rs`
-/// reads them: `cli-v` tags for a `dray-serve`, `v` tags for Dray on a Mac.
+/// The newest stable releases, read as the desktop's `releases.rs` reads them:
+/// the stable manifests on GitHub Pages, `cli-stable.json` for a `dray-serve`
+/// and `stable.json` for Dray on a Mac. GitHub's releases API is the fallback
+/// for a manifest that failed, since it allows 60 reads an hour per address.
 @MainActor @Observable
 final class Releases {
     static let shared = Releases()
     private(set) var cli: String?
     private(set) var app: String?
-    @ObservationIgnored private var read: Date?
+    @ObservationIgnored private var next: Date?
 
-    /// At most hourly: unauthenticated, GitHub allows 60 reads an hour per address.
+    /// Hourly after a read, ten minutes after a failed one.
     func refresh() async {
-        if let read, read.timeIntervalSinceNow > -3600 { return }
+        if let next, next > .now { return }
+        async let appRead = Self.manifest("stable.json")
+        async let cliRead = Self.manifest("cli-stable.json")
+        var (a, c) = await (appRead, cliRead)
+        if a == nil || c == nil, let tags = await Self.apiTags() {
+            a = a ?? Self.newest(tags, "v")
+            c = c ?? Self.newest(tags, "cli-v")
+        }
+        next = .now.addingTimeInterval(a == nil || c == nil ? 600 : 3600)
+        if let a { app = a }
+        if let c { cli = c }
+    }
+
+    /// One manifest's `version`, or nil.
+    private nonisolated static func manifest(_ file: String) async -> String? {
+        struct Manifest: Decodable { let version: String }
+        let url = URL(string: "https://monorepo-labs.github.io/dray/\(file)")!
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(Manifest.self, from: data).version
+    }
+
+    private nonisolated static func apiTags() async -> [String]? {
         struct Release: Decodable { let tag_name: String }
         let url = URL(string: "https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100")!
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let list = try? JSONDecoder().decode([Release].self, from: data) else { return }
-        read = .now
-        func newest(_ prefix: String) -> String? {
-            list.map(\.tag_name).filter { $0.hasPrefix(prefix) && !$0.contains("-", after: prefix) }
-                .map { String($0.dropFirst(prefix.count)) }
-                .max { $0.compare($1, options: .numeric) == .orderedAscending }
-        }
-        cli = newest("cli-v")
-        app = newest("v")
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let list = try? JSONDecoder().decode([Release].self, from: data) else { return nil }
+        return list.map(\.tag_name)
+    }
+
+    /// The newest stable tag under `prefix`, without it.
+    private nonisolated static func newest(_ tags: [String], _ prefix: String) -> String? {
+        tags.filter { $0.hasPrefix(prefix) && !$0.contains("-", after: prefix) }
+            .map { String($0.dropFirst(prefix.count)) }
+            .max { $0.compare($1, options: .numeric) == .orderedAscending }
     }
 
     /// The release a server is behind, or nil: a local or dev build is never offered one.
@@ -564,7 +679,8 @@ private extension String {
 
 // MARK: Adding one
 
-/// Adds a server by its QR code, or by address and token typed or pasted.
+/// Adds a server by its QR code, or by address and token typed or pasted. `scanFirst`
+/// opens on the scanner, and cancelling it lands on the form.
 struct AddServerView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -619,8 +735,16 @@ struct AddServerView: View {
                             RowDivider(inset: 0)
                             FieldRow(label: "Name", text: $name, prompt: "Optional")
                         }
-                        Text(filled ? "Filled from the pasted connect line." : "A whole connect line fills both at once.")
-                            .font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
+                        Group {
+                            if let existing {
+                                Text("This server is already added as \(existing.name).")
+                                    .foregroundStyle(Theme.secondary)
+                            } else {
+                                Text(filled ? "Filled from the pasted connect line." : "A whole connect line fills both at once.")
+                                    .foregroundStyle(Theme.tertiary)
+                            }
+                        }
+                        .font(Theme.Font.footnote)
                             .padding(.horizontal, Theme.Space.xs)
                     }
                 }
@@ -634,7 +758,7 @@ struct AddServerView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
+                    Button(existing == nil ? "Add" : "Update") {
                         guard let parsed else { return }
                         let trimmed = name.trimmingCharacters(in: .whitespaces)
                         store.addServer(name: trimmed.isEmpty ? (host ?? "Server") : trimmed, url: parsed.url, token: parsed.token)
@@ -666,33 +790,35 @@ struct AddServerView: View {
         parseConnectLine("\(address) \(token.trimmingCharacters(in: .whitespacesAndNewlines))")
     }
     private var host: String? { parsed.flatMap { socketURL($0.url)?.host } }
+    /// Already saved: Add would draw its bots and sessions twice.
+    private var existing: Server? { parsed.flatMap { store.saved(url: $0.url, token: $0.token) } }
 }
 
 // MARK: Dictation
 
-/// Which server turns the phone's voice into text, the record tones, and the
-/// microphone's permission.
+/// What turns the phone's voice into text — Apple's model on the phone or a
+/// server — the record tones, and the microphone's permission.
 struct DictationSettings: View {
     @Environment(Store.self) private var store
     @AppStorage(Dictations.serverKey) private var pick = ""
     @AppStorage(Dictations.soundsKey) private var sounds = true
     @Environment(\.scenePhase) private var phase
     @State private var mic = AVAudioApplication.shared.recordPermission
+    private var apple: AppleSpeech { .shared }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
-                if !store.servers.isEmpty {
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        GroupLabel("Transcribe on").padding(.horizontal, Theme.Space.m)
-                        RowGroup {
-                            ForEach(Array(store.servers.enumerated()), id: \.element.id) { i, s in
-                                if i > 0 { RowDivider(inset: 48) }
-                                serverRow(s)
-                            }
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    GroupLabel("Transcribe on").padding(.horizontal, Theme.Space.m)
+                    RowGroup {
+                        appleRow
+                        ForEach(store.servers, id: \.id) { s in
+                            RowDivider(inset: 48)
+                            serverRow(s)
                         }
-                        GroupLabel("Your voice is turned into text on this server.").padding(.horizontal, Theme.Space.m)
                     }
+                    if let footer { GroupLabel(footer).padding(.horizontal, Theme.Space.m) }
                 }
                 RowGroup {
                     Toggle("Start and stop sounds", isOn: $sounds)
@@ -714,20 +840,54 @@ struct DictationSettings: View {
         .foregroundStyle(Theme.text)
         .navigationTitle("Dictation")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await apple.refresh() }
         // Back from the system's Settings, where it may have changed.
         .onChange(of: phase) { _, now in if now == .active { mic = AVAudioApplication.shared.recordPermission } }
     }
 
+    private var footer: String? {
+        switch store.dictationEngine(pick) {
+        case .apple: "Your voice is turned into text on this \(AppleSpeech.device) and never leaves it."
+        case .server: "Your voice is turned into text on this server."
+        case nil: nil
+        }
+    }
+
+    /// Shown on every iOS, so an older phone learns what it is missing.
+    private var appleRow: some View {
+        let detail: String? = switch apple.status {
+        case .needsNewerOS: "Needs iOS 26 and above"
+        case .unsupported: "Not available in your language"
+        case .checking, .needsDownload, .ready: "On device, private"
+        case .downloading(let done): "Downloading model, \(Int(done * 100))%"
+        }
+        return row(able: apple.usable, chosen: store.dictationEngine(pick) == .apple, name: AppleSpeech.device, detail: detail) {
+            Image(systemName: AppleSpeech.device == "iPad" ? "ipad" : "iphone").font(.system(size: 17)).foregroundStyle(Theme.secondary)
+        } pick: {
+            pick = AppleSpeech.pick
+            apple.download()
+        }
+    }
+
     private func serverRow(_ s: Server) -> some View {
-        let able = store.canDictate(s.id)
-        let chosen = store.dictationServer(pick) == s.id
-        return Button { pick = s.id.uuidString } label: {
+        row(able: store.canDictate(s.id), chosen: store.dictationEngine(pick) == .server(s.id), name: s.name, detail: nil) {
+            ServerGlyph().fill(Theme.secondary, style: FillStyle(eoFill: true))
+        } pick: {
+            pick = s.id.uuidString
+        }
+    }
+
+    private func row(able: Bool, chosen: Bool, name: String, detail: String?,
+                     @ViewBuilder icon: () -> some View, pick: @escaping () -> Void) -> some View {
+        Button(action: pick) {
             HStack(spacing: Theme.Space.m) {
-                ServerGlyph().fill(Theme.secondary, style: FillStyle(eoFill: true))
-                    .frame(width: 20, height: 20).opacity(able ? 1 : 0.45)
-                Text(s.name).foregroundStyle(able ? Theme.text : Theme.tertiary).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if !able {
+                icon().frame(width: 20, height: 20).opacity(able ? 1 : 0.45)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).foregroundStyle(able ? Theme.text : Theme.tertiary).lineLimit(1)
+                    if let detail { Text(detail).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !able && detail == nil {
                     Text("Unavailable").foregroundStyle(Theme.tertiary)
                 } else if chosen {
                     Image(systemName: "checkmark").font(Theme.Font.headline.font).foregroundStyle(Theme.text)
@@ -735,6 +895,7 @@ struct DictationSettings: View {
             }
             .font(Theme.Font.body)
             .padding(.leading, Theme.Space.l).padding(.trailing, 14)
+            .padding(.vertical, detail == nil ? 0 : Theme.Space.s)
             .frame(minHeight: 52)
             .contentShape(.rect)
         }
@@ -754,39 +915,40 @@ struct DictationSettings: View {
 
 // MARK: Notifications
 
-/// What the phone should tell the reader about. Only the picks exist so far:
-/// nothing sends a notification yet, and the screen says so.
+/// The main switch, then one per kind of alert. The servers send only the kinds
+/// left on; iOS having them off is said, since no switch here can undo it.
 struct NotificationSettings: View {
-    static let allowKey = "notify.allow"
-    @AppStorage(allowKey) private var allow = true
-    @AppStorage("notify.needsMe") private var needsMe = true
-    @AppStorage("notify.done") private var done = true
-    @AppStorage("notify.prReady") private var prReady = false
-    @AppStorage("notify.autoStop") private var autoStop = true
+    @AppStorage(Push.allowKey) private var on = true
+    @State private var blocked = false
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 28) {
-                RowGroup { toggle("Allow notifications", $allow) }
+            VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    RowGroup {
+                        switchRow("Allow notifications", Binding(get: { on }, set: { v in Task { await Push.shared.set(v); await check() } }))
+                    }
+                    if blocked {
+                        Link("iOS has notifications off for Dray. Turn them on in Settings.",
+                             destination: URL(string: UIApplication.openNotificationSettingsURLString)!)
+                            .font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
+                            .padding(.horizontal, Theme.Space.m)
+                    }
+                }
                 VStack(alignment: .leading, spacing: Theme.Space.s) {
                     GroupLabel("Tell me when").padding(.horizontal, Theme.Space.m)
                     RowGroup {
-                        toggle("A task needs me", $needsMe)
-                        RowDivider()
-                        toggle("A task is done", $done)
-                        RowDivider()
-                        toggle("A PR is ready to merge", $prReady)
-                        RowDivider()
-                        toggle("A server is about to auto-stop", $autoStop)
+                        ForEach(Array(Push.kinds.enumerated()), id: \.offset) { i, k in
+                            if i > 0 { RowDivider() }
+                            KindSwitch(kind: k.kind, label: k.label)
+                        }
                     }
-                    .disabled(!allow)
-                    .opacity(allow ? 1 : 0.45)
-                    GroupLabel("Never while you're looking at that task.").padding(.horizontal, Theme.Space.m)
+                    .disabled(!on)
+                    .opacity(on ? 1 : 0.45)
+                    GroupLabel("A bot's own tasks stay quiet: the bot tells you about them.")
+                        .padding(.horizontal, Theme.Space.m)
                 }
-                // ponytail: picks only; delivery lands with push from the server.
-                GroupLabel("Dray doesn't send these yet. Your picks are kept for when it does.")
-                    .padding(.horizontal, Theme.Space.m)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.top, Theme.Space.m)
@@ -795,13 +957,85 @@ struct NotificationSettings: View {
         .foregroundStyle(Theme.text)
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
+        // Back from iOS Settings is where the answer changes.
+        .task(id: phase) { await check() }
     }
 
-    private func toggle(_ label: String, _ on: Binding<Bool>) -> some View {
-        Toggle(label, isOn: on)
-            .toggleStyle(SwitchStyle())
-            .font(Theme.Font.body)
-            .padding(.leading, Theme.Space.l).padding(.trailing, 14)
-            .frame(minHeight: 52)
+    private func check() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        blocked = on && status == .denied
     }
+}
+
+/// One kind's switch, which tells every server up now when it moves.
+private struct KindSwitch: View {
+    let kind: String
+    let label: String
+    @AppStorage private var on: Bool
+
+    init(kind: String, label: String) {
+        self.kind = kind
+        self.label = label
+        _on = AppStorage(wrappedValue: true, Push.key(kind))
+    }
+
+    var body: some View {
+        switchRow(label, Binding(get: { on }, set: { on = $0; Push.shared.kindsChanged() }))
+    }
+}
+
+/// One bot's Auto merge switch: on the moment it moves, as the desktop's is.
+private struct AutoMergeSwitch: View {
+    @Environment(Store.self) private var store
+    let server: UUID
+    let bot: Bot
+    let machine: String?
+    @State private var failed = false
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { bot.autoMerge == true }, set: { on in Task { await set(on) } })) {
+            HStack(spacing: Theme.Space.m) {
+                BotFace(bot: bot, size: 24)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(machine.map { "\(bot.name) · \($0)" } ?? bot.name).lineLimit(1)
+                    if failed {
+                        Text("Couldn't change Auto merge").font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
+                    }
+                }
+            }
+        }
+        .toggleStyle(SwitchStyle())
+        .font(Theme.Font.body)
+        .padding(.leading, Theme.Space.l).padding(.trailing, 14)
+        .frame(minHeight: 52)
+    }
+
+    private func set(_ on: Bool) async {
+        failed = false
+        do { try await store.setAutoMerge(server, bot, on) } catch {
+            failed = true
+            Haptic.error()
+        }
+    }
+}
+
+/// Settings' Open bot at launch: the bot whose chat a launch opens, empty for off.
+enum LaunchBot {
+    static let key = "launch.bot"
+    /// What the pick is kept as: a bot's id on its own server.
+    static func id(_ server: UUID, _ bot: Bot) -> String { "\(server.uuidString)/\(bot.id)" }
+
+    /// The picked bot, from the list as it stands: the cache on a cold launch, before any server answers.
+    @MainActor static func bot(_ store: Store) -> (server: UUID, bot: Bot)? {
+        let pick = UserDefaults.standard.string(forKey: key) ?? ""
+        return pick.isEmpty ? nil : store.allBots.first { id($0.server, $0.bot) == pick }
+    }
+}
+
+func switchRow(_ label: String, _ on: Binding<Bool>) -> some View {
+    Toggle(label, isOn: on)
+        .toggleStyle(SwitchStyle())
+        .font(Theme.Font.body)
+        .padding(.leading, Theme.Space.l).padding(.trailing, 14)
+        .frame(minHeight: 52)
 }

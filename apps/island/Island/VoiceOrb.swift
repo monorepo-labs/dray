@@ -4,6 +4,12 @@ import SwiftUI
 /// either composer, since the island, the Orb Lab and the iPhone app all share this file.
 enum Dictation { case idle, starting, recording, transcribing }
 
+/// The app's shaders, read into memory once. `ShaderLibrary.default` goes back to
+/// `default.metallib` on disk each time SwiftUI builds a pipeline, so an island whose
+/// bundle was deleted under it (a settled worktree's build) drew its orb as a grey square (#2199).
+@MainActor let orbShaders = Bundle.main.url(forResource: "default", withExtension: "metallib")
+    .flatMap { try? Data(contentsOf: $0) }.map(ShaderLibrary.init(data:)) ?? .default
+
 extension EnvironmentValues {
     /// Nothing drawn here can be seen — the island's panel on a Space the reader
     /// left, or covered — so every timeline stops rather than drawing for no one.
@@ -19,9 +25,15 @@ struct VoiceOrb: View {
     let size: CGFloat
     let level: Float
     let state: Dictation
+    /// The light's turn about the vertical axis, radians.
+    var turn = 0.0
 
     var body: some View {
-        OrbDriver(size: size, level: level, state: state) { PrismOrb(frame: $0) }
+        OrbDriver(size: size, level: level, state: state) {
+            var frame = $0
+            frame.turn = turn
+            return PrismOrb(frame: frame)
+        }
     }
 }
 
@@ -41,9 +53,10 @@ struct PrismOrb: View {
 
     var body: some View {
         let extras: [Shader.Argument] = [.float(Float(frost)), .float(spectral ? 1 : 0),
-                                         .float(Float(frame.spin)), .float(Float(frame.curl))]
+                                         .float(Float(frame.spin)), .float(Float(frame.curl)),
+                                         .float(Float(frame.turn))]
         Rectangle()
-            .colorEffect(Shader(function: ShaderLibrary.default.prism,
+            .colorEffect(Shader(function: orbShaders.prism,
                                 arguments: frame.args + colors.map { .color($0) } + extras))
             .frame(width: frame.size, height: frame.size)
     }
@@ -57,6 +70,8 @@ struct OrbFrame {
     var t: Double
     /// The transcribing orbit's angle, radians; zero at rest.
     var spin: Double
+    /// The light's turn about the vertical axis, radians, like a globe's; zero at rest.
+    var turn = 0.0
     /// 0…1 into orbiting: rises with transcribing, falls once the orbit is home.
     var curl: Double
     /// The voice, 0…1, eased over ~0.15s.

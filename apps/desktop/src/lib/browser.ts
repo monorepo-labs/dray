@@ -1,6 +1,6 @@
-import { invoke, listen, LOCAL, serverOfSession } from "@/lib/transport";
+import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { IS_MAC } from "@/lib/platform";
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type CSSProperties } from "react";
 
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
@@ -65,6 +65,7 @@ function start() {
       opening.delete(sessionId);
     }
     tabsBySession.set(sessionId, tabs);
+    noteFailures(tabs);
     fetched.add(sessionId);
     // The reader moving on or off a tab under a shot moves the cover with them.
     // Here rather than at the click: the Rust side has switched by now, so
@@ -113,8 +114,10 @@ function start() {
     // hide and nothing to wait for. Answered before `present`, which in
     // that case does no work and would leave the shot waiting on a hide
     // that is never going to happen.
-    // Nor where the shot is of a tab the reader is not on.
-    if (on && (!shown || winner?.sessionId !== sessionId || !hiding())) shutterReady(shot);
+    // Nor where the shot is of a tab the reader is not on. A split pane on
+    // the shot tab answers once its own still is up, in `presentPins`.
+    const pinned = [...pins.values()].some((p) => shotCovers(p.sessionId, p.tab));
+    if (on && !pinned && (!shown || winner?.sessionId !== sessionId || !hiding())) shutterReady(shot);
     present();
     notify();
   });
@@ -208,14 +211,20 @@ const OPEN_SURFACES = '[data-radix-popper-content-wrapper], [data-slot$="-overla
 /// view back under the menu that stays.
 function judgeOcclusion() {
   if (!modalOpen || occluded) return;
-  const view = presenter()?.rect;
-  if (!view) return;
+  // Every view on screen, split panes' too: one hides them all, each behind
+  // its own still, which is the page pixel for pixel.
+  const views = [presenter()?.rect, ...[...pins.values()].map((p) => p.rect)].filter(
+    (r): r is DOMRectReadOnly => !!r,
+  );
+  if (views.length === 0) return;
   const open = [...document.querySelectorAll(OPEN_SURFACES)];
   occluded =
     open.length === 0 ||
     open.some((el) => {
       const r = el.getBoundingClientRect();
-      return r.left < view.right && r.right > view.left && r.top < view.bottom && r.bottom > view.top;
+      return views.some(
+        (view) => r.left < view.right && r.right > view.left && r.top < view.bottom && r.bottom > view.top,
+      );
     });
   present();
 }
@@ -226,6 +235,7 @@ function fetchTabs(sessionId: string) {
   void invoke<BrowserTab[]>("browser_tabs", { sessionId })
     .then((tabs) => {
       tabsBySession.set(sessionId, tabs);
+      noteFailures(tabs);
       notify();
     })
     .catch(() => fetched.delete(sessionId));
@@ -261,8 +271,23 @@ export function clearOpenError(sessionId: string) {
 
 /// `fromBlank` is the blank tab the URL was typed into, which the page
 /// replaces when it arrives.
-export function openInBrowser(sessionId: string, url: string, newTab = false, fromBlank?: number | null) {
+export function openInBrowser(
+  sessionId: string,
+  url: string,
+  newTab = false,
+  fromBlank?: number | null,
+  /// A split pane's own tab, loaded in place of the active one.
+  tab?: number,
+) {
   openErrors.delete(sessionId);
+  if (tab !== undefined) {
+    notify();
+    return invoke("browser_open", { sessionId, url, newTab: false, tab }).catch((e: unknown) => {
+      openErrors.set(sessionId, String(e));
+      notify();
+      throw e;
+    });
+  }
   if (fromBlank != null) submitted.set(sessionId, fromBlank);
   // A page loading into a tab already there draws its address from Rust at
   // once; one that has to be made first has no tab to draw it on yet.
@@ -317,12 +342,17 @@ export function closeTab(sessionId: string, id: number) {
   return invoke("browser_close", { sessionId, id });
 }
 
-export function navigate(sessionId: string, action: "back" | "forward" | "reload" | "stop" | "hard_reload") {
-  return invoke("browser_nav", { sessionId, action });
+/// `tab` is a split pane's own; without it the active tab is meant.
+export function navigate(
+  sessionId: string,
+  action: "back" | "forward" | "reload" | "stop" | "hard_reload",
+  tab?: number,
+) {
+  return invoke("browser_nav", { sessionId, action, tab });
 }
 
-export function openDevTools(sessionId: string) {
-  return invoke("browser_devtools", { sessionId });
+export function openDevTools(sessionId: string, tab?: number) {
+  return invoke("browser_devtools", { sessionId, tab });
 }
 
 // --- Picking an element ------------------------------------------------------
@@ -584,6 +614,120 @@ export function useChromium(): ChromiumStatus | null {
   return useSyncExternalStore(subscribe, () => chromium);
 }
 
+// --- Profiles ----------------------------------------------------------------
+
+export type BrowserProfile = { id: string; name: string };
+/// `browser_profiles.rs`'s `Profiles`: the shared profile first, always.
+export type BrowserProfiles = {
+  perTask: boolean;
+  profiles: BrowserProfile[];
+  /// Session → a profile's id or `OWN_PROFILE`, where the reader picked one.
+  sessions: Record<string, string>;
+  /// Space → a profile's id or `OWN_PROFILE`, for its sessions with no pick.
+  spaces: Record<string, string>;
+};
+
+/// The built-in shared profile, every session's unless the setting or a pick says otherwise.
+export const SHARED_PROFILE = "default";
+/// A session's pick of a profile of its own.
+export const OWN_PROFILE = "task";
+
+/// `null` until read, and for good in a build with no browser.
+let profiles: BrowserProfiles | null = null;
+let profilesStarted = false;
+
+function startProfiles() {
+  if (profilesStarted) return;
+  profilesStarted = true;
+  // Listener first, then the read, dropped if an event beat it: the
+  // `chromium_status` race above.
+  void (async () => {
+    let events = 0;
+    await listen<BrowserProfiles>("browser_profiles", (e) => {
+      events++;
+      profiles = e.payload;
+      notify();
+    });
+    const seen = events;
+    const read = await invoke<BrowserProfiles>("browser_profiles").catch(() => null);
+    if (read && events === seen) {
+      profiles = read;
+      notify();
+    }
+  })();
+}
+
+export function useBrowserProfiles(): BrowserProfiles | null {
+  startProfiles();
+  return useSyncExternalStore(subscribe, () => profiles);
+}
+
+const validProfile = (state: BrowserProfiles, id: string | undefined): id is string =>
+  id === OWN_PROFILE || state.profiles.some((p) => p.id === id);
+
+/// Where a session in `space` with no pick of its own opens: the space's
+/// profile, else the setting's.
+export function usualProfile(state: BrowserProfiles, space: string | null): string {
+  const own = space === null ? undefined : state.spaces?.[space];
+  if (validProfile(state, own)) return own;
+  return state.perTask ? OWN_PROFILE : SHARED_PROFILE;
+}
+
+/// The profile `sessionId`'s tabs are on, as the picker names it: its pick,
+/// else its space's, else the setting's. A pick of a deleted profile reads as
+/// no pick, as it does in Rust (`Profiles::dir_of`).
+export function profileOf(state: BrowserProfiles, sessionId: string, space: string | null = null): string {
+  const pick = state.sessions[sessionId];
+  return validProfile(state, pick) ? pick : usualProfile(state, space);
+}
+
+/// Session → the space it is filed in, as `App` last worked it out. Rust is
+/// told too, since a session's space can come from a sibling checkout on
+/// another machine and only the app sees every one.
+let sessionSpaces: Record<string, string> = {};
+
+/// Records where sessions are filed: a space, or `null` for none. Sessions not
+/// named keep what they had, since `App` sees one side of the archived split
+/// at a time and a live session out of view is still filed where it was.
+export function fileSessionSpaces(changes: Record<string, string | null>) {
+  const next = { ...sessionSpaces };
+  for (const [id, space] of Object.entries(changes)) {
+    if (space === null) delete next[id];
+    else next[id] = space;
+  }
+  const keys = Object.keys(next);
+  if (keys.length === Object.keys(sessionSpaces).length && keys.every((k) => next[k] === sessionSpaces[k])) return;
+  sessionSpaces = next;
+  notify();
+  void invoke("browser_session_spaces", { spaces: next }).catch(() => undefined);
+}
+
+export function useSessionSpace(sessionId: string): string | null {
+  return useSyncExternalStore(subscribe, () => sessionSpaces[sessionId] ?? null);
+}
+
+export const setSpaceProfile = (space: string, profile: string | null) =>
+  invoke("browser_profile_space", { space, profile });
+/// Follows a space's rename, or drops its profile with it (`to` of `null`).
+export const renameSpaceProfile = (from: string, to: string | null) =>
+  invoke("browser_profile_space_rename", { from, to }).catch(() => undefined);
+
+/// `from` copies that profile's sign-ins, cookies and history; `null` starts empty.
+export const createProfile = (name: string, from: string | null = null) =>
+  invoke<BrowserProfile>("browser_profile_create", { name, from });
+export const renameProfile = (id: string, name: string) => invoke("browser_profile_rename", { id, name });
+export const deleteProfile = (id: string) => invoke("browser_profile_delete", { id });
+export const setPerTaskProfiles = (on: boolean) => invoke("browser_profile_per_task", { on });
+/// A refusal (mid-recording) reports where a failed open does.
+export function pickProfile(sessionId: string, profile: string) {
+  openErrors.delete(sessionId);
+  notify();
+  return invoke("browser_profile_pick", { sessionId, profile }).catch((e: unknown) => {
+    openErrors.set(sessionId, String(e));
+    notify();
+  });
+}
+
 /// Starts the download, or retries a failed one. The status event answers.
 export function downloadChromium() {
   return invoke("chromium_download");
@@ -604,20 +748,20 @@ export function listLocalServers(sessionId: string) {
 }
 
 /// A public link to one of the session's dev servers, made where it runs. A
-/// refusal reports where a failed open does.
-export function shareServer(sessionId: string, port: number) {
-  openErrors.delete(sessionId);
+/// refusal reports where a failed open does, in `browser`: a bot's, for a task's server.
+export function shareServer(sessionId: string, port: number, browser = sessionId) {
+  openErrors.delete(browser);
   notify();
   return invoke<string>("share_port", { sessionId, port }).catch((e: unknown) => {
-    openErrors.set(sessionId, String(e));
+    openErrors.set(browser, String(e));
     notify();
     throw e;
   });
 }
 
-/** False where the first share sets up its tunnel first, asked of the session's own machine. */
-export function shareReady(sessionId: string) {
-  return invoke<boolean>("share_ready", {}, serverOfSession(sessionId)).catch(() => true);
+/** False where the link must wait on a certificate first, asked of the session's own machine. */
+export function shareReady(sessionId: string, port: number) {
+  return invoke<boolean>("share_ready", { sessionId, port }, serverOfSession(sessionId)).catch(() => true);
 }
 
 export function stopShare(sessionId: string, port: number) {
@@ -629,31 +773,103 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "0.0.0.0", "[::1]"]);
 /// `url` as this Mac can reach it. The browser is this Mac's, so a remote
 /// session's loopback URL names a port on its server, reached through one
 /// forwarded over that server's SSH login; anything else is returned as is.
-export async function reachableUrl(sessionId: string, url: string): Promise<string> {
-  const server = serverOfSession(sessionId);
+/// `server` is where the URL was printed, the session's own machine unless a
+/// terminal on another said it; `sessionId` is only recorded as the port's
+/// owner where it runs there.
+export async function reachableUrl(
+  sessionId: string | null,
+  url: string,
+  server: ServerId = sessionId ? serverOfSession(sessionId) : LOCAL,
+): Promise<string> {
+  const owner = sessionId && serverOfSession(sessionId) === server ? sessionId : null;
   let u: URL;
   try {
     u = new URL(url);
   } catch {
     return url;
   }
-  if (server === LOCAL || !LOOPBACK.has(u.hostname) || !/^https?:$/.test(u.protocol)) return url;
+  if (!LOOPBACK.has(u.hostname) || !/^https?:$/.test(u.protocol)) return url;
   const port = Number(u.port) || (u.protocol === "https:" ? 443 : 80);
+  if (server === LOCAL) {
+    if (owner) servedBy.set(port, { sessionId: owner, port, forwarded: false });
+    return url;
+  }
   const local = await invoke<number>("forward_port", { server, port }, LOCAL);
+  if (owner) servedBy.set(local, { sessionId: owner, port, forwarded: true });
   u.hostname = "localhost";
   u.port = String(local);
   return u.toString();
 }
 
-/// One of the session's dev servers, opened in this Mac's browser. A failed
-/// forward reports where a failed open does.
-export function openServer(sessionId: string, port: number) {
-  openErrors.delete(sessionId);
+/// Whose server each of this Mac's loopback ports was opened as, and its
+/// port where it runs: a forward hides both. Last opener wins, since one
+/// machine has one server on a port.
+const servedBy = new Map<number, { sessionId: string; port: number; forwarded: boolean }>();
+
+/// What a stopped dev server leaves. Refused where the port is this Mac's own;
+/// a forward accepts the connection and drops it once the far end refuses.
+const REFUSED = /ERR_CONNECTION_REFUSED$/;
+const DROPPED = /ERR_(CONNECTION_REFUSED|EMPTY_RESPONSE|CONNECTION_CLOSED|CONNECTION_RESET)$/;
+
+/// When this app first saw each tab's page fail, by tab id. Kept through a
+/// retry's load, so Retry does not restart the clock.
+const failedAt = new Map<number, { url: string; at: number; error: string }>();
+
+function noteFailures(tabs: BrowserTab[]) {
+  for (const t of tabs) {
+    const seen = failedAt.get(t.id);
+    if (t.error) {
+      failedAt.set(t.id, { url: t.url, at: seen?.url === t.url ? seen.at : Date.now(), error: t.error });
+    } else if (!t.loading || seen?.url !== t.url) {
+      failedAt.delete(t.id);
+    }
+  }
+}
+
+/// A tab left on a dev server that stopped. `sessionId` runs it, and `null`
+/// is a port this app never opened for a session, which nobody can be asked
+/// about. `retrying` is a load under way after the failure: the page stays
+/// put through it rather than flashing Chromium's own.
+export type StoppedServer = { port: number; sessionId: string | null; since: number; retrying: boolean };
+
+/// `browser` is the session whose tabs these are, taken as the owner of a
+/// port nothing recorded where it runs on this Mac.
+export function stoppedServer(tab: BrowserTab, browser: string): StoppedServer | null {
+  const failed = failedAt.get(tab.id);
+  const retrying = !tab.error && tab.loading && failed?.url === tab.url;
+  const error = tab.error ?? (retrying ? failed.error : null);
+  if (!error) return null;
+  let u: URL;
+  try {
+    u = new URL(tab.url);
+  } catch {
+    return null;
+  }
+  if (!LOOPBACK.has(u.hostname) || u.protocol !== "http:") return null;
+  const local = Number(u.port) || 80;
+  const served = servedBy.get(local);
+  if (!(served?.forwarded ? DROPPED : REFUSED).test(error)) return null;
+  const since = failed?.at ?? Date.now();
+  if (served) return { port: served.port, sessionId: served.sessionId, since, retrying };
+  return { port: local, sessionId: serverOfSession(browser) === LOCAL ? browser : null, since, retrying };
+}
+
+/// The colour `tab`'s page shows, which its tab and URL row wear. None under a
+/// stopped server's page: Chromium's error page behind it reports its own.
+export function pageColour(tab: BrowserTab, browser: string): string | null {
+  return stoppedServer(tab, browser) ? null : (tab.background ?? null);
+}
+
+/// One of the session's dev servers, opened in this Mac's browser — `browser`'s
+/// tabs, which are a bot's for one of its tasks. Forwarded off the session's
+/// own machine either way. A failed forward reports where a failed open does.
+export function openServer(sessionId: string, port: number, browser = sessionId) {
+  openErrors.delete(browser);
   notify();
   return reachableUrl(sessionId, `http://localhost:${port}`).then(
-    (url) => openInBrowser(sessionId, url, true),
+    (url) => openInBrowser(browser, url, true),
     (e: unknown) => {
-      openErrors.set(sessionId, String(e));
+      openErrors.set(browser, String(e));
       notify();
       throw e;
     },
@@ -793,6 +1009,16 @@ export function setSuggesting(on: boolean) {
   present();
 }
 
+/// A tab is held over the main view to split it out. The drop zone is DOM,
+/// so every page hides behind its still while it is up.
+let dropping = false;
+
+export function setDropping(on: boolean) {
+  if (on === dropping) return;
+  dropping = on;
+  present();
+}
+
 /// The pages a session's browser visited, newest first; empty where the
 /// read fails or this build has no browser.
 export function browserHistory(sessionId: string): Promise<BrowserVisit[]> {
@@ -805,7 +1031,7 @@ export function browserHistory(sessionId: string): Promise<BrowserVisit[]> {
 /// all agree about it — they each asked `occluded` separately before, which
 /// left a shot drawing a still nothing would hide behind.
 function hiding(): boolean {
-  if (occluded || suggesting) return true;
+  if (occluded || suggesting || dropping) return true;
   const winner = presenter();
   if (!winner) return false;
   const active = tabsBySession.get(winner.sessionId)?.find((t) => t.active)?.id;
@@ -876,6 +1102,7 @@ function presenter(): Claim | null {
 }
 
 function present() {
+  presentPins();
   const winner = presenter();
   if (winner && modalOpen && occluded === null && !shown) return;
   // A shot hides the view the same way a modal does, and only for the
@@ -939,6 +1166,137 @@ function present() {
       // before: the whole point is that the reflow happens off screen.
       .then(() => shutterReady(covering));
   }
+}
+
+// --- Split panes -------------------------------------------------------------
+
+/// A split pane's tab and the rect it is drawn on. Every pin is on screen at
+/// once, unlike the claims above, of which one wins.
+type Pin = { sessionId: string; tab: number; rect: DOMRectReadOnly };
+const pins = new Map<string, Pin>();
+/// A pane's still while its view is off screen, keyed like `pins`. `painted`
+/// once the picture is up, which is when the view may go.
+type PinStill = { url: string | null; painted: boolean };
+const pinStills = new Map<string, PinStill>();
+const pinCapturing = new Set<string>();
+let pinsSent = 0;
+// Rust holds the pins past a reload of this page, which forgets the panes;
+// left there, a page from the last load stays on screen over whatever loads.
+void invoke("browser_pins", { pins: [] }).catch(() => undefined);
+
+/// A shot under way lays out `tab` of `sessionId`.
+function shotCovers(sessionId: string, tab: number): boolean {
+  return [...shooting.values()].some((s) => s.sessionId === sessionId && (s.tab === null || s.tab === tab));
+}
+
+/// The pane's view goes off screen for the same reasons the main one does.
+function pinHidden(p: Pin): boolean {
+  return !!occluded || suggesting || dropping || shotCovers(p.sessionId, p.tab);
+}
+
+/// A split pane says "this tab is drawn here". `null` withdraws it.
+export function claimPin(key: string, pin: Pin | null) {
+  if (pin) pins.set(key, pin);
+  else {
+    pins.delete(key);
+    pinStills.delete(key);
+  }
+  presentPins();
+  judgeSoon();
+}
+
+/// Withdraws a pin two frames on, unless the pane claimed again meanwhile:
+/// an effect re-running drops and makes its claim in one go, and the view
+/// would otherwise blink off between the two.
+export function releasePin(key: string) {
+  const held = pins.get(key);
+  if (!held) return;
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (pins.get(key) === held) claimPin(key, null);
+    }),
+  );
+}
+
+export function usePinStill(key: string): PinStill | null {
+  return useSyncExternalStore(subscribe, () => pinStills.get(key) ?? null);
+}
+
+/// The pane's picture has decoded: two frames on so it has painted, then the
+/// view may go.
+export function pinStillPainted(key: string, of: PinStill) {
+  if (pinStills.get(key) !== of) return;
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (pinStills.get(key) !== of) return;
+      pinStills.set(key, { ...of, painted: true });
+      notify();
+      presentPins();
+    }),
+  );
+}
+
+/// The same capture the main view hides behind, per pane.
+function capturePin(key: string, p: Pin) {
+  pinCapturing.add(key);
+  const timeout = new Promise<null>((r) => setTimeout(() => r(null), 400));
+  void Promise.race([invoke<string>("browser_snapshot", { sessionId: p.sessionId, tab: p.tab }), timeout])
+    .catch(() => null)
+    .then((url) => {
+      pinCapturing.delete(key);
+      const now = pins.get(key);
+      if (!now || !pinHidden(now)) return;
+      // No picture: the view still goes, over nothing.
+      pinStills.set(key, { url, painted: !url });
+      notify();
+      if (!url) presentPins();
+    });
+}
+
+/// Sends every pin that should be on screen. A pane that must hide keeps its
+/// view up until its still has painted, then drops it; one coming back drops
+/// its still only once the view is over it again.
+function presentPins() {
+  const placed: Pin[] = [];
+  for (const [key, p] of pins) {
+    if (p.rect.width <= 0 || p.rect.height <= 0) continue;
+    if (!pinHidden(p)) {
+      placed.push(p);
+      continue;
+    }
+    if (pinStills.get(key)?.painted) continue;
+    placed.push(p);
+    if (!pinCapturing.has(key) && !pinStills.has(key)) capturePin(key, p);
+  }
+  // `present` runs on every claim and modal change; with no pane, once is enough.
+  const shooting = [...pins.values()].some((p) => shotCovers(p.sessionId, p.tab));
+  if (placed.length === 0 && pinsSent === 0 && !shooting) return;
+  pinsSent = placed.length;
+  const covering = shot;
+  const z = zoomLevel();
+  void invoke("browser_pins", {
+    pins: placed.map((p) => ({
+      tab: p.tab,
+      x: p.rect.left * z,
+      y: p.rect.top * z,
+      width: p.rect.width * z,
+      height: p.rect.height * z,
+    })),
+  })
+    .catch(() => undefined)
+    .then(() => {
+      let dropped = false;
+      for (const key of pinStills.keys()) {
+        const p = pins.get(key);
+        if (p && !pinHidden(p)) {
+          pinStills.delete(key);
+          dropped = true;
+        }
+      }
+      if (dropped) notify();
+      // Every pane a shot lays out is off screen now, so it may proceed.
+      if (shooting &&!placed.some((p) => shotCovers(p.sessionId, p.tab))) shutterReady(covering);
+    });
 }
 
 /// Tells shot `of` the page is covered. Also the answer when there is
@@ -1007,4 +1365,19 @@ export function browserTarget(url: string): "localhost" | "site" | null {
 export function trackBrowserOpen(url: string) {
   const target = browserTarget(url);
   if (target) void invoke("track_feature", { feature: "browser_open", target }).catch(() => {});
+}
+
+/// A surface painted in the page's colour, with the ink tokens flipped to suit
+/// it — a black page in light mode would otherwise draw grey on black. The URL
+/// row and the lit tab above it both wear it; `--tab-fill` is the tab's.
+export function tint(background: string): CSSProperties {
+  const [r, g, b] = background.match(/\d+/g)?.map(Number) ?? [255, 255, 255];
+  const dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 140;
+  return {
+    background,
+    ["--card" as string]: background,
+    ["--tab-fill" as string]: background,
+    ["--foreground" as string]: dark ? "white" : "black",
+    ["--muted-foreground" as string]: dark ? "rgb(255 255 255 / 0.6)" : "rgb(0 0 0 / 0.55)",
+  };
 }

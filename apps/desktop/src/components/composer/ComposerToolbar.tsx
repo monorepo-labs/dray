@@ -1,6 +1,7 @@
 import { Plus } from "lucide-react";
 
 import BranchSelector from "@/components/composer/BranchSelector";
+import WorktreeBranchSelector from "@/components/composer/WorktreeBranchSelector";
 import BranchSwitchDialog from "@/components/composer/BranchSwitchDialog";
 import ContextMeter from "@/components/composer/ContextMeter";
 import MachineSelector from "@/components/composer/MachineSelector";
@@ -9,13 +10,17 @@ import PermissionSelector, {
   offersPermissionModes,
 } from "@/components/composer/PermissionSelector";
 import ProjectSelector from "@/components/composer/ProjectSelector";
+import TaskStatus from "@/components/composer/TaskStatus";
+import type { TaskCounts } from "@/components/TasksPanel";
 import WorktreeToggle from "@/components/composer/WorktreeToggle";
 import { Button } from "@/components/ui/button";
 import type { ServerId } from "@/lib/transport";
 import ShortcutKeys from "@/components/ShortcutKeys";
-import { onCloud, useCloud, useCloudPicks } from "@/lib/cloud";
+import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
+import { onCloud, useCloud } from "@/lib/cloud";
 import { lockedMidTurn } from "@/lib/liveControls";
-import { botPicksStance } from "@/lib/permission";
+import { isAttachPick } from "@/lib/attachPick";
+import { isNoProjectPick } from "@/lib/scratch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type {
   ApprovalPolicy,
@@ -70,6 +75,10 @@ type ComposerToolbarProps = {
 
   useWorktree: boolean;
   onToggleWorktree: () => void;
+  /// The branch a worktree starts on; null is the default branch.
+  worktreeBranch: string | null;
+  onSelectWorktreeBranch: (branch: string | null) => void;
+  onOpenWorktreeBranches: () => void;
 
   /// Opens the file picker. The attachments themselves are held in a
   /// module-level store keyed by session, not passed through here — this row is
@@ -80,6 +89,8 @@ type ComposerToolbarProps = {
   /// it. Sits at the far end of the row rather than among the pickers: it
   /// reports rather than sets, and nothing here changes it.
   contextUsage: { used: number; max: number } | null;
+  /// A bot chat's tasks, drawn where the context ring sits elsewhere.
+  tasks?: { counts: TaskCounts; onOpen: () => void };
 
   /// Where the session runs is fixed at creation, so the last three controls
   /// only exist before one starts.
@@ -130,19 +141,24 @@ export default function ComposerToolbar({
   onConfirmBranchSwitch,
   onCancelBranchSwitch,
   useWorktree,
+  worktreeBranch,
+  onSelectWorktreeBranch,
+  onOpenWorktreeBranches,
   onToggleWorktree,
   onAttach,
   contextUsage,
+  tasks,
   isNewSession,
   agentSwitch = false,
   bot,
   busy,
 }: ComposerToolbarProps) {
   useCloud();
-  useCloudPicks();
   // Placement picks the checkout, so a branch checked out here would be one
   // the task never runs on.
-  const cloud = onCloud(projects, projectPath);
+  useSandboxAccounts();
+  useBoatPicks();
+  const cloud = onCloud(projects, projectPath) || onBoat(projects, projectPath);
   return (
     <div className="flex min-w-0 items-center gap-0.5 px-1">
       {/* No radius override: `icon-sm` already carries the app's rounded-square,
@@ -177,7 +193,6 @@ export default function ComposerToolbar({
         fastNote={fastNote}
         onFastChange={onFastChange}
         isNewSession={isNewSession}
-        agentSwitch={agentSwitch}
         busy={busy}
         onChange={onModelChange}
         onRefreshModels={onRefreshModels}
@@ -193,25 +208,33 @@ export default function ComposerToolbar({
             value={projectPath}
             onSelect={onSelectProject}
             onAttached={onAttachProject}
+            noProject
           />
           <MachineSelector projects={projects} value={projectPath} onSelect={onSelectProject} />
 
           {/* Both describe a repo, so neither means anything until one is
               picked — and a worktree has nothing to fork from. */}
-          {projectPath && (
+          {projectPath && !isNoProjectPick(projectPath) && (
             <>
-              <WorktreeToggle on={useWorktree} onToggle={onToggleWorktree} />
+              {/* A cloud task always runs in a worktree, so there is nothing to toggle. */}
+              {!cloud && <WorktreeToggle on={useWorktree} onToggle={onToggleWorktree} />}
 
-              {/* A worktree forks from the remote's default branch no matter
-                  what is checked out, so offering a branch here would promise
-                  something the CLI doesn't honour. State the real base instead. */}
-              {useWorktree ? (
+              {/* A cloud machine clones the repo fresh, so a branch only this
+                  checkout holds means nothing there: it states the real base. */}
+              {isAttachPick(projectPath) ? null : cloud ? (
                 branches?.defaultBase && (
                   <span className="truncate px-1.5 text-ui text-muted-foreground/60">
                     from {branches.defaultBase}
                   </span>
                 )
-              ) : cloud ? null : (
+              ) : useWorktree ? (
+                <WorktreeBranchSelector
+                  branches={branches}
+                  value={worktreeBranch}
+                  onSelect={onSelectWorktreeBranch}
+                  onOpen={onOpenWorktreeBranches}
+                />
+              ) : (
                 // Relative, so the switch popover anchors to the picker rather
                 // than to the window.
                 <div className="relative flex min-w-0 items-center">
@@ -235,14 +258,15 @@ export default function ComposerToolbar({
       )}
 
       {/* Last of the pickers: it is the one control here most sessions set once
-          and never touch, so it sits furthest from where the eye lands. */}
-      {/* A bot chat runs on Auto, so it offers no stance unless its agent has none. */}
-      {offersPermissionModes(harness) && (!(bot || agentSwitch) || botPicksStance(harness)) && (
+          and never touch, so it sits furthest from where the eye lands. A bot's
+          stance is set in New bot and Edit bot alone, so its chat draws none. */}
+      {offersPermissionModes(harness) && !(bot || agentSwitch) && (
         <PermissionSelector
           harness={harness}
           value={permissionMode}
           onChange={onPermissionModeChange}
           locked={lockedMidTurn(harness, "stance", busy)}
+          server={server}
         />
       )}
 
@@ -251,6 +275,11 @@ export default function ComposerToolbar({
       {contextUsage && !(bot || agentSwitch) && (
         <div className="ml-auto">
           <ContextMeter used={contextUsage.used} max={contextUsage.max} />
+        </div>
+      )}
+      {tasks && (
+        <div className="ml-auto">
+          <TaskStatus counts={tasks.counts} onOpen={tasks.onOpen} />
         </div>
       )}
     </div>

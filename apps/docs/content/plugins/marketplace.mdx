@@ -1,0 +1,28 @@
+---
+title: Plugin marketplace
+description: Browse plugins other people built for Dray, install one in one step from Settings or with dray plugin add, and list your own.
+sidebar:
+  order: 0
+---
+
+The marketplace lists plugins people have built for Dray. Today they are [sandbox plugins](/plugins/sandboxes): providers Dray doesn't build in. Browse them on their kind's page in Settings, sandbox plugins under Marketplace in Settings → Sandboxes, or at [drayhq.com/plugins](https://drayhq.com/plugins).
+
+## Install one
+
+In Settings → Sandboxes, find a plugin under **Marketplace** and press **Install**. Or from the command line:
+
+```bash
+dray plugin add cubicle
+```
+
+Before anything installs, Dray shows who made the plugin and its source repo, and asks. **A plugin runs code on your machine**, so install only what you trust. Dray installs the exact commit the listing names, the one that was reviewed, never the repo's latest. It downloads that commit as a file from a GitHub release of dray-plugins and checks its hash before installing. Each plugin shows how many times it has been installed: GitHub's public download count for those files, updated daily.
+
+A plugin installs on one Dray server. With more than one, pick the server beside the Marketplace heading. Once a sandbox plugin is installed, press **Connect** on its row and give it your provider's API key.
+
+## Update and remove
+
+When a listing moves to a newer commit, its Marketplace row shows an update button. **Remove** takes it out; disconnect its account first. From the command line, `dray plugin add <name>` again updates it and `dray plugin rm <name>` removes it.
+
+## List yours
+
+Plugins live in their authors' own GitHub repos, and the marketplace is the [dray-plugins](https://github.com/monorepo-labs/dray-plugins) repo. [List your plugin](/plugins/list-your-plugin) says how to make one and list it with a pull request.

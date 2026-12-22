@@ -44,16 +44,62 @@ pub async fn list() -> Vec<Model> {
 
 /// The model with this id, from whatever pi last reported.
 ///
-/// `None` for the unset sentinel — pi picking for itself — and for an id no
-/// provider on this machine serves. The second is not refused here: pi's own
-/// `Model not found: nope/nope` names exactly what was wrong on the spawn, and
-/// a guess made here could not.
+/// `None` for the unset sentinel — pi picking for itself — and for an id pi
+/// did not list, so routing a pick to the agent that lists it can ask here.
 pub async fn find(id: &ModelId) -> Option<Model> {
     if id.is_unset() {
         return None;
     }
-
     list().await.into_iter().find(|m| &m.id == id)
+}
+
+/// [`find`], or for an id pi's answer lacks — a list that failed or timed
+/// out among them — a row read off the id. `None` there spawned pi on its own
+/// default under a chat naming the pick (#2339). An id no provider serves is
+/// not refused: pi's own `Model not found: nope/nope` names it on the spawn.
+pub async fn spec(id: &ModelId) -> Option<Model> {
+    match find(id).await {
+        Some(model) => Some(model),
+        None if id.is_unset() => None,
+        None => from_id(id, LADDER),
+    }
+}
+
+/// Every rung pi's `--thinking` takes; pi settles the pick onto the model's
+/// own.
+const LADDER: &[Effort] = &[
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::Xhigh,
+    Effort::Max,
+    Effort::Ultra,
+];
+
+/// A model read off its own id, `provider/id`, with no row to describe it,
+/// so the picked effort is passed on rather than dropped. pi and omp share it.
+pub(crate) fn from_id(id: &ModelId, ladder: &[Effort]) -> Option<Model> {
+    let (provider, arg) = id.as_str().split_once('/')?;
+    if provider.is_empty() || arg.is_empty() {
+        return None;
+    }
+    Some(Model {
+        id: id.clone(),
+        label: arg.rsplit('/').next().unwrap_or(arg).to_string(),
+        efforts: ladder.to_vec(),
+        default_effort: None,
+        arg: arg.to_string(),
+        provider: provider.to_string(),
+        accepts_images: true,
+        secondary: false,
+        supports_fast: false,
+    })
+}
+
+/// What pi last reported, if that answer is still fresh, never spawning to
+/// find out.
+pub fn cached() -> Option<Vec<Model>> {
+    CACHE.peek("")
 }
 
 /// Drops the cached answer, so the next read asks pi again.
@@ -373,6 +419,16 @@ mod tests {
     /// picker as no levels — which is already what an empty list means here.
     /// `minimal` folds onto `low` inside pi, so carrying it would be a rung
     /// Dray cannot send.
+    #[test]
+    fn an_id_with_no_row_still_names_its_provider_model_and_effort() {
+        let model = from_id(&ModelId::new("vercel-ai-gateway/google/gemini-2.5-flash-lite"), LADDER).unwrap();
+        assert_eq!(model.provider, "vercel-ai-gateway");
+        assert_eq!(model.arg, "google/gemini-2.5-flash-lite");
+        assert_eq!(crate::models::resolve_effort(&model, Some(Effort::Low)), Some(Effort::Low));
+        assert!(from_id(&ModelId::new("opus"), LADDER).is_none());
+        assert!(from_id(&ModelId::new("/x"), LADDER).is_none());
+    }
+
     #[test]
     fn the_ladder_keeps_drays_own_and_nothing_else() {
         let none = serde_json::json!({"levels": ["off"]});

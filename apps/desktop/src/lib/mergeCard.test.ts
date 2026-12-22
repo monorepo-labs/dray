@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cardRepos, readerMessagesAfter } from "@/lib/mergeCard";
+import { cardRepos, readerMessagesAfter, runningLabel } from "@/lib/mergeCard";
 import { buildTranscript } from "@/lib/transcript";
 import { noteSession } from "@/lib/transport";
 import type { AgentEvent } from "@/types/events";
@@ -44,6 +44,25 @@ describe("cardRepos", () => {
     // A remote chat keeps its server, whose `gh` reads the card.
     noteSession("remote-chat", "vps");
     expect(cardRepos([{ ...elsewhere, sessionId: "remote-chat" }])).toEqual(["dray://vps/github:o/r"]);
+  });
+
+  it("keeps a GitLab task's key as it is, never prefixed with github:", () => {
+    const gitlab = event({
+      type: "merge_card", taskId: "t", title: "Fix", projectPath: "/srv/repo", branch: "b", number: 7, url: "u",
+      machine: "sandbox", repo: "gitlab:gitlab.example.com/acme/platform/app",
+    });
+    expect(cardRepos([gitlab])).toEqual(["gitlab:gitlab.example.com/acme/platform/app"]);
+    expect(cardRepos([{ ...gitlab, sessionId: "remote-chat" }])).toEqual(["dray://vps/gitlab:gitlab.example.com/acme/platform/app"]);
+  });
+});
+
+describe("runningLabel", () => {
+  const task = (description: string) => ({ taskId: description, taskType: "local_bash", description });
+  it("names one job, counts several, and says nothing once they end", () => {
+    expect(runningLabel([task("Wait for CI")])).toBe("Wait for CI");
+    expect(runningLabel([task(" ")])).toBe("1");
+    expect(runningLabel([task("dev server"), task("Wait for CI")])).toBe("2");
+    expect(runningLabel([])).toBeNull();
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTranscript, drawsSameTurn, isToolGroup, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
+import { buildTranscript, canOpenTab, drawsSameItem, drawsSecretAnswer, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
 import type { AgentEvent, AgentEventPayload, ToolResult } from "@/types/events";
 
 /// Only the envelope fields `buildTranscript` orders and keys by are filled;
@@ -179,6 +179,24 @@ describe("a queued prompt", () => {
 
     expect(turns).toHaveLength(1);
     expect(turns[0].prompt?.payload.type).toBe("user_message");
+  });
+});
+
+describe("an agent switch", () => {
+  // Logged between turns, and draws nothing: the reader just picked it.
+  it("draws no row and opens no turn", () => {
+    const { turns } = buildTranscript(
+      [
+        prompt(0, "go", false),
+        text(1, "done"),
+        completed(2, "done"),
+        event(3, { type: "agent_switched", from: "claude_code", to: "codex", resumed: false }),
+        prompt(4, "carry on", false),
+      ],
+      false,
+    );
+    expect(turns.map((t) => t.prompt?.seq)).toEqual([0, 4]);
+    expect(turns.flatMap((t) => t.work).some((w) => "payload" in w && w.payload.type === "agent_switched")).toBe(false);
   });
 });
 
@@ -458,6 +476,69 @@ describe("subagent runs", () => {
 
     expect(subagents[0].taskId).toBeNull();
   });
+
+  /// The Background Tasks list is for what is running now. The run the reader
+  /// has open stays, or a click on a finished run's chat row opens onto nothing.
+  it("lists only running runs, plus the open one", () => {
+    const completed = (seq: number, toolUseId: string, taskId: string) =>
+      lifecycle(seq, toolUseId, {
+        type: "subagent_completed",
+        agentId: taskId,
+        status: "completed",
+        summary: null,
+        usage: null,
+      } as AgentEventPayload);
+    const { subagents } = buildTranscript(
+      [
+        callStarted(0, "toolu_1"),
+        started(1, "toolu_1", "task-a"),
+        completed(2, "toolu_1", "task-a"),
+        callStarted(3, "toolu_2"),
+        started(4, "toolu_2", "task-b"),
+        completed(5, "toolu_2", "task-b"),
+        callStarted(6, "toolu_3"),
+        started(7, "toolu_3", "task-c"),
+      ],
+      true,
+      new Set(["task-c"]),
+    );
+
+    expect(runningRuns(subagents, null).map((r) => r.id)).toEqual(["toolu_3"]);
+    expect(runningRuns(subagents, "toolu_1").map((r) => r.id)).toEqual(["toolu_3", "toolu_1"]);
+  });
+
+  /// A finished subagent stays: its conversation is still worth opening.
+  it("keeps finished subagents, dropping only finished shells", () => {
+    const agentCall = (seq: number, callId: string): AgentEvent => {
+      const e = callStarted(seq, callId);
+      return { ...e, payload: { ...e.payload, name: "Agent" } as AgentEventPayload };
+    };
+    const done = (seq: number, toolUseId: string, taskId: string) =>
+      lifecycle(seq, toolUseId, {
+        type: "subagent_completed",
+        agentId: taskId,
+        status: "completed",
+        summary: null,
+        usage: null,
+      } as AgentEventPayload);
+    const { subagents } = buildTranscript(
+      [
+        callStarted(0, "toolu_1"),
+        started(1, "toolu_1", "task-a"),
+        done(2, "toolu_1", "task-a"),
+        agentCall(3, "toolu_2"),
+        started(4, "toolu_2", "task-b"),
+        done(5, "toolu_2", "task-b"),
+      ],
+      false,
+    );
+
+    expect(runningRuns(subagents, null).map((r) => r.id)).toEqual(["toolu_2"]);
+    expect(subagents.map((r) => [r.id, opensTab(r)])).toEqual([
+      ["toolu_2", true],
+      ["toolu_1", false],
+    ]);
+  });
 });
 
 describe("a tool call that came back with pictures", () => {
@@ -619,6 +700,19 @@ describe("a call whose background task the child still holds", () => {
 
     expect(subagentById.get("c1")?.background).toBe(true);
     expect(subagentById.get("c2")?.background).toBe(false);
+  });
+
+  /// omp keeps a finished subagent idle and the model can message it back to
+  /// work under the same id, which starts the run again.
+  it("runs again when a finished run starts again", () => {
+    const ended = (seq: number, callId: string, taskId: string): AgentEvent => ({
+      ...event(seq, { type: "subagent_completed", agentId: taskId, status: "aborted", summary: null, usage: null } as AgentEventPayload),
+      subagent: { id: callId, label: "task" },
+    });
+    const events = [callStarted(0, "c1"), spawn(1, "c1", "t1"), ended(2, "c1", "t1")];
+    expect(buildTranscript(events, true, new Set()).subagentById.get("c1")?.done).toBe(true);
+    const again = [...events, spawn(3, "c1", "t1")];
+    expect(buildTranscript(again, true, new Set(["t1"])).subagentById.get("c1")?.done).toBe(false);
   });
 
   /// A Claude Code subagent numbers its events from 0 again, so its newest
@@ -792,6 +886,40 @@ describe("a call whose background task the child still holds", () => {
       const { subagentById } = buildTranscript([fxCall(0, "c1"), fxSpawn(1, "c1")], true);
       expect(subagentById.get("c1")?.taskId).toBeNull();
     });
+
+    /// fx 0.0.17's call answers at once and the child works on; the mapper
+    /// lists it as a background task under the call's id until the report.
+    describe("a named child working in the background", () => {
+      const named = (seq: number, callId: string): AgentEvent =>
+        fx(seq, {
+          type: "tool_call_started",
+          callId,
+          name: "subagent",
+          toolType: "subagent_spawn",
+          input: { action: "message", agent: "worker", message: "Reply with exactly: hi" },
+          rawInput: null,
+          title: null,
+        } as AgentEventPayload);
+      const answered = (seq: number, callId: string): AgentEvent =>
+        fx(seq, {
+          type: "tool_call_completed",
+          callId,
+          result: { text: "Sent to worker, which works on it now.", isError: false, structured: null, exitCode: null, durationMs: null, images: [] },
+        } as AgentEventPayload);
+      const log = [named(0, "c1"), fxSpawn(1, "c1"), answered(2, "c1")];
+
+      it("is running while its task is live, and opens only once done", () => {
+        const run = buildTranscript(log, false, new Set(["c1"])).subagentById.get("c1")!;
+        expect([run.done, run.background, opensTab(run), canOpenTab(run)]).toEqual([false, false, true, false]);
+        // No Stop: fx has no request to end a child.
+        expect(run.taskId).toBeNull();
+      });
+
+      it("is done once its task is gone", () => {
+        const run = buildTranscript(log, false, new Set()).subagentById.get("c1")!;
+        expect([run.done, canOpenTab(run)]).toEqual([true, true]);
+      });
+    });
   });
 });
 
@@ -810,6 +938,63 @@ describe("a pending ask", () => {
   // #301: a respawned Codex child numbered its requests from 0 again.
   it("is not retired by a decision made before it under the same id", () => {
     expect(pending([ask(0, "0"), decided(1, "0"), ask(2, "0")])).toEqual(["0"]);
+  });
+});
+
+describe("a secret card", () => {
+  const asked = (seq: number, requestId: string) =>
+    event(seq, { type: "secret_requested", requestId, name: "GH_TOKEN", reason: "gh login" });
+  type Outcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "signed_in";
+  const answered = (seq: number, requestId: string, outcome: Outcome) =>
+    event(seq, { type: "secret_answered", requestId, name: "GH_TOKEN", outcome });
+  const pending = (events: AgentEvent[], live: boolean) =>
+    buildTranscript(events, live).pendingAsks.map((a) => a.requestId);
+
+  it("stays open past its turn and with no child running", () => {
+    expect(pending([prompt(0, "log in", false), asked(1, "r"), completed(2)], false)).toEqual(["r"]);
+  });
+
+  it("closes on its own answer, whatever the outcome", () => {
+    for (const outcome of ["saved", "declined", "replaced", "used", "withdrawn", "signed_in"] as const) {
+      expect(pending([asked(0, "r"), answered(1, "r", outcome)], true)).toEqual([]);
+    }
+  });
+
+  it("draws a row for a saved, declined or signed-in answer, none for a replaced or withdrawn one or the ask", () => {
+    const draws = (outcome: Outcome) => rendersRow(answered(0, "r", outcome));
+    const rows = [draws("saved"), draws("declined"), draws("used"), draws("signed_in"), draws("replaced"), draws("withdrawn")];
+    expect([...rows, rendersRow(asked(0, "r"))]).toEqual([true, true, true, true, false, false, false]);
+  });
+
+  it("draws names asked together as one card, led by the first still open", () => {
+    const inGroup = (seq: number, requestId: string, name: string, group?: string) =>
+      event(seq, { type: "secret_requested", requestId, name, reason: "deploy", group });
+    const events = [
+      inGroup(0, "a", "R2_ACCOUNT_ID", "g"),
+      inGroup(1, "b", "R2_ACCESS_KEY_ID", "g"),
+      asked(2, "alone"),
+      inGroup(3, "c", "R2_BUCKET", "g"),
+    ];
+    const cards = (list: AgentEvent[]) => {
+      const asks = buildTranscript(list, true).pendingAsks;
+      return asks.flatMap((ask) => {
+        if (ask.type !== "secret_requested") return [];
+        const card = secretCard(asks, ask);
+        return card.length ? [card.map((a) => a.requestId)] : [];
+      });
+    };
+    expect(cards(events)).toEqual([["a", "b", "c"], ["alone"]]);
+    // One field answered from a phone leaves the card; the rest stay up as one.
+    expect(cards([...events, answered(4, "a", "saved")])).toEqual([["b", "c"], ["alone"]]);
+  });
+
+  it("waits behind an Unlock vault card that closes silently once unlocked", () => {
+    const locked = event(1, { type: "vault_unlock_requested", requestId: "v", names: ["GH_TOKEN"] });
+    expect(pending([prompt(0, "log in", false), locked, completed(2)], false)).toEqual(["v"]);
+    const unlocked = event(3, { type: "secret_answered", requestId: "v", name: "GH_TOKEN", outcome: "unlocked" });
+    const after = buildTranscript([prompt(0, "log in", false), locked, completed(2), unlocked], false);
+    expect(after.pendingAsks).toEqual([]);
+    expect(drawsSecretAnswer("unlocked")).toBe(false);
   });
 });
 
@@ -836,6 +1021,54 @@ describe("drawsSameTurn", () => {
   it("breaks when a result lands for one of the turn's calls", () => {
     const open = [prompt(1, "one", false), callStarted(2, "a")];
     expect(drawsSameTurn(view(open, 0), view([...open, result(3, "a")], 0))).toBe(false);
+  });
+});
+
+describe("drawsSameItem", () => {
+  const result = (seq: number, callId: string) =>
+    event(seq, {
+      type: "tool_call_completed",
+      callId,
+      result: { text: "ok", isError: false, structured: null, exitCode: 0, durationMs: null, images: [] },
+    } as AgentEventPayload);
+  const child = (seq: number, callId: string, payload: object) =>
+    ({ ...event(seq, payload as AgentEventPayload), subagent: { id: callId, label: "Explore" } }) as AgentEvent;
+
+  /// Which of a running turn's rows a new event redraws.
+  const redrawn = (before: AgentEvent[], next: AgentEvent) => {
+    const a = buildTranscript(before, true);
+    const b = buildTranscript([...before, next], true);
+    const [x, y] = [a.turns[0].work, b.turns[0].work];
+    return y.flatMap((item, i) => (x[i] && drawsSameItem(x[i], item, a, b) ? [] : [i]));
+  };
+
+  const log = [prompt(1, "one", false), callStarted(2, "a"), text(3, "between"), callStarted(4, "b")];
+
+  it("redraws the new row alone", () => {
+    expect(redrawn(log, text(5, "next"))).toEqual([3]);
+  });
+
+  it("redraws an old row its result lands on", () => {
+    expect(redrawn(log, result(5, "a"))).toContain(0);
+    expect(redrawn(log, result(5, "a"))).not.toContain(2);
+  });
+
+  it("redraws an old row its edits land on", () => {
+    const edits = event(5, { type: "file_edits", callId: "a", edits: [] } as AgentEventPayload);
+    expect(redrawn(log, edits)).toContain(0);
+  });
+
+  it("redraws a subagent's row as the subagent moves", () => {
+    const started = [...log, child(5, "a", { type: "subagent_started", agentId: "t", label: "Explore", description: null, prompt: null })];
+    const moved = child(6, "a", { type: "subagent_progress", agentId: "t", description: "reading", lastTool: null, usage: null });
+    expect(redrawn(started, moved)).toEqual([0]);
+  });
+
+  it("redraws a group a call joins", () => {
+    const calls = [2, 3, 4, 5].map((seq) => callStarted(seq, `g${seq}`));
+    const before = [prompt(1, "one", false), ...calls];
+    expect(isToolGroup(buildTranscript(before, true).turns[0].work[0])).toBe(true);
+    expect(redrawn(before, callStarted(6, "g6"))).toEqual([0]);
   });
 });
 
@@ -904,6 +1137,13 @@ describe("segmentMedia", () => {
     ] as never[];
     const results = new Map([["add", { text: `${moved}\n` }]]) as never;
     expect(segmentMedia(items, null, results)).toEqual([{ video: moved }]);
+  });
+
+  /// The final message plays an `@` mention of a recording too, so the row
+  /// under the summary must not play it a second time.
+  it("skips a recording the final message names as an @ mention", () => {
+    const items = [{ seq: 1, payload: { type: "assistant_text", text: `saved ${video}` } }] as never[];
+    expect(segmentMedia(items, `Proof: @${video}`, new Map())).toEqual([]);
   });
 
   it("does not read a home-relative path as an absolute one", () => {
@@ -984,5 +1224,36 @@ describe("segmentMedia", () => {
       ["/archived/a-0.png", false],
       ["/att/mine.png", true],
     ]);
+  });
+
+  it("sessionMedia names a picture by the file its tool read and keeps the time", () => {
+    const media = sessionMedia([callStarted(1, "a", { file_path: "/tmp/proj/dashboard.png" }), result(2, "a", "", 1)]);
+    expect(media).toEqual([
+      { image: expect.objectContaining({ path: "/archived/a-0.png" }), byYou: false, at: "2026-08-13T00:00:00Z", name: "dashboard.png" },
+    ]);
+  });
+
+  it("hiddenInBotChat keeps only media a bot's chat does not draw", () => {
+    const named = "/Users/me/.dray/browser/recordings/s1/named.mp4";
+    const unnamed = "/Users/me/.dray/browser/recordings/s1/unnamed.mp4";
+    const shot = { path: "/shots/tool.png", url: null, mimeType: "image/png" };
+    const mine = { path: "/att/mine.png", url: null, mimeType: "image/png" };
+    const events = [event(0, { type: "assistant_text", block: null, text: `Proof: ${named}` })];
+    const hidden = hiddenInBotChat(events, [
+      { video: named, byYou: false },
+      { video: unnamed, byYou: false },
+      { image: shot, byYou: false },
+      { image: mine, byYou: true },
+    ]);
+    expect(hidden.map((m) => ("video" in m ? m.video : m.image.path))).toEqual([unnamed, "/shots/tool.png"]);
+  });
+});
+
+describe("a compaction", () => {
+  const compacted = (aborted?: boolean) =>
+    event(0, { type: "context_compacted", trigger: "manual", preTokens: null, postTokens: null, durationMs: null, aborted });
+
+  it("draws a row when it landed and none when it stopped short", () => {
+    expect([rendersRow(compacted()), rendersRow(compacted(true))]).toEqual([true, false]);
   });
 });

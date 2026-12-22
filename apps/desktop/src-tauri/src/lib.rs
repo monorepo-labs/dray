@@ -18,26 +18,41 @@ macro_rules! fail {
     };
 }
 
+// The server's static engine under the app's name, so the transcription
+// module spells one crate whichever build it is in. See Cargo.toml.
+#[cfg(all(feature = "serve", not(feature = "desktop")))]
+extern crate transcribe_serve as transcribe_cpp;
+
 pub mod accounts;
 pub mod agent_updates;
+pub mod agent_upkeep;
 pub mod analytics;
+pub mod script_errors;
 pub mod apps;
 pub mod attachments;
 pub mod auto_continue;
 pub mod binpath;
-#[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+pub mod crash;
+#[cfg(feature = "cef")]
 #[path = "cef/cef.rs"]
 pub mod cef;
+// Without CEF too, so its tests run in a bare `cargo test`.
+#[cfg(feature = "desktop")]
+#[cfg_attr(not(feature = "cef"), allow(dead_code))]
+#[path = "browser/profiles.rs"]
+pub mod browser_profiles;
 // Compiled without the feature too: it needs nothing of CEF's, and that is
 // what keeps its types in `events.ts` and its tests in a bare `cargo test`.
-#[cfg(all(feature = "desktop", any(target_os = "macos", target_os = "linux")))]
+#[cfg(feature = "desktop")]
 pub mod chromium;
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod trackpad;
-#[cfg(all(feature = "desktop", target_os = "linux"))]
+#[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
 mod island;
-#[cfg(all(feature = "desktop", any(target_os = "macos", target_os = "linux")))]
+#[cfg(feature = "desktop")]
 mod cli;
+#[cfg(feature = "desktop")]
+mod deep_link;
 // `dray browser` on a server: a headless Chromium under the same verbs the
 // Mac's CEF answers. In the desktop build too, since that binary is also the
 // Mac's background server. See HEADLESS-PLAN.md.
@@ -48,13 +63,17 @@ pub mod headless;
 #[cfg_attr(not(any(feature = "cef", feature = "serve")), allow(dead_code))]
 pub mod recording;
 mod local_servers;
+pub mod platform;
 pub mod docs;
 pub mod download;
 #[path = "events/events.rs"]
 pub mod events;
 pub mod files;
 pub mod git;
+pub mod idle;
 pub mod github;
+pub mod tool_install;
+pub mod gitlab;
 #[path = "harness/harness.rs"]
 pub mod harness;
 #[cfg(target_os = "linux")]
@@ -67,9 +86,18 @@ pub mod models;
 pub mod notifications;
 pub mod orchestration;
 pub mod bots;
+pub mod cheap_model;
 pub mod drafts;
 pub mod projects;
+pub mod questions;
+pub mod push;
 pub mod remote_reports;
+pub mod remote_asks;
+pub mod secrets;
+pub mod vault;
+pub mod held_flags;
+pub mod library;
+pub mod routines;
 #[cfg(feature = "desktop")]
 pub mod quit;
 #[cfg(feature = "desktop")]
@@ -78,35 +106,71 @@ pub mod launchd;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod serve;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod heap;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod remote_access;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod relay;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod releases;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod tailscale;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod stalls;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 #[path = "mcp/mcp.rs"]
 pub mod mcp;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod org_link;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod dray_account;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod agent_login;
+pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod machines;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud_machine;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+#[path = "byo_boat/byo_boat.rs"]
+pub mod byo_boat;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod archive;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+#[path = "import/import.rs"]
+pub mod import;
 #[cfg(feature = "desktop")]
 pub mod boat;
 #[cfg(feature = "desktop")]
 pub mod cloud;
 #[cfg(feature = "desktop")]
+pub mod file_picker;
+#[cfg(feature = "desktop")]
+pub mod network;
+#[cfg(feature = "desktop")]
+pub mod presence;
+#[cfg(feature = "desktop")]
 pub mod servers;
+pub mod scratch;
 pub mod session;
 pub mod share;
-pub mod tunnel;
+mod netwatch;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod ssh;
 pub mod settings;
 pub mod sink;
-pub mod store;
-pub mod title;
 #[cfg(feature = "desktop")]
+pub mod star;
+pub mod store;
+pub mod task_pr;
+pub mod terminal;
+pub mod thin;
+pub mod title;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 #[path = "transcription/transcription.rs"]
 pub mod transcription;
+mod untracked;
 #[cfg(feature = "desktop")]
 pub mod updater;
 
@@ -181,18 +245,23 @@ impl serde::Serialize for Fail {
     }
 }
 
+/// Makes aws-lc-rs the process's rustls provider, for X25519MLKEM768 on
+/// every connection that takes the default: reqwest, the updater, `wss://`.
+/// Called first thing in `main`, since the first install wins.
+pub fn install_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// The app's one HTTP client, shared because a `Client` owns the connection
 /// pool. No timeout here: each caller sets its own on the request. Every
 /// request goes through it, never `reqwest::Client::new()` or `reqwest::get`:
 /// `reqwest` is built with `rustls-no-provider` and panics building a client
-/// before a provider is installed, and this is the one place that installs it.
+/// before a provider is installed.
 pub fn http() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
     CLIENT.get_or_init(|| {
-        // Ring, not reqwest's own aws-lc-rs: opentunnel and the updater already
-        // use ring. Err means one of them installed it first.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_tls();
         reqwest::Client::builder()
             .user_agent(concat!("Dray/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -222,6 +291,16 @@ async fn send_msg(
     // composer. `None` for everything else the composer sends.
     base_ref: Option<&str>,
     is_new_session: bool,
+    // Issues a task is started *for*, from the issues page: named here so the
+    // task is filed under them, where a `#` tag in the text only mentions.
+    issue_ids: Option<Vec<String>>,
+    // Where the reader typed it, handed to the agent beside the prompt. Absent
+    // from a client older than the tag, and from a button's prompt.
+    device: Option<session::Device>,
+    // The client's clock with its offset, told to a bot alone.
+    sent_at: Option<String>,
+    // The message or open question this replies to, from the composer's quote.
+    reply_to: Option<events::ReplyRef>,
     sink: Sink,
 ) -> Result<SendOutcome, Fail> {
     // The tolerant `Deserialize` reads a name this build doesn't know as
@@ -241,27 +320,56 @@ async fn send_msg(
     // phone — so getting here means somebody pressed send. Not for another
     // Mac's app sending here: that reader was active on their own install, not
     // this one.
+    // A phone from before its hello named its kind still says its device.
+    let client = analytics::client().or_else(|| device.and_then(analytics::Client::of_device));
+    if analytics::client().is_none() {
+        analytics::client_used(client, "send_msg", &serde_json::Value::Null);
+    }
     if !analytics::client_counts() {
-        analytics::track_active_day();
+        analytics::active_day_from(client);
     }
 
     // A draft keeps its base as written, a session id among the spellings, so
-    // it is resolved here the way `dray draft start` resolves it.
-    let base_ref = match base_ref {
+    // it is resolved here the way `dray draft start` resolves it. The worktree
+    // branch picker sends its branch here too, so the two follow one set of
+    // rules.
+    let base = match base_ref {
         Some(base) if is_new_session => Some(orchestration::resolve_base(base, cwd).await?),
         _ => None,
     };
 
-    let outcome = manager()
+    // A bot's chat runs in its folder, its tasks elsewhere: only the chat is
+    // told the time, a bot being the one that keeps track of the reader's day.
+    let origin = match device {
+        Some(device) => {
+            let dir = match is_new_session {
+                true => None,
+                false => store::get_session_index_item(session_id).await.ok().flatten().map(|i| i.cwd),
+            };
+            let in_chat = bots::bot_at(dir.as_deref().unwrap_or(cwd)).await.is_some();
+            let sent_at = sent_at.as_deref().filter(|_| in_chat);
+            Some(session::Origin::new(device, sent_at, chrono::Local::now().date_naive()))
+        }
+        None => None,
+    };
+    let origin = match (origin, reply_to) {
+        (Some(origin), reply) => Some(session::Origin { reply, client, ..origin }),
+        (None, reply) if reply.is_some() || client.is_some() => {
+            Some(session::Origin { device: session::Device::Other, time: None, reply, client })
+        }
+        (None, _) => None,
+    };
+
+    // The session reports its start inside, so it learns its source there.
+    let sending = manager()
         .send_msg(
             session_id,
             prompt,
             &attachment_paths,
-            // Nothing named, ever: the app tags its issues in the prompt
-            // text, the composer's `#` picker being the only route, so there is
-            // one rule on this side of the bridge. `--issue` on the CLI is the
-            // other caller, and it names them because a flag is not prose.
-            &[],
+            // Empty from the composer, which tags its issues in the prompt
+            // text. The issues page names the one it starts a task for, as
+            // `--issue` on the CLI does, since a start is not a mention.
+            issue_ids.as_deref().unwrap_or_default(),
             harness,
             model,
             effort,
@@ -271,11 +379,7 @@ async fn send_msg(
             branch,
             use_worktree,
             worktree_name,
-            // The composer offers no base ref of its own: a worktree session
-            // created there is one the reader is starting fresh, and the picker
-            // hides the branch list in worktree mode because `-w` would not
-            // honour it. Only a draft carrying one hands it through.
-            base_ref.as_deref(),
+            base.as_ref(),
             is_new_session,
             // The composer never has a parent, and its prompts are the user's
             // own; only the orchestration socket sets either — or hides one.
@@ -283,10 +387,14 @@ async fn send_msg(
             false,
             None,
             None,
+            origin,
             None,
             &sink,
-        )
-        .await?;
+        );
+    let outcome = analytics::CLIENT.scope(client, sending).await?;
+    if !analytics::client_counts() {
+        analytics::message_sent(session_id.to_string());
+    }
     // The new entry rides back to the caller alone, so every other client — the
     // app beside an Island or a phone that started it — hears of it as `dray new`'s
     // sessions are heard of. The caller's own copy replaces itself.
@@ -294,6 +402,125 @@ async fn send_msg(
         sink.emit(orchestration::SESSION_CREATED, &snap.index_item).ok();
     }
     Ok(outcome)
+}
+
+/// Starts a session on a pull request's own branch, from the pull requests
+/// page, in a tree Dray checks out on the head so the agent's push updates that
+/// PR. With `bot`, it is that bot's task instead: hidden under its chat, on
+/// the chat's own agent and picks, reporting back like a task the bot started,
+/// and the bot is told the reader started it.
+///
+/// Its own command rather than a field on `send_msg`, so a server older than
+/// the page answers `unknown command` before anything is made, instead of
+/// ignoring the head and forking from the default branch.
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[allow(clippy::too_many_arguments)]
+async fn start_pr_session(
+    session_id: String,
+    prompt: String,
+    harness: Harness,
+    model: ModelId,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    cwd: String,
+    pr_head: git::PrHead,
+    pr_number: u64,
+    bot: Option<String>,
+    sink: Sink,
+) -> Result<store::SessionIndexItem, Fail> {
+    if !harness.names_a_cli() {
+        fail!("invalid harness");
+    }
+    if !analytics::client_counts() {
+        analytics::active_day_from(analytics::client());
+    }
+
+    let (parent, harness, model, effort, permission_mode, fast) = match bot.as_deref() {
+        Some(key) => {
+            let bot = bots::find_bot(key).await?;
+            let Some(chat) = bots::chat_of(&bot).await else {
+                fail!("{} has no chat yet. Write to it once, then send it the pull request.", bot.name);
+            };
+            // A task inherits its bot's agent and picks, as one the bot starts
+            // with `dray session new` does.
+            (Some(chat.session_id), chat.harness, chat.model, chat.effort, chat.permission_mode, chat.fast)
+        }
+        None => (None, harness, model, effort, permission_mode, fast),
+    };
+
+    // Ours where a task of this checkout already recorded the branch: its
+    // unpushed commits are work to carry on from, not a stale copy.
+    let mut pr_head = pr_head;
+    pr_head.ours = store::read_index()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .any(|i| i.project_path == cwd && i.branch.as_deref() == Some(pr_head.branch.as_str()));
+    let held = git::branch_checked_out(&cwd, &pr_head.branch).await;
+    let remote = git::remote_for(&cwd, &pr_head.repo).await.unwrap_or_else(|| "origin".into());
+    let prompt = with_push_line(&prompt, &pr_head.branch, &remote, held);
+
+    let outcome = manager()
+        .send_msg(
+            &session_id,
+            &prompt,
+            &[],
+            &[],
+            harness,
+            model,
+            effort,
+            permission_mode,
+            fast,
+            &cwd,
+            None,
+            true,
+            None,
+            Some(&git::Base::Pr(pr_head)),
+            true,
+            parent.as_deref(),
+            parent.is_some(),
+            None,
+            None,
+            // No device to name, only the client kind its first turn counts by.
+            session::Origin::of_client(analytics::client()),
+            None,
+            &sink,
+        )
+        .await?;
+    let Some(item) = outcome.snapshot.map(|s| s.index_item) else {
+        fail!("the session started but returned no index entry");
+    };
+    sink.emit(orchestration::SESSION_CREATED, &item).ok();
+    if parent.is_some() {
+        // Named by number alone: the note is a list the bot trusts, and the
+        // title, read off the prompt's first line, carries the PR's own, which
+        // is the PR author's words. So would the branch.
+        let named = store::SessionIndexItem { title: format!("PR #{pr_number}"), ..item.clone() };
+        bots::note_since(&named, format!("the user started it on PR #{pr_number} from the pull requests page"), None, &sink)
+            .await;
+    }
+    Ok(item)
+}
+
+/// The page's prompt with how this task pushes put after its first paragraph,
+/// the PR's header. Said here, not by the page: only the server knows whether
+/// another tree holds the branch, which leaves this one detached
+/// ([`git::PrTree::Detached`]) and pushing by `HEAD:<branch>`.
+fn with_push_line(prompt: &str, branch: &str, remote: &str, held: bool) -> String {
+    let line = if held {
+        format!(
+            "Another task has {branch} checked out, so this tree is detached at its tip. Commit here and push with \
+             `git push {remote} HEAD:{branch}` to update the pull request; do not open another. If the push is refused, \
+             fetch and rebase onto {remote}/{branch} first."
+        )
+    } else {
+        format!("This tree is on {branch}, the pull request's own branch. Push to it to update the pull request; do not open another.")
+    };
+    match prompt.split_once("\n\n") {
+        Some((header, rest)) => format!("{header}\n\n{line}\n\n{rest}"),
+        None => format!("{prompt}\n\n{line}"),
+    }
 }
 
 /// Which agents can actually be run on this machine, and what to say about
@@ -308,8 +535,31 @@ async fn send_msg(
 /// The cure travels with the answer. A row saying "not installed" and nothing
 /// else is the errno reworded; naming the command and the page is the whole
 /// point of asking.
+/// Readies a warm agent for the reader's next new thread on these picks, or
+/// with `worktree` their next task. See [`session::prewarm`].
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn agent_availability() -> Vec<AgentAvailability> {
+async fn prewarm_session(
+    harness: Harness,
+    model: ModelId,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    cwd: String,
+    worktree: Option<bool>,
+) -> Result<(), Fail> {
+    session::prewarm(harness, &model, effort, permission_mode, fast, &cwd, worktree.unwrap_or(false)).await?;
+    Ok(())
+}
+
+/// Stops the warm agent held for a new thread in `cwd`: the reader stopped
+/// writing it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn drop_prewarm(cwd: String) {
+    harness::warm::drop_in(&cwd).await;
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn agent_availability(sink: Sink) -> Vec<AgentAvailability> {
     let mut out = Vec::new();
     for harness in harness::Harness::ALL {
         let (reason, curable) = unavailable_reason(harness).await;
@@ -319,13 +569,172 @@ async fn agent_availability() -> Vec<AgentAvailability> {
             available: binpath::agent_available(harness).await,
             label: harness.label().to_string(),
             reason,
-            install_command: curable.then(|| harness.install_command().to_string()),
+            // None where there is no command, as for fx on Windows: the notice
+            // then offers the docs alone rather than copying nothing.
+            install_command: (curable && !harness.install_command().is_empty())
+                .then(|| harness.install_command().to_string()),
             docs_url: curable.then(|| harness.docs_url().to_string()),
-            login_command: harness.login_command().to_string(),
+            login_command: accounts::notice_login_command(harness).to_string(),
             login_hint: harness.login_hint().map(str::to_string),
+            acp: None,
+        });
+    }
+    for agent in harness::acp_agent::list().await {
+        let harness = agent.harness();
+        let installed = harness::acp_agent::installed(&agent).await;
+        let known = harness::acp_agent::options::known(&agent.id);
+        if installed && known.is_none() {
+            // Learnt once per process, then said again on the event.
+            let (id, sink) = (agent.id.clone(), sink.clone());
+            tokio::spawn(async move {
+                if harness::acp_agent::options::offered(&id).await.is_some() {
+                    harness::acp_agent::notify_changed(&sink);
+                }
+            });
+        }
+        let mut command = vec![agent.command.clone()];
+        command.extend(agent.args.iter().cloned());
+        out.push(AgentAvailability {
+            harness,
+            available: installed,
+            label: agent.label.clone(),
+            reason: format!("{} isn't on this machine anymore. Remove it and add it again.", agent.label),
+            install_command: None,
+            docs_url: None,
+            login_command: String::new(),
+            login_hint: None,
+            acp: Some(AcpInfo {
+                icon: agent.icon.clone(),
+                command: if agent.from_registry { None } else { Some(command.join(" ")) },
+                version: agent.version.clone(),
+                stances: known
+                    .as_ref()
+                    .map(harness::acp_agent::options::stances)
+                    .unwrap_or_else(|| vec![ApprovalPolicy::Manual, ApprovalPolicy::BypassPermissions]),
+                sign_in: harness::acp_agent::auth::methods(&agent.id).into_iter().filter(|m| m.runnable()).collect(),
+                signed_out: harness::acp_agent::auth::signed_out(&agent.id),
+            }),
         });
     }
     out
+}
+
+/// What the app draws for an agent added over ACP.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+struct AcpInfo {
+    /// The registry's icon as a `data:` URL.
+    icon: Option<String>,
+    /// The command a custom agent runs, as typed.
+    command: Option<String>,
+    version: Option<String>,
+    /// The stances it can honour, read off the modes it offers.
+    stances: Vec<ApprovalPolicy>,
+    /// The ways it offers to be signed in that Dray can run.
+    sign_in: Vec<harness::acp_agent::auth::AuthMethod>,
+    /// It last said it needs signing in on this machine.
+    signed_out: bool,
+}
+
+/// What a sign-in asks of the app: a line to run in a terminal on this
+/// machine, or nothing where the agent signed itself in.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+struct AcpSignIn {
+    command: Option<String>,
+}
+
+/// The ACP registry's agents this machine can install.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_registry() -> Result<Vec<harness::acp_agent::registry::RegistryAgent>, Fail> {
+    Ok(harness::acp_agent::registry::agents().await?)
+}
+
+/// Installs a registry agent here and adds it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_add(sink: Sink, id: String) -> Result<harness::acp_agent::AcpAgent, Fail> {
+    let agent = harness::acp_agent::registry::install(&id).await?;
+    harness::acp_agent::save(agent.clone()).await?;
+    harness::acp_agent::options::forget(&agent.id);
+    harness::acp_agent::notify_changed(&sink);
+    Ok(agent)
+}
+
+/// Adds a command the reader typed, once it answers ACP's handshake.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_add_custom(sink: Sink, command: String) -> Result<harness::acp_agent::AcpAgent, Fail> {
+    let agent = harness::acp_agent::driver::check_custom(&command).await?;
+    harness::acp_agent::save(agent.clone()).await?;
+    harness::acp_agent::options::forget(&agent.id);
+    harness::acp_agent::notify_changed(&sink);
+    Ok(agent)
+}
+
+/// The agents added on this machine, as their list file holds them.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agents() -> Vec<harness::acp_agent::AcpAgent> {
+    harness::acp_agent::list().await
+}
+
+/// Adds an agent another machine added, under its own id, for a task placed here.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_adopt(sink: Sink, agent: harness::acp_agent::AcpAgent) -> Result<harness::acp_agent::AcpAgent, Fail> {
+    let agent = harness::acp_agent::adopt(agent).await?;
+    harness::acp_agent::notify_changed(&sink);
+    Ok(agent)
+}
+
+/// Signs an added agent in by one of its own methods, on this machine.
+#[cfg_attr(feature = "desktop", tauri::command)]
+///
+/// A terminal method runs in terminal `n` of `row` (a session, or `home` one
+/// at this machine's home), opened here so the app only has to show it.
+async fn acp_agent_sign_in(
+    sink: Sink,
+    id: String,
+    method: Option<String>,
+    row: Option<String>,
+    home: bool,
+    n: Option<u32>,
+) -> Result<AcpSignIn, Fail> {
+    let agent = harness::acp_agent::find(&id).await?;
+    // A machine that never ran the agent has no method list yet.
+    if harness::acp_agent::auth::methods(&id).is_empty() {
+        let _ = harness::acp_agent::driver::probe(&id).await;
+    }
+    let methods = harness::acp_agent::auth::methods(&id);
+    let found = match &method {
+        Some(m) => methods.into_iter().find(|f| &f.id == m),
+        None => methods.iter().find(|f| f.kind == "terminal").or_else(|| methods.iter().find(|f| f.runnable())).cloned(),
+    };
+    let Some(found) = found.filter(|m| m.runnable()) else {
+        return Err(anyhow::anyhow!("{} offers no sign-in Dray can run", agent.label).into());
+    };
+    if found.kind == "terminal" {
+        let line = harness::acp_agent::driver::sign_in_line(&agent, &found).await?;
+        if let Some(row) = row {
+            let n = n.unwrap_or(1);
+            terminal::terminal_open(row.clone(), home, n, 30, 100, sink.clone()).await.map_err(anyhow::Error::msg)?;
+            terminal::terminal_write(row, home, n, format!("{line}\r")).await.map_err(anyhow::Error::msg)?;
+        }
+        harness::acp_agent::auth::watch(id, sink);
+        return Ok(AcpSignIn { command: Some(line) });
+    }
+    harness::acp_agent::driver::authenticate(&agent, &found.id).await?;
+    // The models read signed out may be none; read them again now.
+    let offered = harness::acp_agent::driver::probe(&id).await.unwrap_or_default();
+    harness::acp_agent::auth::landed(&id, offered, &sink);
+    Ok(AcpSignIn { command: None })
+}
+
+/// Takes an added agent off this machine.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn acp_agent_remove(sink: Sink, id: String) -> Result<(), Fail> {
+    harness::acp_agent::remove(&id).await?;
+    harness::acp_agent::notify_changed(&sink);
+    Ok(())
 }
 
 /// What to say about an agent that cannot run, and whether the install command
@@ -375,6 +784,8 @@ struct AgentAvailability {
     /// What is left to do once `login_command` has run, for a harness whose
     /// command is not the whole cure. `None` for the two whose command is.
     login_hint: Option<String>,
+    /// Set for an agent added over ACP, `None` for a built-in.
+    acp: Option<AcpInfo>,
 }
 
 /// The models a harness can run here.
@@ -390,13 +801,20 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
     // harness still gets the list it always got.
     match harness.unwrap_or(harness::Harness::ClaudeCode) {
         harness::Harness::Pi => harness::pi::models::list().await,
+        harness::Harness::Omp => harness::omp::models::list().await,
         harness::Harness::Fx => {
             harness::fx::models::check_table(&sink).await;
             harness::fx::models::list().await
         }
         harness::Harness::Grok => harness::grok::models::list().await,
+        harness::Harness::OpenCode => harness::opencode::models::list().await,
+        harness::Harness::Antigravity => harness::antigravity::models::list().await,
         harness::Harness::Codex => harness::codex::models::list().await,
         harness::Harness::ClaudeCode => harness::claude_code::models::list(&sink).await,
+        harness::Harness::Acp(id) => match harness::acp_agent::options::offered(id).await {
+            Some(offered) => harness::acp_agent::options::models(&offered),
+            None => Vec::new(),
+        },
         other => models::models_for(other),
     }
 }
@@ -408,6 +826,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn refresh_models() {
     harness::pi::models::forget();
+    harness::omp::models::forget();
     // Not just `forget`: fx serves the subscription providers from static
     // tables, so dropping the cache alone would still answer from a table. A
     // manual Refresh means "ask fx again", so probe the active provider now.
@@ -415,6 +834,11 @@ async fn refresh_models() {
     // grok's is one `initialize` on a throwaway child, so the next read simply
     // asks again.
     harness::grok::models::forget();
+    harness::opencode::models::forget();
+    harness::antigravity::models::forget();
+    for agent in harness::acp_agent::list().await {
+        harness::acp_agent::options::forget(&agent.id);
+    }
     harness::codex::models::forget();
     harness::claude_code::models::forget();
 }
@@ -459,25 +883,6 @@ enum BrowserTarget {
     Site,
 }
 
-/// Reports a render error the frontend's crash screen caught: React's error
-/// code and the component stack as `name@bundle:line:col` frames of our own
-/// bundle. The frontend already drops anything else; this keeps only frames
-/// spelled from that alphabet too, so no message text or path can reach the
-/// event whatever the caller sends (see [`analytics::error`]).
-#[cfg_attr(feature = "desktop", tauri::command)]
-fn track_render_error(code: Option<u32>, frames: Vec<String>) {
-    let frames: Vec<String> = frames
-        .into_iter()
-        .filter(|f| {
-            f.len() <= 120
-                && f.contains(".js:")
-                && f.chars().all(|c| c.is_ascii_alphanumeric() || "_$.@:-".contains(c))
-        })
-        .take(8)
-        .collect();
-    analytics::error("render", serde_json::json!({ "react_code": code, "frames": frames }));
-}
-
 /// The slash commands available in a directory, for the harness that will run
 /// there. Cached per directory in the backend, so the composer may call this
 /// whenever the project or the harness changes.
@@ -498,6 +903,7 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
     Ok(match harness {
         Harness::ClaudeCode => harness::claude_code::commands::list_commands(cwd).await?,
         Harness::Pi => harness::pi::commands::list_commands(cwd).await,
+        Harness::Omp => harness::omp::commands::list_commands(cwd).await,
         Harness::Codex => harness::codex::commands::list_commands(cwd).await,
         Harness::Fx => harness::fx::commands::list_commands(cwd).await,
         // grok's list is the *wire's* — its own built-ins plus every skill it
@@ -507,6 +913,13 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
         // probe that has not landed: the menu stays shut rather than claiming
         // grok has no commands. See `harness/grok/commands.rs`.
         Harness::Grok => harness::grok::commands::list_commands(cwd).await?,
+        // grok's shape: the wire's list, cached once a session opens.
+        Harness::OpenCode => harness::opencode::commands::list_commands(cwd).await?,
+        // Published with a session's first prompt, so borrowed from the last
+        // folder that published until this one has.
+        Harness::Antigravity => harness::antigravity::commands::list_commands(cwd).await?,
+        // The wire's list once a session opens, probed for a folder with none.
+        Harness::Acp(id) => harness::acp_agent::commands::list_commands(id, cwd).await?,
         Harness::Other(_) => Vec::new(),
     })
 }
@@ -533,6 +946,17 @@ async fn work_status(cwd: String) -> git::WorkStatus {
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn session_index_item(session_id: &str) -> Result<Option<SessionIndexItem>, Fail> {
     Ok(store::get_session_index_item(session_id).await?)
+}
+
+/// Whether settling or deleting this session leaves its hidden children
+/// running: a bot's task does. Asked before the act by a client holding a
+/// child on another server, which the act here cannot reach.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn session_keeps_children(session_id: &str) -> Result<bool, Fail> {
+    Ok(match store::get_session_index_item(session_id).await? {
+        Some(item) => bots::keeps_children(&item).await,
+        None => false,
+    })
 }
 
 /// What removing this session's worktree would cost, for the dialog that asks.
@@ -586,7 +1010,8 @@ async fn rename_session(session_id: String, title: String, sink: Sink) -> Result
 /// Writes the flags, and on settle stops the session — child, its process
 /// tree, browser tabs. The stop is best-effort and after the write: the flag
 /// has landed either way, and failing the command would tell the frontend a
-/// settle that happened did not.
+/// settle that happened did not. A settle mid-turn is refused: the sidebar's
+/// own check reads a status that can be a send behind (#2123).
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn set_session_flags(
     session_id: &str,
@@ -596,11 +1021,41 @@ async fn set_session_flags(
     aside: Option<bool>,
     sink: Sink,
 ) -> Result<Option<SessionIndexItem>, Fail> {
+    write_session_flags(session_id, archived, pinned, hidden, aside, MidTurn::Refuse, sink).await
+}
+
+/// What a settle does about a turn running in the session it settles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MidTurn {
+    /// Refused, for the reader's settle and `dray session settle`.
+    Refuse,
+    /// Stopped, for a settle that must land whatever runs: a bot deleted.
+    Stop,
+}
+
+/// [`set_session_flags`], naming what a turn running in the session does to
+/// a settle.
+pub(crate) async fn write_session_flags(
+    session_id: &str,
+    archived: Option<bool>,
+    pinned: Option<bool>,
+    hidden: Option<bool>,
+    aside: Option<bool>,
+    mid_turn: MidTurn,
+    sink: Sink,
+) -> Result<Option<SessionIndexItem>, Fail> {
+    // Held across the flag write alone: a send waits on it, then finds the
+    // session settled. Dropped before anything below takes the lock again.
+    let idle = match (archived, mid_turn) {
+        (Some(true), MidTurn::Refuse) => Some(manager().lock_idle(session_id).await?),
+        _ => None,
+    };
     // Read first: settling an already settled session from an older chat must
     // not reach the chat the bot moved on to.
     let was_open = archived == Some(true)
         && store::get_session_index_item(session_id).await?.is_some_and(|i| !i.archived);
     let updated = store::set_session_flags(session_id, archived, pinned, hidden, aside).await?;
+    drop(idle);
     if updated.is_none() {
         return Ok(None);
     }
@@ -618,16 +1073,29 @@ async fn set_session_flags(
             }
         }
     }
+    // A bot's task is the exception: its sub-tasks keep running and report to
+    // whatever above it is still live.
+    let mut adopted = Vec::new();
     if let Some(archived) = archived {
+        let keeps = match &updated {
+            Some(item) => bots::keeps_children(item).await,
+            None => false,
+        };
         for id in settling.clone() {
-            settling.extend(store::archive_hidden_descendants(&id, archived).await?);
+            if keeps && id == session_id {
+                adopted = store::readopt(&id, None).await?;
+            } else {
+                settling.extend(store::archive_hidden_descendants(&id, archived).await?);
+            }
         }
     }
     // The answer reaches the caller alone, and a server has other clients.
     // Ahead of the stop, which can take seconds.
-    orchestration::announce_change(&settling, &sink).await;
+    orchestration::announce_change(&[settling.as_slice(), adopted.as_slice()].concat(), &sink).await;
     if archived == Some(true) {
         for id in &settling {
+            // Its shells go with it, and the dev servers they were running.
+            terminal::close_session(id, &sink).await;
             if let Err(e) = manager().settle(id).await {
                 eprintln!("could not stop settled session {id}: {e}");
             }
@@ -642,8 +1110,47 @@ async fn set_session_flags(
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn delete_session(
     session_id: &str,
+    sink: Sink,
 ) -> Result<bool, Fail> {
-    Ok(manager().delete(session_id).await?)
+    // A bot's task leaves its sub-tasks running, adopted by what is live above
+    // it. Adopted first, while the parent's title is still there to name.
+    let keeps = match store::get_session_index_item(session_id).await? {
+        Some(item) => bots::keeps_children(&item).await,
+        None => false,
+    };
+    let adopted = match keeps {
+        true => store::readopt(session_id, Some(session_id)).await?,
+        false => Vec::new(),
+    };
+    // Its tasks on other machines are tracked here under its id, not adopted.
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    let remote = match keeps {
+        true => match store::get_session_index_item(session_id).await? {
+            Some(item) => match store::live_ancestor(&item).await? {
+                Some(above) => remote_reports::retarget(session_id, &above.session_id).await?,
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        },
+        false => Vec::new(),
+    };
+    terminal::close_session(session_id, &sink).await;
+    let deleted = manager().delete(session_id, !keeps, &sink).await;
+    // A delete that failed before the entry went leaves the parent live, and
+    // its children back under it. One that failed after keeps the adoption.
+    let survived = deleted.is_err() && store::get_session_index_item(session_id).await.ok().flatten().is_some();
+    let adopted = match (survived, keeps) {
+        (true, true) => {
+            #[cfg(any(feature = "serve", feature = "desktop"))]
+            if let Err(e) = remote_reports::reparent(&remote, session_id).await {
+                eprintln!("could not put {session_id}'s remote tasks back: {e:#}");
+            }
+            store::readopt(session_id, None).await.unwrap_or(adopted)
+        }
+        _ => adopted,
+    };
+    orchestration::announce_change(&adopted, &sink).await;
+    Ok(deleted?)
 }
 
 /// Copies a session onto `fork_id`, to be carried on separately from the one it
@@ -657,18 +1164,30 @@ async fn delete_session(
 /// asked for rather than taken on trust.
 ///
 /// Returns what the fork replays — the parent's log, already copied — so the
-/// frontend can open it without a second read.
+/// frontend can open it without a second read. Other clients hear of it on
+/// `session_created`, as of any session they did not make.
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn fork_session(
     session_id: &str,
     fork_id: &str,
     worktree: bool,
+    sink: Sink,
 ) -> Result<SessionSnapshot, Fail> {
     let snapshot = manager().fork(session_id, fork_id, worktree).await?;
+    sink.emit(orchestration::SESSION_CREATED, &snapshot.index_item).ok();
 
     analytics::feature_used("fork");
 
     Ok(snapshot)
+}
+
+/// Cuts a session loose from its parent, and says so to every client.
+async fn detach_session(session_id: &str, sink: Sink) -> Result<Option<SessionIndexItem>, Fail> {
+    let item = store::detach_session(session_id).await?;
+    if let Some(item) = &item {
+        sink.emit(orchestration::SESSION_CHANGED, item).ok();
+    }
+    Ok(item)
 }
 
 /// Stops the in-flight turn without killing the session — the CLI aborts its
@@ -693,6 +1212,30 @@ async fn stop_task(
     task_id: &str,
 ) -> Result<(), Fail> {
     Ok(manager().stop_task(session_id, task_id).await?)
+}
+
+/// Moves a task onto another agent ahead of the send that picked it (#1414).
+/// Its own command so a server from before the switch answers `unknown
+/// command` and the app sends nothing, rather than the old agent answering.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn switch_agent(
+    session_id: &str,
+    harness: Harness,
+    model: ModelId,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    sink: Sink,
+) -> Result<(), Fail> {
+    let item = store::get_session_index_item(session_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no session {session_id}"))?;
+    if item.harness != harness {
+        session::runnable_model_spec(harness, &model).await?;
+        let pick = store::AgentPick { model, effort, permission_mode, fast };
+        manager().switch_agent(&item.session_id, harness, pick, &sink).await?;
+    }
+    Ok(())
 }
 
 /// Takes back the newest prompt still held for a running turn, returning its
@@ -750,9 +1293,12 @@ async fn mark_session_read(
     sink: Sink,
 ) -> Result<Option<SessionStatus>, Fail> {
     let next = manager().mark_read(session_id, read).await?;
-    // The island and the phone keep their own unread marks and hear of a read
-    // only here. Unread is not echoed: the app's listener reads `completed` as a
-    // turn finishing and would announce it.
+    // Unread rides the entry, never `session_status`: every listener there
+    // reads `completed` as a turn finishing and would announce one.
+    if next == Some(SessionStatus::Completed) {
+        orchestration::announce_change(&[session_id.to_string()], &sink).await;
+    }
+    // The island keeps its own unread marks and hears of a read only here.
     if next == Some(SessionStatus::Idle) {
         let event = session::SessionStatusEvent {
             session_id: session_id.to_string(),
@@ -773,17 +1319,23 @@ pub fn run() {
     // window nobody could report from — is covered like any other.
     analytics::install_panic_hook();
 
-    tauri::Builder::default()
+    deep_link::plugins(tauri::Builder::default())
         .plugin(tauri_plugin_macos_permissions::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Saves on `RunEvent::Exit`, which plugins see before the callback
-        // below ends the process with `_exit`.
-        .plugin(tauri_plugin_window_state::Builder::new().build())
+        // below ends the process with `_exit`. On a Mac `setup` restores the
+        // main window itself, to decide on full screen.
+        .plugin({
+            let state = tauri_plugin_window_state::Builder::new();
+            #[cfg(target_os = "macos")]
+            let state = state.skip_initial_state("main");
+            state.build()
+        })
         .manage(updater::PendingUpdate::default())
         .manage(quit::PendingQuit::default())
-        .manage(transcription::TranscriptionState::default())
+        .manage(transcription::recorder::TranscriptionState::default())
         .menu(quit::menu)
         .on_menu_event(|app, event| {
             if event.id() == quit::QUIT_ID {
@@ -803,6 +1355,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            deep_link::setup(app.handle());
             // The configured scope names every home but one `DRAY_HOME` moved.
             // Both things the webview loads from disk: recordings alone left
             // every sent and tool-returned image broken under a moved home.
@@ -815,7 +1368,7 @@ pub fn run() {
             }
             // Chromium first: it patches NSApp and starts its pump, and every
             // window already exists here for it to parent a view into.
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::init(app.handle());
             // Mac only: X11 reports a two-finger scroll with no phases, so a
             // swipe's start and lift could only be guessed from timing, the
@@ -828,19 +1381,40 @@ pub fn run() {
             // `WindowControls` draws its buttons. tauri.linux.conf.json already
             // says so; this is for the window-state plugin, which restores a
             // `decorated` flag saved by a build that still had the bar.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.remove_menu();
                 let _ = window.set_decorations(false);
             }
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            // The window opens in full screen on the very first launch (no
+            // state file yet) and after quitting in full screen. The plugin
+            // saves the full-screen frame as the window's size, so restoring
+            // it left a screen-sized window behind full screen; the configured
+            // size, centred, is what leaving full screen gives instead.
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
+                let full = app.path().app_config_dir().is_ok_and(|dir| {
+                    match std::fs::read(dir.join(app.handle().filename())) {
+                        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                            .is_ok_and(|v| v["main"]["fullscreen"] == true),
+                    }
+                });
+                if full {
+                    let frame = StateFlags::SIZE | StateFlags::POSITION | StateFlags::FULLSCREEN;
+                    let _ = window.restore_state(StateFlags::all() - frame);
+                    let _ = window.set_fullscreen(true);
+                } else {
+                    let _ = window.restore_state(StateFlags::all());
+                }
+            }
             cli::install();
             // Dictations kept past a failure. Pruning on write alone left the
             // last one on disk forever, since nothing else sweeps them and a
             // reader who gives up after one failure writes no more.
             tauri::async_runtime::spawn(transcription::recordings::prune());
             transcription::serve_host(app.handle());
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             transcription::stop_on_sleep(app.handle());
 
             // Sessions live in the background server launchd runs from this
@@ -861,12 +1435,18 @@ pub fn run() {
             // and version signal, never the activity one: this app is left open
             // for days, so launches undercount use badly.
             analytics::track("app_started", serde_json::json!({}));
+            // Here rather than beside the panic hook: single-instance has sent a
+            // second launch away by now, so it never takes the first's marker.
+            tauri::async_runtime::spawn(crash::arm());
             // The guaranteed half of `track_active_day`: `focus.ts` reports focus
             // *changes*, so a window that comes up already frontmost never
             // reports gaining it, and somebody who opens Dray, works and quits
             // without switching apps would go uncounted. Free to state beside
             // the other two sites — all three claim one daily key.
             analytics::track_active_day();
+            // Days of other servers' turns this app folded in and never sent:
+            // the app may not connect to them again.
+            crate::spawn(analytics::flush_remote_turns());
 
             Ok(())
         })
@@ -926,20 +1506,26 @@ pub fn run() {
             servers::local_server,
             servers::add_server,
             servers::remove_server,
+            servers::server_unfinished,
             servers::save_server_cache,
             servers::server_caches,
             servers::reconnect_servers,
             servers::server_invoke,
+            servers::server_cancel,
+            servers::terminal_events,
             servers::update_server,
             servers::restart_server_now,
             servers::servers_behind,
             servers::set_server_beta,
             servers::ignore_server_update,
             servers::check_server_update,
+            servers::latest_dray,
             servers::forward_port,
             servers::add_ssh_server,
             servers::cancel_add_server,
             servers::set_server_on,
+            network::network_offline,
+            network::network_hint,
             servers::rename_server,
             servers::set_server_address,
             servers::trust_host_key,
@@ -947,49 +1533,73 @@ pub fn run() {
             servers::install_on_server,
             servers::run_server_login,
             servers::run_gh_login,
+            star::note_merge_for_star,
+            star::star_dray,
             servers::upload_attachment,
+            servers::carry_bot,
             servers::resume_boat,
             servers::extend_boat,
             servers::cloud_info,
-            servers::set_cloud_key,
-            servers::set_cloud_on,
+            servers::cloud_bot_size,
+            servers::set_cloud_bot_size,
             servers::start_cloud_machine,
             servers::drop_cloud_machine,
             servers::save_cloud_transcript,
             servers::cloud_transcript,
             attachments::paste_attachments,
+            file_picker::pick_paths,
             // Here and not on the server: a video plays through this
             // webview's asset protocol, which only this process can widen.
             files::read_file,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_open,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_tabs,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_history,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_activate,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_close,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_move,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_nav,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_layout,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
+            cef::browser_pins,
+            #[cfg(feature = "cef")]
             cef::browser_shutter_ready,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_devtools,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_pick,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             cef::browser_snapshot,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
+            cef::browser_profiles,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_create,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_rename,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_delete,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_per_task,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_pick,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_space,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_space_rename,
+            #[cfg(feature = "cef")]
+            cef::browser_session_spaces,
+            #[cfg(feature = "cef")]
             chromium::chromium_status,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             chromium::chromium_download,
-            #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+            #[cfg(feature = "cef")]
             chromium::chromium_remove,
             notifications::notify_session,
             notifications::set_window_urgent,
@@ -1003,24 +1613,32 @@ pub fn run() {
             apps::island_running,
             apps::set_app_selection,
             apps::idle_seconds,
+            apps::machine_name,
             apps::island_done,
             apps::island_prefs,
             apps::set_island_pref,
+            apps::island_voice_model,
+            apps::download_island_voice_model,
+            apps::delete_island_voice_model,
             apps::open_login_terminal,
             accounts::run_agent_login,
             agent_updates::update_agent_in_terminal,
+            agent_updates::install_agent_in_terminal,
+            github::install_gh_in_terminal,
             transcription::transcription_status,
             transcription::download_transcription_model,
             transcription::cancel_transcription_download,
             transcription::delete_transcription_model,
             transcription::select_transcription_model,
-            transcription::select_transcription_device,
-            transcription::set_transcription_mute,
-            transcription::start_transcription,
-            transcription::transcription_level,
-            transcription::stop_transcription,
-            transcription::retry_transcription,
-            transcription::cancel_transcription,
+            transcription::recorder::select_transcription_device,
+            transcription::recorder::set_transcription_mute,
+            transcription::recorder::set_transcribe_on,
+            transcription::recorder::start_transcription,
+            transcription::recorder::transcription_level,
+            transcription::recorder::stop_transcription,
+            transcription::recorder::retry_transcription,
+            transcription::recorder::discard_recording,
+            transcription::recorder::cancel_transcription,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1032,8 +1650,9 @@ pub fn run() {
             // already going down and there is nothing to spawn onto. A hard
             // kill still gets past this — see `Known issues`.
             if matches!(event, tauri::RunEvent::Exit) {
+                crash::clean_exit();
                 transcription::audio::restore_other_audio();
-                #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+                #[cfg(feature = "cef")]
                 cef::save_now();
                 // Tao ends the process with `process::exit`, which runs the C
                 // atexit chain — and ggml-metal's global device registry frees
@@ -1045,8 +1664,35 @@ pub fn run() {
                 // It skips the rest of Tauri's own exit arm too, which is where
                 // `AppHandle::restart` relaunches from — so `restart` here is a
                 // quit that never comes back. That was DRA-160; the updater
-                // launches the new bundle itself before asking to exit.
+                // sets up its own relaunch before asking to exit.
                 unsafe { libc::_exit(0) }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_push_line;
+
+    /// The line lands after the PR's header, and says how this tree pushes.
+    #[test]
+    fn the_push_line_follows_the_header() {
+        let prompt = "Pull request #7 \"Fix\" — url\nBranch fix into main.\n\n`gh pr view 7 --comments` has the rest.\n\nDo it.";
+        let own = with_push_line(prompt, "fix", "upstream", false);
+        assert!(own.starts_with("Pull request #7"));
+        assert!(own.contains("into main.\n\nThis tree is on fix, the pull request's own branch."));
+        assert!(own.ends_with("Do it."));
+
+        let detached = with_push_line(prompt, "fix", "upstream", true);
+        assert!(detached.contains("`git push upstream HEAD:fix`"), "{detached}");
+        assert!(!detached.contains("This tree is on fix"));
+    }
+
+    /// Cloudflare's trace names the key exchange the client got.
+    #[tokio::test]
+    #[ignore = "reaches pq.cloudflareresearch.com"]
+    async fn the_app_client_offers_post_quantum_tls() {
+        let trace = super::http().get("https://pq.cloudflareresearch.com/cdn-cgi/trace").send().await.unwrap().text().await.unwrap();
+        assert!(trace.lines().any(|l| l == "kex=X25519MLKEM768"), "{trace}");
+    }
 }

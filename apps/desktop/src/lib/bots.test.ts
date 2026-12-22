@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botAt, botBrowser, botChat, botNamed, botSession, inBotTree, previewLine } from "@/lib/bots";
+import { botAt, botBadge, botBrowser, botChat, botNamed, botSession, greetingOf, inBotTree, inOrder, placesAfterMove, previewLine } from "@/lib/bots";
 import type { Bot, SessionIndexItem } from "@/types/events";
 
 const bot: Bot = { id: "b", name: "Ops", path: "/h/bots/b", created: "" };
@@ -13,6 +13,34 @@ const item = (sessionId: string, extra: Partial<SessionIndexItem> = {}) =>
     created: "2026-11-01T00:00:00Z",
     ...extra,
   }) as SessionIndexItem;
+
+describe("botBadge", () => {
+  it("counts unread replies", () => {
+    expect(botBadge(false, true, 3)).toEqual({ kind: "count", replies: 3 });
+  });
+
+  // #2041: a bot whose last act was a reaction is unread with no reply, and
+  // drew the count's badge with no number in it.
+  it("draws a dot, never an empty count, when unread with no reply counted", () => {
+    expect(botBadge(false, true, 0)).toEqual({ kind: "unread" });
+    expect(botBadge(false, true, undefined)).toEqual({ kind: "unread" });
+    expect(botBadge(false, true, Number.NaN)).toEqual({ kind: "unread" });
+  });
+
+  it("puts waiting on you over unread, and nothing on a read row", () => {
+    expect(botBadge(true, true, 2)).toEqual({ kind: "asking" });
+    expect(botBadge(false, false, 2)).toBeNull();
+  });
+});
+
+describe("greetingOf", () => {
+  it("draws the server's greeting, else an older server's welcome alone", () => {
+    const asks = ["Hi!", "What should I call you?"];
+    expect(greetingOf({ ...bot, welcome: "old", greeting: asks })).toEqual(asks);
+    expect(greetingOf({ ...bot, welcome: "Hi Yogesh!" })).toEqual(["Hi Yogesh!"]);
+    expect(greetingOf(bot)).toEqual([]);
+  });
+});
 
 describe("botNamed", () => {
   const twin = (id: string, name: string): Bot => ({ ...bot, id, name });
@@ -61,6 +89,14 @@ describe("inBotTree", () => {
     expect(inBotTree([bot], items, "grand")).toBe(true);
     expect(inBotTree([bot], items, "other")).toBe(false);
   });
+
+  it("crosses a settled parent through the adoption", () => {
+    const items = [
+      item("chat"),
+      item("sub", { cwd: "/repo/wt2", parentSessionId: "settled", adoptedBy: "chat" }),
+    ];
+    expect(inBotTree([bot], items, "sub")).toBe(true);
+  });
 });
 
 describe("botBrowser", () => {
@@ -103,5 +139,20 @@ describe("botChat", () => {
       item("elsewhere", { cwd: "/repo" }),
     ];
     expect(botChat(items, bot).map((i) => i.sessionId)).toEqual(["claude", "codex"]);
+  });
+});
+
+describe("inOrder", () => {
+  const bot = (id: string, order?: number): Bot => ({ id, name: id, path: `/b/${id}`, created: "", order });
+
+  it("puts placed bots first by place, then the rest as listed", () => {
+    const list = [bot("new"), bot("b", 1), bot("old"), bot("a", 0)];
+    expect(inOrder(list).map((b) => b.id)).toEqual(["a", "b", "new", "old"]);
+  });
+
+  it("gives every bot its place after a move", () => {
+    const list = [bot("a"), bot("b"), bot("c")];
+    expect([...placesAfterMove(list, list[2], 0)]).toEqual([["c", 0], ["a", 1], ["b", 2]]);
+    expect([...placesAfterMove(list, list[0], 2)]).toEqual([["b", 0], ["c", 1], ["a", 2]]);
   });
 });

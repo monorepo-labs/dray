@@ -62,6 +62,18 @@ pub struct Saved {
     /// control plane, never added by hand, and drawn as no row of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
+    /// A Dray Cloud machine that is a bot's own, not one task's (#1820): it
+    /// gets a row in Settings like any server, and only ever pauses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cloud_bot: bool,
+    /// The sandbox on the reader's own Boat account this task machine is
+    /// (#1861), made by this server and drawn, like a Cloud one, as no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byo: Option<String>,
+    /// The `os` its last welcome said, so Settings draws the right machine
+    /// while it is off or unreachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
     /// Fields a newer build wrote, carried back untouched — the index's own
     /// `unknown` bargain, since this file is rewritten whole too.
     #[serde(flatten)]
@@ -82,6 +94,26 @@ impl Saved {
     /// What a reader typed to add it: the SSH line, else the address.
     pub fn address(&self) -> String {
         self.ssh.as_ref().map(ssh::Target::line).unwrap_or_else(|| self.url.clone())
+    }
+
+    /// The sandbox provider that made it, as analytics names it: `cloud` for
+    /// Dray Cloud, `boat` for a boat sandbox or one on the reader's own Boat,
+    /// `plugin` for any plugin's. `None` for a kept machine.
+    pub fn sandbox(&self) -> Option<&'static str> {
+        if self.cloud.is_some() {
+            Some("cloud")
+        } else if let Some(mark) = &self.byo {
+            Some(crate::byo_boat::sandbox::Provider::of_byo(mark).0.metric())
+        } else if self.boat.is_some() {
+            Some("boat")
+        } else {
+            None
+        }
+    }
+
+    /// A task machine whose start never finished: [`add_unfinished_byo`]'s row.
+    pub fn unfinished_byo(&self) -> bool {
+        self.byo.is_some() && self.url.is_empty()
     }
 
     /// The name it gets when the reader gives none.
@@ -122,6 +154,10 @@ pub async fn save(list: &[Saved]) -> Result<(), String> {
     write(list).await
 }
 
+/// What every client hears after this server rewrites `servers.json` itself.
+/// The Mac app reloads its list on it from its own server.
+pub const SERVERS_WRITTEN: &str = "servers_written";
+
 /// The server's own write, made only while no app is connected to it. One
 /// that connected meanwhile read its list before this landed, so it is told
 /// to read again; [`crate::serve`] tells every app that connects the same.
@@ -130,19 +166,50 @@ async fn write(list: &[Saved]) -> Result<(), String> {
     let body = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
     store::write_atomic(&path, body).await.map_err(|e| format!("{e:#}"))?;
     tokio::spawn(crate::serve::host_call("reload_servers", Value::Null));
+    // Broadcast too: an app still connected but not answering as host — one
+    // whose host turn was taken by a connection now gone — hears this alone.
+    crate::serve::HUB.publish(SERVERS_WRITTEN, &Value::Null);
     tokio::spawn(announce_sharing());
     Ok(())
 }
 
 /// What `share_machines` answers and `machines_shared` carries: whether this
-/// server shares its machines (#847), and which, by id and name. None while off.
+/// server shares its machines (#847), and which a client holding its token
+/// reaches through it, by id and name. Off, those are the machines holding a
+/// task of one of this server's bots (#1660), and the Boat task machines this
+/// server made with its key (#1957): either the bot reaches them already, or
+/// the client asked for the machine itself, so its reader gains no reach, and
+/// a client following this list is how it finds a task one hop further away.
+/// `byo` marks a Boat task machine, which the client wakes and drops here.
 pub async fn sharing() -> Value {
     let on = crate::settings::read().await.share_machines;
-    let machines: Vec<Value> = match on {
-        true => load().await.iter().filter(|s| !s.off).map(|s| json!({ "id": s.id, "name": s.name })).collect(),
-        false => Vec::new(),
-    };
+    let machines: Vec<Value> = relayed(on)
+        .await
+        .iter()
+        .map(|s| match &s.byo {
+            Some(mark) => {
+                let provider = crate::byo_boat::sandbox::Provider::of_byo(mark).0.id();
+                json!({ "id": s.id, "name": s.name, "byo": true, "provider": provider })
+            }
+            None => json!({ "id": s.id, "name": s.name }),
+        })
+        .collect();
     json!({ "on": on, "machines": machines })
+}
+
+/// The machines a client reaches through this server, with sharing `on` or off.
+async fn relayed(on: bool) -> Vec<Saved> {
+    let tasks = match on {
+        true => Default::default(),
+        false => crate::remote_reports::tracked_machines().await,
+    };
+    relayable(load().await, on, &tasks)
+}
+
+/// [`relayed`]'s rule on a list in hand: every machine on with sharing on,
+/// else the ones in `tasks` and the Boat task machines, and never one turned off.
+fn relayable(list: Vec<Saved>, on: bool, tasks: &std::collections::HashSet<String>) -> Vec<Saved> {
+    list.into_iter().filter(|s| !s.off && (on || s.byo.is_some() || tasks.contains(&s.id))).collect()
 }
 
 /// The switch on Settings → Servers and `dray machine share`.
@@ -152,9 +219,10 @@ pub async fn set_sharing(on: bool) -> Result<Value, String> {
     Ok(sharing().await)
 }
 
-/// Tells every client what is shared now. The Mac app's own list writes have
-/// no hub to tell, so a phone catches those up on its next connect.
-async fn announce_sharing() {
+/// Tells every client what is shared now: after the switch, a list write, or a
+/// bot's task landing on a machine or leaving its last one. The Mac app's own
+/// list writes have no hub to tell, so a phone catches those up on its next connect.
+pub async fn announce_sharing() {
     crate::serve::HUB.publish("machines_shared", &sharing().await);
     SHARING_MOVED.notify_waiters();
 }
@@ -162,17 +230,18 @@ async fn announce_sharing() {
 /// Woken on every change to what is shared, so a live relay can stop at once.
 pub static SHARING_MOVED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-/// Whether `id` is shared still: sharing on, and the machine listed and on.
+/// Whether `id` is shared still: [`sharing`] lists it.
 pub async fn still_shared(id: &str) -> bool {
     shared(id).await.is_ok()
 }
 
-/// A shared machine by id, refusing everything while sharing is off.
+/// A machine [`sharing`] lists, by id.
 async fn shared(id: &str) -> Result<Saved, String> {
-    if !crate::settings::read().await.share_machines {
-        return Err("this server does not share its machines".into());
-    }
-    load().await.into_iter().find(|s| s.id == id && !s.off).ok_or_else(|| "this server shares no such machine".into())
+    let on = crate::settings::read().await.share_machines;
+    relayed(on).await.into_iter().find(|s| s.id == id).ok_or_else(|| match on {
+        true => "this server shares no such machine".into(),
+        false => "this server does not share its machines".into(),
+    })
 }
 
 /// A socket to shared machine `id` that has said `hello` under that machine's
@@ -183,7 +252,7 @@ pub async fn relay(id: &str, mut hello: Value) -> Result<Socket, String> {
     let (url, token) = reach(&saved).await?;
     hello["token"] = token.into();
     let attempt = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(&url, None, true, tls()).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
         ws.send(Message::text(hello.to_string())).await.map_err(|e| e.to_string())?;
         Ok(ws)
     };
@@ -196,7 +265,12 @@ pub async fn relay(id: &str, mut hello: Value) -> Result<Socket, String> {
 
 /// Where shared machine `id` serves `/file` and `/upload`, and its token.
 pub async fn relay_http(id: &str) -> Result<(String, String), String> {
-    let (url, token) = reach(&shared(id).await?).await?;
+    http_reach(&shared(id).await?).await
+}
+
+/// Where `saved` serves `/file` and `/upload`, and its token.
+pub async fn http_reach(saved: &Saved) -> Result<(String, String), String> {
+    let (url, token) = reach(saved).await?;
     let base = match url.strip_prefix("wss://") {
         Some(rest) => format!("https://{rest}"),
         None => url.replacen("ws://", "http://", 1),
@@ -237,7 +311,7 @@ pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTls
 /// The server's first frame once admitted: its core version, the CLI release
 /// it shipped in, and whether an update already landed on disk that it is not
 /// running yet. A server from before sends none of them.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Welcome {
     #[serde(default)]
     pub version: Option<String>,
@@ -252,20 +326,58 @@ pub struct Welcome {
     /// an ordinary client's and says nothing of it.
     #[serde(default)]
     pub forwarding: bool,
-    /// Only a desktop build serves dictation, so this marks Dray.app's own
-    /// server — the one signal a 0.29 app already sends.
+    /// The server takes a phone's dictation now. Always true from Dray.app's
+    /// own server; from a `dray-serve`, only once a model is ready (#1731).
     #[serde(default)]
     pub dictation: bool,
+    /// The server runs a model and answers the transcription commands, model
+    /// or not. Absent from a server older than #1731.
+    #[serde(default)]
+    pub transcription: bool,
+    /// Dray.app's own server, said outright. Absent from one older than
+    /// #1731, which [`Welcome::is_mac_app`] reads off `dictation` instead.
+    #[serde(default)]
+    pub app: Option<bool>,
     #[serde(default)]
     pub dev: bool,
+    /// The server numbers terminals, so a row can hold several on it (#2206).
+    #[serde(default)]
+    pub terminal_tabs: bool,
+    /// [`crate::serve::server_id`] of the token that admitted it, the same
+    /// through a relay as reached directly.
+    #[serde(default)]
+    pub identity: Option<String>,
 }
 
 impl Welcome {
     /// Dray.app's server on another Mac: it follows that app's updater, so it
     /// is measured against app releases and has no `update_server`.
+    ///
+    /// `dictation` alone said so until a `dray-serve` could transcribe too;
+    /// it still answers for a server that does not say `app`.
     pub fn is_mac_app(&self) -> bool {
-        self.dictation && self.release.is_none() && !self.dev
+        self.app.unwrap_or(self.dictation) && self.release.is_none() && !self.dev
     }
+}
+
+/// The TLS setup every `wss://` connect shares. Left to tokio-tungstenite, each
+/// connect reads the system's roots afresh, which on a Mac parses every
+/// certificate's trust settings plist: ~75ms of CPU per connect, which relayed
+/// machines retrying made most of the app's idle CPU (#2314). Read once, so a
+/// root added to the keychain later needs a relaunch.
+pub fn tls() -> Option<tokio_tungstenite::Connector> {
+    static CONFIG: LazyLock<std::sync::Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+        // `main` installs it first, but a test reaching a `ws://` socket does not.
+        crate::install_tls();
+        let mut roots = rustls::RootCertStore::empty();
+        let found = rustls_native_certs::load_native_certs();
+        if !found.errors.is_empty() {
+            eprintln!("[tls] some system roots did not load: {:?}", found.errors);
+        }
+        roots.add_parsable_certificates(found.certs);
+        std::sync::Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth())
+    });
+    Some(tokio_tungstenite::Connector::Rustls(CONFIG.clone()))
 }
 
 /// How `admit_with` opens a refusal: the server answered, so retrying cannot help.
@@ -273,31 +385,60 @@ pub const REFUSED: &str = "the server refused: ";
 
 /// Connects and says `hello`. Answers the admitted socket, or why not.
 pub async fn admit_with(url: &str, hello: Value) -> Result<(Socket, Welcome), String> {
+    // `Err(Ok(why))` is a connect that never reached the server, explained
+    // outside the timeout since asking Tailscale why takes time of its own.
     let attempt = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async(url)
+        // `true` is TCP_NODELAY: without it a small frame after another waits
+        // for the server's delayed ACK, ~40ms.
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(url, None, true, tls())
             .await
-            .map_err(|e| format!("could not reach {url}: {e}"))?;
+            .map_err(|e| Ok(format!("could not reach {url}: {e}")))?;
         ws.send(Message::text(hello.to_string()))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| Err(e.to_string()))?;
         loop {
             match ws.next().await {
                 Some(Ok(Message::Text(text))) => {
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
                     return match frame.get("err").and_then(Value::as_str) {
-                        Some(err) => Err(format!("{REFUSED}{err}")),
+                        Some(err) => Err(Err(format!("{REFUSED}{err}"))),
                         None => Ok((ws, serde_json::from_value(frame).unwrap_or_default())),
                     };
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                Some(Err(e)) => return Err(e.to_string()),
-                _ => return Err("the server closed the connection".to_string()),
+                Some(Err(e)) => return Err(Err(e.to_string())),
+                _ => return Err(Err("the server closed the connection".to_string())),
             }
         }
     };
-    tokio::time::timeout(ADMIT, attempt)
-        .await
-        .unwrap_or_else(|_| Err(format!("{url} did not answer in time")))
+    let why = match tokio::time::timeout(ADMIT, attempt).await {
+        Ok(Ok(admitted)) => return Ok(admitted),
+        Ok(Err(Err(e))) => return Err(e),
+        Ok(Err(Ok(why))) => why,
+        Err(_) => format!("{url} did not answer in time"),
+    };
+    match tailnet_host(url) {
+        Some(host) => Err(unreached(crate::tailscale::reach(host).await).into()),
+        None => Err(why),
+    }
+}
+
+/// The `*.ts.net` name `url` points at. Such an address answers nobody off
+/// the tailnet, and its server has no other way in by choice (#1712).
+fn tailnet_host(url: &str) -> Option<&str> {
+    let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or_default();
+    host.ends_with(".ts.net").then_some(host)
+}
+
+/// Why a tailnet machine did not answer, blaming Tailscale here only when it is off.
+fn unreached(reach: crate::tailscale::Reach) -> &'static str {
+    use crate::tailscale::Reach;
+    match reach {
+        Reach::Off => "Only reachable over Tailscale, and Tailscale isn't on here. Turn it on to reach it.",
+        Reach::Offline => "Offline on Tailscale. It may be asleep, or have Tailscale off.",
+        Reach::Online => "Online on Tailscale, but Dray isn't answering there.",
+        Reach::Unseen => "Tailscale here can't see this machine.",
+    }
 }
 
 /// SSH logins kept up between calls, by machine id. Dropping one kills `ssh`.
@@ -392,19 +533,44 @@ pub fn explain(failure: ssh::Failure, login: &str) -> String {
     }
 }
 
-async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
-    admit_with(url, json!({ "v": crate::serve::PROTOCOL, "token": token })).await
+/// `counts`: a server that reports claims the sessions it starts on another
+/// machine, so that one must not count them too. One with no key leaves them
+/// to that machine, which may have one.
+async fn admit(url: &str, token: &str, via: Option<&str>) -> Result<(Socket, Welcome), String> {
+    let counts = crate::analytics::reports();
+    let mut hello = json!({ "v": crate::serve::PROTOCOL, "token": token, "counts": counts });
+    if let Some(machine) = via {
+        hello["via"] = machine.into();
+    }
+    admit_with(url, hello).await
 }
 
 /// An admitted socket to `saved`. A kept login the server refuses — its token
-/// moved, its forward died — is dropped, so the next call logs in afresh.
+/// moved, its forward died with a dropped link or a restart there — is dropped
+/// and logged into afresh at once: failing the call instead made every machine
+/// read as holding nothing to a bare id's sweep after a laptop woke.
 async fn connect(saved: &Saved) -> Result<Socket, String> {
+    connect_met(saved).await.map(|(ws, _)| ws)
+}
+
+/// [`connect`], with what the server said on admitting it.
+async fn connect_met(saved: &Saved) -> Result<(Socket, Welcome), String> {
+    connect_via(saved, None).await
+}
+
+/// [`connect_met`], or with `via` its machine of that id, through its relay.
+async fn connect_via(saved: &Saved, via: Option<&str>) -> Result<(Socket, Welcome), String> {
+    let was_kept = saved.ssh.is_some() && kept(&saved.id).is_some();
     let (url, token) = reach(saved).await?;
-    match admit(&url, &token).await {
-        Ok((ws, _)) => Ok(ws),
+    match admit(&url, &token, via).await {
+        Ok(admitted) => Ok(admitted),
         Err(e) => {
             drop_login(&saved.id, &url);
-            Err(e)
+            if !was_kept {
+                return Err(e);
+            }
+            let (url, token) = reach(saved).await?;
+            admit(&url, &token, via).await.inspect_err(|_| drop_login(&saved.id, &url))
         }
     }
 }
@@ -418,9 +584,72 @@ fn drop_login(id: &str, url: &str) {
     }
 }
 
+/// [`call`], refused where the link would carry `args` in the clear: a
+/// `ws://` address off this host. Loopback covers an SSH login's forward.
+pub async fn call_private(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
+    let (url, _) = reach(saved).await?;
+    if !private_url(&url) {
+        return Err(format!(
+            "{} is reached over unencrypted {url}, so no secret goes there. Reach it over SSH or a wss:// address.",
+            saved.name
+        ));
+    }
+    call(saved, cmd, args).await
+}
+
+/// `wss://`, or `ws://` to this host alone.
+pub(crate) fn private_url(url: &str) -> bool {
+    if url.starts_with("wss://") {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("ws://") else { return false };
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
 /// Runs serve command `cmd` on `saved`: connect, ask, close.
 pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
-    let mut ws = connect(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    call_met(saved, cmd, args).await.map(|(answer, _)| answer)
+}
+
+/// [`call`], with the server's welcome beside its answer.
+pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
+    let (answer, met) = call_answered(saved, cmd, args).await?;
+    answer.map(|answer| (answer, met))
+}
+
+/// [`call_met`], keeping the welcome when the command itself fails: Err only
+/// where nothing admitted us, so who refused is known beside the refusal.
+pub async fn call_answered(saved: &Saved, cmd: &str, args: Value) -> Result<(Result<Value, String>, Welcome), String> {
+    let (ws, met) = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    Ok((ask(ws, &saved.name, cmd, args).await, met))
+}
+
+/// Whether a server answering for a machine, by its welcome's `identity`,
+/// is the one that held what `held_by` recorded: any, before one has been
+/// recorded, or where it is too old to say. A stopped sandbox's address can
+/// reach another sandbox made from the same base, its host key and login the
+/// same, whose server holds none of it and would call all of it gone (#2278).
+pub fn same_server<'a>(held_by: impl IntoIterator<Item = Option<&'a str>>, identity: Option<&str>) -> bool {
+    let Some(identity) = identity else { return true };
+    held_by.into_iter().all(|s| s.is_none_or(|s| s == identity))
+}
+
+/// What a collector says of a round [`same_server`] refused: down, not gone.
+pub fn answered_elsewhere(saved: &Saved) -> String {
+    format!("another server answers at {}'s address and holds none of what it was asked for", saved.name)
+}
+
+/// [`call`] on machine `machine` of `parent`, through `parent`'s relay (#1660):
+/// one this server holds no token for, only a server that reaches it.
+pub async fn call_via(parent: &Saved, machine: &str, cmd: &str, args: Value) -> Result<Value, String> {
+    let (ws, _) = connect_via(parent, Some(machine)).await.map_err(|e| format!("{}: {e}", parent.name))?;
+    ask(ws, &parent.name, cmd, args).await
+}
+
+/// Sends `cmd` on an admitted socket, answers its reply and closes it.
+async fn ask(mut ws: Socket, name: &str, cmd: &str, args: Value) -> Result<Value, String> {
     ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": args }).to_string()))
         .await
         .map_err(|e| e.to_string())?;
@@ -437,11 +666,11 @@ pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String
                 None => Ok(frame.get("ok").cloned().unwrap_or(Value::Null)),
             };
         }
-        Err(format!("{} closed the connection before it answered", saved.name))
+        Err(format!("{name} closed the connection before it answered"))
     };
     let answered = tokio::time::timeout(CALL, answer)
         .await
-        .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)));
+        .unwrap_or_else(|_| Err(format!("{name} did not answer in time")));
     ws.close(None).await.ok();
     answered
 }
@@ -545,7 +774,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             if token.is_empty() {
                 return Err("a token is required — it is in the server's serve-token file".into());
             }
-            admit(&url, &token).await?.0.close(None).await.ok();
+            admit(&url, &token, None).await?.0.close(None).await.ok();
             let saved = Saved {
                 id: String::new(),
                 name: String::new(),
@@ -556,6 +785,9 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 ignored: None,
                 boat: None,
                 cloud: None,
+                cloud_bot: false,
+                byo: None,
+                os: None,
                 unknown: Default::default(),
             };
             (saved, Some(token))
@@ -564,7 +796,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             let target = ssh::parse(&address)?;
             let tunnel = ssh::open(&target, |_| {}).await.map_err(|f| explain(f, &target.line()))?;
             let url = format!("ws://127.0.0.1:{}", tunnel.port);
-            if let Err(e) = admit(&url, &tunnel.token).await.map(|(ws, _)| drop(ws)) {
+            if let Err(e) = admit(&url, &tunnel.token, None).await.map(|(ws, _)| drop(ws)) {
                 return Err(tunnel.said().unwrap_or(e));
             }
             // The Remote access address, with the token, is the way in when a
@@ -582,6 +814,9 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 ignored: None,
                 boat: None,
                 cloud: None,
+                cloud_bot: false,
+                byo: None,
+                os: None,
                 unknown: Default::default(),
             };
             (saved, token)
@@ -622,6 +857,59 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
     Ok(Row { saved, status: "connected", error: None })
 }
 
+/// Saves a task machine this server made on the reader's own sandbox account
+/// (#1861): the sandbox `mark` names, answering at `url` with `token`. Not
+/// admitted first, since its server is still starting; the caller waits on it.
+pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Result<Saved, String> {
+    normalize(url)?;
+    let saved = add_unfinished_byo(mark, provider, token).await?;
+    finish_byo(&saved.id, url).await
+}
+
+/// Saves a task machine whose start is still under way, the moment its
+/// sandbox exists: off and with no address, so nothing connects to it, but a
+/// row all the same, so a start that fails or is cut off leaves something
+/// `byo_boat::watch` finds and deletes rather than a sandbox billing forever.
+pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Result<Saved, String> {
+    let _guard = SAVE.lock().await;
+    let mut list = load().await;
+    let saved = Saved {
+        id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
+        // The sandbox's id is a name no other machine has, and the app reads
+        // the row as its provider wherever a machine is named.
+        name: format!("{provider}-{}", mark.rsplit(':').next().unwrap_or(mark)),
+        url: String::new(),
+        ssh: None,
+        off: true,
+        beta: false,
+        ignored: None,
+        boat: None,
+        cloud: None,
+        cloud_bot: false,
+        byo: Some(mark.to_string()),
+        os: Some("linux".into()),
+        unknown: Default::default(),
+    };
+    refuse_taken(&list, &saved.name, None)?;
+    crate::issues::set_credential(&credential_name(&saved.id), Some(token)).await?;
+    list.push(saved.clone());
+    write(&list).await?;
+    Ok(saved)
+}
+
+/// Gives an unfinished task machine its address and turns it on, once its
+/// server has answered there.
+pub async fn finish_byo(id: &str, url: &str) -> Result<Saved, String> {
+    let url = normalize(url)?;
+    let _guard = SAVE.lock().await;
+    let mut list = load().await;
+    let at = list.iter().position(|s| s.id == id).ok_or("The task machine was removed while it started.")?;
+    list[at].url = url;
+    list[at].off = false;
+    write(&list).await?;
+    Ok(list.swap_remove(at))
+}
+
 /// Takes the token and any open login with it.
 pub async fn remove(name: &str) -> Result<Row, String> {
     let _guard = SAVE.lock().await;
@@ -633,6 +921,37 @@ pub async fn remove(name: &str) -> Result<Row, String> {
     drop(_guard);
     forget(&saved.id).await;
     Ok(Row { saved, status: "off", error: None })
+}
+
+/// Titles of `id`'s tasks that still look unfinished, for a warning before it
+/// is removed. Read off the list the app keeps of it (`server-cache/<id>.json`,
+/// #871), never the machine itself: the one being removed is usually stopped.
+/// None where nothing was kept, a `dray-serve` with no app beside it.
+pub async fn unfinished(id: &str) -> Vec<String> {
+    let safe = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let Ok(dir) = store::app_subdir("server-cache").await else { return Vec::new() };
+    if !safe {
+        return Vec::new();
+    }
+    let Ok(body) = tokio::fs::read_to_string(dir.join(format!("{id}.json"))).await else { return Vec::new() };
+    serde_json::from_str::<Value>(&body).map(|cache| unfinished_in(&cache)).unwrap_or_default()
+}
+
+/// Settled tasks are done. Of the rest, one mid-turn — a card waiting on the
+/// reader holds the turn open too — one carrying a need line, or one whose PR
+/// was last seen open (`prOpen`, which the app adds to each kept row). Read
+/// field by field, since the frontend owns the shape.
+fn unfinished_in(cache: &Value) -> Vec<String> {
+    let rows = cache.get("sessions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    rows.iter()
+        .filter(|row| row.get("archived").and_then(Value::as_bool) != Some(true))
+        .filter(|row| {
+            row.get("status").and_then(Value::as_str) == Some("in_progress")
+                || row.get("need").is_some_and(|n| !n.is_null())
+                || row.get("prOpen").and_then(Value::as_bool) == Some(true)
+        })
+        .map(|row| row.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Untitled").to_string())
+        .collect()
 }
 
 /// An empty name puts back the default, its host.
@@ -675,6 +994,131 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tls_reads_the_system_roots_once() {
+        let config = || match tls() {
+            Some(tokio_tungstenite::Connector::Rustls(config)) => config,
+            _ => panic!("no rustls connector"),
+        };
+        assert!(std::sync::Arc::ptr_eq(&config(), &config()));
+    }
+
+    /// A `dray-serve` with a model says `dictation` too now, which alone used
+    /// to mean Dray.app — and a local build of one carries no `release`. Its
+    /// `app: false` is what keeps it from being updated as a Mac.
+    #[test]
+    fn a_transcribing_server_is_not_read_as_the_mac_app() {
+        let welcome = |json: serde_json::Value| serde_json::from_value::<Welcome>(json).unwrap();
+
+        assert!(!welcome(serde_json::json!({ "dictation": true, "transcription": true, "app": false })).is_mac_app());
+        assert!(welcome(serde_json::json!({ "dictation": true, "transcription": true, "app": true })).is_mac_app());
+        // A Mac from before `app`, and a `dray-serve` from before transcription.
+        assert!(welcome(serde_json::json!({ "dictation": true })).is_mac_app());
+        assert!(!welcome(serde_json::json!({ "dictation": false, "release": "0.20.7" })).is_mac_app());
+    }
+
+    #[test]
+    fn a_tailnet_address_is_known_by_its_host() {
+        assert_eq!(tailnet_host("wss://box.tail1a2b.ts.net"), Some("box.tail1a2b.ts.net"));
+        assert_eq!(tailnet_host("wss://box.tail1a2b.ts.net:443/"), Some("box.tail1a2b.ts.net"));
+        assert_eq!(tailnet_host("wss://a.relay.drayhq.com:4433"), None);
+    }
+
+    /// Only Tailscale being off here tells the reader to turn it on (#2367).
+    #[test]
+    fn blames_tailscale_here_only_when_it_is_off() {
+        use crate::tailscale::Reach;
+        assert!(unreached(Reach::Off).contains("Turn it on"));
+        for reach in [Reach::Offline, Reach::Online, Reach::Unseen] {
+            assert!(!unreached(reach).contains("Turn"), "{reach:?}");
+        }
+    }
+
+    /// Sharing off still relays a machine holding a bot's task (#1660), or
+    /// that bot's Tasks tab reads empty on every client one hop away.
+    #[test]
+    fn sharing_off_relays_bot_task_and_boat_machines_alone() {
+        let saved = |id: &str, off: bool| Saved {
+            id: id.into(),
+            name: id.into(),
+            url: String::new(),
+            ssh: None,
+            off,
+            beta: false,
+            ignored: None,
+            boat: None,
+            cloud: None,
+            cloud_bot: false,
+            byo: None,
+            os: None,
+            unknown: Default::default(),
+        };
+        let boat = Saved { byo: Some("sbx".into()), ..saved("boat", false) };
+        let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true), boat.clone()];
+        let tasks = ["task".to_string(), "off-task".to_string()].into_iter().collect();
+        let ids = |l: Vec<Saved>| l.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(relayable(list(), false, &tasks)), ["task", "boat"]);
+        assert_eq!(ids(relayable(list(), true, &Default::default())), ["task", "idle", "boat"]);
+    }
+
+    /// A kept login whose forward went dead — a dropped link, a restart there —
+    /// heals inside the call that finds it, rather than failing that call and
+    /// so reading to a bare id's sweep as a machine holding nothing.
+    #[tokio::test]
+    async fn a_kept_login_gone_stale_logs_in_again_within_the_call() {
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", live.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (tcp, _) = live.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.next().await;
+            ws.send(Message::text(json!({ "v": crate::serve::PROTOCOL }).to_string())).await.unwrap();
+            while ws.next().await.is_some() {}
+        });
+        // The fresh login fails at once (nothing on port 1), and so falls back
+        // to the Remote access address its last login read: the live server.
+        let saved = Saved {
+            id: format!("stale-{}", uuid::Uuid::new_v4().simple()),
+            name: "vps".into(),
+            url,
+            ssh: Some(ssh::Target { dest: "nobody@127.0.0.1".into(), port: Some(1) }),
+            off: false,
+            beta: false,
+            ignored: None,
+            boat: None,
+            cloud: None,
+            cloud_bot: false,
+            byo: None,
+            os: None,
+            unknown: Default::default(),
+        };
+        tunnels().insert(saved.id.clone(), ssh::Tunnel::standing_in(dead_port));
+
+        let ws = connect(&saved).await;
+        assert!(ws.is_ok(), "{:?}", ws.err());
+        assert!(kept(&saved.id).is_none(), "the stale login is gone");
+    }
+
+    /// A stopped machine's tasks can't be settled, so unsettled alone says
+    /// nothing; only running, waiting or an open PR counts.
+    #[test]
+    fn unfinished_is_running_waiting_or_an_open_pr() {
+        let cache = json!({ "sessions": [
+            { "title": "Idle, PR merged", "status": "idle", "archived": false, "prOpen": false },
+            { "title": "Done, unread", "status": "completed", "archived": false },
+            { "title": "Running", "status": "in_progress", "archived": false },
+            { "title": "Needs you", "status": "idle", "need": { "text": "Pick one", "at": "x" } },
+            { "title": "PR open", "status": "idle", "prOpen": true },
+            { "title": "Settled mid-turn", "status": "in_progress", "archived": true },
+            { "title": "", "status": "in_progress" },
+        ], "archived": [{ "title": "Other side", "status": "in_progress" }] });
+        assert_eq!(unfinished_in(&cache), ["Running", "Needs you", "PR open", "Untitled"]);
+        assert!(unfinished_in(&json!({})).is_empty());
+    }
+
+    #[test]
     fn normalizes_what_a_reader_types() {
         assert_eq!(normalize("127.0.0.1:7317").unwrap(), "ws://127.0.0.1:7317");
         assert_eq!(normalize("http://box:7317/").unwrap(), "ws://box:7317");
@@ -696,6 +1140,9 @@ mod tests {
             ignored: None,
             boat: None,
             cloud: None,
+            cloud_bot: false,
+            byo: None,
+            os: None,
             unknown: Default::default(),
         };
         let list = [saved("a1", "vps"), saved("b2", "box"), saved("c3", "box"), saved("d4", "a1")];

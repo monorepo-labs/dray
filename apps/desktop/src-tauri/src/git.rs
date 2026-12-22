@@ -2,16 +2,21 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
-    time::SystemTime,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
 use tokio::{fs, io::AsyncWriteExt, process::Command};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::Fail;
+use crate::{
+    untracked::{self, Lesson, Seeded},
+    Fail,
+};
 
 /// What the composer's branch picker needs to render and guard itself.
 #[derive(Debug, Clone, Default, Serialize, TS)]
@@ -21,6 +26,10 @@ pub struct BranchList {
     /// `None` on a detached HEAD, and for a directory that isn't a repo.
     pub current: Option<String>,
     pub branches: Vec<String>,
+    /// Branches a remote has and this checkout holds no local copy of, by
+    /// their own name (`feature/x`, not `origin/feature/x`). Only the worktree
+    /// picker offers them: a tree can start on one, a checkout cannot.
+    pub remote_branches: Vec<String>,
     /// What a `-w` worktree forks from, resolved the way the CLI resolves it.
     /// Shown in place of the branch picker in worktree mode, where the picked
     /// branch has no effect. `None` when the repo has no remote.
@@ -51,23 +60,126 @@ pub async fn origin(cwd: &str) -> Option<String> {
     git_line(cwd, &["remote", "get-url", "origin"]).await.map(|url| repo_key(&url))
 }
 
-/// [`origin`], where it names a repository another machine could also have. A
-/// remote that is a path here says nothing about a path there, and two machines
-/// merged on `/srv/x.git` would hide a checkout.
+/// The repository a checkout names, where another machine could also have it:
+/// `origin` on GitHub, else any other remote on GitHub, else `origin` on any
+/// network host. A remote that is a path here says nothing about a path there,
+/// and two machines merged on `/srv/x.git` would hide a checkout. An SSH host
+/// alias is read through `ssh -G`, so `git@github-work:o/r` keys as GitHub.
 pub async fn shared_remote(cwd: &str) -> Option<String> {
     // Killed when a caller's timeout drops it, or a stalled checkout gathers one
     // git per list. Only here: other reads and writes must not die half way.
     let out = Command::new("git")
-        .args(["remote", "get-url", "origin"])
+        .args(["remote", "-v"])
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .kill_on_drop(true)
         .output()
         .await
         .ok()?;
-    let url = String::from_utf8_lossy(&out.stdout);
-    let url = url.trim();
-    (out.status.success() && is_network_url(url)).then(|| repo_key(url))
+    if !out.status.success() {
+        return None;
+    }
+    let listed = String::from_utf8_lossy(&out.stdout);
+    let (mut origin, mut github) = (None, None);
+    for (name, url) in fetch_urls(&listed) {
+        if !is_network_url(url) || (name != "origin" && github.is_some()) {
+            continue;
+        }
+        let key = resolved_key(url).await;
+        match (name == "origin", on_github(&key)) {
+            (true, true) => return Some(key),
+            (true, false) => origin = Some(key),
+            (false, true) => github = Some(key),
+            (false, false) => {}
+        }
+    }
+    github.or(origin)
+}
+
+/// Every network remote's [`repo_key`], `origin` first, an SSH host alias
+/// taken through `ssh -G` to the host it names. What GitLab is recognised by:
+/// its hosts are the reader's own, so no fixed name can stand in for one. A
+/// github.com remote is taken as it is, since it settles the question.
+pub(crate) async fn remote_keys(cwd: &str) -> Vec<String> {
+    let Some(listed) = git(cwd, &["remote", "-v"]).await else { return Vec::new() };
+    let mut remotes: Vec<(&str, &str)> = fetch_urls(&listed).filter(|(_, url)| is_network_url(url)).collect();
+    remotes.sort_by_key(|(name, _)| *name != "origin");
+    let mut keys = Vec::with_capacity(remotes.len());
+    for (_, url) in remotes {
+        let key = repo_key(url);
+        let real = match ssh_host(url).filter(|_| !on_github(&key)) {
+            Some(alias) => ssh_hostname(alias).await,
+            None => None,
+        };
+        let path = key.split_once('/').map_or("", |(_, path)| path);
+        keys.push(match real {
+            Some(real) if !path.is_empty() => format!("{}/{path}", real.to_lowercase()),
+            _ => key,
+        });
+    }
+    keys
+}
+
+/// `git remote -v`'s fetch URLs by remote name.
+fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
+    listed.lines().filter(|line| line.ends_with("(fetch)")).filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        Some((fields.next()?, fields.next()?))
+    })
+}
+
+/// Whether a [`repo_key`] is on github.com, which settles a checkout's forge.
+pub(crate) fn on_github(key: &str) -> bool {
+    key.starts_with("github.com/")
+}
+
+/// [`repo_key`], with an SSH remote's host taken through the reader's SSH
+/// config, which is where `github-work` becomes `github.com`.
+async fn resolved_key(url: &str) -> String {
+    let key = repo_key(url);
+    let Some(alias) = ssh_host(url).filter(|_| !on_github(&key)) else { return key };
+    let path = key.split_once('/').map_or("", |(_, path)| path);
+    // Only GitHub is taken through: another alias keys as it always has.
+    match ssh_hostname(alias).await.map(|real| repo_key(&format!("{real}:{path}"))) {
+        Some(real) if on_github(&real) => real,
+        _ => key,
+    }
+}
+
+/// The host of an SSH remote, scp form or `ssh://`; `None` for any other scheme.
+fn ssh_host(url: &str) -> Option<&str> {
+    let rest = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ssh") || scheme.eq_ignore_ascii_case("git+ssh") => rest,
+        Some(_) => return None,
+        None => url,
+    };
+    let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
+    let host = rest.split([':', '/']).next()?;
+    (!host.is_empty()).then_some(host)
+}
+
+/// What `ssh -G` resolves `alias` to, held a few minutes: every project list
+/// reads every checkout's remote, and an SSH config rarely moves.
+async fn ssh_hostname(alias: &str) -> Option<String> {
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+    static SEEN: LazyLock<Mutex<std::collections::HashMap<String, (Instant, Option<String>)>>> = LazyLock::new(Default::default);
+    const HELD: Duration = Duration::from_secs(300);
+    if let Some((at, real)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(alias) {
+        if at.elapsed() < HELD {
+            return real.clone();
+        }
+    }
+    // `-G` prints the config that applies and connects to nothing.
+    let out = Command::new("ssh").args(["-G", "--", alias]).kill_on_drop(true).output().await.ok();
+    let real = out.filter(|o| o.status.success()).and_then(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("hostname ").map(|h| h.trim().to_string()))
+            .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case(alias))
+    });
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(alias.to_string(), (Instant::now(), real.clone()));
+    real
 }
 
 /// Git's own rule: a scheme, or scp form's colon ahead of any slash. A lone
@@ -82,12 +194,50 @@ fn is_network_url(url: &str) -> bool {
     }
 }
 
-fn repo_key(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+pub(crate) fn repo_key(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").map_or((None, url), |(scheme, rest)| (Some(scheme), rest));
     let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
-    // scp form, `host:owner/repo`.
-    let rest = rest.replacen(':', "/", 1);
-    rest.trim_end_matches('/').trim_end_matches(".git").to_lowercase()
+    let rest = match scheme {
+        // `host:port/path`: the port names no repository.
+        Some(_) => match rest.split_once('/') {
+            Some((host, path)) => format!("{}/{path}", without_port(host)),
+            None => rest.to_string(),
+        },
+        // scp form, `host:owner/repo`.
+        None => rest.replacen(':', "/", 1),
+    };
+    let key = rest.trim_end_matches('/').trim_end_matches(".git").to_lowercase();
+    // GitHub's SSH-over-443 host and its `www` both reach github.com itself.
+    match key.split_once('/') {
+        Some(("ssh.github.com" | "www.github.com", path)) => format!("github.com/{path}"),
+        _ => key,
+    }
+}
+
+/// A GitHub repository named outright rather than by a checkout: `owner/repo`,
+/// `github.com/owner/repo` or its URL, keyed as [`origin`] keys a remote. A
+/// path (`/x/y`, `./y`, `~/y`) or anything with more segments is `None`.
+pub(crate) fn github_repo_named(spec: &str) -> Option<String> {
+    let spec = spec.trim();
+    let key = match spec.contains("://") || spec.contains('@') || spec.starts_with("github.com/") {
+        true => repo_key(spec),
+        false => format!("github.com/{}", spec.trim_end_matches('/').trim_end_matches(".git").to_lowercase()),
+    };
+    let (owner, repo) = key.strip_prefix("github.com/")?.split_once('/')?;
+    let owner_ok = !owner.is_empty() && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let repo_ok = !repo.is_empty()
+        && !repo.starts_with('.')
+        && repo.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    (owner_ok && repo_ok).then_some(key)
+}
+
+/// `host` with any `:port` taken off, a bracketed IPv6 address left whole:
+/// `[::1]:8929` is `[::1]`, where splitting on the first colon left `[`.
+pub(crate) fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && (!name.contains(':') || name.ends_with(']')) => name,
+        _ => host,
+    }
 }
 
 /// A `rev-list --count` answer, or `None` where git gave none.
@@ -118,12 +268,38 @@ pub async fn list_branches(cwd: &str) -> Result<BranchList, Fail> {
         return Ok(BranchList::default());
     };
 
+    let branches = parse_branches(&raw);
+    let remote_branches = remote_only_branches(cwd, &branches).await;
     Ok(BranchList {
         current: head_branch(cwd).await,
-        branches: parse_branches(&raw),
+        branches,
+        remote_branches,
         default_base: default_base(cwd).await,
         dirty: dirty_count(cwd).await,
     })
+}
+
+/// Remote-tracking branches with no local branch of the same name, stripped
+/// of their remote and deduplicated. As fresh as the last fetch: listing asks
+/// no remote, and starting a tree on one fetches it first.
+async fn remote_only_branches(cwd: &str, local: &[String]) -> Vec<String> {
+    let Some(raw) = git(cwd, &["for-each-ref", "--format=%(refname)", "refs/remotes/"]).await else {
+        return Vec::new();
+    };
+    let remotes = git(cwd, &["remote"]).await.unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let Some(rest) = line.trim().strip_prefix("refs/remotes/") else { continue };
+        // A remote's name may hold a slash, so match it whole rather than split.
+        let Some(name) = remotes.lines().find_map(|r| rest.strip_prefix(r.trim()).and_then(|n| n.strip_prefix('/')))
+        else {
+            continue;
+        };
+        if name != "HEAD" && !local.iter().any(|b| b == name) && !out.iter().any(|b| b == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 /// Every `worktree-<name>` branch this repo knows of, local and remote-tracking,
@@ -338,7 +514,8 @@ async fn run(cwd: &str, args: &[&str]) -> Result<()> {
 /// [`shared_remote`]'s, which has to die with its caller's timeout.
 async fn exec(cwd: &str, envs: &[(&str, &str)], args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(cwd);
+    // A caller giving up on the future (a timeout) takes the child with it.
+    cmd.args(args).current_dir(cwd).kill_on_drop(true);
     for (key, value) in envs {
         cmd.env(key, value);
     }
@@ -391,25 +568,106 @@ fn parse_branches(raw: &str) -> Vec<String> {
 /// also what makes it cheap — the copy carries git's stat cache, so unchanged
 /// files are not re-hashed (~18ms on this repo).
 ///
+/// Untracked files have no stat cache to carry, so what git hashed of them is
+/// remembered instead — see [`crate::untracked`].
+///
 /// `None` for a directory that isn't a repo, which is how the panel stays
 /// hidden there rather than reporting an error the user can't act on.
 ///
 /// The blobs `add` writes are unreachable and a routine `git gc` collects them;
 /// a session's worth is a few dozen small loose objects.
 pub async fn snapshot_tree(cwd: &str) -> Option<String> {
-    let index = std::env::temp_dir().join(format!("dray-index-{}", Uuid::now_v7()));
-    let tree = write_snapshot(cwd, &index).await;
-    let _ = fs::remove_file(&index).await;
-    tree
+    let begun = Instant::now();
+    let (tree, lesson) = snapshot(cwd).await?;
+
+    let slow = begun.elapsed() >= WORTH_LEARNING;
+    if let Some(lesson) = lesson.filter(|lesson| lesson.seeded.as_ref().map_or(slow, |s| s.learn)) {
+        // After the answer: a prompt waits on this snapshot and not on the next.
+        tokio::spawn(async move {
+            if let Err(err) = lesson.learn().await {
+                eprintln!("[snapshot err] remembering untracked files: {err:#}");
+            }
+        });
+    }
+    Some(tree)
 }
 
-async fn write_snapshot(cwd: &str, index: &Path) -> Option<String> {
+/// A snapshot quicker than this has nothing worth remembering in it.
+const WORTH_LEARNING: Duration = Duration::from_millis(80);
+
+/// The tree, and what the next snapshot can take from this one.
+pub(crate) async fn snapshot(cwd: &str) -> Option<(String, Option<Lesson>)> {
+    let started = SystemTime::now();
+    let (repo, config) = tokio::join!(index_and_root(cwd), untracked::config(cwd));
     // A repo that has never been staged has no index file yet; `add` builds one
-    // from nothing, so a failed copy is not fatal.
-    if let Some(real) = real_index_path(cwd).await {
-        let _ = fs::copy(&real, index).await;
+    // from nothing, so a failed read is not fatal.
+    let before = match &repo {
+        Some((index, _)) => fs::read(index).await.ok(),
+        None => None,
+    };
+    let repo = repo.map(|(_, root)| root).zip(config);
+
+    if let Some((root, config)) = &repo {
+        if let Some(checkout) = untracked::known(root, config) {
+            if let Some((tree, after, seeded)) = seeded_snapshot(cwd, root, before.as_deref(), checkout).await {
+                let (root, config) = (root.clone(), config.clone());
+                return Some((tree, Some(Lesson { root, config, before, after, started, seeded: Some(seeded) })));
+            }
+            untracked::forget(root);
+        }
     }
 
+    let after = TempIndex::holding(before.as_deref()).await.ok()?;
+    let tree = write_snapshot(cwd, after.path()).await?;
+    let lesson = repo.map(|(root, config)| Lesson { root, config, before, after, started, seeded: None });
+    Some((tree, lesson))
+}
+
+/// A snapshot over the untracked files already known. `None` says take a plain
+/// one: too few still hold, or git refused, which it does where a remembered
+/// blob was pruned.
+async fn seeded_snapshot(
+    cwd: &str,
+    root: &Path,
+    before: Option<&[u8]>,
+    checkout: Arc<untracked::Checkout>,
+) -> Option<(String, TempIndex, Seeded)> {
+    let index = TempIndex::holding(before).await.ok()?;
+    let seeded = untracked::seed(root, index.path(), checkout)
+        .await
+        .map_err(|err| eprintln!("[snapshot err] reusing untracked files: {err:#}"))
+        .ok()??;
+    let tree = write_snapshot(cwd, index.path()).await?;
+    Some((tree, index, seeded))
+}
+
+/// An index file of one snapshot's own, so any number can run at once. Gone
+/// with its lock on drop, which a snapshot given up on half way reaches too.
+pub(crate) struct TempIndex(PathBuf);
+
+impl TempIndex {
+    /// `None` writes no file, which is how git spells an index with nothing in it.
+    pub(crate) async fn holding(index: Option<&[u8]>) -> std::io::Result<Self> {
+        let at = Self(std::env::temp_dir().join(format!("dray-index-{}", Uuid::now_v7())));
+        if let Some(index) = index {
+            fs::write(at.path(), index).await?;
+        }
+        Ok(at)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("lock"));
+    }
+}
+
+pub(crate) async fn write_snapshot(cwd: &str, index: &Path) -> Option<String> {
     let index = index.to_str()?;
     git_with_index(cwd, index, &["add", "-A"]).await?;
     let tree = git_with_index(cwd, index, &["write-tree"]).await?;
@@ -418,22 +676,18 @@ async fn write_snapshot(cwd: &str, index: &Path) -> Option<String> {
     (!tree.is_empty()).then_some(tree)
 }
 
-/// Where this repo keeps its index. Not hardcoded to `.git/index`: a `-w`
-/// worktree has its own under `.git/worktrees/<name>/`, and that is the one
-/// holding the stat cache for the files the session is actually editing.
-async fn real_index_path(cwd: &str) -> Option<PathBuf> {
-    let raw = git(cwd, &["rev-parse", "--git-path", "index"]).await?;
+/// Where this repo keeps its index, and the checkout's root. Not hardcoded to
+/// `.git/index`: a `-w` worktree has its own under `.git/worktrees/<name>/`,
+/// and that is the one holding the stat cache for the files the session is
+/// actually editing.
+async fn index_and_root(cwd: &str) -> Option<(PathBuf, PathBuf)> {
+    let raw = git(cwd, &["rev-parse", "--git-path", "index", "--show-toplevel"]).await?;
+    let (index, root) = raw.split_once('\n')?;
 
     // `--git-path` answers relative to where git ran, which is `cwd` — not the
     // process's own working directory, which is somewhere else entirely.
-    let path = Path::new(raw.trim());
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        Path::new(cwd).join(path)
-    };
-
-    fs::try_exists(&path).await.ok()?.then_some(path)
+    let root = root.strip_suffix('\n').unwrap_or(root);
+    Some((Path::new(cwd).join(index), PathBuf::from(root)))
 }
 
 /// Runs git against an index other than the repo's own. `GIT_OPTIONAL_LOCKS` is
@@ -495,7 +749,7 @@ pub async fn head_tree(cwd: &str) -> Option<String> {
 
 /// Whether git recognises this directory at all, which is the question `HEAD`
 /// cannot answer on its own — a fresh `git init` has no HEAD to resolve.
-async fn is_repo(cwd: &str) -> bool {
+pub async fn is_repo(cwd: &str) -> bool {
     git(cwd, &["rev-parse", "--git-dir"]).await.is_some()
 }
 
@@ -1370,17 +1624,10 @@ fn lock_owner_pid(reason: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// `kill(pid, 0)` — the signal number that checks for a process without
-/// sending anything. `EPERM` counts as alive: a process owned by another user
-/// is still a process holding that lock.
+/// Whether the process holding a worktree lock still lives. A process owned
+/// by another user is still a process holding that lock.
 fn pid_is_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    // SAFETY: signal 0 delivers nothing; it only performs the existence and
-    // permission check that gives this function its answer.
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    crate::platform::pid_alive(pid)
 }
 
 /// The `locked` reason git records for `worktree_path`, if any.
@@ -1411,7 +1658,7 @@ fn parse_lock_reason(porcelain: &str, worktree_path: &Path) -> Option<String> {
 /// this is usable on a tree that has already been deleted, and in tests over
 /// paths that were never on disk.
 pub(crate) fn resolved(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Whether this path is a worktree **Dray created**, which is the only kind it
@@ -1469,9 +1716,15 @@ pub async fn worktree_disposition(worktree_path: &str, project_path: &str) -> Wo
         )
         .await
         .unwrap_or(0),
-        // A detached HEAD has no branch to exclude, and nothing here can be
-        // deleted along with it either.
-        None => 0,
+        // A detached HEAD — a second task on a PR's branch — has no branch to
+        // exclude, and its commits are on no ref at all: deleting the tree is
+        // what would lose them.
+        None => git_count(
+            worktree_path,
+            &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags", "--"],
+        )
+        .await
+        .unwrap_or(0),
     };
 
     WorktreeDisposition {
@@ -1501,11 +1754,40 @@ pub async fn current_branch(cwd: &str) -> Option<String> {
     git_line(cwd, &["symbolic-ref", "--short", "-q", "HEAD"]).await
 }
 
+/// The branch on `origin` this tree's work was pushed to, read off the tracking
+/// ref the push moved: `git push origin HEAD:my-fix` leaves the tree on its own
+/// branch and moves `origin/my-fix` to HEAD. `own` wins where both are there.
+/// `None` where HEAD holds nothing the default branch lacks — every fresh tree
+/// sits on a commit other branches share — or where several branches name it.
+/// Asked only after a push from this tree: one that pulled or reset onto
+/// somebody's branch sits on its tip too.
+pub async fn pushed_head(cwd: &str, own: &str) -> Option<String> {
+    let base = default_base(cwd).await?;
+    if git(cwd, &["merge-base", "--is-ancestor", "HEAD", &base]).await.is_some() {
+        return None;
+    }
+    let refs = git(cwd, &["for-each-ref", "--points-at", "HEAD", "--format=%(refname)", "refs/remotes/origin/"]).await?;
+    let names: Vec<&str> =
+        refs.lines().filter_map(|r| r.strip_prefix("refs/remotes/origin/")).filter(|n| *n != "HEAD").collect();
+    if names.contains(&own) {
+        return Some(own.to_string());
+    }
+    match names.as_slice() {
+        [one] => Some(one.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether `commit` is HEAD or behind it in `cwd`.
+pub async fn has_commit(cwd: &str, commit: &str) -> bool {
+    git(cwd, &["merge-base", "--is-ancestor", commit, "HEAD"]).await.is_some()
+}
+
 /// The checked-out branch by `rev-parse`: `None` on a detached HEAD, where it
 /// answers the literal string `HEAD`, and on an unborn branch, where it fails.
 /// [`current_branch`] names an unborn branch, which the callers here do not
 /// want — nothing can be pushed from or synced against it yet.
-async fn head_branch(cwd: &str) -> Option<String> {
+pub async fn head_branch(cwd: &str) -> Option<String> {
     git_line(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await
         .filter(|s| s != "HEAD")
@@ -1521,23 +1803,29 @@ pub fn worktrees_dir(project_path: &Path) -> PathBuf {
     project_path.join(".claude").join("worktrees")
 }
 
-/// `branch` as this checkout can start from it: the local branch, else the
-/// one pushed to `origin`, fetched first so a push made moments ago is there.
-/// A failed fetch is an error rather than the cached copy: a session started
-/// on yesterday's commit reviews work that is not the work asked about.
-pub async fn pushed_branch(cwd: &str, branch: &str) -> Result<String> {
-    if resolve_commit(cwd, branch).await.is_some() {
-        return Ok(branch.to_string());
+/// `name` as this checkout can start from it: as written where it resolves
+/// here, else the commit it names on `origin`, fetched now so a push made
+/// moments ago is there. A failed fetch is an error rather than the cached
+/// copy: a session started on yesterday's commit reviews work that is not the
+/// work asked about.
+///
+/// Fetched into a ref of this call's own and read back from there, whatever
+/// `name` is — branch, tag, full ref. FETCH_HEAD and the tracking refs are
+/// shared by every fetch in the repo, so another task's fetch landing between
+/// the two could hand this one its commit.
+pub async fn pushed_branch(cwd: &str, name: &str) -> Result<String> {
+    if resolve_commit(cwd, name).await.is_some() {
+        return Ok(name.to_string());
     }
-    exec(cwd, &[], &["fetch", "-q", "origin", "--end-of-options", branch])
-        .await
-        .with_context(|| format!("could not fetch {branch} from origin — push it, then try again"))?;
-    let remote = format!("origin/{branch}");
-    match resolve_commit(cwd, &remote).await {
-        Some(_) => Ok(remote),
-        // A tag, which a fetch brings in under its own name.
-        None => Ok(branch.to_string()),
-    }
+    let temp = format!("refs/dray/fetch/{}", Uuid::now_v7());
+    let refspec = format!("+{name}:{temp}");
+    let fetched = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &["fetch", "-q", "--no-tags", "origin", &refspec]).await;
+    let commit = match fetched {
+        Ok(_) => resolve_commit(cwd, &temp).await,
+        Err(e) => return Err(e.context(format!("could not fetch {name} from origin — push it, then try again"))),
+    };
+    let _ = git(cwd, &["update-ref", "-d", &temp]).await;
+    commit.with_context(|| format!("fetched {name} from origin, but it names no commit"))
 }
 
 /// The commit `base` names, or `None` when it names nothing in this repo.
@@ -1630,6 +1918,434 @@ pub async fn create_worktree(project_path: &str, name: &str, base: &str) -> Resu
     Ok(path)
 }
 
+/// Whether `cwd` holds nothing uncommitted, untracked files included. Any git
+/// failure reads as dirty, since the answer is what lets a branch switch run.
+/// Our own worktrees are no change: a repo that ignores no `.claude` would
+/// otherwise read dirty for good after its first worktree.
+pub async fn is_clean(cwd: &str) -> bool {
+    git(cwd, &["status", "--porcelain", "--", ".", ":(exclude).claude/worktrees"])
+        .await
+        .is_some_and(|s| s.trim().is_empty())
+}
+
+/// Puts every tracked file in the checkout at `cwd` back as `HEAD` has it,
+/// index included, leaving untracked and ignored files alone.
+pub async fn restore_tracked(cwd: &str) -> Result<()> {
+    run(cwd, &["restore", "--source=HEAD", "--staged", "--worktree", "--", ".", ":(exclude).claude/worktrees"]).await
+}
+
+/// Where the checkout at `cwd` is now, to come back to: its branch, else the
+/// commit it is detached on.
+pub async fn current_place(cwd: &str) -> Option<String> {
+    match head_branch(cwd).await {
+        Some(branch) => Some(branch),
+        None => resolve_commit(cwd, "HEAD").await,
+    }
+}
+
+/// Moves the checkout at `cwd` itself onto a new branch `branch` from `base`:
+/// [`create_worktree`] for a sandbox task, whose checkout already holds the
+/// base's install and build that a fresh tree would redo. `-c`, never `-C`,
+/// since the name resolver already refused a name whose branch exists.
+pub async fn branch_in_place(cwd: &str, branch: &str, base: &str) -> Result<()> {
+    let Some(commit) = resolve_commit(cwd, base).await else {
+        bail!("{base} is not a branch, tag or commit in this repository");
+    };
+    run(cwd, &["switch", "--no-track", "-c", branch, &commit]).await
+}
+
+/// Undoes [`branch_in_place`]: back to `place`, and the branch it made gone.
+pub async fn undo_branch_in_place(cwd: &str, branch: &str, place: &str) -> Result<()> {
+    let local = format!("refs/heads/{place}");
+    match git(cwd, &["show-ref", "--verify", "-q", &local]).await {
+        Some(_) => run(cwd, &["switch", place]).await?,
+        None => run(cwd, &["switch", "--detach", place]).await?,
+    }
+    run(cwd, &["branch", "-D", branch]).await
+}
+
+/// Deletes local branch `branch`, committed work and all.
+pub async fn delete_branch(cwd: &str, branch: &str) -> Result<()> {
+    run(cwd, &["branch", "-D", "--end-of-options", branch]).await
+}
+
+/// A pull request's head as the pull requests page names it, for a session
+/// started on it: the branch, and the repository as [`repo_key`] spells it.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct PrHead {
+    pub branch: String,
+    pub repo: String,
+    /// A task Dray started on this PR has used the branch before, so commits
+    /// on the local branch the remote lacks are that task's unpushed work, to
+    /// carry on from rather than a stale copy to refuse. Set by the server.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub ours: bool,
+}
+
+/// How a PR's tree was checked out, which decides how its agent pushes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrTree {
+    /// On the head by its own name, tracking it: a plain push updates the PR.
+    OnBranch,
+    /// Detached at the head's tip, because another tree has the branch
+    /// checked out — a second task on the PR. It pushes `HEAD:<branch>`.
+    Detached,
+}
+
+/// A worktree checked out on an existing remote branch *by its own name* — a
+/// pull request's head — and tracking it, so a plain push updates that pull
+/// request. [`create_worktree`]'s `worktree-<name>` branch forked from the head
+/// would have the agent's push open a second PR, and the pull requests page
+/// would then find no session for the first.
+///
+/// `repo` is the PR's repository as [`repo_key`] spells it, which picks the
+/// remote to fetch: in a fork's checkout `origin` is the fork and the PR's
+/// branch lives on another remote. Matched exactly, else on `owner/name` alone
+/// (an SSH host alias). No match is refused rather than read off `origin`,
+/// which in a fork is a copy of the branch the PR never sees.
+///
+/// Fetched first, since a PR opened elsewhere has no local ref here. A local
+/// branch of that name is reset onto the remote only where that loses nothing
+/// — it is an ancestor of the remote's — and refused otherwise.
+pub async fn create_worktree_on_branch(project_path: &str, name: &str, head: &PrHead) -> Result<PrTree> {
+    let branch = head.branch.as_str();
+    let path = worktrees_dir(Path::new(project_path)).join(name);
+    let path = path.to_string_lossy().into_owned();
+    let Some(remote) = remote_for(project_path, &head.repo).await else {
+        bail!(
+            "no remote in {project_path} points at {} — add one (git remote add upstream <its url>), then start the task again",
+            head.repo
+        );
+    };
+    let tracking = format!("{remote}/{branch}");
+
+    // Capped: an SSH remote waiting on a passphrase or a dead host would
+    // otherwise hold the send, and the reader's spinner, forever.
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{tracking}");
+    let args = ["fetch", "-q", "--no-tags", &remote, &refspec];
+    let fetch = exec(project_path, &[("GIT_TERMINAL_PROMPT", "0")], &args);
+    match tokio::time::timeout(FETCH_LIMIT, fetch).await {
+        Ok(fetched) => fetched.with_context(|| format!("could not fetch {branch} from {remote}"))?,
+        Err(_) => bail!("fetching {branch} from {remote} took over {}s; check that remote, then try again", FETCH_LIMIT.as_secs()),
+    };
+
+    let local = format!("refs/heads/{branch}");
+    let has_local = resolve_commit(project_path, &local).await.is_some();
+    let ahead = has_local && git(project_path, &["merge-base", "--is-ancestor", &local, &tracking]).await.is_none();
+    // Strictly ahead: the PR's current head is under the local branch. A
+    // rebased or force-pushed PR leaves the two diverged, and carrying the
+    // old local on would put the agent on commits the PR no longer has.
+    let carry = ahead
+        && head.ours
+        && git(project_path, &["merge-base", "--is-ancestor", &tracking, &local]).await.is_some();
+
+    // One branch, one tree: git checks a branch out in a single place. A tree
+    // already holding it — another task's, live or settled with its tree kept
+    // — leaves this one detached at the tip, its own commits on top, pushed by
+    // `HEAD:<branch>`. Its tip is the local branch where an earlier task of
+    // ours left work there the remote has not seen.
+    if branch_checked_out(project_path, branch).await {
+        let tip = if carry { local.as_str() } else { tracking.as_str() };
+        exec(project_path, &[], &["worktree", "add", "--detach", "--end-of-options", &path, tip]).await?;
+        return Ok(PrTree::Detached);
+    }
+
+    if ahead {
+        // An earlier task's unpushed work: carried on from, by name.
+        if carry {
+            exec(project_path, &[], &["worktree", "add", "--end-of-options", &path, branch]).await?;
+            let _ = git(project_path, &["branch", "--set-upstream-to", &tracking, "--end-of-options", branch]).await;
+            return Ok(PrTree::OnBranch);
+        }
+        // Not "push": after a rebase or force-push these are the PR's old
+        // commits, and pushing them would overwrite it.
+        bail!(
+            "your local {branch} has commits {tracking} does not — likely an older copy of the pull request. \
+             Rename it (git branch -m {branch} {branch}-old) or delete it, then start the task again"
+        );
+    }
+
+    exec(
+        project_path,
+        &[],
+        &["worktree", "add", "--track", "-B", branch, "--end-of-options", &path, &tracking],
+    )
+    .await?;
+    Ok(PrTree::OnBranch)
+}
+
+/// Whether any tree of `project_path`'s repo, the root included, has `branch`
+/// checked out.
+pub async fn branch_checked_out(project_path: &str, branch: &str) -> bool {
+    let wanted = format!("branch refs/heads/{branch}");
+    git(project_path, &["worktree", "list", "--porcelain"])
+        .await
+        .is_some_and(|out| out.lines().any(|line| line == wanted))
+}
+
+/// Which of `paths`, attached checkouts, holds each of `repos` (`host/owner/name`,
+/// [`repo_key`]'s spelling), read off their git remotes the way
+/// [`create_worktree_on_branch`] picks one: the pull requests page lists PRs
+/// from a GitHub search, and this is how a row finds the checkout a task on it
+/// runs in, with no network read. The first checkout naming a repo wins.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn repo_checkouts(
+    paths: Vec<String>,
+    repos: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, crate::Fail> {
+    let remotes: Vec<_> = futures_util::stream::iter(paths.clone())
+        .map(|path| async move { git(&path, &["remote", "-v"]).await })
+        .buffered(REMOTE_READS)
+        .collect()
+        .await;
+    let mut found = std::collections::HashMap::new();
+    for (path, remotes) in paths.iter().zip(&remotes) {
+        let Some(remotes) = remotes else { continue };
+        let remotes = parse_remotes(remotes);
+        for repo in &repos {
+            if !found.contains_key(repo) && remote_in(&remotes, repo).is_some() {
+                found.insert(repo.clone(), path.clone());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// How many checkouts [`repo_checkouts`] asks git about at once.
+const REMOTE_READS: usize = 8;
+
+/// Where a new session's worktree starts.
+#[derive(Debug, Clone)]
+pub enum Base {
+    /// A commit, a tag, or another session's branch: the tree gets a
+    /// `worktree-<name>` branch of its own starting there, so a reviewer
+    /// pointed at a session can never commit onto its work.
+    Fork(String),
+    /// A branch worked on by its own name, per [`create_worktree_from_branch`].
+    Branch(String),
+    /// A pull request's head, per [`create_worktree_on_branch`].
+    Pr(PrHead),
+}
+
+impl Base {
+    /// The ref or branch as the caller named it.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Fork(name) | Self::Branch(name) => name,
+            Self::Pr(head) => &head.branch,
+        }
+    }
+}
+
+/// Whether `name` is a branch: local, a remote-tracking copy on any remote,
+/// or — asked last, since it goes over the network — on the remote it would
+/// be fetched from. `origin/x` is no branch here, so it stays a ref to fork.
+pub async fn is_branch(cwd: &str, name: &str) -> bool {
+    if name.starts_with('-') || git(cwd, &["check-ref-format", "--branch", name]).await.is_none() {
+        return false;
+    }
+    if resolve_commit(cwd, &format!("refs/heads/{name}")).await.is_some() {
+        return true;
+    }
+    let remotes = git(cwd, &["remote"]).await.unwrap_or_default();
+    for remote in remotes.lines().map(str::trim).filter(|r| !r.is_empty()) {
+        if resolve_commit(cwd, &format!("refs/remotes/{remote}/{name}")).await.is_some() {
+            return true;
+        }
+    }
+    // A tag or commit never needs the network to be told apart.
+    if resolve_commit(cwd, name).await.is_some() {
+        return false;
+    }
+    let Some(remote) = branch_remote(cwd, name).await else { return false };
+    let refname = format!("refs/heads/{name}");
+    let args = ["ls-remote", "--exit-code", "--heads", &remote, &refname];
+    let ask = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
+    matches!(tokio::time::timeout(FETCH_LIMIT, ask).await, Ok(Ok(_)))
+}
+
+/// `<remote>/<branch>` — `origin/x` — fetched into its remote-tracking ref,
+/// answered `true` once that ref names a commit.
+///
+/// Fetched even when the ref is already here: a branch pushed from another
+/// machine moments ago is what a reviewer is pointed at, and a stale copy
+/// reviews work that is not the work asked about. A fetch that fails leaves
+/// the copy as last fetched, if any. `false` for anything not shaped like a
+/// remote's branch, without touching the network.
+pub async fn fetch_remote_branch(cwd: &str, name: &str) -> bool {
+    let remotes = git(cwd, &["remote"]).await.unwrap_or_default();
+    // A remote's name may itself hold a slash, so match every one as a prefix.
+    let Some((remote, branch)) = remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .find_map(|r| name.strip_prefix(r)?.strip_prefix('/').map(|b| (r, b)))
+    else {
+        return false;
+    };
+    if branch.starts_with('-') || git(cwd, &["check-ref-format", "--branch", branch]).await.is_none() {
+        return false;
+    }
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    let args = ["fetch", "-q", "--no-tags", remote, &refspec];
+    let fetch = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
+    match tokio::time::timeout(FETCH_LIMIT, fetch).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => eprintln!("[fetch] {name} in {cwd}: {e:#}"),
+        Err(_) => eprintln!("[fetch] {name} in {cwd} timed out"),
+    }
+    resolve_commit(cwd, &format!("refs/remotes/{remote}/{branch}")).await.is_some()
+}
+
+/// A worktree on a branch the reader picked, by the branch's own name, so the
+/// agent's commits land on it — the new-task composer's branch picker and
+/// `dray session new --base <branch>` alike:
+///
+/// - only on the remote: fetched, a local branch made tracking it;
+/// - only here: used as it is;
+/// - both, the local copy level with or behind the remote: moved up to it;
+/// - both, the local copy holding commits the remote lacks: used as it is,
+///   so they aren't lost.
+///
+/// A branch on a remote goes through [`create_worktree_on_branch`] as a
+/// pull request's head that is `ours`, so fetching, moving up and detaching
+/// live there alone. That function refuses a local copy that has diverged
+/// from the remote, rightly for a rebased PR; a picked branch keeps those
+/// commits instead and is used as it is, below. The default branch never
+/// comes here: the caller starts that one from `origin/<default>`.
+pub async fn create_worktree_from_branch(project_path: &str, name: &str, branch: &str) -> Result<PrTree> {
+    if branch.starts_with('-') || git(project_path, &["check-ref-format", "--branch", branch]).await.is_none() {
+        bail!("{branch} is not a branch name");
+    }
+    let local = format!("refs/heads/{branch}");
+    let has_local = resolve_commit(project_path, &local).await.is_some();
+    if let Some(remote) = branch_remote(project_path, branch).await {
+        if let Some(url) = git_line(project_path, &["remote", "get-url", &remote]).await {
+            let tracking = format!("refs/remotes/{remote}/{branch}");
+            // A local branch with no remote copy on record is, as far as this
+            // checkout knows, never pushed — so an unreachable remote or an
+            // expired login is no reason to refuse it.
+            let seen_remotely = resolve_commit(project_path, &tracking).await.is_some();
+            let head = PrHead { branch: branch.to_string(), repo: repo_key(&url), ours: true };
+            match create_worktree_on_branch(project_path, name, &head).await {
+                Err(e)
+                    if has_local
+                        && (!seen_remotely
+                            || format!("{e:#}").contains("couldn't find remote ref")
+                            || holds_unpushed(project_path, &local, &tracking).await) => {}
+                // Held by another tree, a diverged PR head is detached at the
+                // remote's tip; a picked branch keeps its local commits, so the
+                // fresh tree moves to the local tip.
+                Ok(PrTree::Detached) if has_local && holds_unpushed(project_path, &local, &tracking).await => {
+                    let path = worktrees_dir(Path::new(project_path)).join(name).to_string_lossy().into_owned();
+                    run(&path, &["checkout", "-q", "--detach", &local]).await?;
+                    return Ok(PrTree::Detached);
+                }
+                made => return made,
+            }
+        }
+    }
+    if !has_local {
+        bail!("there is no branch {branch} in {project_path} or on its remote");
+    }
+    let path = worktrees_dir(Path::new(project_path)).join(name).to_string_lossy().into_owned();
+    if branch_checked_out(project_path, branch).await {
+        run(project_path, &["worktree", "add", "--detach", "--end-of-options", &path, branch]).await?;
+        return Ok(PrTree::Detached);
+    }
+    run(project_path, &["worktree", "add", "--end-of-options", &path, branch]).await?;
+    Ok(PrTree::OnBranch)
+}
+
+/// Whether `local` holds commits `tracking`, the remote's copy as last
+/// fetched, does not.
+async fn holds_unpushed(project_path: &str, local: &str, tracking: &str) -> bool {
+    resolve_commit(project_path, tracking).await.is_some()
+        && git(project_path, &["merge-base", "--is-ancestor", local, tracking]).await.is_none()
+}
+
+/// The remote `branch` lives on: the one it tracks, else one holding a
+/// remote-tracking copy of it (`origin` first), else `origin`, else any.
+pub(crate) async fn branch_remote(cwd: &str, branch: &str) -> Option<String> {
+    let tracked = git_line(cwd, &["config", "--get", &format!("branch.{branch}.remote")]).await;
+    if let Some(remote) = tracked.filter(|r| r != ".") {
+        return Some(remote);
+    }
+    let listed = git(cwd, &["remote"]).await?;
+    let mut remotes: Vec<&str> = listed.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    remotes.sort_by_key(|r| *r != "origin");
+    for remote in &remotes {
+        if resolve_commit(cwd, &format!("refs/remotes/{remote}/{branch}")).await.is_some() {
+            return Some(remote.to_string());
+        }
+    }
+    remotes.first().map(|r| r.to_string())
+}
+
+/// Whether `branch` is the repo's default, the one [`default_base`] names on
+/// `origin` — which a new task starts from, fetched, whatever was picked.
+pub async fn is_default_branch(cwd: &str, branch: &str) -> bool {
+    default_base(cwd).await.is_some_and(|base| base.strip_prefix("origin/") == Some(branch))
+}
+
+/// [`default_base`], fetched first: the ref a new task's tree starts from,
+/// picked or not, so it starts at the remote's newest commit rather than
+/// wherever this clone last fetched. A fetch that fails or outlasts
+/// [`DEFAULT_FETCH_LIMIT`] still answers the ref as it stands, the CLI's own
+/// fallback when its `-w` fetch fails.
+pub async fn fetched_default_base(cwd: &str) -> Option<String> {
+    let base = default_base(cwd).await?;
+    if let Some(branch) = base.strip_prefix("origin/") {
+        let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+        let args = ["fetch", "-q", "--no-tags", "origin", &refspec];
+        let fetch = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
+        match tokio::time::timeout(DEFAULT_FETCH_LIMIT, fetch).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => eprintln!("[fetch] {base} in {cwd}, starting from it as last fetched: {e:#}"),
+            Err(_) => eprintln!("[fetch] {base} in {cwd} timed out, starting from it as last fetched"),
+        }
+    }
+    Some(base)
+}
+
+/// How long [`create_worktree_on_branch`] waits on its fetch.
+const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long [`fetched_default_base`] waits on its fetch. Shorter, as it has a
+/// fallback and runs inside `send_msg`, which a client waits on for 60s: a
+/// hung remote taking all of that reads as a failed send whose task starts.
+const DEFAULT_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The remote of the checkout at `cwd` that [`remote_in`] picks for `repo`.
+pub(crate) async fn remote_for(cwd: &str, repo: &str) -> Option<String> {
+    let out = git(cwd, &["remote", "-v"]).await?;
+    remote_in(&parse_remotes(&out), repo).map(str::to_string)
+}
+
+/// `git remote -v` as each remote's name and its URL's [`repo_key`].
+fn parse_remotes(out: &str) -> Vec<(&str, String)> {
+    out.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?, repo_key(fields.next()?)))
+        })
+        .collect()
+}
+
+/// The remote whose URL names `repo` (`host/owner/name`), else one naming
+/// `owner/name` on any host.
+fn remote_in<'a>(remotes: &[(&'a str, String)], repo: &str) -> Option<&'a str> {
+    let tail = repo.split_once('/').map_or(repo, |(_, tail)| tail);
+    remotes
+        .iter()
+        .find(|(_, key)| key == repo)
+        .or_else(|| remotes.iter().find(|(_, key)| key.ends_with(&format!("/{tail}"))))
+        .map(|(name, _)| *name)
+}
+
 /// Deletes a worktree directory and the branch it was checked out on.
 ///
 /// Order is load-bearing at both ends. The unlock has to come first because
@@ -1706,9 +2422,116 @@ fn is_stale_worktree_error(stderr: &str) -> bool {
         || stderr.contains("validation failed")
 }
 
+/// Something to start on, read off a checkout for onboarding's first-task page
+/// when its repository has no open issues or pull requests.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+pub struct WorkSuggestion {
+    pub title: String,
+    /// The branch or file it came from, drawn small beside the title.
+    pub detail: String,
+    /// Unix seconds of the commit it came from, for a "2d" after `detail`.
+    pub at: Option<i64>,
+    /// What the bot is told when it is picked.
+    pub prompt: String,
+}
+
+/// Up to four things to start on in the checkout at `cwd`: branches with
+/// unmerged work, the newest change, and the file holding the most TODOs.
+/// Empty for a folder that is no checkout.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn work_suggestions(cwd: String) -> Vec<WorkSuggestion> {
+    let now = chrono::Utc::now().timestamp();
+    let recent = |at: i64| now - at < 30 * 86_400;
+    let base = default_base(&cwd).await.unwrap_or_else(|| "HEAD".into());
+    let mut out = Vec::new();
+
+    let refs = git(&cwd, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads"])
+        .await
+        .unwrap_or_default();
+    for line in refs.lines() {
+        let Some((branch, at)) = line.split_once('\t') else { continue };
+        let Ok(at) = at.parse::<i64>() else { continue };
+        if !recent(at) || out.len() == 2 {
+            break;
+        }
+        let Some(words) = branch_words(branch) else { continue };
+        let ahead = git_line(&cwd, &["rev-list", "--count", &format!("{base}..{branch}"), "--"]).await;
+        if ahead.as_deref().is_none_or(|n| n == "0") {
+            continue;
+        }
+        out.push(WorkSuggestion {
+            title: format!("Finish the {words} work"),
+            detail: branch.to_string(),
+            at: Some(at),
+            prompt: format!("Finish the work on the {branch} branch."),
+        });
+    }
+
+    if let Some(last) = git_line(&cwd, &["log", "-1", "--no-merges", "--format=%s\t%ct", &base, "--"]).await {
+        if let Some((subject, at)) = last.split_once('\t').and_then(|(s, at)| Some((s, at.parse::<i64>().ok()?))) {
+            if recent(at) {
+                let branch = base.rsplit('/').next().unwrap_or(&base);
+                out.push(WorkSuggestion {
+                    title: format!("Test the latest change: {subject}"),
+                    detail: branch.to_string(),
+                    at: Some(at),
+                    prompt: format!("Test the latest change on {branch}, \"{subject}\", and fix what fails."),
+                });
+            }
+        }
+    }
+
+    let todos = git(&cwd, &["grep", "-c", "-I", "-E", r"\b(TODO|FIXME)\b"]).await.unwrap_or_default();
+    if let Some((path, count)) = most_todos(&todos) {
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push(WorkSuggestion {
+            title: format!("Clear the {count} TODOs in {name}"),
+            detail: name.clone(),
+            at: None,
+            prompt: format!("Clear the {count} TODOs in {path}."),
+        });
+    }
+    out
+}
+
+/// A branch's name as words for a title, or `None` for one that says nothing:
+/// the default branch, or a name a tool minted.
+fn branch_words(branch: &str) -> Option<String> {
+    let last = branch.rsplit('/').next().unwrap_or(branch);
+    if ["main", "master", "develop", "trunk"].contains(&last) || last.starts_with("worktree-") || branch.starts_with("dray/") {
+        return None;
+    }
+    let words = last.replace(['-', '_'], " ");
+    let words = words.trim();
+    (!words.is_empty()).then(|| words.to_string())
+}
+
+/// The file with the most TODOs in `git grep -c`'s answer, where it has two or
+/// more and is not vendored or built.
+fn most_todos(grep: &str) -> Option<(&str, u32)> {
+    grep.lines()
+        .filter_map(|l| l.rsplit_once(':'))
+        .filter(|(path, _)| !["node_modules/", "vendor/", "dist/", "build/", ".min."].iter().any(|skip| path.contains(skip)))
+        .filter_map(|(path, n)| Some((path, n.parse::<u32>().ok()?)))
+        .filter(|(_, n)| *n >= 2)
+        .max_by_key(|(_, n)| *n)
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_skip_minted_branches_and_vendored_todos() {
+        assert_eq!(branch_words("csv-streaming").as_deref(), Some("csv streaming"));
+        assert_eq!(branch_words("fix/retry_schedule").as_deref(), Some("retry schedule"));
+        assert_eq!(branch_words("worktree-crisp-ochre-fjord"), None);
+        assert_eq!(branch_words("main"), None);
+        let grep = "node_modules/x.js:40\nsrc/invoice-pdf.tsx:3\nsrc/a.ts:1\n";
+        assert_eq!(most_todos(grep), Some(("src/invoice-pdf.tsx", 3)));
+        assert_eq!(most_todos("src/a.ts:1\n"), None);
+    }
 
     /// The match a remote create finds its checkout by: one repository, every
     /// spelling a clone might have.
@@ -1722,6 +2545,82 @@ mod tests {
         ] {
             assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
         }
+    }
+
+    /// `--project` on a sandbox names a repo however it is written; a path never does.
+    #[test]
+    fn a_repo_named_outright_keys_as_its_remote_would() {
+        for spec in [
+            "yogesharc/yogesh",
+            "Yogesharc/Yogesh.git",
+            "github.com/yogesharc/yogesh",
+            "https://github.com/yogesharc/yogesh",
+            "https://github.com/yogesharc/yogesh.git",
+            "https://github.com/yogesharc/yogesh/",
+            "http://www.github.com/yogesharc/yogesh",
+            "git@github.com:yogesharc/yogesh.git",
+        ] {
+            assert_eq!(github_repo_named(spec).as_deref(), Some("github.com/yogesharc/yogesh"), "{spec}");
+        }
+        for spec in [
+            "/home/me/yogesh",
+            "./yogesh",
+            "~/code/yogesh",
+            "~",
+            "yogesh",
+            "a/b/c",
+            "../x",
+            "owner/..",
+            "https://gitlab.com/a/b",
+            "https://github.com/a/b/tree/main",
+            "C:\\code\\b",
+        ] {
+            assert_eq!(github_repo_named(spec), None, "{spec}");
+        }
+    }
+
+    /// GitHub's other hosts and a port in the URL still key as github.com.
+    #[test]
+    fn github_over_443_keys_as_github() {
+        for url in [
+            "ssh://git@ssh.github.com:443/monorepo-labs/dray.git",
+            "git@ssh.github.com:monorepo-labs/dray.git",
+            "https://www.github.com/monorepo-labs/dray",
+            "https://github.com:443/monorepo-labs/dray.git",
+        ] {
+            assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
+        }
+        assert_eq!(repo_key("ssh://git@gitlab.example:2222/a/b.git"), "gitlab.example/a/b");
+        assert_eq!(repo_key("ssh://git@[::1]:2222/a/b.git"), "[::1]/a/b", "IPv6 keeps its address");
+        assert_eq!(repo_key("https://[fe80::1]/a/b"), "[fe80::1]/a/b");
+        assert_eq!(repo_key("file:///srv/x.git"), "/srv/x");
+    }
+
+    /// The host `ssh -G` is asked about: SSH remotes alone.
+    #[test]
+    fn an_ssh_remote_names_its_host() {
+        assert_eq!(ssh_host("git@github-work:a/b.git"), Some("github-work"));
+        assert_eq!(ssh_host("ssh://git@work:22/a/b"), Some("work"));
+        assert_eq!(ssh_host("git+ssh://work/a/b"), Some("work"));
+        assert_eq!(ssh_host("https://github.com/a/b"), None);
+    }
+
+    #[test]
+    fn remote_v_lists_each_fetch_url_once() {
+        let listed = "origin\tgit@work:a/b.git (fetch)\norigin\tgit@work:a/b.git (push)\nup\thttps://github.com/a/b (fetch)\nup\thttps://github.com/a/b (push)\n";
+        assert_eq!(fetch_urls(listed).collect::<Vec<_>>(), [("origin", "git@work:a/b.git"), ("up", "https://github.com/a/b")]);
+    }
+
+    /// A checkout whose only GitHub remote is not `origin` keys as GitHub.
+    #[tokio::test]
+    async fn a_github_remote_not_named_origin_is_found() {
+        let dir = scratch_repo().await;
+        let cwd = dir.to_str().unwrap();
+        assert_eq!(shared_remote(cwd).await, None);
+        git(cwd, &["remote", "add", "origin", "/srv/x.git"]).await.unwrap();
+        git(cwd, &["remote", "add", "upstream", "git@github.com:Monorepo-Labs/dray.git"]).await.unwrap();
+        assert_eq!(shared_remote(cwd).await.as_deref(), Some("github.com/monorepo-labs/dray"));
+        let _ = fs::remove_dir_all(&dir).await;
     }
 
     #[test]
@@ -1927,7 +2826,7 @@ mod tests {
     /// modes are all environmental — a `GIT_INDEX_FILE` that didn't take, a
     /// `--git-path` resolved against the wrong directory — and none of them
     /// show up in a string fixture.
-    async fn scratch_repo() -> PathBuf {
+    pub(crate) async fn scratch_repo() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dray-gittest-{}", Uuid::now_v7()));
         fs::create_dir_all(&dir).await.unwrap();
         let at = dir.to_str().unwrap();
@@ -1944,6 +2843,31 @@ mod tests {
         run(at, &["commit", "-qm", "init"]).await.unwrap();
 
         dir
+    }
+
+    /// What GitLab is recognised by: every network remote, origin first, a
+    /// local path left out, nested groups kept whole.
+    #[tokio::test]
+    async fn remote_keys_list_network_remotes_origin_first() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        assert!(remote_keys(at).await.is_empty());
+        run(at, &["remote", "add", "backup", "/tmp/elsewhere.git"]).await.unwrap();
+        run(at, &["remote", "add", "mirror", "https://github.com/acme/app.git"]).await.unwrap();
+        run(at, &["remote", "add", "origin", "git@gitlab.example.com:acme/platform/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gitlab.example.com/acme/platform/app", "github.com/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
+    }
+
+    /// An SSH alias is taken through `ssh -G` to the host it names; one the
+    /// config says nothing about names itself.
+    #[tokio::test]
+    async fn an_ssh_alias_with_no_config_keys_as_itself() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        run(at, &["remote", "add", "origin", "gl-dray-test-alias:acme/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gl-dray-test-alias/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
     }
 
     /// The question asked where `gh` is missing, and the whole of what keeps a
@@ -2387,6 +3311,63 @@ mod tests {
         fs::remove_dir_all(&dir).await.ok();
     }
 
+    /// A task machine's checkout moves onto the task's branch and keeps its
+    /// ignored build output, and a failed start puts it back where it was.
+    #[tokio::test]
+    async fn branches_a_checkout_in_place_and_back() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let home = head_branch(at).await.unwrap();
+        fs::write(dir.join(".gitignore"), "node_modules/\n").await.unwrap();
+        run(at, &["add", "-A"]).await.unwrap();
+        run(at, &["commit", "-qm", "ignore"]).await.unwrap();
+        fs::create_dir_all(dir.join("node_modules/x")).await.unwrap();
+        assert!(is_clean(at).await, "ignored output is no change");
+        create_worktree(at, "other-task", "HEAD").await.unwrap();
+        assert!(is_clean(at).await, "another task's worktree is no change");
+
+        branch_in_place(at, "worktree-calm-owl", "HEAD~1").await.unwrap();
+        assert_eq!(head_branch(at).await.as_deref(), Some("worktree-calm-owl"));
+        assert!(dir.join("node_modules/x").exists(), "the base's install stays");
+        assert!(branch_in_place(at, "worktree-calm-owl", "HEAD").await.is_err(), "never resets a branch");
+
+        undo_branch_in_place(at, "worktree-calm-owl", &home).await.unwrap();
+        assert_eq!(head_branch(at).await.as_deref(), Some(home.as_str()));
+        assert!(git(at, &["rev-parse", "--verify", "-q", "worktree-calm-owl"]).await.is_none());
+
+        fs::write(dir.join("keep.txt"), "edited\n").await.unwrap();
+        assert!(!is_clean(at).await);
+        assert!(!is_clean(dir.join("nowhere").to_str().unwrap()).await, "a failed read is not clean");
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// What a base's build rewrote goes back, staged or not; its install and
+    /// another task's worktree stay.
+    #[tokio::test]
+    async fn restores_tracked_files_alone() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        fs::write(dir.join(".gitignore"), "node_modules/\n").await.unwrap();
+        fs::write(dir.join("Cargo.lock"), "v1\n").await.unwrap();
+        run(at, &["add", "-A"]).await.unwrap();
+        run(at, &["commit", "-qm", "lock"]).await.unwrap();
+        create_worktree(at, "other-task", "HEAD").await.unwrap();
+        fs::write(dir.join(".claude/worktrees/other-task/Cargo.lock"), "theirs\n").await.unwrap();
+        fs::create_dir_all(dir.join("node_modules/x")).await.unwrap();
+        fs::write(dir.join("Cargo.lock"), "v2\n").await.unwrap();
+        fs::write(dir.join("keep.txt"), "staged\n").await.unwrap();
+        run(at, &["add", "keep.txt"]).await.unwrap();
+        assert!(!is_clean(at).await);
+
+        restore_tracked(at).await.unwrap();
+        assert!(is_clean(at).await);
+        assert_eq!(fs::read_to_string(dir.join("Cargo.lock")).await.unwrap(), "v1\n");
+        assert!(dir.join("node_modules/x").exists(), "the base's install stays");
+        let theirs = fs::read_to_string(dir.join(".claude/worktrees/other-task/Cargo.lock")).await.unwrap();
+        assert_eq!(theirs, "theirs\n", "another task's tree is untouched");
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
     #[tokio::test]
     async fn snapshots_the_tree_without_touching_the_repo() {
         let dir = scratch_repo().await;
@@ -2735,6 +3716,34 @@ mod tests {
         out
     }
 
+    /// The first checkout naming a repo wins, an exact host before a mere
+    /// `owner/name`, and one git can't read is passed over.
+    #[tokio::test]
+    async fn repo_checkouts_takes_the_first_checkout_naming_each_repo() {
+        let (one, two, three) = (scratch_repo().await, scratch_repo().await, scratch_repo().await);
+        let remotes = [
+            (&one, "origin", "git@github.com:me/fork.git"),
+            (&one, "upstream", "https://github.com/acme/app.git"),
+            (&two, "origin", "https://github.com/acme/app"),
+            (&three, "origin", "git@github-work:Acme/Site.git"),
+        ];
+        for (dir, name, url) in remotes {
+            run(dir.to_str().unwrap(), &["remote", "add", name, url]).await.unwrap();
+        }
+        let at = |dir: &PathBuf| dir.to_str().unwrap().to_string();
+        let paths = vec!["/nowhere/at/all".to_string(), at(&one), at(&two), at(&three)];
+        let repos = ["github.com/acme/app", "github.com/acme/site", "github.com/me/fork", "github.com/acme/none"];
+
+        let found = repo_checkouts(paths, repos.map(str::to_string).to_vec()).await.unwrap_or_default();
+        assert_eq!(found.get("github.com/acme/app"), Some(&at(&one)));
+        assert_eq!(found.get("github.com/acme/site"), Some(&at(&three)));
+        assert_eq!(found.get("github.com/me/fork"), Some(&at(&one)));
+        assert_eq!(found.len(), 3);
+        for dir in [one, two, three] {
+            fs::remove_dir_all(&dir).await.ok();
+        }
+    }
+
     #[tokio::test]
     async fn a_hex_named_file_does_not_break_the_diff() {
         // Without the `--` terminator git reads a bare argument as either a rev
@@ -3035,10 +4044,11 @@ mod tests {
         fs::remove_dir_all(&bare).await.ok();
     }
 
-    /// A branch pushed from another machine and never fetched here resolves
-    /// to its `origin/` copy; one that cannot be fetched is an error.
+    /// A branch, tag or full ref pushed from another machine and never fetched
+    /// here resolves to the commit it names on `origin`, and leaves no ref of
+    /// its own behind; one that cannot be fetched is an error.
     #[tokio::test]
-    async fn a_branch_pushed_elsewhere_resolves_to_its_origin_copy() {
+    async fn a_ref_pushed_elsewhere_resolves_to_its_commit_on_origin() {
         let dir = scratch_repo().await;
         let at = dir.to_str().unwrap();
         let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
@@ -3046,18 +4056,345 @@ mod tests {
         run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
         run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
         run(at, &["push", "-q", "origin", "HEAD:refs/heads/worktree-elsewhere"]).await.unwrap();
+        let head = resolve_commit(at, "HEAD").await;
 
-        assert_eq!(pushed_branch(at, "worktree-elsewhere").await.unwrap(), "origin/worktree-elsewhere");
+        assert_eq!(Some(pushed_branch(at, "worktree-elsewhere").await.unwrap()), head);
+        assert_eq!(Some(pushed_branch(at, "refs/heads/worktree-elsewhere").await.unwrap()), head);
         assert!(pushed_branch(at, "worktree-nowhere").await.is_err());
         run(at, &["tag", "v-elsewhere"]).await.unwrap();
         run(at, &["push", "-q", "origin", "v-elsewhere"]).await.unwrap();
         run(at, &["tag", "-d", "v-elsewhere"]).await.unwrap();
-        assert_eq!(pushed_branch(at, "v-elsewhere").await.unwrap(), "v-elsewhere");
+        // A tag only the remote has is no branch, and its commit forks.
+        assert!(!is_branch(at, "v-elsewhere").await);
+        let fetched = pushed_branch(at, "v-elsewhere").await.unwrap();
+        assert_eq!(Some(fetched.clone()), head);
+        assert!(!is_branch(at, &fetched).await, "a commit forks");
+        assert_eq!(git(at, &["for-each-ref", "refs/dray/"]).await.as_deref(), Some(""), "temp refs are deleted");
         let here = current_branch(at).await.unwrap();
         assert_eq!(pushed_branch(at, &here).await.unwrap(), here);
 
         fs::remove_dir_all(&dir).await.ok();
         fs::remove_dir_all(&bare).await.ok();
+    }
+
+    /// A PR's head is fetched from the remote holding its repo, checked out by
+    /// its own name and tracking it; a local branch ahead of it is refused
+    /// unless a task of ours left it so, and carried on from then; a second
+    /// tree while one holds the branch is detached at its tip.
+    #[tokio::test]
+    async fn a_tree_on_a_pr_branch_tracks_it_by_name() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-upstream-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        // The fork layout: `origin` names some other repo, the PR's is `upstream`.
+        run(at, &["remote", "add", "origin", "git@github.com:me/fork.git"]).await.unwrap();
+        run(at, &["remote", "add", "upstream", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["push", "-q", "upstream", "HEAD:refs/heads/feature/pr"]).await.unwrap();
+        let upstream_key = repo_key(bare.to_str().unwrap());
+        assert_eq!(remote_for(at, &upstream_key).await.as_deref(), Some("upstream"));
+        assert_eq!(remote_for(at, "github.com/me/fork").await.as_deref(), Some("origin"));
+        assert_eq!(remote_for(at, "github-alias/me/fork").await.as_deref(), Some("origin"));
+        let head = |repo: &str, ours: bool| PrHead { branch: "feature/pr".into(), repo: repo.into(), ours };
+        let err = create_worktree_on_branch(at, "pr-0", &head("github.com/someone/else", false)).await.unwrap_err();
+        assert!(err.to_string().contains("no remote"), "{err}");
+
+        let tree = worktrees_dir(&dir).join("pr-1").to_string_lossy().into_owned();
+        let made = create_worktree_on_branch(at, "pr-1", &head(&upstream_key, false)).await.unwrap();
+        assert_eq!(made, PrTree::OnBranch);
+        assert_eq!(current_branch(&tree).await.as_deref(), Some("feature/pr"));
+        assert_eq!(
+            git_line(&tree, &["rev-parse", "--abbrev-ref", "@{u}"]).await.as_deref(),
+            Some("upstream/feature/pr")
+        );
+
+        // While pr-1 holds the branch, a second task's tree is detached at it.
+        let second = worktrees_dir(&dir).join("pr-1b").to_string_lossy().into_owned();
+        let made = create_worktree_on_branch(at, "pr-1b", &head(&upstream_key, false)).await.unwrap();
+        assert_eq!(made, PrTree::Detached);
+        assert_eq!(current_branch(&second).await, None);
+        assert_eq!(git_line(&second, &["rev-parse", "HEAD"]).await, git_line(at, &["rev-parse", "upstream/feature/pr"]).await);
+        // A commit made on the detached tree is on no ref, so deleting the tree
+        // must warn about it.
+        assert_eq!(worktree_disposition(&second, at).await.unpushed_commits, 0);
+        fs::write(Path::new(&second).join("detached.txt"), "x\n").await.unwrap();
+        run(&second, &["add", "detached.txt"]).await.unwrap();
+        run(&second, &["commit", "-qm", "detached"]).await.unwrap();
+        assert_eq!(worktree_disposition(&second, at).await.unpushed_commits, 1);
+        run(at, &["worktree", "remove", "--force", &second]).await.unwrap();
+
+        // An earlier task's unpushed commit, its tree gone.
+        fs::write(Path::new(&tree).join("keep.txt"), "local only\n").await.unwrap();
+        run(&tree, &["add", "keep.txt"]).await.unwrap();
+        run(&tree, &["commit", "-qm", "local"]).await.unwrap();
+        let ahead = git_line(at, &["rev-parse", "feature/pr"]).await;
+        run(at, &["worktree", "remove", "--force", &tree]).await.unwrap();
+
+        // Not known to be ours: refused, the commit kept.
+        let err = create_worktree_on_branch(at, "pr-2", &head(&upstream_key, false)).await.unwrap_err();
+        assert!(err.to_string().contains("has commits") && !err.to_string().contains("push"), "{err}");
+        assert_eq!(git_line(at, &["rev-parse", "feature/pr"]).await, ahead);
+
+        // Ours: carried on from, by name, still tracking the PR.
+        let resumed = worktrees_dir(&dir).join("pr-3").to_string_lossy().into_owned();
+        let made = create_worktree_on_branch(at, "pr-3", &head(&upstream_key, true)).await.unwrap();
+        assert_eq!(made, PrTree::OnBranch);
+        assert_eq!(git_line(&resumed, &["rev-parse", "HEAD"]).await, ahead);
+        assert_eq!(
+            git_line(&resumed, &["rev-parse", "--abbrev-ref", "@{u}"]).await.as_deref(),
+            Some("upstream/feature/pr")
+        );
+
+        run(at, &["worktree", "remove", "--force", &resumed]).await.unwrap();
+
+        // The PR rebased under it: local and remote diverged, so even a branch
+        // of ours is refused rather than carried on from stale commits.
+        let other = std::env::temp_dir().join(format!("dray-rebase-{}", Uuid::now_v7()));
+        run(at, &["worktree", "add", "-q", "--detach", other.to_str().unwrap(), "upstream/feature/pr"]).await.unwrap();
+        let o = other.to_str().unwrap();
+        fs::write(other.join("rebased.txt"), "y\n").await.unwrap();
+        run(o, &["add", "rebased.txt"]).await.unwrap();
+        run(o, &["commit", "-qm", "rebased"]).await.unwrap();
+        run(o, &["push", "-q", "-f", "upstream", "HEAD:refs/heads/feature/pr"]).await.unwrap();
+        run(at, &["worktree", "remove", "--force", o]).await.unwrap();
+        let err = create_worktree_on_branch(at, "pr-5", &head(&upstream_key, true)).await.unwrap_err();
+        assert!(err.to_string().contains("has commits"), "{err}");
+
+        fs::remove_dir_all(&dir).await.ok();
+        fs::remove_dir_all(&bare).await.ok();
+    }
+
+    /// A clone whose `origin/main` is behind its remote starts a new task at
+    /// the remote's newest commit, and one that cannot reach its remote still
+    /// starts, from the ref as last fetched.
+    #[tokio::test]
+    async fn the_default_base_is_fetched_before_a_tree_starts_from_it() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await.unwrap();
+        run(at, &["fetch", "-q", "origin"]).await.unwrap();
+        run(at, &["remote", "set-head", "origin", "main"]).await.unwrap();
+        let stale = resolve_commit(at, "origin/main").await.unwrap();
+
+        // Pushed from elsewhere: moved onto the remote's main there, so this
+        // clone's `origin/main` never hears of it.
+        let tree = git_line(at, &["rev-parse", "HEAD^{tree}"]).await.unwrap();
+        let newer = git_line(at, &["commit-tree", &tree, "-p", &stale, "-m", "upstream"]).await.unwrap();
+        run(at, &["push", "-q", "origin", &format!("{newer}:refs/heads/elsewhere")]).await.unwrap();
+        run(bare.to_str().unwrap(), &["update-ref", "refs/heads/main", &newer]).await.unwrap();
+        assert_eq!(resolve_commit(at, "origin/main").await.as_deref(), Some(stale.as_str()));
+
+        assert_eq!(fetched_default_base(at).await.as_deref(), Some("origin/main"));
+        let path = create_worktree(at, "fresh", "origin/main").await.unwrap();
+        assert_eq!(resolve_commit(&path, "HEAD").await, Some(newer.clone()), "started at the remote's newest");
+
+        run(at, &["remote", "set-url", "origin", "/nonexistent/dray-origin"]).await.unwrap();
+        assert_eq!(fetched_default_base(at).await.as_deref(), Some("origin/main"), "a failed fetch is no refusal");
+        assert_eq!(resolve_commit(at, "origin/main").await, Some(newer));
+
+        fs::remove_dir_all(&bare).await.ok();
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// `git push origin HEAD:my-fix` from a tree on its own branch (#1838): the
+    /// push is read back off the tracking ref it moved, and only for work the
+    /// default branch lacks.
+    #[tokio::test]
+    async fn a_push_under_another_name_is_read_back() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["branch", "-M", "main"]).await.unwrap();
+        run(at, &["push", "-q", "-u", "origin", "main"]).await.unwrap();
+        run(at, &["remote", "set-head", "origin", "main"]).await.unwrap();
+        run(at, &["checkout", "-qb", "worktree-a"]).await.unwrap();
+        // A fresh tree shares main's commit with any branch made from it.
+        run(at, &["push", "-q", "origin", "HEAD:empty"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await, None);
+
+        fs::write(dir.join("keep.txt"), "changed\n").await.unwrap();
+        run(at, &["commit", "-qam", "work"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await, None, "nothing pushed yet");
+        run(at, &["push", "-q", "origin", "HEAD:my-fix"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await.as_deref(), Some("my-fix"));
+        let tip = resolve_commit(at, "HEAD").await.unwrap();
+        assert!(has_commit(at, &tip).await);
+
+        // Two names for one commit is no answer, unless one is the tree's own.
+        run(at, &["push", "-q", "origin", "HEAD:other"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await, None);
+        run(at, &["push", "-q", "origin", "HEAD"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await.as_deref(), Some("worktree-a"));
+
+        // Committed on past the push: HEAD names nothing on origin.
+        fs::write(dir.join("keep.txt"), "more\n").await.unwrap();
+        run(at, &["commit", "-qam", "more"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await, None);
+        assert!(has_commit(at, &tip).await, "the pushed tip is still behind HEAD");
+    }
+
+    /// The branch picker's rules, one branch per case: only on the remote,
+    /// only here, behind its remote, ahead of it, checked out elsewhere, and
+    /// the default branch, which is no branch to work on by name.
+    #[tokio::test]
+    async fn a_tree_from_a_picked_branch_follows_where_the_branch_lives() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["branch", "-M", "main"]).await.unwrap();
+        run(at, &["push", "-q", "-u", "origin", "main"]).await.unwrap();
+        run(at, &["remote", "set-head", "origin", "main"]).await.unwrap();
+        assert!(is_default_branch(at, "main").await);
+        assert!(!is_default_branch(at, "other").await);
+
+        // Remote only: made on the remote, so this checkout has never seen it.
+        run(bare.to_str().unwrap(), &["branch", "remote-only", "main"]).await.unwrap();
+        assert!(is_branch(at, "remote-only").await, "ls-remote finds a branch never fetched");
+        let tree = |name: &str| worktrees_dir(&dir).join(name).to_string_lossy().into_owned();
+        let made = create_worktree_from_branch(at, "t-remote", "remote-only").await.unwrap();
+        assert_eq!(made, PrTree::OnBranch);
+        assert_eq!(current_branch(&tree("t-remote")).await.as_deref(), Some("remote-only"));
+        assert_eq!(
+            git_line(&tree("t-remote"), &["rev-parse", "--abbrev-ref", "@{u}"]).await.as_deref(),
+            Some("origin/remote-only")
+        );
+
+        // Local only: used as it is, no upstream given.
+        run(at, &["branch", "local-only"]).await.unwrap();
+        let at_local = tree("t-local");
+        assert_eq!(create_worktree_from_branch(at, "t-local", "local-only").await.unwrap(), PrTree::OnBranch);
+        assert_eq!(current_branch(&at_local).await.as_deref(), Some("local-only"));
+        assert_eq!(git_line(&at_local, &["rev-parse", "--abbrev-ref", "@{u}"]).await, None);
+
+        // Behind its remote: moved up to it.
+        run(at, &["branch", "behind"]).await.unwrap();
+        run(at, &["checkout", "-q", "behind"]).await.unwrap();
+        fs::write(dir.join("keep.txt"), "remote moved\n").await.unwrap();
+        run(at, &["commit", "-qam", "remote moved"]).await.unwrap();
+        run(at, &["push", "-q", "-u", "origin", "behind"]).await.unwrap();
+        let remote_tip = git_line(at, &["rev-parse", "HEAD"]).await;
+        run(at, &["reset", "-q", "--hard", "HEAD~1"]).await.unwrap();
+        run(at, &["checkout", "-q", "main"]).await.unwrap();
+        let at_behind = tree("t-behind");
+        assert_eq!(create_worktree_from_branch(at, "t-behind", "behind").await.unwrap(), PrTree::OnBranch);
+        assert_eq!(git_line(&at_behind, &["rev-parse", "HEAD"]).await, remote_tip);
+        assert_eq!(current_branch(&at_behind).await.as_deref(), Some("behind"));
+
+        // Ahead of its remote: the local commit is kept, not reset away.
+        run(at, &["branch", "ahead"]).await.unwrap();
+        run(at, &["push", "-q", "-u", "origin", "ahead"]).await.unwrap();
+        run(at, &["checkout", "-q", "ahead"]).await.unwrap();
+        fs::write(dir.join("keep.txt"), "unpushed\n").await.unwrap();
+        run(at, &["commit", "-qam", "unpushed"]).await.unwrap();
+        let local_tip = git_line(at, &["rev-parse", "HEAD"]).await;
+        run(at, &["checkout", "-q", "main"]).await.unwrap();
+        let at_ahead = tree("t-ahead");
+        assert_eq!(create_worktree_from_branch(at, "t-ahead", "ahead").await.unwrap(), PrTree::OnBranch);
+        assert_eq!(git_line(&at_ahead, &["rev-parse", "HEAD"]).await, local_tip);
+        assert_eq!(current_branch(&at_ahead).await.as_deref(), Some("ahead"));
+
+        // Diverged — each side has a commit the other lacks — keeps the local
+        // commits too, where a PR's head would be refused as a stale copy.
+        run(at, &["branch", "diverged"]).await.unwrap();
+        run(at, &["push", "-q", "-u", "origin", "diverged"]).await.unwrap();
+        let elsewhere = tree("t-elsewhere");
+        run(at, &["worktree", "add", "-q", "--detach", &elsewhere, "diverged"]).await.unwrap();
+        fs::write(Path::new(&elsewhere).join("theirs.txt"), "remote side\n").await.unwrap();
+        run(&elsewhere, &["add", "theirs.txt"]).await.unwrap();
+        run(&elsewhere, &["commit", "-qm", "remote side"]).await.unwrap();
+        run(&elsewhere, &["push", "-q", "origin", "HEAD:refs/heads/diverged"]).await.unwrap();
+        run(at, &["worktree", "remove", "--force", &elsewhere]).await.unwrap();
+        run(at, &["checkout", "-q", "diverged"]).await.unwrap();
+        fs::write(dir.join("keep.txt"), "local side\n").await.unwrap();
+        run(at, &["commit", "-qam", "local side"]).await.unwrap();
+        let diverged_tip = git_line(at, &["rev-parse", "HEAD"]).await;
+        run(at, &["checkout", "-q", "main"]).await.unwrap();
+        assert_eq!(create_worktree_from_branch(at, "t-diverged", "diverged").await.unwrap(), PrTree::OnBranch);
+        assert_eq!(git_line(&tree("t-diverged"), &["rev-parse", "HEAD"]).await, diverged_tip);
+        // t-diverged now holds it: a second tree is detached, at the local tip.
+        assert_eq!(create_worktree_from_branch(at, "t-diverged-2", "diverged").await.unwrap(), PrTree::Detached);
+        assert_eq!(git_line(&tree("t-diverged-2"), &["rev-parse", "HEAD"]).await, diverged_tip);
+
+        // Checked out elsewhere — the project root here — is detached at its tip.
+        run(at, &["checkout", "-q", "-b", "busy"]).await.unwrap();
+        let busy_tip = git_line(at, &["rev-parse", "HEAD"]).await;
+        let at_busy = tree("t-busy");
+        let made = create_worktree_from_branch(at, "t-busy", "busy").await.unwrap();
+        assert_eq!(current_branch(&at_busy).await, None);
+        assert_eq!(git_line(&at_busy, &["rev-parse", "HEAD"]).await, busy_tip);
+        assert_eq!(made, PrTree::Detached);
+
+        // A branch never pushed, held by another tree: detached as well.
+        let made = create_worktree_from_branch(at, "t-held-local", "local-only").await.unwrap();
+        assert_eq!(made, PrTree::Detached);
+        assert_eq!(current_branch(&tree("t-held-local")).await, None);
+
+        // Nowhere at all, and a flag dressed as a branch.
+        assert!(!is_branch(at, "no-such-branch").await);
+        assert!(create_worktree_from_branch(at, "t-none", "no-such-branch").await.is_err());
+        assert!(create_worktree_from_branch(at, "t-flag", "--force").await.is_err());
+        assert!(!is_branch(at, "origin/main").await, "a remote-tracking ref is a ref to fork");
+
+        fs::remove_dir_all(&dir).await.ok();
+        fs::remove_dir_all(&bare).await.ok();
+    }
+
+    /// `origin/<branch>` for a branch pushed from another clone, never
+    /// fetched here: fetched, and moved up when it is here but stale.
+    #[tokio::test]
+    async fn a_remote_branch_never_fetched_is_fetched() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await.unwrap();
+
+        run(bare.to_str().unwrap(), &["branch", "pushed-elsewhere", "main"]).await.unwrap();
+        assert!(resolve_commit(at, "origin/pushed-elsewhere").await.is_none());
+        assert!(fetch_remote_branch(at, "origin/pushed-elsewhere").await);
+        assert!(resolve_commit(at, "origin/pushed-elsewhere").await.is_some());
+
+        let tree = git_line(at, &["rev-parse", "HEAD^{tree}"]).await.unwrap();
+        let head = git_line(at, &["rev-parse", "HEAD"]).await.unwrap();
+        let newer = git_line(at, &["commit-tree", &tree, "-p", &head, "-m", "newer"]).await.unwrap();
+        run(at, &["push", "-q", "origin", &format!("{newer}:refs/heads/pushed-elsewhere")]).await.unwrap();
+        run(at, &["update-ref", "refs/remotes/origin/pushed-elsewhere", &head]).await.unwrap();
+        assert!(fetch_remote_branch(at, "origin/pushed-elsewhere").await);
+        assert_eq!(resolve_commit(at, "origin/pushed-elsewhere").await, Some(newer));
+
+        assert!(!fetch_remote_branch(at, "origin/no-such-branch").await);
+        assert!(!fetch_remote_branch(at, "elsewhere/main").await, "no such remote");
+        assert!(!fetch_remote_branch(at, "origin/--force").await);
+        assert!(!fetch_remote_branch(at, "main").await);
+
+        fs::remove_dir_all(&dir).await.ok();
+        fs::remove_dir_all(&bare).await.ok();
+    }
+
+    /// A branch never pushed starts with its remote unreachable.
+    #[tokio::test]
+    async fn a_local_branch_needs_no_remote() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        run(at, &["remote", "add", "origin", "/nonexistent/dray-remote.git"]).await.unwrap();
+        run(at, &["branch", "offline"]).await.unwrap();
+        let made = create_worktree_from_branch(at, "t-offline", "offline").await.unwrap();
+        assert_eq!(made, PrTree::OnBranch);
+
+        fs::remove_dir_all(&dir).await.ok();
     }
 
     /// Work that has landed is still this branch's work. Excluding

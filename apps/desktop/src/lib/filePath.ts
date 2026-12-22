@@ -1,3 +1,5 @@
+import { mediaKind } from "@/lib/mediaPath";
+
 /// Which runs of ordinary prose name a file, and what absolute path each one
 /// resolves to.
 ///
@@ -210,9 +212,12 @@ export function findRelativePaths(text: string): FilePathMatch[] {
 /// before it ends. Longer wins a tie, so the absolute reading is kept where
 /// both begin at the same character.
 export function findPromptPaths(text: string): FilePathMatch[] {
-  const all = [...findFilePaths(text), ...findRelativePaths(text)].sort(
-    (a, b) => a.start - b.start || b.end - a.end,
-  );
+  return firstWins([...findFilePaths(text), ...findRelativePaths(text)]);
+}
+
+/// The earliest of overlapping matches, the longer on a tie.
+function firstWins(matches: FilePathMatch[]): FilePathMatch[] {
+  const all = matches.sort((a, b) => a.start - b.start || b.end - a.end);
 
   const kept: FilePathMatch[] = [];
   let at = 0;
@@ -224,6 +229,51 @@ export function findPromptPaths(text: string): FilePathMatch[] {
   }
 
   return kept;
+}
+
+/// Every `@` mention of a picture or video in an agent's prose: `@shot.png`,
+/// `@out/demo.mp4`, `@/home/u/demo.mp4`. The match keeps the `@`; `path` does
+/// not.
+///
+/// Its own scan because neither of the others reads one: the absolute scan
+/// wants an opener before the slash, and the relative one turns `@scope/x`
+/// away as a package and wants two segments. A media extension is the evidence
+/// that lets a single bare name through, since `@foo` alone is a handle.
+export function findMediaMentions(text: string): FilePathMatch[] {
+  const found: FilePathMatch[] = [];
+
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== "@") continue;
+    if (i > 0 && !OPENS_PATH.test(text[i - 1])) continue;
+
+    let stop = i + 1;
+    while (stop < text.length && !/\s/.test(text[stop])) stop += 1;
+
+    const { end, pathEnd, line } = trimTail(text, i + 1, stop);
+    const path = text.slice(i + 1, pathEnd);
+    if (!isMediaMention(path)) continue;
+
+    found.push({ start: i, end, path, line });
+    i = end - 1;
+  }
+
+  return found;
+}
+
+/// Whether what follows an `@` names a picture or video file: absolute, or
+/// relative to the agent's working directory and not a URL or a home path.
+export function isMediaMention(path: string): boolean {
+  if (!mediaKind(path) || path.includes("//")) return false;
+  if (path.startsWith("/")) return isFilePath(path);
+  if (path.startsWith("~") || path.startsWith("$") || path.startsWith("@")) return false;
+  const parts = path.split("/");
+  if (parts.some((part) => !part) || /[()[\]{}=<>"']/.test(path)) return false;
+  return parts.length === 1 || !namesAHost(parts[0]);
+}
+
+/// [findPromptPaths] plus [findMediaMentions], for an agent's own prose.
+export function findAgentPaths(text: string): FilePathMatch[] {
+  return firstWins([...findPromptPaths(text), ...findMediaMentions(text)]);
 }
 
 /// Every absolute path in `text`, in order.
@@ -324,4 +374,21 @@ export function absolutePath(raw: string, cwd: string | null): string | null {
   if (!cwd) return null;
 
   return `${cwd.replace(/\/+$/, "")}/${raw.replace(/^\.\//, "")}`;
+}
+
+/// `a/./b/../c/` as `a/c`, so a doc's `../README.md` opens the tab the tree's
+/// own click would rather than a second one under another spelling.
+export function normalizePath(path: string): string {
+  const out: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === ".") continue;
+    // Never past the root: on an absolute path `out[0]` is the empty segment
+    // before it.
+    if (part === "..") {
+      if (out.length > 1) out.pop();
+      continue;
+    }
+    out.push(part);
+  }
+  return out.join("/").replace(/(?<=.)\/+$/, "") || "/";
 }

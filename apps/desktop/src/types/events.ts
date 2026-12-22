@@ -51,7 +51,13 @@ canSignOut: boolean,
  * reader with an expired token actually wants and the only thing one
  * method allows.
  */
-canChangeMethod: boolean, };
+canChangeMethod: boolean, 
+/**
+ * Whether the credential is held by something Dray cannot drive — a pi
+ * extension's provider, which signs in its own way. Such a row offers no
+ * Sign in, Reauthorize or Sign out, since none of them would reach it.
+ */
+signsInElsewhere: boolean, };
 
 /**
  * Whether a credential will serve.
@@ -61,6 +67,68 @@ canChangeMethod: boolean, };
  * send the reader to fix a login that was never broken.
  */
 export type AccountState = "logged_in" | "logged_out" | "unknown";
+
+/**
+ * One added agent, as the list file holds it.
+ */
+export type AcpAgent = { 
+/**
+ * `[a-z0-9._-]`, the part after `acp:` in the harness's wire name.
+ */
+id: string, label: string, 
+/**
+ * The program: an absolute path for one Dray installed, a name looked up
+ * on `PATH` for one the reader typed.
+ */
+command: string, args: Array<string>, 
+/**
+ * `NAME=value` words typed ahead of a custom command.
+ */
+env: { [key in string]: string }, 
+/**
+ * The registry's version, `None` for a custom command.
+ */
+version: string | null, 
+/**
+ * Whether it came from the registry, which is what Remove also uninstalls.
+ */
+fromRegistry: boolean, 
+/**
+ * The registry's icon, kept inline as a `data:` URL so it draws offline
+ * and on any client.
+ */
+icon: string | null, };
+
+/**
+ * What the app draws for an agent added over ACP.
+ */
+export type AcpInfo = { 
+/**
+ * The registry's icon as a `data:` URL.
+ */
+icon: string | null, 
+/**
+ * The command a custom agent runs, as typed.
+ */
+command: string | null, version: string | null, 
+/**
+ * The stances it can honour, read off the modes it offers.
+ */
+stances: Array<ApprovalPolicy>, 
+/**
+ * The ways it offers to be signed in that Dray can run.
+ */
+signIn: Array<AuthMethod>, 
+/**
+ * It last said it needs signing in on this machine.
+ */
+signedOut: boolean, };
+
+/**
+ * What a sign-in asks of the app: a line to run in a terminal on this
+ * machine, or nothing where the agent signed itself in.
+ */
+export type AcpSignIn = { command: string | null, };
 
 /**
  * One harness's whole answer: can it run here, who is it, and what may be added.
@@ -113,7 +181,11 @@ loginCommand: string,
  * What is left to do once `login_command` has run, for a harness whose
  * command is not the whole cure. `None` for the two whose command is.
  */
-loginHint: string | null, };
+loginHint: string | null, 
+/**
+ * Set for an agent added over ACP, `None` for a built-in.
+ */
+acp: AcpInfo | null, };
 
 /**
  * One agent's answer. `update` is `None` where it is current or not installed.
@@ -238,7 +310,13 @@ cwd: string | null,
  * The transcript draws no bubble for it; the log keeps it, being what
  * the agent was actually given.
  */
-kickoff?: boolean, } | { "type": "assistant_text", 
+kickoff?: boolean, 
+/**
+ * The message this one replies to, quoted, which the bubble draws
+ * above its text and a click jumps to. The child is given the quote
+ * ahead of `text`, never in it, as it is given the device tag.
+ */
+replyTo?: ReplyRef, } | { "type": "assistant_text", 
 /**
  * `Some` only when this content was also streamed, naming the preview
  * it supersedes. `None` — the common case, covering Claude Code
@@ -360,7 +438,12 @@ automatic: boolean, } | { "type": "permission_denied", toolName: string, toolUse
  * notice says it did. The session layer records it, so the composer
  * stops naming the model the CLI left.
  */
-model: ModelId | null, } | { "type": "merge_card", taskId: string, title: string, 
+model: ModelId | null, } | { "type": "agent_switched", from: Harness, to: Harness, 
+/**
+ * `to` picks its own earlier conversation in this session back up,
+ * so it is handed only what happened since it left.
+ */
+resumed: boolean, } | { "type": "task_started", taskId: string, title: string, } | { "type": "merge_card", taskId: string, title: string, 
 /**
  * The repo root, what the sidebar's PR marks are keyed by. The task's
  * machine's path where `machine` is set.
@@ -375,7 +458,90 @@ machine?: string,
 /**
  * `owner/name`, set with `machine`.
  */
-repo?: string, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "repo_changed", pullRequest: boolean, } | { "type": "model_request_started" } | { "type": "context_compaction_started" } | { "type": "api_retry", attempt: number, maxRetries: number, 
+repo?: string, } | { "type": "issue_card", title?: string, 
+/**
+ * `owner/name`.
+ */
+repo: string, issues: Array<IssueCardRow>, } | { "type": "issue_approved", cardId: string, number: number, } | { "type": "secret_requested", requestId: string, name: string, label?: string, reason: string, url?: string, 
+/**
+ * A secret by this name is already saved on the machine, so the
+ * card offers it in one click beside pasting a new one.
+ */
+saved?: boolean, 
+/**
+ * Every secret saved on the machine that answers, so the card can
+ * offer another than the one named.
+ */
+savedNames?: Array<string>, 
+/**
+ * The saved one the card offers first: `name` itself, the one picked
+ * for it before, or the nearest by its words (GITHUB_TOKEN for
+ * GH_TOKEN). Absent where none comes close.
+ */
+closest?: string, 
+/**
+ * The task's own record of asking its bot, whose chat on another
+ * machine draws the card and whose machine keeps the secrets. Draws
+ * a line here, never a card.
+ */
+bot?: boolean, 
+/**
+ * Set on the bot's side: the card answers this task on another
+ * machine, which gets the value as a one-time grant there.
+ */
+task?: SecretTask, 
+/**
+ * Shared by the names one `dray secret request` asked together, which
+ * draw as one card with a field each. Each is still its own ask, so a
+ * client that knows no groups draws one card per name and answers it.
+ */
+group?: string, 
+/**
+ * Set by `dray secret signin`: the reader signs in at `url` rather
+ * than pasting a secret, and answers Done, or pastes the code the
+ * page shows where `paste`. A client that knows no sign-ins draws a
+ * secret card, whose paste still reaches the agent as a file.
+ */
+signIn?: SignIn, } | { "type": "secret_answered", requestId: string, name: string, outcome: SecretOutcome, 
+/**
+ * Kept on this machine under `name` rather than deleted after a day.
+ */
+kept?: boolean, 
+/**
+ * Later requests for `name` skip the card and get the saved file.
+ */
+always?: boolean, 
+/**
+ * No card was shown: a secret agents may use without asking answered on its own.
+ */
+auto?: boolean, 
+/**
+ * The task on another machine it went to.
+ */
+task?: SecretTask, 
+/**
+ * The saved secret handed over, where it is saved under another name.
+ */
+from?: string, 
+/**
+ * The machine it came from, as the reader's app names it, where it
+ * was saved on another than this one: kept here in memory alone.
+ */
+machine?: string, 
+/**
+ * The service a sign-in card named, so its line reads "Signed in to GitHub".
+ */
+signIn?: string, } | { "type": "vault_unlock_requested", requestId: string, names?: Array<string>, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
+/**
+ * The event reacted to, always in this same session: a `user_message`,
+ * or with `by_user` an `assistant_text`.
+ */
+messageId: string, emoji: string, 
+/**
+ * The user reacted, not the agent. A build from before this reads the
+ * line as a bot's reaction on a message it never finds, and draws none.
+ */
+byUser?: boolean, } | { "type": "repo_changed", pullRequest: boolean, } | { "type": "model_request_started" } | { "type": "context_compaction_started" } | { "type": "api_retry", attempt: number, maxRetries: number, 
 /**
  * HTTP status, where the harness knew one. 529 (overloaded) and 500
  * are the only two observed.
@@ -386,23 +552,67 @@ status: number | null,
  * or `unknown`. The last is the majority case and says nothing, so it
  * is dropped on the way in rather than shown.
  */
-reason: string | null, } | { "type": "context_compacted", 
+reason: string | null, 
+/**
+ * The harness's own status line, drawn in place of the attempt count
+ * where present. fx alone sends one ("Gateway error · next try in 3s ·
+ * attempt 3") and restates it every second, so its countdown moves.
+ */
+message: string | null, } | { "type": "context_compacted", 
 /**
  * `manual` or `auto`.
  */
-trigger: string | null, preTokens: number | null, postTokens: number | null, durationMs: number | null, } | { "type": "error", source: ErrorSource, message: string, fatal: boolean, } | { "type": "unrecognized" };
+trigger: string | null, preTokens: number | null, postTokens: number | null, durationMs: number | null, 
+/**
+ * Closes the indicator for a compaction that stopped short, which
+ * draws no row: nothing was compacted.
+ */
+aborted?: boolean, } | { "type": "error", source: ErrorSource, message: string, fatal: boolean, } | { "type": "unrecognized" };
+
+export type AgentOutcome = "updated" | "waiting" | "failed";
+
+/**
+ * What an update asked for by hand did to one agent.
+ */
+export type AgentRun = { label: string, latest: string, outcome: AgentOutcome, 
+/**
+ * Why it failed.
+ */
+error: string | null, };
 
 export type AgentUpdate = { harness: Harness, label: string, current: string, latest: string, };
+
+/**
+ * What Settings' analytics switch draws: the effective state, not the stored
+ * one, so a run `DRAY_NO_ANALYTICS` turned off never shows a switch sitting on.
+ */
+export type AnalyticsSetting = { enabled: boolean, 
+/**
+ * `DRAY_NO_ANALYTICS` is set, so the switch cannot move.
+ */
+locked: boolean, };
+
+/**
+ * An app whose build failed, by its path in the setup.
+ */
+export type AppFailure = { path: string, 
+/**
+ * The lines of its output that say why.
+ */
+error: string, 
+/**
+ * Its full output's key for [`boat_base_log`], where it was kept.
+ */
+log: string | null, };
 
 /**
  * What is on disk.
  */
 export type AppSettings = { 
 /**
- * The old in-app analytics switch, **read by nothing**: Settings offers no
- * opt-out any more, so a stored `false` is ignored and `DRAY_NO_ANALYTICS`
- * is the only way off. Kept so an older build sharing `~/.dray` still finds
- * the field it reads, and so a rewrite here carries its value through.
+ * Settings' "Share usage analytics" switch. Here because the server and
+ * `app_started` read it before any webview exists. A `false` stored
+ * before #658 took the switch away counts again.
  */
 analyticsEnabled: boolean, 
 /**
@@ -437,16 +647,45 @@ transcription: TranscriptionSettings,
  */
 remoteAccess: boolean, 
 /**
+ * Whether Remote access goes over the reader's tailnet rather than
+ * Dray's relay (#1712). One or the other, never both.
+ */
+remoteTailscale: boolean, 
+/**
  * Whether a client holding this server's token reaches the machines it
  * lists through it (#847). Off by default: it hands that token every
  * machine's reach, SSH logins included.
  */
 shareMachines: boolean, 
 /**
- * Dray Cloud's switch (#857). Here because Rust lists the machines at
- * launch; the key itself sits in `credentials.json`.
+ * The size a Cloud task gets when its start names none: a bot's
+ * `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
+ * machine id (`4cpu-8gb`); `None` is the site's default.
  */
-drayCloud: boolean, };
+cloudBotSize: string | null, 
+/**
+ * The Boat size this server's task machines get where a start names
+ * none, and the composer's pick (`small`, `default`, `large`, `xlarge`);
+ * `None` is `default`. Kept by the server holding the Boat key.
+ */
+boatSize: string | null, 
+/**
+ * The same pick on every other sandbox provider, by its id (`instabox`,
+ * `agent37`, `e2b`): each names its sizes its own way.
+ */
+sandboxSizes: { [key in string]: string }, 
+/**
+ * Whether Claude Code is asked for its guess at the next prompt after
+ * each turn (#1894). Here because the server spawns the child, turns no
+ * client sent included.
+ */
+promptSuggestions: boolean, 
+/**
+ * Settings' Update agents automatically switch, for this server's own
+ * agents and its bases' (#2378). The app keeps its own in local storage
+ * and tells every server on each connect; on until it has.
+ */
+autoUpdateAgents: boolean, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of
@@ -501,6 +740,17 @@ isImage: boolean,
 preview: string | null, };
 
 /**
+ * One way an agent offers to be signed in.
+ */
+export type AuthMethod = { id: string, name: string, 
+/**
+ * `terminal`: Dray runs the agent's own command with `args` in a
+ * terminal on its machine. `agent`: the agent signs itself in when asked
+ * through `authenticate`. Anything else this build can't run.
+ */
+kind: string, args: Array<string>, env: { [key in string]: string }, };
+
+/**
  * A way of signing in, as an offer the reader picks between.
  *
  * The axis every one of these CLIs has and none of them calls the same thing:
@@ -540,6 +790,20 @@ command: string | null,
 hint: string | null, };
 
 /**
+ * A base's rebuild schedule, in UTC: the app turns the reader's local day
+ * and time into these and back, since the server may sit in any zone.
+ */
+export type AutoRebuild = { every: Every, 
+/**
+ * Monday 0 to Sunday 6, read for a weekly one alone.
+ */
+day: number, 
+/**
+ * Minutes after midnight.
+ */
+minute: number, };
+
+/**
  * One outstanding background task. The harness's wire shape is snake_case, so
  * the parser keeps its own struct and the mapper converts — sharing this one
  * would break on `task_id` vs `taskId`.
@@ -549,6 +813,41 @@ export type BackgroundTask = { taskId: string,
  * Free-form kind string — `local_agent` observed, set undocumented.
  */
 taskType: string, description: string, };
+
+/**
+ * The agents on a base or the sign-ins sandbox, as last read there and as
+ * last measured against their vendors.
+ */
+export type BaseAgents = { on: { [key in string]: string }, 
+/**
+ * Agents a newer version is out for.
+ */
+behind: Array<string>, };
+
+/**
+ * One app of a project, as the setup page lists it.
+ */
+export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
+
+/**
+ * What a base's sandbox is doing: a build, or Dray or the sign-ins alone
+ * updated on it.
+ */
+export type BaseJob = "build" | "auto" | "updateDray" | "signIns" | "updateAgents";
+
+/**
+ * A project's base setup as saved: the fields of Cloud's, env by name alone.
+ * The values live in this server's credentials, never beside the setup.
+ */
+export type BaseSetup = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<string>, };
+
+/**
+ * A sign-in under way: the page to open, and the code to type there where
+ * the login shows one.
+ */
+export type BaseSignIn = { url: string, code: string | null, };
+
+export type BaseStatus = "setup" | "building" | "ready" | "failed";
 
 /**
  * Joins streamed content to its committed counterpart. A message is often
@@ -566,9 +865,125 @@ export type BlockRef = { messageId: string, index: number, };
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
 
 /**
+ * What Settings shows of this server's connection to a provider account.
+ * Never the key.
+ */
+export type BoatAccount = { connected: boolean, 
+/**
+ * Who the provider says the key belongs to, where it says.
+ */
+login: string | null, 
+/**
+ * The org the key acts in, where the provider names one.
+ */
+org: string | null, 
+/**
+ * Why the saved key no longer works, where it doesn't.
+ */
+error: string | null, };
+
+/**
+ * A project's base as Settings shows it.
+ */
+export type BoatBase = { 
+/**
+ * `owner/name` on GitHub.
+ */
+repo: string, status: BaseStatus, setup: BaseSetup | null, 
+/**
+ * The build's steps, the latest build's once it has ended.
+ */
+steps: Array<BuildStep>, 
+/**
+ * The sandbox a build runs on, while it does.
+ */
+sandbox: string | null, 
+/**
+ * The saved snapshot task machines start from, where the plan keeps them.
+ */
+snapshot: string | null, 
+/**
+ * The stopped sandbox each task is forked from, where the reader's plan
+ * keeps no saved snapshots ($100 and up since December 2026).
+ */
+kept: string | null, 
+/**
+ * When [`Self::kept`] was last stopped. Boat may drop a stopped
+ * sandbox's disk after 14 days, so [`watch`] wakes it well before.
+ */
+keptAt: string | null, 
+/**
+ * When the base task machines start from was saved.
+ */
+builtAt: string | null, error: string | null, 
+/**
+ * The Dray release on the saved base, read at its save. None for a base
+ * saved before Dray read it, which the app takes for behind.
+ */
+dray: string | null, 
+/**
+ * The agents on the saved base, read at its save. None for a base saved
+ * before Dray read them.
+ */
+agents: BaseAgents | null, 
+/**
+ * What runs on it now, while `status` is building.
+ */
+job: BaseJob | null, 
+/**
+ * When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+ * might even want to rebuild it every day. At a certain time").
+ */
+auto: AutoRebuild | null, 
+/**
+ * When an auto rebuild last started, or the schedule was set: only a
+ * slot after it is due, so setting one never rebuilds at once.
+ */
+autoFrom: string | null, 
+/**
+ * Apps whose build failed in the last build. One app failing leaves the
+ * rest of the base worth saving, so it is marked here, not the build.
+ */
+failedApps: Array<AppFailure>, 
+/**
+ * When the last build was called off, none once another job starts. A
+ * cancel puts the base back as it was, which read as nothing happening.
+ */
+cancelledAt: string | null, 
+/**
+ * The size a build moved up to once a step ran out of memory: every
+ * build after starts there, or at the reader's size where larger.
+ */
+size: string | null, };
+
+/**
+ * The sign-ins sandbox's Dray, for Settings to offer an update: every new
+ * base starts as a fork of it, so a base is born on whatever it runs.
+ */
+export type BoatHome = { 
+/**
+ * None where there is no sandbox yet, or one from before Dray read it.
+ */
+dray: string | null, agents: BaseAgents | null, exists: boolean, updating: boolean, 
+/**
+ * Why the last update failed.
+ */
+error: string | null, };
+
+/**
  * Where a boat sandbox is, as far as the reader is concerned.
  */
 export type BoatPhase = "running" | "stopped" | "resuming";
+
+/**
+ * A size as the composer and Settings draw it, named by spec as Cloud's are.
+ */
+export type BoatSize = { id: string, name: string, vcpu: number, memoryGb: number, };
+
+/**
+ * The sizes the reader's plan starts, and the one new tasks get.
+ */
+export type BoatSizes = { sizes: Array<BoatSize>, picked: string, };
 
 /**
  * What boat says about a server. Absent from a machine that is no sandbox, and
@@ -608,24 +1023,90 @@ path: string, created: string,
  */
 avatar?: BotAvatar | null, 
 /**
- * What its chat opens on before any session exists, drawn by the app,
- * and written to the log as the chat's first message when one starts.
- * Dray Bot's alone; a bot made with New bot greets with a real turn.
+ * Marks a bot whose chat opens on a welcome, drawn by the app and written
+ * to the log when a session starts. Dray Bot's alone; a bot made with New
+ * bot greets with a real turn. The words drawn are `greeting`'s.
  */
-welcome?: string | null, };
+welcome?: string | null, 
+/**
+ * The messages its chat opens on, worked out by `list_bots` on every read
+ * and never saved: the welcome in today's words, then the question for
+ * the user's name while no bot knows it. Empty with no welcome.
+ */
+greeting?: Array<string>, 
+/**
+ * Where the reader dragged it in their bot list, which spans servers, so
+ * every client sorts all its servers' bots by this. Kept on the bot's own
+ * server so a phone reads the order the desktop wrote (#1670). `None`
+ * sorts after every placed bot, in the order it was listed.
+ */
+order?: number | null, 
+/**
+ * Whether the bot may merge pull requests itself, worked out by
+ * `list_bots` from its agent's own settings and never saved. Absent where
+ * its agent takes no such permission. See [`auto_merge`].
+ */
+autoMerge?: boolean, };
 
 /**
- * A Blobatar face: which silhouette and which hue. Strings and degrees rather
- * than the library's 0–1 trait positions, so a later generation of the
- * library moving its cut points cannot change a face somebody picked.
+ * A bot's face: which shape and which colour, by name. `hue` is the colour as
+ * degrees, the only thing a build from before colour names reads, so every
+ * pick writes the nearest one beside the name; a face saved with no name is
+ * read off its hue alone (#2034).
  */
-export type BotAvatar = { shape: string, hue: number, };
+export type BotAvatar = { shape: string, hue: number, colour?: string, };
 
 /**
- * A bot chat's inbox row: its last reply, and the replies since the reader
- * last wrote.
+ * A packed bot, waiting on the server that packed it to be carried away.
  */
-export type BotPreview = { text: string | null, replies: number, };
+export type BotExport = { 
+/**
+ * Under `attachments`, so `/file` serves it.
+ */
+path: string, bytes: number, };
+
+/**
+ * What became of the bot left behind once its copy landed.
+ */
+export type BotLeft = { 
+/**
+ * Kept for its unsettled tasks, routines paused; else deleted.
+ */
+kept: boolean, tasks: number, };
+
+/**
+ * A bot chat's inbox row: its newest line — the reader's own message, the
+ * bot's reaction to it, or its last reply — and the replies since the reader
+ * last wrote. Worded here so every client draws it as it is.
+ */
+export type BotPreview = { text: string | null, replies: number, 
+/**
+ * `text` is already one plain line, to draw as it is. A server from
+ * before this sends the raw reply, which the client still cleans.
+ */
+plain?: boolean, };
+
+/**
+ * One bot's card, as `bot_stalls` answers and `bot_stalls_changed` carries it.
+ */
+export type BotStalls = { botId: string, 
+/**
+ * The bot's current chat session.
+ */
+chatId: string, 
+/**
+ * Oldest stall first. Not yet filtered by any device's dismissals.
+ */
+rows: Array<StallRow>, 
+/**
+ * The bot's tasks, set-aside ones left out: the Tasks tab's count.
+ */
+tasks: number, fixes: Array<FixAsk>, 
+/**
+ * Every task of the bot's this server judged. One it could not — on a
+ * machine too old to send its facts — is left to the client to judge.
+ */
+judged: Array<string>, };
 
 /**
  * What the composer's branch picker needs to render and guard itself.
@@ -635,6 +1116,12 @@ export type BranchList = {
  * `None` on a detached HEAD, and for a directory that isn't a repo.
  */
 current: string | null, branches: Array<string>, 
+/**
+ * Branches a remote has and this checkout holds no local copy of, by
+ * their own name (`feature/x`, not `origin/feature/x`). Only the worktree
+ * picker offers them: a tree can start on one, a checkout cannot.
+ */
+remoteBranches: Array<string>, 
 /**
  * What a `-w` worktree forks from, resolved the way the CLI resolves it.
  * Shown in place of the branch picker in worktree mode, where the picked
@@ -646,6 +1133,16 @@ defaultBase: string | null,
  * changes". Zero switches without asking.
  */
 dirty: number, };
+
+export type BuildStep = { name: string, 
+/**
+ * What the step is working from; once it failed, why it did.
+ */
+detail: string | null, state: StepState, 
+/**
+ * A failed step's full output, by its key for [`boat_base_log`].
+ */
+log: string | null, };
 
 /**
  * Everything that changed between two snapshots.
@@ -698,14 +1195,14 @@ export type ChromiumStatus = { "state": "absent" } | { "state": "downloading", r
 export type CloneProgress = { slug: string, line: string, };
 
 /**
- * The Dray Cloud row in Settings. The machines themselves ride
+ * Whether Dray Cloud can be used here. The machines themselves ride
  * `servers_changed`, each a server marked `cloud`.
  */
-export type CloudInfo = { on: boolean, 
+export type CloudInfo = { 
 /**
- * A key is saved. The key itself never leaves Rust.
+ * Signed in to a Dray account, whose machines these are (#1820).
  */
-keyed: boolean, 
+on: boolean, 
 /**
  * Why the last listing failed.
  */
@@ -791,9 +1288,63 @@ error: string | null,
  */
 cancelled: boolean, };
 
+export type DrayAccountState = { user: DrayUser | null, 
+/**
+ * A browser sign-in started and not yet back.
+ */
+signingIn: SignInMethod | null, 
+/**
+ * The browser is back and its code is being traded: too late to cancel,
+ * since the trade re-keys this machine's link on the site.
+ */
+finishing: boolean, 
+/**
+ * Why the last sign-in ended without signing in: `cancelled`,
+ * `timed_out`, `offline`, or a sentence for anything else.
+ */
+error: string | null, 
+/**
+ * The site has email sign-in turned off (#1298), so the gate fades its
+ * card. False until the site says so, so a site that never answers
+ * takes no way in away.
+ */
+emailOff: boolean, };
+
+/**
+ * The account, as the site describes it.
+ */
+export type DrayUser = { id: string, name: string, 
+/**
+ * Absent from a site older than the account card, and from an
+ * `account.json` it wrote.
+ */
+email: string | null, username: string | null, 
+/**
+ * The GitHub login the account signed up with, which GitHub names it
+ * after where the profile has no name. Absent from a site older than it.
+ */
+githubLogin: string | null, 
+/**
+ * The Google or GitHub picture, where the account has one.
+ */
+image: string | null, 
+/**
+ * `github` and `google` sign-ins linked to the account, oldest first.
+ * Strings, not an enum, so a provider added on the site costs this
+ * build a mark rather than the whole account.
+ */
+providers: Array<string>, };
+
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 
+/**
+ * One env var as the setup page saves it: `value` none keeps what is saved.
+ */
+export type EnvSave = { name: string, value: string | null, };
+
 export type ErrorSource = "harness" | "parser" | "process";
+
+export type Every = "daily" | "weekly";
 
 /**
  * An installed app a path can be handed to.
@@ -842,7 +1393,7 @@ export type FileBody = { "kind": "text", text: string, } | { "kind": "image",
  * the attachments directory and must stay scoped, so a file anywhere
  * else has no URL the webview can fetch.
  */
-dataUrl: string, } | { "kind": "video", path: string, };
+dataUrl: string, } | { "kind": "video", path: string, } | { "kind": "dir", entries: Array<DirEntry>, };
 
 export type FileChange = "add" | "update" | "delete";
 
@@ -889,6 +1440,36 @@ unreadable: Unreadable | null, };
 export type Fix = { "kind": "copy", command: string, } | { "kind": "trust_host", host: string, keyType: string, fingerprint: string, } | { "kind": "install" } | { "kind": "new_address" };
 
 /**
+ * A task asked to mend its PR: which PR, the status it was asked about, and
+ * when, in unix ms. What the Tasks row's "Fixing merge conflicts · 3m" reads.
+ */
+export type FixAsk = { sessionId: string, pr: number, status: string, at: number, };
+
+export type ImportCount = { harness: Harness, count: number, };
+
+/**
+ * One project the reader can bring sessions in from.
+ */
+export type ImportProject = { path: string, name: string, 
+/**
+ * Already a project in Dray.
+ */
+attached: boolean, agents: Array<ImportCount>, };
+
+/**
+ * What [`import_sessions`] answers.
+ */
+export type ImportResult = { imported: number, 
+/**
+ * The project list after any were added.
+ */
+projects: Array<Project>, 
+/**
+ * Projects from another machine with no folder here to land in.
+ */
+missing: Array<string>, };
+
+/**
  * A repository the signed-in `gh` user can reach.
  */
 export type GithubRepo = { 
@@ -927,7 +1508,7 @@ path: string | null, };
  *
  * [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
  */
-export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok";
+export type Harness = "claude_code" | "codex" | "pi" | "omp" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
 
@@ -1029,6 +1610,17 @@ mime: string,
  * `data:<mime>;base64,…`, ready to put in a `src` or an `href`.
  */
 dataUrl: string, bytes: number, };
+
+/**
+ * One issue on an [`IssueCard`](AgentEventPayload::IssueCard). Open or
+ * closed as a bool, never the issues page's state enum, so the logged line
+ * cannot fail a reader whose enum lacks a kind.
+ */
+export type IssueCardRow = { number: number, title: string, url: string, closed: boolean, labels: Array<IssueLabel>, 
+/**
+ * The description's opening, flattened to one paragraph.
+ */
+excerpt?: string, author?: IssuePerson, };
 
 export type IssueComment = { author: IssuePerson, body: string, createdAt: string, url: string | null, };
 
@@ -1189,6 +1781,12 @@ settled: boolean, };
  * retitled issue keeps the old words here until the panel reads it back — and
  * that is the right way round, since the alternative is a row that cannot be
  * drawn while the workspace is unreachable.
+ *
+ * **A GitLab ref is written with `"tracker":"github"`**, and read back by its
+ * identifier's shape. It lands in `index.json` and every log's prompts, and a
+ * build from before GitLab fails a variant it cannot spell — the session, or
+ * the whole index, with it. Written as GitHub, an older build draws the tag
+ * and fails only on opening it.
  */
 export type IssueRef = { tracker: IssueTracker, 
 /**
@@ -1208,7 +1806,7 @@ identifier: string, title: string, url: string, };
  * them. Deliberately not a pair of booleans: assigned *and* created is a
  * question nobody asks, and two flags can express it.
  */
-export type IssueScope = "assigned" | "created" | "all";
+export type IssueScope = "assigned" | "created" | "all" | "involved";
 
 export type IssueState = { 
 /**
@@ -1239,7 +1837,7 @@ export type IssueStateKind = "triage" | "backlog" | "unstarted" | "started" | "c
  * Who tracks the issue. On the wire and on disk, which is what kept a session
  * linked to a Linear issue readable when the second variant landed.
  */
-export type IssueTracker = "linear" | "github";
+export type IssueTracker = "linear" | "github" | "gitlab";
 
 /**
  * Why there is nothing to show.
@@ -1256,6 +1854,11 @@ export type IssueUnavailable = { "kind": "not_connected" } | { "kind": "unauthor
  * The payload of [`ISSUES_CHANGED`].
  */
 export type IssuesChangedEvent = { sessionId: string, issues: Array<IssueRef>, };
+
+/**
+ * Where the vault's key lives.
+ */
+export type Keeper = "keychain" | "credential_manager" | "secret_service" | "file" | "passphrase";
 
 /**
  * One file of a "Learned" row, before and after, for View diff.
@@ -1285,6 +1888,45 @@ change: string,
  * memory's own `description`.
  */
 summary: string, };
+
+/**
+ * What the More tab draws. `pinned` holds `doc:<rel>` and `item:<id>` keys,
+ * oldest pin first.
+ */
+export type Library = { docs: Array<LibraryDoc>, items: Array<LibraryItem>, pinned: Array<string>, };
+
+export type LibraryDoc = { 
+/**
+ * Absolute, on the server holding the bot.
+ */
+path: string, 
+/**
+ * Under `docs/`, `/`-separated: `marketing/weekly-review.md`.
+ */
+rel: string, 
+/**
+ * A markdown doc's first `# ` heading: the bot names files by date or
+ * slug, and the heading is what it called the doc.
+ */
+title?: string, 
+/**
+ * RFC3339.
+ */
+modified: string, };
+
+/**
+ * A link or a file outside `docs/`, filed by the bot. `kind` is `link` or
+ * `file`, a string so a kind a later build adds cannot fail this one's read.
+ */
+export type LibraryItem = { id: string, kind: string, 
+/**
+ * The URL, or the file's absolute path on the server holding the bot.
+ */
+target: string, title?: string, 
+/**
+ * RFC3339.
+ */
+added: string, };
 
 /**
  * Where this server stands, as the app and `dray login` read it.
@@ -1347,7 +1989,31 @@ machine: string | null,
  * The bot whose chat sent it, where one did. `title` is then the bot's
  * name, and the chat draws the bot's own face.
  */
-botId?: string, };
+botId?: string, 
+/**
+ * A bot's routine woke it (#972): `session_id` is then the routine's id
+ * and `title` its name. Hidden in the bot's chat, like a task's report.
+ */
+routine?: boolean, 
+/**
+ * The bot-to-bot exchange a bot's message belongs to, and how many
+ * messages deep it is. Written by the server alone, so no bot can reset it.
+ */
+chain?: string, hop?: number, 
+/**
+ * Sent with `--ask`: the receiving bot's reply is passed back to it.
+ */
+ask?: boolean, 
+/**
+ * The answer to an `--ask`, passed back by Dray. Needs no answer itself.
+ */
+reply?: boolean, 
+/**
+ * The id of the report from a task on another machine that this message
+ * delivers (#958). Logged, so the bot's server finds it here before it
+ * acks the report, which is what makes delivery exactly once.
+ */
+report?: string, };
 
 export type Model = { 
 /**
@@ -1452,6 +2118,28 @@ model: string, inputTokens: number | null, outputTokens: number | null, cachedIn
 contextWindow: number | null, maxOutputTokens: number | null, };
 
 /**
+ * One question a session is waiting on the reader for.
+ */
+export type OpenQuestion = { id: string, sessionId: string, 
+/**
+ * The question itself, which the card's row draws.
+ */
+text: string, 
+/**
+ * The whole message it was asked in, which an expanded row draws.
+ */
+context: string | null, 
+/**
+ * That message's event, which a reply quotes and jumps to.
+ */
+eventId: string | null, 
+/**
+ * The tool card's request, while a harness's question tool holds it: the
+ * card answers it, so the row stays hidden until the card is gone.
+ */
+requestId: string | null, source: QuestionSource, askedAt: string, };
+
+/**
  * A code waiting to be typed into an assistant's sign-in page.
  */
 export type Pairing = { 
@@ -1520,6 +2208,54 @@ behavior: PermissionBehavior, };
  */
 export type PermissionOptionKind = "once" | "always_rule" | "always_directory" | "switch_mode" | "deny";
 
+/**
+ * One plugin in the marketplace, as Settings draws it on its kind's page.
+ */
+export type PluginListing = { 
+/**
+ * What `dray plugin add` takes, and the manifest's id.
+ */
+name: string, kind: string, 
+/**
+ * The manifest's own name.
+ */
+title: string, description: string, 
+/**
+ * A GitHub login.
+ */
+author: string, 
+/**
+ * `owner/name` on GitHub.
+ */
+repo: string, 
+/**
+ * The full sha installed, never a branch.
+ */
+commit: string, 
+/**
+ * The folder holding the manifest, where it isn't the repo's root.
+ */
+path: string | null, version: string | null, 
+/**
+ * A URL in the index; a `data:` URL once read here, so the webview
+ * needs no new host in its CSP and a remote client none at all.
+ */
+icon: string | null, 
+/**
+ * Downloads of its release files across versions, GitHub's own count,
+ * which the registry writes in once a day.
+ */
+installs: number | null, 
+/**
+ * The `.tar.gz` of the plugin's folder at `commit`, on a dray-plugins
+ * release: what installs, and what GitHub counts downloads of.
+ */
+archive: string | null, 
+/**
+ * That file's SHA-256, lowercase hex.
+ */
+sha256: string | null, };
+
 export type PrCheck = { name: string, state: CheckState, 
 /**
  * Where the log lives. `None` for a check that reports no link.
@@ -1548,7 +2284,13 @@ avatar: string | null, };
  */
 export type PrChecksState = "RUNNING" | "FAILING" | "CLEAR";
 
-export type PrComment = { author: string, 
+export type PrComment = { 
+/**
+ * GitHub's node id, unique across comments, reviews and review comments.
+ * What the pull requests page picks rows by: a review's `url` was the
+ * PR's own until reviews asked for theirs. Absent from an older server.
+ */
+id: string, author: string, 
 /**
  * The commenter's picture. `None` for an account that has none, which the
  * panel draws as their initial rather than as a gap.
@@ -1572,6 +2314,42 @@ resolved: boolean,
  */
 replies: Array<PrComment>, };
 
+export type PrDetail = { 
+/**
+ * The description as GitHub stores it: markdown, images as links.
+ */
+body: string, createdAt: string, authorAvatar: string | null, labels: Array<IssueLabel>, 
+/**
+ * Asked and answered, one entry per person or team.
+ */
+reviewers: Array<PrReviewer>, };
+
+/**
+ * A pull request's head as the pull requests page names it, for a session
+ * started on it: the branch, and the repository as [`repo_key`] spells it.
+ */
+export type PrHead = { branch: string, repo: string, };
+
+/**
+ * A pull request as the pull requests page lists it, beside its [`PrMark`].
+ */
+export type PrListing = { title: string, author: string, authorAvatar: string | null, updatedAt: string, additions: number, deletions: number, 
+/**
+ * Conversation comments plus inline threads, the two lists the panel
+ * draws as one timeline.
+ */
+commentCount: number, 
+/**
+ * The head branch lives in someone else's fork, so a session here can
+ * neither match it by name nor push to it.
+ */
+isCrossRepository: boolean, viewerDidAuthor: boolean, 
+/**
+ * A review is asked of the viewer and not yet given. Requests to a team
+ * the viewer is in are not counted.
+ */
+reviewRequested: boolean, };
+
 /**
  * One pull request, cut down to what a sidebar row can draw.
  *
@@ -1587,7 +2365,19 @@ url: string,
 /**
  * The branch it was opened from — what the caller matches a session by.
  */
-headRefName: string, isDraft: boolean, state: PrMarkState, checksState: PrChecksState, 
+headRefName: string, 
+/**
+ * The tip commit's sha, on the open half alone. A push is a new one,
+ * which is what restarts the merge card's wait for checks to register.
+ * Optional in TS too, since a server older than the field sends none.
+ */
+headOid?: string, isDraft: boolean, state: PrMarkState, checksState: PrChecksState, 
+/**
+ * How many checks and statuses report on the tip, on the open half alone.
+ * Zero is both "no CI" and "CI not started yet", which only a count seen on
+ * an earlier push can tell apart.
+ */
+checkCount?: number, 
 /**
  * Enough of the panel's merge fields to answer "can this land now", which
  * the sidebar itself draws nothing from — the notice for a pull request
@@ -1603,7 +2393,17 @@ mergeable: string | null, mergeStateStatus: string | null,
  * `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`; `None` where the
  * repo asks for no review, and on the merged half.
  */
-reviewDecision: string | null, };
+reviewDecision: string | null, 
+/**
+ * What the pull requests page draws on the row, on the open half alone.
+ * Absent from a server older than the page.
+ */
+listing?: PrListing, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * Which of the two connections a mark came from.
@@ -1615,6 +2415,37 @@ reviewDecision: string | null, };
  */
 export type PrMarkState = "OPEN" | "MERGED";
 
+export type PrReviewer = { 
+/**
+ * A login, or a team's name.
+ */
+name: string, avatar: string | null, state: ReviewerState, };
+
+/**
+ * What the pull requests page lists: the reader's open pull requests across
+ * GitHub, and the owners they can narrow it to.
+ */
+export type PrSearch = { 
+/**
+ * The reader's own login, first among the owners.
+ */
+viewer: string, 
+/**
+ * The organizations the reader belongs to, as GitHub lists them.
+ */
+orgs: Array<string>, 
+/**
+ * GitHub's pull requests, then the GitLab merge requests of every host
+ * glab is signed in to, newest activity first.
+ */
+prs: Array<SearchedPr>, 
+/**
+ * The GitLab hosts whose read failed, each with glab's sentence, and
+ * `github.com` where GitHub failed and merge requests still list. Where
+ * they do not, GitHub's failure is the command's error, as before.
+ */
+failed: Array<SearchFailed>, };
+
 /**
  * Why there is nothing to show, when the reason is not "this branch has no PR".
  *
@@ -1623,7 +2454,7 @@ export type PrMarkState = "OPEN" | "MERGED";
  * logged out keeps it and names the command that cures it — the reader is in
  * a GitHub repo, and the tab is the only place the app can say so.
  */
-export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "other", "detail": string };
+export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "no_glab" } | { "kind": "glab_not_authenticated", "detail": string } | { "kind": "other", "detail": string };
 
 /**
  * A directory the user attached, and the root a session runs in. Distinct from
@@ -1656,11 +2487,34 @@ space: string | null,
  */
 remote?: string, 
 /**
+ * Where a bot's tasks in this project start by default (#1861): a
+ * machine's id from this server's list, or `boat` for a fresh sandbox on
+ * the reader's own Boat account. `None` is this machine. The composer and
+ * the phone keep their last pick instead; a bot names another machine
+ * where the reader asks or the work cannot run here.
+ */
+runsOn?: string, 
+/**
  * Which project launch reopens, and nothing else. It was the sort key too,
  * which moved every picker's rows on each pick; order is now the file's
  * own, set by the reader in Settings.
  */
 lastSelected: string, };
+
+/**
+ * Emitted as `prompt_suggestion`: the harness's guess at the reader's next
+ * prompt, which the composer draws as ghost text. Never logged; `serve.rs`'s
+ * `Live` holds each session's latest, and the session going `in_progress`
+ * retires it there and on every client alike.
+ */
+export type PromptSuggestionEvent = { sessionId: string, text: string, };
+
+/**
+ * A built-in provider, or a plugin the reader installed (#2247), by its
+ * id. Spelled on the wire as its id alone, so an older app reading a
+ * plugin's id sees a provider it doesn't know rather than a parse failure.
+ */
+export type Provider = string;
 
 /**
  * A provider to offer in the Add-account flow.
@@ -1714,7 +2568,12 @@ comments: Array<PrComment>,
  * The same figures the changes panel shows for a turn, for the same
  * reason: a row naming a PR says nothing about how much of one it is.
  */
-additions: number, deletions: number, changedFiles: number, updatedAt: string, };
+additions: number, deletions: number, changedFiles: number, updatedAt: string, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * One question from a [`QuestionsAsked`](AgentEventPayload::QuestionsAsked).
@@ -1766,6 +2625,17 @@ label: string, description: string | null,
 preview: string | null, };
 
 /**
+ * How a question reached the card.
+ */
+export type QuestionSource = "filed" | "tool" | "detected";
+
+/**
+ * Emitted as `questions_changed` with a session's whole open list, so a client
+ * replaces rather than merges. Never logged.
+ */
+export type QuestionsChanged = { sessionId: string, questions: Array<OpenQuestion>, };
+
+/**
  * Emitted as `queue_changed` with a session's whole queue each time it moves.
  * Never logged, like the queue itself; `serve.rs`'s `Live` holds the latest so
  * a reconnect sees it too.
@@ -1801,7 +2671,18 @@ from: MessageSender | null,
  * the boundary would put a network call — and its failure — inside the
  * flush.
  */
-issues: Array<IssueRef>, };
+issues: Array<IssueRef>, 
+/**
+ * Dray's own prompt, which nobody typed: a bot's kickoff or review, or a
+ * reaction told to the agent. No client draws it and a cancel never takes
+ * it back, as its logged event draws nothing either.
+ */
+hidden?: boolean, };
+
+/**
+ * A registry row as Add agent draws it.
+ */
+export type RegistryAgent = { id: string, label: string, version: string, icon: string | null, };
 
 /**
  * What the This Mac row draws. No token: it is asked for on Copy, and never
@@ -1809,19 +2690,172 @@ issues: Array<IssueRef>, };
  */
 export type RemoteAccess = { on: boolean, 
 /**
+ * Over Tailscale rather than Dray's relay. A server from before #1712
+ * sends none, which a client reads as the relay.
+ */
+tailscale: boolean, 
+/**
  * `wss://…`, once the relay has it attached.
  */
 address: string | null, 
 /**
  * Why this Mac is not answering, while on.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * What Tailscale still wants on this machine, while on over it.
+ */
+need: TailscaleNeed | null, 
+/**
+ * Remote access has been on here before, so a device may have connected
+ * over the way it last used. A server from before sends none, which a
+ * client reads as used.
+ */
+used: boolean, };
+
+/**
+ * What a user message replies to: a message in the chat, an open question
+ * from the "Waiting on you" card, or both.
+ */
+export type ReplyRef = { 
+/**
+ * The replied-to message's event, which the quote jumps to. `None` for a
+ * question the agent filed before writing the message that holds it.
+ */
+eventId: string | null, 
+/**
+ * The quoted text, kept whole: the bubble clamps it, the child reads it.
+ */
+text: string, 
+/**
+ * The open question this answers, which sending it closes.
+ */
+questionId?: string, 
+/**
+ * A bot's task the reader replies about from its "Waiting on you" row:
+ * `text` is then its title, and the bot is told which task it is.
+ */
+taskId?: string, 
+/**
+ * That task's need line, as the row showed it.
+ */
+need?: string, };
+
+/**
+ * Whether this machine's own `gh` can reach a repository, which is what
+ * cloning it here needs. Never an error: the composer reads each answer as a
+ * line under it, and `Unknown` sends anyway, leaving the clone to say why.
+ */
+export type RepoAccess = { "kind": "ok" } | { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_access" } | { "kind": "unknown", detail: string, };
+
+export type ReviewerState = "requested" | "approved" | "changes_requested" | "commented";
+
+export type Routine = { id: string, botId: string, name: string, prompt: string, schedule: Schedule, check?: string, paused: boolean, created: string, 
+/**
+ * RFC3339. `None` while paused.
+ */
+nextRun: string | null, lastResult: RunResult | null, };
+
+/**
+ * How a run ended. `outcome` is a string, not an enum, for [`Schedule`]'s
+ * reason: `silent`, `replied`, `failed`, `no_change`,
+ * `check_failed` or `skipped`. `text` is the reply's first line, or why.
+ */
+export type RunResult = { outcome: string, text?: string, at: string, };
+
+/**
+ * One account this server holds a key for, as Settings lists it.
+ */
+export type SandboxAccount = { 
+/**
+ * What every `boat_*` command's `provider` argument takes to act on it.
+ */
+id: string, provider: Provider, account: BoatAccount, };
+
+/**
+ * What Settings and `dray plugin ls` show of one.
+ */
+export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, 
+/**
+ * The marketplace commit it was installed from, which Settings › Sandboxes
+ * compares with the listing's to offer an update.
+ */
+listed: string | null, };
 
 /**
  * What a save did. `Stale` is not an error: the file moved under the reader,
  * so their text is still in the editor and theirs to force through.
  */
 export type SaveOutcome = "saved" | "stale";
+
+/**
+ * When a routine runs: every `every_minutes`, or at `at` (local `HH:MM`) on
+ * `days` (0 = Monday; empty = every day). Options rather than an enum, so a
+ * kind a later build adds cannot fail an older build's read of the file.
+ */
+export type Schedule = { everyMinutes?: number, at?: string, days: Array<number>, };
+
+/**
+ * One forge the search could not read: a GitLab host, or `github.com`.
+ */
+export type SearchFailed = { host: string, detail: string, };
+
+/**
+ * One pull request the search found, with the repo it lives in.
+ */
+export type SearchedPr = { 
+/**
+ * `owner/name`, the slug `github:` keys and `gh --repo` take; a GitLab
+ * merge request's whole `gitlab:host/path` key, as `prRepoSlug` spells it.
+ */
+repo: string, 
+/**
+ * The repo's owner is an organization, not a person: what the Owner menu
+ * searches it by (`org:` or `user:`), membership or not.
+ */
+ownerIsOrg: boolean, mark: PrMark, };
+
+/**
+ * How a secret card closed. `Other` reads an outcome a later build adds, so
+ * the line still parses and the card still closes.
+ */
+export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "unlocked" | "signed_in" | "other";
+
+/**
+ * The task on another machine a bot's secret card answers.
+ */
+export type SecretTask = { sessionId: string, title: string, 
+/**
+ * The machine's name, for the card.
+ */
+machine: string, 
+/**
+ * Its id in `servers.json`, which the answer is sent through.
+ */
+machineId: string, 
+/**
+ * The task's own request there.
+ */
+requestId: string, 
+/**
+ * The task's machine can keep a pasted value in its own vault, so Save to
+ * Vault offers it beside the bot's. A task's server from before says nothing.
+ */
+keeps?: boolean, 
+/**
+ * The card's `closest` and `saved_names` are the task's machine's, looked
+ * in before the bot's: Use saved reads it there.
+ */
+savedThere?: boolean, 
+/**
+ * The task's machine has no vault passphrase yet, so a save there sets one.
+ */
+noPassphrase?: boolean, 
+/**
+ * The task's machine's vault is locked behind its passphrase: an answer
+ * reading a saved one there or saving there sends it, which opens it.
+ */
+locked?: boolean, };
 
 /**
  * What a send did. The two fields are mutually exclusive in practice — a
@@ -1897,9 +2931,19 @@ latest: string | null,
  */
 app: boolean, 
 /**
+ * The server can run a model and manage its own, which Settings ›
+ * Transcription lists it for. Ready or not: a server with no model yet is
+ * where the reader downloads one.
+ */
+transcription: boolean, 
+/**
  * An update landed on the server and it restarts onto it once idle.
  */
 restarting: boolean, 
+/**
+ * The server opens a second terminal on it rather than joining the first.
+ */
+terminalTabs: boolean, 
 /**
  * Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
  */
@@ -1908,9 +2952,41 @@ boat: BoatStatus | null,
  * A Dray Cloud machine (#857): drawn as no row of its own, and read as
  * "Cloud" wherever a machine is named.
  */
-cloud: boolean, };
+cloud: boolean, 
+/**
+ * A Dray Cloud machine that is a bot's own (#1820), which Settings lists
+ * as a server.
+ */
+cloudBot: boolean, 
+/**
+ * The server this machine is reached through (#1660), which lists it:
+ * no row in Settings, since it is that server's to add and remove.
+ */
+via: string | null, 
+/**
+ * Its id in that server's own list, which a held flag needs to be
+ * written through it (`held_flags::Via`).
+ */
+viaMachine: string | null, 
+/**
+ * What machine it is, for Settings' icon: the live welcome's word, else
+ * the last one saved, else `Server`.
+ */
+kind: ServerKind, 
+/**
+ * The provider a task's sandbox is on, where it is one the reader
+ * brought their own account for: named by it wherever a machine is.
+ */
+provider?: Provider, };
+
+export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 
 export type ServerStatus = "connecting" | "connected" | "disconnected";
+
+/**
+ * The payload of [`SESSION_DELETED`].
+ */
+export type SessionDeletedEvent = { sessionId: string, };
 
 export type SessionIndexItem = { sessionId: string, harness: Harness, 
 /**
@@ -1934,7 +3010,13 @@ worktreeName: string | null,
  * keeps `branch` above authoritative: the shared checkout's HEAD describes
  * whatever else is going on in it, not this session's work.
  */
-worktreeRemoved: boolean, title: string, 
+worktreeRemoved: boolean, 
+/**
+ * A task on a machine made for it, given its branch in the checkout itself
+ * rather than a worktree (#1927). Once settled, the next task may move that
+ * checkout, so from then on `branch` is believed over its HEAD.
+ */
+inPlace: boolean, title: string, 
 /**
  * The reader renamed this session, so no generated title may replace it —
  * neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -2052,7 +3134,20 @@ continueOff: boolean,
  * with `dray session need`. Drawn only while `at` is no older than
  * `modified`, so the task moving clears it without a write.
  */
-need?: TaskNeed, };
+need?: TaskNeed, 
+/**
+ * The nearest live session above a bot's sub-task while the task that
+ * started it is settled or deleted, written by [`readopt`]. A bot's task outlives its parent
+ * task, and a client holding the index's active side alone cannot walk
+ * through a settled parent to find the bot.
+ */
+adoptedBy?: string, 
+/**
+ * The routine this session is one run of (#972). A run lives in its bot's
+ * folder, which otherwise makes a session part of the bot's chat, so every
+ * reader of "the chat" and "the tasks" skips a session carrying this.
+ */
+routineRun?: string, };
 
 /**
  * Session-level facts, known at startup.
@@ -2067,6 +3162,19 @@ export type SessionInfo = { cwd: string | null, model: string | null, harnessVer
 export type SessionPage = { events: Array<AgentEvent>, olderBefore: number | null, };
 
 /**
+ * Emitted as `session_serving` when the serving sweep's verdict on a session
+ * changes. Derived state like [`SessionStatusEvent`], never logged.
+ */
+export type SessionServingEvent = { sessionId: string, 
+/**
+ * The ports the session's background shells listen on, where those
+ * servers are all it has left running: the turn is over and nothing will
+ * wake the agent, so it waits on the reader. Empty otherwise. Holds for
+ * the current task set alone; a new one drops it.
+ */
+ports: Array<number>, };
+
+/**
  * What crosses the IPC boundary for one session: its index entry plus the
  * replayed event log. Distinct from [`crate::session::Session`], which owns a
  * child process and cannot be serialized.
@@ -2075,7 +3183,14 @@ export type SessionSnapshot = { events: Array<AgentEvent>,
 /**
  * Where the log's unread older part ends, when `events` is only its tail.
  */
-olderBefore: number | null, sessionId: string, harness: Harness, 
+olderBefore: number | null, 
+/**
+ * `events` is a first frame from [`crate::thin`]: bodies shortened, and
+ * maybe the page's oldest events missing. The same read without `lite`
+ * is what completes it. Absent from a server older than the argument,
+ * which answered whole.
+ */
+lite: boolean, sessionId: string, harness: Harness, 
 /**
  * Where the agent actually runs. Equals `project_path` for a normal
  * session; points inside `.claude/worktrees/<name>` for a worktree one.
@@ -2097,7 +3212,13 @@ worktreeName: string | null,
  * keeps `branch` above authoritative: the shared checkout's HEAD describes
  * whatever else is going on in it, not this session's work.
  */
-worktreeRemoved: boolean, title: string, 
+worktreeRemoved: boolean, 
+/**
+ * A task on a machine made for it, given its branch in the checkout itself
+ * rather than a worktree (#1927). Once settled, the next task may move that
+ * checkout, so from then on `branch` is believed over its HEAD.
+ */
+inPlace: boolean, title: string, 
 /**
  * The reader renamed this session, so no generated title may replace it —
  * neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -2215,7 +3336,20 @@ continueOff: boolean,
  * with `dray session need`. Drawn only while `at` is no older than
  * `modified`, so the task moving clears it without a write.
  */
-need?: TaskNeed, };
+need?: TaskNeed, 
+/**
+ * The nearest live session above a bot's sub-task while the task that
+ * started it is settled or deleted, written by [`readopt`]. A bot's task outlives its parent
+ * task, and a client holding the index's active side alone cannot walk
+ * through a settled parent to find the bot.
+ */
+adoptedBy?: string, 
+/**
+ * The routine this session is one run of (#972). A run lives in its bot's
+ * folder, which otherwise makes a session part of the bot's chat, so every
+ * reader of "the chat" and "the tasks" skips a session carrying this.
+ */
+routineRun?: string, };
 
 /**
  * Driven by [`StatusTracker`](crate::session::StatusTracker). `Completed`
@@ -2261,6 +3395,98 @@ export type Settings = { model: string | null,
  */
 approvalPolicy: PermissionMode | null, sandbox: string | null, writableRoots: Array<string>, networkAccess: boolean | null, fastMode: string | null, };
 
+export type SetupSave = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<EnvSave>, };
+
+/**
+ * What a sign-in card shows beside its link.
+ */
+export type SignIn = { 
+/**
+ * The service, for the heading "Sign in to GitHub".
+ */
+service: string, 
+/**
+ * A device code the page asks for, like GitHub's `2F14-494A`.
+ */
+code?: string, 
+/**
+ * The page shows a code to paste back, as Claude's does: a field and Send in place of Done.
+ */
+paste?: boolean, };
+
+/**
+ * The ways in a sign-in dialog offers, outside the Agents page: the agent's
+ * own login first, then the key routes `add_agent_account` and the sandbox
+ * take. `providers` is who a key can be for, where the agent asks.
+ */
+export type SignInChoices = { options: Array<AuthOption>, providers: Array<ProviderChoice>, };
+
+/**
+ * How the reader chose to sign in, passed through to the site.
+ */
+export type SignInMethod = "github" | "google" | "email";
+
+/**
+ * One sign-in as its dialog draws it, read with [`boat_sign_in_progress`].
+ */
+export type SignInProgress = { agent: string, 
+/**
+ * The step it is on, labelled for the dialog: "Creating sandbox".
+ */
+step: string, state: SignInState, url: string | null, code: string | null, 
+/**
+ * Whether the page gives back a code to paste here.
+ */
+paste: boolean, 
+/**
+ * Why it failed: Boat's words, or the login's own.
+ */
+error: string | null, 
+/**
+ * Failed because the reader took longer than the login waits, or its
+ * sandbox stopped under it: a fresh start gives a new link.
+ */
+expired: boolean, };
+
+/**
+ * What [`start`] answers: the page the app opens in the browser.
+ */
+export type SignInStarted = { url: string, };
+
+export type SignInState = "working" | "waiting" | "checking" | "done" | "failed";
+
+/**
+ * What the home sandbox is signed in to, as each sign-in last finished there.
+ */
+export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, omp: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null, 
+/**
+ * The agents beyond Claude, Codex and GitHub the reader added, by
+ * [`login.sh`]'s name for each, in the order added. Each is on the
+ * sandbox, installed there where Dray's image lacked it.
+ */
+added: Array<string>, 
+/**
+ * Added ACP agents signed in on the sandbox, by agent id.
+ */
+acp: { [key in string]: SignedIn }, };
+
+export type SignedIn = { 
+/**
+ * Who, as the agent's own CLI reports it: GitHub's user name, Codex's
+ * email. Claude's setup token carries no profile scope, so its CLI
+ * cannot say and this is none.
+ */
+who: string | null, 
+/**
+ * The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
+ */
+plan: string | null, at: string, 
+/**
+ * The method's label where it was a pasted key ("Anthropic API key"),
+ * none for the agent's own login.
+ */
+method?: string, };
+
 /**
  * One command the user may type. `name` carries no leading slash — the picker
  * adds it — and may be namespaced by its plugin (`railway:deploy`).
@@ -2279,9 +3505,60 @@ aliases: Array<string>, };
 export type Stage = "connecting" | "finding" | "starting";
 
 /**
+ * What a card row waits on the reader for.
+ */
+export type StallKind = "waiting" | "ready";
+
+/**
+ * One row of a bot's "Waiting on you" card.
+ */
+export type StallRow = { 
+/**
+ * Names this one stall: dismissed by it, nudged once by it, and new again
+ * only once the task moves. The desktop's own format, so dismissals made
+ * before this moved here still hold.
+ */
+key: string, kind: StallKind, 
+/**
+ * A ready row whose PR GitHub is working out again, as it does for every
+ * open PR after a merge: kept so the card holds still, and not mergeable.
+ */
+checking: boolean, 
+/**
+ * When it stalled, in unix ms; the card is ordered by it.
+ */
+since: number, 
+/**
+ * What the bot wrote the reader needs to do, since the task last moved.
+ */
+need?: string, pr?: PrMark, 
+/**
+ * The task as its own server indexes it. A task on another machine
+ * carries that machine's paths.
+ */
+item: SessionIndexItem, 
+/**
+ * The machine a task started with `--machine` runs on, by name; none for
+ * a task on this server.
+ */
+machine?: string, 
+/**
+ * Its machine did not answer the last poll: drawn from what was last
+ * known, with nothing to open, merged through GitHub by `repo`.
+ */
+offline: boolean, 
+/**
+ * The PR's repo as `gh --repo` takes it, for a client that cannot reach
+ * the task's machine to merge through the bot's server.
+ */
+repo?: string, };
+
+/**
  * Why a press could not start recording, or `None` where it did.
  */
 export type StartRefusal = { "kind": "needsModel" } | { "kind": "needsPermission" };
+
+export type StepState = "waiting" | "running" | "done" | "failed";
 
 /**
  * A running subagent, whose events interleave with the main conversation's on
@@ -2297,6 +3574,44 @@ export type Subagent = { id: string,
  * Drives the collapsed subagent card's title.
  */
 label: string | null, };
+
+/**
+ * Where the next page of [`list_subagents`] starts reading back from.
+ */
+export type SubagentCursor = { 
+/**
+ * Index into the session list the first page was asked with.
+ */
+session: number, 
+/**
+ * Byte offset to read back from; the file's end where `None`.
+ */
+before: number | null, 
+/**
+ * Completions already read whose starts lie further back, by run id. A
+ * run's two lines can straddle a page, and dropping these would read the
+ * run back as never finished.
+ */
+ends: Array<[string, string]>, };
+
+/**
+ * A page of [`SubagentSummary`], newest first, and where the next one starts.
+ */
+export type SubagentList = { runs: Array<SubagentSummary>, next: SubagentCursor | null, };
+
+/**
+ * One subagent a session ran, read off its log rather than off a transcript,
+ * so a bot's Tasks tab can list runs older than the chat has loaded.
+ */
+export type SubagentSummary = { 
+/**
+ * The spawning call's id, as on `SubagentRun`.
+ */
+id: string, sessionId: string, taskId: string | null, label: string | null, description: string | null, startedAt: string, 
+/**
+ * `None` for a run the log never closed: still going, or its child died.
+ */
+endedAt: string | null, };
 
 /**
  * What a server has before Dray is installed on it.
@@ -2334,6 +3649,12 @@ distinctId: string,
  * work.
  */
 personProperties: Record<string, string | number | boolean>, };
+
+/**
+ * What stands between this machine and serving on its tailnet. `fix` is
+ * whether [`fix`] can see to it here; where it can't, the row shows a guide.
+ */
+export type TailscaleNeed = { "kind": "install", fix: boolean, } | { "kind": "start", fix: boolean, } | { "kind": "sign_in", fix: boolean, url: string | null, } | { "kind": "https", url: string | null, } | { "kind": "operator", user: string, } | { "kind": "taken", target: string, };
 
 /**
  * See [`SessionIndexItem::need`].
@@ -2396,8 +3717,11 @@ export type TrackerAccount = { tracker: IssueTracker, userId: string, userName: 
  * microphone permission with a stream of **silence** rather than a refusal, so
  * the first build of this transcribed zeros to an empty string and did nothing
  * at all, which reads exactly like a broken model.
+ *
+ * `Deserialize` too: a desktop dictating on a server reads the server's answer
+ * back into one.
  */
-export type TranscribeOutcome = { "kind": "text", "value": string } | { "kind": "needsModel", "value": { audioPath: string | null, } } | { "kind": "noAudio" } | { "kind": "empty" } | { "kind": "failed", "value": { message: string, audioPath: string | null, } };
+export type TranscribeOutcome = { "kind": "text", "value": string } | { "kind": "textKept", "value": { text: string, audioPath: string, } } | { "kind": "needsModel", "value": { audioPath: string | null, } } | { "kind": "noAudio" } | { "kind": "empty" } | { "kind": "failed", "value": { message: string, audioPath: string | null, } };
 
 /**
  * One downloadable model.
@@ -2459,10 +3783,15 @@ device: string | null,
  * default: the mic hears them, so whatever is playing otherwise lands in
  * the transcript as words nobody said.
  */
-muteWhileRecording: boolean, };
+muteWhileRecording: boolean, 
+/**
+ * The connected server dictation runs on, by its `servers.json` id.
+ * `None` is this machine, and so is an id no server answers to any more.
+ */
+server: string | null, };
 
 /**
- * Everything the transcription tab draws in one read.
+ * Everything the transcription tab draws in one read, for one machine.
  *
  * One command rather than three, for the reason `work_status` gives: the tab
  * must not be able to show a model as installed beside a selection that
@@ -2480,7 +3809,11 @@ selectedModel: string | null,
 /**
  * Suggested for this machine, and only a suggestion.
  */
-recommended: string, devices: Array<InputDevice>, 
+recommended: string, 
+/**
+ * Empty on a server, which has no microphone of its own to offer.
+ */
+devices: Array<InputDevice>, 
 /**
  * Stored device name, or `None` for the system default.
  */
@@ -2492,7 +3825,21 @@ muteWhileRecording: boolean,
 /**
  * False where no model is installed, or the picked one has been deleted.
  */
-ready: boolean, };
+ready: boolean, 
+/**
+ * Downloads running now, however they were started: one begun with
+ * `dray transcription download` over SSH still draws its bar here.
+ */
+downloads: Array<DownloadProgress>, 
+/**
+ * Why this machine cannot run a model at all, where it cannot.
+ */
+unsupported: string | null, 
+/**
+ * The server the desktop's dictation runs on, `None` for this machine.
+ * Only the desktop reads it.
+ */
+transcribeOn: string | null, };
 
 /**
  * How a turn ended. Claude Code reports this as `is_error` on its result
@@ -2539,6 +3886,13 @@ reasoningTokens: number | null, totalTokens: number | null, costUsd: number | nu
  * and every event that doesn't report one. See [`ModelUsage`].
  */
 perModel: Array<ModelUsage>, };
+
+/**
+ * Whether the vault can be read now.
+ */
+export type VaultState = "open" | "locked" | "no_passphrase";
+
+export type VaultStatus = { keeper: Keeper, state: VaultState, };
 
 /**
  * What the composer's action row needs to decide which buttons it has, in one
@@ -2591,6 +3945,24 @@ defaultBranch: string | null,
  * over-offering costs a wasted click and under-offering hides the action.
  */
 aheadOfBase: number | null, };
+
+/**
+ * Something to start on, read off a checkout for onboarding's first-task page
+ * when its repository has no open issues or pull requests.
+ */
+export type WorkSuggestion = { title: string, 
+/**
+ * The branch or file it came from, drawn small beside the title.
+ */
+detail: string, 
+/**
+ * Unix seconds of the commit it came from, for a "2d" after `detail`.
+ */
+at: number | null, 
+/**
+ * What the bot is told when it is picked.
+ */
+prompt: string, };
 
 /**
  * What removing this worktree would cost, read once so the dialog and the

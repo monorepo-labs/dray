@@ -62,6 +62,13 @@ final class Connection {
     var dictation: Bool { welcome?.dictation ?? false }
     /// Named in the hello; `"island"` is what the server counts the Island's use by.
     var client: String?
+    /// This app's kind, named in every other hello so a server can tell a
+    /// phone's use from the desktop's. Nothing else about the device.
+    #if os(iOS)
+    static let kind: String? = "ios"
+    #else
+    static let kind: String? = nil
+    #endif
     /// A machine the server at `url` shares, by its id there: the socket and
     /// `/file` reach that machine through it, under the server's own token.
     var via: String?
@@ -78,6 +85,12 @@ final class Connection {
     private var generation = 0
     private var retry: Double = 1
     private var nextId = 1
+    /// Probes sent, the newest one answered, and the newest one a frame came in after.
+    private var pinged = 0
+    private var ponged = 0
+    private var framed = 0
+    /// Probe calls out, by call id, to the probe each answers.
+    private var probes: [Int: Int] = [:]
     private var waiting: [Int: CheckedContinuation<Data, Error>] = [:]
 
     init(serverId: UUID, url: String, token: String) {
@@ -88,13 +101,16 @@ final class Connection {
 
     /// Reconnects unless already connected. Called on launch and whenever the
     /// app comes back to the front, since iOS drops sockets in the background.
+    /// One that reads connected is pinged: the server can have dropped it while
+    /// the phone slept, leaving this side open and silent, and the reconnect is
+    /// what re-reads the index and every open transcript.
     func resume() {
-        if !connected && !stopped { connect() }
+        if connected { probe(within: .seconds(5), frames: false) } else if !stopped { connect() }
     }
 
     /// Connects now, whatever it was waiting on.
     func retryNow() {
-        if !connected { connect() }
+        if connected { probe(within: .seconds(5), frames: false) } else { connect() }
     }
 
     /// For a refused token: the next connect sends this one.
@@ -140,7 +156,7 @@ final class Connection {
     private func run(_ t: URLSessionWebSocketTask, _ gen: Int) async {
         do {
             var fields: [String: JSON] = ["v": JSON(serveProtocol), "token": .string(token)]
-            if let client { fields["client"] = .string(client) }
+            if let kind = client ?? Self.kind { fields["client"] = .string(kind) }
             if let via { fields["via"] = .string(via) }
             let hello = try JSONEncoder().encode(fields)
             try await t.send(.string(String(decoding: hello, as: UTF8.self)))
@@ -158,6 +174,7 @@ final class Connection {
             while true {
                 let data = try await receive(t)
                 guard gen == generation else { return }
+                framed = pinged
                 route(data)
             }
         } catch {
@@ -177,14 +194,38 @@ final class Connection {
         }
     }
 
-    /// Keeps the tunnel from idling the socket out, and finds a dead one: a
-    /// failed ping cancels the task, which ends the receive loop and reconnects.
+    /// Keeps the tunnel from idling the socket out, and finds a dead one.
     private func ping(_ t: URLSessionWebSocketTask, _ gen: Int) async {
         while gen == generation {
             try? await Task.sleep(for: .seconds(25))
-            if gen == generation {
-                t.sendPing { error in if error != nil { t.cancel(with: .goingAway, reason: nil) } }
-            }
+            if gen == generation { probe(within: .seconds(15), frames: true) }
+        }
+    }
+
+    /// Asks for `live_state`, and cancels the task where no reply comes back in time,
+    /// which ends the receive loop and reconnects. A socket whose far end is gone
+    /// without a close fails nothing: its answers just never come. A command rather
+    /// than a WebSocket ping, which a proxy answers itself for a machine behind it
+    /// that is asleep (Android's probe, #1639). `frames` lets any frame answer
+    /// instead, for a reply queued behind a long tail on a slow link; never back from
+    /// the background, where frames the OS held all night arrive first.
+    private func probe(within: Duration, frames: Bool) {
+        guard let t = task, connected else { return }
+        let gen = generation
+        pinged += 1
+        let n = pinged
+        let id = nextId
+        nextId += 1
+        probes[id] = n
+        let frame = (try? JSONEncoder().encode(Call(id: id, cmd: "live_state", args: [:]))) ?? Data()
+        t.send(.string(String(decoding: frame, as: UTF8.self))) { error in
+            guard error != nil else { return }
+            Task { @MainActor in if gen == self.generation { t.cancel(with: .goingAway, reason: nil) } }
+        }
+        Task {
+            try? await Task.sleep(for: within)
+            probes[id] = nil
+            if gen == generation && connected && max(ponged, frames ? framed : 0) < n { t.cancel(with: .goingAway, reason: nil) }
         }
     }
 
@@ -199,6 +240,11 @@ final class Connection {
     private func route(_ data: Data) {
         guard let head = try? JSONDecoder().decode(Head.self, from: data) else { return }
         if let id = head.id {
+            // Any reply answers a probe, an error included: a server that knows no such command still heard it.
+            if let n = probes.removeValue(forKey: id) {
+                ponged = max(ponged, n)
+                return
+            }
             waiting.removeValue(forKey: id)?.resume(returning: data)
         } else if let event = head.event {
             onEvent(event, data)
@@ -208,6 +254,7 @@ final class Connection {
     /// Fails every call waiting on a socket that is gone, so nothing hangs.
     private func drop(_ reason: String) {
         connected = false
+        probes = [:]
         let pending = waiting
         waiting = [:]
         for (_, c) in pending { c.resume(throwing: DrayError(reason)) }
@@ -216,6 +263,11 @@ final class Connection {
     /// Calls a server command, with arguments named as the desktop's `invoke` names them.
     /// `timeout` is how long a silent socket may hold the call.
     func call<T: Decodable>(_ cmd: String, _ args: [String: JSON] = [:], as: T.Type = T.self, timeout: Duration = .seconds(60)) async throws -> T {
+        try await decodeReply(try await callRaw(cmd, args, timeout: timeout))
+    }
+
+    /// The reply frame whole, for a caller that keeps it: the store files a transcript's read as it came.
+    func callRaw(_ cmd: String, _ args: [String: JSON] = [:], timeout: Duration = .seconds(60)) async throws -> Data {
         guard connected, let t = task else { throw DrayError("Not connected") }
         let id = nextId
         nextId += 1
@@ -232,8 +284,13 @@ final class Connection {
                 self.waiting.removeValue(forKey: id)?.resume(throwing: DrayError("The server took too long to answer \(cmd)"))
             }
         }
-        return try JSONDecoder().decode(Reply<T>.self, from: data).ok
+        return data
     }
+}
+
+/// Off the main thread: a session's tail runs to megabytes, and decoding it there held the screen.
+func decodeReply<T: Decodable>(_ data: Data, as: T.Type = T.self) async throws -> T {
+    try await Task.detached(priority: .userInitiated) { try JSONDecoder().decode(Reply<T>.self, from: data).ok }.value
 }
 
 extension Connection {
@@ -278,4 +335,12 @@ func parseConnectLine(_ text: String) -> (url: String, token: String)? {
     let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
     guard parts.count == 2, parts[1].count == 64, parts[1].allSatisfy(\.isHexDigit) else { return nil }
     return (parts[0], parts[1])
+}
+
+/// Whether `message` is a failure being offline explains: `Connection`'s own words
+/// and URLSession's under them.
+func offlineFailure(_ message: String) -> Bool {
+    message.range(of: "not connected|disconnected|reconnecting|took too long to answer|timed out|offline|"
+        + "could not connect|could not be found|connection was lost|cancelled|ssl error|data connection",
+        options: [.regularExpression, .caseInsensitive]) != nil
 }

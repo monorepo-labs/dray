@@ -1,21 +1,39 @@
 ---
 title: Privacy
-description: Exactly which analytics events Dray sends and what they carry, what is never sent, how to turn analytics off with `DRAY_NO_ANALYTICS`, and how surveys and the website measure visits.
+description: Dray's privacy policy. What the desktop app, the iPhone and iPad app, Dray accounts and drayhq.com collect, what is never sent, how to turn analytics off, and how to delete your account.
 sidebar:
   order: 4
 ---
 
-Dray sends a small set of anonymous usage events, so we can see which builds are in use, which features get used and where the app breaks. Your prompts, code, conversations, file paths, session titles and error messages never leave your machine through analytics. Analytics is on, and Settings has no switch for it.
+This is Dray's privacy policy. It covers the Dray desktop app, the Dray app for iPhone and iPad, Dray accounts, and drayhq.com with these docs. "We" and "us" here mean Dray.
+
+Last updated: 17 December 2026.
+
+In short:
+
+- Your prompts, code, transcripts and files stay on your own machines.
+- The desktop app sends a few [anonymous usage events](#analytics-in-the-desktop-app). You can [turn them off](#turn-analytics-off).
+- The [iPhone and iPad app](#the-iphone-and-ipad-app) collects nothing. Its alerts pass through drayhq.com on their way to Apple, and are not stored.
+- A [Dray account](#your-dray-account) holds your name, email address and the machines you sign in on.
+- We sell nothing, show no ads and do not track you across other apps or sites.
+
+## Analytics in the desktop app
+
+Dray sends a small set of anonymous usage events, so we can see which builds are in use, which features get used and where the app breaks. Your prompts, code, conversations, file paths, session titles and error messages never leave your machine through analytics. Analytics is on until you turn it off.
 
 ## Turn analytics off
 
-Set `DRAY_NO_ANALYTICS` to any value in the environment Dray starts from. Dray then sends nothing, from the app or from the background server on your Mac, since the app passes the variable on to it. See [Environment variables](/reference/data#environment-variables) for how to start the app with one.
+Turn off **Share usage analytics** in Settings › About. Dray then sends nothing, from the app or from the background server on your Mac, and loads no surveys. It takes effect at once and stays off across restarts. Turn it back on to resume.
 
-Older versions had a **Share basic analytics** switch in Settings. A choice saved there is no longer read.
+You can also set `DRAY_NO_ANALYTICS` to any value in the environment Dray starts from. That turns analytics off whatever the switch says, and the switch shows as off. The app passes the variable on to its background server. See [Environment variables](/reference/data#environment-variables) for how to start the app with one.
+
+The `dray` CLI follows both: with `DRAY_NO_ANALYTICS` set where it runs, or the switch off, it notes no failures.
+
+If you turned off **Share basic analytics** in an older version, that choice counts again.
 
 ## The install id
 
-Events are tied to a random id for this install, not to you. It is created with the first event and stored in `~/.dray/settings.json`.
+Events are tied to a random id for this install, not to you. It is created with the first event and stored in `~/.dray/settings.json`. Turning analytics off keeps the id on your machine and sends nothing with it.
 
 ## What is sent
 
@@ -28,17 +46,34 @@ Every event carries the same few facts about the build:
 | `is_debug` | `false` |
 | `source` | `app` |
 
+PostHog, the service that receives events, keeps the IP address each event comes from, and uses it to tell the country.
+
 Then each event adds its own:
 
 | Event | When | Adds |
 |---|---|---|
-| `app_started` | Each launch | Nothing more. |
-| `active_day` | At most once a day: on launch, when Dray comes to the front, when you send a message, or when you use Dray Island | Nothing more. Messages agents send each other do not count. |
-| `session_started` | You create a session | Agent, model, effort, permission mode, whether fast mode is on, whether it uses a worktree, whether another session started it, and where it runs: `local` or `remote` (below). |
+| `app_started` | Each launch | Whether this machine is signed in to a Dray account, as yes or no. |
+| `active_day` | At most once a day: on launch, when Dray comes to the front, when you send a message, or when you use Dray Island | Whether this machine is signed in, as yes or no. For a message, the kind of app you sent it from: `desktop`, `ios`, `android` or `web`. Messages agents send each other do not count. |
+| `client_active_day` | At most once a day per kind of app, on each Dray server: when you send a message, answer a card or open a chat there | The kind of app: `desktop`, `ios`, `android` or `web`. Nothing else about the device. |
+| `sign_in_gate_shown` | The sign-in screen comes up | Why: `first_launch` (not yet signed in or skipped), `settings` (you pressed Sign in), `required` (sign-in is now needed to keep going) or `signed_out`. |
+| `sign_in_skipped` | You skip signing in | Why the screen was up, as above. |
+| `sign_in_started` | You pick a way to sign in | `github`, `google` or `email`. |
+| `sign_in_completed` | The sign-in finishes | The way you picked. |
+| `sign_in_failed` | A sign-in ends without signing in | The way you picked, and why, from a fixed list: `offline`, `cancelled` (in Dray), `declined` (in the browser), `timed_out` or `exchange` (finishing failed). Never the error's text. |
+| `onboarding_step_shown` | A step of first-run setup comes up | Which step: `welcome`, `setup`, `bot`, or a setup task: `agent_install`, `agent_sign_in`, `git_install` (Windows), `github_install` or `github_sign_in`. For an agent's install or sign-in, which agent. On the `setup` page, how many agents were already installed and signed in, and whether GitHub's `gh` was `missing`, `signed_out` or `ready`. |
+| `onboarding_step_done` | A step of first-run setup finishes | The step, and the agent where it has one. |
+| `onboarding_step_failed` | A setup task fails | The step, the agent where it has one, and why, from a fixed list: `cancelled`, `timed_out`, `stalled` (nothing downloaded for minutes), `not_found` (installed, but Dray can't find it), `no_installer`, `no_privilege` (no way to ask for an admin password), `unsupported`, `download_failed`, `dependency_failed` (what it needs first, such as Node.js, failed to install), `installer_failed` or `error`. Never the error's text. Sent once per step, agent and reason per run. |
+| `sandbox_connected` | You connect a sandbox provider in Settings › Sandboxes | The provider, such as `boat`. Never the key or the account. |
+| `sandbox_disconnected` | You disconnect one | The provider. |
+| `sandbox_connect_failed` | Connecting one fails | The provider, and why, from a fixed list: `malformed` (not shaped like a key), `rejected`, `unreachable`, `no_access`, `save` or `other`. Never the provider's own words. |
+| `session_started` | You create a session | Agent, model, effort, permission mode, whether fast mode is on, whether it uses a worktree, whether another session started it, whether it is a bot's chat, a bot's task or a routine's run, who asked for it (`via`: the kind of app you sent from, `desktop`, `ios`, `android` or `web`, or else `bot`, `routine`, or `cli` for `dray session new`), and where it runs: `local` or `remote` (below). |
+| `turns_daily` | Once a day, for the day before | How many turns agents finished that day, by agent, by who sent the prompt (`via`, as on `session_started`) and by the kind of app (`client`, or `none`). One event per combination, never one per turn. Never a prompt, a reply or what it changed. |
+| `bot_created` | You make a bot | The bot's agent and `app`, or `cli` with no agent when an agent made it with `dray bot new`. Never its name. The bot Dray makes for you is not counted. |
+| `routine_added` | A bot adds a routine | Whether it runs `every` so often or `at` set times, and whether it has a check. Never its name or prompt. |
 | `feature_used` | A feature works | Which feature, from a fixed list (below). |
 | `error` | Something breaks | Where it broke, never what it said (below). |
 
-`feature_used` names one of: `dictation` (with the dictation model's id, and where you dictated: `app`, `island` or `phone`), `island_open` (you opened Dray Island), `island_send` (you sent a message from it), `island_card` (you answered a permission or question card from it), `fork`, `pr_merged`, `linear_connected`, `space_created`, `worktree_deleted`, `settle`, `unsettle`, `pin`, `unpin`, `set_aside`, `unset_aside`, `handoff_commit`, `handoff_pr`, `handoff_runServer`, `handoff_custom` (you pressed a button of your own, never its label or prompt), `browser_open` (you opened a page in the browser, with `localhost` or `site` and never the address), `boat_resumed`, `boat_extended` (with how many minutes), `remote_access`, `share`, `server_added` and `server_connected`. The last three add how: `app` or `cli` for a share, `ssh` or `address` for a server. Never the port, the address or the server's name. `server_connected` is sent at most once a day per kind.
+`feature_used` names one of: `dictation` (with the dictation model's id, and where you dictated: `app`, `island`, `phone`, or `remote_app` for the app dictating through a server), `island_open` (you opened Dray Island), `island_send` (you sent a message from it), `island_card` (you answered a permission or question card from it), `bot_message` (you sent a message in a bot's chat, from the app, Dray Island or your phone; a bot's messages, task reports and routines don't count), `routine_run` (a routine started a run), `fork`, `pr_merged`, `linear_connected`, `space_created`, `worktree_deleted`, `settle`, `unsettle`, `pin`, `unpin`, `set_aside`, `unset_aside`, `handoff_commit`, `handoff_pr`, `handoff_runServer`, `handoff_custom` (you pressed a button of your own, never its label or prompt), `browser_open` (you opened a page in the browser, with `localhost` or `site` and never the address), `boat_resumed`, `boat_extended` (with how many minutes), `cloud_machine_started`, `cloud_machine_dropped` and `cloud_resumed` (you started, deleted or woke a Dray Cloud machine), `byo_boat_machine_started` and `byo_boat_machine_dropped` (a sandbox started or deleted for a task on your own provider account, with the provider: `boat`, `instabox`, `agent37` or `e2b`), `mcp_assistant` (an assistant such as Claude or ChatGPT was connected to Dray over MCP; only in builds where that is turned on), `github_starred`, `github_star_dismissed` and `github_star_fallback_opened` (how you answered the card asking you to star Dray on GitHub), `remote_access`, `share`, `server_added` and `server_connected`. The last three add how: `app` or `cli` for a share, `ssh` or `address` for a server. Never the port, the address or the server's name. `server_connected` is sent at most once a day per kind.
 
 ## What is never sent
 
@@ -49,30 +84,93 @@ Then each event adds its own:
 - The text of any error message.
 - Screens or recordings. Session recording and click tracking are off.
 
+None of these go out with analytics. The one place a line of a conversation leaves your machine is an alert to your own iPhone, if you turned alerts on there; see [The iPhone and iPad app](#the-iphone-and-ipad-app).
+
 ## Error reports
 
 When Dray breaks, the `error` event says where, in a form that cannot carry your data:
 
 - **A crash in the app's core:** the file and line in Dray's own source code, and the thread's name. Not the crash message, since that can contain a path.
+- **The app quitting without a clean exit,** such as a crash in the window or the browser, running out of memory, or being force-quit: on the next launch, the version that stopped, whether it crashed in its core, and roughly how long it had been open (`under_1m`, `1m_10m`, `10m_1h`, `1h_6h`, `6h_1d` or `over_1d`). To know this, Dray keeps a small file, `app-running.json`, in `~/.dray` while it runs, and removes it when you quit, unless it still holds a crash report that could not be sent. A crash in the core that could not be sent in time is sent then too, with `late` set. Each is sent once, and not at all with analytics off.
 - **An agent line Dray could not read:** which agent, and at which step. Not the line itself. Sent once per agent and step per run. The full line stays on your machine in `~/.dray/parse_failures.jsonl`.
 - **A failed update install:** which step failed.
+- **An agent's turn that failed:** which agent, and why, from a fixed list: `auth` (not signed in, or the login or key was turned down), `rate_limit`, `billing`, `overloaded`, `server_error`, `network`, `context_limit`, `bad_request`, `max_tokens`, `max_turns`, `refusal`, `process_exited` (the agent's process ended mid-turn) or `other`. Dray reads the agent's own error on your machine to pick the word, and sends only the word. Turns you stop yourself are not counted. Sent once per agent and reason per run.
+- **An agent that could not start:** which agent, and why, from a fixed list: `not_installed`, `not_found`, `permission_denied`, `timed_out` or `other`. Sent once per agent and reason per run.
 - **A screen that crashed:** React's error code and up to eight locations in Dray's own code. Not the message.
+- **An error in the app's interface nothing caught:** what kind of value was thrown (such as `TypeError`), up to eight locations in Dray's own code, and, for a failed call nobody handled, the name of Dray's command that failed. Not the message. Sent once per set of locations per run.
+- **A failed call on a path that matters,** such as sending a message, merging a pull request or reaching a server: the name of Dray's command, why it failed from a fixed list (`unreachable`, `timeout`, `signed_out`, `unknown_command`, `http_4xx`, `http_5xx`, `ipc` or `refused`), and whether it went to another machine. For Dray Cloud, the request's method and its route with every name and id cut out, such as `orgs/*/projects/*/build`. Sent once per kind of failure per run.
+- **A sandbox on your own provider account that failed to start or build:** the provider (`boat`, `instabox`, `agent37` or `e2b`), what it was for (`task`, `build`, `update_dray` or `sign_ins`), which part broke (`start`, `sandbox`, `clone`, `install`, `app_build`, `resize`, `save`, `update_dray` or `sign_ins`), and why, from a fixed list: `out_of_memory`, `resized` (ran out of memory and moved up a size to run again), `timed_out`, `command_failed`, `plan_refused`, `expired`, `unreachable`, `provider_refused`, `not_started`, `not_answering`, `not_connected` or `other`. Never the repo, the sandbox's id, the build's output or the provider's words.
+- **A `dray` command that failed:** the command's name, such as `session new`, and why, from a fixed list: `unreachable`, `permission_denied`, `connect_failed`, `connection_lost`, `protocol`, `refused` (the server turned it down), `no_home`, `installer_failed`, `server_not_started` or `other`. For `dray server install`, also each tool it could not install, such as `gh` or `claude`, and why: `installer_failed`, `no_installer`, `needs_admin` or `not_found`. Never the arguments, the error's text or a path. Sent once per command, tool and reason per run of the server. The CLI sends nothing itself: it notes the failure in a file in `~/.dray`, and the Dray server on that machine reports it.
 
-Other errors in the app's interface are not reported.
+Each carries `kind` (`panic`, `unclean_exit`, `parse_failure`, `update_install`, `render`, `uncaught`, `rejection`, `call`, `turn_failed`, `agent_start_failed`, `sandbox_failed`, `cli_failed` or `cli_install`) beside these.
 
 ## Surveys
 
-Now and then Dray may show a short survey card from PostHog, the analytics service it uses. With `DRAY_NO_ANALYTICS` set, no survey is loaded. A survey can be aimed at installs by the facts above and by how many sessions this install has. Answering is optional, and your answer goes to PostHog. Dismiss the card to skip it.
+Now and then Dray may show a short survey card from PostHog, the analytics service it uses. With analytics off, no survey is loaded or shown. A survey can be aimed at installs by the facts above and by how many sessions this install has. Answering is optional, and your answer goes to PostHog. Dismiss the card to skip it.
 
 ## Linux servers
 
-A Dray server you install on Linux sends no analytics. The Mac app counts `server_added` and `server_connected` when you add or connect one, as described above.
+A Dray server you install on Linux or Windows, sandboxes included, sends no analytics itself. The Dray app counts `server_added` and `server_connected` when you add or connect one, as described above.
 
-When you start a session on another machine from the Mac app, the app sends that `session_started`, under your own install id, with `location` set to `remote` and `remote_os` set to `macos`, `linux` or `other`. The server's name, address and hostname are never sent. A Dray app on that other Mac does not count the session a second time. Sessions an agent starts there on its own are counted by that machine, or not at all on Linux.
+That server does keep the [error reports](#error-reports) it would have sent, in memory, up to 64. It also keeps counts of the usage it would have sent: `session_started`, `turns_daily`, `active_day`, `client_active_day`, `bot_created`, `routine_added`, and `feature_used` for `bot_message` and `routine_run`, each with only the details in the table above, a count, and when the first of them happened. When your Dray app connects to it, and every ten minutes while it stays connected, the app takes them and sends them under your own install id, so your machines count as one install, each count as that many events at the time it happened. Turns are the exception: the app adds them to its own day's `turns_daily`, marked `remote`, and sends that day's counts once the day is over. Each is marked `remote`, with that machine's OS (`remote_os`), its sandbox provider or `none` (`sandbox`), and its Dray version (`server_version`). Turning analytics off on that server keeps it from holding any; turning it off in your app keeps the app from sending them. Anything nobody collects is gone when the server restarts.
+
+When you start a session on another machine from the Mac app, the app sends that `session_started`, under your own install id, with `location` set to `remote` and `remote_os` set to `macos`, `linux` or `other`. The same goes for a bot you make there and a message you send in its chat. The server's name, address and hostname are never sent. A Dray app on that other Mac does not count the session a second time. Sessions an agent starts there on its own, a bot's tasks and routines included, are counted by that machine, or on Linux and Windows held for your app as above. Each is counted once: a server leaves to your app what your app counts itself.
 
 ## The website and these docs
 
-drayhq.com and these docs count page views, plus clicks on the download and sponsor buttons, in the same PostHog project. They set a PostHog cookie holding a random id, so repeat visits and moves between pages count as one visitor. Nothing ties that id to who you are. Click tracking and session recording are off.
+drayhq.com and these docs count page views, plus clicks on the download, iPhone, sponsor and FAQ buttons and the switch between dark and light, in the same PostHog project. They set a PostHog cookie holding a random id, so repeat visits and moves between pages count as one visitor. Nothing ties that id to who you are, and signing in does not tell PostHog who you are. Click tracking and session recording are off.
+
+PostHog keeps the IP address each visit comes from, and uses it to tell the country.
+
+A page view carries the page's address. On your account pages that address holds your org's short name, such as `/app/your-org/servers`.
+
+When something breaks on drayhq.com, it sends an `error` event that says where, never what the error said:
+
+- **In your browser:** what kind of failure it was (`uncaught`, `rejection`, or `render` for a page that could not draw), the class of what was thrown (such as `type_error`), the page as its route pattern (`/app/[slug]/servers`, not your org's name), and up to eight locations in the site's own code. It goes with the page views' random id. The same failure is sent once per page load, and no more than twenty in all.
+- **On our servers:** the route pattern, the request method (`GET`, `POST`…), the status class (`5xx`), what part of the site failed (`render`, `route`, `action` or `proxy`), the error's class, and a code where the error carries a short one, such as a database's `23505` or `ECONNREFUSED`. A request from a browser that holds the PostHog cookie goes under that cookie's random id; any other goes under one shared id.
+
+An error report never carries the error's message, what you sent, your email address, your org's name or any id in the address.
+
+## Your Dray account
+
+You sign in to the desktop app with a Dray account, in your browser on drayhq.com. The same account links your servers to an org. The iPhone and iPad app needs no account.
+
+You sign in with GitHub, Google, or an email address and password. With GitHub or Google, they tell us your name, email address and profile picture. We ask for nothing else, and get no access to your repositories or other data there.
+
+Your account holds:
+
+| What | Why |
+|---|---|
+| Your name and email address | To sign you in, show who you are, and send you sign-in codes. |
+| Your profile picture, from GitHub or Google | Shown beside your name on drayhq.com. |
+| A username, made from your email address | Yours to change in your account settings. |
+| A password, stored hashed, if you sign up with email | To sign you in. We never see the password itself. |
+| Your orgs and who is in them | So members of an org can share its servers. |
+| The machines you sign in on or link, by the name each gives itself | So you can see and unlink them. On a Mac this is its computer name. |
+| The IP address and browser of each sign-in on the site | Saved with that sign-in. |
+| For each app signed in: which app, when it signed in, when it was last used (to the hour), and the IP address and rough city it was last used from | Listed under Devices in your account settings, so you can spot one you don't know and sign it out. Gone when it signs out, or after 90 days. |
+
+Sign-in codes reach you by email, sent through Bento.
+
+Your account is kept apart from analytics. The desktop app's events carry its random install id, never your account. They say whether the app is signed in and how a sign-in went, never as whom: no account id, name or email. The website never tells PostHog who you are.
+
+### Change or delete your account
+
+Change your name and username in your account settings on drayhq.com. To delete your account and everything it holds, email [support@drayhq.com](mailto:support@drayhq.com) from the address you sign in with. There is no delete button yet.
+
+## The iPhone and iPad app
+
+The Dray app for iPhone and iPad collects nothing. It has no analytics, no crash reporting, no ads and no account. When it connects to a Dray server it says it is the `ios` app, and nothing else about the device, so that server can count `client_active_day` and the `via` of sessions it starts, as above. The Android app does the same as `android`.
+
+It talks to the Dray servers you add, and to drayhq.com only for alerts (below). Your sessions, code and messages travel between the app and your own machines. Each server's address and token stay on your device, the token in the Keychain.
+
+- **Dictation.** On iOS 26 and later, your speech can be turned into text on the iPhone itself. Or, when you pick your Mac in Settings › Dictation, the recording goes to the Dray server on your Mac, which turns it into text there. Either way, your voice never reaches us.
+- **Alerts.** With notifications allowed, the app trades your iPhone's Apple push token with drayhq.com for a sealed handle, and gives that handle to your servers. When a task is done, asks permission or a question, or has a pull request ready to merge, your server sends the alert through drayhq.com to Apple. An alert holds the task's title or the bot's name and one line: the first line of the agent's reply, the question, or what it asks permission for. drayhq.com passes it on and does not store or log it. A server sends none while someone used its Mac in the last two minutes. Turn alerts off, or each kind, in the app's Settings › Notifications. See [Notifications](/settings/notifications).
+- **Camera.** Used only to scan a pairing QR code. The picture stays on the device.
+- **Photos.** The app only adds pictures you choose to save. It never reads your library.
+- **Other connections.** The app reads GitHub's public list of Dray releases, to tell you when a server is out of date. A picture in a transcript that points to a web address is loaded from that address. Links open in your browser.
+- **Your Mac's count.** When the phone works through a Mac, the Mac app counts it the way it counts everything else on this page. A dictation from the phone is counted with where you dictated set to `phone`, and a task you start from the phone is counted as a session. Nothing else about it is sent.
+- **Deleting your data.** We hold none from the app. Remove a server in Settings to forget it and its token on the device. Do that before you delete the app: iOS can keep Keychain items after an app is deleted.
 
 ## Other connections Dray makes
 
@@ -81,13 +179,37 @@ Besides analytics, Dray connects to the network for:
 - **Your agents.** Each agent CLI talks to its own provider, as it does in a terminal. Dray also asks the session's own agent, on its cheapest model, to write each session's title from your first prompt. For fx, Dray reads Vercel's public model list to know each model's effort levels.
 - **Updates.** Checking for and downloading new versions of the app and the `dray` CLI.
 - **The changelog.** Reading what's new from drayhq.com.
-- **Downloads you trigger or need:** the Chromium framework for Dray's browser (from Spotify's CEF build server), dictation models (from Hugging Face).
+- **Your Dray account.** Signing in through drayhq.com, and checking now and then that the sign-in still holds. The sign-in and this machine's link to your org are kept in `~/.dray/account.json` and `~/.dray/org-link.json`.
+- **iPhone alerts,** only while an iPhone has asked this server for them: each alert goes through drayhq.com to Apple, as [above](#the-iphone-and-ipad-app).
+- **Downloads you trigger or need:** the Chromium framework for Dray's browser (from Dray's own CEF build on GitHub, [monorepo-labs/dray-cef](https://github.com/monorepo-labs/dray-cef)), dictation models (from Hugging Face).
 - **GitHub and Linear,** when you use pull requests or issues, through `gh` or your Linear key.
-- **OpenTunnel,** only while [Remote access](/reference/remote-access#remote-access) is on or a [public link](/reference/remote-access#share-a-dev-server) is live.
+- **The plugin marketplace.** Dray reads the list of plugins from GitHub Pages ([monorepo-labs/dray-plugins](https://github.com/monorepo-labs/dray-plugins)), with each plugin's icon from GitHub. Installing a marketplace plugin downloads it from a GitHub release of that repo. GitHub counts each download, and those public counts are the install numbers the marketplace shows. Dray sends nothing else about the plugins you install.
+- **Dray's relay** (`relay.drayhq.com`), only while [Remote access](/reference/remote-access#remote-access) is on or a [public link](/reference/remote-access#share-a-dev-server) is live, and once to ready the next link on a machine that has shared. It passes your encrypted connections through without being able to read them, and gets your server's and each link's certificate from ZeroSSL or Let's Encrypt, which publish their addresses in public certificate logs. A link's key is never in them.
 
-Dictation runs on your Mac. Your voice is never sent anywhere.
+Dictation runs on your own machines. Your voice never leaves them: a recording goes only to a Dray server of your own, when you pick one under **Transcribe on** in the app or your phone sends it there (see [The iPhone and iPad app](#the-iphone-and-ipad-app) and [Dictation](/settings/dictation#on-a-server)).
+
+## Services we use
+
+- **PostHog** receives analytics from the desktop app and the website.
+- **Vercel** hosts drayhq.com and these docs.
+- **Railway** hosts the database that holds Dray accounts.
+- **GitHub** and **Google** sign you in, when you choose them.
+- **Bento** sends sign-in codes by email.
+- **Apple** delivers alerts to your iPhone.
+- **Dodo Payments** takes payments when you sponsor Dray. Your card details go to Dodo, never to us.
+
+We sell no data, show no ads, and share nothing beyond these services.
+
+## Changes to this policy
+
+When what Dray collects changes, this page changes with it, and the date at the top says when. Every past version is public in [Dray's GitHub repository](https://github.com/monorepo-labs/dray).
+
+## Questions
+
+Email [support@drayhq.com](mailto:support@drayhq.com). For other help, see [Help](https://www.drayhq.com/help).
 
 ## Limits
 
-- There is no switch in Settings. `DRAY_NO_ANALYTICS` is the only way to turn analytics off.
+- The switch covers the machine it is on. A Dray app on another Mac has its own.
 - Surveys are drawn by PostHog and look like PostHog's, not like Dray.
+- There is no button to delete your account yet. Email us instead.

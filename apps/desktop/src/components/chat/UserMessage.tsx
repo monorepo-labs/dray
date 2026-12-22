@@ -1,12 +1,14 @@
 import { Image } from "lucide-react";
-import type { CSSProperties } from "react";
+import { useContext, type CSSProperties } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import SessionAvatar from "@/components/SessionAvatar";
 import ClampedBody from "@/components/chat/ClampedBody";
 import FileLink from "@/components/chat/FileLink";
 import ImageRow from "@/components/chat/ImageRow";
-import { inlineMark } from "@/components/chat/InlineMark";
+import { ReactionBadge } from "@/components/chat/Reactions";
+import { JumpContext, ReplyQuote } from "@/components/chat/Replies";
+import { InlineButton, InlineLink, inlineMark } from "@/components/chat/InlineMark";
 import { useChatSession } from "@/hooks/useChatSession";
 import { absolutePath } from "@/lib/filePath";
 import { basename } from "@/lib/format";
@@ -19,14 +21,19 @@ import {
   withLineBreaks,
   withPaths,
 } from "@/lib/highlight";
+import { seededAvatar } from "@/lib/botAvatar";
 import { useBots } from "@/lib/bots";
-import { openIssue, parseIdentifier } from "@/lib/issue";
-import { openLink } from "@/lib/openLink";
+import { openIssue, parseIdentifier, sameIssue } from "@/lib/issue";
 import { commandBrand } from "@/lib/pluginBrand";
-import { stripSenderPrefix } from "@/lib/relay";
+import { clampLines, stripSenderPrefix } from "@/lib/relay";
 import { useSendProgress } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
-import type { Bot, ImageRef, IssueRef, MessageSender } from "@/types/events";
+import type { Bot, ImageRef, IssueRef, MessageSender, ReplyRef } from "@/types/events";
+
+/// Where a bot's reaction sits: out to the side of the top corner, in the 15% no
+/// bubble reaches and inside the bubble's own height, so it lands without
+/// moving the message or anything after it — see `Reactable`.
+const BADGE_CORNER = "absolute top-0 -left-6";
 
 /// The user's own text, echoed from the event log rather than local state — the
 /// backend synthesizes and persists it, so this renders the same live or replayed.
@@ -51,9 +58,9 @@ import type { Bot, ImageRef, IssueRef, MessageSender } from "@/types/events";
 /// back off here, since the row above already says who is talking — safe to
 /// mute precisely because the field, not the prose, is what draws it.
 ///
-/// A pasted wall is clamped to twenty lines by [ClampedBody], which the queued
+/// A long prompt is clamped to three lines by [ClampedBody], which the queued
 /// bubble shares — so the same prompt is bounded the same way before and after
-/// delivery.
+/// delivery. A message another agent sent is clamped to one (`clampLines`).
 ///
 /// An issue tag is the one coloured run that is also a *link*: it opens the
 /// issue on the issues page, where the reader can read it and move its status
@@ -68,6 +75,9 @@ export default function UserMessage({
   issues = [],
   from = null,
   cwd: writtenIn = null,
+  reaction = null,
+  replyTo = null,
+  lines = clampLines(from),
   onOpenSession,
   onOpenBot,
 }: {
@@ -87,6 +97,14 @@ export default function UserMessage({
   /// `@mention` naming the tree it was typed in rather than the fork's own copy
   /// of the same file.
   cwd?: string | null;
+  /// A bot's emoji on this message, drawn as a badge on the bubble's corner.
+  reaction?: string | null;
+  /// What this message replies to, quoted at the top of the bubble.
+  replyTo?: ReplyRef | null;
+  /// Lines shown before "Show more", read off `from` by default. A bot chat
+  /// names the sender on a line of its own and passes no `from`, so it passes
+  /// this instead.
+  lines?: number;
   /// Opens the sending session. Absent where nothing can navigate, which draws
   /// the attribution as a plain line rather than hiding it.
   onOpenSession?: (sessionId: string) => void;
@@ -97,17 +115,18 @@ export default function UserMessage({
   // conversation into a different tree, so a mention resolved against the
   // session's own cwd there would open the fork's copy of the file rather than
   // the one this message named.
-  const { cwd: sessionCwd } = useChatSession();
+  const { cwd: sessionCwd, inlineCommands } = useChatSession();
   const cwd = writtenIn ?? sessionCwd;
   const bots = useBots();
-  const body = withLineBreaks(stripSenderPrefix(text, from));
+  const fromBot = from?.botId ? bots.find((b) => b.id === from.botId) : undefined;
+  const body =withLineBreaks(stripSenderPrefix(text, from));
   // The prompt's own links are what bound an issue tag's title, and they are
   // persisted — so a message replayed after a restart reads exactly as it did
   // live, where the composer's in-memory record of what it typed would be gone.
   const segments = withPaths(
     withIssueTitles(
-      highlightSegments(body),
-      (identifier) => issues.find((issue) => issue.identifier === identifier)?.title ?? null,
+      highlightSegments(body, inlineCommands),
+      (identifier) => issues.find((issue) => sameIssue(issue.identifier, identifier))?.title ?? null,
     ),
   );
 
@@ -119,11 +138,14 @@ export default function UserMessage({
   // cleared out from under a transcript that still names it. `ImageRow` drops
   // those, so this row is what is left to say about them.
   const missing = images.filter((image) => !image.path && !image.url);
+  const pictured = images.length > missing.length;
   // Dimmed the way a queued prompt is: the same message a moment early.
   const uploading = useSendProgress(eventId ?? "");
+  const jump = useContext(JumpContext);
+  const jumpTo = replyTo?.eventId;
 
   return (
-    <div className={cn("flex flex-col items-end gap-1.5", uploading !== null && "opacity-55")}>
+    <div className={cn("flex flex-col items-end gap-1.5", uploading !== null && "opacity-55")} data-event-id={eventId}>
       {/* Topmost, above even the attachments: who is talking is read before
           anything they sent. The mark is generated from the session's id rather
           than fetched — a session is not an account and has no picture — so it
@@ -135,7 +157,17 @@ export default function UserMessage({
           disabled={!onOpenSession}
           className="flex max-w-[85%] cursor-pointer items-center gap-1 text-ui text-muted-foreground transition-colors hover:text-foreground disabled:cursor-default disabled:hover:text-muted-foreground"
         >
-          <SessionAvatar sessionId={from.sessionId} name={from.title} />
+          {/* A bot wears its own face, the one its sidebar row and chat draw. */}
+          {fromBot ? (
+            <BotAvatar
+              still
+              seed={fromBot.id}
+              avatar={fromBot.avatar ?? seededAvatar(fromBot.id)}
+              className="block size-4 shrink-0"
+            />
+          ) : (
+            <SessionAvatar sessionId={from.sessionId} />
+          )}
           <span className="truncate">
             {from.title}
             {from.machine && ` on ${from.machine}`}
@@ -147,7 +179,16 @@ export default function UserMessage({
           read before the sentence written about it, on the way in and on the way
           back out. `end` so the row grows leftwards from the same edge the
           bubble sits on. */}
-      <ImageRow images={images} variant="sent" />
+      {/* A message of images alone has no bubble, so the badge sits on the
+          pictures' corner. In the row only where no picture draws either. */}
+      {reaction && !body && !pictured && <ReactionBadge emoji={reaction} />}
+      {pictured && (
+        <div className="relative max-w-full">
+          <ImageRow images={images} variant="sent" />
+          {/* Further onto a picture, which can fill the column and has no text to cover. */}
+          {reaction && !body && <ReactionBadge emoji={reaction} className="absolute top-0 -left-3" />}
+        </div>
+      )}
 
       {body && (
         // `none` in dark, where the bubble already reads as raised by being
@@ -157,7 +198,11 @@ export default function UserMessage({
         // this sits *in* the transcript rather than floating at the window's
         // edge, and the crisper one read as an edge cut under it.
         <div
-          className="user-bubble max-w-[85%] rounded-xl bg-card px-3 py-2 text-card-foreground shadow-(--shadow-card)"
+          data-ring
+          className={cn(
+            "user-bubble max-w-[85%] rounded-xl bg-card px-3 py-2 text-card-foreground shadow-(--shadow-card)",
+            reaction && "relative",
+          )}
           // The colour rides in and App.css paints it — a palette that fills
           // this bubble has to answer differently to one that doesn't, and only
           // the palette knows which it is. `data-brand` is what the rules match
@@ -172,7 +217,8 @@ export default function UserMessage({
               every other message sideways. Anywhere rather than `break-words`:
               only `anywhere` shrinks min-content width, which is the part that
               sets that scroll width. */}
-          <ClampedBody className="text-chat">
+          {replyTo && <ReplyQuote reply={replyTo} onJump={jump && jumpTo ? () => jump(jumpTo) : undefined} />}
+          <ClampedBody className="text-chat" lines={lines}>
             {/* Plain runs concatenate back to `text` exactly, so the spacing the
                 user typed survives — nothing here is rebuilt from a parse.
                 A mention is the one run drawn shorter than it was sent: the
@@ -197,14 +243,25 @@ export default function UserMessage({
 
                 if (!path) {
                   return (
-                    <span key={i} className={SEGMENT_COLOR.mention} title={raw}>
+                    <span
+                      key={i}
+                      className={SEGMENT_COLOR.mention}
+                      title={raw}
+                      data-copy={segment.text}
+                    >
                       @{name}
                     </span>
                   );
                 }
 
                 return (
-                  <FileLink key={i} path={path} title={raw} className={SEGMENT_COLOR.mention}>
+                  <FileLink
+                    key={i}
+                    path={path}
+                    title={raw}
+                    copy={segment.text}
+                    className={SEGMENT_COLOR.mention}
+                  >
                     @{name}
                   </FileLink>
                 );
@@ -225,7 +282,12 @@ export default function UserMessage({
 
                 if (!path) {
                   return (
-                    <span key={i} className={SEGMENT_COLOR.path} title={segment.text}>
+                    <span
+                      key={i}
+                      className={SEGMENT_COLOR.path}
+                      title={segment.text}
+                      data-copy={segment.text}
+                    >
                       @{name}
                     </span>
                   );
@@ -237,6 +299,7 @@ export default function UserMessage({
                     path={path}
                     line={segment.line}
                     title={segment.text}
+                    copy={segment.text}
                     className={SEGMENT_COLOR.path}
                   >
                     @{name}
@@ -247,7 +310,7 @@ export default function UserMessage({
               if (segment.kind === "issue") {
                 const identifier = parseIdentifier(segment.text.slice(1));
                 const link = identifier
-                  ? issues.find((issue) => issue.identifier === identifier)
+                  ? issues.find((issue) => sameIssue(issue.identifier, identifier))
                   : undefined;
 
                 // Inert without a link, which is the resting state of a tag
@@ -262,17 +325,16 @@ export default function UserMessage({
                 }
 
                 return (
-                  <button
+                  <InlineButton
                     key={i}
-                    type="button"
                     // Underlined on hover rather than at rest: the colour
                     // already sets it apart from the sentence, and a permanent
                     // underline through a prompt reads as a correction.
-                    className={cn(SEGMENT_COLOR.issue, "cursor-pointer hover:underline")}
-                    onClick={(e) => openIssue(link, e)}
+                    className={cn(SEGMENT_COLOR.issue, "hover:underline")}
+                    onActivate={(e) => openIssue(link, e)}
                   >
                     {issueFace(segment)}
-                  </button>
+                  </InlineButton>
                 );
               }
 
@@ -293,19 +355,14 @@ export default function UserMessage({
                   );
                 }
                 return (
-                  <button
+                  <InlineButton
                     key={i}
-                    type="button"
-                    className={cn(SEGMENT_COLOR.session, "cursor-pointer hover:underline")}
-                    onClick={() => onOpenSession(sessionId)}
+                    className={cn(SEGMENT_COLOR.session, "hover:underline")}
+                    onActivate={() => onOpenSession(sessionId)}
                   >
-                    <SessionAvatar
-                      sessionId={sessionId}
-                      name={title}
-                      className="mr-0.5 inline-block size-4 align-text-bottom"
-                    />
+                    <SessionAvatar sessionId={sessionId} className="mr-0.5 inline-block size-4 align-text-bottom" />
                     {title}
-                  </button>
+                  </InlineButton>
                 );
               }
 
@@ -322,11 +379,10 @@ export default function UserMessage({
                   );
                 }
                 return (
-                  <button
+                  <InlineButton
                     key={i}
-                    type="button"
-                    className={cn(SEGMENT_COLOR.bot, "cursor-pointer hover:underline")}
-                    onClick={() => onOpenBot(bot)}
+                    className={cn(SEGMENT_COLOR.bot, "hover:underline")}
+                    onActivate={() => onOpenBot(bot)}
                   >
                     <BotAvatar
                       still
@@ -335,20 +391,22 @@ export default function UserMessage({
                       className="mr-0.5 inline-block size-4 align-text-bottom"
                     />
                     {name}
-                  </button>
+                  </InlineButton>
                 );
               }
 
               if (segment.kind === "url") {
                 return (
-                  <button
+                  <InlineLink
                     key={i}
-                    type="button"
-                    className={cn(SEGMENT_COLOR.url, "cursor-pointer font-medium")}
-                    onClick={(e) => openLink(segment.href ?? segment.text, e)}
+                    href={segment.href ?? segment.text}
+                    // `break-all`, not the body's `wrap-anywhere`: that breaks a
+                    // word only once it fails a line of its own, so a long URL
+                    // left the word before it and started on the next line.
+                    className={cn(SEGMENT_COLOR.url, "font-medium break-all")}
                   >
                     {segment.text}
-                  </button>
+                  </InlineLink>
                 );
               }
 
@@ -359,6 +417,7 @@ export default function UserMessage({
               );
             })}
           </ClampedBody>
+          {reaction && <ReactionBadge emoji={reaction} className={BADGE_CORNER} />}
         </div>
       )}
 

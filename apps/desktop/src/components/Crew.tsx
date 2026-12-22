@@ -4,13 +4,15 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import PermissionRequest from "@/components/chat/PermissionRequest";
 import QuestionRequest from "@/components/chat/QuestionRequest";
+import { SecretCard } from "@/components/chat/SecretRequest";
+import VaultUnlockCard from "@/components/chat/VaultUnlock";
 import type { PaneChat } from "@/components/SplitView";
 import type { PaneState } from "@/hooks/useSessions";
 import { RANK_CREW } from "@/lib/cardKeys";
 import type { CrewRow } from "@/lib/crew";
 import { truncate } from "@/lib/format";
 import { toolArgument } from "@/lib/tools";
-import { buildTranscript } from "@/lib/transcript";
+import { buildTranscript, secretCard } from "@/lib/transcript";
 import { cn } from "@/lib/utils";
 import type { AgentEvent } from "@/types/events";
 
@@ -128,7 +130,11 @@ function PendingCard({
   // `buildTranscript`'s own pairing rather than a walk of our own: it is what
   // matches a request to its decision, drops one the CLI took back, and knows
   // that a `questions_asked` rides the same channel.
-  const ask = useMemo(() => buildTranscript(events ?? [], true).pendingAsks[0], [events]);
+  const pending = useMemo(() => buildTranscript(events ?? [], true).pendingAsks, [events]);
+  // A locked vault's card lands after the card it blocks, which stays open:
+  // both draw, the unlock above, so the blocked form keeps what was typed.
+  const unlock = pending.find((a) => a.type === "vault_unlock_requested");
+  const ask = pending.find((a) => a.type !== "vault_unlock_requested") ?? unlock;
 
   // `announce` takes a drawn crew as the reader having seen the question, so a
   // card below the fold would hold the agent's turn with nobody told. `nearest`
@@ -155,8 +161,15 @@ function PendingCard({
   }
 
   return (
-    <div ref={cardRef} className="px-3 pb-3">
-      {ask.type === "questions_asked" ? (
+    <div ref={cardRef} className="flex flex-col gap-2 px-3 pb-3">
+      {unlock && unlock !== ask && unlock.type === "vault_unlock_requested" && (
+        <VaultUnlockCard sessionId={sessionId} names={unlock.names} autoFocus={false} />
+      )}
+      {ask.type === "vault_unlock_requested" ? (
+        <VaultUnlockCard sessionId={sessionId} names={ask.names} autoFocus={false} />
+      ) : ask.type === "secret_requested" ? (
+        <SecretCard sessionId={sessionId} asks={secretCard(pending, ask)} autoFocus={false} />
+      ) : ask.type === "questions_asked" ? (
         // `autoFocus` off: this card arrives in a column the reader was not
         // looking at, and taking the caret would put their next keystroke in
         // another session's form.

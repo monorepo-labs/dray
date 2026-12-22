@@ -144,11 +144,33 @@ pub async fn check_update(
         .version_comparator(move |running, release| {
             release.version > version_to_beat(running, pending.as_deref())
         })
+        // Windows only: the plugin runs the installer and exits inside
+        // `install`, so the save in `install` below is never reached there.
+        // The installer relaunches the app itself.
+        .on_before_exit({
+            let app = app.clone();
+            move || {
+                crate::crash::clean_exit();
+                if let Err(e) = app.save_window_state(StateFlags::all()) {
+                    eprintln!("[window state save err] {e}");
+                }
+            }
+        })
         .build()
         .map_err(|e| e.to_string())?;
 
-    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
-        return Ok(());
+    // On Windows, a manifest without this install's entry — an MSI install on
+    // beta, which ships NSIS alone, or a release whose Windows job failed — has
+    // nothing for it, which is no update rather than a failed check. Elsewhere
+    // a missing entry is a release gone wrong, and stays an error.
+    let update = match updater.check().await {
+        Ok(Some(update)) => update,
+        Ok(None) => return Ok(()),
+        Err(tauri_plugin_updater::Error::TargetsNotFound(targets)) if cfg!(windows) => {
+            eprintln!("[update] no entry for {targets:?}");
+            return Ok(());
+        }
+        Err(e) => return Err(e.to_string()),
     };
 
     let version = update.version.clone();
@@ -214,8 +236,9 @@ pub async fn check_update(
 /// Whether any session is mid-turn is the frontend's call: this is the point of
 /// no return, and the check belongs where the button is.
 ///
-/// Launching *before* quitting is what makes a failure reportable. It is also
-/// the whole of DRA-160: this used to end in `AppHandle::restart`, which off the
+/// The relaunch is set up *before* quitting, so a failure to start it is still
+/// reportable (on a Mac the launch itself waits for the exit; see [`relaunch`]).
+/// That is also the whole of DRA-160: this used to end in `AppHandle::restart`, which off the
 /// main thread only asks the event loop to exit and relaunches from inside
 /// Tauri's own `RunEvent::Exit` arm — *after* this app's handler has run, and
 /// that handler ends in `libc::_exit(0)` (see the run loop in `lib.rs`). So the
@@ -252,9 +275,20 @@ async fn install(app: AppHandle) -> Result<(), InstallError> {
         return Err(InstallError::install("no update has been downloaded"));
     };
 
-    update
-        .install(bytes)
-        .map_err(|e| InstallError::install(e.to_string()))?;
+    // Windows: the plugin runs the installer and exits inside `install`. NSIS
+    // stops a running `dray-app.exe` by name and msiexec does not, so the
+    // server child would hold the exe open: a reboot prompt, or the old binary
+    // back at relaunch. Stopped first, and started again if nothing ran.
+    #[cfg(windows)]
+    if let Err(e) = crate::launchd::stop().await {
+        eprintln!("[update] could not stop the server: {e:#}");
+    }
+    let installed = update.install(bytes);
+    #[cfg(windows)]
+    if installed.is_err() {
+        crate::launchd::resume();
+    }
+    installed.map_err(|e| InstallError::install(e.to_string()))?;
     // The plugin's own save runs on exit, after the new instance has already
     // read the file, so the relaunch would open at the previous quit's size.
     if let Err(e) = app.save_window_state(StateFlags::all()) {
@@ -265,45 +299,50 @@ async fn install(app: AppHandle) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Launches the bundle that was just installed, and answers whether the OS took
-/// it. Returns while the new instance is still coming up — the caller quits
-/// straight after, which is the same overlap `restart` had.
+/// Launches the bundle that was just installed. Off a Mac it starts now and
+/// overlaps this instance's quit, as `restart` did.
 ///
-/// `open` rather than spawning the executable: it goes through Launch Services,
-/// so the new instance is registered, and — the reason it is here — a refusal
-/// comes back as a non-zero status with a sentence on it rather than as a
-/// process that is already gone. `-n` is required, since this app is still
-/// running and `open` would otherwise just activate it.
+/// On a Mac it waits for this process to exit (#1772). `open` goes through
+/// Launch Services, so the new instance is registered, but while this one still
+/// runs it takes `-n`, and a second instance gets a Dock tile of its own that
+/// never folds back into the pinned one. Launched after the exit, it is the only
+/// instance and lands on the pinned tile. A detached `sh` waits, capped at 30s:
+/// past that `open` would at worst activate a hung old instance. The cost is
+/// that an `open` refusal now has nobody left to report to; only a failure to
+/// start the waiter is returned.
 ///
 /// Environment carries across regardless: `open(1)` states that opened
 /// applications inherit it "just as if you had launched the application
 /// directly through its full path". `argv` does not, absent `--args`, and
 /// nothing here reads any.
 ///
-/// Success only means Launch Services took the request. A new instance that
-/// starts and then dies looks the same from here, and telling them apart would
-/// want a handshake from the child.
-///
 /// Falling through to the executable covers a dev build, which is a bare Mach-O
 /// with no bundle around it, and Linux, where `current_binary` answers the
 /// AppImage the update was just written over rather than the binary inside the
 /// old one's mount.
 fn relaunch(app: &AppHandle) -> Result<(), String> {
+    // A `.deb` update renames the new binary over this one, and where Tauri
+    // first reads its path after that it fails on the deleted inode.
     let exe = tauri::process::current_binary(&app.env())
+        .or_else(|_| std::env::current_exe())
+        .map(live_path)
         .map_err(|e| format!("could not resolve this binary: {e}"))?;
 
     #[cfg(target_os = "macos")]
     if let Some(bundle) = bundle_of(&exe) {
-        let out = std::process::Command::new("open")
-            .arg("-n")
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        return std::process::Command::new("/bin/sh")
+            .args(["-c", RELAUNCH_AFTER_EXIT, "sh"])
+            .arg(std::process::id().to_string())
             .arg(bundle)
-            .output()
-            .map_err(|e| format!("could not run `open`: {e}"))?;
-
-        if !out.status.success() {
-            return Err(crate::git::stderr_or(&out, || format!("`open` refused {}", bundle.display())));
-        }
-        return Ok(());
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("could not start the relaunch: {e}"));
     }
 
     let mut command = std::process::Command::new(&exe);
@@ -325,6 +364,20 @@ fn relaunch(app: &AppHandle) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("could not launch {}: {e}", exe.display()))
+}
+
+/// `$1` is the pid to outlive, `$2` the bundle to open once it is gone.
+#[cfg(target_os = "macos")]
+const RELAUNCH_AFTER_EXIT: &str =
+    r#"for _ in $(seq 300); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done; exec /usr/bin/open "$2""#;
+
+/// The path an executable was started from, once a package update has renamed
+/// a new file over it: Linux then reports the old inode as `<path> (deleted)`.
+fn live_path(exe: std::path::PathBuf) -> std::path::PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(path) => path.into(),
+        None => exe,
+    }
 }
 
 /// The `.app` an executable sits in, or `None` for a bare binary.
@@ -351,6 +404,19 @@ fn version_to_beat(running: semver::Version, pending: Option<&str>) -> semver::V
 fn emit_status(app: &AppHandle, status: UpdateStatus) {
     if let Err(e) = app.emit("update_status", &status) {
         eprintln!("[update status emit err] {e}");
+    }
+}
+
+#[cfg(test)]
+mod live_path_tests {
+    use super::live_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn names_the_path_a_package_update_replaced() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(live_path(p("/usr/bin/dray-app (deleted)")), p("/usr/bin/dray-app"));
+        assert_eq!(live_path(p("/usr/bin/dray-app")), p("/usr/bin/dray-app"));
     }
 }
 
@@ -399,6 +465,28 @@ mod tests {
             let wire = serde_json::to_value(&error).expect("serializes");
             assert_eq!(wire["stage"], error.stage());
         }
+    }
+
+    /// The relaunch must not reach `open` while the old instance lives, or the
+    /// new one is a second instance with its own Dock tile (#1772). A missing
+    /// bundle makes `open` fail, so nothing is launched.
+    #[test]
+    fn the_relaunch_waits_for_the_old_instance_to_exit() {
+        use std::time::{Duration, Instant};
+        let mut old = std::process::Command::new("sleep").arg("1").spawn().unwrap();
+        let pid = old.id().to_string();
+        // Reaped as it exits, as launchd reaps the app; a zombie still answers `kill -0`.
+        std::thread::spawn(move || old.wait());
+        let started = Instant::now();
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", super::RELAUNCH_AFTER_EXIT, "sh", &pid, "/nonexistent/Dray.app"])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        let waited = started.elapsed();
+        assert!(!status.success(), "`open` ran on a missing bundle and succeeded");
+        assert!(waited >= Duration::from_millis(900), "opened after {waited:?}");
+        assert!(waited < Duration::from_secs(5), "kept waiting after the exit: {waited:?}");
     }
 
     #[test]

@@ -23,8 +23,10 @@ final class NewTask {
     }
     /// One of two same-named projects on a machine, by path; `nil` where the name is enough.
     var projectPath: String?
-    /// The machine picked for this project; `nil` takes the first that has it.
-    var pickedServer: UUID?
+    /// The machine picked; `nil` or one not connected takes the first holding the last project.
+    var pickedServer: UUID? = UserDefaults.standard.string(forKey: "new.server").flatMap(UUID.init(uuidString:)) {
+        didSet { UserDefaults.standard.set(pickedServer?.uuidString, forKey: "new.server") }
+    }
     var harness = UserDefaults.standard.string(forKey: "new.harness") ?? "claude_code" {
         didSet { UserDefaults.standard.set(harness, forKey: "new.harness") }
     }
@@ -37,6 +39,19 @@ final class NewTask {
     var worktree = UserDefaults.standard.bool(forKey: "new.worktree") {
         didSet { UserDefaults.standard.set(worktree, forKey: "new.worktree") }
     }
+    /// The branch a worktree starts on, held with the checkout it was picked in so it
+    /// never follows the reader to another project; `nil` is the default branch.
+    private var basePick: (place: String, branch: String)?
+    var worktreeBase: String? {
+        get { basePick?.place == place ? basePick?.branch : nil }
+        set { basePick = newValue.map { (place, $0) } }
+    }
+    /// The sandbox account each project's new tasks go to, by project name; none is the machine picked.
+    /// Saved as `Sandbox.pick`; one from before several accounts names a provider alone.
+    private var sandboxPicks = Prefs.map("sandboxes")
+    /// Where a sandbox placement is while Start waits on it.
+    private(set) var placing: Sandboxes.Step?
+    let sandboxes: Sandboxes
     private var modelPicks = Prefs.map("models")
     private var effortPicks = Prefs.map("efforts")
     private(set) var modelId = ""
@@ -48,12 +63,20 @@ final class NewTask {
     /// Machines whose agents could not be read; not cached, so the next load asks again.
     private var agentsFailed: Set<UUID> = []
     private(set) var sending = false
+    /// True while a send clones the project onto a machine without it.
+    private(set) var cloning = false
+    /// What each machine's `gh` last said about a repo, by `server|slug`: `ok`, `no_cli`,
+    /// `not_authenticated`, `no_access` or `unknown`. A sign-in there moves it unannounced, so it goes stale.
+    private var access: [String: (kind: String, at: Date)] = [:]
     /// Why the last start or save failed, said under the orb.
     var failure: String?
     /// The draft this text came from, removed once it starts or is saved again.
     var draftId: (server: UUID, id: String)?
 
-    init(store: Store) { self.store = store }
+    init(store: Store) {
+        self.store = store
+        sandboxes = Sandboxes(store: store)
+    }
 
     var text: String {
         get { store.drafts[.newSession] ?? "" }
@@ -63,48 +86,114 @@ final class NewTask {
 
     var connected: [Server] { store.live.filter { store.serverState[$0.id] == .connected } }
 
-    /// Every project name a connected machine holds, newest pick first.
+    /// The server comes first and the project is picked from what it holds, so a
+    /// machine with nothing attached yet is still a place to start: it attaches one.
+    var server: UUID? {
+        // A bot's folder is on its own machine: down, there is nowhere to send, never another machine.
+        if let bot { return connected.contains { $0.id == bot.server } ? bot.server : nil }
+        return connected.first { $0.id == pickedServer }?.id
+            ?? connected.first { s in (store.projects[s.id] ?? []).contains { $0.name == projectName } }?.id
+            ?? connected.first?.id
+    }
+    /// The picked server's projects by name, newest pick first.
     var projectNames: [String] {
         var seen = Set<String>()
-        return connected.flatMap { store.projects[$0.id] ?? [] }
-            .sorted { $0.lastSelected > $1.lastSelected }
-            .map(\.name).filter { seen.insert($0).inserted }
+        return held.sorted { $0.lastSelected > $1.lastSelected }.map(\.name).filter { seen.insert($0).inserted }
     }
-    /// The picked project, else the one picked last anywhere.
-    var project: String? { projectName.flatMap { projectNames.contains($0) ? $0 : nil } ?? projectNames.first }
-    /// The machines holding the picked project.
-    var machines: [Server] { connected.filter { s in (store.projects[s.id] ?? []).contains { $0.name == project } } }
-    /// With no project yet, the machine picked to attach one on.
-    var server: UUID? {
-        machines.first { $0.id == pickedServer }?.id ?? machines.first?.id
-            ?? connected.first { $0.id == pickedServer }?.id ?? connected.first?.id
-    }
-    var cwd: String? {
-        guard let server, let held = store.projects[server]?.filter({ $0.name == project }) else { return nil }
-        return held.first { $0.path == projectPath }?.path ?? held.first?.path
+    private var held: [Project] { server.flatMap { store.projects[$0] } ?? [] }
+    /// The picked project where this server has it or can clone it, else the one picked last here.
+    var project: String? {
+        bot?.bot.name ?? (attachRemote != nil ? projectName : nil)
+            ?? projectName.flatMap { projectNames.contains($0) ? $0 : nil } ?? projectNames.first
     }
 
-    /// The project menu: a name per repo, split by folder where one machine holds two of that name.
+    /// The picked project's `github.com/owner/name` where the picked machine lacks it:
+    /// a send clones it there first, the desktop's attach pick (#2251).
+    var attachRemote: String? {
+        guard bot == nil, let server, let projectName, !projectNames.contains(projectName), own(server) else { return nil }
+        return githubRemote(projectName)
+    }
+    var attachSlug: String? { Sandbox.slug(attachRemote) }
+    /// The stand-in path a draft saved on an attach pick carries; the server clones it on start.
+    private var attachPath: String? { attachRemote.map { "/:attach/" + $0 } }
+
+    /// Whether `server` would take the shown project as an attach pick, for the machine menu.
+    func lacksProject(_ server: UUID) -> Bool {
+        guard bot == nil, let name = project, own(server), githubRemote(name) != nil else { return false }
+        return !(store.projects[server] ?? []).contains { $0.name == name }
+    }
+
+    /// A machine paired here, not one reached through another server, as the desktop lists them.
+    private func own(_ server: UUID) -> Bool { connected.contains { $0.id == server && $0.via == nil } }
+
+    /// The GitHub remote of the project named `name`, read off any machine holding it.
+    private func githubRemote(_ name: String) -> String? {
+        store.live.lazy.compactMap { s in
+            (self.store.projects[s.id] ?? []).first { $0.name == name && Sandbox.slug($0.remote) != nil }?.remote
+        }.first
+    }
+    var cwd: String? {
+        if let bot { return bot.bot.path }
+        let named = held.filter { $0.name == project }
+        return named.first { $0.path == projectPath }?.path ?? named.first?.path
+    }
+    /// The checkout the picks speak for.
+    var place: String { "\(server?.uuidString ?? "")|\(cwd ?? "")" }
+
+    /// The picked project's GitHub repo: a sandbox clones it, so a project with none gets no sandbox.
+    var slug: String? { bot != nil ? nil : Sandbox.slug(held.first { $0.path == cwd }?.remote) ?? attachSlug }
+    /// Accounts a task here could start on: a GitHub project, and a key on some paired server.
+    var sandboxChoices: [KeyAt] { slug == nil ? [] : sandboxes.connected }
+    /// The account this project's next task starts on, or nil for the picked machine.
+    var sandbox: KeyAt? { project.flatMap { sandboxPicks[$0] }.flatMap { Sandbox.picked($0, in: sandboxChoices) } }
+
+    func pickSandbox(_ at: KeyAt?) {
+        guard let project else { return }
+        sandboxPicks[project] = at.map(Sandbox.pick)
+        Prefs.set(sandboxPicks, "sandboxes")
+    }
+
+    /// The project menu: a name per repo, split by folder where the server holds two of that name.
     var projectChoices: [ProjectChoice] {
-        projectNames.flatMap { name -> [ProjectChoice] in
-            let held = connected.flatMap { s in (store.projects[s.id] ?? []).filter { $0.name == name }.map { (s.id, $0.path) } }
-            let clash = Dictionary(grouping: held, by: \.0).values.contains { $0.count > 1 }
-            return clash ? held.map { ProjectChoice(name: name, path: $0.1, server: $0.0) } : [ProjectChoice(name: name, path: nil, server: nil)]
+        (attachRemote != nil ? projectName.map { [ProjectChoice(name: $0, path: nil)] } ?? [] : []) + projectNames.flatMap { name -> [ProjectChoice] in
+            let paths = held.filter { $0.name == name }.map(\.path)
+            return paths.count > 1 ? paths.map { ProjectChoice(name: name, path: $0) } : [ProjectChoice(name: name, path: nil)]
         }
     }
     var projectChoice: ProjectChoice? {
         projectChoices.first { $0.name == project && $0.path == cwd } ?? projectChoices.first { $0.name == project && $0.path == nil }
     }
 
+    /// A new server keeps the project by name where it has one, as the old pick did across machines.
+    /// A bot with no chat yet: the send goes to its folder, which is what starts
+    /// the chat, the desktop's empty composer aimed at a bot. Any other pick leaves it.
+    var bot: (server: UUID, bot: Bot)?
+
+    func aim(at bot: Bot, on server: UUID) {
+        self.bot = (server, bot)
+    }
+
+    func pick(server: UUID?) {
+        // A machine the menu marked as lacking the shown project takes that project, even one
+        // only shown as the old machine's first; any other switch keeps the reader's own pick.
+        if let server, lacksProject(server), let shown = project { projectName = shown }
+        bot = nil
+        pickedServer = server
+        projectPath = nil
+    }
+
     func pick(_ choice: ProjectChoice?) {
         guard let choice else { return }
+        // The menu lists the bot's machine's projects, so leaving the bot stays on that machine.
+        if let bot { pickedServer = bot.server }
+        bot = nil
         projectName = choice.name
         projectPath = choice.path
-        pickedServer = choice.server
     }
 
     /// Opens a saved draft with the picks it was saved on, so starting it or saving it again keeps them.
     func open(_ draft: DraftItem, on server: UUID) {
+        bot = nil
         text = draft.prompt
         draftId = (server, draft.id)
         if let name = draft.project { projectName = name }
@@ -118,6 +207,8 @@ final class NewTask {
         if let p = draft.permissionMode { stance = p }
         if let f = draft.fast { fast = f }
         if let w = draft.useWorktree { worktree = w }
+        // Held with the draft's own folder, not whatever `cwd` resolves to before the server's projects land.
+        basePick = draft.base.map { ("\(server.uuidString)|\(draft.projectPath ?? cwd ?? "")", $0) }
     }
 
     private var modelsKey: String { "\(server?.uuidString ?? "")|\(harness)" }
@@ -130,8 +221,43 @@ final class NewTask {
 
     var ready: Bool {
         // An unread availability lets Start stand: `send_msg` refuses a missing agent itself, in words.
-        !sending && hasText && cwd != nil && (agent?.available == true || server.map(agentsFailed.contains) == true)
+        !sending && hasText && (cwd != nil || attachRemote != nil) && !attachBlocked && (agent?.available == true || server.map(agentsFailed.contains) == true)
             && (models[modelsKey] != nil || modelsFailed.contains(modelsKey))
+    }
+
+    // MARK: Repo access
+
+    /// Whether an answer means a clone there can't work. `unknown`, or a server too old to ask, sends and lets the clone say why.
+    static func blocks(_ kind: String?) -> Bool { ["no_cli", "not_authenticated", "no_access"].contains(kind ?? "") }
+
+    /// What the picked machine's `gh` last said about the attach pick's repo; nil until asked.
+    var attachAccess: String? {
+        guard let server, let slug = attachSlug else { return nil }
+        return access[accessKey(server, slug)]?.kind
+    }
+    /// A sandbox clones on a machine of its own, so only the picked machine's own clone is held.
+    var attachBlocked: Bool { sandbox == nil && Self.blocks(attachAccess) }
+
+    private func accessKey(_ server: UUID, _ slug: String) -> String { "\(server.uuidString)|\(slug.lowercased())" }
+
+    /// Asks `server` whether its `gh` reaches `slug`: one `gh api` there, about 300ms, kept 30s.
+    @discardableResult
+    func checkAccess(_ server: UUID, _ slug: String, force: Bool = false) async -> String {
+        let key = accessKey(server, slug)
+        if !force, let held = access[key], Date().timeIntervalSince(held.at) < 30 { return held.kind }
+        let kind = (try? await store.call(server, "github_repo_access", ["slug": .string(slug)], as: RepoAccess.self))?.kind ?? "unknown"
+        access[key] = (kind, Date())
+        return kind
+    }
+
+    /// Asked ahead for every machine the shown project isn't on, so a pick has its answer at once.
+    func checkAhead() async {
+        guard let name = project, let slug = Sandbox.slug(githubRemote(name)) else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for s in connected where lacksProject(s.id) {
+                group.addTask { await self.checkAccess(s.id, slug) }
+            }
+        }
     }
 
     func pickModel(_ id: String) {
@@ -176,19 +302,71 @@ final class NewTask {
         }
         // At once on the list landing: the old agent's model must never go out under the new agent's name.
         if key == modelsKey { modelId = Picks.usableModel(list, modelPicks[harness] ?? Picks.defaultModel[harness] ?? "", harness) }
+        await sandboxes.readUnread()
+    }
+
+    /// A task with `prompt` in `cwd` on `server`, on the dock's agent and stance, the desktop's
+    /// `startBaseFix`. Its model and effort only where the dock points at that server; the dock's own words stay.
+    func start(on server: UUID, cwd: String, prompt: String) async throws -> SessionKey {
+        let same = server == self.server
+        let id = UUID().uuidString.lowercased()
+        let outcome: SendOutcome = try await store.call(server, "send_msg", [
+            "sessionId": .string(id),
+            "prompt": .string(prompt),
+            "attachmentPaths": [],
+            "harness": .string(harness),
+            "model": JSON(same && !modelId.isEmpty ? modelId : nil),
+            "effort": JSON(same ? effort : nil),
+            "permissionMode": .string(Picks.stanceFor(harness, stance)),
+            "fast": false,
+            "cwd": .string(cwd),
+            "branch": nil,
+            "useWorktree": .bool(worktree),
+            "worktreeName": nil,
+            "baseRef": nil,
+            "isNewSession": true,
+            "device": .string(sendingDevice),
+            "sentAt": sentAt(),
+        ])
+        if let item = outcome.snapshot { store.created(server, item) }
+        return SessionKey(server: server, id: id)
+    }
+
+    /// The desktop's `carryAgent`: an added agent goes onto the task's fresh machine, whose server checks it is the same one.
+    private func carryAgent(_ harness: String, from: UUID, to: UUID) async throws {
+        guard harness.hasPrefix("acp:"), from != to else { return }
+        let id = String(harness.dropFirst(4))
+        let list: [JSON] = try await store.call(from, "acp_agents")
+        guard let agent = list.first(where: { $0["id"]?.string == id }) else { return }
+        _ = try await store.call(to, "acp_agent_adopt", ["agent": agent], as: JSON.self)
     }
 
     /// The argument set `useSessions.ts` sends for a new session, with the
     /// stance and fast mode narrowed to what this agent and model honour.
     func start() async -> SessionKey? {
-        guard let server, let cwd, ready else { return nil }
+        // An attach pick has no folder yet: its clone below names it.
+        guard var server, ready, var cwd = cwd ?? attachRemote else { return nil }
         sending = true
         failure = nil
         defer { sending = false }
         let opened = draftId
         let id = UUID().uuidString.lowercased()
         let sent = text
+        let base = basePick
+        let sandbox = sandbox, slug = slug
+        let attach = sandbox == nil ? attachSlug : nil
         do {
+            // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
+            if let sandbox, let slug {
+                let origin = server
+                defer { placing = nil }
+                (server, cwd) = try await sandboxes.place(sandbox, slug) { placing = $0 }
+                try await carryAgent(harness, from: origin, to: server)
+            } else if let attach {
+                cwd = try await clone(attach, on: server)
+            }
+            // A sandbox task always gets a worktree, as on the desktop.
+            let worktree = (worktree || sandbox != nil) && bot == nil
             let outcome: SendOutcome = try await store.call(server, "send_msg", [
                 "sessionId": .string(id),
                 "prompt": .string(sent),
@@ -202,10 +380,16 @@ final class NewTask {
                 "branch": nil,
                 "useWorktree": .bool(worktree),
                 "worktreeName": nil,
-                "baseRef": nil,
+                // The server resolves it as `dray session new --base` does.
+                "baseRef": JSON(worktree && sandbox == nil ? worktreeBase : nil),
                 "isNewSession": true,
+                "device": .string(sendingDevice),
+                "sentAt": sentAt(),
             ])
             if let item = outcome.snapshot { store.created(server, item) }
+            bot = nil
+            // Only the pick this start used: another may have been made while it was out.
+            if basePick?.place == base?.place && basePick?.branch == base?.branch { basePick = nil }
             await dropDraft(opened)
             // Words added while the start was out were never sent, so they stay.
             if text == sent { text = "" }
@@ -218,10 +402,28 @@ final class NewTask {
         }
     }
 
+    /// The desktop's send on an attach pick: `server` clones the repo through its own `gh` and
+    /// attaches it, and the task runs in the clone.
+    private func clone(_ slug: String, on server: UUID) async throws -> String {
+        cloning = true
+        defer { cloning = false }
+        if Self.blocks(await checkAccess(server, slug)) {
+            throw DrayError("\(store.name(of: server))'s GitHub can't reach \(slug).")
+        }
+        // A clone runs as long as the repository is big, as Attach's does.
+        let list: [Project] = try await store.call(server, "clone_github_repo", ["slug": .string(slug)], timeout: .seconds(1800))
+        store.attached(server, list)
+        guard let made = list.first(where: { Sandbox.slug($0.remote).map { Sandbox.same($0, slug) } == true }) else {
+            throw DrayError("\(slug) was cloned on \(store.name(of: server)) but is not listed there.")
+        }
+        if server == self.server { projectPath = made.path }
+        return made.path
+    }
+
     /// Saves the text as a draft in Dray's sidebar, on these picks, and clears it.
     func saveDraft() async -> Bool {
         guard !sending else { return false }
-        guard let server, let cwd, hasText else {
+        guard let server, let cwd = cwd ?? attachPath, hasText else {
             failure = "Pick a project first."
             return false
         }
@@ -240,6 +442,7 @@ final class NewTask {
             "permissionMode": .string(Picks.stanceFor(harness, stance)),
             "fast": .bool(fast && Picks.offersFast(harness, model)),
             "useWorktree": .bool(worktree),
+            "base": JSON(worktree ? worktreeBase : nil),
         ]
         do {
             let _: JSON = try await store.call(server, "create_draft", ["draft": .object(draft)])
@@ -269,12 +472,16 @@ final class NewTask {
     }
 }
 
+/// `github_repo_access`'s answer: its kind is all the line needs.
+struct RepoAccess: Decodable {
+    let kind: String
+}
+
 /// One entry in the dock's project menu.
 struct ProjectChoice: Hashable {
     let name: String
-    /// Set only where a machine holds two projects of this name.
+    /// Set only where the server holds two projects of this name.
     let path: String?
-    let server: UUID?
 
     var label: String { path.map { "\(name) — \((($0 as NSString).deletingLastPathComponent as NSString).lastPathComponent)" } ?? name }
 }
@@ -450,6 +657,137 @@ struct AttachProjectView: View {
             dismiss()
         } catch {
             failure = error.localizedDescription
+        }
+    }
+}
+
+// MARK: Attach on send
+
+/// Why the picked machine can't clone the project, with what fixes it there: the desktop's `AttachLine`.
+struct AttachBlockedLine: View {
+    @Environment(Store.self) private var store
+    let task: NewTask
+    @State private var signingIn = false
+    @State private var installing = false
+    @State private var installFailed = false
+
+    var body: some View {
+        if let server = task.server, let slug = task.attachSlug, task.attachBlocked {
+            let machine = store.name(of: server)
+            let noCli = task.attachAccess == "no_cli"
+            HStack(spacing: Theme.Space.s) {
+                Text(installFailed ? "Couldn't install GitHub CLI on \(machine)"
+                     : noCli ? "\(machine) has no GitHub CLI"
+                     : task.attachAccess == "not_authenticated" ? "GitHub isn't signed in on \(machine)"
+                     : "\(machine)'s GitHub can't reach \(slug)")
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+                Button(noCli ? (installing ? "Installing…" : "Install GitHub CLI") : "Sign in to GitHub") {
+                    if noCli { Task { await install(server, slug) } } else { signingIn = true }
+                }
+                .foregroundStyle(Theme.text)
+                .disabled(installing)
+                .fixedSize()
+            }
+            .font(Theme.Font.footnote)
+            .sheet(isPresented: $signingIn, onDismiss: { Task { await task.checkAccess(server, slug, force: true) } }) {
+                GitHubSignInSheet(server: server)
+            }
+        }
+    }
+
+    private func install(_ server: UUID, _ slug: String) async {
+        installing = true
+        installFailed = false
+        installFailed = !((try? await store.call(server, "install_gh", as: Bool.self, timeout: .seconds(600))) ?? false)
+        installing = false
+        await task.checkAccess(server, slug, force: true)
+    }
+}
+
+/// `gh`'s device sign-in run on `server`, the desktop's `AgentSignIn` for gh: its page, its code, then a wait.
+struct GitHubSignInSheet: View {
+    let server: UUID
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var start: LoginStart?
+    @State private var error: String?
+    @State private var done = false
+    @State private var copied = false
+    @State private var attempt = 0
+
+    struct LoginStart: Decodable {
+        let url: String
+        let code: String?
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Theme.Space.l) {
+                if let start, let url = URL(string: start.url) {
+                    Button { openURL(url) } label: {
+                        HStack(spacing: Theme.Space.s) { Text("Open sign-in page"); Image(systemName: "arrow.up.right") }
+                    }
+                    .buttonStyle(CapsuleButtonStyle())
+                    if let code = start.code {
+                        RowGroup(radius: Theme.Radius.group) {
+                            HStack {
+                                Text(code).font(Theme.Font.headline).tracking(2).frame(maxWidth: .infinity)
+                                Button {
+                                    UIPasteboard.general.string = code
+                                    copied = true
+                                    Haptic.tap()
+                                } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
+                                    .buttonStyle(IconButtonStyle())
+                                    .accessibilityLabel("Copy code")
+                            }
+                            .padding(.leading, Theme.Space.l)
+                            .padding(.trailing, Theme.Space.s)
+                            .frame(minHeight: 52)
+                        }
+                    }
+                    StepLine(state: done ? "done" : "running", label: done ? "Signed in" : "Waiting for GitHub", dim: !done)
+                } else if error == nil {
+                    StepLine(state: "running", label: "Starting sign-in")
+                }
+                if let error {
+                    ErrorLine(error)
+                    Button("Try again") { attempt += 1 }.buttonStyle(CapsuleButtonStyle())
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .background(Theme.card.ignoresSafeArea())
+            .navigationTitle("GitHub on \(store.name(of: server))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        }
+        .presentationDetents([.medium])
+        .task(id: attempt) { await run() }
+        // A sign-in left open keeps gh waiting on that machine.
+        .onDisappear { if !done { Task { _ = try? await store.call(server, "agent_login_cancel", as: JSON.self) } } }
+    }
+
+    private func run() async {
+        start = nil
+        error = nil
+        copied = false
+        do {
+            start = try await store.call(server, "agent_login_start", ["agent": "gh"])
+            // Each wait answers within 20s: true once the code is entered, false while it still waits.
+            while !Task.isCancelled {
+                if try await store.call(server, "agent_login_wait", as: Bool.self) {
+                    done = true
+                    Haptic.success()
+                    try? await Task.sleep(for: .milliseconds(600))
+                    dismiss()
+                    return
+                }
+            }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }

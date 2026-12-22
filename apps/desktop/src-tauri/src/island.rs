@@ -1,10 +1,12 @@
-//! Dray Island on Linux: `apps/island-linux`'s binary, run as this app's
-//! child (#833). Unlike the Mac's, it does not outlive the app: it holds the
-//! read end of a pipe on its stdin and quits at EOF, which the kernel delivers
-//! however the app goes — quit, crash or kill — with nothing to clean up.
+//! Dray Island on Linux and Windows: `apps/island-linux`'s binary, run as
+//! this app's child (#833). Unlike the Mac's, it does not outlive the app: it
+//! holds the read end of a pipe on its stdin and quits at EOF, which the
+//! kernel delivers however the app goes — quit, crash or kill — with nothing
+//! to clean up.
 //!
-//! The key rides `island.json` under the XDG config dir, the Mac's `defaults`
-//! domain's stand-in, which the island reads at every tap.
+//! The key rides `island.json` under the XDG config dir (`~/.config` on
+//! Windows too), the Mac's `defaults` domain's stand-in, which the island
+//! reads at every tap.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -51,15 +53,21 @@ pub async fn configure(key: &str) -> Result<(), String> {
         .stdout(log.try_clone().map_err(|err| err.to_string())?)
         .stderr(log);
     // Off the AppImage's mount and its library paths, as the server is.
-    if let Some(dir) = crate::serve::appimage_safe_cwd() {
-        command.current_dir(dir);
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(dir) = crate::serve::appimage_safe_cwd() {
+            command.current_dir(dir);
+        }
+        for (key, value) in crate::serve::appimage_env_undo() {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
     }
-    for (key, value) in crate::serve::appimage_env_undo() {
-        match value {
-            Some(value) => command.env(key, value),
-            None => command.env_remove(key),
-        };
-    }
+    // A dev island is a console binary, which would open a window of its own.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, crate::platform::CREATE_NO_WINDOW);
     let child = command.spawn().map_err(|err| format!("could not start Dray Island: {err}"))?;
     *island = Some(child);
     Ok(())
@@ -84,7 +92,8 @@ pub fn running() -> bool {
 /// build, the island crate's own target dir, since `tauri dev` builds the
 /// app alone.
 fn binary() -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok()?.parent()?.join("dray-island");
+    let name = format!("dray-island{}", std::env::consts::EXE_SUFFIX);
+    let beside = std::env::current_exe().ok()?.parent()?.join(&name);
     if beside.exists() {
         return Some(beside);
     }
@@ -92,7 +101,7 @@ fn binary() -> Option<PathBuf> {
         return None;
     }
     let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../island-linux/target");
-    ["release", "debug"].into_iter().map(|profile| crate_dir.join(profile).join("dray-island")).find(|p| p.exists())
+    ["release", "debug"].into_iter().map(|profile| crate_dir.join(profile).join(&name)).find(|p| p.exists())
 }
 
 fn prefs_path() -> Option<PathBuf> {
@@ -145,8 +154,21 @@ fn settings_view(file: &serde_json::Map<String, serde_json::Value>) -> std::coll
     if let Some(m) = field("mode") {
         out.insert("island.mode".into(), m);
     }
+    for (name, setting) in LABS {
+        if let Some(v) = field(name) {
+            out.insert(setting.into(), v);
+        }
+    }
     out
 }
+
+/// Labs' picks, as `island.json` names them and as Settings does.
+const LABS: [(&str, &str); 4] = [
+    ("hold", "island.hold"),
+    ("voice", "island.voice"),
+    ("bubbles", "island.bubbles"),
+    ("phononVoice", "island.phononVoice"),
+];
 
 /// Writes a Settings pick the Linux island reads, and has a running one show
 /// it, as the Mac's does: placement and layout are only judged on screen.
@@ -155,7 +177,8 @@ pub fn set_pref(name: &str, value: &str) -> Result<(), String> {
         return Err(format!("not an island setting here: {name} = {value}"));
     };
     write_field(field, value).map_err(|err| format!("could not save the island setting: {err}"))?;
-    send("prefs");
+    // Placement and layout are only judged on screen, so those show the panel; Labs' switches show nothing.
+    send(if LABS.iter().any(|(f, _)| *f == field) { "labs" } else { "prefs" });
     Ok(())
 }
 
@@ -166,13 +189,24 @@ fn file_field<'a>(name: &str, value: &'a str) -> Option<(&'static str, &'a str)>
         ("island.placement", "notch") => Some(("placement", "top")),
         ("island.placement", "bottom") => Some(("placement", "bottom")),
         ("island.mode", "expanded" | "compact") => Some(("mode", value)),
-        _ => None,
+        (name, _) => LABS.iter().find(|(_, setting)| *setting == name).map(|(field, _)| (*field, value)),
     }
 }
 
-/// A finished session, for the island's done pill.
-pub fn done(session_id: &str) -> Result<(), String> {
-    if send(&format!("done {session_id}")) { Ok(()) } else { Err("Dray Island isn't running".into()) }
+/// A finished session for the island's done pill, or with `note` a bot's
+/// waiting notice and `rows` its card's rows. A notice is one JSON line under
+/// its own verb, since its text has spaces, and an island that does not know
+/// the verb skips the line rather than reading it as an id.
+pub fn done(session_id: &str, note: Option<String>, rows: Option<serde_json::Value>) -> Result<(), String> {
+    if send(&done_line(session_id, note, rows)) { Ok(()) } else { Err("Dray Island isn't running".into()) }
+}
+
+fn done_line(session_id: &str, note: Option<String>, rows: Option<serde_json::Value>) -> String {
+    match note {
+        None => format!("done {session_id}"),
+        // `json!`'s text escapes newlines, so the notice stays one line.
+        Some(note) => format!("waiting {}", serde_json::json!({ "id": session_id, "note": note, "rows": rows.unwrap_or_else(|| serde_json::json!([])) })),
+    }
 }
 
 /// One line down the pipe the island holds as its stdin, which it reads
@@ -186,19 +220,34 @@ fn send(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_field, settings_view};
+    use super::{done_line, file_field, settings_view};
+
+    #[test]
+    fn a_waiting_notice_is_one_json_line() {
+        assert_eq!(done_line("abc", None, None), "done abc");
+        let rows = serde_json::json!([{ "id": "t1", "title": "Two\nlines" }]);
+        let line = done_line("abc", Some("2 tasks waiting on you".into()), Some(rows.clone()));
+        assert!(!line.contains('\n'));
+        let (verb, json) = line.split_once(' ').unwrap();
+        assert_eq!(verb, "waiting");
+        let back: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(back, serde_json::json!({ "id": "abc", "note": "2 tasks waiting on you", "rows": rows }));
+    }
 
     #[test]
     fn settings_names_map_onto_the_islands_file_and_back() {
         assert_eq!(file_field("island.placement", "notch"), Some(("placement", "top")));
         assert_eq!(file_field("island.mode", "compact"), Some(("mode", "compact")));
+        assert_eq!(file_field("island.voice", "on"), Some(("voice", "on")));
+        assert_eq!(file_field("island.phononVoice", "elodie-rose"), Some(("phononVoice", "elodie-rose")));
         // The Mac's alone: the Linux island has no such pick.
         assert_eq!(file_field("island.tap", "double"), None);
         assert_eq!(file_field("island.transcript", "hidden"), None);
-        let file = serde_json::json!({ "placement": "top", "mode": "compact", "key": "option" });
+        let file = serde_json::json!({ "placement": "top", "mode": "compact", "key": "option", "bubbles": "on" });
         let view = settings_view(file.as_object().unwrap());
         assert_eq!(view.get("island.placement").map(String::as_str), Some("notch"));
         assert_eq!(view.get("island.mode").map(String::as_str), Some("compact"));
-        assert_eq!(view.len(), 2);
+        assert_eq!(view.get("island.bubbles").map(String::as_str), Some("on"));
+        assert_eq!(view.len(), 3);
     }
 }

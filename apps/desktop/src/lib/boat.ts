@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { writeDraft, readDraft } from "@/hooks/useDraft";
 import { channel } from "@/lib/channel";
-import { remoteServers } from "@/lib/servers";
+import { cloudServer, remoteServers, serverConnected } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type { ServerInfo } from "@/types/events";
 
@@ -17,6 +17,30 @@ export const boatAsleepById = (id: ServerId): boolean =>
 /// Resumes it, and answers once its server is up. Shared by every caller, so
 /// Resume pressed during a send runs one `boat resume`.
 export const resumeBoat = (id: ServerId): Promise<void> => invoke("resume_boat", { id }, LOCAL);
+
+/// Resumes it for the reader to look at, then tells its server so: woken with
+/// nothing running, a cloud machine's idle time would still count from before
+/// it slept and the control plane would pause it at its next heartbeat. A
+/// server from before `note_woken` refuses it, which changes nothing.
+/// `brief` asks for five minutes up rather than the plane's usual ten, unless
+/// something happens there meanwhile.
+export async function resumeToLook(id: ServerId, brief = false): Promise<void> {
+  await resumeBoat(id);
+  await invoke("note_woken", { brief }, id).catch(() => {});
+}
+
+/// Asleep as a send reads it: a sandbox stopped or on its way back, or a cloud
+/// machine with no connection, since the listing that would say stopped can
+/// be 30s behind.
+export const asleepById = (id: ServerId): boolean => boatAsleepById(id) || (cloudServer(id) && !serverConnected(id));
+
+/// Wakes `id` where it is asleep and answers once its server is up, so an
+/// action on it can simply wait on this. Answers whether it had to.
+export async function wakeIfAsleep(id: ServerId): Promise<boolean> {
+  if (!asleepById(id)) return false;
+  await resumeBoat(id);
+  return true;
+}
 
 /// `boat extend`: `minutes` from now, and every later resume's length. It
 /// sets the time left, never adds to it.
@@ -71,26 +95,39 @@ export function useBoatPrefs(): Prefs {
 }
 
 const HELD = "ade.boatHeld";
-type Held = { id: string; key: string | null; message: string };
+export type Held = { id: string; key: string | null; message: string };
+let held = readLocalStorage<Held[]>(HELD, []);
+const heldChanged = channel<void>();
+
+function setHeld(next: Held[]) {
+  held = next;
+  writeLocalStorage(HELD, next);
+  heldChanged.emit();
+}
 
 /// Keeps a prompt on disk while its sandbox wakes, which takes minutes: the send
 /// is in memory until then, and a quit would lose it. Answers what lets it go.
 export function holdThroughResume(key: string | null, message: string): () => void {
   const id = crypto.randomUUID();
-  writeLocalStorage<Held[]>(HELD, [...readLocalStorage<Held[]>(HELD, []), { id, key, message }]);
-  return () => writeLocalStorage<Held[]>(HELD, readLocalStorage<Held[]>(HELD, []).filter((h) => h.id !== id));
+  setHeld([...held, { id, key, message }]);
+  return () => setHeld(held.filter((h) => h.id !== id));
+}
+
+/// What `holdThroughResume` holds, for drawing while the transcript it goes
+/// to cannot load.
+export function useHeldThroughResume(): Held[] {
+  return useSyncExternalStore(heldChanged.subscribe, () => held);
 }
 
 /// Puts back what a quit interrupted, as text in its composer. Never sent on its
 /// own: nothing says how long ago that was, or whether it reached the server.
 export function restoreHeld() {
-  const held = readLocalStorage<Held[]>(HELD, []);
   if (!held.length) return;
   for (const { key, message } of held) {
     const there = readDraft(key);
     writeDraft(key, there ? `${there}\n\n${message}` : message);
   }
-  writeLocalStorage<Held[]>(HELD, []);
+  setHeld([]);
 }
 
 /// "03:12" left before `stopsAt`, counted from `now`.

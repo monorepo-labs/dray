@@ -149,7 +149,7 @@ const serverInfo = (over: Partial<ServerInfo> & Pick<ServerInfo, "id" | "name">)
   release: null,
   beta: false,
   latest: null,
-  app: false, restarting: false, boat: null, cloud: false,
+  app: false, transcription: false, restarting: false, terminalTabs: true, boat: null, cloud: false, cloudBot: false, via: null, viaMachine: null, kind: "linux",
   ...over,
 });
 
@@ -213,6 +213,7 @@ const account = (label: string, state: Account["state"], authType: string | null
   authType,
   canSignOut: state === "logged_in",
   canChangeMethod: true,
+  signsInElsewhere: false,
 });
 // `providers_of` in accounts.rs, cut down: fx's three, and a few of pi's.
 const PROVIDERS: Partial<Record<Harness, ProviderChoice[]>> = {
@@ -312,7 +313,7 @@ const option = (id: string, label: string, command: string | null, hint: string 
   hint,
 });
 /// `auth_options` in accounts.rs, with pi offering both ways on every provider.
-function authOptions(harness: Harness, provider: string | null): AuthOption[] {
+function authOptions(harness: Harness, provider: string | null, server: string): AuthOption[] {
   switch (harness) {
     case "claude_code":
       return [
@@ -321,7 +322,7 @@ function authOptions(harness: Harness, provider: string | null): AuthOption[] {
       ];
     case "codex":
       return [
-        option("chatgpt", "ChatGPT subscription", "codex login"),
+        option("chatgpt", "ChatGPT subscription", server === "local" ? "codex login" : "codex login --device-auth"),
         option("api_key", "OpenAI API key", null, "Billed per token. Replaces the ChatGPT sign-in until you sign in again."),
       ];
     case "pi":
@@ -360,10 +361,11 @@ async function core(cmd: string, a: Record<string, unknown>, server: string): Pr
           docsUrl: acc.installed ? null : "https://example.com/docs",
           loginCommand: "",
           loginHint: null,
+          acp: null,
         }),
       );
     case "agent_auth_options":
-      return authOptions(a.harness as Harness, (a.provider as string) ?? null);
+      return authOptions(a.harness as Harness, (a.provider as string) ?? null, server);
     case "add_agent_account":
       await pause(STEP);
       if (takeFail()) throw "That key was refused.";
@@ -673,7 +675,7 @@ const GROUPS: { title: string; scenarios: Scenario[] }[] = [
         drive: async (d) => {
           await d.click("Add server");
           await d.click("Use an address and token instead");
-          await d.type('input[placeholder="wss://…opentunnel.xyz"]', "100.64.0.12:7317");
+          await d.type('input[placeholder="wss://…relay.drayhq.com"]', "100.64.0.12:7317");
           await d.type('input[type="password"]', "4f1c9a7e2b6d0c3f8a5e1d7b9c2a4f6e");
           await d.type('input[placeholder="vps"]', "studio");
         },
@@ -944,6 +946,7 @@ function Demo() {
             projects={[]}
             spaces={[]}
             onSetProjectSpace={() => {}}
+            onSetProjectRunsOn={() => {}}
             onRemoveProject={() => {}}
             onCreateSpace={() => {}}
             onRenameSpace={() => {}}
@@ -963,6 +966,7 @@ function Demo() {
             updateChannel="stable"
             onUpdateChannelChange={() => {}}
             cwd={picked.scenario.cwd ?? "/Users/you/code/dray"}
+            onOpenChat={() => {}}
           />
           {picked.scenario.attach && (
             <AttachProjectDialog

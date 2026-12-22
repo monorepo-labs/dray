@@ -59,7 +59,7 @@ function ChangelogItem({ item }: { item: Item }) {
       </span>
       <div className="min-w-0 flex-1 space-y-1">
         {item.title && <p className="font-medium text-white light:text-[#0A0A0A]">{inline(item.title)}</p>}
-        {item.body.split("\n\n").map((p, i) => (
+        {item.body.split("\n\n").map((p, i) => p && (
           <p key={i} className="text-pretty text-[#A1A1A1] light:text-[#5C5C5C]">
             {inline(p)}
           </p>

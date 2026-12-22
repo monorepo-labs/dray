@@ -66,7 +66,7 @@ export async function POST(req: Request) {
       // A move takes the box's name, since the new org never named it; a
       // relink in place keeps whatever the org renamed it to.
       await db.query(
-        `update server set "organizationId" = $2, "tokenHash" = $3, "linkedBy" = $4, "linkedAt" = now()
+        `update server set "organizationId" = $2, "tokenHash" = $3, "linkedBy" = $4, "linkedAt" = now(), "lastUsedAt" = now()
            ${moved ? ", name = $5" : ""} where id = $1`,
         [serverId, link.organizationId, hashSecret(token), link.approvedBy, ...(moved ? [link.name] : [])],
       );

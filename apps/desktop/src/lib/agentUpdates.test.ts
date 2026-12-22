@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { nextAutoUpdate, turnRunningOn } from "@/lib/agentUpdates";
+import { agentRunsSaid, nextAutoUpdate, turnRunningOn } from "@/lib/agentUpdates";
 import type { AgentUpdate, Harness } from "@/types/events";
 
 const update = (harness: Harness, latest = "2.0.0"): AgentUpdate => ({
@@ -78,5 +78,21 @@ describe("nextAutoUpdate", () => {
 
   it("never holds an agent that installs beside its running binary", () => {
     expect(nextAutoUpdate([update("claude_code")], ALL, () => true, none)?.harness).toBe("claude_code");
+  });
+});
+
+describe("agentRunsSaid", () => {
+  it("says it looked where nothing was behind", () => {
+    expect(agentRunsSaid([])).toBe("Up to date.");
+  });
+
+  it("leads with what failed, and why", () => {
+    expect(
+      agentRunsSaid([
+        { label: "Claude Code", latest: "2.1.354", outcome: "updated", error: null },
+        { label: "pi", latest: "1.9.0", outcome: "waiting", error: null },
+        { label: "Codex", latest: "0.175.0", outcome: "failed", error: "npm error EACCES" },
+      ]),
+    ).toBe("Codex failed: npm error EACCES · Claude Code 2.1.354 · pi after its turn");
   });
 });

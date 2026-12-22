@@ -8,8 +8,10 @@ import {
   moveSpace,
   orderProjects,
   sessionInSpace,
+  sessionSpace,
   spaceNames,
 } from "@/lib/space";
+import { attachPick } from "@/lib/attachPick";
 import { qualify } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -77,6 +79,13 @@ describe("spaces", () => {
     expect(sessionInSpace(projects, null, "/elsewhere")).toBe(true);
   });
 
+  it("names the one space a session is filed in", () => {
+    expect(sessionSpace(projects, "/work/api")).toBe("Work");
+    expect(sessionSpace(projects, "/me/blog")).toBe("Personal");
+    expect(sessionSpace(projects, "/me/scratch")).toBeNull();
+    expect(sessionSpace(projects, "/elsewhere")).toBeNull();
+  });
+
   it("refuses to announce a session it cannot place, but only under a space", () => {
     // The index carries one side of the archived split at a time, so an
     // unknown project is not a project filed here.
@@ -116,5 +125,15 @@ describe("orderProjects", () => {
       "/me/blog",
       "/me/scratch",
     ]);
+  });
+});
+
+describe("sessionInSpace on a machine without the project", () => {
+  it("files an attach pick under its project's space", () => {
+    const filed = [{ ...project("/work/api", "Work"), remote: "github.com/a/api" }];
+    const pick = attachPick("github.com/a/api", "devbox");
+    expect(sessionInSpace(filed, "Work", pick)).toBe(true);
+    expect(sessionInSpace(filed, "Home", pick)).toBe(false);
+    expect(sessionInSpace(filed, "Work", attachPick("github.com/a/other", "devbox"))).toBe(false);
   });
 });

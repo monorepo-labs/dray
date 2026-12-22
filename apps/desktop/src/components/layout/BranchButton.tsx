@@ -1,7 +1,9 @@
 import { displayPath } from "@/lib/transport";
 import { Check, FolderGit2 } from "lucide-react";
+import { useRef, useState } from "react";
 
 import GitBranchIcon from "@/components/icons/GitBranchIcon";
+import { isTruncated } from "@/components/TruncatedText";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCopied } from "@/hooks/useCopied";
 
@@ -18,12 +20,15 @@ export default function BranchButton({ branch, cwd: rawCwd }: { branch: string; 
   // rename to anything; Dray's trees always live under this segment.
   const worktree = rawCwd.includes("/.claude/worktrees/");
   const Mark = worktree ? FolderGit2 : GitBranchIcon;
+  const name = branch.replace(/^worktree-/, "");
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const [cut, setCut] = useState(false);
   return (
     // Delayed: it sits beside the panel toggle, and a tip opening on the way
     // there covers it. Its own provider, or the app's skips the delay for a
     // while after any other tip closes — which in this header is always.
     <TooltipProvider delayDuration={500} skipDelayDuration={0}>
-    <Tooltip>
+    <Tooltip onOpenChange={(open) => open && setCut(isTruncated(nameRef.current))}>
       <TooltipTrigger asChild>
         <button
           type="button"
@@ -41,15 +46,21 @@ export default function BranchButton({ branch, cwd: rawCwd }: { branch: string; 
           )}
           {/* A Dray worktree's branch is `worktree-<name>`; the mark already
               says worktree and the name is the part worth the room. */}
-          <span className="truncate">{branch.replace(/^worktree-/, "")}</span>
+          <span ref={nameRef} className="truncate">{name}</span>
         </button>
       </TooltipTrigger>
       {/* What it is and what the click does, not the path itself: a long path
-          drawn on every hover buries both. It is on the clipboard a click later. */}
-      <TooltipContent>
-        {copied
-          ? "Copied"
-          : `${worktree ? "Worktree" : "Branch"} · click to copy the working directory`}
+          drawn on every hover buries both. It is on the clipboard a click later.
+          The name is drawn whole only where the row cut it short. */}
+      <TooltipContent className={cut && !copied ? "flex-col items-start gap-0.5" : undefined}>
+        {copied ? (
+          "Copied"
+        ) : (
+          <>
+            {cut && <span className="wrap-break-word font-medium">{name}</span>}
+            <span>{`${worktree ? "Worktree" : "Branch"} · click to copy the working directory`}</span>
+          </>
+        )}
       </TooltipContent>
     </Tooltip>
     </TooltipProvider>

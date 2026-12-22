@@ -1,6 +1,6 @@
+import { useEffect, useState } from "react";
 import { Check, FolderOpen, Mic, RotateCcw, X } from "lucide-react";
 
-import AudioVisualizer from "@/components/composer/AudioVisualizer";
 import { Button, buttonVariants } from "@/components/ui/button";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
@@ -17,26 +17,48 @@ import { cn } from "@/lib/utils";
 /// jumps and then jumps back a second later.
 const ROW_H = "h-7";
 
+/// Seconds since `since`, as m:ss, ticking on its own so the composer around
+/// it does not render once a second.
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, []);
+  const secs = Math.max(0, Math.floor((now - since) / 1000));
+  return (
+    <>
+      {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, "0")}
+    </>
+  );
+}
+
 /// Dictation, in whichever of its three shapes applies.
 ///
-/// Idle is one button. Recording is three controls — the level, a cancel, and a
-/// stop — because stopping and cancelling mean opposite things about the words
+/// Idle is one button. Recording is a red light and a timer, a discard, and a
+/// stop — the level rides the composer's bottom edge as a beam — because stopping and cancelling mean opposite things about the words
 /// just spoken and must never be the same press. Handy can get away with one
 /// key for both because it types into whatever window has focus; here the
 /// transcript lands in a draft the reader can see, so throwing it away has to
 /// be deliberate.
 export default function DictateControl({
   state,
-  level,
+  startedAt,
+  discardArmed = false,
   savedAudio,
   onStart,
   onStop,
   onCancel,
   onRetry,
   onReveal,
+  canAgain,
+  onAgain,
 }: {
   state: RecorderState;
-  level: number;
+  /// When recording began, for the timer.
+  startedAt: number | null;
+  /// A first Esc landed, so discard shows as a red pill naming the second.
+  discardArmed?: boolean;
   /// Where a run that could not answer left the audio, or `null` where the last
   /// one landed. Its presence is the whole condition for the retry pair — the
   /// backend only hands a path back when there is a file behind it.
@@ -46,6 +68,9 @@ export default function DictateControl({
   onCancel: () => void;
   onRetry: () => void;
   onReveal: () => void;
+  /// This draft's last recording that gave words is still kept.
+  canAgain: boolean;
+  onAgain: () => void;
 }) {
   if (state === "transcribing") {
     return (
@@ -79,34 +104,48 @@ export default function DictateControl({
   if (state === "recording") {
     return (
       <div className={cn("flex items-center gap-1", ROW_H)}>
-        {/* Between the two buttons rather than beside them, so the thing being
-            acted on sits inside the controls that act on it. */}
-        {/* `text-foreground`, so the bars follow the theme and the mode like
-            everything else. They were `text-destructive`, which read as an
-            error rather than as a live level — red is what this palette says
-            "something is wrong" with, and a working microphone is not that. */}
-        <AudioVisualizer level={level} className="px-1 text-foreground" />
+        <span className="flex items-center gap-1.5 px-1 text-ui text-muted-foreground tabular-nums">
+          <span className="size-2 animate-rec-pulse rounded-full bg-destructive" aria-hidden />
+          {startedAt != null && <Elapsed since={startedAt} />}
+        </span>
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={onCancel}
-              aria-label="Discard recording"
-              className="rounded-full text-muted-foreground"
-            >
-              <X strokeWidth={2} />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top">
+        {discardArmed ? (
+          // Recording carries on meanwhile; it settles back to the X after 3s.
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            onClick={onCancel}
+            aria-label="Discard recording"
+            className="gap-1.5 rounded-full pr-[3px] pl-2.5 text-ui"
+          >
             Discard
-            <KbdGroup>
-              <Kbd>esc</Kbd>
-            </KbdGroup>
-          </TooltipContent>
-        </Tooltip>
+            <Kbd className="rounded-full bg-destructive/15 px-1.5 text-destructive">Esc</Kbd>
+          </Button>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onCancel}
+                aria-label="Discard recording"
+                className="rounded-full text-muted-foreground"
+              >
+                <X strokeWidth={2} />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              Discard
+              {/* Twice: the first press only arms it. */}
+              <KbdGroup>
+                <Kbd>esc</Kbd>
+                <Kbd>esc</Kbd>
+              </KbdGroup>
+            </TooltipContent>
+          </Tooltip>
+        )}
 
         <Tooltip>
           <TooltipTrigger asChild>
@@ -151,6 +190,31 @@ export default function DictateControl({
       </TooltipContent>
     </Tooltip>
   );
+
+  // Words landed and their recording is kept until this draft is sent or
+  // emptied: ghost, since the words in the draft are the answer the reader
+  // most likely keeps.
+  if (!savedAudio && canAgain)
+    return (
+      <div className={cn("flex items-center gap-1", ROW_H)}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={onAgain}
+              aria-label="Transcribe the last recording again"
+              className="rounded-full text-muted-foreground"
+            >
+              <RotateCcw strokeWidth={2} />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top">Transcribe again</TooltipContent>
+        </Tooltip>
+        {mic}
+      </div>
+    );
 
   if (!savedAudio) return mic;
 

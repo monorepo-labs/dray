@@ -30,7 +30,16 @@ const HOLD_LAST: Duration = Duration::from_millis(1500);
 /// Sample offsets are `stco`'s 32 bits. ponytail: frames past this are
 /// dropped; `co64` if recordings ever need to be longer than ~4GB of JPEG.
 const MAX_BYTES: u64 = u32::MAX as u64 - (64 << 20);
-const TIMESCALE: u32 = 1000;
+/// Divides by both of [`STEPS`]' rates.
+const TIMESCALE: u32 = 3000;
+/// The rate ffmpeg encodes a recording at. Left to guess, it read one off the
+/// first frames' timing: 1.9 fps for one capture, which dropped most of its
+/// frames, and 29.97 for another.
+const FPS: u32 = 30;
+/// Steps a second a frame may start on: ffmpeg's frames, so each capture
+/// lands in a frame of its own and the encode repeats frames but never drops
+/// one, or milliseconds for `avconvert`, which keeps the timing it is given.
+const STEPS: u32 = if cfg!(target_os = "macos") { 1000 } else { FPS };
 /// Frames waiting for the writer. Each is ~100KB of base64, so this is a few
 /// megabytes at most; a frame arriving to a full queue is turned away, since
 /// the sender is the capture loop and must never wait on a disk.
@@ -65,7 +74,11 @@ impl Recorder {
         // Refused before anything is filmed: a recording that cannot be
         // converted is one the agent would only find out about at the end.
         if !cfg!(target_os = "macos") && ffmpeg().is_none() {
-            return Err("recording needs ffmpeg on this server; run `dray setup` and pick it".into());
+            return Err(if cfg!(windows) {
+                "recording needs ffmpeg on this machine; install it with `winget install Gyan.FFmpeg`".into()
+            } else {
+                "recording needs ffmpeg on this server; run `dray setup` and pick it".into()
+            });
         }
         std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
         let mov = dir.join(format!("{stem}.mov"));
@@ -185,14 +198,14 @@ fn unclaimed(dir: &Path, stem: &str) -> PathBuf {
     path
 }
 
-/// `<stem>.mp4` in `dir` or the first free `<stem>-n.mp4`, created empty so
+/// `<stem>.<ext>` in `dir` or the first free `<stem>-n.<ext>`, created empty so
 /// two `dray video add`s running at once, each on its own connection, can
 /// never pick the same name.
-fn claim(dir: &Path, stem: &str) -> Result<PathBuf, String> {
+fn claim(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf, String> {
     for n in 1.. {
         let path = match n {
-            1 => dir.join(format!("{stem}.mp4")),
-            n => dir.join(format!("{stem}-{n}.mp4")),
+            1 => dir.join(format!("{stem}.{ext}")),
+            n => dir.join(format!("{stem}-{n}.{ext}")),
         };
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(_) => return Ok(path),
@@ -203,28 +216,30 @@ fn claim(dir: &Path, stem: &str) -> Result<PathBuf, String> {
     unreachable!()
 }
 
-/// Files a video the agent made some other way into `dir`, for `dray video
-/// add`, and answers the `.mp4` the chat plays. An MP4 is copied and anything
-/// else converted, built under a hidden name of its own so a failed run leaves
-/// no player on half a video. One already in `dir` under a name the players
-/// match is answered as it stands.
+/// Files a video or screenshot the agent made some other way into `dir`, for
+/// `dray video add` and `dray image add`, and answers the file the chat draws.
+/// An MP4, PNG or JPEG is copied and any other video converted, built under a
+/// hidden name of its own so a failed run leaves no player on half a file. One
+/// already in `dir` under a name the chat matches is answered as it stands.
 pub fn add(source: &Path, dir: &Path, name: Option<&str>) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mp4 = holds_mp4(source);
+    let image = image_kind(source);
+    let copied = image.is_some() || holds_mp4(source);
+    let ext = image.unwrap_or("mp4");
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    let lowercase = source.extension().is_some_and(|e| e == "mp4");
-    if mp4 && lowercase && name.is_none() && source.parent().is_some_and(|parent| same_dir(parent, dir)) {
+    let lowercase = source.extension().is_some_and(|e| e == ext);
+    if copied && lowercase && name.is_none() && source.parent().is_some_and(|parent| same_dir(parent, dir)) {
         return Ok(source.to_path_buf());
     }
     let stem = name
         .map(slug)
         .filter(|s| !s.is_empty())
         .or_else(|| source.file_stem().map(|s| slug(&s.to_string_lossy())).filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "video".into());
-    let dest = claim(dir, &stem)?;
+        .unwrap_or_else(|| if image.is_some() { "screenshot" } else { "video" }.into());
+    let dest = claim(dir, &stem, ext)?;
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let part = dir.join(format!(".{stem}.{}-{n}.part.mp4", std::process::id()));
-    let built = if mp4 {
+    let part = dir.join(format!(".{stem}.{}-{n}.part.{ext}", std::process::id()));
+    let built = if copied {
         std::fs::copy(source, &part).map(drop).map_err(|e| format!("could not copy {}: {e}", source.display()))
     } else {
         to_mp4(source, &part)
@@ -240,6 +255,24 @@ pub fn add(source: &Path, dir: &Path, name: Option<&str>) -> Result<PathBuf, Str
     Ok(dest)
 }
 
+/// Whether `path` holds a PNG or JPEG, for `dray image add`.
+pub fn is_image(path: &Path) -> bool {
+    image_kind(path).is_some()
+}
+
+/// `png` or `jpg` for a file that opens as one, whatever it is named: the
+/// chat's extension for it, which is how the chat tells a picture from a video.
+fn image_kind(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    File::open(path).and_then(|mut f| f.read_exact(&mut head)).ok()?;
+    match head {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'] => Some("png"),
+        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
+        _ => None,
+    }
+}
+
 /// Named `.mp4` and carrying an MP4's `ftyp` box, so a text file called
 /// `x.mp4` goes to the converter and is refused rather than copied into a
 /// player that never plays.
@@ -252,7 +285,7 @@ fn holds_mp4(path: &Path) -> bool {
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
-    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// macOS converts what AVFoundation reads and turns to ffmpeg, where there is
@@ -266,7 +299,7 @@ fn to_mp4(source: &Path, mp4: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     let refused = format!("{} is not an MP4", source.display());
     match ffmpeg() {
-        Some(ffmpeg) => ffmpeg_convert(&ffmpeg, source, mp4),
+        Some(ffmpeg) => ffmpeg_convert(&ffmpeg, source, mp4, None),
         None => Err(format!(
             "{refused}. Converting it needs ffmpeg on this machine and there is none: \
              install ffmpeg (on a server, `dray setup` offers it), or send an H.264 MP4."
@@ -297,19 +330,27 @@ fn avconvert(mov: &Path, mp4: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 fn convert(mov: &Path, mp4: &Path) -> Result<(), String> {
     let ffmpeg = ffmpeg().ok_or("ffmpeg is gone; run `dray setup` and pick it")?;
-    ffmpeg_convert(&ffmpeg, mov, mp4)
+    ffmpeg_convert(&ffmpeg, mov, mp4, Some(&FPS.to_string()))
 }
 
 /// `yuv420p` and `faststart`, or the file is one some players refuse and the
 /// webview cannot start until it is whole. Even dimensions, since libx264
-/// refuses odd ones at 4:2:0 and a screen region can be any size.
-fn ffmpeg_convert(ffmpeg: &Path, source: &Path, mp4: &Path) -> Result<(), String> {
+/// refuses odd ones at 4:2:0 and a screen region can be any size. A keyframe
+/// every two seconds, since a seek decodes from the one before it and
+/// libx264's default is every 250 frames: over 8s at 30 fps, and 132s at the
+/// 1.9 fps a recording was once guessed at.
+fn ffmpeg_convert(ffmpeg: &Path, source: &Path, mp4: &Path, fps: Option<&str>) -> Result<(), String> {
     let mut command = std::process::Command::new(ffmpeg);
     command
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(source)
-        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
+    if let Some(fps) = fps {
+        command.args(["-r", fps]);
+    }
+    command
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)"])
+        .args(["-movflags", "+faststart"])
         .arg(mp4);
     run("ffmpeg", command)
 }
@@ -329,9 +370,13 @@ fn run(name: &str, mut command: std::process::Command) -> Result<(), String> {
 /// by systemd or launchd has a short `PATH`.
 fn ffmpeg() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
+    // winget's links, which a process started before the install has no
+    // `PATH` entry for.
+    let winget = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\WinGet\Links"));
     std::env::split_paths(&path)
         .chain(["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/snap/bin"].map(PathBuf::from))
-        .map(|dir| dir.join("ffmpeg"))
+        .chain(winget.filter(|_| cfg!(windows)))
+        .map(|dir| dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }))
         .find(|p| p.is_file())
 }
 
@@ -373,17 +418,25 @@ fn write(mut file: File, rx: mpsc::Receiver<Frame>) -> io::Result<bool> {
 }
 
 /// Each frame shows until the next arrives, capped at `GAP_CAP`, in
-/// milliseconds; the last is held for `HOLD_LAST`. Never zero, since a
-/// zero-length sample is one a player may skip.
+/// `TIMESCALE` units; the last is held for `HOLD_LAST`. Every frame starts on
+/// the step nearest its time and after the last frame's ([`STEPS`]), so two
+/// frames arriving within one step both survive, the later a step late, and
+/// none is zero-length, which a player may skip.
 fn durations(times: &[Instant]) -> Vec<u32> {
-    let mut out: Vec<u32> = times
-        .windows(2)
-        .map(|w| (w[1] - w[0]).min(GAP_CAP).as_millis().max(1) as u32)
-        .collect();
-    if !times.is_empty() {
-        out.push(HOLD_LAST.as_millis() as u32);
+    let step = TIMESCALE / STEPS;
+    let mut clock = Duration::ZERO;
+    let mut steps: Vec<u32> = Vec::with_capacity(times.len() + 1);
+    for (i, at) in times.iter().enumerate() {
+        if i > 0 {
+            clock += (*at - times[i - 1]).min(GAP_CAP);
+        }
+        let nearest = (clock.as_secs_f64() * STEPS as f64).round() as u32;
+        steps.push(steps.last().map_or(nearest, |&last| nearest.max(last + 1)));
     }
-    out
+    if let Some(&last) = steps.last() {
+        steps.push(last + (HOLD_LAST.as_secs_f64() * STEPS as f64).round() as u32);
+    }
+    steps.windows(2).map(|w| (w[1] - w[0]) * step).collect()
 }
 
 /// A JPEG's width and height, off its start-of-frame marker.
@@ -558,6 +611,23 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_is_copied_as_the_picture_it_holds() {
+        let dir = temp_dir("image");
+        let filed = dir.join("recordings/s1");
+        let png = dir.join("Sim Shot.PNG");
+        let png_bytes = b"\x89PNG\r\n\x1a\nrest of a picture";
+        std::fs::write(&png, png_bytes).unwrap();
+        let first = add(&png, &filed, None).unwrap();
+        assert_eq!(first, filed.join("sim-shot.png"));
+        assert_eq!(std::fs::read(&first).unwrap(), png_bytes);
+        // Named by what it holds: a JPEG saved as `.jpeg` is still `.jpg` here.
+        let jpeg = dir.join("after.jpeg");
+        std::fs::write(&jpeg, b"\xff\xd8\xff\xe0 a photo").unwrap();
+        assert_eq!(add(&jpeg, &filed, None).unwrap(), filed.join("after.jpg"));
+        assert_eq!(std::fs::read_dir(&filed).unwrap().count(), 2, "no part file left behind");
+    }
+
+    #[test]
     fn a_video_already_filed_answers_itself() {
         let dir = temp_dir("filed");
         let source = dir.join("flow.mp4");
@@ -579,6 +649,24 @@ mod tests {
             let refused = add(&source, &filed, None).unwrap_err();
             assert!(!refused.is_empty());
             assert_eq!(std::fs::read_dir(&filed).unwrap().count(), 0, "{refused}");
+        }
+    }
+
+    /// T3 Code found an agent asks for a secret in chat unless the way to ask
+    /// is always in front of it, so every harness and the skill carry it.
+    #[test]
+    fn every_prompt_and_the_skill_say_how_to_ask_for_a_secret() {
+        for prompt in [
+            include_str!("harness/claude_code/system_prompt.md"),
+            include_str!("harness/codex/developer_instructions.md"),
+            include_str!("harness/fx/system_prompt.md"),
+            include_str!("harness/grok/system_prompt.md"),
+            include_str!("harness/pi/system_prompt.md"),
+            include_str!("harness/opencode/system_prompt.md"),
+            include_str!("../../../cli/skill/SKILL.md"),
+        ] {
+            assert!(prompt.contains("dray secret request"));
+            assert!(prompt.contains("never invent one"));
         }
     }
 
@@ -606,8 +694,34 @@ mod tests {
     fn gaps_are_capped_and_the_last_frame_held() {
         let t = Instant::now();
         let times = [t, t + Duration::from_millis(40), t + Duration::from_secs(20), t + Duration::from_secs(20)];
-        assert_eq!(durations(&times), vec![40, 1000, 1, 1500]);
+        // A second is 3000 units. On ffmpeg's 1/30s steps, 40ms rounds to one
+        // step; on a Mac it stays 40ms. The frame arriving with the 20s gap
+        // takes the next step either way.
+        let held = if cfg!(target_os = "macos") { [120, 3000, 3, 4500] } else { [100, 3000, 100, 4500] };
+        assert_eq!(durations(&times), held);
         assert!(durations(&[]).is_empty());
+    }
+
+    /// Frames a few milliseconds apart each keep a step of their own, so the
+    /// 30 fps encode drops none of them.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn frames_closer_than_a_step_all_survive() {
+        let t = Instant::now();
+        let times: Vec<Instant> = (0..10).map(|i| t + Duration::from_millis(i * 5)).collect();
+        let out = durations(&times);
+        assert_eq!(out.len(), 10);
+        assert!(out[..9].iter().all(|&d| d == TIMESCALE / FPS), "{out:?}");
+    }
+
+    /// `avconvert` keeps the timing it is given, so evenly spaced frames stay
+    /// even rather than snapping to ffmpeg's steps.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_keeps_millisecond_timing() {
+        let t = Instant::now();
+        let times: Vec<Instant> = (0..3).map(|i| t + Duration::from_millis(i * 50)).collect();
+        assert_eq!(durations(&times), vec![150, 150, 4500]);
     }
 
     #[test]
@@ -652,6 +766,40 @@ mod tests {
             let (mp4, _) = recorder.finish(Some("Checkout flow")).unwrap();
             assert_eq!(mp4, dir.join(expected));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Frames a second apart come out at 30 fps rather than a rate guessed
+    /// off them, with a keyframe every two seconds for a seek to start from.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_recording_plays_at_a_fixed_rate_with_frequent_keyframes() {
+        let dir = std::env::temp_dir().join(format!("dray-recording-rate-{}", std::process::id()));
+        let Some(recorder) = started(&dir, "rate") else { return };
+        let t = Instant::now();
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        for i in 0..6u64 {
+            recorder.frame(b64(if i % 2 == 0 { FRAME1 } else { FRAME2 }), t + Duration::from_secs(i));
+        }
+        let (mp4, _) = recorder.finish(None).unwrap();
+        let probe = |entries: &str| {
+            std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", "v", "-of", "csv=p=0", "-show_entries", entries])
+                .arg(&mp4)
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let Some(rate) = probe("stream=avg_frame_rate") else { return };
+        assert_eq!(rate.trim(), "30/1");
+        let keyframes: Vec<f64> = probe("packet=pts_time,flags")
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains(",K"))
+            .filter_map(|l| l.split(',').next()?.parse().ok())
+            .collect();
+        assert!(keyframes.windows(2).all(|w| w[1] - w[0] <= 2.01), "{keyframes:?}");
+        assert!(keyframes.len() >= 3, "{keyframes:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

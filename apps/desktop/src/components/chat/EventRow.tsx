@@ -1,13 +1,21 @@
+import { ArrowRightEndOnRectangleIcon, KeyIcon } from "@heroicons/react/16/solid";
+
 import AssistantMessage from "@/components/chat/AssistantMessage";
+import { MachineIconNamed } from "@/components/MachineIcon";
 import Reasoning from "@/components/chat/Reasoning";
 import ToolCall from "@/components/chat/ToolCall";
+import { Replyable } from "@/components/chat/Replies";
 import UserMessage from "@/components/chat/UserMessage";
 import FileEdits from "@/components/chat/FileEdits";
+import IssueCard from "@/components/chat/IssueCard";
 import MergeCard from "@/components/chat/MergeCard";
+import { PartyChip, type Party } from "@/components/chat/PartyChip";
+import { useSecretParties } from "@/hooks/useSecretParties";
+import { isModClick } from "@/lib/platform";
 import { compactTokens, resetTime } from "@/lib/format";
-import { drawsFailure } from "@/lib/transcript";
+import { drawsFailure, drawsSecretAnswer } from "@/lib/transcript";
 import { cn } from "@/lib/utils";
-import type { AgentEvent, Bot, FileEdit, ToolResult } from "@/types/events";
+import type { AgentEvent, Bot, FileEdit, SecretTask, ToolResult } from "@/types/events";
 
 /// A quiet single line for the events that are context rather than content.
 function Notice({
@@ -33,6 +41,103 @@ function Notice({
       <span className={wrap ? "min-w-0 wrap-anywhere" : "truncate"}>{children}</span>
     </p>
   );
+}
+
+/// A closed secret card, in the words and size of "Started a new task": what
+/// happened and who to, never the value or where it went.
+export function SecretAnswer({
+  name,
+  outcome,
+  task,
+  kept,
+  auto,
+  machine,
+  signIn,
+}: {
+  name: string;
+  outcome: string;
+  task?: SecretTask;
+  kept?: boolean;
+  auto?: boolean;
+  /// Saved on another machine and kept here in memory alone.
+  machine?: string;
+  /// The service a sign-in card named, which the line reads by in place of the name.
+  signIn?: string;
+}) {
+  const parties = useSecretParties();
+  const id = name;
+  const chip = task && (
+    <SecretChip party={{ id: task.sessionId, title: task.title, machine: task.machine }} open={parties.open} />
+  );
+  if (signIn) {
+    const signed =
+      outcome === "declined"
+        ? `Declined to sign in to ${signIn}${chip ? " for" : ""}`
+        : outcome === "signed_in"
+          ? `Signed in to ${signIn}${chip ? " for" : ""}`
+          : `Sent the ${signIn} sign-in code${chip ? " to" : ""}`;
+    return (
+      <div className="flex max-w-full items-center gap-0.5 self-start text-ui text-muted-foreground">
+        <SignInMark />
+        <span className="shrink-0">{signed}</span>
+        {chip}
+      </div>
+    );
+  }
+  // Declined and Use from read as the reader's own act, so they name no task.
+  const said =
+    outcome === "declined" ? (
+      <>Declined {id}</>
+    ) : outcome === "used" && machine ? (
+      <span className="flex items-center gap-1">
+        Used {id} from
+        <MachineIconNamed name={machine} className="size-3.5" />
+        {machine}
+      </span>
+    ) : chip ? (
+      <>Sent {id} to</>
+    ) : outcome === "used" ? (
+      <>Used saved {id}{auto ? " without asking" : ""}</>
+    ) : (
+      <>Saved {id}{kept ? " on this machine" : " for 24 hours"}</>
+    );
+  return (
+    <div className="flex max-w-full items-center gap-0.5 self-start text-ui text-muted-foreground">
+      <SecretKey />
+      <span className="shrink-0">{said}</span>
+      {outcome !== "declined" && !(outcome === "used" && machine) && chip}
+    </div>
+  );
+}
+
+/// A bot's task on another machine asked its bot: the line in the task's chat.
+function SecretAsked({ sessionId, name, signIn }: { sessionId: string; name: string; signIn?: string }) {
+  const parties = useSecretParties();
+  const bot = parties.botOf(sessionId);
+  return (
+    <div className="flex max-w-full items-center gap-0.5 self-start text-ui text-muted-foreground">
+      {signIn ? <SignInMark /> : <SecretKey />}
+      <span className="shrink-0">Asked</span>
+      {bot ? <SecretChip party={bot} open={parties.open} /> : <span className="shrink-0 px-1">its bot</span>}
+      <span className="shrink-0">
+        {signIn ? `to sign in to ${signIn}` : `for ${name}`}
+      </span>
+    </div>
+  );
+}
+
+/// Marks a sign-in card's line, as the key marks a secret's.
+function SignInMark() {
+  return <ArrowRightEndOnRectangleIcon className="mr-1 size-3.5 shrink-0" aria-hidden />;
+}
+
+/// Marks a line as a secret's, the card's own key at the line's text size.
+function SecretKey() {
+  return <KeyIcon className="mr-1 size-3.5 shrink-0" aria-hidden />;
+}
+
+function SecretChip({ party, open }: { party: Party; open: (party: Party, alone: boolean) => void }) {
+  return <PartyChip parties={[party]} onClick={(e) => open(party, isModClick(e))} />;
 }
 
 /// The one place event payloads become UI. Every variant is handled; the default
@@ -77,13 +182,19 @@ export default function EventRow({
           issues={payload.issues}
           from={payload.from}
           cwd={payload.cwd}
+          replyTo={payload.replyTo}
           onOpenSession={onOpenSession}
           onOpenBot={onOpenBot}
         />
       );
 
     case "assistant_text":
-      return <AssistantMessage text={payload.text} />;
+      if (event.subagent) return <AssistantMessage text={payload.text} />;
+      return (
+        <Replyable eventId={event.id} text={payload.text}>
+          <AssistantMessage text={payload.text} />
+        </Replyable>
+      );
 
     case "reasoning":
       return <Reasoning text={payload.text} encrypted={payload.encrypted} />;
@@ -98,6 +209,7 @@ export default function EventRow({
           rawInput={payload.rawInput}
           result={resultByCallId.get(payload.callId)}
           edits={editsByCallId?.get(payload.callId)}
+          source={{ sessionId: event.sessionId, callId: payload.callId }}
           hideLabel={hideToolLabel}
           defaultOpen={openTool}
         />
@@ -158,9 +270,29 @@ export default function EventRow({
     case "merge_card":
       return <MergeCard event={event} />;
 
+    case "issue_card":
+      return <IssueCard event={event} />;
+
     // The harness's own sentence — a refusal, a safeguard notice — as written.
     case "notice":
       return <Notice wrap>{payload.text}</Notice>;
+
+    case "secret_requested":
+      // The card is in the bot's chat on another machine; here, only where it went.
+      return payload.bot ? <SecretAsked sessionId={event.sessionId} name={payload.name} signIn={payload.signIn?.service} /> : null;
+
+    case "secret_answered":
+      return drawsSecretAnswer(payload.outcome) ? (
+        <SecretAnswer
+          name={payload.name}
+          outcome={payload.outcome}
+          task={payload.task}
+          kept={payload.kept}
+          auto={payload.auto}
+          machine={payload.machine}
+          signIn={payload.signIn}
+        />
+      ) : null;
 
     case "rate_limited": {
       // Only actionable reports reach here — the mapper drops the healthy ones
@@ -208,6 +340,7 @@ export default function EventRow({
     // it is: work the harness did on the conversation, reported after the fact.
     // No caret; there is nothing underneath to open.
     case "context_compacted": {
+      if (payload.aborted) return null;
       const saved =
         payload.preTokens != null && payload.postTokens != null
           ? payload.preTokens - payload.postTokens

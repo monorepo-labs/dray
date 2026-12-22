@@ -1,4 +1,11 @@
+/// The site's one public origin. Sitemap, robots and structured data name it
+/// outright, since a preview deploy must still point crawlers at the real site.
+export const SITE = "https://www.drayhq.com";
+
 export const REPO = "https://github.com/monorepo-labs/dray";
+
+/// Opens and focuses the desktop app, which reads nothing past the scheme.
+export const OPEN_APP = "dray://";
 
 /// The newest stable dmg, off the R2 mirror rather than GitHub, whose release
 /// CDN has had 42MB take 45 minutes. release.yml overwrites this one key on
@@ -6,9 +13,17 @@ export const REPO = "https://github.com/monorepo-labs/dray";
 /// it alone, the beta channel being the updater's and not this page's.
 export const DOWNLOAD = "https://downloads.drayhq.com/Dray_universal.dmg";
 
+/// The newest stable Windows installer and its MSI, on the dmg's R2 host under
+/// the names `windows-release.sh latest` copies each stable release to.
+export const WINDOWS_DOWNLOAD = "https://downloads.drayhq.com/Dray_x64-setup.exe";
+export const WINDOWS_MSI = "https://downloads.drayhq.com/Dray_x64.msi";
+
 /// The server install. `public/install.sh` resolves the newest `cli-v*` tag
 /// itself, so this line never needs a version in it.
 export const INSTALL_LINE = "curl -fsSL https://www.drayhq.com/install.sh | sh";
+
+/// The iPhone app on the App Store.
+export const APP_STORE = "https://apps.apple.com/app/id6824145317";
 
 /// The person who builds it, on X — the nav's "Feedback" link and the
 /// footer's mark both. Most visitors arrive from a tweet, so this is the
@@ -21,6 +36,9 @@ export const INSTALL_LINE = "curl -fsSL https://www.drayhq.com/install.sh | sh";
 export const FEEDBACK = "https://x.com/yogesharc";
 
 export const COMPANY = "Monorepo Labs";
+
+/// Where people write for help, and where account deletion requests go.
+export const SUPPORT_EMAIL = "support@drayhq.com";
 
 /// Where the next sponsor signs up: the site's own page, which sends them on
 /// to Dodo's checkout.

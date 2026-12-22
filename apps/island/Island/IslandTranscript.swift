@@ -17,7 +17,8 @@ struct IslandTranscript: View {
 
     var body: some View {
         let busy = store.items[key]?.busy ?? false
-        let turns = buildTurns(store.transcripts[key]?.events ?? [], busy: busy)
+        let events = store.transcripts[key]?.events ?? []
+        let (turns, replied) = store.bot(key) == nil ? (buildTurns(events, busy: busy), [:]) : botTurns(events, busy: busy)
         let live = busy && turns.last?.running == true
         let shown = Array(turns.suffix(count))
         let earlier = count < turns.count || store.transcripts[key]?.olderBefore != nil
@@ -36,9 +37,9 @@ struct IslandTranscript: View {
             if !shown.isEmpty || !queued.isEmpty {
                 ViewThatFits(in: .vertical) {
                     // Fitting, there is no top to scroll to, so earlier turns are a line to click.
-                    list(shown, live: live, earlier: earlier ? { Task { await more(turns.count, top: shown.first?.id) } } : nil)
+                    list(shown, live: live, replied: replied, earlier: earlier ? { Task { await more(turns.count, top: shown.first?.id) } } : nil)
                     ScrollViewReader { proxy in
-                        ScrollView { list(shown, live: live) }
+                        ScrollView { list(shown, live: live, replied: replied) }
                             .scrollIndicators(.never)
                             // Follows a running turn as it grows.
                             .defaultScrollAnchor(.bottom)
@@ -103,7 +104,7 @@ struct IslandTranscript: View {
         .onChange(of: count) { DispatchQueue.main.async { keep = nil } }
     }
 
-    private func list(_ turns: [Turn], live: Bool, earlier: (() -> Void)? = nil) -> some View {
+    private func list(_ turns: [Turn], live: Bool, replied: [String: [AskingBot]], earlier: (() -> Void)? = nil) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             if loading {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
@@ -116,7 +117,7 @@ struct IslandTranscript: View {
             }
             ForEach(turns) { turn in
                 Group {
-                    if live && turn.id == turns.last?.id { LiveTurn(turn: turn) } else { settled(turn) }
+                    if live && turn.id == turns.last?.id { LiveTurn(turn: turn) } else { settled(turn, replied: turn.finalId.flatMap { replied[$0] }) }
                 }
                 .id(turn.id)
             }
@@ -148,7 +149,8 @@ struct IslandTranscript: View {
     }
 
     /// The last message, under a line that opens the whole turn in Dray.
-    private func settled(_ turn: Turn) -> some View {
+    /// `replied`: the bots its last message went back to, drawn as a line in its place.
+    private func settled(_ turn: Turn, replied: [AskingBot]?) -> some View {
         let work = turn.work.filter { !$0.isPrompt }
         // An interrupted turn has no `finalText`, so its newest message ends it.
         let answer = turn.finalText ?? work.reversed().lazy.compactMap { if case .text(_, let t) = $0 { t } else { nil } }.first
@@ -168,10 +170,41 @@ struct IslandTranscript: View {
             // The fold hides the calls, not what they showed.
             let shown = foldedImages(work)
             if !shown.isEmpty { Thumbnails(images: shown) }
-            if let answer { MessageText(text: answer) }
+            // Passed back to the bot that asked, so not said to the reader: the line alone (#2357).
+            if let replied {
+                ForEach(replied, id: \.botId) { RepliedLine(server: key.server, to: $0) }
+            } else if let answer {
+                MessageText(text: answer)
+            }
             if let failure = turn.failure { FailureLine(text: failure) }
         }
     }
+}
+
+/// A bot's turns, holding only what its chat in Dray draws (`botItems`, shared
+/// with the iOS app): a task's report, a stall nudge or Dray's own prompt opens
+/// a turn with no bubble, a reply the chat hides is dropped, and a turn left
+/// with nothing said draws nothing, bar the one running.
+func botTurns(_ events: [AgentEvent], busy: Bool) -> (turns: [Turn], replied: [String: [AskingBot]]) {
+    let items = botItems(events)
+    let shown = Set(items.map(\.id))
+    let kept = events.compactMap { e -> AgentEvent? in
+        switch e.payload {
+        case .assistantText: return shown.contains(e.id) ? e : nil
+        case .userMessage(let text, let title, let from, let queued, let images, _, let bot, _, _, _) where !shown.contains(e.id):
+            // Kept as Dray's own prompt rather than dropped, so turns still split where they did.
+            return AgentEvent(id: e.id, sessionId: e.sessionId, ts: e.ts, harness: e.harness, subagent: e.subagent,
+                              payload: .userMessage(text: text, fromTitle: title, fromId: from, queued: queued,
+                                                    images: images, kickoff: true, fromBot: bot))
+        default: return e
+        }
+    }
+    let turns = buildTurns(kept, busy: busy)
+    return (turns.enumerated().compactMap { i, turn in
+        let said = turn.prompt != nil || turn.finalText != nil || turn.failure != nil
+            || turn.work.contains { if case .text = $0 { true } else { false } }
+        return said || (busy && i == turns.count - 1) ? turn : nil
+    }, repliesToBots(items))
 }
 
 /// A running turn: the newest message over the latest call.
@@ -298,7 +331,7 @@ private struct MessageText: View {
                     Text(inlineMarkdown(s)).foregroundStyle(.white.opacity(0.55))
                         .padding(.leading, 10)
                         .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(0.2)).frame(width: 2) }
-                case .code(let s):
+                case .code(let s, _):
                     ScrollView(.horizontal) {
                         Text(s).font(.system(size: 11).monospaced()).padding(8)
                     }
@@ -324,6 +357,25 @@ private struct MessageText: View {
         .foregroundStyle(.white.opacity(0.85))
         // Not selectable: a selectable text answers right-click with the text menu, over the island's own.
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// "Replied to" and the bot that asked, as the chat in Dray draws a reply it passed back.
+private struct RepliedLine: View {
+    @Environment(Store.self) private var store
+    let server: UUID
+    let to: AskingBot
+
+    var body: some View {
+        let bot = store.bots[server]?.first { $0.id == to.botId }
+        HStack(spacing: 6) {
+            Text("Replied to").foregroundStyle(.white.opacity(0.4))
+            HStack(spacing: 4) {
+                if let bot { BotFace(bot: bot, size: 14) } else { BotFace(seed: to.botId, size: 14) }
+                Text(bot?.name ?? to.title).foregroundStyle(.white.opacity(0.7))
+            }
+        }
+        .font(.system(size: 12))
     }
 }
 

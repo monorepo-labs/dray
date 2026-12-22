@@ -1,17 +1,20 @@
 import SwiftUI
+import UIKit
 
 /// Where the dock is: resting under the list, or open over it.
 enum DockPhase { case rest, recording, transcribing, ready }
 
-/// The bottom of the list: the voice orb, held to talk, and the picks a new
-/// task starts on. Holding it opens the dock over the list — recording, then
-/// transcribing, then the words ready to start or to keep adding to by holding
-/// again. The keyboard edits the same text in a sheet.
+/// The bottom of the list: the voice orb, tapped to talk, and the picks a new
+/// task starts on. A tap opens the dock over the list — recording until tapped
+/// again or Done, then transcribing, then the words ready to start or to add to
+/// with another tap. The keyboard edits the same text in a sheet.
 struct VoiceDock: View {
     @Environment(Store.self) private var store
     @Bindable var task: NewTask
     /// A task started: the list opens it.
     let started: (SessionKey) -> Void
+    /// The reader opened the keyboard, the picks or the orb.
+    var engaged: () -> Void = {}
     @State private var hint: String?
     @State private var confirming = false
     @State private var editing = false
@@ -20,19 +23,24 @@ struct VoiceDock: View {
 
     private let draft = SessionKey.newSession
     private var dictation: Dictation { Dictations.shared.state(draft) }
+    /// Nothing can transcribe: a text field stands where the orb would. Never mid-recording,
+    /// or losing the one server that could would take Done away with the mic still on.
+    private var typing: Bool { store.typesOnly && dictation == .idle }
     private var phase: DockPhase {
+        if typing { return .rest }
         switch dictation {
-        case .starting, .recording: .recording
-        case .transcribing: .transcribing
-        case .idle: task.hasText ? .ready : .rest
+        case .starting, .recording: return .recording
+        case .transcribing: return .transcribing
+        case .idle: return task.hasText ? .ready : .rest
         }
     }
     private var open: Bool { phase != .rest }
     private var busy: Bool { phase == .recording || phase == .transcribing }
-    /// The machine that turns speech into words: only a Mac's server can.
+    /// Settings' pick: a server's id, or Apple's model on the phone.
     @AppStorage(Dictations.serverKey) private var dictationPick = ""
-    /// The machine that turns speech into words: Settings' pick, else any that can.
-    private var transcriber: UUID? { store.dictationServer(dictationPick) }
+    @AppStorage(SwipeHint.key) private var swiped = 0
+    /// What turns speech into words: Settings' pick, else any server that can, else Apple.
+    private var transcriber: DictationEngine? { store.dictationEngine(dictationPick) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,31 +57,57 @@ struct VoiceDock: View {
                     .frame(minHeight: 22)
                     .padding(.bottom, 14)
                     .transition(.opacity)
+            } else if !open, task.attachBlocked {
+                AttachBlockedLine(task: task)
+                    .frame(minHeight: 22)
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
+            } else if !open, !typing, swiped < SwipeHint.learned {
+                Text(SwipeHint.line).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
+                    .frame(minHeight: 22)
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
             }
-            DockOrb(draft: draft, size: open ? 120 : 76, hold: hold, tap: tapped)
-            if open {
-                actions
-                    .padding(.top, Theme.Space.xl)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            VStack(spacing: 0) {
+                if typing {
+                    ChatInput(placeholder: task.bot.map { "Message \($0.bot.name)" } ?? "New task", text: $task.text,
+                              sending: task.sending, sendable: task.ready) {
+                        Task { if let key = await task.start() { started(key) } }
+                    }
+                } else {
+                    DockOrb(draft: draft, size: open ? 120 : 76, tap: tapped)
+                }
+                if open {
+                    actions
+                        .padding(.top, Theme.Space.xl)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                picks.padding(.top, open ? 18 : 14).typingAligned(typing)
             }
-            picks.padding(.top, open ? 18 : 14)
+            .padding(.bottom, 30)
+            .swipeUpToType(phase == .rest && !typing, edit)
         }
         .padding(.horizontal, 20)
         .padding(.top, open ? 0 : 44)
-        .padding(.bottom, 30)
         .frame(maxWidth: .infinity, maxHeight: open ? .infinity : nil, alignment: .bottom)
         .background { backdrop.ignoresSafeArea() }
-        .ignoresSafeArea(edges: .bottom)
+        // The container alone while typing, so the keyboard lifts the field over it.
+        .ignoresSafeArea(typing ? .container : .all, edges: .bottom)
         .animation(Theme.motion, value: phase)
+        .animation(Theme.motion, value: task.hasText)
         .animation(Theme.motion, value: confirming)
         .animation(Theme.motion, value: hint)
         .task(id: "\(task.server?.uuidString ?? "")|\(task.harness)") { await task.load() }
+        .task(id: "\(task.server?.uuidString ?? "")|\(task.attachSlug ?? "")") {
+            if let server = task.server, let slug = task.attachSlug { await task.checkAccess(server, slug) }
+        }
         .sheet(isPresented: $editing) {
             TextSheet(title: sheetTitle, text: $task.text)
         }
         .sheet(isPresented: $picking) { RunWithSheet(task: task) }
         // A new phase asks its own question; one left up would answer the wrong one.
         .onChange(of: phase) { confirming = false }
+        .onChange(of: open || editing || picking || task.hasText) { if open || editing || picking || task.hasText { engaged() } }
     }
 
     /// The page showing through at rest, and nearly closed over the list once open.
@@ -93,20 +127,20 @@ struct VoiceDock: View {
     /// What dictation or the last start said instead of words.
     private var note: String? { Dictations.shared.notes[draft] ?? task.failure }
 
-    /// A tap is not a hold: say how, once, then let it go.
+    /// Tap to talk, tap again to stop: the orb is never held. A tap while it
+    /// transcribes waits on that, and words ready take more on the next tap.
     private func tapped() {
-        guard phase == .rest else { return }
-        flash(transcriber == nil ? "This server can't transcribe. Type instead." : "Hold to talk")
-    }
-
-    private func hold() {
+        if dictation == .recording {
+            Task { await Dictations.shared.stop(store, draft: draft) }
+            return
+        }
         guard !busy else { return }
-        guard let transcriber else { return flash("This server can't transcribe. Type instead.") }
-        // A kept recording is the only copy of what was said; it goes by Retry or Discard, never by a new hold.
+        guard let transcriber else { return flash("Nothing can transcribe right now. Type instead.") }
+        // A kept recording is the only copy of what was said; it goes by Retry or Discard, never by a new tap.
         guard Dictations.shared.kept[draft] == nil else { return }
         Dictations.shared.dismiss(draft)
         task.failure = nil
-        Task { await Dictations.shared.start(store, server: transcriber, draft: draft) }
+        Task { await Dictations.shared.start(store, engine: transcriber, draft: draft) }
     }
 
     /// The title is read once, or typing into an empty task retitles the sheet mid-word.
@@ -143,6 +177,12 @@ struct VoiceDock: View {
                             .font(Theme.Font.subhead).foregroundStyle(Theme.destructive)
                     }
                 }
+            } else if task.attachBlocked {
+                AttachBlockedLine(task: task)
+            } else if phase == .ready, Dictations.shared.heard[draft] != nil {
+                // The last recording is kept until this task is started or discarded.
+                Button("Transcribe again") { Task { await Dictations.shared.again(store, draft: draft) } }
+                    .font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
             }
             HStack(spacing: Theme.Space.m) {
                 if confirming { confirmButtons } else { mainButtons }
@@ -204,6 +244,16 @@ struct VoiceDock: View {
         }
     }
 
+    /// The machine pick, or the sandbox a task here starts on and how far its machine has got.
+    private var whereLabel: String {
+        let sandbox = task.sandbox.map(task.sandboxes.label)
+        switch task.placing {
+        case .starting?: return "Starting \(sandbox ?? "")".trimmingCharacters(in: .whitespaces)
+        case .cloning?: return "Cloning"
+        case nil: return task.cloning ? "Cloning" : sandbox ?? task.server.map(store.name(of:)) ?? "Machine"
+        }
+    }
+
     /// Model and effort, project, machine and "···", each opening Run with, and the keyboard.
     private var picks: some View {
         HStack(spacing: Theme.Space.l) {
@@ -219,30 +269,37 @@ struct VoiceDock: View {
                 .fixedSize()
             }
             .accessibilityLabel("Model")
+            // Machine before project: the project is one the machine holds.
             Button { picking = true } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "folder.fill").font(.system(size: 11))
+                    if task.sandbox != nil {
+                        Image(systemName: "cloud.fill").resizable().scaledToFit().frame(width: 13, height: 12)
+                    } else {
+                        ServerIcon().frame(width: 12, height: 12)
+                    }
+                    Text(whereLabel).font(Theme.Font.footnote)
+                }
+            }
+            .accessibilityLabel("Machine")
+            Button { picking = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "folder.fill").resizable().scaledToFit().frame(width: 12, height: 12)
                     Text(task.project ?? "Project").font(Theme.Font.footnote)
                 }
             }
             .accessibilityLabel("Project")
             Button { picking = true } label: {
-                HStack(spacing: 5) {
-                    ServerIcon().frame(width: 13, height: 13)
-                    Text(task.server.map(store.name(of:)) ?? "Machine").font(Theme.Font.footnote)
-                }
-            }
-            .accessibilityLabel("Machine")
-            Button { picking = true } label: {
                 Image(systemName: "ellipsis").font(.system(size: 15, weight: .bold)).frame(width: 24, height: 20)
             }
             .accessibilityLabel("More picks")
-            Button { edit() } label: {
-                Image(systemName: "keyboard").font(.system(size: 16)).frame(width: 24, height: 20)
+            if !typing {
+                Button { edit() } label: {
+                    Image(systemName: "keyboard").font(.system(size: 16)).frame(width: 24, height: 20)
+                }
+                .disabled(busy)
+                .opacity(busy ? 0.3 : 1)
+                .accessibilityLabel("Keyboard")
             }
-            .disabled(busy)
-            .opacity(busy ? 0.3 : 1)
-            .accessibilityLabel("Keyboard")
         }
         .foregroundStyle(Theme.secondary)
         .lineLimit(1)
@@ -305,35 +362,220 @@ struct KeptNote: View {
     }
 }
 
-/// The voice orb both docks hold: held to talk, tapped for a hint.
+/// The voice orb both docks draw: tapped to talk, tapped again to stop.
 struct DockOrb: View {
     let draft: SessionKey
     let size: CGFloat
-    let hold: () -> Void
     let tap: () -> Void
+    @State private var starts = 0
 
     var body: some View {
         let dictation = Dictations.shared.state(draft)
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: dictation != .recording)) { _ in
-            VoiceOrb(size: size, level: dictation == .recording ? Dictations.shared.level(draft) : 0, state: dictation)
+        // Starting to listen, the light turns once about the ball's own axis as it rises, easing out.
+        KeyframeAnimator(initialValue: 0.0, trigger: starts) { turn in
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: dictation != .recording)) { _ in
+                VoiceOrb(size: size, level: dictation == .recording ? Dictations.shared.level(draft) : 0, state: dictation, turn: turn)
+            }
+        } keyframes: { _ in
+            MoveKeyframe(0)
+            LinearKeyframe(-2 * .pi, duration: 1.2, timingCurve: .bezier(startControlPoint: UnitPoint(x: 0.2, y: 0.9), endControlPoint: UnitPoint(x: 0.3, y: 1)))
         }
         .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay(Circle().stroke(Color.white.opacity(0.08), lineWidth: 1).padding(-0.5))
+        .onChange(of: dictation == .starting || dictation == .recording) { _, listening in if listening { starts += 1 } }
         .shadow(color: .black.opacity(0.6), radius: size > 76 ? 20 : 15, y: size > 76 ? 16 : 10)
         .contentShape(Circle())
-        .gesture(LongPressGesture(minimumDuration: 0.25).onEnded { _ in hold() }
-            .exclusively(before: TapGesture().onEnded { tap() }))
+        .onTapGesture(perform: tap)
         .accessibilityElement()
         .accessibilityLabel("Voice")
-        .accessibilityHint("Hold to talk")
+        .accessibilityHint(dictation == .recording ? "Stops recording" : "Starts recording")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction(named: "Talk") { hold() }
+        .accessibilityAction { tap() }
         .accessibilityIdentifier("orb")
     }
 }
 
-/// The text of a task or a reply in a near-full sheet: grabber, title, Done.
+/// The orb's place where no server can transcribe: a composer's field, growing
+/// to five lines, with its send beside it.
+struct ChatInput: View {
+    let placeholder: String
+    @Binding var text: String
+    var sending = false
+    let sendable: Bool
+    let send: () -> Void
+    /// A session's `/` and `@` pickers, over the field.
+    var assist: AssistScope? = nil
+    /// The agent's guess at the next message, drawn in the placeholder's place with a key that takes it.
+    var ghost: String? = nil
+    @FocusState private var focused: Bool
+    @State private var closer = KeyboardCloser()
+
+    var body: some View {
+        VStack(spacing: Theme.Space.s) {
+            if let assist { Assist(scope: assist, text: $text) }
+            field
+        }
+        // The pickers count as the field, so picking a row keeps typing going.
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { closer.field = $0 }
+        .onChange(of: focused) { focused ? closer.install { focused = false } : closer.remove() }
+        .onDisappear { closer.remove() }
+    }
+
+    private var field: some View {
+        HStack(alignment: .bottom, spacing: Theme.Space.s) {
+            TextField(placeholder, text: $text, prompt: Text(ghost ?? placeholder).foregroundStyle(Theme.tertiary), axis: .vertical)
+                .font(Theme.Font.body)
+                .foregroundStyle(Theme.text)
+                .tint(Theme.accent)
+                .lineLimit(1...5)
+                .focused($focused)
+                .padding(.vertical, 8)
+                // Send's height, so one line sits centred beside it; more grow from the bottom.
+                .frame(minHeight: 44)
+                .padding(.leading, Theme.Space.l)
+                .accessibilityIdentifier("chatInput")
+            if let ghost { AcceptKey { text = ghost }.padding(.vertical, Theme.Space.s) }
+            Button(action: send) {
+                Group {
+                    if sending { ProgressView().tint(Theme.page) } else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)) }
+                }
+                .foregroundStyle(Theme.page)
+                .frame(width: 32, height: 32)
+                .background(Theme.text, in: Circle())
+            }
+            .disabled(!sendable)
+            .opacity(sendable ? 1 : 0.3)
+            .padding(6)
+            .accessibilityLabel("Send")
+        }
+        .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.xl, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).stroke(Theme.border, lineWidth: 1))
+        .contentShape(.rect)
+        .onTapGesture { focused = true }
+    }
+}
+
+/// The agent's suggested next message over the resting orb, the desktop composer's ghost text,
+/// led by a sparkle. A swipe left to right, or a tap, takes it in, as Tab does there.
+struct GhostLine: View {
+    let text: String
+    let accept: () -> Void
+    /// How far a finger has carried the line right; past `reach` on release, it is taken.
+    @State private var drag: CGFloat = 0
+    private let reach: CGFloat = 64
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+            Image(systemName: "sparkle").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+            Text(text).font(Theme.Font.subhead).foregroundStyle(Theme.tertiary)
+                .lineLimit(2).multilineTextAlignment(.leading)
+        }
+        .padding(Theme.Space.xs)
+        .contentShape(.rect)
+        .offset(x: drag)
+        .opacity(1 - min(drag / reach, 1) * 0.5)
+        .onTapGesture(perform: accept)
+        .gesture(DragGesture(minimumDistance: 12).onChanged { g in
+            guard abs(g.translation.width) > abs(g.translation.height) else { return }
+            drag = max(0, g.translation.width)
+        }.onEnded { g in
+            if g.translation.width > reach, g.translation.width > abs(g.translation.height) { accept() }
+            withAnimation(Theme.motion) { drag = 0 }
+        })
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+        .accessibilityHint("Use suggestion")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { accept() }
+        .accessibilityIdentifier("suggestion")
+    }
+}
+
+/// The ghost's key in the field and the sheet, the desktop's Tab keycap: the sparkle the line over the orb leads with.
+struct AcceptKey: View {
+    let accept: () -> Void
+
+    var body: some View {
+        Button(action: accept) {
+            Image(systemName: "sparkle").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+                .frame(width: 28, height: 28)
+                .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.sm, style: .continuous))
+        }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Use suggestion")
+            .accessibilityIdentifier("useSuggestion")
+    }
+}
+
+/// Closes the keyboard the way Messages does: a tap anywhere but the field, or a swipe
+/// down from the field's top or below it. Above, over a list or a chat, the scroll
+/// view's own interactive dismissal has the swipe. On the window, beside every
+/// other touch and cancelling none, so a row or button under it still works (#1196).
+@MainActor private final class KeyboardCloser: NSObject, UIGestureRecognizerDelegate {
+    var field: CGRect = .zero
+    private var close: () -> Void = {}
+    private var recognizers: [UIGestureRecognizer] = []
+
+    func install(_ close: @escaping () -> Void) {
+        self.close = close
+        guard recognizers.isEmpty, let window = UIApplication.shared.connectedScenes
+            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+        recognizers = [UITapGestureRecognizer(target: self, action: #selector(tapped)),
+                       UIPanGestureRecognizer(target: self, action: #selector(panned))]
+        for r in recognizers {
+            r.cancelsTouchesInView = false
+            r.delegate = self
+            window.addGestureRecognizer(r)
+        }
+    }
+
+    func remove() {
+        for r in recognizers { r.view?.removeGestureRecognizer(r) }
+        recognizers = []
+    }
+
+    @objc private func tapped() { close() }
+
+    @objc private func panned(_ pan: UIPanGestureRecognizer) {
+        let moved = pan.translation(in: nil)
+        if pan.state == .changed, moved.y > 16, moved.y > abs(moved.x) { close() }
+    }
+
+    func gestureRecognizer(_ r: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        let at = touch.location(in: nil)
+        return r is UIPanGestureRecognizer ? at.y >= field.minY : !field.contains(at)
+    }
+
+    func gestureRecognizer(_ r: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+extension View {
+    /// A swipe up from the orb or below it opens the keyboard, as its button does. Beside the orb's
+    /// tap rather than over it, since a finger moving that far has already failed the tap.
+    func swipeUpToType(_ on: Bool, _ type: @escaping () -> Void) -> some View {
+        frame(maxWidth: .infinity)
+            .contentShape(.rect)
+            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                guard -drag.translation.height > 40, -drag.translation.height > abs(drag.translation.width) else { return }
+                UserDefaults.standard.set(UserDefaults.standard.integer(forKey: SwipeHint.key) + 1, forKey: SwipeHint.key)
+                type()
+            }, including: on ? .all : .subviews)
+    }
+
+    /// Under the text field the picks line up with its words; under the orb they centre.
+    func typingAligned(_ typing: Bool) -> some View {
+        frame(maxWidth: .infinity, alignment: typing ? .leading : .center)
+            .padding(.leading, typing ? Theme.Space.l : 0)
+    }
+}
+
+/// "Swipe up to type" sits over the resting orb until the reader has done it three times.
+enum SwipeHint {
+    static let key = "dock.swipedToType"
+    static let learned = 3
+    static let line = "Swipe up to type"
+}
+
+/// The text of a task or a reply in a short sheet over the keyboard: grabber, title, Done.
 /// A task's picks and start stay on the dock; a reply can also send from here.
 struct TextSheet: View {
     let title: String
@@ -341,8 +583,14 @@ struct TextSheet: View {
     var send: (() -> Void)?
     /// False while dictation is still adding words: sending then would leave them behind.
     var sendable = true
+    /// A session's `/` and `@` pickers, over the keyboard.
+    var assist: AssistScope? = nil
+    /// The agent's guess at the next message, under an empty box with a key that takes it.
+    var ghost: String? = nil
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
+    /// Dragged up to the whole screen, for a long text.
+    @State private var full = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -374,13 +622,37 @@ struct TextSheet: View {
                 .padding(.horizontal, -5)
                 .padding(.top, Theme.Space.xs)
                 .accessibilityLabel(title)
+                .overlay(alignment: .topLeading) {
+                    if let ghost, text.isEmpty {
+                        HStack(alignment: .top, spacing: Theme.Space.s) {
+                            // The editor's own text inset, so the ghost sits where typing starts.
+                            Text(ghost).font(Theme.Font.body).foregroundStyle(Theme.tertiary)
+                                .padding(.top, Theme.Space.xs + 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .allowsHitTesting(false)
+                            AcceptKey { text = ghost }.padding(.top, Theme.Space.xs)
+                        }
+                    }
+                }
+            if let assist { Assist(scope: assist, text: $text).padding(.bottom, Theme.Space.s) }
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
-        .presentationDetents([.large])
+        // The grabber and the title row: up for the whole screen, down for the short sheet again.
+        .background {
+            HostPan(start: .top(66)) { moved in
+                if abs(moved.y) > 24, abs(moved.y) > abs(moved.x) { full = moved.y < 0 }
+            }
+        }
+        // Short over the keyboard, as Android's is, and full height by a drag up the header. One
+        // detent at a time: offered both, the sheet goes to the larger as soon as the keyboard is up.
+        .presentationDetents([full ? .large : .height(260)])
         .presentationDragIndicator(.visible)
         .presentationBackground(Theme.card)
         .onAppear { focused = true }
+        // A swipe down the short sheet only ever takes the keyboard: the text's interactive dismissal
+        // and the sheet's own drag both stop there. Without it the short sheet has no use, so it goes too.
+        .onChange(of: focused) { if !focused, !full { dismiss() } }
     }
 
     private var done: some View {
@@ -436,8 +708,9 @@ struct AgentMark: View {
 
     var body: some View {
         if UIImage(named: "agent-" + harness) != nil {
-            Image("agent-" + harness).resizable().scaledToFit()
-                .foregroundStyle(harness == "claude_code" ? AnyShapeStyle(Theme.claude) : AnyShapeStyle(.foreground))
+            let mark = Image("agent-" + harness).resizable().scaledToFit()
+            // The rest inherit the text's colour; `.foreground` here drew them white on a picked chip's white.
+            if harness == "claude_code" { mark.foregroundStyle(Theme.claude) } else { mark }
         } else {
             Image(systemName: "sparkle").resizable().scaledToFit()
         }

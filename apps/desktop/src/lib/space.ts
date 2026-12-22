@@ -1,3 +1,6 @@
+import { attachRemote } from "@/lib/attachPick";
+import { projectKey } from "@/lib/projectGroups";
+import { isScratchPath } from "@/lib/scratch";
 import { splitPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -96,10 +99,24 @@ export function sessionInSpace(
   space: string | null,
   projectPath: string,
 ): boolean {
+  // A task with no project has no space to be filed under, so every space
+  // shows it — the one it was started from included.
   return (
     space === null ||
-    projects.some((p) => p.path === projectPath && p.space === space)
+    isScratchPath(projectPath) ||
+    // A machine picked without the project goes where the project's checkouts do.
+    projects.some((p) => (p.path === projectPath || projectKey(p) === attachRemote(projectPath)) && p.space === space)
   );
+}
+
+/// The one space a session is filed in, by the same match `sessionInSpace`
+/// makes, or `null` for a task with no project or a project in none.
+export function sessionSpace(projects: Project[], projectPath: string): string | null {
+  if (isScratchPath(projectPath)) return null;
+  const project = projects.find(
+    (p) => p.space && (p.path === projectPath || projectKey(p) === attachRemote(projectPath)),
+  );
+  return project?.space ?? null;
 }
 
 /// Whether a session may be *announced* under the active space, given whatever

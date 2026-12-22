@@ -68,7 +68,7 @@ fn catalog() -> Vec<(bool, Value)> {
             "inputSchema": { "type": "object", "properties": {
                 "prompt": { "type": "string", "description": "The task, written as you would brief an engineer." },
                 "project": { "type": "string", "description": "Project name or path from list_projects. May be left out when there is only one." },
-                "harness": { "type": "string", "description": "Which agent: claude_code, codex, pi, fx or grok. The machine's default when left out." },
+                "harness": { "type": "string", "description": "Which agent: claude_code, codex, pi, omp, fx or grok. The machine's default when left out." },
                 "model": { "type": "string", "description": "A model the harness takes. Its default when left out." },
                 "title": { "type": "string", "description": "A short title for the sidebar. Generated when left out." },
             }, "required": ["prompt"] },
@@ -301,7 +301,7 @@ fn cards(asks: &[Value], session_id: &str) -> Vec<Value> {
 }
 
 async fn read_session(session_id: &str) -> Result<Value, String> {
-    let snapshot = store::get_session_by_id(session_id, Some(2))
+    let snapshot = store::get_session_by_id(session_id, Some(2), None, None)
         .await
         .map_err(|e| format!("{:#}", anyhow::Error::from(e)))?
         .ok_or_else(|| format!("no session {session_id} on this machine"))?;
@@ -481,7 +481,7 @@ async fn wait_for_bot(bot: &Bot, seconds: Option<u64>) -> Result<Value, String> 
 /// `dray bot send` with no sender, so it lands as the user's own message, the
 /// way the app's composer sends one, and starts the bot's chat where it has none.
 async fn send_to_bot(bot: &str, message: &str, sink: &Sink) -> Result<Value, String> {
-    let send = SendToBot { bot: bot.into(), prompt: message.into(), from_session_id: None };
+    let send = SendToBot { bot: bot.into(), prompt: message.into(), ..Default::default() };
     match orchestrate(Request::SendToBot(send), sink).await? {
         Response::BotSent { bot, queued } => Ok(json!({ "sent": true, "queued": queued, "session_id": bot.session_id })),
         other => Err(format!("unexpected answer: {other:?}")),

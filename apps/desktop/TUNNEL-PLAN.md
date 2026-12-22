@@ -209,8 +209,78 @@ the only way to new addresses. No account, no download, no child process.
   unit. On a Mac with the app, `dray server tunnel` is the This Mac button.
 - **The Mac's Remote access listener takes any free port**, since nothing
   needs to know it but the route.
+- **A network change reconnects a dropped tunnel at once** (#1558,
+  [netwatch.rs](src-tauri/src/netwatch.rs)). opentunnel retries with backoff
+  capped at 30s and has no "try now", so a new address or default route (read
+  off netlink, or `PF_ROUTE` on macOS) starts a tunnel that is not connected
+  over, same identity and address. A connected one is left alone, unless the
+  machine slept past the relay's 45s idle timeout. A WAN-only outage moves no
+  interface and still waits out the backoff. Measured in a network namespace,
+  interface down then up: back 1.2–1.3s after restore, against 0.3–17s before
+  for a 180s outage.
 
 Measured: Remote access through the relay, first start 25s (the certificate),
 a client admitted and an event delivered, off and on again the same address.
 `dray-serve` restarted came back on the same address in 1s. A share link
 reached a Host-echoing server as `localhost:<port>` 0.5s after attach.
+
+## Stage 9: a relay of our own (#1669)
+
+**opentunnel kept dropping phones for reasons outside Dray**, so Remote access
+goes through [apps/relay](../relay/README.md) instead, a blind relay on the
+same model: TLS ends in `dray-serve` ([relay.rs](src-tauri/src/relay.rs)), the
+relay routes raw bytes by SNI and never holds a token or a key. Every server
+uses `relay.drayhq.com`; `DRAY_RELAY`, or a URL as the first line of
+`<home>/relay-url`, names another, and the word `opentunnel` there goes back,
+read on each start of Remote access. No automatic fallback: opentunnel is a
+different address, which no paired phone knows. Share links stay on
+opentunnel.
+
+- **The address is one name on 443**, `wss://<id>.relay.drayhq.com`, the id a
+  hash of the server's own key. The relay runs on a VPS and orders each
+  server's certificate over ACME HTTP-01 on its own port 80, ZeroSSL first and
+  Let's Encrypt as backup, so no DNS token exists and moving hosts is a DNS
+  change. Switching a server over is a new address, so the phone pairs again.
+- **The bridge is ours to tune**: pings every 10s, dead after 30s silent,
+  backoff 250ms to 8s, a ping that must answer within 5s after a network
+  change (netwatch), and a relay restart that tells every server to reconnect
+  at once while refusing them itself.
+- **A visitor arriving mid-reconnect is held** up to 10s, so a phone's retry
+  lands as the bridge returns rather than reading as Can't reach.
+
+
+## Stage 10: share links on the relay, OpenTunnel gone (#1999)
+
+**Share links were the last thing on opentunnel**, so they moved to the relay
+and the crate went. A link is one more server to the relay: its own key, bridge
+and certificate in `<home>/share-links/<session>-<port>` ([share.rs](src-tauri/src/share.rs),
+`relay::Bridge`), so sharing a port again is the same address and the relay
+needed no change. The `opentunnel` word in `relay-url` now means ours, and
+`<home>/opentunnel` is deleted at start.
+
+- **The relay issues no wildcards, so a link's name is in CT logs**, where
+  opentunnel's route labels never were. A link carries a key instead,
+  `?dray=<128 bits>`, checked by the Host-rewriting proxy inside the TLS
+  `dray-serve` ends; the visitor gets a host-only cookie and later requests
+  need nothing. Without either, a 404 that never reaches the dev server.
+- **A new link waits ~20s on its certificate** (ZeroSSL, measured 22s), where
+  opentunnel's wildcard made every route after the first instant, and each
+  new name spends from Let's Encrypt's 50 a week for drayhq.com whenever
+  ZeroSSL is down (renewals are exempt). So addresses are reused: settle or
+  delete moves a session's link keys into `share-links/pool` with the link
+  key deleted (8 kept, the rest deleted), and a new link renames one into
+  place under a new key, so whoever kept the old link reaches a 404. A home
+  that has shared also keeps one certified there, warmed under a `.warming-`
+  name `claim` never takes; not at every server's start, which would have
+  ordered a certificate for every server on release day. Reusing the
+  server's own certificate instead (one host, links told apart by path or
+  cookie) was rejected: every link and the Remote access wire on one origin,
+  dev servers broken off `/`, one link per server per browser.
+- **One bridge per link**: a stopped link drops its bridge, which ends every
+  visitor, and resets the bridge's streams on the way (a dropped bridge used
+  to leave each visitor's pump waiting forever).
+
+Measured: a link through a local relay and through relay.drayhq.com, the
+Host-echoing server reached only with the key, the link ending when its bridge
+dropped and coming back the same, 0.2s on a reshare; a settled link's address
+taken by the next in 0.15s with no certificate, the old link answering 404.

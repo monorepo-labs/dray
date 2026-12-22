@@ -1,0 +1,4 @@
+<< {"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"ses_db69e4f9fffeuQQ5Q6nTsqd7Mv","toolCall":{"toolCallId":"call_35c244c2a54145b89a016f92","name":"shell","title":"ls -1","kind":"execute","status":"pending","locations":[{"path":"/tmp/opencode-probe"}],"rawInput":{"command":"ls -1","workdir":"/tmp/opencode-probe"}},"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}
+>> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_db69e4f9fffeuQQ5Q6nTsqd7Mv"}}
+<< {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":0}}
+<< {"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled","usage":{"inputTokens":3485,"outputTokens":61,"totalTokens":4970,"thoughtTokens":16,"cachedReadTokens":1408},"_meta":{}}}

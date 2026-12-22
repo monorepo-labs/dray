@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MACHINE } from "@/lib/platform";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import { serverName, useServers } from "@/lib/servers";
+import { cloudServer, serverName, useServers } from "@/lib/servers";
+import { asleepById, resumeToLook } from "@/lib/boat";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowLeft,
@@ -10,12 +11,16 @@ import {
   Copy,
   ExternalLink,
   MoreHorizontal,
+  Download,
   Plus,
   RefreshCw,
   SquareTerminal,
+  ToggleRight,
 } from "lucide-react";
+import { DownloadIcon, KeyIcon, UserIcon } from "@/components/DrayIcons";
 
 import AgentIcon from "@/components/AgentIcon";
+import { AcpAgentSections, AddAcpAgent } from "@/components/settings/AcpAgents";
 import GitHubIcon from "@/components/GitHubIcon";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
@@ -36,10 +41,13 @@ import { useCopied } from "@/hooks/useCopied";
 import { setAgentEnabled, useEnabledAgents } from "@/hooks/useEnabledAgents";
 import { setAutoUpdateAgents, useAgentUpdates } from "@/hooks/useAgentUpdates";
 import SettingRow from "@/components/settings/SettingRow";
+import { FIELD, FIELD_LABEL, KeyField, MethodChoice, Picker } from "@/components/settings/SignInMethod";
+import BotAutoMerge from "@/components/settings/BotAutoMerge";
+import { IconTile, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Switch } from "@/components/ui/switch";
 import { onFocusChange } from "@/lib/focus";
 import { cn } from "@/lib/utils";
-import type { Account, AccountState, AgentAccounts, Harness, IntegrationsView } from "@/types/events";
+import type { Account, AccountState, AgentAccounts, Harness, IntegrationsView, ServerStatus } from "@/types/events";
 
 /// What each state is called, in the reader's words rather than the wire's.
 ///
@@ -54,40 +62,29 @@ const STATE_LABELS: Record<AccountState, string> = {
 
 /// Which harnesses have something to *add* rather than only something to change.
 ///
-/// pi alone, and it is about whether the providers can be *listed* rather than
-/// how many credentials the CLI holds. Claude and Codex hold one each: signing
-/// in again replaces it, which is the ⋯ menu's "change sign-in method" and not
-/// an addition. fx holds three and every one of them is already a row, signed
-/// in or not — so Add opened a form to reach a provider the reader could sign
-/// into from the row in front of them. pi publishes no provider list at all,
-/// which is what leaves a name only the reader can supply.
-const MULTI_ACCOUNT: Harness[] = ["pi"];
+/// pi and OpenCode, and it is about whether there are providers beyond the rows
+/// rather than how many credentials the CLI holds. Claude and Codex hold one
+/// each: signing in again replaces it, which is the ⋯ menu's "change sign-in
+/// method" and not an addition. fx holds three and every one of them is already
+/// a row, signed in or not — so Add opened a form to reach a provider the reader
+/// could sign into from the row in front of them. pi publishes no provider list
+/// at all, which is what leaves a name only the reader can supply; OpenCode
+/// lists hundreds, and only the signed-in ones are rows.
+const MULTI_ACCOUNT: Harness[] = ["pi", "omp", "opencode"];
 
 /// The picker row that swaps the list for a text field. Not a provider id, and
 /// it never reaches Rust: `effectiveProvider` resolves it to whatever was typed.
 const CUSTOM_PROVIDER = "__custom__";
 
-/// The dot beside a row, and the one place this page spends colour.
-///
-/// Green and grey, with the sidebar's yellow for the third state — which earns
-/// a colour of its own precisely because it is *not* the absence of a
-/// credential: a probe that could not run drawn in grey would read as "signed
-/// out", which is the wrong thing to send a reader off to fix. The pair is the
-/// sidebar rail's own, so a dot here reads the way the rows over there already
-/// do rather than as two new literals.
-function StateDot({ state }: { state: AccountState }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "size-1.5 shrink-0 rounded-full",
-        state === "logged_in" && "bg-accent-add",
-        state === "logged_out" && "bg-muted-foreground/40",
-        state === "unknown" && "bg-accent-command",
-      )}
-    />
-  );
-}
+/// The dot on a row's tile, and the one place this page spends colour: green
+/// signed in, none signed out, and the sidebar's yellow for a probe that could
+/// not run — which is *not* the absence of a credential, so grey would send the
+/// reader off to fix the wrong thing.
+const TILE_DOT: Record<AccountState, ServerStatus | null> = {
+  logged_in: "connected",
+  logged_out: null,
+  unknown: "connecting",
+};
 
 /// The command an interactive sign-in takes: a button that runs it, and a copy
 /// for the reader who would rather take it somewhere else.
@@ -160,12 +157,16 @@ function AccountRow({
     ? [account.authType, account.detail].filter(Boolean).join(" · ")
     : (account.detail ?? STATE_LABELS[account.state]);
 
+  // A key is a key; anything else signs in as somebody.
+  const keyed = /key/i.test(account.authType ?? "");
   return (
-    <div className="flex items-center gap-3 py-1.5">
-      <StateDot state={account.state} />
+    <div className="flex min-h-12 items-center gap-3 p-2">
+      <IconTile status={TILE_DOT[account.state]} dim={!signedIn}>
+        {keyed ? <KeyIcon /> : <UserIcon />}
+      </IconTile>
 
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-ui text-foreground">{account.label}</p>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <p className={cn("truncate text-ui font-medium", !signedIn && "text-muted-foreground")}>{account.label}</p>
         {/* **How, then who** — "Claude subscription · you@example.com · max".
             The auth type had a column of its own on the right and the subtext
             said "Signed in", which spent the one useful line restating the
@@ -175,7 +176,7 @@ function AccountRow({
             line under it would be there to be filled rather than to be read.
             A signed-*out* row keeps its sentence, since the reason is the one
             thing the dot cannot carry. */}
-        {subtext && <p className="truncate text-ui text-muted-foreground">{subtext}</p>}
+        {subtext && <p className="truncate text-xs text-muted-foreground">{subtext}</p>}
       </div>
 
       {/* Asked in the row, not in a dialog — a modal over the whole window for
@@ -196,13 +197,16 @@ function AccountRow({
         >
           <span className="text-ui text-muted-foreground">Sign out?</span>
         </CancelOrConfirm>
-      ) : /* A row with nothing signed in has exactly one thing to offer, and
+      ) : account.signsInElsewhere ? /* A pi extension's provider: its sign-in
+             is the extension's, so every button here would end in pi saying
+             it has never heard of the provider. */
+      null : /* A row with nothing signed in has exactly one thing to offer, and
              `can_sign_out` follows being signed in on every harness — so its
              menu was one item behind a caret, which is a button with a step in
              front of it. The action is drawn on the row instead, and the menu
              is kept for the signed-in half, where there are genuinely two. */
       !signedIn ? (
-        <Button variant="ghost" size="sm" disabled={busy} onClick={onChange}>
+        <Button variant="outline" size="sm" disabled={busy} onClick={onChange}>
           Sign in
         </Button>
       ) : (
@@ -210,7 +214,7 @@ function AccountRow({
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
-              size="sm"
+              size="icon-sm"
               disabled={busy}
               aria-label={`${account.label} options`}
             >
@@ -241,52 +245,6 @@ function AccountRow({
         </DropdownMenu>
       )}
     </div>
-  );
-}
-
-/// A sign-in form field: label above the control where the form is narrow (the
-/// install dialog), beside it where there is room (the page).
-const FIELD = "flex flex-col gap-1.5 @md:flex-row @md:gap-3";
-const FIELD_LABEL = "text-ui text-muted-foreground @md:w-20 @md:shrink-0";
-
-/// A labelled dropdown over a fixed list.
-function Picker({
-  label,
-  value,
-  placeholder,
-  items,
-  onPick,
-}: {
-  label: string;
-  value: string | null;
-  placeholder: string;
-  items: { id: string; label: string }[];
-  onPick: (id: string) => void;
-}) {
-  const current = items.find((item) => item.id === value);
-
-  return (
-    <label className={cn(FIELD, "@md:items-center")}>
-      <span className={FIELD_LABEL}>{label}</span>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="secondary" size="sm" className="min-w-0 flex-1 justify-between">
-            <span className={cn("truncate", !current && "text-muted-foreground")}>
-              {current?.label ?? placeholder}
-            </span>
-            <ChevronDown className="size-3.5 shrink-0" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="max-h-64 overflow-y-auto">
-          {items.map((item) => (
-            <DropdownMenuItem key={item.id} onSelect={() => onPick(item.id)}>
-              {item.id === value && <Check className="size-3.5" />}
-              {item.label}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </label>
   );
 }
 
@@ -348,7 +306,10 @@ function SignInForm({
   // was drawn always, which put two ways to answer one question on screen at
   // once and left a reader who had picked from the menu looking at an empty box
   // asking them to pick again.
-  const custom = provider === CUSTOM_PROVIDER;
+  // omp publishes no provider list it can give before one is signed in, so a
+  // key there takes the provider's name typed, with omp deciding if it exists.
+  const nameOnly = agent.providerFreeform && !needsProvider;
+  const custom = provider === CUSTOM_PROVIDER || nameOnly;
   const effectiveProvider = custom ? typed.trim() || null : provider;
   const options = useAuthOptions(agent.harness, effectiveProvider, server);
   const picked = options.find((option) => option.id === auth) ?? null;
@@ -367,7 +328,9 @@ function SignInForm({
   }, [options, currentAuth]);
 
   const ready =
-    picked && (!needsProvider || !!effectiveProvider) && (!picked.needsKey || key.trim().length > 0);
+    picked &&
+    (!needsProvider || !!effectiveProvider) &&
+    (!picked.needsKey || (key.trim().length > 0 && (!nameOnly || !!effectiveProvider)));
   // Reauthorizing is doing again what is already in place — a token that
   // expired, an account that changed underneath. Saying "sign in" there reads
   // as offering a second account the CLI cannot hold. Moving *off* the method
@@ -377,7 +340,7 @@ function SignInForm({
 
   return (
     <form
-      className="@container flex flex-col gap-3 rounded-xl border border-border/60 p-3"
+      className="@container flex flex-col gap-3 rounded-xl bg-[var(--settings-card,var(--card))] p-3"
       onSubmit={(e) => {
         e.preventDefault();
         if (!ready || !picked?.needsKey) return;
@@ -429,74 +392,34 @@ function SignInForm({
         </>
       )}
 
-      {/* The method, and the reason this page was confusing before it existed:
-          "paste a key" and "sign in with the provider" are the same question
-          asked once, not a field on some rows and a button on others. A
-          radiogroup rather than another dropdown, since the hints under each
-          are the whole point — one of them is about how the reader gets
-          billed. Drawn only where there is more than one: a group of one is a
-          control that asks nothing. */}
-      {options.length > 1 && (
-        <div className={FIELD}>
-          <span className={cn(FIELD_LABEL, "@md:pt-1.5")}>Method</span>
-          <div role="radiogroup" aria-label="Sign-in method" className="flex min-w-0 flex-1 flex-col gap-1">
-            {options.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={option.id === auth}
-                onClick={() => setAuth(option.id)}
-                className={cn(
-                  "flex items-start gap-2 rounded-lg px-2 py-1.5 text-left",
-                  option.id === auth ? "bg-muted" : "hover:bg-muted/50",
-                )}
-              >
-                <span
-                  aria-hidden
-                  className={cn(
-                    "mt-1 size-3 shrink-0 rounded-full border",
-                    option.id === auth ? "border-[4px] border-foreground" : "border-border",
-                  )}
-                />
-                <span className="min-w-0">
-                  <span className="block text-ui text-foreground">
-                    {option.label}
-                    {/* Which one is already in use, said on the row rather than
-                        left to the radio alone — a preselected dot says "this
-                        is picked", not "this is what you have". */}
-                    {option.id === currentAuth && (
-                      <span className="text-muted-foreground"> · in use</span>
-                    )}
-                  </span>
-                  {option.hint && (
-                    <span className="block text-ui text-muted-foreground">{option.hint}</span>
-                  )}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* "Paste a key" and "sign in with the provider" are the same question
+          asked once, not a field on some rows and a button on others. The
+          same choice signs agents in everywhere else ([SignInChoice]). */}
+      <MethodChoice options={options} value={auth} onPick={setAuth} currentAuth={currentAuth} />
 
       {/* The field appears with the method that takes one, so a key can never
           be typed into a form that is really a command to copy. */}
-      {picked?.needsKey && (
+      {nameOnly && picked?.needsKey && (
         <label className={cn(FIELD, "@md:items-center")}>
-          <span className={FIELD_LABEL}>Key</span>
+          <span className={FIELD_LABEL}>Provider</span>
           <input
-            type="password"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder={`Stored by ${agent.label}, not by Dray`}
-            aria-label="API key"
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            placeholder={`as ${agent.label} spells it — openrouter, vercel-ai-gateway`}
+            aria-label="Provider name"
             className={cn(inputClassName, "min-w-0 flex-1")}
-            // A credential field, and a password manager filling or keeping it
-            // is the one thing this form promises not to do.
             autoComplete="off"
             spellCheck={false}
           />
         </label>
+      )}
+      {picked?.needsKey && (
+        <KeyField
+          value={key}
+          onChange={setKey}
+          // Claude has no key store of its own: Dray's Vault holds it.
+          placeholder={agent.harness === "claude_code" ? "Saved to Dray's Vault" : `Stored by ${agent.label}, not by Dray`}
+        />
       )}
 
       {/* A command route ends at its own button rather than at the form's: the
@@ -548,10 +471,14 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
   const docsUrl = availability?.docsUrl;
 
   return (
-    <div className="flex items-center gap-3 py-1.5">
-      <StateDot state="logged_out" />
-      <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
-        {availability?.reason ?? `${agent.label} isn't installed.`}
+    <div className="flex min-h-12 items-center gap-3 p-2">
+      <IconTile dim>
+        <DownloadIcon />
+      </IconTile>
+      <p className="min-w-0 flex-1 truncate text-ui font-medium text-muted-foreground">
+        {/* The plain absence in two words; any other reason (a CLI too old
+            to drive, say) in its own. */}
+        {!availability?.reason || /isn't installed/.test(availability.reason) ? "Not installed" : availability.reason}
       </p>
       {installCommand && (
         <Button
@@ -587,8 +514,9 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
 /// one control — Sign in, or a ⋯ menu once signed in — and every way *in* is
 /// the one form.
 ///
-/// **Dray stores no credential.** A pasted key goes to the CLI's own store;
-/// everything else is a command Dray runs in Terminal, with a copy beside it
+/// **A pasted key goes to the CLI's own store**, bar Claude's, which has none:
+/// that one goes to Dray's Vault with Claude's `apiKeyHelper` pointed at it.
+/// Everything else is a command Dray runs in Terminal, with a copy beside it
 /// for a reader who wants it elsewhere — see `CommandRow`.
 export default function AccountsSettings({
   cwd,
@@ -620,8 +548,11 @@ export default function AccountsSettings({
   const askIn = serverOfPath(cwd) === server ? cwd : "";
   const { agents, busy: agentsBusy, error, refresh: refreshAgents, addAccount, signOut } = useAgentAccounts(askIn, server);
   const github = useGithub(server);
-  const busy = agentsBusy || github.busy;
   const refresh = () => Promise.all([refreshAgents(), github.refresh()]);
+  const wake = useCloudWake(server, refresh);
+  const busy = agentsBusy || github.busy || wake.starting;
+  // Asleep or waking, the reads' "not connected" is no news: Start says it.
+  const away = wake.asleep || wake.starting;
   // A sign-in in Terminal sends nothing back, but coming back to this window
   // is the reader saying it is done.
   const refreshGithub = github.refresh;
@@ -646,6 +577,7 @@ export default function AccountsSettings({
   const [confirming, setConfirming] = useState<string | null>(null);
 
   const agent = agents?.find((a) => a.harness === signingIn?.harness) ?? null;
+  const [acpError, setAcpError] = useState<string | null>(null);
   const enabledAgents = useEnabledAgents();
   const { auto: autoUpdate } = useAgentUpdates();
   const formOpen = signingIn !== null;
@@ -654,7 +586,7 @@ export default function AccountsSettings({
   }, [formOpen, onFormOpen]);
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-4">
       {/* No preamble about the logins. A paragraph here explained *Dray's*
           constraints — which CLI can be driven headlessly and which cannot — to
           a reader who came to see which account they are on. Both facts are
@@ -694,13 +626,24 @@ export default function AccountsSettings({
             <ArrowLeft className="size-3.5" />
           </Button>
         ) : (
+          <div className="ml-auto flex items-center gap-1">
+          {servers.length > 0 && !only && (
+            <ServerPicker
+              value={server}
+              options={[LOCAL, ...servers.map((s) => s.id)]}
+              onPick={(next) => {
+                setConfirming(null);
+                setServer(next);
+              }}
+            />
+          )}
+          {!only && <AddAcpAgent server={server} onError={setAcpError} />}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon-sm"
                 aria-label="Refresh"
-                className="ml-auto"
                 disabled={busy}
                 onClick={() => void refresh()}
               >
@@ -709,44 +652,49 @@ export default function AccountsSettings({
             </TooltipTrigger>
             <TooltipContent>Refresh</TooltipContent>
           </Tooltip>
+          </div>
         )}
       </SettingsHeaderAction>
 
       {!signingIn && !only && (
-        <SettingRow
-          id="auto-update-agents"
-          label="Update agents automatically"
-          description={`Keeps the agents you have turned on up to date on this ${MACHINE}. Off, you update each one yourself.`}
-        >
-          <Switch
-            id="auto-update-agents"
-            checked={autoUpdate}
-            onCheckedChange={setAutoUpdateAgents}
-          />
-        </SettingRow>
+        <SettingsCard>
+          <SettingRow id="auto-update-agents" icon={<DownloadIcon />} label="Update agents automatically">
+            <Switch
+              id="auto-update-agents"
+              checked={autoUpdate}
+              onCheckedChange={setAutoUpdateAgents}
+            />
+          </SettingRow>
+        </SettingsCard>
       )}
 
-      {servers.length > 0 && !signingIn && !only && (
-        <ServerPicker
-          value={server}
-          options={[LOCAL, ...servers.map((s) => s.id)]}
-          onPick={(next) => {
-            setConfirming(null);
-            setServer(next);
-          }}
-        />
-      )}
+      {!signingIn && !only && <BotAutoMerge />}
 
-      {error && <p className="text-ui text-destructive">{error}</p>}
+      {!away && error && <p className="px-1 text-ui text-destructive">{error}</p>}
+      {!signingIn && acpError && <p className="px-1 text-ui text-destructive">{acpError}</p>}
+      {wake.error && <p className="px-1 text-ui text-destructive">{wake.error}</p>}
 
-      {agents === null ? (
+      {away ? (
+        <div className="flex items-center gap-2 px-1 py-4 text-ui text-muted-foreground">
+          {wake.starting ? (
+            <>
+              <Spinner className="size-3.5" />
+              Starting
+            </>
+          ) : (
+            <Button variant="outline" size="sm" onClick={() => void wake.wake()}>
+              Start
+            </Button>
+          )}
+        </div>
+      ) : agents === null ? (
         // The probes spawn four children, so the first open has a real wait in
         // it. A spinner rather than empty rows: an empty list here would read
         // as "no agent is signed in", which is a claim rather than a delay.
         // It says what is being waited for, not how — "Asking each agent" was
         // Dray describing its own four children to somebody who came to read
         // one list.
-        <div className="flex items-center gap-2 py-4 text-ui text-muted-foreground">
+        <div className="flex items-center gap-2 px-1 py-4 text-ui text-muted-foreground">
           <Spinner className="size-3.5" />
           Loading accounts&hellip;
         </div>
@@ -764,7 +712,7 @@ export default function AccountsSettings({
         />
       ) : (
         agents.filter((agent) => !only || agent.installed).map((agent) => {
-          const on = only !== undefined || enabledAgents.includes(agent.harness);
+          const on = only !== undefined || (enabledAgents as Harness[]).includes(agent.harness);
           // pi's rows are the providers it is *configured* for, and its own
           // list is a seed rather than a catalogue — a name this build never
           // heard of is still one `pi auth check` can answer for, so there is
@@ -774,20 +722,22 @@ export default function AccountsSettings({
           const canAdd = agent.installed && MULTI_ACCOUNT.includes(agent.harness);
 
           return (
-            <div key={agent.harness} className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-2">
-                <AgentIcon harness={agent.harness} className="size-4 text-muted-foreground" />
-                <span className="text-ui font-medium">{agent.label}</span>
-                {/* Whether the composer's picker offers this harness. Off
-                    folds its accounts away but keeps the title, which is the
-                    only way back on. The last one on stays on: a new session
-                    needs somewhere to start. */}
-                {!only && <Tooltip>
+            // The heading's switch is whether the composer's picker offers this
+            // harness. Off folds its accounts away but keeps the heading, which
+            // is the only way back on. The last one on stays on: a new session
+            // needs somewhere to start.
+            <SettingsSection
+              key={agent.harness}
+              icon={<AgentIcon harness={agent.harness} />}
+              title={agent.label}
+              dim={!on}
+              action={
+                !only && <Tooltip>
                   <TooltipTrigger asChild>
                     {/* A span carries the tooltip: a disabled switch fires no
                         pointer events, and the last one on is exactly the one
                         whose reason needs saying. */}
-                    <span className="ml-auto flex">
+                    <span className="mr-1 flex">
                       <Switch
                         aria-label={`Show ${agent.label} in the agent picker`}
                         checked={on}
@@ -803,13 +753,15 @@ export default function AccountsSettings({
                         ? "Turn off to hide from the agent picker"
                         : "Turn on to show in the agent picker"}
                   </TooltipContent>
-                </Tooltip>}
-              </div>
-
+                </Tooltip>
+              }
+            >
               {!on ? null : !agent.installed ? (
-                <MissingAgent agent={agent} server={server} />
+                <SettingsCard>
+                  <MissingAgent agent={agent} server={server} />
+                </SettingsCard>
               ) : (
-                <>
+                <SettingsCard>
                   {agent.accounts.map((account) => {
                     const id = `${agent.harness}:${account.provider ?? ""}`;
                     return (
@@ -844,50 +796,51 @@ export default function AccountsSettings({
                       come from the model list, so a pi nobody has signed into
                       anywhere names none. */}
                   {agent.accounts.length === 0 && (
-                    <div className="flex items-center gap-3 py-1.5">
-                      <StateDot state="logged_out" />
+                    <div className="flex min-h-12 items-center gap-3 p-2">
+                      <IconTile dim>
+                        <UserIcon />
+                      </IconTile>
                       <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
-                        {agent.error ?? "No account signed in."}
+                        {agent.error ?? "No account signed in"}
                       </p>
                     </div>
                   )}
 
                   {agent.error && agent.accounts.length > 0 && (
-                    <p className="text-ui text-destructive">{agent.error}</p>
+                    <p className="p-2 pl-13 text-xs text-destructive">{agent.error}</p>
                   )}
 
                   {canAdd && (
-                    <div className="pt-0.5">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setSigningIn({
-                            harness: agent.harness,
-                            provider: null,
-                            currentAuth: null,
-                            reauth: false,
-                          })
-                        }
-                      >
-                        <Plus className="size-3.5" />
-                        Add an account
-                      </Button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSigningIn({
+                          harness: agent.harness,
+                          provider: null,
+                          currentAuth: null,
+                          reauth: false,
+                        })
+                      }
+                      className="flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-b-xl p-2 text-left text-ui text-muted-foreground outline-none hover:bg-(--veil-raised) hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      <span className="flex size-8 shrink-0 items-center justify-center">
+                        <Plus className="size-4" />
+                      </span>
+                      Add an account
+                    </button>
                   )}
-                </>
+                </SettingsCard>
               )}
-            </div>
+            </SettingsSection>
           );
         })
       )}
 
-      {!signingIn && (!only || github.account || github.error) && (
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-2">
-            <GitHubIcon className="size-4 text-muted-foreground" />
-            <span className="text-ui font-medium">GitHub</span>
-          </div>
+      {!signingIn && !away && !only && <AcpAgentSections server={server} onError={setAcpError} />}
+
+      {!signingIn && !away && (only ? github.account || github.error : github.account !== null || github.error) && (
+        <SettingsSection icon={<GitHubIcon />} title="GitHub">
+          <SettingsCard>
           {github.account ? (
             <AccountRow
               account={github.account}
@@ -899,19 +852,66 @@ export default function AccountsSettings({
               onSignOut={() => {}}
             />
           ) : github.account === false ? (
-            <div className="flex items-center gap-3 py-1.5">
-              <StateDot state="logged_out" />
+            <div className="flex min-h-12 items-center gap-3 p-2">
+              <IconTile dim>
+                <DownloadIcon />
+              </IconTile>
               <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
                 {server === LOCAL ? "The GitHub CLI is not installed." : "The GitHub CLI is not installed on this server."}
               </p>
               {server === LOCAL && <CommandChip command="brew install gh" />}
             </div>
           ) : null}
-          {github.error && <p className="text-ui text-destructive">{github.error}</p>}
-        </div>
+          {github.error && <p className="p-2 pl-13 text-xs text-destructive">{github.error}</p>}
+          </SettingsCard>
+        </SettingsSection>
+      )}
+
+      {!signingIn && !only && (
+        <Notes>
+          <Note icon={<ToggleRight />}>Switch an agent off to hide it from the model picker</Note>
+          <Note icon={<Download />}>Updates reach the agents that are on, on this {MACHINE}. Off, you update each one yourself</Note>
+        </Notes>
       )}
     </div>
   );
+}
+
+/// Wakes a sleeping Cloud machine when it is picked here, then reads it again.
+/// Once per pick: left open, the page never wakes it a second time, so the
+/// machine pauses after five minutes idle from the wake (a brief wake),
+/// or the usual ten from anything done there after it. Settings › Servers,
+/// the first page, never wakes it; it keeps its Resume.
+function useCloudWake(server: ServerId, onAwake: () => unknown) {
+  useServers();
+  const asleep = cloudServer(server) && asleepById(server);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const onAwakeRef = useRef(onAwake);
+  onAwakeRef.current = onAwake;
+  const generation = useRef(0);
+  const wake = useCallback(async () => {
+    const mine = ++generation.current;
+    setStarting(true);
+    setError(null);
+    try {
+      await resumeToLook(server, true);
+      if (mine === generation.current) void onAwakeRef.current();
+    } catch (e) {
+      if (mine === generation.current) setError(`Couldn't start ${serverName(server)}: ${e}`);
+    } finally {
+      if (mine === generation.current) setStarting(false);
+    }
+  }, [server]);
+  useEffect(() => {
+    setError(null);
+    if (cloudServer(server) && asleepById(server)) void wake();
+    else {
+      generation.current++;
+      setStarting(false);
+    }
+  }, [server, wake]);
+  return { asleep, starting, error, wake };
 }
 
 /// `gh` on the picked machine, drawn as one more account row beside the agents.
@@ -948,6 +948,7 @@ function useGithub(server: ServerId) {
           authType: null,
           canSignOut: false,
           canChangeMethod: false,
+          signsInElsewhere: false,
         },
       );
       setError(null);
@@ -987,13 +988,12 @@ function ServerPicker({
   onPick: (server: ServerId) => void;
 }) {
   return (
-    <div className="flex items-center gap-3">
-      <span className="text-ui text-muted-foreground">Accounts on</span>
+    <div className="flex items-center">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size="sm">
+          <Button variant="outline" size="sm" aria-label={`Accounts on ${serverName(value)}`} className="pr-2">
             {serverName(value)}
-            <ChevronDown className="size-3.5 text-muted-foreground" />
+            <ChevronDown className="text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
@@ -1019,6 +1019,7 @@ function ServerPicker({
 const AUTH_IDS: Record<string, string> = {
   "Claude subscription": "claudeai",
   "Anthropic Console": "console",
+  "Anthropic API key": "api_key",
   "ChatGPT subscription": "chatgpt",
   "OpenAI API key": "api_key",
   OAuth: "oauth",

@@ -23,13 +23,13 @@ use crate::events::{
     usage::ContextWindow, AgentEvent, AgentEventPayload, BlockRef, BlockType, DeltaEvent,
     ErrorSource, SessionInfo, ToolResult, ToolType, TurnStatus, Usage,
 };
-use crate::harness::Harness;
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::parser::{AssistantEvent, ContentBlock, PiEvent, PiMessage};
+use super::parser::{AssistantEvent, CompactionResult, ContentBlock, PiEvent, PiMessage};
+use super::rpc::Dialect;
 
 /// What pi calls the tools it ships, folded onto Dray's vocabulary.
 ///
@@ -37,7 +37,7 @@ use super::parser::{AssistantEvent, ContentBlock, PiEvent, PiMessage};
 /// extension may register a tool under any name, and a wrong `tool_type` draws
 /// the wrong row — a shell card for a file read, say — where `Other` draws a
 /// plain one that is merely less specific.
-fn tool_type(name: &str) -> ToolType {
+pub(crate) fn tool_type(name: &str) -> ToolType {
     match name {
         "bash" | "shell" | "powershell" => ToolType::Shell,
         "read" | "cat" => ToolType::FileRead,
@@ -99,6 +99,13 @@ pub struct Mapper {
     /// leaves the reader settling on that compaction's own absent count, which
     /// blanks the gauge outright.
     compacted_since_usage: bool,
+    /// Which CLI's lines these are. pi and omp differ in where a turn ends.
+    dialect: Dialect,
+    /// Whether a run opened and has not closed yet. Read on omp alone, where
+    /// both `agent_end` and `prompt_result` can arrive with no run open.
+    open: bool,
+    /// omp's `task` subagents. `None` on pi, which has none.
+    subagents: Option<Box<crate::harness::omp::subagents::Subagents>>,
 }
 
 #[derive(Debug, Clone)]
@@ -109,7 +116,21 @@ struct Outcome {
 
 impl Mapper {
     pub fn new(session_id: String, seq: Arc<AtomicU64>, context_window: Arc<AtomicU64>) -> Self {
+        Self::with_dialect(session_id, seq, context_window, Dialect::Pi)
+    }
+
+    /// [`Mapper::new`] for a pi-family CLI speaking `dialect`.
+    pub fn with_dialect(
+        session_id: String,
+        seq: Arc<AtomicU64>,
+        context_window: Arc<AtomicU64>,
+        dialect: Dialect,
+    ) -> Self {
         Self {
+            subagents: (dialect == Dialect::Omp)
+                .then(|| Box::new(crate::harness::omp::subagents::Subagents::new(session_id.clone(), seq.clone()))),
+            dialect,
+            open: false,
             session_id,
             seq,
             message_id: None,
@@ -173,41 +194,170 @@ impl Mapper {
                 // report the old failure a second time.
                 self.outcome = None;
                 self.usage = None;
+                self.open = true;
                 vec![self.event(AgentEventPayload::TurnStarted(SessionInfo::default()))]
+            }
+
+            // omp's turn ends where the agent yields, which is also where a
+            // backgrounded job is left running: its result opens a run of its
+            // own later, the way a Claude Code background task reports back.
+            // An end that has not yielded is omp retrying or compacting. Frames
+            // from before `yielded` existed are yielded only when terminal.
+            PiEvent::AgentEnd { is_terminal, yielded } if self.dialect == Dialect::Omp => {
+                let handed_back = yielded.unwrap_or(is_terminal != Some(false));
+                if handed_back && self.open {
+                    self.close()
+                } else {
+                    Vec::new()
+                }
             }
 
             // Deliberately nothing. pi may still retry after this, so closing
             // the turn here reopens it on the next attempt.
-            PiEvent::AgentEnd => Vec::new(),
+            PiEvent::AgentEnd { .. } => Vec::new(),
 
-            PiEvent::AgentSettled => {
-                let outcome = self.outcome.take();
+            PiEvent::AgentSettled => self.close(),
 
-                let (status, stop_reason, final_text) = match outcome {
-                    Some(o) if o.stop_reason.as_deref() == Some("error") => {
-                        (TurnStatus::Error, o.stop_reason, o.error_message)
-                    }
-                    other => (TurnStatus::Success, other.and_then(|o| o.stop_reason), None),
-                };
-
-                // Read after the verdict, since a failed turn's counts describe
-                // a model call that did not land.
-                let usage = self.usage.take().map(|u| self.with_occupancy(u, status));
+            // An extension or custom command that ran locally and opened no
+            // run: nothing else will close the turn Dray opened on send.
+            PiEvent::PromptResult { agent_invoked: false, status, error, .. }
+                if self.dialect == Dialect::Omp && !self.open =>
+            {
+                let failed = status.as_deref() == Some("error");
+                let said = error
+                    .as_ref()
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
 
                 vec![self.event(AgentEventPayload::TurnCompleted {
-                    status,
-                    stop_reason,
-                    auth_failed: matches!(status, TurnStatus::Error)
-                        && final_text.as_deref().is_some_and(is_auth_failure),
-                    final_text,
-                    usage,
+                    status: if failed { TurnStatus::Error } else { TurnStatus::Success },
+                    stop_reason: status,
+                    auth_failed: false,
+                    final_text: if failed { said } else { None },
+                    usage: None,
                     duration_ms: None,
-                    // The session layer freezes this: only it knows the cwd to
-                    // snapshot.
                     head: None,
                 })]
             }
 
+            // A built-in command's printout, `/model`'s answer and the like.
+            // Drawn as the agent's words: it is the only reply the command has.
+            PiEvent::CommandOutput { text } if !text.trim().is_empty() => {
+                vec![self.event(AgentEventPayload::AssistantText { block: None, text })]
+            }
+
+            PiEvent::SubagentLifecycle { payload } => {
+                self.subagents.as_mut().map(|runs| runs.lifecycle(&payload)).unwrap_or_default()
+            }
+            PiEvent::SubagentProgress { payload } => {
+                self.subagents.as_mut().map(|runs| runs.progress(&payload)).unwrap_or_default()
+            }
+            PiEvent::SubagentEvent { payload } => {
+                self.subagents.as_mut().map(|runs| runs.event(&payload)).unwrap_or_default()
+            }
+
+            PiEvent::ManualCompactionStart | PiEvent::AutoCompactionStart => {
+                vec![self.event(AgentEventPayload::ContextCompactionStarted)]
+            }
+
+            // Nothing was compacted, and omp says why in the `command_output`
+            // after it. The indicator needs no close: only a manual compaction
+            // is ever skipped (too small to compact), and its turn ends there.
+            PiEvent::ManualCompactionEnd { skipped: true, .. } | PiEvent::AutoCompactionEnd { skipped: true, .. } => {
+                Vec::new()
+            }
+
+            PiEvent::ManualCompactionEnd { result, aborted, .. } => {
+                self.compacted(Some("manual".to_string()), result, aborted)
+            }
+
+            PiEvent::AutoCompactionEnd { reason, result, aborted, .. } => {
+                self.compacted(reason, result, aborted)
+            }
+
+            PiEvent::Notice { level, message: Some(message) } if level.as_deref() == Some("error") => {
+                vec![self.event(AgentEventPayload::Error {
+                    source: ErrorSource::Harness,
+                    message,
+                    fatal: false,
+                })]
+            }
+
+            _ => self.rest(event),
+        }
+    }
+
+    /// Closes the run: the verdict off the newest assistant message, and the
+    /// usage beside it.
+    fn close(&mut self) -> Vec<AgentEvent> {
+        self.open = false;
+        let outcome = self.outcome.take();
+
+        let (status, stop_reason, final_text) = match outcome {
+            Some(o) if o.stop_reason.as_deref() == Some("error") => {
+                (TurnStatus::Error, o.stop_reason, o.error_message)
+            }
+            // omp names the reader's Stop outright, where pi calls it an error.
+            // Drawn as the abort it is, never as a failure.
+            Some(o) if self.dialect == Dialect::Omp && o.stop_reason.as_deref() == Some("aborted") => {
+                (TurnStatus::Error, o.stop_reason, None)
+            }
+            other => (TurnStatus::Success, other.and_then(|o| o.stop_reason), None),
+        };
+
+        // Read after the verdict, since a failed turn's counts describe
+        // a model call that did not land.
+        let usage = self.usage.take().map(|u| self.with_occupancy(u, status));
+
+        vec![self.event(AgentEventPayload::TurnCompleted {
+            status,
+            stop_reason,
+            auth_failed: matches!(status, TurnStatus::Error)
+                && final_text.as_deref().is_some_and(is_auth_failure),
+            final_text,
+            usage,
+            duration_ms: None,
+            // The session layer freezes this: only it knows the cwd to
+            // snapshot.
+            head: None,
+        })]
+    }
+
+    /// A compaction ended, landed or not.
+    fn compacted(
+        &mut self,
+        reason: Option<String>,
+        result: Option<CompactionResult>,
+        aborted: bool,
+    ) -> Vec<AgentEvent> {
+        // Dropped where the compaction did not finish: the numbers
+        // describe a context that was kept, and reporting a saving for
+        // one that was thrown away is worse than reporting none.
+        let saved = result.filter(|_| !aborted);
+
+        // Whatever the mapper is holding describes the context a
+        // compaction that *landed* has just replaced, so it must not
+        // close the turn as an occupancy reading.
+        //
+        // Only where one landed: after an aborted one nothing left the
+        // window, so the held total is still the truth.
+        self.compacted_since_usage = saved.is_some();
+
+        vec![self.event(AgentEventPayload::ContextCompacted {
+            trigger: reason,
+            pre_tokens: saved.as_ref().and_then(|r| r.tokens_before),
+            post_tokens: saved.as_ref().and_then(|r| r.estimated_tokens_after),
+            // pi times no compaction. Absent rather than zero, which the
+            // UI would draw as one that took no time at all.
+            duration_ms: None,
+            aborted,
+        })]
+    }
+
+    /// Everything pi and omp share past where a turn ends.
+    fn rest(&mut self, event: PiEvent) -> Vec<AgentEvent> {
+        match event {
             // One model call inside the run. Dray's transcript groups by user
             // message, so these draw no row — the turn they sit inside is the
             // one the reader sees.
@@ -255,9 +405,17 @@ impl Mapper {
                 tool_name,
                 args,
                 ..
-            } => vec![self.event(AgentEventPayload::ToolCallStarted {
+            } => {
+                let tool_type = match self.subagents.as_mut() {
+                    Some(runs) if tool_name == "task" => {
+                        runs.note_call(&tool_call_id, &args);
+                        ToolType::SubagentSpawn
+                    }
+                    _ => tool_type(&tool_name),
+                };
+                vec![self.event(AgentEventPayload::ToolCallStarted {
                 call_id: tool_call_id,
-                tool_type: tool_type(&tool_name),
+                tool_type,
                 name: tool_name,
                 input: if args.is_object() {
                     args
@@ -266,7 +424,8 @@ impl Mapper {
                 },
                 raw_input: None,
                 title: None,
-            })],
+            })]
+            }
 
             PiEvent::ToolExecutionEnd {
                 tool_call_id,
@@ -306,6 +465,7 @@ impl Mapper {
                 // that drops Claude Code's literal `unknown` on the way in.
                 status: None,
                 reason: error_message.filter(|m| !m.trim().is_empty()),
+                message: None,
             })],
 
             PiEvent::CompactionStart => {
@@ -319,34 +479,7 @@ impl Mapper {
                 reason,
                 result,
                 aborted,
-            } => {
-                // Dropped where the compaction did not finish: the numbers
-                // describe a context that was kept, and reporting a saving for
-                // one that was thrown away is worse than reporting none.
-                let saved = result.filter(|_| !aborted);
-
-                // Whatever the mapper is holding describes the context a
-                // compaction that *landed* has just replaced, so it must not
-                // close the turn as an occupancy reading.
-                //
-                // Only where one landed, and the difference is the ring going
-                // blank: an aborted compaction still publishes
-                // `context_compacted`, whose `post_tokens` is `None`, and the
-                // reader settles `used` on the newest event carrying a figure
-                // — so a turn withholding its window leaves that `None` as the
-                // answer and the gauge draws nothing. Nothing left the window
-                // in that case anyway, so the held total is still the truth.
-                self.compacted_since_usage = saved.is_some();
-
-                vec![self.event(AgentEventPayload::ContextCompacted {
-                    trigger: reason,
-                    pre_tokens: saved.as_ref().and_then(|r| r.tokens_before),
-                    post_tokens: saved.as_ref().and_then(|r| r.estimated_tokens_after),
-                    // pi times no compaction. Absent rather than zero, which the
-                    // UI would draw as one that took no time at all.
-                    duration_ms: None,
-                })]
-            }
+            } => self.compacted(reason, result, aborted),
 
             // An extension threw, and pi carried on. Drawn where the rest of
             // that group is not, because nothing else on screen will say so —
@@ -471,13 +604,18 @@ impl Mapper {
                 block,
                 block_type: BlockType::Thinking,
             },
-            AssistantEvent::ToolcallStart { id, tool_name, .. } => DeltaEvent::BlockStart {
-                block,
-                block_type: BlockType::ToolUse {
-                    id,
-                    name: tool_name,
-                },
-            },
+            AssistantEvent::ToolcallStart { id, tool_name, partial, .. } => {
+                let named = |field: &str| {
+                    partial.as_ref()?.pointer(&format!("/content/{index}/{field}"))?.as_str().map(str::to_string)
+                };
+                let (Some(id), Some(name)) = (id.or_else(|| named("id")), tool_name.or_else(|| named("name"))) else {
+                    return Vec::new();
+                };
+                DeltaEvent::BlockStart {
+                    block,
+                    block_type: BlockType::ToolUse { id, name },
+                }
+            }
 
             AssistantEvent::TextDelta { delta, .. }
             | AssistantEvent::ThinkingDelta { delta, .. } => {
@@ -512,7 +650,7 @@ impl Mapper {
         // nothing to correlate them by.
         AgentEvent::mint(
             self.session_id.clone(),
-            Harness::Pi,
+            self.dialect.harness(),
             self.seq.fetch_add(1, Relaxed),
             None,
             None,
@@ -981,12 +1119,7 @@ mod tests {
     }
 
     /// A compaction that *aborted* changed nothing, so the turn closing after
-    /// one keeps its reading.
-    ///
-    /// Withholding it there does not leave the ring on its last figure — it
-    /// blanks it. `context_compacted` still lands, carrying no count, and the
-    /// reader settles `used` on the newest event that carries one either way,
-    /// so an absent window on the turn above it makes that `None` the answer.
+    /// one keeps its reading, and its `context_compacted` is marked so.
     #[test]
     fn an_aborted_compaction_leaves_the_reading_alone() {
         let mut mapper = Mapper::new(
@@ -1002,10 +1135,14 @@ mod tests {
                 "usage":{"input":180000,"output":16,"cacheRead":0,"cacheWrite":0,
                          "reasoning":0,"totalTokens":180016}}}"#,
         );
-        feed(
+        let ended = feed(
             &mut mapper,
             r#"{"type":"compaction_end","reason":"threshold","aborted":true,
                 "errorMessage":"Nothing to compact (session too small)"}"#,
+        );
+        assert!(
+            matches!(&ended[..], [e] if matches!(e.payload, AgentEventPayload::ContextCompacted { aborted: true, .. })),
+            "closes the indicator, marked so no Compacted row draws: {ended:?}"
         );
         let settled = feed(&mut mapper, r#"{"type":"agent_settled"}"#);
 
@@ -1178,6 +1315,7 @@ mod tests {
                 max_retries: 10,
                 status: None,
                 reason: Some(cause),
+                ..
             } if cause == "overloaded"
         ));
     }
@@ -1221,6 +1359,7 @@ mod tests {
                 pre_tokens: Some(120000),
                 post_tokens: Some(18000),
                 duration_ms: None,
+                aborted: false,
             } if reason == "threshold"
         ));
     }

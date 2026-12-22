@@ -3,11 +3,17 @@ import { Dialog } from "radix-ui";
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Play, X } from "lucide-react";
 
 import VideoPlayer from "@/components/chat/VideoPlayer";
+import { usePictureView } from "@/hooks/usePictureView";
+import { cachedImage, rememberImage } from "@/lib/imageCache";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
+import { useFirstFrame } from "@/hooks/useFirstFrame";
 import { cn } from "@/lib/utils";
 
-export type LightboxImage = { src: string; name: string; video?: boolean };
+/// `pending`: a picture with nothing to draw yet, a file read through
+/// `read_file` that reads once the viewer steps to it. Drawn as a pulsing box,
+/// so the strip never skips it.
+export type LightboxImage = { src: string; name: string; video?: boolean; pending?: boolean };
 
 /// A picture's or a recording's thumbnail, cropped square to its box. A video
 /// shows its first frame under a play mark, since a still is otherwise
@@ -15,30 +21,58 @@ export type LightboxImage = { src: string; name: string; video?: boolean };
 ///
 /// A pulsing box stands in until the picture arrives. Keyed on `src` rather
 /// than a flag, so a thumb handed a different item starts loading again.
-export function Thumb({ item, className }: { item: LightboxImage; className?: string }) {
+export function Thumb({
+  item,
+  className,
+  pictureKey = null,
+}: {
+  item: LightboxImage;
+  className?: string;
+  /// The picture's path, qualified for its server, for a thumb in a chat: it
+  /// then loads while near the view ([imageCache]). Without one it is left to
+  /// the webview's lazy loading.
+  pictureKey?: string | null;
+}) {
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const loading = loadedSrc !== item.src && "animate-pulse bg-muted";
   // An error stops the pulse too, or a broken file shimmers forever.
   const done = () => setLoadedSrc(item.src);
+  const first = useFirstFrame();
+  const pic = usePictureView(item.video ? null : pictureKey);
+  if (item.pending) return <span className={cn("block animate-pulse bg-muted", className)} />;
   if (!item.video) {
+    const cached = pictureKey ? cachedImage(pictureKey) : null;
+    const decoded = !!cached?.decoded && cached.src === item.src;
+    // Its box is fixed, so an undrawn thumb needs no stand-in.
+    const src = pic.drawn ? item.src : undefined;
     return (
       <img
-        src={item.src}
+        ref={pic.ref}
+        src={src}
         alt=""
-        loading="lazy"
-        decoding="async"
-        onLoad={done}
-        onError={done}
+        loading={pictureKey ? "eager" : "lazy"}
+        decoding={decoded ? "sync" : "async"}
+        onLoad={
+          src
+            ? (e) => {
+                done();
+                pic.onLoad(e);
+                if (pictureKey) rememberImage(pictureKey, src);
+              }
+            : undefined
+        }
+        onError={src ? done : undefined}
         className={cn("object-cover", loading, className)}
       />
     );
   }
   return (
     <span className={cn("relative block", loading, className)}>
-      {/* `#t` paints the first frame; `metadata` keeps it to that. */}
+      {/* `metadata` keeps the load to what the first frame needs. */}
       <video
-        src={`${item.src}#t=0.001`}
+        src={item.src}
         preload="metadata"
+        onLoadedMetadata={first.onLoadedMetadata}
         muted
         playsInline
         onLoadedData={done}
@@ -76,12 +110,16 @@ export default function ImageLightbox({
   index,
   onIndex,
   onClose,
+  onCloseAutoFocus,
 }: {
   images: LightboxImage[];
   /// `null` is closed.
   index: number | null;
   onIndex: (index: number) => void;
   onClose: () => void;
+  /// Where focus goes once it has closed. Radix's own default is the control
+  /// that opened it.
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   // Held across the close, because Radix keeps `Content` mounted while it fades
   // out and `index` is already `null` by then — without this the picture swaps
@@ -117,6 +155,7 @@ export default function ImageLightbox({
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/80 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
 
         <Dialog.Content
+          onCloseAutoFocus={onCloseAutoFocus}
           // Handled here rather than on the window: the dialog holds focus while
           // it is open, so the keys are scoped to it without a listener that has
           // to be told when to stop caring. Escape is Radix's own.
@@ -148,7 +187,9 @@ export default function ImageLightbox({
             onClick={closeOnBackdrop}
             className="flex min-h-0 w-full flex-1 items-center justify-center"
           >
-            {current.video ? (
+            {current.pending ? (
+              <div className="size-[min(60vh,60vw)] animate-pulse rounded-lg bg-white/10" />
+            ) : current.video ? (
               // Keyed so stepping away stops it rather than carrying the
               // playhead onto the next recording.
               <VideoPlayer key={current.src} src={current.src} className="max-h-[75vh] max-w-[80vw]" />
@@ -218,7 +259,7 @@ export default function ImageLightbox({
                       }
                       type="button"
                       onClick={() => onIndex(i)}
-                      aria-label={`Show image ${i + 1}`}
+                      aria-label={`Show ${image.video ? "video" : "image"} ${i + 1}`}
                       aria-current={i === at}
                       className={cn(
                         "size-12 shrink-0 overflow-hidden rounded-md transition-opacity",

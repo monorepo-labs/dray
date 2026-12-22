@@ -1,5 +1,5 @@
-import { heartbeat, route } from "@/lib/cloud/cloud";
+import { heartbeatRoute } from "@/lib/cloud/routes";
 
 export const runtime = "nodejs";
 
-export const POST = route("machine", async (req) => heartbeat(req));
+export const POST = heartbeatRoute;

@@ -13,7 +13,7 @@ enum Theme {
     static let well = Color(hex: 0x141414)
     /// `--card`: a surface in the page — cards, grouped rows.
     static let card = Color(hex: 0x1A1A1A)
-    /// `--muted`: one step above a card — the sent bubble, chips, second buttons.
+    /// `--muted`: one step above a card — chips, second buttons.
     static let raised = Color(hex: 0x262626)
     /// `--surface-selected`: the current row.
     static let selected = Color(hex: 0x2B2B2B)
@@ -34,6 +34,13 @@ enum Theme {
     static let primary = Color(hex: 0xEBEBEB)
     static let onPrimary = Color(hex: 0x171717)
 
+    /// The reader's own bubble: the desktop's dark blue `oklch(0.562 0.17 252)`,
+    /// the one its bot chats fill with, and its near-white ink. That blue lies
+    /// outside sRGB, so it is named in Display P3, where WebKit draws it; a hex
+    /// would clip it to a different blue.
+    static let sent = Color(.displayP3, red: 0.192, green: 0.454, blue: 0.806)
+    static let onSent = Color(hex: 0xFCFCFC)
+
     // Edges: seams, never drawn rules.
     static let hairline = Color.white.opacity(0.06)
     static let border = Color.white.opacity(0.1)
@@ -47,14 +54,21 @@ enum Theme {
     static let accent = Color(hex: 0xE5C057)
     /// `--accent-add`: added lines, an open PR, an unread session.
     static let add = Color(hex: 0x09BB83)
+    /// A bot row's unread count: the desktop's dark `oklch(0.55 0.2 25)`, deeper
+    /// than `destructive`, which is too pale under white text.
+    static let unread = Color(hex: 0xCC272E)
     /// `--destructive`: removed lines, failures.
     static let destructive = Color(hex: 0xFF6467)
     /// `--accent-merged`: a merged PR.
     static let merged = Color(hex: 0xA855F7)
+    /// GitHub's own closed purple on dark: a closed issue's number on a bot's issue card.
+    static let closedIssue = Color(hex: 0xA371F7)
     /// `--accent-merge`: GitHub's own green, on the merge button alone.
     static let merge = Color(hex: 0x238636)
     /// `--accent-mention`: a link in prose, far from the yellow so it never reads as a mark.
     static let link = Color(hex: 0x5AD3FF)
+    /// Linear's urgent priority, its own orange.
+    static let urgent = Color(hex: 0xF2994A)
 
     /// `--radius` 10pt and its rungs: never a sharp rectangle. Pills are
     /// capsules, not a rung.
@@ -82,8 +96,8 @@ enum Theme {
         static let xxl: CGFloat = 32
     }
 
-    /// The type scale, and every font the app draws: SF Pro, no monospace,
-    /// regular and semibold only. Sizes are Dynamic Type's default and scale with it.
+    /// The type scale, and every font the app draws: SF Pro, SF Mono for diff
+    /// lines alone, regular and semibold bar one medium line. Sizes are Dynamic Type's default and scale with it.
     enum Font {
         /// Empty-state titles, the PR title.
         static let title = TypeStyle(20, 26, .semibold, .title3)
@@ -101,6 +115,10 @@ enum Theme {
         static let spoken = TypeStyle(20, 26, .regular, .title3)
         /// The model's name in the picks row, and nothing else.
         static let footnoteStrong = TypeStyle(13, 18, .semibold, .footnote)
+        /// "Your next message goes to …" above a reply: the desktop's one medium line.
+        static let footnoteMedium = TypeStyle(13, 18, .medium, .footnote)
+        /// A diff's lines: columns only line up in a fixed width.
+        static let code = TypeStyle(12, 17, .regular, .footnote, design: .monospaced)
     }
 
     /// The full-screen image viewer.
@@ -147,14 +165,17 @@ struct TypeStyle {
     let leading: CGFloat
     let weight: SwiftUI.Font.Weight
     let style: UIFont.TextStyle
+    var design: SwiftUI.Font.Design = .default
 
-    init(_ size: CGFloat, _ leading: CGFloat, _ weight: SwiftUI.Font.Weight, _ style: UIFont.TextStyle) {
-        (self.size, self.leading, self.weight, self.style) = (size, leading, weight, style)
+    init(_ size: CGFloat, _ leading: CGFloat, _ weight: SwiftUI.Font.Weight, _ style: UIFont.TextStyle,
+         design: SwiftUI.Font.Design = .default) {
+        (self.size, self.leading, self.weight, self.style, self.design) = (size, leading, weight, style, design)
     }
 
     /// The font at a text size; the app's current one where none is given.
     func font(_ traits: UITraitCollection? = nil) -> SwiftUI.Font {
-        .system(size: UIFontMetrics(forTextStyle: style).scaledValue(for: size, compatibleWith: traits), weight: weight)
+        .system(size: UIFontMetrics(forTextStyle: style).scaledValue(for: size, compatibleWith: traits), weight: weight,
+                design: design)
     }
 
     /// Added between lines so wrapped text sits on the scale's line height.

@@ -8,15 +8,20 @@ struct RunWithSheet: View {
     @Environment(Store.self) private var store
     @Bindable var task: NewTask
     @State private var attaching = false
+    @State private var pickingBase = false
     @State private var branches: BranchList?
     /// A branch picked while the checkout has uncommitted files: Bring or Stash decides.
     @State private var switching: String?
     @State private var branchError: String?
+    /// Read off the save that failed, never `task.failure` on open: that may be an older start's.
+    @State private var saveError: String?
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             PickSheet(title: "Run with") {
                 PickSection("Where") { whereCard }
+                AttachBlockedLine(task: task).padding(.horizontal, Theme.Space.l)
                 if let branchError {
                     Text(sentence(branchError)).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
                         .padding(.horizontal, Theme.Space.l)
@@ -33,10 +38,12 @@ struct RunWithSheet: View {
                         }
                     }
                 }
-                PickSection("Model", footer: "Double-tap a model to star it. Starred ones come first.") {
+                PickSection("Model") {
                     ModelChips(models: task.list, harness: task.harness, selected: task.modelId, pick: task.pickModel)
                 }
                 settingsCard
+                // Not mid-dictation: the words still coming would land after the save, as a task of their own.
+                if task.hasText && Dictations.shared.state(.newSession) == .idle { saveCard }
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $attaching) {
@@ -47,11 +54,22 @@ struct RunWithSheet: View {
                     }
                 }
             }
+            // A sheet, not a push: popped mid-search, a page left its bar standing over this one.
+            .sheet(isPresented: $pickingBase) {
+                if let branches {
+                    NavigationStack { WorktreeBranchPicker(branches: branches, selection: $task.worktreeBase) }
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                        .presentationCornerRadius(38)
+                        .presentationBackground(Theme.card)
+                }
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(38)
         .presentationBackground(Theme.card)
+        .task(id: task.project) { await task.checkAhead() }
         .task(id: place) {
             branches = nil
             branchError = nil
@@ -68,17 +86,29 @@ struct RunWithSheet: View {
     }
 
     @ViewBuilder private var whereCard: some View {
-        let servers = task.project == nil ? task.connected : task.machines
+        // Server first: the project menu lists what the picked server holds.
         PickCard {
-            if servers.count > 1 {
-                PickMenu("Server", value: task.server.map(store.name(of:)) ?? "") {
-                    Picker("Server", selection: Binding(get: { task.server }, set: { task.pickedServer = $0 })) {
-                        ForEach(servers) { Text($0.name).tag(Optional($0.id)) }
+            if !task.connected.isEmpty {
+                PickMenu("Server", value: task.server.map(store.name(of:)) ?? "",
+                         detail: task.attachRemote != nil ? "Project not here yet" : nil) {
+                    // Toggles, not a Picker: a menu draws a toggle's second text as its subtitle, a picker row's not at all.
+                    ForEach(task.connected) { s in
+                        Toggle(isOn: Binding(get: { s.id == task.server }, set: { if $0 { task.pick(server: s.id) } })) {
+                            Text(s.name)
+                            if task.lacksProject(s.id) { Text("Project not here yet") }
+                        }
                     }
                 }
                 PickDivider()
             }
-            if task.projectChoices.isEmpty {
+            if let bot = task.bot {
+                // Its folder is not a repo: no worktree or branch to pick. A project picked here leaves the bot.
+                PickMenu("Project", value: bot.bot.name) {
+                    Picker("Project", selection: Binding<ProjectChoice?>(get: { nil }, set: task.pick)) {
+                        ForEach(task.projectChoices, id: \.self) { Text($0.label).tag(Optional($0)) }
+                    }
+                }
+            } else if task.projectChoices.isEmpty {
                 Button { attaching = true } label: {
                     HStack(spacing: Theme.Space.s) {
                         Image(systemName: "plus").font(.system(size: 14, weight: .semibold)).frame(width: 16)
@@ -98,17 +128,56 @@ struct RunWithSheet: View {
                     Divider()
                     Button("Attach project…", systemImage: "plus") { attaching = true }
                 }
-                PickDivider()
-                PickRow("Worktree", detail: task.worktree ? branches?.defaultBase.map { "from \($0)" } : nil) {
-                    PickSwitch(label: "Worktree", isOn: $task.worktree)
-                }
-                if !task.worktree, let branches, let current = branches.current {
+                if !task.sandboxChoices.isEmpty {
                     PickDivider()
-                    PickMenu("Branch", value: current) {
-                        Picker("Branch", selection: Binding(get: { current }, set: pickBranch)) {
-                            ForEach(branches.branches, id: \.self) { Text($0).tag($0) }
-                        }
+                    sandboxRows
+                }
+                // A sandbox task always gets a worktree, on a checkout of its own.
+                if task.sandbox == nil { checkoutRows }
+            }
+        }
+    }
+
+    /// Sandbox: off, or an account whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx.
+    @ViewBuilder private var sandboxRows: some View {
+        let sandbox = task.sandbox
+        PickMenu("Sandbox", value: sandbox.map(task.sandboxes.label) ?? "Off") {
+            Picker("Sandbox", selection: Binding(get: { sandbox }, set: task.pickSandbox)) {
+                Text("Off").tag(KeyAt?.none)
+                ForEach(task.sandboxChoices, id: \.self) { Text(task.sandboxes.label($0)).tag(Optional($0)) }
+            }
+        }
+        if let at = sandbox {
+            if let sizes = task.sandboxes.sizes[at], sizes.sizes.count > 1 {
+                PickDivider()
+                PickMenu("Size", value: sizes.sizes.first { $0.id == sizes.picked }?.label ?? "") {
+                    Picker("Size", selection: Binding(get: { sizes.picked }, set: { size in Task { try? await task.sandboxes.pickSize(at, size) } })) {
+                        ForEach(sizes.sizes, id: \.id) { Text($0.label).tag($0.id) }
                     }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var checkoutRows: some View {
+        PickDivider()
+        PickRow("Worktree") {
+            PickSwitch(label: "Worktree", isOn: $task.worktree)
+        }
+        if task.worktree, let branches, branches.offersWorktreeBase {
+            PickDivider()
+            Button { pickingBase = true } label: {
+                PickRow("Start from") {
+                    Text(task.worktreeBase ?? branches.defaultBranch ?? branches.current ?? "").foregroundStyle(Theme.secondary)
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.tertiary)
+                }
+            }
+            .accessibilityIdentifier("row.Start from")
+        } else if !task.worktree, let branches, let current = branches.current {
+            PickDivider()
+            PickMenu("Branch", value: current) {
+                Picker("Branch", selection: Binding(get: { current }, set: pickBranch)) {
+                    ForEach(branches.branches, id: \.self) { Text($0).tag($0) }
                 }
             }
         }
@@ -143,13 +212,36 @@ struct RunWithSheet: View {
         }
     }
 
+    /// The words written so far, kept in Dray's drafts on these picks; a failure says why here, the dock being covered.
+    @ViewBuilder private var saveCard: some View {
+        PickCard {
+            Button {
+                Task { if await task.saveDraft() { dismiss() } else { saveError = task.failure } }
+            } label: {
+                HStack(spacing: Theme.Space.s) {
+                    Image(systemName: "tray.and.arrow.down").font(.system(size: 14, weight: .semibold)).frame(width: 16)
+                    Text("Save draft").frame(maxWidth: .infinity, alignment: .leading)
+                    if task.sending { ProgressView() }
+                }
+                .font(Theme.Font.body)
+                .foregroundStyle(Theme.text)
+                .rowFrame()
+            }
+            .disabled(task.sending)
+        }
+        if let saveError {
+            Text(sentence(saveError)).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
+                .padding(.horizontal, Theme.Space.l)
+        }
+    }
+
     private var dirtyTitle: String {
         let n = branches?.dirty ?? 0
         return n == 1 ? "1 uncommitted file" : "\(n) uncommitted files"
     }
 
     /// The checkout the branch row speaks for; a reply for any other is dropped on landing.
-    private var place: String { "\(task.server?.uuidString ?? "")|\(task.cwd ?? "")" }
+    private var place: String { task.place }
 
     @discardableResult
     private func readBranches() async -> BranchList? {
@@ -194,6 +286,63 @@ struct RunWithSheet: View {
             branchError = error.localizedDescription
             Haptic.error()
         }
+    }
+}
+
+// MARK: Worktree branch
+
+/// Which branch a new task's worktree starts on: the desktop's `WorktreeBranchSelector`,
+/// a list rather than a menu since a repo can hold hundreds, its filter the search.
+/// `nil` is the default branch, fetched fresh; any other is worked on by its own name.
+struct WorktreeBranchPicker: View {
+    let branches: BranchList
+    @Binding var selection: String?
+    @State private var query = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let (fallback, local, remote) = branches.worktreeOptions(query)
+        List {
+            if let fallback {
+                Section { row(fallback, note: "latest") }
+            }
+            if !local.isEmpty {
+                Section {
+                    ForEach(local, id: \.self) { row($0) }
+                } header: {
+                    if !remote.isEmpty { Text("Local") }
+                }
+            }
+            if !remote.isEmpty {
+                Section("On remote") { ForEach(remote, id: \.self) { row($0) } }
+            }
+            if fallback == nil && local.isEmpty && remote.isEmpty {
+                Text("No branch matches").foregroundStyle(Theme.secondary)
+            }
+        }
+        .themedList()
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter branches")
+        .navigationTitle("Start from")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+    }
+
+    private func row(_ name: String, note: String? = nil) -> some View {
+        let picked = (selection ?? branches.defaultBranch ?? branches.current) == name
+        return Button {
+            selection = name == branches.defaultBranch ? nil : name
+            Haptic.select()
+            dismiss()
+        } label: {
+            HStack {
+                Text(name).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if let note { Text(note).foregroundStyle(Theme.tertiary) }
+                if picked { Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text) }
+            }
+            .font(Theme.Font.body)
+        }
+        .accessibilityAddTraits(picked ? .isSelected : [])
     }
 }
 
@@ -286,12 +435,14 @@ struct PickRow<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: detail == nil ? Theme.Space.s : 6) {
-            Text(label).foregroundStyle(Theme.text)
-                .frame(maxWidth: detail == nil ? .infinity : nil, alignment: .leading)
+            // The label whole, then the value, then the detail: split evenly, "Boat · Acme Robotics" was cut beside a short label.
+            Text(label).foregroundStyle(Theme.text).layoutPriority(2)
             if let detail {
                 Text(detail).foregroundStyle(Theme.tertiary).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 0)
             }
-            trailing
+            trailing.layoutPriority(1)
         }
         .font(Theme.Font.body)
         .lineLimit(1)
@@ -303,16 +454,18 @@ struct PickRow<Trailing: View>: View {
 struct PickMenu<Content: View>: View {
     let label: String
     let value: String
+    var detail: String?
     @ViewBuilder let content: Content
 
-    init(_ label: String, value: String, @ViewBuilder content: () -> Content) {
+    init(_ label: String, value: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
         self.label = label
         self.value = value
+        self.detail = detail
         self.content = content()
     }
 
     var body: some View {
-        Menu { content } label: { PickRow(label) { MenuValue(value) } }
+        Menu { content } label: { PickRow(label, detail: detail) { MenuValue(value) } }
             .accessibilityIdentifier("row." + label)
     }
 }
@@ -329,7 +482,9 @@ struct MenuValue: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
+            // A second line before a cut: "Boat · Acme Robotics International" names an account whole.
             Text(value).foregroundStyle(locked ? Theme.tertiary : Theme.secondary)
+                .lineLimit(2).multilineTextAlignment(.trailing)
             Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
                 .font(.system(size: locked ? 11 : 12, weight: .semibold))
                 .foregroundStyle(Theme.tertiary)
@@ -385,22 +540,17 @@ struct ChipRow<Content: View>: View {
     }
 }
 
-/// One choice in a chip row: white when picked. An agent carries its mark, a starred model its star.
+/// One choice in a chip row: white when picked. An agent carries its mark.
 struct PickChip: View {
     let label: String
     let selected: Bool
     var harness: String?
-    var starred = false
-    var star: (() -> Void)?
     let pick: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
             if let harness {
                 AgentMark(harness: harness).frame(width: 13, height: 13).padding(.trailing, 6)
-            }
-            if starred {
-                Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(Theme.accent).padding(.trailing, 5)
             }
             Text(label).font(selected ? Theme.Font.pill : Theme.Font.subhead)
         }
@@ -410,8 +560,6 @@ struct PickChip: View {
         .frame(height: 36)
         .background(selected ? Theme.text : Theme.tile, in: Capsule())
         .contentShape(Capsule())
-        // Double first: a single tap waits out the second, which is the price of starring by double-tap.
-        .onTapGesture(count: 2) { (star ?? pick)() }
         .onTapGesture {
             Haptic.select()
             pick()
@@ -419,46 +567,66 @@ struct PickChip: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityValue(starred ? "Starred" : "")
-        .accessibilityActions {
-            if let star { Button(starred ? "Unstar" : "Star", action: star) }
-        }
     }
 }
 
-/// An agent's models as chips, starred ones first. Stars live on this phone, per agent.
+/// An agent's shortlisted models as chips, and More models to edit the list. It lives on this phone, per agent.
 struct ModelChips: View {
     let models: [Model]
     let harness: String
     let selected: String
     let pick: (String) -> Void
-    @State private var stars: [String] = []
+    /// The models the row draws, per agent; nil until the reader edits it, which
+    /// draws every row the server doesn't mark secondary, as the desktop seeds its shortlist.
+    @State private var shortlist: [String]?
+    @State private var library = false
 
-    private var key: String { "stars." + harness }
+    private var listKey: String { "shortlist." + harness }
+    private func listed(_ m: Model) -> Bool { shortlist?.contains(m.id) ?? (m.secondary != true) }
     /// The shortlist, and the pick if it is off it. pi and fx run their own default where
     /// nothing is picked, so that is a choice too.
     private var choices: [(id: String, label: String)] {
-        let all = (Picks.defaultModel[harness] == "" ? [("", "Default")] : [])
-            + models.filter { $0.secondary != true || $0.id == selected }.map { ($0.id, $0.label) }
-        return all.filter { stars.contains($0.0) } + all.filter { !stars.contains($0.0) }
+        (Picks.defaultModel[harness] == "" ? [("", "Default")] : [])
+            + models.filter { listed($0) || $0.id == selected }.map { ($0.id, $0.label) }
     }
 
     var body: some View {
         ChipRow(focus: selected) {
             ForEach(choices, id: \.id) { m in
-                PickChip(label: m.label, selected: m.id == selected, starred: stars.contains(m.id),
-                         star: m.id.isEmpty ? nil : { toggle(m.id) }) { pick(m.id) }
+                PickChip(label: m.label, selected: m.id == selected) { pick(m.id) }
                     .id(m.id)
             }
+            if !models.isEmpty {
+                PickChip(label: "More models", selected: false) { library = true }
+            }
         }
-        .animation(Theme.motion, value: stars)
-        .task(id: harness) { stars = UserDefaults.standard.stringArray(forKey: key) ?? [] }
+        .animation(Theme.motion, value: shortlist)
+        .task(id: harness) { shortlist = UserDefaults.standard.stringArray(forKey: listKey) }
+        .sheet(isPresented: $library) {
+            PickSheet(title: "Models") {
+                PickSection(nil, footer: "Models switched on show in the picker.") {
+                    PickCard {
+                        ForEach(Array(models.enumerated()), id: \.element.id) { i, m in
+                            if i > 0 { PickDivider() }
+                            PickRow(m.label) {
+                                PickSwitch(label: m.label, isOn: Binding(get: { listed(m) }, set: { list(m, $0) }))
+                            }
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(38)
+            .presentationBackground(Theme.card)
+        }
     }
 
-    private func toggle(_ id: String) {
-        if let i = stars.firstIndex(of: id) { stars.remove(at: i) } else { stars.append(id) }
-        UserDefaults.standard.set(stars, forKey: key)
-        Haptic.firm()
+    private func list(_ m: Model, _ on: Bool) {
+        var ids = (shortlist ?? models.filter { $0.secondary != true }.map(\.id)).filter { $0 != m.id }
+        if on { ids.append(m.id) }
+        shortlist = ids
+        UserDefaults.standard.set(ids, forKey: listKey)
     }
 }
 

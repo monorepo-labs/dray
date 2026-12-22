@@ -93,7 +93,7 @@ export const THEMES: Theme[] = [
 ];
 
 export const DEFAULT_THEME: ThemeName = "default";
-const DEFAULT_MODE: ThemeMode = "system";
+const DEFAULT_MODE: ThemeMode = "dark";
 
 function theme(name: ThemeName): Theme | undefined {
   return THEMES.find((t) => t.id === name);
@@ -202,10 +202,7 @@ export function applyTheme(name: ThemeName, mode: ThemeMode): ResolvedMode {
 export function readStoredTheme(): { name: ThemeName; mode: ThemeMode } {
   try {
     const stored = localStorage.getItem(MODE_KEY);
-    // Nothing stored in a dev build means Catppuccin, matching index.html.
-    const name = coerceTheme(
-      localStorage.getItem(THEME_KEY) ?? (import.meta.env.DEV ? "catppuccin" : null),
-    );
+    const name = coerceTheme(localStorage.getItem(THEME_KEY));
     const mode =
       stored === "light" || stored === "dark" || stored === "system"
         ? stored

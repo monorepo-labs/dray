@@ -1,13 +1,22 @@
-import { invoke, listen, LOCAL, noteSession, qualify, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
+import { CANCELLED, invoke, listen, LOCAL, noteSession, qualify, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
+import { giveBackNewTaskId, takeNewTaskId } from "@/lib/newTaskBrowser";
 import { inheritSpaces, keyOfPath, projectKey } from "@/lib/projectGroups";
-import { botsOf, isBotPath, keepBots, refreshBots, useBots } from "@/lib/bots";
+import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, refreshBots, subscribePreviews, useBots } from "@/lib/bots";
+import { isNoProjectPick, isProjectless, noProjectPick } from "@/lib/scratch";
+import { isAttachPick, isStandInPick } from "@/lib/attachPick";
+import { attachSlug, blocksClone, repoAccess, setCloning } from "@/lib/repoAccess";
 import { mergeFrom, remoteServers, serverConnected, serverName, subscribeServers } from "@/lib/servers";
-import { indexRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
-import { boatAsleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
-import { CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
+import { networkOffline, offlineFailure, subscribeNetwork } from "@/lib/network";
+import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
+import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
+import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
+import { asleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
+import { carryAgent } from "@/lib/acpAgents";
+import { CLOUD_BOT, CloudError, cloudIo, githubSlug, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
+import { boatTarget, onBoat, sandboxIo, sandboxLabel, useBoatPicks, useSandboxAccounts, useSandboxSizes } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { restoreAttachments } from "@/hooks/useAttachments";
 import { appendStreamingText, peekStreamingBlock, retireStreamingBlock, startStreamingBlock, type StreamingBlock } from "@/hooks/useStreamingBlock";
@@ -18,6 +27,7 @@ import { readLocalStorage, useLocalStorage, writeLocalStorage } from "@/hooks/us
 import { forgetOpenFiles } from "@/hooks/useOpenFiles";
 import { forgetClosedTabs } from "@/lib/tabOrder";
 import { forgetParkedTabs } from "@/lib/browser";
+import { closeElsewhere } from "@/lib/terminal";
 import {
   ANSWERED_BY_OPENING,
   dismissNotice,
@@ -27,16 +37,22 @@ import {
 import { hiddenChildren, leftToParent } from "@/lib/crew";
 import { repoChanged } from "@/lib/prSync";
 import { dropHeld, dropHeldAsks, heldFor, holdEarlyEvent, isAsk } from "@/lib/earlyEvents";
+import { answerCard, answerHeld, onHeldClose } from "@/lib/heldAnswers";
+import { botServerOf, flushHeld, heldFlagFor, holdFlags, noteFlagWrite, onLanded, overlayHeld, settleAfterSend, unholdFlags, useHeldFlags } from "@/lib/heldFlags";
 import { fastFor, fastNotice } from "@/lib/fastMode";
 import { isWindowFocused, onFocusChange } from "@/lib/focus";
+import { setShownChats, viewedElsewhere } from "@/lib/presence";
 import { lockedMidTurn } from "@/lib/liveControls";
-import { AGENT_LABELS, DEFAULT_MODEL_FOR, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
+import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
+import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
-import { notifyOS } from "@/lib/notify";
-import { setOlderDropper, setOlderLoader } from "@/lib/olderPages";
+import { postOS } from "@/lib/notify";
+import { DEVICE, localNow } from "@/lib/platform";
+import { setCallReader, setOlderDropper, setOlderLoader } from "@/lib/olderPages";
 import { EMPTY_TASKS } from "@/lib/transcript";
-import { botStance, stanceFor } from "@/lib/permission";
-import { isProvisional, nextMainSeq, provisionalId } from "@/lib/provisional";
+import { stanceFor, taskStance } from "@/lib/permission";
+import { setPrewarmPicks, takeWarmBoat } from "@/lib/prewarm";
+import { carryImages, isProvisional, takeOver, nextMainSeq, provisionalId } from "@/lib/provisional";
 import { questionDrafts } from "@/lib/questionDrafts";
 import { appendLive, mergeMissed, missedEvents, type LiveState } from "@/lib/resync";
 import { forgetTranscript, keepTranscript, takeTranscript } from "@/lib/keptTranscripts";
@@ -45,7 +61,7 @@ import { activeSpace, allowedInSpace, moveSpace, orderProjects, PROJECT_ORDER_KE
 import { FIRST_MOUNT } from "@/lib/turnWindow";
 import { forget, stopWaiting, upload, waitFor } from "@/lib/uploads";
 import type { Draft } from "./useDrafts";
-import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, SendOutcome, SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus, SessionStatusEvent, SessionTitleEvent } from "../types/events";
+import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, Bot, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, ReplyRef, SendOutcome, SessionIndexItem, SessionPage, SessionDeletedEvent, SessionSnapshot, SessionStatus, SessionServingEvent, SessionStatusEvent, SessionTitleEvent } from "../types/events";
 
 const DEFAULT_EFFORT: Effort = "high";
 
@@ -139,6 +155,9 @@ export type ApiRetryState = {
   maxRetries: number;
   status: number | null;
   reason: string | null;
+  /// The harness's own status line, drawn in place of the count. fx alone
+  /// sends one, with its countdown to the next try.
+  message: string | null;
 };
 
 /// Sessions whose worktree removal has been asked for and not refused.
@@ -159,6 +178,11 @@ const pathOfProject = (p: Project) => p.path;
 /// from disk at launch and written back there (`serverCache.ts`).
 const lastIndex = new Map<string, SessionIndexItem[]>();
 
+/// Each live remote row as last kept on disk, by session: a row fresh from its
+/// server carries no `prOpen` or `prRepo`, and until its PR is read this run
+/// the kept ones must stand (`keptRow`'s `before`).
+const keptBefore = new Map<string, SessionIndexItem>();
+
 /// Each remote's last projects answer, kept for the same reason.
 const lastProjects = new Map<ServerId, Project[]>();
 
@@ -167,6 +191,10 @@ const lastProjects = new Map<ServerId, Project[]>();
 /// share on screen is the kept one or nothing, and writing nothing back over a
 /// good cache is how a quick quit would lose it.
 const answered = new Set<string>();
+
+/// Whether `server` has sent its session list this run, so a bot's chat on it
+/// can be told apart from a bot with none yet.
+export const sessionsAnswered = (server: ServerId): boolean => answered.has(`${server}:sessions`);
 
 /// Per session, how many index entries have landed. A server's replies and
 /// events leave on separate queues, so a read can answer after a newer change
@@ -189,6 +217,32 @@ const connectedRemotes = (): ServerId[] =>
 /// The transcript's own empty set, so a session with no tasks shares one memo
 /// entry with every reader that passes none.
 const NO_TASKS = EMPTY_TASKS;
+
+/// A transcript read in flight. `kept` once anything but a hover asked for it,
+/// after which no hover's leaving can drop it.
+type TailRead = { read: Promise<boolean>; abort: AbortController; hovers: number; kept: boolean; started: number };
+
+/// Pointer-only transcript reads let run at once. Two covers a pointer crossing
+/// from one row to the next before the first read is let go.
+const HOVER_READS = 2;
+
+/// Events seen while This Mac's `live_state` read was out; see `localResyncRef`.
+type LocalResync = {
+  since: number;
+  asks: Map<string, AgentEvent>;
+  decided: Set<string>;
+  queued: Set<string>;
+  tasks: Set<string>;
+  /// A reconnect's own frame landed first, so the reply, when it comes, is older.
+  superseded?: boolean;
+};
+
+/// A resync read older than this is taken for lost, its events for news.
+const LOCAL_RESYNC_MS = 30_000;
+
+/// Queued ids remembered per session past their row, well over any queue a
+/// reader types; a send's reply trails its prompt by milliseconds.
+const QUEUE_SEEN_MAX = 32;
 
 /// What a transcript pane draws for one session. The selected session's fields
 /// on the hook's return are this, spread.
@@ -250,14 +304,14 @@ function apiRetryOf(session: SessionSnapshot | null, busy: boolean): ApiRetrySta
       maxRetries: p.maxRetries,
       status: p.status,
       reason: p.reason,
+      message: p.message ?? null,
     };
   }
   return null;
 }
 
 /// A composer pick made on a session and not yet sent — see `unsentPicks`.
-/// `harness` only ever differs from the session's own in a bot chat, where the
-/// next send moves the chat to that agent.
+/// A `harness` differing from the session's own moves it at the next send.
 type UnsentPick = Partial<Pick<SessionIndexItem, "harness" | "model" | "effort" | "permissionMode" | "fast">> & {
   efforts?: EffortByModel;
 };
@@ -343,6 +397,18 @@ export function useSessions() {
     // has uncommitted changes. Null when nothing is pending.
     const [pendingBranch, setPendingBranch] = useState<string | null>(null);
     const [useWorktree, setUseWorktreeState] = useState(() => prefs.useWorktree);
+    // The branch a new worktree starts on, null for the default branch. Held
+    // with the project it was picked in, so a pick never follows the reader to
+    // another project however that project became the current one.
+    const [worktreePick, setWorktreePick] = useState<{ project: string | null; branch: string | null }>({
+      project: null,
+      branch: null,
+    });
+    const projectPathRef = useRef(projectPath);
+    projectPathRef.current = projectPath;
+    const worktreeBranch = worktreePick.project === projectPath ? worktreePick.branch : null;
+    const setWorktreeBranch = (branch: string | null, project: string | null = projectPathRef.current) =>
+      setWorktreePick({ project, branch });
     // The server New bot makes its bot on, while the dialog is open. It shares
     // the composer's picker, so the models offered must be that server's.
     const [botServer, setBotServer] = useState<ServerId | null>(null);
@@ -350,7 +416,9 @@ export function useSessions() {
     // project's. Models and agent availability are read from it.
     const activeServer: ServerId = selectedSessionId
       ? serverOfSession(selectedSessionId)
-      : (botServer ?? serverOfPath(projectPath ?? ""));
+      : botServer === CLOUD_BOT
+        ? LOCAL // The bot's machine doesn't exist yet; it runs the agents this one does.
+        : (botServer ?? serverOfPath(projectPath ?? ""));
     // Per-session, not global: sessions run concurrently and all of their events
     // arrive on the same channel, so a single value would clear on another's
     // turn. The backend drives this via `session_status`, and this map is the
@@ -379,6 +447,10 @@ export function useSessions() {
     // current — and a stale non-empty set survives there across a restart. Only
     // an event this run writes here, which is what makes it honest.
     const [tasksBySession, setTasksBySession] = useState<Record<string, BackgroundTask[]>>({});
+    // sessionId → the ports its background shells serve, where serving is all
+    // that is left of its work (`session_serving`). Valid for the task set it
+    // was said of, so a moved set drops it here as on the server.
+    const [servingBySession, setServingBySession] = useState<Record<string, number[]>>({});
     // sessionId → prompts typed during a running turn, oldest first, still
     // waiting for the backend to hand them to the CLI. Mirrors the queue in
     // `Session`, which is the authority and says so on every `queue_changed`,
@@ -394,6 +466,10 @@ export function useSessions() {
     // sessionId → the newest `queue_changed` taken, so an attachment read
     // still in flight cannot land over a later change.
     const queueReadRef = useRef<Record<string, number>>({});
+    // sessionId → the queued ids a `queue_changed` has named, newest last.
+    // Past that the server's word on the row stands: a send's reply landing
+    // after the flush or cancel that retired its prompt drew it again.
+    const queueSeenRef = useRef<Record<string, string[]>>({});
 
     // sessionId → the request ids of the consent cards and questionnaires the
     // agent is standing still behind. Ids rather than a count, so the
@@ -402,7 +478,22 @@ export function useSessions() {
     // themselves are: no child survives a restart, so a request that outlived
     // one could never be answered.
     const [asksBySession, setAsksBySession] = useState<Record<string, string[]>>({});
-    const [error, setError] = useState<string | null>(null);
+    // Open secret cards, apart from the asks above: they are logged, outlive
+    // the turn and the child, and close only on their own `secret_answered`,
+    // so no turn ending or task draining may strand them.
+    const [secretAsks, setSecretAsks] = useState<Record<string, string[]>>({});
+    const [error, setShownError] = useState<string | null>(null);
+    // A failure being offline explains is said by the offline line already.
+    const setError = useCallback((next: string | null) => {
+      if (!next || !offlineFailure(next)) setShownError(next);
+    }, []);
+    useEffect(
+      () =>
+        subscribeNetwork(() => {
+          if (networkOffline()) setShownError((now) => (now && offlineFailure(now) ? null : now));
+        }),
+      [],
+    );
     // Bumped by every navigation, so an action started before it and rejecting
     // after it can be told from one the reader is still standing next to.
     // Clearing the slot on the way in is only half of keeping it to its
@@ -418,6 +509,10 @@ export function useSessions() {
     // keeps one model/effort pair, so a level set on a model the reader then
     // switched away from would otherwise be gone on the way back.
     const unsentPicks = useRef(new Map<string, UnsentPick>());
+    // `session_model_changed`s seen per session. A send's reply mirrors the
+    // model it carried onto the row, which must not undo one announced while
+    // it was out: omp naming the model it chose at a resume, or a `/model`.
+    const modelMoves = useRef(new Map<string, number>());
     const rememberPick = (pick: UnsentPick) => {
       if (!selectedSessionId) return;
       unsentPicks.current.set(selectedSessionId, { ...unsentPicks.current.get(selectedSessionId), ...pick });
@@ -464,6 +559,25 @@ const effort: Effort | null = model
 // this agent and this model can honour. One value, so the row cannot be lit over
 // a model with no faster tier and the send cannot carry one the row never showed.
 const fast = fastFor(fastState, harness, models, modelId);
+
+// What a warm agent for the New task composer's thread would start on. Not
+// into a worktree, which the agent makes as it starts, nor a bot's folder or
+// a cloud project, which start elsewhere. A Boat project warms a machine of
+// its own, with the agent on it, and never one here. Typing or dictating is
+// what warms.
+useSandboxAccounts();
+useBoatPicks();
+useSandboxSizes();
+const warmBoatTarget = !selectedSessionId ? boatTarget(projects, projectPath) : null;
+const prewarmPicks =
+  !selectedSessionId &&
+  projectPath &&
+  !isStandInPick(projectPath) &&
+  !isBotPath(projectPath) &&
+  (warmBoatTarget || (!useWorktree && !onCloud(projects, projectPath)))
+    ? { harness, model: modelId, effort, permissionMode: stanceFor(harness, permissionMode), fast, cwd: projectPath, boat: warmBoatTarget }
+    : null;
+useEffect(() => setPrewarmPicks(prewarmPicks), [JSON.stringify(prewarmPicks)]);
 
 // Every composer default — model, effort, stance, fast — moves only from the
 // new-task composer. A pick made inside a session is that session's, and
@@ -527,8 +641,8 @@ const setHarness = (next: Harness) => {
   // read, which is the only one that can answer.
   const model = rememberedModel(prefs.modelByHarness, next);
   setModelId(model);
-  // Inside a session only a bot chat offers the switch, and the pick is that
-  // chat's until the next send carries it out.
+  // Inside a session the pick is that session's until the next send carries
+  // it out, moving it to that agent.
   if (selectedSessionId) rememberPick({ harness: next, model });
   else setPrefs({ harness: next });
 };
@@ -598,6 +712,17 @@ const setProjectSpace = async (path: string, space: string | null) => {
   }
 };
 
+// Where a bot's tasks in a project start (#1861), filed on the project's own
+// server, the one whose bots read it.
+const setProjectRunsOn = async (path: string, runsOn: string | null) => {
+  try {
+    const list = await invoke<Project[]>("set_project_runs_on", { path, runsOn });
+    setProjects((prev) => mergeFrom(prev, serverOfPath(path), list, pathOfProject));
+  } catch (e) {
+    setError(String(e));
+  }
+};
+
 // Moves a project `delta` places in the order the composer and the sidebar
 // filter both draw. Settings is the only caller.
 //
@@ -661,8 +786,15 @@ const retagSpace = async (from: string, to: string | null) => {
 // reachable, since a stale pick still sends: the picker draws "Attach project"
 // while `send_msg` runs happily in the project the reader just walked away from.
 const handleSelectProject = (path: string | null) => {
+  // A scratch folder is one task's, so picking where one ran picks No project
+  // on its machine. Never stamped: launch reopens the last real project.
+  if (isProjectless(path)) {
+    setProjectPath(noProjectPick(serverOfPath(path as string)));
+    return;
+  }
   setProjectPath(path);
-  if (path === null) return;
+  // A machine without the project yet: nothing there to stamp until it clones.
+  if (path === null || isAttachPick(path)) return;
   // Held here too, since this stamp is what picks a project's machine next time
   // and the list is only read again on connect.
   const stamp = new Date().toISOString();
@@ -674,7 +806,7 @@ const handleSelectProject = (path: string | null) => {
 // Checks the branch out for real, so the picker is the only thing that moves the
 // working tree — by send time the repo is already where the session expects it.
 const runCheckout = async (target: string, stash: boolean) => {
-  if (!projectPath) return;
+  if (!projectPath || isStandInPick(projectPath)) return;
 
   try {
     const list = await invoke<BranchList>("checkout_branch", {
@@ -691,6 +823,18 @@ const runCheckout = async (target: string, stash: boolean) => {
   } finally {
     setPendingBranch(null);
   }
+};
+
+// Read again each time the worktree picker opens: a task started since may have
+// made a remote-only branch local, or the reader fetched.
+const refreshBranches = () => {
+  const asked = projectPath;
+  if (!asked || isStandInPick(asked)) return;
+  invoke<BranchList>("list_branches", { cwd: asked })
+    .then((list) => {
+      if (projectPathRef.current === asked) setBranches(list);
+    })
+    .catch(() => {});
 };
 
 // A clean tree switches silently; a dirty one routes through the dialog, whose
@@ -738,7 +882,14 @@ const selectedSession = selectedSessionId ? sessions.find((s) => s.sessionId ===
 const mergeEvents = (into: SessionSnapshot, from: AgentEvent[]): SessionSnapshot => {
   const seen = new Set(into.events.map((e) => e.id));
   // A snapshot is read back from the log after the prompt landed, so it always
-  // carries the real prompt and the provisional one is retired here.
+  // carries the real prompt and the provisional one is retired here. Its real
+  // prompt is the first one numbered at or past it, since the provisional was
+  // numbered past everything already held.
+  for (const p of from) {
+    if (!isProvisional(p)) continue;
+    const real = into.events.find((e) => e.payload.type === "user_message" && !e.subagent && e.seq >= p.seq);
+    if (real) takeOver(p, real);
+  }
   const missing = from.filter((e) => !seen.has(e.id) && !isProvisional(e));
   if (!missing.length) return into;
 
@@ -753,6 +904,7 @@ const provisionalPrompt = (
   attachments: Attachment[],
   // A new session holds no events and starts at 0.
   seq = 0,
+  replyTo: ReplyRef | null = null,
 ): AgentEvent => ({
   id,
   sessionId,
@@ -770,6 +922,7 @@ const provisionalPrompt = (
     queued: false,
     from: null,
     cwd: null,
+    ...(replyTo ? { replyTo } : {}),
   },
 });
 
@@ -792,7 +945,8 @@ const dropProvisional = (sessionId: string, id: string) =>
 // A tail read landing on a session that already holds older pages keeps them,
 // so the merged log starts wherever the earlier of the two did — or at the top,
 // where either one already reached it.
-const upsertSession = (snapshot: SessionSnapshot) =>
+const upsertSession = (snapshot: SessionSnapshot) => {
+  evictedRef.current.delete(snapshot.sessionId);
   setSessions((prev) =>
     prev.some((s) => s.sessionId === snapshot.sessionId)
       ? prev.map((s) =>
@@ -808,6 +962,7 @@ const upsertSession = (snapshot: SessionSnapshot) =>
         )
       : [...prev, snapshot],
   );
+};
 
 /// Anything held for a session that has now reached state, merged and dropped.
 ///
@@ -849,8 +1004,10 @@ const handleSendMsg = async (
   // time. The wire still takes paths alone.
   attachments: Attachment[] = [],
   // Where a new session's worktree starts, from a draft `dray draft new
-  // --base` saved. Nothing in the composer sets one.
+  // --base` saved. Without one, the worktree branch picker's.
   baseRef: string | null = null,
+  // The message or open question the composer's quote strip names.
+  replyTo: ReplyRef | null = null,
 ): Promise<boolean> => {
   const attachmentPaths = attachments.map((a) => a.path);
 
@@ -858,9 +1015,16 @@ const handleSendMsg = async (
   // A bot chat picked onto another agent moves there now: a new session in the
   // bot's folder, which the backend hands the conversation so far. Each CLI
   // resumes only its own sessions, so this one cannot carry on.
-  const switching = !!selected && isBotPath(selected.cwd) && harness !== selected.harness;
-  if (switching && statusOf(selected.sessionId) === "in_progress") {
-    setError(`Wait for this turn to finish before moving the chat to ${AGENT_LABELS[harness]}.`);
+  // A task moves in place instead (#1414): the backend stops its agent and
+  // hands the next one the conversation.
+  // Judged against the index row, which `session_changed` keeps current,
+  // before the loaded transcript's copy: a move made by `dray session model`
+  // must still read as one when the reader picks the agent back.
+  const recorded = sessionIndexItems.find((i) => i.sessionId === selectedSessionId)?.harness ?? selected?.harness;
+  const moving = !!selected && harness !== recorded;
+  const switching = moving && isBotPath(selected.cwd);
+  if (moving && statusOf(selected.sessionId) === "in_progress") {
+    setError(`Wait for this turn to finish before switching to ${agentLabel(harness)}.`);
     return false;
   }
   if (switching) unsentPicks.current.delete(selected.sessionId);
@@ -870,8 +1034,23 @@ const handleSendMsg = async (
   // The unsent pick this send carries. A later edit made while it is out
   // replaces the map entry, and must survive this send landing.
   const sentPick = sessionId ? unsentPicks.current.get(sessionId) : undefined;
+  const movesAtSend = sessionId ? modelMoves.current.get(sessionId) ?? 0 : 0;
+  // Kept until the send lands: one that fails before reaching the server —
+  // a sandbox that will not resume — leaves the reader's pick standing.
+  let heldAtSend = sessionId ? heldFlagFor(sessionId) : undefined;
+  // A settle held behind a merge goes before the message, never after it:
+  // landing later, it would stop the turn the message starts. Not put back on
+  // a failed send, since a lost reply can hide a message that arrived.
+  if (sessionId && heldAtSend?.archived) {
+    await unholdFlags(sessionId).catch((e) => console.error("could not drop a held settle", e));
+    heldAtSend = undefined;
+  }
+  const sentAt = Date.now();
 
-  const existing = sessionId ? selected : undefined;
+  // Its row when the transcript is not loaded, as on a machine that is down:
+  // the picked project's path would send it to the wrong server, or past the
+  // resume a stopped sandbox needs.
+  const existing = sessionId ? (selected ?? sessionIndexItems.find((i) => i.sessionId === sessionId)) : undefined;
   // The backend reads the recorded cwd on resume, so this only has to be right
   // for a new session.
   let cwd = switching ? selected.cwd : isNewSession ? projectPath : existing?.cwd ?? projectPath;
@@ -892,10 +1071,23 @@ const handleSendMsg = async (
   const before = navGen.current;
   setCloudFailure(null);
   const remote = projects.find((p) => p.path === cwd)?.remote;
-  if (isNewSession && remote && onCloud(projects, cwd)) {
+  const boat = isNewSession && !!remote && onBoat(projects, cwd);
+  if (isNewSession && remote && (boat || onCloud(projects, cwd))) {
     const letGo = holdThroughResume(null, message);
     try {
-      const where = await placeTask(remote, cloudIo, setPlacing);
+      const target = boat ? boatTarget(projects, cwd) : null;
+      const warm = target ? takeWarmBoat(target, setPlacing) : null;
+      const io = boat ? sandboxIo(target?.provider ?? "boat") : cloudIo;
+      const where = await (boat
+        ? placeTask(remote, io, setPlacing, `${sandboxLabel(target?.provider ?? "boat")} machine`, warm)
+        : placeTask(remote, io, setPlacing));
+      const from = serverOfPath(cwd);
+      try {
+        await carryAgent(harness, from, where.server);
+      } catch (e) {
+        void io.drop(where.server).catch(() => {});
+        throw new CloudError(`Couldn't add ${agentLabel(harness)} on its machine: ${e instanceof Error ? e.message : String(e)}`);
+      }
       setProjects((prev) => mergeFrom(prev, where.server, where.cloned, pathOfProject));
       placed = cwd = where.path;
     } catch (e) {
@@ -912,11 +1104,61 @@ const handleSendMsg = async (
       setPlacing(null);
     }
   }
-  // A bot's folder is no project, and its chat runs in the folder itself.
-  const worktree = useWorktree && !isBotPath(cwd);
-  const stance = isBotPath(cwd) ? botStance(harness, permissionMode) : stanceFor(harness, permissionMode);
+  // A machine without the project: it clones the repo through its own `gh`
+  // first, and the task runs in the clone. The composer refuses a machine
+  // that can't reach the repo, so a refusal here is only a stale answer.
+  let cloned: string | null = null;
+  if (isNewSession && isAttachPick(cwd)) {
+    const server = serverOfPath(cwd);
+    const slug = attachSlug(cwd);
+    if (!slug) {
+      setError("Only a GitHub project can be added to another machine.");
+      return false;
+    }
+    const letGo = holdThroughResume(null, message);
+    setCloning(cwd);
+    try {
+      const access = await repoAccess(server, slug);
+      if (blocksClone(access)) throw new Error(`${serverName(server)}'s GitHub can't reach ${slug}.`);
+      const list = await invoke<Project[]>("clone_github_repo", { slug }, server);
+      setProjects((prev) => mergeFrom(prev, server, list, pathOfProject));
+      const made = list.find((p) => githubSlug(p.remote)?.toLowerCase() === slug.toLowerCase());
+      if (!made) throw new Error(`${slug} was cloned on ${serverName(server)} but is not listed there.`);
+      if (projectPathRef.current === cwd) handleSelectProject(made.path);
+      cloned = cwd = made.path;
+    } catch (e) {
+      setCloudFailure({ sessionId: null, message: e instanceof Error ? e.message : String(e) });
+      if (before !== navGen.current) {
+        const there = readDraft(null);
+        writeDraft(null, there ? `${there}\n\n${message}` : message);
+      }
+      return false;
+    } finally {
+      letGo();
+      setCloning(null);
+    }
+  }
+  // No project: the picked machine makes the task a scratch folder of its own.
+  let scratch: string | null = null;
+  if (isNewSession && isNoProjectPick(cwd)) {
+    const server = serverOfPath(cwd);
+    try {
+      scratch = cwd = qualify(await invoke<string>("new_scratch_dir", { hint: message }, server), server);
+    } catch (e) {
+      setError(
+        String(e).includes("unknown command") ? "Update this server to start a task with no project." : String(e),
+      );
+      return false;
+    }
+  }
+  // A bot's folder is no project, and its chat runs in the folder itself. A
+  // cloud task always gets a worktree, whatever the saved toggle says.
+  const worktree = (useWorktree || placed !== null) && !isBotPath(cwd) && scratch === null;
+  const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode, serverOfPath(cwd));
   if (!sessionId) {
-    sessionId = crypto.randomUUID();
+    // From the New task page, the id its browser already runs under, so the
+    // tabs opened there are this task's. A switch of agent is no such send.
+    sessionId = switching ? crypto.randomUUID() : takeNewTaskId();
     // Before the selection moves, so the composer reads this server's models
     // on the very frame it lands on the new session.
     noteSession(sessionId, serverOfPath(cwd));
@@ -933,10 +1175,6 @@ const handleSendMsg = async (
   const fail = failUnlessLeft();
 
   setError(null);
-  // Read before the optimistic write below overwrites it. A send onto a running
-  // turn must not release that turn's status if it fails — the turn is still
-  // running, and the failure was this prompt's alone.
-  const wasBusy = statusOf(sessionId) === "in_progress";
   // Optimistic: the backend publishes the same transition once the prompt
   // reaches the child, but the composer must read busy the moment Enter lands.
   setStatusBySession((prev) => ({ ...prev, [sessionId]: "in_progress" }));
@@ -963,20 +1201,22 @@ const handleSendMsg = async (
   // cloud machine that is merely unreachable is asked back the same way: the
   // listing that would say it stopped can be 30s behind.
   const target = serverOfPath(cwd);
-  const asleep = boatAsleepById(target) || (isCloud(target) && !serverConnected(target));
+  const asleep = asleepById(target);
   const letGo = asleep ? holdThroughResume(isNewSession ? null : sessionId, message) : null;
 
   if (isNewSession) {
     const shell: SessionSnapshot = {
-      events: [provisionalPrompt(provisional, sessionId, harness, message, attachments)],
+      events: [provisionalPrompt(provisional, sessionId, harness, message, attachments, 0, replyTo)],
       olderBefore: null,
+      lite: false,
       sessionId,
       harness,
       cwd,
-      projectPath: switching ? selected.projectPath : placed ?? projectPath ?? cwd,
-      branch: !worktree && !placed ? branch : null,
+      projectPath: switching ? selected.projectPath : scratch ?? placed ?? cloned ?? projectPath ?? cwd,
+      branch: !worktree && !placed && !scratch && !cloned ? branch : null,
       worktreeName: null,
       worktreeRemoved: false,
+      inPlace: false,
       // Provisional. The backend truncates its own way and `session_title`
       // overwrites it again once generation lands, so this only has to be
       // better than an empty header for the seconds in between.
@@ -1017,6 +1257,7 @@ const handleSendMsg = async (
                   message,
                   attachments,
                   nextMainSeq(s.events),
+                  replyTo,
                 ),
               ],
             }
@@ -1057,6 +1298,16 @@ const handleSendMsg = async (
         if (uploadsAhead.get(sessionId) === settled) uploadsAhead.delete(sessionId);
       }
     }
+    // A task moving agent moves ahead of its send, once its machine is awake,
+    // so a server from before #1414 refuses it rather than the old agent
+    // answering under the new one's name.
+    if (moving && !switching) {
+      await invoke("switch_agent", { sessionId, harness, model: modelId, effort, permissionMode: stance, fast }).catch(
+        (e) => {
+          throw isUnknownCommand(e) ? new ServerTooOld(serverOfSession(sessionId)) : e;
+        },
+      );
+    }
     // Nothing awaited between here and the dispatch, so a send queued behind
     // this one cannot overtake it.
     const outcome = await invoke<SendOutcome>("send_msg", {
@@ -1081,12 +1332,19 @@ const handleSendMsg = async (
       // Recorded, not acted on — the picker already checked it out. Null for a
       // worktree session, whose branch the CLI names itself, and for a placed
       // one, whose checkout the picker never read.
-      branch: isNewSession && !worktree && !placed ? branch : null,
+      branch: isNewSession && !worktree && !placed && !scratch ? branch : null,
       useWorktree: isNewSession && worktree,
       worktreeName: null,
-      baseRef: isNewSession && worktree ? baseRef : null,
+      // Placed sessions are a server's own picks, never this picker's.
+      baseRef: isNewSession && worktree ? (baseRef ?? (placed ? null : worktreeBranch)) : null,
       isNewSession,
+      device: DEVICE,
+      sentAt: localNow(),
+      ...(replyTo ? { replyTo } : {}),
     });
+    if (heldAtSend) {
+      void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));
+    }
 
     // A turn was already running, so the prompt is held rather than sent. It
     // draws as pending until the backend hands it to the CLI, which arrives as
@@ -1117,10 +1375,21 @@ const handleSendMsg = async (
         if (sentPick?.efforts) unsentPicks.current.set(sessionId, { efforts: sentPick.efforts });
         else unsentPicks.current.delete(sessionId);
       }
+      // Only onto the agent the row already names: the agent itself moves on
+      // the server's word (`session_changed`, `agent_switched`), never on this
+      // send's, which the server may have answered on another agent.
+      const moved = (modelMoves.current.get(sessionId) ?? 0) !== movesAtSend;
       setSessionIndexItems((prev) =>
         prev.map((i) =>
-          i.sessionId === sessionId
-            ? { ...i, model: modelId, effort, permissionMode: stance, fast, aside: false, modified: new Date().toISOString() }
+          i.sessionId === sessionId && i.harness === harness
+            ? {
+                ...i,
+                ...(moved ? {} : { model: modelId, effort }),
+                permissionMode: stance,
+                fast,
+                aside: false,
+                modified: new Date().toISOString(),
+              }
             : i,
         ),
       );
@@ -1131,13 +1400,16 @@ const handleSendMsg = async (
       // The prompt is held, and the queue draws its own pending row — so the
       // provisional would be that sentence on screen twice.
       dropProvisional(sessionId, provisional);
+      const row = { message: queued, attachments };
+      // By id: the server's `queue_changed` usually lands before this reply.
+      // Once one has named the prompt, it keeps its place, or its absence:
+      // only the attachments, already resolved here, are this reply's to give.
+      const seen = queueSeenRef.current[sessionId]?.includes(queued.id);
       setQueuedBySession((prev) => ({
         ...prev,
-        // By id: the server's `queue_changed` usually lands before this reply.
-        [sessionId]: [
-          ...(prev[sessionId] ?? []).filter((q) => q.message.id !== queued.id),
-          { message: queued, attachments },
-        ],
+        [sessionId]: seen
+          ? (prev[sessionId] ?? []).map((q) => (q.message.id === queued.id ? row : q))
+          : [...(prev[sessionId] ?? []).filter((q) => q.message.id !== queued.id), row],
       }));
       applySentIssues();
       return true;
@@ -1169,9 +1441,12 @@ const handleSendMsg = async (
   } catch (e) {
     // A rejected invoke means the turn never started, so nothing will arrive to
     // clear the status — release it here rather than leaving the composer stuck.
-    // Unless a turn was already running: that one is untouched by this prompt
-    // failing, and clearing it would strand a live session as idle.
-    if (!wasBusy) {
+    // Unless a turn is running: that one is untouched by this prompt failing,
+    // and clearing it would strand a live session as idle. The server's word,
+    // not the rendered status: a turn another client started during this send
+    // is not in the rendered one yet, and an earlier failed send's optimistic
+    // write still is.
+    if (serverStatusOf(sessionId) !== "in_progress") {
       setStatusBySession((prev) => ({ ...prev, [sessionId]: "idle" }));
       setWorkingBySession((prev) => ({ ...prev, [sessionId]: null }));
     }
@@ -1185,6 +1460,15 @@ const handleSendMsg = async (
       dropHeld(sessionId);
       if (selectionRequestRef.current === sessionId) {
         setSelectedSessionId(null);
+      }
+      // The New task page's browser ran under this id. Back to it unless the
+      // backend wrote the row before failing: the index appends, so a retry
+      // under a recorded id would list the task twice.
+      if (!switching) {
+        const failed = sessionId;
+        void invoke<SessionIndexItem | null>("session_index_item", { sessionId: failed })
+          .then((item) => item === null && giveBackNewTaskId(failed))
+          .catch(() => undefined);
       }
     } else {
       // Nothing took the prompt, so the row drawn for it goes with the failure —
@@ -1222,7 +1506,14 @@ const handleCancelQueued = async (): Promise<QueuedMessage | null> => {
     // that retires it, or a queue that died with its child. Cleared rather than
     // left: it is a row whose Esc provably does nothing.
     if (!cancelled) {
-      setQueuedBySession(({ [sessionId]: _, ...rest }) => rest);
+      // Only the rows drawn at the press: a prompt queued since is held.
+      const gone = new Set(before.map((q) => q.message.id));
+      setQueuedBySession((prev) => {
+        const left = (prev[sessionId] ?? []).filter((q) => !gone.has(q.message.id));
+        if (left.length) return { ...prev, [sessionId]: left };
+        const { [sessionId]: _, ...rest } = prev;
+        return rest;
+      });
       return null;
     }
     // What was attached goes back with the sentence it was attached to, or a
@@ -1289,7 +1580,7 @@ const handleRespondPermission = async (
 ) => {
   const fail = failUnlessLeft();
   try {
-    await invoke("respond_permission", { sessionId, requestId, optionId });
+    await answerCard("respond_permission", { sessionId, requestId, optionId }, heldCard(sessionId, requestId));
   } catch (e) {
     fail(e);
   }
@@ -1302,11 +1593,19 @@ const handleAnswerQuestions = async (
 ) => {
   const fail = failUnlessLeft();
   try {
-    await invoke("answer_questions", { sessionId, requestId, answers });
+    await answerCard("answer_questions", { sessionId, requestId, answers }, heldCard(sessionId, requestId));
   } catch (e) {
     fail(e);
   }
 };
+
+// A permission or question card, for closing here while its server is down.
+const heldCard = (sessionId: string, requestId: string) => ({
+  kind: "permission" as const,
+  sessionId,
+  requestId,
+  harness: sessionsRef.current.find((s) => s.sessionId === sessionId)?.harness ?? harness,
+});
 
 // Restores the user's own defaults, not the app's. Selecting a session overwrote
 // the live controls with that session's settings, so every field they can change
@@ -1326,6 +1625,15 @@ const handleNewBotSession = (path: string) => {
 const handleNewSession = () => {
   selectionRequestRef.current = null;
   setSelectedSessionId(null);
+  // A bot opened before its first chat aimed the composer at its folder, and a
+  // new task left there would be that bot's chat again. Judged as "not a
+  // project" rather than "a bot's", since a bot just deleted is no longer in
+  // the list that says so. `handleNewBotSession` aims it back after this.
+  setProjectPath((path) =>
+    path && !isStandInPick(path) && !projects.some((p) => p.path === path)
+      ? (lastSelected(projects)?.path ?? null)
+      : path,
+  );
   // The slot is one value for the whole app, so a failure left in it follows
   // the reader out of the session it happened in. It reports the reader's own
   // last action failing, and leaving a session is leaving that action behind —
@@ -1367,6 +1675,7 @@ const handleNewSession = () => {
   setFastState(prefs.fast);
   setUseWorktreeState(prefs.useWorktree);
   setBranch(branches?.current ?? null);
+  setWorktreeBranch(null);
 };
 
 // Puts the composer's controls back to what the session was started with. Every
@@ -1396,7 +1705,7 @@ const restoreSessionControls = (
   // own harness, since a model belongs to exactly one — and for a harness that
   // names no default the sentinel stands, which is what the picker reads as
   // "not chosen yet".
-  const restored = isUnsetModel(item.model) ? DEFAULT_MODEL_FOR[item.harness] : item.model;
+  const restored = isUnsetModel(item.model) ? defaultModelFor(item.harness) : item.model;
   setModelId(restored);
   // The index stores one model/effort pair, so it can only seed that model's
   // entry; the rest comes from the reader's defaults. Rebuilt from prefs rather
@@ -1417,6 +1726,9 @@ const restoreDraftControls = (draft: Draft) => {
   restoreSessionControls({ ...draft, sessionId: draft.id });
   setUseWorktreeState(draft.useWorktree);
   handleSelectProject(draft.projectPath);
+  // A `dray draft new --base` session id shows here too: it is what the
+  // draft starts from.
+  setWorktreeBranch(draft.base ?? null, draft.projectPath);
 };
 
 /// Answers whether the reader ended up on the session they asked for, which is
@@ -1426,7 +1738,7 @@ const restoreDraftControls = (draft: Draft) => {
 /// threw, and a later click claimed the request while this one was out. That
 /// last is not a failure, but the winning click owns the teardown and doing it
 /// twice is doing it for a session the reader has already left.
-const handleSelectSessionIndexItem = async (sessionId: string): Promise<boolean> => {
+const handleSelectSessionIndexItem = async (sessionId: string, known?: SessionIndexItem): Promise<boolean> => {
   // Claimed synchronously, so a click arriving during the read below is visible
   // to it immediately. The rendered selection cannot serve here — it is a render
   // behind, so a read finishing in that gap would still see itself as current.
@@ -1463,12 +1775,15 @@ const handleSelectSessionIndexItem = async (sessionId: string): Promise<boolean>
     markSessionRead(sessionId);
   }
 
-  const indexItem = sessionIndexItems.find((i) => i.sessionId === sessionId);
+  // `known` stands in for a row the index has not heard of yet: a chat just
+  // started on another machine lands there a beat after its id comes back,
+  // and opened before that the composer kept its own agent and model.
+  const indexItem = sessionIndexItems.find((i) => i.sessionId === sessionId) ?? known;
   if (indexItem) {
     restoreSessionControls(indexItem);
   }
 
-  if (sessions.some((s) => s.sessionId === sessionId)) {
+  if (sessions.some((s) => s.sessionId === sessionId) && !evictedRef.current.has(sessionId)) {
     refreshHeld(sessionId);
     return true;
   }
@@ -1551,13 +1866,40 @@ const detachSession = async (sessionId: string) => {
   }
 };
 
+/// Hands a task to `bot`'s chat (#1395), detach's reverse, asked of the bot's
+/// server: a task on another machine is handed over there and its reports
+/// collected from the bot's. The row comes back hidden under the chat, which
+/// takes it out of the sidebar and into the bot's Tasks; a task elsewhere
+/// answers `null` and its row follows on `session_changed`, as does what it
+/// started.
+const attachSession = async (sessionId: string, bot: Bot) => {
+  const fail = failUnlessLeft();
+  try {
+    const updated = await invoke<SessionIndexItem | null>(
+      "attach_session",
+      { sessionId, bot: bot.id },
+      serverOfPath(bot.path),
+    );
+    if (!updated) return;
+    setSessionIndexItems((prev) => prev.map((i) => (i.sessionId === sessionId ? updated : i)));
+  } catch (e) {
+    fail(e);
+  }
+};
+
 /// Puts a session's index entry, as the store now holds it, into both copies.
 /// Shared by the sidebar's own writes and by `session_changed`, which carries
 /// the ones `dray session settle` and friends make.
 const applyIndexItem = (updated: SessionIndexItem) => {
   const { sessionId } = updated;
+  // The row's own server sent it, so it says where the session lives, over
+  // any note a card drawing it from elsewhere left.
+  noteSession(sessionId, serverOfPath(updated.cwd));
   // Settled from anywhere, the CLI included: its machine may be done with.
-  if (updated.archived) void retireIfDone(serverOfPath(updated.cwd));
+  if (updated.archived) {
+    void retireIfDone(serverOfPath(updated.cwd));
+    closeElsewhere(sessionId);
+  }
   indexWrites.set(sessionId, (indexWrites.get(sessionId) ?? 0) + 1);
   setSessionIndexItems((prev) => {
     // The ref, not the closure: this runs after the write, and the reader can
@@ -1594,6 +1936,7 @@ const applyIndexItem = (updated: SessionIndexItem) => {
       s.sessionId === sessionId
         ? {
             ...s,
+            harness: updated.harness,
             archived: updated.archived,
             pinned: updated.pinned,
             hidden: updated.hidden,
@@ -1698,13 +2041,45 @@ const setSessionFlags = async (
   flags: { archived?: boolean; pinned?: boolean; hidden?: boolean; aside?: boolean },
 ): Promise<boolean> => {
   const fail = failUnlessLeft();
+  const server = serverOfSession(sessionId);
+  noteFlagWrite(sessionId);
+  // Set aside or brought back while the session's server is down: held on
+  // this Mac and written there once it answers (#1050). Settle is never held,
+  // since it stops a child only that server can reach.
+  const holdable = flags.aside !== undefined && flags.archived === undefined && flags.hidden === undefined;
+  const hold = async () => {
+    await holdFlags(server, sessionId, { aside: flags.aside!, pinned: flags.pinned }, botServerOf(sessionIndexItemsRef.current, sessionId));
+    return true;
+  };
+  if (holdable && server !== LOCAL && !serverConnected(server)) {
+    try {
+      return await hold();
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }
+  // Only its own server can stop the child, so a stopped one leaves the task
+  // stuck; removing that machine is what clears it from here (#1114).
+  if (flags.archived && server !== LOCAL && !serverConnected(server) && !isCloud(server)) {
+    const name = serverName(server);
+    fail(`${name} isn't connected, so this task can't be settled there. To clear its tasks from here, remove ${name} in Settings → Servers.`);
+    return false;
+  }
   const machine = cloudMachineOf(sessionId);
   // Its machine is deleted with it, so a stopped one is not woken just to
   // write a flag it is about to lose.
   if (flags.archived && machine && !serverConnected(machine) && (await othersLive(sessionId, machine)) === false) {
-    return retireCloudMachine(machine);
+    const retired = await retireCloudMachine(machine);
+    if (retired) closeElsewhere(sessionId);
+    return retired;
   }
   try {
+    // An older held flag is superseded, and must not land after this write.
+    // Ahead of the count, which only the write's own `finally` takes back.
+    if (flags.aside !== undefined) await unholdFlags(sessionId);
+    // Before the write, while the parent's server can still say what it keeps.
+    const away = flags.archived !== undefined ? await childrenElsewhere(sessionId) : [];
     countFlagWrite(machine, 1);
     const updated = await invoke<SessionIndexItem | null>("set_session_flags", {
       sessionId,
@@ -1718,17 +2093,22 @@ const setSessionFlags = async (
     if (!updated) return false;
     applyIndexItem(updated);
     // A hidden child is drawn in this session's crew alone, so it goes where
-    // the parent goes. Awaited, so a caller that refetches the other side
-    // afterwards reads the children already moved.
+    // the parent goes — or stays, a bot's task's sub-task being adopted. The
+    // server walked the whole tree and decided; this list holds one side of
+    // it, so each child is read back rather than judged here. Awaited, so a
+    // caller that refetches the other side afterwards reads them already moved.
     if (flags.archived !== undefined) {
-      await Promise.all(
-        hiddenChildren(sessionIndexItems, sessionId).map((c) =>
-          setSessionFlags(c.sessionId, { archived: flags.archived }),
-        ),
-      );
+      await rereadChildren(sessionId);
+      await Promise.all(away.map((c) => setSessionFlags(c.sessionId, { archived: flags.archived })));
     }
     return true;
   } catch (e) {
+    // Dropped between the check above and the call.
+    if (holdable && server !== LOCAL && !serverConnected(server)) {
+      try {
+        return await hold();
+      } catch {}
+    }
     fail(e);
     return false;
   }
@@ -1928,7 +2308,8 @@ const forkSession = async (sessionId: string, worktree: boolean) => {
   // unconditionally it would show up under the archived filter too. The ref,
   // since this runs after the fork's round trip.
   if (!showArchivedRef.current) {
-    setSessionIndexItems((prev) => [...prev, snapshot]);
+    // `session_created` can land before this answer does.
+    setSessionIndexItems((prev) => [...prev.filter((i) => i.sessionId !== snapshot.sessionId), snapshot]);
   }
   // Claimed like every other selection path, or an eviction tick landing
   // before this renders sees both selection refs on the parent and drops the
@@ -1960,6 +2341,7 @@ const deleteSession = async (sessionId: string): Promise<boolean> => {
   // A stopped machine with nothing else on it is deleted whole, so it is not
   // woken to delete one log first.
   const whole = !!machine && !serverConnected(machine) && (await othersLive(sessionId, machine)) === false;
+  const away = await childrenElsewhere(sessionId);
   try {
     if (!whole) await invoke<boolean>("delete_session", { sessionId });
     if (machine) void (whole ? retireCloudMachine(machine) : retireIfDone(machine));
@@ -1978,14 +2360,37 @@ const deleteSession = async (sessionId: string): Promise<boolean> => {
   }
 
   // Read before the row goes. A hidden child has no row of its own to be
-  // deleted from, so it goes with its parent.
-  const children = hiddenChildren(sessionIndexItems, sessionId);
+  // deleted from, so it goes with its parent, unless a bot's task left it
+  // running: the server decided, so each is asked for after the delete.
+  const home = homeOf(sessionId);
+  const children = hiddenChildren(sessionIndexItems, sessionId).filter((c) => homeOf(c.sessionId) === home);
+  forgetDeleted(sessionId);
+  await Promise.all(
+    children.map(async (c) => {
+      const kept = await invoke<SessionIndexItem | null>("session_index_item", { sessionId: c.sessionId }).catch(
+        () => undefined,
+      );
+      if (kept) applyIndexItem(kept);
+      else if (kept === null) await deleteSession(c.sessionId);
+    }),
+  );
+  await Promise.all(away.map((c) => deleteSession(c.sessionId)));
+  return true;
+};
+
+/// Lets go of everything held for a deleted session: its row, transcript and
+/// live state. Run by this app's own delete and by `session_deleted`, which
+/// says another client deleted it.
+const forgetDeleted = (sessionId: string) => {
+  // Its child dying is the last thing a deleted session says.
+  deletedRef.current.add(sessionId);
   setSessionIndexItems((prev) => prev.filter((i) => i.sessionId !== sessionId));
   setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
   retireStreamingBlock(sessionId);
   setStatusBySession(({ [sessionId]: _, ...rest }) => rest);
   setWorkingBySession(({ [sessionId]: _, ...rest }) => rest);
   setTasksBySession(({ [sessionId]: _, ...rest }) => rest);
+  setServingBySession(({ [sessionId]: _, ...rest }) => rest);
   setQueuedBySession(({ [sessionId]: _, ...rest }) => rest);
   // Every kind: a card about a session that is gone opens nothing.
   dismissNotice(sessionId);
@@ -1994,12 +2399,49 @@ const deleteSession = async (sessionId: string): Promise<boolean> => {
   forgetOpenFiles(sessionId);
   forgetClosedTabs(sessionId);
   forgetParkedTabs(sessionId);
+  closeElsewhere(sessionId);
 
-  if (selectedSessionId === sessionId) {
+  if (selectedSessionIdRef.current === sessionId) {
     handleNewSession();
   }
-  await Promise.all(children.map((c) => deleteSession(c.sessionId)));
-  return true;
+};
+
+const homeOf = (sessionId: string) => {
+  const item = sessionIndexItems.find((i) => i.sessionId === sessionId);
+  return item ? serverOfPath(item.cwd) : serverOfSession(sessionId);
+};
+
+/// The hidden children of `parentId` held on another server — a task started
+/// with `--machine --hidden` — which a settle or delete on the parent's server
+/// cannot reach, so the app carries it to them: unless the parent's server says
+/// it keeps them, a bot's task's sub-tasks outliving it. An older server
+/// answers `unknown command`, read as the cascade it always made.
+const childrenElsewhere = async (parentId: string): Promise<SessionIndexItem[]> => {
+  const home = homeOf(parentId);
+  const away = hiddenChildren(sessionIndexItems, parentId).filter((c) => homeOf(c.sessionId) !== home);
+  if (away.length === 0) return [];
+  const keeps = await invoke<boolean>("session_keeps_children", { sessionId: parentId }).catch(() => false);
+  return keeps ? [] : away;
+};
+
+/// Every hidden session held under `parentId`, read back from the server after
+/// a settle there: it settled them with the parent or left a bot's task's
+/// sub-tasks running, and the index it judged by is whole where this list is not.
+const rereadChildren = async (parentId: string) => {
+  const seen = new Set([parentId]);
+  const ids: string[] = [];
+  for (let at = [parentId]; at.length; ) {
+    at = at.flatMap((id) => hiddenChildren(sessionIndexItems, id).map((c) => c.sessionId)).filter((id) => !seen.has(id));
+    at.forEach((id) => seen.add(id));
+    ids.push(...at);
+  }
+  await Promise.all(
+    ids.map((id) =>
+      invoke<SessionIndexItem | null>("session_index_item", { sessionId: id })
+        .then((item) => item && applyIndexItem(item))
+        .catch((err) => console.error("could not reread", id, err)),
+    ),
+  );
 };
 
 // Refetched on every toggle rather than filtered from one cached list: the two
@@ -2064,10 +2506,16 @@ useEffect(() => {
       // real list has just landed, rather than guessed at when the toggle moved.
       // fx repairs per provider, restoring that provider's last model — see
       // `landedFxModel` for the pick it must leave alone.
+      const open = selectedSessionIdRef.current;
+      const task = open
+        ? (sessionIndexItemsRef.current.find((i) => i.sessionId === open) ??
+          sessionsRef.current.find((s) => s.sessionId === open))
+        : undefined;
+      const started = task?.harness === harness ? task.model : null;
       setModelId((current) =>
         harness === "fx" && server === LOCAL
           ? landedFxModel(readFxModelCache(), list, current, readFxPicks())
-          : usableModel(list, current, harness),
+          : openTaskModel(list, current, harness, started),
       );
     })
     .finally(() => {
@@ -2136,8 +2584,19 @@ const readServer = (server: ServerId) => {
       if (removed(server)) return;
       lastIndex.set(`${server}:${archived}`, items);
       answered.add(`${server}:sessions`);
+      // A remote answer noted its rows as it was qualified; This Mac's
+      // clears any note that sent one of its own sessions elsewhere.
+      if (server === LOCAL) for (const item of items) noteSession(item.sessionId, LOCAL);
       // A read outlived by a toggle is the side just left.
       if (archived !== showArchivedRef.current) return;
+      // A pick moved while this server was out of reach sent no event here.
+      // The local copy mirrors every send of ours, so a pair that differs was
+      // moved elsewhere — `dray session model` most likely — and wins.
+      const known = new Map(sessionIndexItemsRef.current.map((i) => [i.sessionId, i]));
+      for (const item of items) {
+        const was = known.get(item.sessionId);
+        if (was && (was.model !== item.model || was.effort !== item.effort)) followModelPickRef.current(item);
+      }
       setSessionIndexItems((prev) => mergeFrom(prev, server, items, (i) => i.cwd));
       if (server === LOCAL) setIndexSide(archived);
     })
@@ -2175,6 +2634,9 @@ useEffect(() => {
       // A read that already landed this run is newer.
       if (!lastProjects.has(id) && cache.projects) lastProjects.set(id, cache.projects);
       if (cache.bots) keepBots(id, cache.bots);
+      if (cache.previews) keepPreviews(id, cache.previews);
+      seedLogin(id, cache.ghLogin);
+      for (const item of cache.sessions ?? []) keptBefore.set(item.sessionId, item);
       for (const [side, items] of [[false, cache.sessions], [true, cache.archived]] as const) {
         if (!items || lastIndex.has(`${id}:${side}`)) continue;
         // Routes a click on a kept row to its server, as a read would have.
@@ -2195,6 +2657,14 @@ useEffect(() => {
 // during a toggle the list briefly holds the other side, and filing that under
 // this one would draw settled rows as live after the next restart. The settled
 // side is kept from reads alone.
+// A PR merging moves no index row, nor does a turn starting, and the kept
+// row's `prOpen` and `status` must follow both.
+const [prMarksSeen, setPrMarksSeen] = useState(0);
+// A machine's `gh` login is kept with its rows too.
+const loginsSeen = useMergeAccess();
+// A bot chat's last line is kept with its rows, for a machine asleep at the next launch.
+const previewsKept = useSyncExternalStore(subscribePreviews, previewsSeen);
+useEffect(() => prMarksChanged.subscribe(() => setPrMarksSeen((n) => n + 1)), []);
 useEffect(() => {
   const live = !showArchivedRef.current && indexSide === false;
   // An off server's rows are hidden, not gone: its share on screen is empty,
@@ -2210,22 +2680,28 @@ useEffect(() => {
   const timer = setTimeout(() => {
     for (const { id } of remoteServers()) {
       if (!answered.has(`${id}:sessions`) && !answered.has(`${id}:projects`)) continue;
+      const sessions = lastIndex
+        .get(`${id}:false`)
+        ?.map((row) => keptRow(row, keptPrMark, statusBySession[row.sessionId], keptBefore.get(row.sessionId)));
+      for (const row of sessions ?? []) keptBefore.set(row.sessionId, row);
       saveServerCache(id, {
-        sessions: lastIndex.get(`${id}:false`),
+        sessions,
         archived: lastIndex.get(`${id}:true`),
         projects: lastProjects.get(id),
         bots: botsOf(id),
+        previews: previewsOf(id),
+        ghLogin: loginOf(id),
       });
     }
   }, 1000);
   return () => clearTimeout(timer);
-}, [sessionIndexItems, projects, indexSide, bots])
+}, [sessionIndexItems, projects, indexSide, bots, prMarksSeen, statusBySession, loginsSeen, previewsKept])
 
 // Refetched per project rather than cached: branches change outside the app.
 // The guard matters because switching projects quickly would otherwise let a
 // slower repo's response land on top of the faster one's.
 useEffect(() => {
-  if (!projectPath) {
+  if (!projectPath || isStandInPick(projectPath)) {
     setBranches(null);
     setBranch(null);
     return;
@@ -2255,14 +2731,32 @@ useEffect(() => {
 
 useEffect(() => {
   const setupListener = async () => {
-    const unlisten = await listen<AgentEvent>("agent_event", (event) => {
+    const onEvent = (event: { payload: AgentEvent; server?: ServerId }) => {
       const agentEvent = event.payload;
+      const resync = event.server === LOCAL ? localResyncRef.current : null;
+      if (resync) {
+        const p = agentEvent.payload;
+        if (p.type === "permission_requested" || p.type === "questions_asked") resync.asks.set(p.requestId, agentEvent);
+        else if (p.type === "permission_decided") resync.decided.add(p.requestId);
+        else if (p.type === "background_tasks_changed") resync.tasks.add(agentEvent.sessionId);
+      }
 
         // A signal to re-read git and GitHub, never a row: kept out of the
         // transcript as it is kept out of the log.
         if (agentEvent.payload.type === "repo_changed") {
           repoChanged.emit({ sessionId: agentEvent.sessionId, pullRequest: agentEvent.payload.pullRequest });
           return;
+        }
+
+        // A move made anywhere (`dray session model`, another window) lands
+        // here even where its `session_changed` was missed: logged, so a
+        // reconnect's catch-up carries it too.
+        if (agentEvent.payload.type === "agent_switched") {
+          const { to } = agentEvent.payload;
+          const moved = <T extends { sessionId: string; harness: Harness }>(s: T): T =>
+            s.sessionId === agentEvent.sessionId && s.harness !== to ? { ...s, harness: to } : s;
+          setSessions((prev) => prev.map(moved));
+          setSessionIndexItems((prev) => prev.map(moved));
         }
 
         if (agentEvent.payload.type != "delta") {
@@ -2321,14 +2815,25 @@ useEffect(() => {
             // position rather than by id — the flush delivers oldest-first and
             // the event carries the event's own id, not the queue entry's — so
             // dropping the head is exact.
+            // A relayed prompt was never drawn as a row (`publish_queue`
+            // leaves it out), so its delivery retires none.
             if (
               agentEvent.payload.type === "user_message" &&
-              agentEvent.payload.queued
+              agentEvent.payload.queued &&
+              !agentEvent.payload.from
             ) {
+              // The oldest row a `queue_changed` has named: a send's reply can
+              // draw a newer row before the server's word on it, and that row
+              // is still waiting. A server too old to say keeps the head.
+              const seen = queueSeenRef.current[agentEvent.sessionId] ?? [];
               setQueuedBySession((prev) => {
                 const cur = prev[agentEvent.sessionId];
                 if (!cur?.length) return prev;
-                return { ...prev, [agentEvent.sessionId]: cur.slice(1) };
+                const at = seen.length ? cur.findIndex((q) => seen.includes(q.message.id)) : 0;
+                if (at < 0) return prev;
+                // Idempotent, so React invoking this twice carries nothing twice.
+                carryImages(imagesOf(cur[at].attachments), agentEvent);
+                return { ...prev, [agentEvent.sessionId]: cur.filter((_, i) => i !== at) };
               });
             }
 
@@ -2416,6 +2921,7 @@ useEffect(() => {
             if (agentEvent.payload.type === "background_tasks_changed") {
               const { tasks } = agentEvent.payload;
               setTasksBySession((prev) => ({ ...prev, [agentEvent.sessionId]: tasks }));
+              setServingBySession(({ [agentEvent.sessionId]: _, ...rest }) => rest);
               // The other half of the guard in `session_status`: a turn that
               // ended with a task still open kept its asks, since the task's
               // subagent could be the one asking. With the set drained and no
@@ -2448,7 +2954,40 @@ useEffect(() => {
                 if (cur.includes(requestId)) return prev;
                 return { ...prev, [agentEvent.sessionId]: [...cur, requestId] };
               });
+              // Ahead of the render, which reassigns it: an eviction already
+              // queued judges "holding a card" off this ref, and the card is
+              // never logged, so dropping the transcript now loses it.
+              const held = asksBySessionRef.current[agentEvent.sessionId] ?? [];
+              if (!held.includes(requestId)) {
+                asksBySessionRef.current = { ...asksBySessionRef.current, [agentEvent.sessionId]: [...held, requestId] };
+              }
               announce(agentEvent.sessionId, "asking", asking);
+            }
+
+            if (agentEvent.payload.type === "secret_requested" && !agentEvent.payload.bot) {
+              const { requestId } = agentEvent.payload;
+              setSecretAsks((prev) => {
+                const cur = prev[agentEvent.sessionId] ?? [];
+                return cur.includes(requestId) ? prev : { ...prev, [agentEvent.sessionId]: [...cur, requestId] };
+              });
+              announce(agentEvent.sessionId, "asking", "Needs a secret");
+            }
+            if (agentEvent.payload.type === "vault_unlock_requested") {
+              const { requestId } = agentEvent.payload;
+              setSecretAsks((prev) => {
+                const cur = prev[agentEvent.sessionId] ?? [];
+                return cur.includes(requestId) ? prev : { ...prev, [agentEvent.sessionId]: [...cur, requestId] };
+              });
+              announce(agentEvent.sessionId, "asking", "Vault locked");
+            }
+            if (agentEvent.payload.type === "secret_answered") {
+              const { requestId } = agentEvent.payload;
+              setSecretAsks((prev) => {
+                const cur = prev[agentEvent.sessionId];
+                if (!cur?.includes(requestId)) return prev;
+                return { ...prev, [agentEvent.sessionId]: cur.filter((id) => id !== requestId) };
+              });
+              if (!asksBySessionRef.current[agentEvent.sessionId]?.length) dismissNotice(agentEvent.sessionId, "asking");
             }
 
             // The card is answered, so both the rail mark and the notice
@@ -2549,8 +3088,14 @@ useEffect(() => {
             }
         }
 
-    });
-    return unlisten;
+    };
+    const unlisten = await listen<AgentEvent>("agent_event", onEvent);
+    // A card answered while its server is down closes here as a real answer would.
+    const unhold = onHeldClose((payload) => onEvent({ payload }));
+    return () => {
+      unlisten();
+      unhold();
+    };
   };
 
   const listenerPromise = setupListener();
@@ -2574,6 +3119,7 @@ const selectionRequestRef = useRef<string | null>(selectedSessionId);
 // tracks the live one so "already being viewed" is judged against reality.
 const selectedSessionIdRef = useRef(selectedSessionId);
 selectedSessionIdRef.current = selectedSessionId;
+useEffect(() => setShownChats([selectedSessionId, ...onScreenRef.current]), [selectedSessionId]);
 
 // Same reason as the selection ref above: the status listener is registered
 // once, so it needs the live index to name the session that just finished, and
@@ -2591,6 +3137,12 @@ statusBySessionRef.current = statusBySession;
 /// otherwise. The live map starts empty and every `live_state` empties it
 /// again, so read alone it calls a session idle that is mid-turn on its server
 /// — which evicted its transcript and released its status on a failed send.
+/// What each session's server last said of its status, apart from the
+/// optimistic writes a send makes: the reading a failed send goes back to.
+const serverStatusRef = useRef<Record<string, SessionStatus>>({});
+const serverStatusOf = (sessionId: string): SessionStatus | undefined =>
+  serverStatusRef.current[sessionId]
+  ?? sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId)?.status;
 const statusOf = (sessionId: string): SessionStatus | undefined =>
   statusBySessionRef.current[sessionId]
   ?? sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId)?.status;
@@ -2612,6 +3164,16 @@ const sessionsRef = useRef(sessions);
 sessionsRef.current = sessions;
 const asksBySessionRef = useRef(asksBySession);
 asksBySessionRef.current = asksBySession;
+/// What This Mac's events said while the `live_state` asked for at startup
+/// was out. That one comes back as a reply, which the server's writer can send
+/// after events newer than its snapshot, so laid over the snapshot rather than
+/// under it — or a card raised in that gap went, its agent waiting on nothing.
+const localResyncRef = useRef<LocalResync | null>(null);
+const secretAsksRef = useRef(secretAsks);
+secretAsksRef.current = secretAsks;
+
+/// Where each session's unfinished catch-up started; see `catchUp`.
+const catchUpFrom = useRef(new Map<string, AgentEvent[]>());
 
 /// Appends what a session's log gained since `held` — what the socket to a
 /// `dray-serve` missed while down, or what a kept transcript missed while
@@ -2619,12 +3181,21 @@ asksBySessionRef.current = asksBySession;
 /// this delivers. Answers false where the server no longer has the session.
 const catchUp = async (
   sessionId: string,
-  held = sessionsRef.current.find((s) => s.sessionId === sessionId)?.events ?? [],
+  given?: AgentEvent[],
   // The server already said what is still queued, so a missed delivery must
   // not retire a row by position: that row is one still waiting.
   queueKnown = false,
 ) => {
+  // A catch-up that failed keeps its place: events arriving live meanwhile
+  // would move "after the newest held" past the ones it never got.
+  const held =
+    catchUpFrom.current.get(sessionId)
+    ?? given
+    ?? sessionsRef.current.find((s) => s.sessionId === sessionId)?.events
+    ?? [];
+  catchUpFrom.current.set(sessionId, held);
   const fresh = (await newSince(sessionId, held)) ?? (await missedFromTail(sessionId, held));
+  if (catchUpFrom.current.get(sessionId) === held) catchUpFrom.current.delete(sessionId);
   if (!fresh) return false;
   if (!fresh.length) return true;
 
@@ -2671,7 +3242,8 @@ const catchUpOrDrop = (sessionId: string, held?: AgentEvent[], queueKnown?: bool
 const refreshHeld = (sessionId: string) => {
   const server = serverOfSession(sessionId);
   if (server === LOCAL || !serverConnected(server)) return;
-  if (!sessionsRef.current.some((s) => s.sessionId === sessionId)) return;
+  const held = sessionsRef.current.find((s) => s.sessionId === sessionId);
+  if (!held) return;
   if (!sessionIndexItemsRef.current.some((i) => i.sessionId === sessionId)) return;
   catchUpOrDrop(sessionId, undefined, true);
 };
@@ -2717,7 +3289,31 @@ const missedFromTail = async (sessionId: string, held: AgentEvent[]) => {
 /// statuses are that server's to say, and its socket never dropped.
 useEffect(() => {
   const listenerPromise = listen<LiveState>("live_state", ({ payload, server }) => {
-    const { asks, tasks } = payload;
+    let resync = server === LOCAL ? localResyncRef.current : null;
+    // Only the reply is laid under the window. A reconnect's own frame is newer
+    // than anything the window saw, so it stands alone and the reply is dropped.
+    if (resync && !payload.reply) {
+      localResyncRef.current = { ...resync, superseded: true };
+      resync = null;
+    } else if (resync) {
+      localResyncRef.current = null;
+      if (resync.superseded) return;
+    }
+    if (resync && Date.now() - resync.since > LOCAL_RESYNC_MS) resync = null;
+    const requestOf = (e: AgentEvent) => ("requestId" in e.payload ? e.payload.requestId : null);
+    // Newer than the snapshot where the read was a reply: see `localResyncRef`.
+    const newer = (map: "queued" | "tasks", sessionId: string) => !!resync?.[map].has(sessionId);
+    const tasks = payload.tasks.filter((t) => !newer("tasks", t.sessionId));
+    // A card answered while this server was down stays closed until that answer lands.
+    const unheld = (e: AgentEvent) => !("requestId" in e.payload && answerHeld(e.payload.requestId));
+    let asks = payload.asks.filter(unheld);
+    if (resync) {
+      const { decided } = resync;
+      const open = (e: AgentEvent) => !decided.has(requestOf(e) ?? "");
+      const raised = [...resync.asks.values()].filter((e) => open(e) && !asks.some((a) => requestOf(a) === requestOf(e)));
+      asks = [...asks.filter(open), ...raised.filter(unheld)];
+    }
+    const secrets = (payload.secrets ?? []).filter(unheld);
     for (const e of [...asks, ...tasks]) noteSession(e.sessionId, server);
     const ours = (sessionId: string) => serverOfSession(sessionId) === server;
     const without = <T,>(map: Record<string, T>): Record<string, T> =>
@@ -2741,12 +3337,23 @@ useEffect(() => {
         (open[ask.sessionId] ??= []).push(ask.payload.requestId);
       }
     }
-    for (const id of Object.keys(asksBySessionRef.current)) {
-      if (ours(id) && !open[id]) dismissNotice(id, "asking");
+    const secretOpen: Record<string, string[]> = {};
+    for (const card of secrets) {
+      noteSession(card.sessionId, server);
+      if (card.payload.type === "secret_requested" || card.payload.type === "vault_unlock_requested") {
+        (secretOpen[card.sessionId] ??= []).push(card.payload.requestId);
+      }
+    }
+    for (const id of new Set([...Object.keys(asksBySessionRef.current), ...Object.keys(secretAsksRef.current)])) {
+      if (ours(id) && !open[id] && !secretOpen[id]) dismissNotice(id, "asking");
     }
     setAsksBySession((prev) => ({ ...without(prev), ...open }));
+    // Ahead of the render, as the agent_event listener does: see there.
+    asksBySessionRef.current = { ...without(asksBySessionRef.current), ...open };
+    setSecretAsks((prev) => ({ ...without(prev), ...secretOpen }));
     setTasksBySession((prev) => ({
       ...without(prev),
+      ...Object.fromEntries(Object.entries(prev).filter(([id]) => newer("tasks", id))),
       ...Object.fromEntries(
         tasks.flatMap((t) => (t.payload.type === "background_tasks_changed" ? [[t.sessionId, t.payload.tasks]] : [])),
       ),
@@ -2755,18 +3362,26 @@ useEffect(() => {
     // the server's answer; a live reading held from before the drop would
     // outrank it.
     setStatusBySession(without);
+    for (const id of Object.keys(serverStatusRef.current)) {
+      if (ours(id)) delete serverStatusRef.current[id];
+    }
     // Absent from a server older than `queue_changed`, which says nothing.
     if (payload.queued) {
       const held = Object.fromEntries(payload.queued.map((q) => [q.sessionId, q.queued]));
       for (const id of Object.keys(queuedRef.current)) {
-        if (ours(id) && !held[id]) void applyQueue(id, []);
+        if (ours(id) && !held[id] && !newer("queued", id)) void applyQueue(id, []);
       }
       for (const [id, queued] of Object.entries(held)) {
         noteSession(id, server);
-        void applyQueue(id, queued);
+        if (!newer("queued", id)) void applyQueue(id, queued);
       }
     }
+    setServingBySession((prev) => ({
+      ...without(prev),
+      ...Object.fromEntries((payload.serving ?? []).map((s) => [s.sessionId, s.ports])),
+    }));
     readServer(server);
+    if (server !== LOCAL) flushHeld(server);
 
     for (const s of sessionsRef.current) {
       if (!ours(s.sessionId)) continue;
@@ -2801,7 +3416,12 @@ useEffect(() => {
   // Remote servers connected before this webview was listening, so their
   // `live_state` went nowhere: reopened once it is, every server says it
   // again. Listeners registered before this one are already in place.
-  void listenerPromise.then(() => invoke("reconnect_servers", {}, LOCAL).catch(() => {}));
+  void listenerPromise.then(() => {
+    localResyncRef.current = { since: Date.now(), asks: new Map(), decided: new Set(), queued: new Set(), tasks: new Set() };
+    invoke("reconnect_servers", {}, LOCAL).catch(() => {
+      localResyncRef.current = null;
+    });
+  });
   return () => {
     listenerPromise.then((unlisten) => unlisten());
   };
@@ -2831,6 +3451,7 @@ const setOnScreen = (ids: string[]) => {
     if (id !== selectionRequestRef.current) refreshHeld(id);
   }
   onScreenRef.current = next;
+  setShownChats([selectedSessionIdRef.current, ...next]);
 };
 
 const onScreen = (sessionId: string) =>
@@ -2850,19 +3471,78 @@ const setCrewSeen = (ids: string[]) => {
   crewSeenRef.current = new Set(ids);
 };
 
+/// How a transcript is asked for. A bot's chat draws the conversation and the
+/// tasks it started, never the work between, so it is read as that alone, on
+/// every server, older pages included: most of a bot's log is tool calls its
+/// chat has no row for. Anything else over a network comes with its tool
+/// bodies cut, the first frame and every page above it alike, and a row that
+/// needs one asks for its call (`readCalls`). This Mac reads its own disk and
+/// asks whole. So does a cloud machine: what is read from one is saved as the
+/// copy its task opens from once the machine is gone (`keepCloudTranscript`),
+/// when no call could be asked for. A server older than either argument
+/// answers whole.
+const readAs = (server: ServerId, cwd: string | null | undefined): { bot?: true; lite?: true } =>
+  isBotPath(cwd) ? { bot: true } : server !== LOCAL && !isCloud(server) ? { lite: true } : {};
+
+/// The whole events of tool calls a first frame cut, asked for by the rows
+/// that need them (`completeCall`) and laid over the cut ones by id. One call
+/// is a few KB where the tail it sits in is hundreds, and most rows are never
+/// opened. Asks made in one frame go out as one read. An id is held only
+/// while its read is out, so a row re-rendering meanwhile does not ask twice,
+/// and one whose read failed, or whose page was let go and read cut again
+/// (`dropOlder`), asks afresh the next time it needs its body.
+const callAsks = useRef(new Map<string, Set<string>>());
+const callBatch = useRef(new Map<string, Set<string>>());
+const readCalls = (sessionId: string, callId: string) => {
+  const asked = callAsks.current.get(sessionId) ?? new Set<string>();
+  if (asked.has(callId)) return;
+  callAsks.current.set(sessionId, asked.add(callId));
+  const first = callBatch.current.size === 0;
+  callBatch.current.set(sessionId, (callBatch.current.get(sessionId) ?? new Set<string>()).add(callId));
+  if (!first) return;
+  setTimeout(() => {
+    const batch = callBatch.current;
+    callBatch.current = new Map();
+    for (const [id, callIds] of batch) {
+      invoke<AgentEvent[]>("get_session_calls", { sessionId: id, callIds: [...callIds] })
+        .then((whole) => {
+          const byId = new Map(whole.map((e) => [e.id, e]));
+          if (!byId.size) return;
+          setSessions((prev) =>
+            prev.map((s) => (s.sessionId === id ? { ...s, events: s.events.map((e) => byId.get(e.id) ?? e) } : s)),
+          );
+        })
+        .catch((e) => console.error("could not read calls", id, e))
+        .finally(() => {
+          for (const callId of callIds) callAsks.current.get(id)?.delete(callId);
+        });
+    }
+  }, 16);
+};
+useEffect(() => setCallReader(readCalls), []);
+
 /// Reads a session's newest `FIRST_MOUNT` turns and lands them, answering
-/// whether the id resolved to anything. The rest of the log is paged in by
-/// `loadOlder`, which the transcript asks for once it has mounted everything it
-/// holds — a 21MB log is ~1.8MB of tail, and the webview's `JSON.parse` of the
-/// whole was ~400ms before the newest turn could draw.
+/// whether the id resolved to anything. The rest of the log is read by
+/// `loadOlder` as the reader scrolls up toward it — a 21MB log is ~1.8MB of
+/// tail, and the webview's `JSON.parse` of the whole was ~400ms before the
+/// newest turn could draw.
 ///
 /// One read per session however many ask at once, so a hover's prefetch and
-/// the click that follows share it rather than landing twice.
-const tailReads = useRef(new Map<string, Promise<boolean>>());
+/// the click that follows share it rather than landing twice. `hover` is a
+/// read only a pointer asked for, which `prefetchTranscript` may drop.
+const tailReads = useRef(new Map<string, TailRead>());
+/// What the newest eviction dropped. React can run that updater at the call,
+/// a render before `sessions` loses the row, so a click in between would find
+/// it loaded, return early, and leave a selection with no transcript.
+const evictedRef = useRef(new Set<string>());
 const deletedRef = useRef(new Set<string>());
-const loadTail = (sessionId: string, touch = true): Promise<boolean> => {
+const loadTail = (sessionId: string, touch = true, hover = false): Promise<boolean> => {
   const running = tailReads.current.get(sessionId);
-  if (running) return running;
+  if (running) {
+    if (hover) running.hovers++;
+    else running.kept = true;
+    return running.read;
+  }
   // An evicted remote transcript draws now and asks only for what is new. Its
   // index fields are taken from the live index, which may have moved since.
   const copy = takeTranscript(sessionId);
@@ -2870,7 +3550,9 @@ const loadTail = (sessionId: string, touch = true): Promise<boolean> => {
     if (touch) lastViewedRef.current.set(sessionId, Date.now());
     const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
     upsertSession(item ? { ...copy, ...item } : copy);
-    catchUpOrDrop(sessionId, copy.events);
+    // `queue_changed` kept the rows current while it was evicted, and the
+    // flushes it reads back already retired theirs live.
+    catchUpOrDrop(sessionId, copy.events, true);
     evictSessionsRef.current();
     return Promise.resolve(true);
   }
@@ -2879,14 +3561,22 @@ const loadTail = (sessionId: string, touch = true): Promise<boolean> => {
   const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
   const server = item ? serverOfPath(item.cwd) : serverOfSession(sessionId);
   const kept = isCloud(server) && !serverConnected(server) ? keptCloudTranscript(server, sessionId) : null;
-  const read = Promise.resolve(kept)
+  const abort = new AbortController();
+  const entry: TailRead = { read: Promise.resolve(false), abort, hovers: hover ? 1 : 0, kept: !hover, started: Date.now() };
+  entry.read = Promise.resolve(kept)
     .then(
       (copy) =>
         copy ??
-        invoke<SessionSnapshot | null>("get_session_by_id", {
-          sessionId,
-          turns: FIRST_MOUNT,
-        }),
+        invoke<SessionSnapshot | null>(
+          "get_session_by_id",
+          {
+            sessionId,
+            turns: FIRST_MOUNT,
+            ...readAs(server, item?.cwd),
+          },
+          undefined,
+          abort.signal,
+        ),
     )
     .then((snapshot) => {
       if (!snapshot) return false;
@@ -2901,14 +3591,51 @@ const loadTail = (sessionId: string, touch = true): Promise<boolean> => {
       evictSessionsRef.current();
       return true;
     })
-    .finally(() => tailReads.current.delete(sessionId));
-  tailReads.current.set(sessionId, read);
-  return read;
+    .finally(() => {
+      if (tailReads.current.get(sessionId) === entry) tailReads.current.delete(sessionId);
+    });
+  tailReads.current.set(sessionId, entry);
+  return entry.read;
 };
 
-/// Loads a transcript without selecting it — a split pane, or a sidebar row
-/// hovered long enough to be worth warming. Touches no selection ref, so a
-/// prefetch cannot be read as a move the rollback owns.
+/// Drops a read nobody but a pointer wanted. Out of the map at once, so a
+/// hover landing before the rejection settles starts afresh rather than
+/// joining a read that is already gone.
+const dropTailRead = (sessionId: string, entry: TailRead) => {
+  if (tailReads.current.get(sessionId) === entry) tailReads.current.delete(sessionId);
+  entry.abort.abort();
+};
+
+/// Starts reading a transcript the reader is about to open — a pointer resting
+/// on its row or card — and answers the call that lets it go. Letting go drops
+/// the read, on the wire and on the server, once no other hover holds it and
+/// nothing opened it meanwhile; a click joins the same read, which keeps it.
+/// Already loaded, or already being read for an open, costs nothing.
+///
+/// At most `HOVER_READS` pointer-only reads run at once, the oldest dropped for
+/// the newest, since the newest is where the pointer is.
+const prefetchTranscript = (sessionId: string): (() => void) => {
+  if (deletedRef.current.has(sessionId) || sessionsRef.current.some((s) => s.sessionId === sessionId)) return () => {};
+  void loadTail(sessionId, true, true).catch((e) => {
+    if (e !== CANCELLED) console.error("failed to prefetch a transcript", e);
+  });
+  const entry = tailReads.current.get(sessionId);
+  if (!entry) return () => {};
+  const loose = [...tailReads.current].filter(([, r]) => !r.kept).sort(([, a], [, b]) => a.started - b.started);
+  for (const [id, r] of loose.slice(0, Math.max(0, loose.length - HOVER_READS))) dropTailRead(id, r);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    entry.hovers--;
+    // A read already landed is out of the map, and is a transcript worth keeping.
+    if (entry.hovers <= 0 && !entry.kept && tailReads.current.get(sessionId) === entry) dropTailRead(sessionId, entry);
+  };
+};
+
+/// Loads a transcript without selecting it — a split pane, or a ⌘⇧↑/↓
+/// neighbour. Touches no selection ref, so a prefetch cannot be read as a move
+/// the rollback owns.
 const ensureLoaded = async (sessionId: string, touch = true) => {
   if (sessionsRef.current.some((s) => s.sessionId === sessionId)) return;
   try {
@@ -2964,6 +3691,7 @@ const loadOlder = async (sessionId: string, turns = OLDER_PAGE_TURNS, attempt = 
       sessionId,
       before,
       turns,
+      ...readAs(serverOfSession(sessionId), session?.cwd),
     });
     setSessions((prev) =>
       prev.map((s) => {
@@ -3060,6 +3788,7 @@ const evictSessions = (force?: { sessionId: string; status?: SessionStatus }) =>
       || s.sessionId === selectionRequestRef.current
       || status === "in_progress"
       || (asksBySessionRef.current[s.sessionId]?.length ?? 0) > 0
+      || (secretAsksRef.current[s.sessionId]?.length ?? 0) > 0
     );
   };
   setSessions((prev) => {
@@ -3083,6 +3812,7 @@ const evictSessions = (force?: { sessionId: string; status?: SessionStatus }) =>
       );
       kept = kept.filter((s) => !drop.has(s.sessionId));
     }
+    evictedRef.current = new Set(prev.filter((s) => !kept.includes(s)).map((s) => s.sessionId));
     if (kept.length === prev.length) return prev;
     // Inside the updater, and idempotent by id, so a second invocation keeps
     // the same copy again.
@@ -3099,9 +3829,35 @@ const evictSessions = (force?: { sessionId: string; status?: SessionStatus }) =>
 useEffect(() => {
   for (const s of sessions) {
     const server = serverOfSession(s.sessionId);
-    if (isCloud(server) && statusBySession[s.sessionId] !== "in_progress") keepCloudTranscript(server, s);
+    if (isCloud(server) && statusBySession[s.sessionId] !== "in_progress") {
+      keepCloudTranscript(server, s, isBotPath(s.cwd) ? { bot: true } : {});
+    }
   }
 }, [sessions, statusBySession]);
+// A cloud bot's chat is kept before it is ever opened here, and again after
+// each turn: a launch with the machine asleep has nothing else to draw it from.
+const keptChats = useRef(new Map<string, string>());
+const cloudUp = useSyncExternalStore(subscribeServers, () =>
+  remoteServers()
+    .filter((s) => isCloud(s.id) && serverConnected(s.id))
+    .map((s) => s.id)
+    .join(","),
+);
+useEffect(() => {
+  const up = new Set(cloudUp.split(",").filter(Boolean));
+  if (up.size === 0) return;
+  const loaded = new Set(sessions.map((s) => s.sessionId));
+  for (const item of sessionIndexItems) {
+    const server = serverOfPath(item.cwd);
+    if (!up.has(server) || item.archived || !isBotPath(item.cwd) || loaded.has(item.sessionId)) continue;
+    if ((statusBySession[item.sessionId] ?? item.status) === "in_progress") continue;
+    if (keptChats.current.get(item.sessionId) === item.modified) continue;
+    keptChats.current.set(item.sessionId, item.modified);
+    void invoke<SessionSnapshot | null>("get_session_by_id", { sessionId: item.sessionId, turns: FIRST_MOUNT, bot: true }, server)
+      .then((snap) => snap && keepCloudTranscript(server, snap, { bot: true }))
+      .catch(() => keptChats.current.delete(item.sessionId));
+  }
+}, [cloudUp, sessionIndexItems, sessions, statusBySession]);
 const evictSessionsRef = useRef(evictSessions);
 evictSessionsRef.current = evictSessions;
 useEffect(() => {
@@ -3113,8 +3869,13 @@ useEffect(() => {
 // path to a read funnels through here: the status landing on the session already
 // on screen, the user clicking a finished one in the sidebar, and coming back to
 // a window that finished its turn while it was in the background.
-const markSessionRead = (sessionId: string) => {
-  setStatusBySession((prev) => ({ ...prev, [sessionId]: "idle" }));
+/// `ending` is the turn's own completion being read on arrival. Every other
+/// caller judged "completed" off the rendered status, a frame behind, so a
+/// turn that started since keeps its `in_progress` rather than reading idle.
+const markSessionRead = (sessionId: string, ending = false) => {
+  setStatusBySession((prev) =>
+    !ending && prev[sessionId] === "in_progress" ? prev : { ...prev, [sessionId]: "idle" },
+  );
   forgetUnreadWorking(sessionId);
   // The notice and the unread dot report the same thing, so the read that
   // retires one retires the other.
@@ -3179,6 +3940,34 @@ const canAnnounce = (sessionId: string, kind?: NoticeKind): boolean => {
   return allowedInSpace(projectsRef.current, space, item?.projectPath ?? null);
 };
 
+/// The away half of `announce`: Dray Island where it takes this kind, the
+/// desktop banner otherwise.
+const raiseAway = (sessionId: string, kind: NoticeKind, label: string, title: string) => {
+  // A card is the island's to raise while it runs: its pill counts what waits
+  // and answers it in place, so a banner beside it says the same thing twice.
+  // Every machine: the island follows this app's connections.
+  if (kind === "asking") {
+    void islandOn("asks", sessionId).then((on) => on || postOS(sessionId, kind, label, title));
+    return;
+  }
+  // A finished turn is the island's done pill, which names the session and
+  // offers Open in app, so the banner would say it twice. A failed hand-off
+  // falls back to the banner rather than saying nothing.
+  if (kind === "completed") {
+    void islandOn("done", sessionId).then((on) =>
+      on
+        ? invoke("island_done", { sessionId }).catch(() => postOS(sessionId, kind, label, title))
+        : postOS(sessionId, kind, label, title),
+    );
+    return;
+  }
+  // Same order as the card: the verb first, because *what is wanted* is the
+  // one thing not on screen anywhere else. The session title follows as the
+  // body — a banner lands in a stack beside every other app's, so it has to
+  // say which session, where the card can lean on the sidebar rail for that.
+  postOS(sessionId, kind, label, title);
+};
+
 /// Tell the reader about something that happened in a session, on exactly one
 /// channel, chosen by where they are. Returns whether they were already looking
 /// at it — the one case nothing is raised, since the transcript itself is the
@@ -3207,29 +3996,9 @@ const announce = (sessionId: string, kind: NoticeKind, label: string): boolean =
   if (!canAnnounce(sessionId, kind)) return leftToParent(item, kind);
 
   if (!isWindowFocused()) {
-    // A card is the island's to raise while it runs: its pill counts what waits
-    // and answers it in place, so a banner beside it says the same thing twice.
-    // Every machine: the island follows this app's connections.
-    if (kind === "asking") {
-      void islandOn("asks", sessionId).then((on) => on || notifyOS(sessionId, kind, label, item?.title ?? ""));
-      return false;
-    }
-    // A finished turn is the island's done pill, which names the session and
-    // offers Open in app, so the banner would say it twice. A failed hand-off
-    // falls back to the banner rather than saying nothing.
-    if (kind === "completed") {
-      void islandOn("done", sessionId).then((on) =>
-        on
-          ? invoke("island_done", { sessionId }).catch(() => notifyOS(sessionId, kind, label, item?.title ?? ""))
-          : notifyOS(sessionId, kind, label, item?.title ?? ""),
-      );
-      return false;
-    }
-    // Same order as the card: the verb first, because *what is wanted* is the
-    // one thing not on screen anywhere else. The session title follows as the
-    // body — a banner lands in a stack beside every other app's, so it has to
-    // say which session, where the card can lean on the sidebar rail for that.
-    notifyOS(sessionId, kind, label, item?.title ?? "");
+    // A chat another client shows, the reader's phone say, is read there: the
+    // desk should not chime about it.
+    void viewedElsewhere(sessionId).then((held) => held || raiseAway(sessionId, kind, label, item?.title ?? ""));
     return false;
   }
   if (onScreen(sessionId)) return true;
@@ -3237,7 +4006,7 @@ const announce = (sessionId: string, kind: NoticeKind, label: string): boolean =
   // The sound is the signal; the card is a thing to click. Fired side by side
   // rather than one from the other, so dropping either leaves the other
   // working.
-  playNotification();
+  void viewedElsewhere(sessionId).then((held) => held || playNotification());
 
   // A crew strip draws its own card, so an ask raised for a session the crew is
   // showing is already in front of the reader and gets the sound alone — and
@@ -3285,6 +4054,8 @@ useEffect(
 const applyQueue = async (sessionId: string, queued: QueuedMessage[]) => {
   const n = (queueReadRef.current[sessionId] ?? 0) + 1;
   queueReadRef.current[sessionId] = n;
+  const seen = (queueSeenRef.current[sessionId] ?? []).filter((id) => !queued.some((m) => m.id === id));
+  queueSeenRef.current[sessionId] = [...seen, ...queued.map((m) => m.id)].slice(-QUEUE_SEEN_MAX);
   const held = queuedRef.current[sessionId] ?? [];
   const paths = queued
     .filter((m) => !held.some((q) => q.message.id === m.id))
@@ -3319,6 +4090,7 @@ const applyQueue = async (sessionId: string, queued: QueuedMessage[]) => {
 
 useEffect(() => {
   const listenerPromise = listen<QueueChangedEvent>("queue_changed", ({ payload, server }) => {
+    if (server === LOCAL) localResyncRef.current?.queued.add(payload.sessionId);
     noteSession(payload.sessionId, server);
     void applyQueue(payload.sessionId, payload.queued);
   });
@@ -3332,6 +4104,7 @@ useEffect(() => {
     const { sessionId, status, modified } = event.payload;
     // Its child dying is the last thing a deleted session says.
     if (deletedRef.current.has(sessionId)) return;
+    serverStatusRef.current[sessionId] = status;
 
     // Only completion moves this, and the sidebar sorts by it — so a session
     // finishing in the background rises to the top the moment it does, rather
@@ -3364,7 +4137,7 @@ useEffect(() => {
     // Finishing in front of the reader is read the moment it does; everything
     // else is announced.
     if (status === "completed" && announce(sessionId, "completed", "Done")) {
-      markSessionRead(sessionId);
+      markSessionRead(sessionId, true);
       return;
     }
 
@@ -3374,6 +4147,16 @@ useEffect(() => {
     setStatusBySession((prev) => ({ ...prev, [sessionId]: status }));
   });
 
+  return () => {
+    listenerPromise.then((unlisten) => unlisten());
+  };
+}, []);
+
+useEffect(() => {
+  const listenerPromise = listen<SessionServingEvent>("session_serving", ({ payload }) => {
+    const { sessionId, ports } = payload;
+    setServingBySession(({ [sessionId]: _, ...rest }) => (ports.length ? { ...rest, [sessionId]: ports } : rest));
+  });
   return () => {
     listenerPromise.then((unlisten) => unlisten());
   };
@@ -3411,15 +4194,107 @@ useEffect(() => {
   };
 }, []);
 
+// An import attached projects (#2294): merged without moving the composer's pick.
+useEffect(() => {
+  const listenerPromise = listen<Project[]>("projects_changed", ({ payload, server }) => {
+    setProjects((prev) => mergeFrom(prev, server, payload, pathOfProject));
+  });
+  return () => {
+    listenerPromise.then((unlisten) => unlisten());
+  };
+}, []);
+
+// Another client deleted a session: a phone's row menu, or `dray`.
+const forgetDeletedRef = useRef(forgetDeleted);
+forgetDeletedRef.current = forgetDeleted;
+useEffect(() => {
+  const listenerPromise = listen<SessionDeletedEvent>("session_deleted", ({ payload }) => {
+    forgetDeletedRef.current(payload.sessionId);
+  });
+  return () => {
+    listenerPromise.then((unlisten) => unlisten());
+  };
+}, []);
+
+/// A phone's Mark unread arrives as the entry, never as `session_status`,
+/// which reads `completed` as a turn finishing and announces it. Only the read
+/// mark's own move is taken: a turn's status still comes from `session_status`.
+const followReadMarkRef = useRef((_: SessionIndexItem) => {});
+followReadMarkRef.current = ({ sessionId, status }: SessionIndexItem) => {
+  const now = statusOf(sessionId);
+  if ((now === "idle" && status === "completed") || (now === "completed" && status === "idle")) {
+    setStatusBySession((prev) => ({ ...prev, [sessionId]: status }));
+  }
+};
+
 // `dray session settle`, `unsettle`, `set-aside` and their undoing, which reach
 // Rust over the orchestration socket, so the sidebar hears of them only here.
 const applyIndexItemRef = useRef(applyIndexItem);
 applyIndexItemRef.current = applyIndexItem;
+const reportWorktreeFailureRef = useRef(reportWorktreeFailure);
+reportWorktreeFailureRef.current = reportWorktreeFailure;
 useEffect(() => {
   const listenerPromise = listen<SessionIndexItem>("session_changed", (event) => {
     applyIndexItemRef.current(event.payload);
+    followReadMarkRef.current(event.payload);
+  });
+  // A held flag written once its server came back: the row as that server
+  // answered, in case its own `session_changed` is still on the way.
+  // A held settle's worktree removal that failed says so as the app's own does.
+  const unlanded = onLanded(({ item, worktreeError }) => {
+    applyIndexItemRef.current(item);
+    if (worktreeError) reportWorktreeFailureRef.current(item.sessionId, item.title, worktreeError);
   });
 
+  return () => {
+    unlanded();
+    listenerPromise.then((unlisten) => unlisten());
+  };
+}, []);
+
+// `dray session model` moved a session's pick from outside the composer. An
+// unsent pick held for it here would carry the old model back out on the next
+// send, so it goes, and a composer showing the session takes the new one. Its
+// own event because only this write may override the reader's pick: a
+// `session_changed` row can lag a send the composer already made.
+const followModelPickRef = useRef((_: SessionIndexItem) => {});
+followModelPickRef.current = (item: SessionIndexItem) => {
+  modelMoves.current.set(item.sessionId, (modelMoves.current.get(item.sessionId) ?? 0) + 1);
+  const pick = unsentPicks.current.get(item.sessionId);
+  if (pick) {
+    const { harness: _harness, model: _model, effort: _effort, efforts: _efforts, ...rest } = pick;
+    unsentPicks.current.set(item.sessionId, rest);
+  }
+  if (item.sessionId === selectedSessionIdRef.current) restoreSessionControls(item);
+};
+useEffect(() => {
+  const listenerPromise = listen<SessionIndexItem>("session_model_changed", (event) => {
+    followModelPickRef.current(event.payload);
+  });
+  return () => {
+    listenerPromise.then((unlisten) => unlisten());
+  };
+}, []);
+
+// An Edit bot stance change records the pick on the chat's index entry. Sync
+// the composer's own pick to it, or that chat's next send carries the old
+// stance back and quietly undoes the edit. Its own event for the same reason
+// `session_model_changed` has one: a `session_changed` row can lag a send.
+const followPermissionRef = useRef((_: SessionIndexItem) => {});
+followPermissionRef.current = (item: SessionIndexItem) => {
+  const pick = unsentPicks.current.get(item.sessionId);
+  if (pick?.permissionMode !== undefined) {
+    const { permissionMode: _permissionMode, ...rest } = pick;
+    unsentPicks.current.set(item.sessionId, rest);
+  }
+  if (item.sessionId === selectedSessionIdRef.current) {
+    setPermissionModeState(item.permissionMode);
+  }
+};
+useEffect(() => {
+  const listenerPromise = listen<SessionIndexItem>("bot_permission_changed", (event) => {
+    followPermissionRef.current(event.payload);
+  });
   return () => {
     listenerPromise.then((unlisten) => unlisten());
   };
@@ -3493,19 +4368,24 @@ const busy = selectedStatus === "in_progress";
 // The sessions standing still behind a card the reader has to answer. A set
 // rather than the id lists themselves: the sidebar only asks whether a row is
 // waiting, and passing the lists would re-render every row on each request.
+const allAsks = useMemo(() => {
+  const merged: Record<string, string[]> = { ...asksBySession };
+  for (const [id, ids] of Object.entries(secretAsks)) merged[id] = [...(merged[id] ?? []), ...ids];
+  return merged;
+}, [asksBySession, secretAsks]);
 const askingSessions = useMemo(
   () =>
     new Set(
-      Object.entries(asksBySession)
+      Object.entries(allAsks)
         .filter(([, ids]) => ids.length > 0)
         .map(([sessionId]) => sessionId),
     ),
-  [asksBySession],
+  [allAsks],
 );
 
 // The dock badge counts the same rows the rail marks, so it lives beside the
 // two maps that decide them rather than in `App`.
-useDockBadge(statusBySession, asksBySession, sessionIndexItems);
+useDockBadge(statusBySession, allAsks, sessionIndexItems);
 
 // Prompts typed into the running turn and not yet handed to the CLI. Not gated
 // on `busy` like the live state below: a queue only exists while a turn runs,
@@ -3554,6 +4434,10 @@ const paneState = (sessionId: string): PaneState => {
   };
 };
 
+// The rows as drawn: a flag held for a server that is down sits over its row.
+const heldFlags = useHeldFlags();
+const shownIndexItems = useMemo(() => overlayHeld(sessionIndexItems, heldFlags), [sessionIndexItems, heldFlags]);
+
 // What the harness said about fast mode on the newest turn — drawn beside the
 // switch, never folded back into the composer's pick. `fast` is what was asked
 // for; this is what the CLI did with it, and the two disagreeing is the whole
@@ -3583,8 +4467,8 @@ const contextUsage: { used: number; max: number } | null = (() => {
     if (p.type === "context_compacted") {
       // Settles `used` whether or not it carried a count. Everything before it
       // left the window, so an earlier turn's figure isn't a fallback here —
-      // it's the wrong answer, and a high one.
-      if (!usedSettled) {
+      // it's the wrong answer, and a high one. An aborted one left nothing.
+      if (!usedSettled && !p.aborted) {
         used = p.postTokens;
         usedSettled = true;
       }
@@ -3601,6 +4485,6 @@ const contextUsage: { used: number; max: number } | null = (() => {
   return used !== null && max !== null ? { used, max } : null;
 })();
 
-return {harness, setHarness, sessions, selectedSessionId, selectedSession, sessionIndexItems, statusBySession, unreadWorking, askingSessions, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, projectPath, branches, branch, useWorktree, busy, backgroundTasks, liveTaskIds, tasksBySession, contextUsage, error, setError, handleModelChange, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, setProjectSpace, moveProject, retagSpace, canAnnounce, handleSelectBranch, pendingBranch, setPendingBranch, runCheckout, setUseWorktree, handleSendMsg, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, handleNewBotSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, deleteSession, removeWorktree, ensureLoaded, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, paneState, indexSide, navGen, activeServer, botServer, setBotServer};
+return {harness, setHarness, sessions, selectedSessionId, selectedSession, sessionIndexItems: shownIndexItems, statusBySession, unreadWorking, askingSessions, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, projectPath, branches, branch, useWorktree, worktreeBranch, setWorktreeBranch, refreshBranches, busy, backgroundTasks, liveTaskIds, tasksBySession, servingBySession, contextUsage, error, setError, handleModelChange, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, setProjectSpace, setProjectRunsOn, moveProject, retagSpace, canAnnounce, handleSelectBranch, pendingBranch, setPendingBranch, runCheckout, setUseWorktree, handleSendMsg, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, handleNewBotSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, attachSession, deleteSession, removeWorktree, ensureLoaded, prefetchTranscript, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, paneState, indexSide, navGen, activeServer, botServer, setBotServer};
 
 }

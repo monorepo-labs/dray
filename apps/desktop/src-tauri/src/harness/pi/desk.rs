@@ -201,6 +201,21 @@ impl Desk {
         super::interrupt(&self.client).await
     }
 
+    /// Retires a card the CLI took back itself: omp's `cancel`, sent when a
+    /// dialog times out or the run that raised it is aborted. Its answer would
+    /// be ignored, so the card goes and nothing is written.
+    pub fn take_back(&self, request_id: &str, app: &Sink) {
+        let taken = self
+            .pending
+            .lock()
+            .expect("pending permissions poisoned")
+            .remove(request_id);
+
+        if let Some(request) = taken {
+            self.emit_decided(app, request_id.to_string(), request.tool_use_id, "Withdrawn");
+        }
+    }
+
     /// Answers every card still up with a cancel, which is what unblocks the
     /// extension waiting on one.
     ///
@@ -290,7 +305,7 @@ impl Desk {
     fn emit_decided(&self, app: &Sink, request_id: String, tool_use_id: String, label: &str) {
         let decided = AgentEvent::mint(
             self.session_id.clone(),
-            crate::harness::Harness::Pi,
+            self.client.dialect().harness(),
             self.seq.fetch_add(1, Relaxed),
             None,
             None,
@@ -332,7 +347,7 @@ impl Desk {
             // queues a line to a writer that has already broken, and retires the
             // card saying "Answered" for a reply that reached nothing.
             if self.closed.load(Relaxed) {
-                bail!("that pi session is no longer running");
+                bail!("that {} session is no longer running", self.client.dialect().label());
             }
 
             guard
@@ -346,10 +361,10 @@ impl Desk {
             .context("that request did not come from a pi dialog")?;
 
         Ok((
-            super::dialog::response(method, request_id, answers),
+            super::dialog::response(method, request_id, answers, &pending.input),
             crate::session::dialog_decided(
                 &self.session_id,
-                crate::harness::Harness::Pi,
+                self.client.dialect().harness(),
                 &self.seq,
                 request_id,
                 pending.tool_use_id,

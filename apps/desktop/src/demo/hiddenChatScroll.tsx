@@ -12,7 +12,8 @@ import "../App.css";
 
 /// The real `Chat` inside the real `TabBody`, the way App hides the chat tab.
 /// The question: a chat left at the bottom, hidden while replies land, must
-/// still be at the bottom when its tab comes back. **Run check** plays that
+/// still be at the bottom when its tab comes back, and one scrolled up must
+/// come back on the same row to the pixel. **Run check** plays that
 /// trip for a normal session and a bot chat, each several ways, and puts the
 /// verdict in the window title so a script can read it out of Safari too.
 
@@ -157,6 +158,39 @@ function Demo() {
     return gap();
   };
 
+  // A reader scrolled up to the middle: three trips away and back, replies
+  // landing on each when `replies`, and the row at the top of the view must
+  // come back to the same pixel every time. Answers the worst drift.
+  const middleTrip = async (replies: boolean) => {
+    flushSync(() => setEvents((all) => (all.length < 120 ? [...all, ...Array.from({ length: 40 }, (_, i) => exchange(all.length / 3 + i + 1)).flat()] : all)));
+    await frames(3);
+    const el = scroller();
+    if (!el) throw new Error("no chat on screen");
+    el.scrollTop = el.scrollHeight;
+    await frames(3);
+    el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
+    await frames(4);
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.firstElementChild!.children].find((n) => n.getBoundingClientRect().top >= top + 40);
+    if (!row) throw new Error("no row in view");
+    const at = row.getBoundingClientRect().top - top;
+    let worst = 0;
+    for (let i = 0; i < 3; i++) {
+      flushSync(() => setShown(false));
+      await frames(2);
+      if (replies) {
+        flushSync(() => addExchange());
+        await frames(1);
+      }
+      flushSync(() => setShown(true));
+      await frames(4);
+      if (!row.isConnected) throw new Error("row unmounted");
+      const drift = Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top - at);
+      if (Math.abs(drift) > Math.abs(worst)) worst = drift;
+    }
+    return worst;
+  };
+
   const runCheck = async () => {
     const results: string[] = [];
     for (const isBot of [false, true]) {
@@ -171,8 +205,17 @@ function Demo() {
           results.push(`${name}: ${(e as Error).message}`);
         }
       }
+      for (const replies of [false, true]) {
+        const name = `${isBot ? "bot" : "session"} middle${replies ? " + replies" : ""}`;
+        try {
+          const drift = await middleTrip(replies);
+          results.push(`${name}: ${drift === 0 ? "held" : `moved ${drift}px`}`);
+        } catch (e) {
+          results.push(`${name}: ${(e as Error).message}`);
+        }
+      }
     }
-    const pass = results.every((r) => r.endsWith("pinned"));
+    const pass = results.every((r) => r.endsWith("pinned") || r.endsWith("held"));
     const text = `${pass ? "PASS" : "FAIL"} — ${results.join(", ")}`;
     setVerdict(text);
     document.title = text;
@@ -193,7 +236,8 @@ function Demo() {
         <div className="flex flex-col gap-1">
           <h1 className="text-lg font-medium">Chat pinned across a hidden tab</h1>
           <p className="text-ui text-muted-foreground">
-            Leave the chat at the bottom, hide it, add replies, show it. It should still sit at the bottom.
+            Leave the chat at the bottom, hide it, add replies, show it. It should still sit at the bottom. Scrolled up, it
+            should come back on the same row.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

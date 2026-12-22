@@ -17,15 +17,16 @@ export function useRowReorder<T>(
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => start(e, i),
     style: { transform: offset(i) },
     className: cn(
-      "flex cursor-grab touch-none items-center justify-between rounded-lg border bg-linear-to-b hover:from-card/15 hover:to-card/30",
+      // A card's row: no border or fill of its own, the card draws both.
+      "flex cursor-grab touch-none items-center justify-between",
       layout,
       // Only the rows making room glide; the one in hand tracks the pointer
       // exactly. No transition outside a drag, or the drop would animate rows
       // back from where they were drawn.
       drag && drag.from !== i && "transition-transform duration-150 ease-out",
-      // Filled most while held, or it draws its text over the rows it passes.
-      drag?.from === i &&
-        "relative z-10 from-card/40 to-card/70 shadow-(--shadow-button) hover:from-card/40 hover:to-card/70",
+      // Lifted out of the card while held, opaque, or it draws its text over
+      // the rows it passes.
+      drag?.from === i && "relative z-10 rounded-lg bg-popover shadow-(--shadow-button) ring-1 ring-foreground/10",
     ),
   });
 

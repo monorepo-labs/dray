@@ -11,6 +11,7 @@ struct PullRequest: Decodable, Identifiable {
     let isDraft: Bool
     let author: String
     let baseRefName: String
+    var headRefName: String? = nil
     let mergeable: String
     let mergeStateStatus: String
     let reviewDecision: String?
@@ -19,6 +20,7 @@ struct PullRequest: Decodable, Identifiable {
     let additions: Int
     let deletions: Int
     let changedFiles: Int
+    var updatedAt: String? = nil
 
     var id: Int { number }
     var verdict: MergeVerdict {
@@ -34,6 +36,42 @@ struct PullRequest: Decodable, Identifiable {
         state == "OPEN" && !isDraft && verdict != .conflict
             && (failingChecks > 0 || checks.contains { $0.state == "pending" })
     }
+}
+
+/// `pr_detail`'s answer, `github.rs`'s `PrDetail`: what a PR's own page shows
+/// past `PullRequest`. Its own read, once per page, since adding it to the
+/// polled one costs GitHub a point more each time.
+struct PrDetail: Decodable {
+    let body: String
+    let createdAt: String
+    var authorAvatar: String? = nil
+    /// `color` is `rrggbb`, which `Color(trackerHex:)` reads.
+    let labels: [IssueLabel]
+    /// One entry per person or team, a re-request already over its old verdict.
+    let reviewers: [PrReviewer]
+}
+
+/// A tracker or PR label. Here rather than in Issues.swift because Dray Island
+/// compiles this file and not that one.
+struct IssueLabel: Codable, Hashable {
+    let name: String
+    let color: String
+}
+
+struct PrReviewer: Decodable, Hashable {
+    let name: String
+    let avatar: String?
+    /// `requested`, `approved`, `changes_requested` or `commented`; a new word reads as itself.
+    let state: String
+}
+
+/// A PR description as markdown the app draws: an HTML `<img>` becomes an image
+/// line of its own, since GitHub's drag-in screenshots arrive as tags, then
+/// `commentText` drops the rest of the HTML and bot markers.
+func prBody(_ body: String) -> String {
+    let img = try! NSRegularExpression(pattern: #"<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>"#, options: .caseInsensitive)
+    let swapped = img.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "\n![]($1)\n")
+    return commentText(swapped)
 }
 
 struct PrCheck: Decodable, Hashable {
@@ -63,8 +101,8 @@ struct PrUnavailable: Decodable, Equatable {
     let kind: String
     let detail: String?
 
-    /// The two the reader can install or log their way out of, which keep the button.
-    var keepsButton: Bool { kind == "no_cli" || kind == "not_authenticated" }
+    /// The ones the reader can install or log their way out of, which keep the button.
+    var keepsButton: Bool { ["no_cli", "not_authenticated", "no_glab", "glab_not_authenticated"].contains(kind) }
 
     /// The desktop panel's words; `other` carries `gh`'s own sentence.
     var sentence: String {
@@ -72,19 +110,31 @@ struct PrUnavailable: Decodable, Equatable {
         case "no_cli": "GitHub CLI (gh) is not installed on this server. Run `dray setup` there to install it."
         case "not_authenticated": "GitHub CLI is not logged in on this server. Run `gh auth login` there to see pull requests here."
         case "no_remote": "This directory has no GitHub remote."
+        case "no_glab": "GitLab CLI (glab) is not installed on this server. Install it there to see merge requests here."
+        case "glab_not_authenticated": "GitLab CLI is not logged in to \(detail ?? "GitLab") on this server. Run `glab auth login` there to see merge requests here."
         default: detail ?? kind
         }
     }
 }
 
+/// `work_status`'s answer, read for the branch a checkout is on.
+struct WorkStatus: Decodable {
+    let branch: String?
+    /// Uncommitted paths: whether the Changes screen offers Uncommitted.
+    var dirty: Int? = nil
+}
+
 /// The branch a session's work lands on; `sessionBranch` in `pr.ts`, whose
 /// comment carries the why. HEAD wins while the session has a checkout of its
 /// own, a relocated session's shared checkout never answers, and the rest is
-/// the guess made at creation.
+/// the branch recorded at creation — a pull request's head for a tree made on
+/// one — with `worktree-<name>` only where nothing was recorded. A tree still
+/// on its own branch loses to a record naming the branch it pushed to (#1838).
 func sessionBranch(branch: String?, worktreeName: String?, worktreeRemoved: Bool, observed: String?) -> String? {
     if worktreeRemoved { return branch }
-    if let observed, !observed.isEmpty { return observed }
-    return worktreeName.map { "worktree-\($0)" } ?? branch
+    let own = worktreeName.map { "worktree-\($0)" }
+    if let observed, !observed.isEmpty, !(observed == own && branch != nil) { return observed }
+    return branch ?? own
 }
 
 enum MergeVerdict: Equatable {

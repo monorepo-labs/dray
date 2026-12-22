@@ -1,8 +1,7 @@
 [package]
 name = "dray"
-version = "0.30.3"
+version = "0.51.3"
 description = "A Tauri App"
-authors = ["you"]
 edition = "2021"
 license = "Apache-2.0"
 # Two binaries once the helper exists; `tauri dev` runs `cargo run` bare.
@@ -29,28 +28,42 @@ tauri = { version = "2", features = ["devtools", "macos-private-api", "protocol-
 tauri-plugin-opener = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Already in the tree through serde_json; named for the bot chat's backward scan.
+memchr = "2"
 semver = "1"
+# Already in the tree; named so a bot row's line is cut between graphemes.
+unicode-segmentation = "1"
 
-anyhow = "1.0.103"
+anyhow = "1.0.105"
 chrono = "0.4"
 tokio = { version = "1", features = ["full"] }
 # `v7` for session ids, which want to sort by creation. `v4` for the analytics
 # install id, which wants to say nothing at all — v7 embeds the moment it was
 # minted. See analytics.rs.
-uuid = { version = "1.16", features = ["v4", "v7"] }
+uuid = { version = "1.29", features = ["v4", "v7"] }
 # Generates the TS mirror of the event model; `cargo test` writes ../src/types/.
 ts-rs = { version = "12", features = ["serde-json-impl"] }
 # `kill(pid, 0)`: whether the process named in a worktree lock is still alive,
 # which is what separates a lock Dray may clear from one it must not.
 libc = "0.2"
+# `claude setup-token` draws nothing without a terminal (cloud_login.rs).
+portable-pty = "0.9"
 dray-proto = { path = "../../../crates/dray-proto" }
-tauri-plugin-dialog = { version = "2", optional = true }
+# The portal backend, not the default `gtk3`: that one links rfd 0.17's gtk 0.18
+# beside tauri 2.13's gtk 0.19, and only one gtk-3 may link. Its rfd 0.18 bump
+# is unreleased (tauri-apps/plugins-workspace#3779). Linux's pickers go through
+# GTK's own chooser instead (file_picker.rs), since this backend shows nothing
+# on a desktop with no portal and no zenity.
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"], optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
 fff-search = "0.11.0"
 # Watches the docs panel's open files. Already in the tree behind `fff-search`,
 # whose index keeps itself current the same way. Not to be confused with
 # `notify-rust` below, which posts desktop banners.
 notify = "9.0.0-rc.4"
+# `canonicalize` without Windows' `\\?\` prefix; plain std elsewhere. Already in
+# the lock under tauri.
+dunce = "1"
 # Attached images travel to the CLI as base64 content blocks.
 base64 = "0.23"
 # Desktop notifications are posted directly rather than through
@@ -58,7 +71,7 @@ base64 = "0.23"
 # and the plugin drops it. `preview-macos-un` is not optional — the default
 # backend is `NSUserNotificationCenter`, which macOS no longer delivers for a
 # GUI app at all. See notifications.rs.
-notify-rust = { version = "4.18", features = ["preview-macos-un"], optional = true }
+notify-rust = { version = "4.19", features = ["preview-macos-un"], optional = true }
 
 # Linear's GraphQL API and PostHog's capture endpoint — the only two services
 # this app talks to directly, `gh` and `claude` being reached by spawning them
@@ -67,17 +80,18 @@ notify-rust = { version = "4.18", features = ["preview-macos-un"], optional = tr
 reqwest = { version = "0.13", default-features = false, features = [
   "json",
   "query",
-  # Not `rustls`, which brings aws-lc-rs: ring is already the provider under
-  # opentunnel and the updater, so `http()` in lib.rs installs that one.
+  # The provider is the process default `install_tls` in lib.rs sets.
   "rustls-no-provider",
   # A remote session's attachment uploads as it is read, reporting progress.
   "stream",
 ] }
-# Only to install ring as the process's provider for `reqwest` (`http()`).
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# aws-lc-rs as the process's TLS provider (`install_tls`), for its hybrid
+# post-quantum key exchange; ring has no ML-KEM. `prefer-post-quantum` offers
+# X25519MLKEM768 first, or a server taking the X25519 share never sees it.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 # Ed25519, for the assertion drayhq.com signs at the end of an MCP sign-in.
 # Already built for rustls above, so naming it costs nothing.
-ring = "0.17"
+aws-lc-rs = { version = "1", default-features = false }
 
 # Local speech-to-text. The engine is `transcribe-cpp` (MIT, "The transcribe.cpp
 # authors") — its own repo, not the Handy app's; `cpal` captures the microphone
@@ -96,9 +110,17 @@ futures-util = "0.3"
 # Verifies a downloaded model against the catalog's hash. A partial file left by
 # a killed process is otherwise indistinguishable from a whole one.
 sha2 = "0.11"
-# Public addresses for Remote access and shared dev servers (tunnel.rs). TLS
-# ends in this process, so the relay sees no plaintext, and the address is kept.
-opentunnel = "0.5.1"
+# Public addresses for Remote access and shared dev servers through Dray's own
+# relay (relay.rs, #1669): its wire, then what ends TLS here, so the relay
+# sees no plaintext. ring for the bridge's Ed25519 identity and rcgen's CSRs.
+dray-relay = { path = "../../../crates/dray-relay" }
+ring = "0.17"
+# Stretches a server's vault passphrase into the key that wraps its vault key
+# (vault.rs). Pure Rust; the hashing core alone.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+x509-parser = "0.18"
 # The Host-rewriting proxy in front of a shared dev server. Both already in the
 # tree under `reqwest`.
 hyper = { version = "1", features = ["http1", "server", "client"] }
@@ -109,6 +131,9 @@ http-body-util = "0.1"
 tauri-plugin-window-state = { version = "2", optional = true }
 # `dray-serve`'s WebSocket. The server half alone, and no TLS: it binds localhost.
 tokio-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
+# The system's roots, read once for every `wss://` connect (`machines::tls`).
+# Already in the tree under `tokio-tungstenite`.
+rustls-native-certs = { version = "0.8", optional = true }
 # The file route's query string. Already in the tree under `reqwest`'s `url`.
 form_urlencoded = { version = "1", optional = true }
 # Unpacks the headless Chromium a server downloads, since a fresh Ubuntu has no
@@ -117,8 +142,16 @@ form_urlencoded = { version = "1", optional = true }
 # build this one alone. See headless/download.rs.
 zip = { version = "9", optional = true, default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", optional = true }
+# Chromium's tarball off a Mac (chromium.rs) and a task's archive (archive.rs).
+# Already in the lock under the updater.
+tar = { version = "0.4", optional = true }
 # The This Mac row's pairing QR for the phone. SVG alone: no `image` tree.
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+# `dray://` links from drayhq.com, and a second launch handing its link to the
+# running app instead of opening a copy (deep_link.rs).
+tauri-plugin-deep-link = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"], optional = true }
+vt100 = "0.16"
 
 # Metal on macOS, compiled in. Split across tables rather than one entry, since
 # the `metal` feature does not compile elsewhere.
@@ -140,25 +173,74 @@ transcribe-cpp = { version = "0.4", default-features = false, features = [
 # devices — "Rate Converter Plugin Using Speex Resampler" among them.
 cpal = { version = "0.18", features = ["pulseaudio"], optional = true }
 transcribe-cpp = { version = "0.4", default-features = false, features = [
-  "vulkan",
   "dynamic-backends",
 ], optional = true }
 # logind's `PrepareForSleep` and a banner's click, both D-Bus signals. The
 # version and features notify-rust already builds, so this costs no build.
 zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+# The vault's key in the desktop's keyring (vault.rs). zbus 6 on its default
+# runtime, as notify-rust already builds it; the crate refuses to build
+# without a cipher, though the key travels in plain over the session bus.
+secret-service = { version = "6", features = ["crypto-rust"], optional = true }
+
+# Vulkan on x86_64 alone: ggml compiles its shaders with `glslc`, which neither
+# Ubuntu 22.04 nor LunarG's SDK ships for arm64. arm64 dictation runs on the CPU.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+transcribe-cpp = { version = "0.4", default-features = false, features = [
+  "vulkan",
+], optional = true }
 
 [target.'cfg(not(any(target_os = "macos", target_os = "linux")))'.dependencies]
 transcribe-cpp = { version = "0.4", default-features = false, optional = true }
 
-# Embedded Chromium for the in-app browser, on macOS and Linux (X11). Behind a
-# feature so a build without the CEF binaries on disk still compiles: the
-# `cef-dll-sys` build script downloads ~130MB and runs CMake, which is not
-# something `cargo check` should need. See cef/cef.rs.
+# Open in's app icons, read out of each `.exe` and handed over as PNG. The
+# version tauri's menus already build. Not behind `desktop`: `dray-serve`
+# answers the apps list too. See apps/windows.rs.
+# `dray-serve`'s engine: the same crate as the app's `transcribe-cpp`, under
+# its own name so it keeps its own features. The app's Linux build is a shared
+# library with modules beside it, which a lone binary has nowhere to keep; this
+# one is static, compiled for one CPU floor that release-cli.yml sets and
+# `transcription::unsupported` checks at runtime. Metal on a Mac, as the app.
+[target.'cfg(target_os = "macos")'.dependencies.transcribe-serve]
+package = "transcribe-cpp"
+version = "0.4"
+default-features = false
+features = ["metal"]
+optional = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies.transcribe-serve]
+package = "transcribe-cpp"
+version = "0.4"
+default-features = false
+optional = true
+
+[target.'cfg(windows)'.dependencies.png]
+version = "0.18"
+
+# The speakers' mute while dictating, through Core Audio's endpoint volume: a
+# COM interface, which `windows-sys` does not carry. The version cpal and cef
+# already build, so this adds one feature and no crate.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+optional = true
+features = [
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_System_Com",
+  # `IMMDevice::Activate` takes a `PROPVARIANT`, so it only exists with these.
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+]
+
+# Embedded Chromium for the in-app browser, on macOS, Linux (X11) and
+# Windows. Behind a feature so a build without the CEF binaries on disk still
+# compiles: the `cef-dll-sys` build script downloads ~130MB and runs CMake,
+# which is not something `cargo check` should need. See cef/cef.rs.
 #
 # `desktop` is the shipped app: Tauri, its plugins and every Mac-only
 # dependency. Off, what is left is the core `dray-serve` runs — which is what
-# lets that build on a Linux box with no WebKit, ALSA or cmake. See
-# SERVE-PLAN.md.
+# lets that build on a Linux box with no WebKit or ALSA. It does want cmake
+# and a C++ compiler, for the transcription engine. See SERVE-PLAN.md.
 [features]
 default = ["desktop"]
 desktop = [
@@ -169,7 +251,10 @@ desktop = [
   "dep:tauri-plugin-updater",
   "dep:tauri-plugin-macos-permissions",
   "dep:tauri-plugin-window-state",
+  "dep:tauri-plugin-deep-link",
+  "dep:tauri-plugin-single-instance",
   "dep:notify-rust",
+  "dep:secret-service",
   "dep:cpal",
   "dep:rubato",
   "dep:earshot",
@@ -180,6 +265,7 @@ desktop = [
   "dep:tokio-tungstenite",
   "tokio-tungstenite/connect",
   "tokio-tungstenite/rustls-tls-native-roots",
+  "dep:rustls-native-certs",
   "dep:form_urlencoded",
   # The app's binary is also the Mac's background server (`dray --serve`),
   # which falls back to headless Chromium while the app is closed. See
@@ -194,6 +280,8 @@ desktop = [
   "dep:gtk",
   # Linux's sleep and banner click. See transcription.rs and notifications.rs.
   "dep:zbus",
+  # Windows' speaker mute while dictating. See transcription/audio.rs.
+  "dep:windows",
 ]
 cef = ["desktop", "dep:cef", "dep:gtk", "dep:gdkx11", "dep:x11"]
 # `connect` and TLS: a server reaches other machines too (machines.rs).
@@ -201,13 +289,19 @@ serve = [
   "dep:tokio-tungstenite",
   "tokio-tungstenite/connect",
   "tokio-tungstenite/rustls-tls-native-roots",
+  "dep:rustls-native-certs",
   "dep:form_urlencoded",
   "dep:zip",
   "dep:flate2",
+  "dep:tar",
+  # Transcribes a phone's or a desktop's dictation (#1731), statically linked:
+  # +3.8MB stripped on Linux x64, no library beside the binary to install.
+  "dep:transcribe-serve",
+  "dep:earshot",
 ]
 
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies.cef]
-version = "154.5.0"
+[target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies.cef]
+version = "158.0.0"
 optional = true
 default-features = false
 
@@ -215,11 +309,11 @@ default-features = false
 # shown through Xlib on GDK's own connection. All three are already in the
 # lock under tao, so they cost no build. See cef/x11.rs.
 [target.'cfg(target_os = "linux")'.dependencies.gtk]
-version = "0.18"
+version = "0.19"
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.gdkx11]
-version = "0.18"
+version = "0.19"
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.x11]
@@ -227,17 +321,41 @@ version = "2.21"
 optional = true
 features = ["xlib", "xinput"]
 
-# Chromium's tarball unpacked in-process on Linux: an AppImage cannot declare
-# `bzip2`, and a desktop without it would fail every download. Both already
-# in the lock — `bzip2` on the pure-Rust libbz2 under `download-cef`, `tar`
-# under the updater. See chromium.rs.
-[target.'cfg(target_os = "linux")'.dependencies.bzip2]
+# Chromium's tarball unpacked in-process off a Mac: an AppImage cannot declare
+# `bzip2`, and a desktop without it would fail every download. Already in the
+# lock on the pure-Rust libbz2 under `download-cef`. See chromium.rs.
+[target.'cfg(not(target_os = "macos"))'.dependencies.bzip2]
 version = "0.6"
 optional = true
 
-[target.'cfg(target_os = "linux")'.dependencies.tar]
-version = "0.4"
-optional = true
+# Process liveness and killing, and the process table (platform.rs,
+# local_servers.rs). Already in the lock under tokio and mio.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_System_Power",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_Shell",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Credentials",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Environment",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+# The vault's key in the login Keychain (vault.rs). Already in the lock.
+[target.'cfg(target_os = "macos")'.dependencies.security-framework]
+version = "3"
 
 # Unconditional, not CEF's alone: the composer's paste reads NSPasteboard
 # (attachments.rs). tao already compiles all three, so this costs no build.
@@ -276,5 +394,29 @@ path = "src/bin/dray_helper.rs"
 required-features = ["cef"]
 
 [dev-dependencies]
+time = "0.3"
 # Paused-clock tests for the engine's idle unload; a real ten-minute sleep is untestable.
 tokio = { version = "1", features = ["test-util"] }
+
+# dray-serve as release-cli.yml ships it (`--profile serve`), apart from
+# `release` so the app's `tauri build` stays as it was (#1130). Fat LTO at "s"
+# takes it from 44 to 18 MB (29 MB at opt-level 3); serde and memchr at 3 keep
+# list and transcript reads within 0.3 ms of opt-level 3. No `panic = "abort"`:
+# a panic in one task must not take every session down.
+[profile.serve]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+
+[profile.serve.package.serde]
+opt-level = 3
+
+[profile.serve.package.serde_core]
+opt-level = 3
+
+[profile.serve.package.serde_json]
+opt-level = 3
+
+[profile.serve.package.memchr]
+opt-level = 3

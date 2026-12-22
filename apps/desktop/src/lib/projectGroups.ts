@@ -1,4 +1,6 @@
-import { serverConnected } from "@/lib/servers";
+import { attachRemote } from "@/lib/attachPick";
+import { isProjectless, NO_PROJECT_KEY } from "@/lib/scratch";
+import { cloudServer, serverConnected } from "@/lib/servers";
 import { serverOfPath, type ServerId } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -24,8 +26,10 @@ export function groupProjects(projects: Project[]): ProjectGroup[] {
 /// The key of whichever project `path` is a checkout of. A path nobody attached
 /// is its own project, as it was before projects grouped.
 export function keyOfPath(projects: Project[], path: string): string {
+  // Every scratch folder, on every machine, is the one No project.
+  if (isProjectless(path)) return NO_PROJECT_KEY;
   const project = projects.find((p) => p.path === path);
-  return project ? projectKey(project) : path;
+  return project ? projectKey(project) : (attachRemote(path) ?? path);
 }
 
 /// Every checkout of the project `path` belongs to, which for a path nobody
@@ -39,19 +43,26 @@ export function checkoutsOf(projects: Project[], path: string): Project[] {
 /// several checkouts land together. It stays a real path, which is what a
 /// heading's click and the stored filter both need.
 export function leadPath(projects: Project[], path: string): string {
+  if (isProjectless(path)) return NO_PROJECT_KEY;
   return checkoutsOf(projects, path)[0]?.path ?? path;
 }
 
+/// Where a new task may be sent by hand: up, and not a Dray Cloud machine,
+/// since each of those is one task's own.
+const offered = (server: ServerId): boolean => serverConnected(server) && !cloudServer(server);
+
 /// The checkout a new task lands on: the newest pick still reachable, since one
-/// on a dropped server could not send. With none reachable, the newest anyway.
+/// on a dropped server could not send. With none reachable, the newest anyway,
+/// off Cloud wherever the project has a checkout elsewhere.
 export function lastUsedCheckout(
   checkouts: Project[],
-  connected: (server: ServerId) => boolean = serverConnected,
+  connected: (server: ServerId) => boolean = offered,
 ): Project {
   const newest = (list: Project[]) =>
     list.reduce((best, p) => (p.lastSelected > best.lastSelected ? p : best));
   const reachable = checkouts.filter((p) => connected(serverOfPath(p.path)));
-  return newest(reachable.length ? reachable : checkouts);
+  const ordinary = checkouts.filter((p) => !cloudServer(serverOfPath(p.path)));
+  return newest(reachable.length ? reachable : ordinary.length ? ordinary : checkouts);
 }
 
 /// The checkout after `path` that could send, wrapping, so one key steps every
@@ -60,7 +71,7 @@ export function lastUsedCheckout(
 export function nextCheckout(
   checkouts: Project[],
   path: string,
-  connected: (server: ServerId) => boolean = serverConnected,
+  connected: (server: ServerId) => boolean = offered,
 ): Project | null {
   const at = checkouts.findIndex((p) => p.path === path);
   for (let step = 1; step <= checkouts.length; step++) {

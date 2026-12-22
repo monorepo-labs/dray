@@ -11,7 +11,9 @@
 //! **On Linux a tab is an X11 window, not an `NSView`** (`x11.rs`), libcef.so
 //! is opened at run time rather than linked (`libcef.rs`), and the app's own
 //! binary is every Chromium subprocess (`subprocess`). The pump is the same:
-//! `run_on_main_thread` lands on GTK's main loop there.
+//! `run_on_main_thread` lands on GTK's main loop there. **Windows is Linux's
+//! shape with a child `HWND` for the view** (`win.rs`) and libcef.dll
+//! delay-loaded rather than opened by hand.
 //!
 //! **One native view is ever visible: the presented session's active tab.**
 //! The frontend says which session is presented and where (`browser_layout`),
@@ -19,8 +21,8 @@
 //! Live slot — and every other tab's view is hidden. A tab is a CEF browser
 //! under an id Dray mints, carried on its client, so the id outlives the
 //! browser: a discarded tab (`sweep`) is a browser closed and made again. A
-//! session's tabs share one `RequestContext` with its own cache path, so
-//! cookies are the session's and survive a discard.
+//! session's tabs open in its profile's `RequestContext` (`browser_profiles`),
+//! one per profile, so cookies are the profile's and survive a discard.
 
 // Glob import on purpose: the `wrap_*!` macros name the `Impl*`/`Wrap*`
 // traits unqualified, so this is the one place a glob is load-bearing.
@@ -48,12 +50,16 @@ use tauri::Manager;
 pub mod automation;
 #[path = "history.rs"]
 mod history;
+use crate::browser_profiles as profiles;
 #[cfg(target_os = "linux")]
 #[path = "libcef.rs"]
 mod libcef;
 #[cfg(target_os = "linux")]
 #[path = "x11.rs"]
 mod x11;
+#[cfg(windows)]
+#[path = "win.rs"]
+mod win;
 
 #[cfg(target_os = "macos")]
 const FRAMEWORK: &str = "Chromium Embedded Framework.framework";
@@ -80,6 +86,10 @@ static PURGE_TOKEN: AtomicU64 = AtomicU64::new(0);
 const PURGE_AFTER: Duration = Duration::from_secs(5);
 /// Which session is on screen and where. `None` shows nothing.
 static LAYOUT: Mutex<Option<(String, Layout)>> = Mutex::new(None);
+/// Tabs split out beside the chat, each on its own rect, all on screen at
+/// once. Apart from `LAYOUT`, which follows its session's active tab, since
+/// a split pane holds one tab whatever the strip has active.
+static PINNED: Mutex<Vec<(i32, Layout)>> = Mutex::new(Vec::new());
 /// Tab ids. Not CEF's `identifier()`, which a woken tab would come back
 /// under a new one of, renaming it under the strip and `dray browser tab`.
 static NEXT_TAB: AtomicI32 = AtomicI32::new(1);
@@ -96,6 +106,25 @@ const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// Capped, since a parked tab keeps running as if on screen.
 static WARM: Mutex<VecDeque<i32>> = Mutex::new(VecDeque::new());
 const WARM_TABS: usize = 4;
+
+/// The size each recorded tab's view had before a recording parked it at its
+/// own, put back once the recording ends. Left at the recording's, the page
+/// took 1440×900 again at its next relayout — a zoom, a resize — long after
+/// `record stop` (#1632). In the platform's own units.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static UNPARKED: Mutex<BTreeMap<i32, (f64, f64)>> = Mutex::new(BTreeMap::new());
+
+/// Notes `id`'s size before its first park for a recording; later parks keep
+/// the first, which is the size the reader left it at.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn note_unparked(id: i32, size: impl FnOnce() -> Option<(f64, f64)>) {
+    let mut sizes = UNPARKED.lock().unwrap();
+    if !sizes.contains_key(&id) {
+        if let Some(size) = size() {
+            sizes.insert(id, size);
+        }
+    }
+}
 
 struct Tab {
     id: i32,
@@ -118,6 +147,14 @@ struct Tab {
     can_go_forward: bool,
     /// The main frame's last load failure, cleared when a new load starts.
     error: Option<String>,
+    /// The failure a load set aside on starting, put back if that load
+    /// never commits. Chromium retries an error page by itself a second or
+    /// so after it lands, and a retry that fails again is dropped silently:
+    /// no `on_load_error`, no new page, so the tab read as healthy while
+    /// Chromium still showed the failure.
+    held_error: Option<String>,
+    /// Whether the main frame committed a document since the load began.
+    committed: bool,
     /// Last drawn on screen or acted on by `dray browser`.
     seen: Instant,
     /// Set by `sweep` before the close, cleared by `wake`. `on_before_close`
@@ -191,6 +228,13 @@ fn paths() -> Option<Paths> {
     Some(Paths { framework: crate::chromium::installed_framework()? })
 }
 
+/// Windows has no helpers either, but a dev layout: the runtime `cef-dll-sys`
+/// built against.
+#[cfg(windows)]
+fn paths() -> Option<Paths> {
+    Some(Paths { framework: dev_framework().or_else(crate::chromium::installed_framework)? })
+}
+
 #[cfg(target_os = "macos")]
 fn paths() -> Option<Paths> {
     let exe = std::env::current_exe().ok()?;
@@ -213,14 +257,34 @@ fn dev_framework() -> Option<PathBuf> {
     None
 }
 
+/// Under `tauri dev`, the runtime `cef-dll-sys` unpacked and built against,
+/// and nothing to fetch. Its copy "beside the binary" lands in
+/// `target/debug/build` under cargo's build-dir layout, so the SDK is read
+/// where it lies.
+#[cfg(windows)]
+fn dev_framework() -> Option<PathBuf> {
+    if !tauri::is_dev() {
+        return None;
+    }
+    sys::get_cef_dir().filter(|dir| dir.join("libcef.dll").is_file())
+}
+
+/// Maps the library out of `framework`, off a Mac.
+#[cfg(target_os = "linux")]
+fn load_framework(framework: &Path) -> Result<(), String> {
+    libcef::load(framework)
+}
+
+#[cfg(windows)]
+fn load_framework(framework: &Path) -> Result<(), String> {
+    win::load(framework)
+}
+
 /// A framework beside the helpers is the dev layout, and nothing to fetch.
 #[cfg(target_os = "macos")]
 fn dev_framework() -> Option<PathBuf> {
     paths().filter(|p| p.framework.starts_with(&p.helpers)).map(|p| p.framework)
 }
-
-/// See the headless module's: this Chromium reads CSS pixels under a recording's override.
-const INPUT_IN_DEVICE_PIXELS: bool = false;
 
 /// The profile root is in the build's own home, as its socket is: Chromium
 /// holds a singleton lock on the root, so a dev build sharing the release
@@ -279,8 +343,8 @@ fn start() -> Option<bool> {
             return Some(false);
         }
     }
-    #[cfg(target_os = "linux")]
-    if let Err(e) = libcef::load(&framework) {
+    #[cfg(not(target_os = "macos"))]
+    if let Err(e) = load_framework(&framework) {
         eprintln!("cef: {e}");
         return Some(false);
     }
@@ -291,9 +355,7 @@ fn start() -> Option<bool> {
     let args = Args::new();
     // Returns -1 for the browser process; helpers are a separate binary, so
     // this process is never anything else.
-    let ret = keeping_signal(libc::SIGCHLD, || {
-        execute_process(Some(args.as_main_args()), None::<&mut App>, std::ptr::null_mut())
-    });
+    let ret = keeping_signals(|| execute_process(Some(args.as_main_args()), None::<&mut App>, std::ptr::null_mut()));
     if ret >= 0 {
         eprintln!("cef: execute_process answered {ret} in the browser process");
         return Some(false);
@@ -307,7 +369,7 @@ fn start() -> Option<bool> {
 
     crate::headless::clear_stale_lock(&browser_dir());
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     let settings = Settings {
         no_sandbox: 1,
         external_message_pump: 1,
@@ -333,7 +395,7 @@ fn start() -> Option<bool> {
         ..Default::default()
     };
     let mut cef_app = DrayApp::new();
-    let ok = keeping_signal(libc::SIGCHLD, || {
+    let ok = keeping_signals(|| {
         initialize(Some(args.as_main_args()), Some(&settings), Some(&mut cef_app), std::ptr::null_mut()) == 1
     });
     if !ok {
@@ -355,21 +417,21 @@ fn start() -> Option<bool> {
     Some(true)
 }
 
-/// Chromium's renderer, GPU, utility and zygote processes on Linux, which
-/// are this binary run again with `--type=`: loads libcef.so and hands the
-/// process to CEF, answering its exit code. `None` for the app itself.
-/// Before tokio or GTK: the zygote forks every renderer and refuses to with
-/// a second thread alive.
-#[cfg(target_os = "linux")]
+/// Chromium's renderer, GPU, utility and zygote processes on Linux and
+/// Windows, which are this binary run again with `--type=`: loads libcef and
+/// hands the process to CEF, answering its exit code. `None` for the app
+/// itself. Before tokio or GTK: the zygote forks every renderer and refuses
+/// to with a second thread alive.
+#[cfg(not(target_os = "macos"))]
 pub fn subprocess() -> Option<i32> {
     if !std::env::args().any(|a| a.starts_with("--type=")) {
         return None;
     }
-    let Some(framework) = crate::chromium::installed_framework() else {
+    let Some(Paths { framework }) = paths() else {
         eprintln!("cef: subprocess started with no Chromium on disk");
         return Some(1);
     };
-    if let Err(e) = libcef::load(&framework) {
+    if let Err(e) = load_framework(&framework) {
         eprintln!("cef: {e}");
         return Some(1);
     }
@@ -391,11 +453,36 @@ fn path_str(path: &Path) -> CefString {
 /// `SIG_DFL`, where it was discarded — and its waiter may be the one holding
 /// the sessions lock, so waiting for the next spawn's signal is not enough.
 /// A synthetic one after the restore makes every tokio waiter re-check now.
-fn keeping_signal<T>(signal: libc::c_int, f: impl FnOnce() -> T) -> T {
+/// The stop signals are reset too, which took the handlers that tell a logout
+/// from a crash ([`crate::crash::STOP_SIGNALS`]); they are put back, unraised.
+#[cfg(unix)]
+fn keeping_signals<T>(f: impl FnOnce() -> T) -> T {
+    let stops = crate::crash::STOP_SIGNALS.map(|signum| (signum, action_now(signum)));
+    let out = keeping_signal(libc::SIGCHLD, f);
+    for (signum, saved) in stops {
+        unsafe { libc::sigaction(signum, &saved, std::ptr::null_mut()) };
+    }
+    out
+}
+
+/// Windows has no signals for Chromium to reset.
+#[cfg(windows)]
+fn keeping_signals<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+#[cfg(unix)]
+fn action_now(signal: libc::c_int) -> libc::sigaction {
     let mut saved: libc::sigaction = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaction(signal, std::ptr::null(), &mut saved) };
+    saved
+}
+
+#[cfg(unix)]
+fn keeping_signal<T>(signal: libc::c_int, f: impl FnOnce() -> T) -> T {
+    let saved = action_now(signal);
     let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
     unsafe {
-        libc::sigaction(signal, std::ptr::null(), &mut saved);
         libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask);
     }
     let out = f();
@@ -410,7 +497,7 @@ fn keeping_signal<T>(signal: libc::c_int, f: impl FnOnce() -> T) -> T {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod signal_tests {
     use super::keeping_signal;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -716,6 +803,8 @@ fn restore(session: &str) {
                     can_go_back: false,
                     can_go_forward: false,
                     error: None,
+                    held_error: None,
+                    committed: false,
                     seen: Instant::now(),
                     discarded: true,
                     opener: None,
@@ -805,23 +894,26 @@ fn browser_of(id: i32) -> Option<Browser> {
     TABS.lock().unwrap().iter().find(|t| t.id == id && !t.discarded).and_then(|t| t.browser.clone())
 }
 
+/// The context of the profile `session`'s tabs open in, one per profile, so
+/// every session on a profile shares its cookies live.
 fn context_for(session: &str) -> Option<RequestContext> {
+    let profile = profiles::dir_of(session);
     let mut guard = CONTEXTS.lock().unwrap();
     let map = guard.get_or_insert_with(HashMap::new);
-    if let Some(ctx) = map.get(session) {
+    if let Some(ctx) = map.get(&profile) {
         return Some(ctx.clone());
     }
     // A direct child of `root_cache_path`, not deeper: Chromium refuses a
     // profile at `sessions/<id>` ("Cannot create profile at path") and the
     // tab then silently lands in the shared default profile.
     let settings = RequestContextSettings {
-        cache_path: path_str(&browser_dir().join(session)),
+        cache_path: path_str(&browser_dir().join(&profile)),
         persist_session_cookies: 1,
         ..Default::default()
     };
     let ctx = request_context_create_context(Some(&settings), None)?;
-    PURGE_DUE.lock().unwrap().remove(session);
-    map.insert(session.to_string(), ctx.clone());
+    PURGE_DUE.lock().unwrap().remove(&profile);
+    map.insert(profile, ctx.clone());
     Some(ctx)
 }
 
@@ -840,6 +932,19 @@ fn child_window_info() -> Result<WindowInfo, String> {
     // host reads `FocusIn` on its own window and focuses the page from it.
     let info = WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..WindowInfo::default() };
     Ok(info.set_as_child(parent, &bounds))
+}
+
+/// A tab's window: a child of the main window, made off its left edge until
+/// `apply_layout` decides it is the one on screen. Alloy, as on Linux. Main
+/// thread.
+#[cfg(windows)]
+fn child_window_info() -> Result<WindowInfo, String> {
+    let layout = LAYOUT.lock().unwrap().as_ref().map(|(_, l)| *l);
+    let (w, h) = layout.map(|l| (l.width, l.height)).unwrap_or((800.0, 600.0));
+    let (parent, width, height) = win::parent_and_size(w, h).ok_or("no main window")?;
+    let bounds = Rect { x: -20000, y: 0, width, height };
+    let info = WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..WindowInfo::default() };
+    Ok(info.set_as_child(sys::HWND(parent as *mut _), &bounds))
 }
 
 /// A tab's view: a child of the main window, hidden until `apply_layout`
@@ -902,7 +1007,23 @@ fn create_tab(session: &str, url: &str, activate: bool, tab: Option<i32>) -> Res
 /// is visible. The only tab the reader counts as seeing.
 fn shown_tab() -> Option<i32> {
     let presented = LAYOUT.lock().unwrap().clone();
-    presented.filter(|(_, l)| l.visible).and_then(|(session, _)| active_id(&session))
+    let id = presented.filter(|(_, l)| l.visible).and_then(|(session, _)| active_id(&session))?;
+    // A native view has one frame, so a tab split out is drawn there alone.
+    (!PINNED.lock().unwrap().iter().any(|(p, _)| *p == id)).then_some(id)
+}
+
+/// Every tab on screen and where: the presented one and the split panes'.
+/// Pinned tabs off Linux alone, since an X11 tab lives in the one frame
+/// `x11.rs` keeps for the pane.
+fn shown_tabs() -> Vec<(i32, Layout)> {
+    let mut shown: Vec<(i32, Layout)> = Vec::new();
+    let pinned = PINNED.lock().unwrap().clone();
+    if let (Some(id), Some((_, layout))) = (shown_tab(), LAYOUT.lock().unwrap().clone()) {
+        shown.push((id, layout));
+    }
+    #[cfg(not(target_os = "linux"))]
+    shown.extend(pinned);
+    shown
 }
 
 /// Moves the presented session's active tab onto the frontend's rect and
@@ -914,12 +1035,16 @@ fn shown_tab() -> Option<i32> {
 /// active: the reader may switch to it meanwhile, and the pane's cover can
 /// land after the switch, which would put that layout squeezed into the pane.
 fn apply_layout() {
-    let shown = shown_tab().filter(|&id| !automation::off_pane(id));
-    if let Some(id) = shown {
+    let placed: Vec<(i32, Layout)> =
+        shown_tabs().into_iter().filter(|(id, _)| !automation::off_pane(*id)).collect();
+    for &(id, _) in &placed {
         touch(id);
         wake(id);
     }
-    let layout = LAYOUT.lock().unwrap().as_ref().map(|(_, l)| *l);
+    #[cfg(target_os = "linux")]
+    let shown = placed.first().map(|(id, _)| *id);
+    #[cfg(target_os = "linux")]
+    let layout = placed.first().map(|(_, l)| *l);
     let views: Vec<(i32, usize, Browser)> = TABS
         .lock()
         .unwrap()
@@ -930,11 +1055,13 @@ fn apply_layout() {
     let warm: Vec<i32> = {
         let mut warm = WARM.lock().unwrap();
         warm.retain(|w| views.iter().any(|(id, ..)| id == w));
-        if let Some(id) = shown {
+        for &(id, _) in placed.iter().rev() {
             warm.retain(|&w| w != id);
             warm.push_front(id);
-            warm.truncate(WARM_TABS);
         }
+        // Never fewer than the tabs on screen, or a split pane's view would
+        // fall out of the list it is drawn from.
+        warm.truncate(WARM_TABS.max(placed.len()));
         warm.iter().copied().collect()
     };
     #[cfg(target_os = "linux")]
@@ -953,7 +1080,12 @@ fn apply_layout() {
         if !show && !hidden {
             x11::refocus_webview(view);
         }
+        let unparked = if parked.is_none() { UNPARKED.lock().unwrap().remove(&id) } else { None };
+        if let (Some((w, h)), false) = (unparked, show) {
+            x11::park(view, Some((w as u32, h as u32)));
+        }
         if let Some((w, h)) = parked {
+            note_unparked(id, || x11::size(view).map(|(w, h)| (f64::from(w), f64::from(h))));
             x11::park(view, Some((w, h)));
             x11::set_hidden(view, false);
         } else if !show && warm.contains(&id) {
@@ -968,10 +1100,37 @@ fn apply_layout() {
     if shown.is_none() {
         x11::stow();
     }
+    #[cfg(windows)]
+    for (id, view, browser) in views {
+        let layout = placed.iter().find(|(p, _)| *p == id).map(|(_, l)| *l);
+        let show = layout.is_some();
+        if let Some(layout) = layout {
+            win::place(view, layout.x, layout.y, layout.width, layout.height);
+            if let Some(host) = browser.host() {
+                host.notify_move_or_resize_started();
+            }
+        }
+        let parked = if show { None } else { automation::parked(id) };
+        let hidden = win::is_hidden(view);
+        if !show && !hidden {
+            win::refocus_webview(view);
+        }
+        if let Some((w, h)) = parked {
+            win::park(view, Some((w, h)));
+            win::set_hidden(view, false);
+        } else if !show && warm.contains(&id) {
+            // At its own size, so coming back is a move and never a relayout.
+            win::park(view, None);
+            win::set_hidden(view, false);
+        } else if hidden == show {
+            win::set_hidden(view, !show);
+        }
+    }
     #[cfg(target_os = "macos")]
     for (id, view, browser) in views {
         let view: &NSView = unsafe { &*(view as *const NSView) };
-        let show = shown == Some(id);
+        let layout = placed.iter().find(|(p, _)| *p == id).map(|(_, l)| *l);
+        let show = layout.is_some();
         if show {
             if let (Some(layout), Some(parent)) = (layout, unsafe { view.superview() }) {
                 let parent_height = parent.bounds().size.height;
@@ -990,7 +1149,15 @@ fn apply_layout() {
         if !show && !view.isHidden() {
             refocus_webview(view);
         }
+        let unparked = if parked.is_none() { UNPARKED.lock().unwrap().remove(&id) } else { None };
+        if let (Some((w, h)), false) = (unparked, show) {
+            view.setFrame(NSRect::new(NSPoint::new(-20000.0, 0.0), NSSize::new(w, h)));
+        }
         if let Some((w, h)) = parked {
+            note_unparked(id, || {
+                let size = view.frame().size;
+                Some((size.width, size.height))
+            });
             view.setFrame(NSRect::new(NSPoint::new(-20000.0, 0.0), NSSize::new(w as f64, h as f64)));
             view.setHidden(false);
         } else if !show && warm.contains(&id) {
@@ -1048,6 +1215,10 @@ fn wake(id: i32) {
         t.discarded = false;
         t.waking = true;
         t.loading = true;
+        // Set aside as any load does; the loading-state handler sees a tab
+        // already loading and would leave a stale failure standing.
+        t.held_error = t.error.take();
+        t.committed = false;
         t.seen = Instant::now();
         (t.session.clone(), t.url.clone())
     };
@@ -1072,7 +1243,7 @@ fn wake(id: i32) {
 /// on screen, one still loading, one recording, picking, being driven or
 /// mid-screenshot, and either half of a live popup pair. Main thread.
 fn sweep() {
-    if let Some(id) = shown_tab() {
+    for (id, _) in shown_tabs() {
         touch(id);
     }
     if automation::capturing() {
@@ -1086,6 +1257,10 @@ fn sweep() {
         let openers: HashSet<i32> = tabs.iter().filter_map(|t| t.opener).collect();
         tabs.iter()
             .filter(|t| t.browser.is_some() && !t.discarded && !t.loading && !t.closing)
+            // A failed load is kept: its page costs little, and a stopped
+            // server's page hides the view, so the tab reads unseen while the
+            // reader waits on it — and a reload cannot reach a discarded tab.
+            .filter(|t| t.error.is_none())
             .filter(|t| t.seen.elapsed() >= DISCARD_AFTER)
             .filter(|t| t.opener.map_or(true, |o| !ids.contains(&o)) && !openers.contains(&t.id))
             .map(|t| (t.id, t.session.clone()))
@@ -1152,6 +1327,15 @@ fn browser_holds_focus(session: &str) -> bool {
     views.into_iter().any(x11::holds_focus)
 }
 
+/// Whether keyboard focus sits inside one of the session's tab windows.
+/// Main thread only.
+#[cfg(windows)]
+fn browser_holds_focus(session: &str) -> bool {
+    let views: Vec<usize> =
+        TABS.lock().unwrap().iter().filter(|t| t.session == session && t.view != 0).map(|t| t.view).collect();
+    views.into_iter().any(win::holds_focus)
+}
+
 /// Whether the first responder sits inside one of the session's tab views.
 /// Main thread only.
 #[cfg(target_os = "macos")]
@@ -1212,6 +1396,17 @@ fn pressed(x: i32, y: i32) {
         }
         x11::Pressed::Elsewhere => {}
     }
+}
+
+/// `reveal` on Windows, where a hidden window drops input the same way.
+#[cfg(windows)]
+fn reveal(id: i32) {
+    let view = TABS.lock().unwrap().iter().find(|t| t.id == id).map(|t| t.view).unwrap_or(0);
+    if view == 0 || !win::is_hidden(view) {
+        return;
+    }
+    win::park(view, None);
+    win::set_hidden(view, false);
 }
 
 /// `reveal` on X11, where an unmapped window drops input the same way.
@@ -1286,7 +1481,7 @@ wrap_life_span_handler! {
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             let Some(browser) = browser.cloned() else { return };
             let id = self.tab;
-            let view = browser.host().map(|h| h.window_handle() as usize).unwrap_or(0);
+            let view = browser.host().map(|h| handle_of(&h)).unwrap_or(0);
             let devtools = observe(&browser, id);
             // A woken tab already has its entry, and keeps its title and
             // favicon until the page says otherwise. Filled in place, never
@@ -1321,6 +1516,8 @@ wrap_life_span_handler! {
                         can_go_back: false,
                         can_go_forward: false,
                         error: None,
+                        held_error: None,
+                        committed: false,
                         seen: Instant::now(),
                         discarded: false,
                         opener: self.opener,
@@ -1378,20 +1575,27 @@ wrap_life_span_handler! {
             0
         }
 
-        /// Handled here. Left to CEF, a close on a child view is delivered
-        /// to the window holding it — Dray's main window — which raised the
-        /// app's own quit prompt for every tab closed. Answering `1` alone is
-        /// not enough either: CEF then waits for the view hierarchy to be
-        /// torn down, so the tab's view is pulled out of the window here and
-        /// `on_before_close` follows from that.
+        /// Handled here on the Mac and Windows. Left to CEF, a close on a
+        /// child view is delivered to the window holding it — Dray's main
+        /// window — which raised the app's own quit prompt for every tab
+        /// closed. Answering `1` alone is not enough either: CEF then waits
+        /// for the view hierarchy to be torn down, so the tab's view is
+        /// pulled out of the window here and `on_before_close` follows.
+        ///
+        /// **Linux answers `0`**, as cefclient does: CEF's X11 host sends
+        /// `WM_DELETE_WINDOW` to the tab's own window, never the main one,
+        /// and only that handler destroys it and tells the browser. It reads
+        /// no `DestroyNotify`, so a window destroyed here left the close
+        /// waiting forever and the tab in the strip (#1991).
         fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
-            let view = browser
-                .and_then(|b| b.host())
-                .map(|h| h.window_handle() as usize)
-                .unwrap_or(0);
+            let view = browser.and_then(|b| b.host()).map(|h| handle_of(&h)).unwrap_or(0);
             #[cfg(target_os = "linux")]
             if view != 0 {
-                x11::destroy(view);
+                x11::refocus_webview(view);
+            }
+            #[cfg(windows)]
+            if view != 0 {
+                win::destroy(view);
             }
             #[cfg(target_os = "macos")]
             if view != 0 {
@@ -1401,7 +1605,7 @@ wrap_life_span_handler! {
                 refocus_webview(view);
                 view.removeFromSuperview();
             }
-            1
+            if cfg!(target_os = "linux") { 0 } else { 1 }
         }
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
@@ -1441,6 +1645,15 @@ wrap_life_span_handler! {
     }
 }
 
+/// The native handle of a browser's view: an `NSView` pointer, an X window
+/// id or an `HWND`, as a number.
+fn handle_of(host: &BrowserHost) -> usize {
+    #[cfg(windows)]
+    return host.window_handle().0 as usize;
+    #[cfg(not(windows))]
+    return host.window_handle() as usize;
+}
+
 /// Takes a tab's entry out, for a close. The active tab passes to the last
 /// one left.
 fn remove_tab(session: &str, id: i32) {
@@ -1455,15 +1668,23 @@ fn remove_tab(session: &str, id: i32) {
     settle(session);
 }
 
-/// After a tab's browser went: drops the session's profile once no tab of
+/// After a tab's browser went: drops a profile's context once no session on
 /// it has a browser alive or coming, then redraws. The profile is what keeps
 /// a closed session's memory around; the next tab makes a fresh one on the
 /// same cache path, so cookies outlive it.
 fn settle(session: &str) {
-    let alive = TABS.lock().unwrap().iter().any(|t| t.session == session && (!t.discarded || t.browser.is_some()));
-    if !alive {
+    let live: HashSet<String> = TABS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| !t.discarded || t.browser.is_some())
+        .map(|t| t.session.clone())
+        .collect();
+    if !live.contains(session) {
+        // Kept while any session on the same profile still has a browser.
+        let open: HashSet<String> = live.iter().map(|s| profiles::dir_of(s)).collect();
         if let Some(map) = CONTEXTS.lock().unwrap().as_mut() {
-            map.remove(session);
+            map.retain(|profile, _| open.contains(profile));
         }
         if PURGING.lock().unwrap().remove(session) {
             purge_later(session.to_string());
@@ -1522,6 +1743,11 @@ mod string_list_tests {
         libcef::load(&sys::get_cef_dir().expect("CEF not found")).unwrap();
     }
 
+    #[cfg(windows)]
+    fn load_framework() {
+        win::load(&sys::get_cef_dir().expect("CEF not found")).unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     fn load_framework() {
         use std::os::unix::ffi::OsStrExt;
@@ -1554,14 +1780,14 @@ wrap_display_handler! {
             }
             let url = url.map(CefString::to_string).unwrap_or_default();
             if let Some((session, _)) = history_target(self.tab) {
-                history::visit(&session, &url);
+                history::visit(&profiles::dir_of(&session), &url);
             }
             update_tab(self.tab, |t| t.url = url);
         }
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = title.map(CefString::to_string).unwrap_or_default();
             if let Some((session, url)) = history_target(self.tab) {
-                history::describe(&session, &url, Some(&title), None);
+                history::describe(&profiles::dir_of(&session), &url, Some(&title), None);
             }
             update_tab(self.tab, |t| t.title = title);
         }
@@ -1569,7 +1795,7 @@ wrap_display_handler! {
         fn on_favicon_urlchange(&self, _browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
             let first = icon_urls.and_then(first_string).unwrap_or_default();
             if let Some((session, url)) = history_target(self.tab) {
-                history::describe(&session, &url, None, Some(&first));
+                history::describe(&profiles::dir_of(&session), &url, None, Some(&first));
             }
             update_tab(self.tab, |t| t.favicon = first);
         }
@@ -1811,13 +2037,19 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
             update_tab(self.tab, |t| {
+                if is_loading != 0 && !t.loading {
+                    t.held_error = t.error.take();
+                    t.committed = false;
+                } else if is_loading == 0 && t.loading {
+                    if !t.committed && t.error.is_none() {
+                        t.error = t.held_error.take();
+                    }
+                    t.held_error = None;
+                }
                 t.loading = is_loading != 0;
                 t.waking &= is_loading != 0;
                 t.can_go_back = can_go_back != 0;
                 t.can_go_forward = can_go_forward != 0;
-                if is_loading != 0 {
-                    t.error = None;
-                }
             });
         }
 
@@ -1834,7 +2066,11 @@ wrap_load_handler! {
             if !frame.map(|f| f.is_main() != 0).unwrap_or(false) {
                 return;
             }
+            update_tab(self.tab, |t| t.committed = true);
             disarm_picker(self.tab);
+            // Every cross-document commit lands here, a back/forward out of
+            // the page cache and a reload included; same-document ones don't.
+            automation::navigated(self.tab);
         }
 
         /// Chromium draws its own error page; this only records the reason
@@ -1871,11 +2107,16 @@ fn zoom(browser: &Browser, action: &str) {
     host.set_zoom_level(level);
 }
 
-/// DevTools in its own window: the default `WindowInfo` is a top-level one.
+/// DevTools in its own window: the default `WindowInfo` is a top-level one,
+/// bar Windows', whose zero style makes a window nobody can see.
 fn open_devtools(browser: &Browser) {
+    #[cfg(windows)]
+    let info = WindowInfo::default().set_as_popup(sys::HWND(std::ptr::null_mut()), "DevTools");
+    #[cfg(not(windows))]
+    let info = WindowInfo::default();
     if let Some(host) = browser.host() {
         host.show_dev_tools(
-            Some(&WindowInfo::default()),
+            Some(&info),
             None::<&mut Client>,
             Some(&BrowserSettings::default()),
             None,
@@ -1904,8 +2145,8 @@ struct ForwardedKey {
 }
 
 /// The character a Windows virtual-key code stands for, unshifted: the keys
-/// an app chord can name. Linux only; see `on_pre_key_event`.
-#[cfg(target_os = "linux")]
+/// an app chord can name. Off a Mac only; see `on_pre_key_event`.
+#[cfg(not(target_os = "macos"))]
 fn key_char(code: ::std::os::raw::c_int) -> char {
     match code {
         0x30..=0x39 => char::from(code as u8),
@@ -1921,7 +2162,7 @@ fn key_char(code: ::std::os::raw::c_int) -> char {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, not(target_os = "macos")))]
 mod key_char_tests {
     use super::key_char;
 
@@ -1937,11 +2178,17 @@ mod key_char_tests {
     }
 }
 
+/// `EVENTFLAG_ALTGR_DOWN`: set beside Ctrl and Alt when the keystroke is
+/// AltGr's.
+const ALTGR_DOWN: u32 = 1 << 12;
+
 /// The platform's own key event, which CEF hands over beside its own.
 #[cfg(target_os = "macos")]
 type OsEvent<'a> = *mut u8;
 #[cfg(target_os = "linux")]
 type OsEvent<'a> = Option<&'a mut sys::_XEvent>;
+#[cfg(windows)]
+type OsEvent<'a> = Option<&'a mut sys::MSG>;
 
 wrap_keyboard_handler! {
     struct DrayKeyboard;
@@ -1955,19 +2202,26 @@ wrap_keyboard_handler! {
             _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
             let Some(event) = event else { return 0 };
+            // AltGr types a character, and Windows reports it as Ctrl+Alt:
+            // read as the accelerator, AltGr+Q (`@` on a German layout) never
+            // reached the page and AltGr+I opened DevTools.
+            if cfg!(windows) && event.modifiers & ALTGR_DOWN != 0 {
+                return 0;
+            }
             let raw_down = sys::cef_key_event_type_t::from(event.type_)
                 == sys::cef_key_event_type_t::KEYEVENT_RAWKEYDOWN;
             // The app's accelerator is ⌘ on a Mac and Ctrl elsewhere, and
-            // `useHotkey` takes either, so Linux reads Ctrl as the ⌘ here.
+            // `useHotkey` takes either, so Linux and Windows read Ctrl as the
+            // ⌘ here.
             #[cfg(target_os = "macos")]
             let (meta, ctrl) = (event.modifiers & 128 != 0, event.modifiers & 4 != 0);
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             let (meta, ctrl) = (event.modifiers & 4 != 0, false);
             let shift = event.modifiers & 2 != 0;
             let alt = event.modifiers & 8 != 0;
             // Alt+digit jumps between sessions with no accelerator held, so
-            // Linux forwards it too. The Mac forwards ⌘ chords alone.
-            let alt_digit = cfg!(target_os = "linux")
+            // Linux and Windows forward it too. The Mac forwards ⌘ chords alone.
+            let alt_digit = cfg!(not(target_os = "macos"))
                 && !meta
                 && alt
                 && !shift
@@ -1975,9 +2229,9 @@ wrap_keyboard_handler! {
             if !raw_down || !(meta || alt_digit) {
                 return 0;
             }
-            // Ctrl+←/→ moves a word in a Linux text field, and no app chord
-            // takes it, so the page keeps it.
-            if cfg!(target_os = "linux") && !shift && !alt && matches!(event.windows_key_code, 0x25 | 0x27) {
+            // Ctrl+←/→ moves a word in a Linux or Windows text field, and no
+            // app chord takes it, so the page keeps it.
+            if cfg!(not(target_os = "macos")) && !shift && !alt && matches!(event.windows_key_code, 0x25 | 0x27) {
                 return 0;
             }
             #[cfg(target_os = "macos")]
@@ -1987,12 +2241,12 @@ wrap_keyboard_handler! {
             // With Ctrl held, Linux's `unmodified_character` is the control
             // code (Ctrl+1 reads 17), so no chord matched and every one went
             // to the page. The key code is the key.
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             let ch = key_char(event.windows_key_code);
             // Redo is the page's: Ctrl+Shift+Z is reserved for editing and
             // Ctrl+Y is Linux's other spelling of it, and no app chord takes
             // either, so forwarding them only swallowed the key.
-            if cfg!(target_os = "linux") && meta && !alt && ((shift && ch == 'z') || (!shift && ch == 'y')) {
+            if cfg!(not(target_os = "macos")) && meta && !alt && ((shift && ch == 'z') || (!shift && ch == 'y')) {
                 return 0;
             }
             if let Some(browser) = browser.filter(|_| meta) {
@@ -2302,6 +2556,28 @@ pub fn browser_layout(session_id: String, x: f64, y: f64, width: f64, height: f6
     on_main(apply_layout)
 }
 
+/// One split pane's tab and where, in the same CSS pixels as `browser_layout`.
+#[derive(serde::Deserialize)]
+pub struct Pin {
+    tab: i32,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// The tabs split out beside the chat, the whole set each time; empty takes
+/// every one off screen. A tab here is drawn here and nowhere else, even
+/// while it is its session's active tab.
+#[tauri::command]
+pub fn browser_pins(pins: Vec<Pin>) -> Result<(), String> {
+    *PINNED.lock().unwrap() = pins
+        .into_iter()
+        .map(|p| (p.tab, Layout { x: p.x, y: p.y, width: p.width, height: p.height, visible: true }))
+        .collect();
+    on_main(apply_layout)
+}
+
 /// The pane reporting that the page is covered and shot `shot` may proceed
 /// — the still is painted and the view is off screen, or there was nothing
 /// of this session's page on screen to cover. Answering late is safe,
@@ -2323,9 +2599,18 @@ pub fn browser_shutter_ready(shot: u64) {
 /// cannot be made is the caller's error, not a log line: the pane leaves
 /// its pending tab standing otherwise, with nothing to say why.
 #[tauri::command]
-pub fn browser_open(session_id: String, url: String, new_tab: bool) -> Result<(), String> {
-    let tab = if new_tab { None } else { active_id(&session_id) };
+pub fn browser_open(session_id: String, url: String, new_tab: bool, tab: Option<i32>) -> Result<(), String> {
+    let tab = if new_tab { None } else { reader_tab(&session_id, tab) };
     load(session_id, url, tab)
+}
+
+/// The tab a reader's control acts on: a split pane names its own, anything
+/// else means the active one. A tab of another session is never taken.
+fn reader_tab(session: &str, tab: Option<i32>) -> Option<i32> {
+    match tab {
+        Some(id) => (session_of(id).as_deref() == Some(session)).then_some(id),
+        None => active_id(session),
+    }
 }
 
 /// Loads `url` in `tab`, or in a new tab where that is `None` or has no
@@ -2342,6 +2627,8 @@ fn load(session_id: String, url: String, tab: Option<i32>) -> Result<(), String>
                 t.url = url;
                 t.loading = true;
                 t.error = None;
+                t.held_error = None;
+                t.committed = false;
             });
             let _ = tx.send(Ok(()));
             return;
@@ -2356,10 +2643,11 @@ pub fn browser_tabs(session_id: String) -> Vec<TabInfo> {
     tabs_of(&session_id)
 }
 
-/// The pages this session's browser visited, newest first.
+/// The pages this session's profile visited, newest first: every task's, on
+/// a shared one.
 #[tauri::command]
 pub fn browser_history(session_id: String) -> Vec<history::Visit> {
-    history::list(&session_id)
+    history::list(&profiles::dir_of(&session_id))
 }
 
 #[tauri::command]
@@ -2468,8 +2756,8 @@ pub fn browser_close(session_id: String, id: i32) -> Result<(), String> {
 
 /// Back, forward, reload or stop, on the active tab.
 #[tauri::command]
-pub fn browser_nav(session_id: String, action: String) -> Result<(), String> {
-    go(active_id(&session_id), action)
+pub fn browser_nav(session_id: String, action: String, tab: Option<i32>) -> Result<(), String> {
+    go(reader_tab(&session_id, tab), action)
 }
 
 fn go(tab: Option<i32>, action: String) -> Result<(), String> {
@@ -2486,9 +2774,9 @@ fn go(tab: Option<i32>, action: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn browser_devtools(session_id: String) -> Result<(), String> {
+pub fn browser_devtools(session_id: String, tab: Option<i32>) -> Result<(), String> {
     on_main(move || {
-        if let Some(browser) = active_id(&session_id).and_then(browser_of) {
+        if let Some(browser) = reader_tab(&session_id, tab).and_then(browser_of) {
             open_devtools(&browser);
         }
     })
@@ -2515,10 +2803,247 @@ pub fn browser_pick(session_id: String, start: bool) -> Result<(), String> {
     })
 }
 
+/// Moves every session whose profile changed onto its new one. A browser
+/// cannot change its request context, so each tab becomes a discarded one
+/// at once — its browser taken off the entry, then closed — and the tab on
+/// screen wakes in the new profile (`apply_layout`). Not left to
+/// `on_before_close` as `sweep` does: on Linux that callback can fail to
+/// arrive, and the tab would sit discarded with nothing to wake it. A late
+/// one finds another browser on the entry and leaves it be. A recorded tab
+/// is left alone, or the film would lose its page.
+fn reprofile(before: &profiles::Profiles, after: &profiles::Profiles) {
+    let moved: HashSet<String> = TABS
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| t.session.clone())
+        .filter(|s| before.dir_of(s) != after.dir_of(s))
+        .collect();
+    if moved.is_empty() {
+        return;
+    }
+    let _ = on_main(move || {
+        let closing: Vec<(i32, Browser)> = {
+            let mut tabs = TABS.lock().unwrap();
+            tabs.iter_mut()
+                .filter(|t| moved.contains(&t.session) && t.browser.is_some() && !t.discarded && !t.closing)
+                .filter(|t| automation::parked(t.id).is_none())
+                .filter_map(|t| {
+                    t.discarded = true;
+                    t._devtools = None;
+                    t.view = 0;
+                    t.loading = false;
+                    Some((t.id, t.browser.take()?))
+                })
+                .collect()
+        };
+        for (id, browser) in &closing {
+            automation::forget(*id);
+            disarm_picker(*id);
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+        for session in &moved {
+            settle(session);
+        }
+    });
+}
+
+fn publish_profiles(state: &profiles::Profiles) {
+    if let Some(app) = APP.get() {
+        let _ = app.emit("browser_profiles", state.clone());
+    }
+}
+
+/// Publishes a change and moves the sessions it moved.
+fn profiles_changed((before, after): profiles::Change) {
+    publish_profiles(&after);
+    reprofile(&before, &after);
+}
+
+/// The profiles, the per-task setting and every session's pick.
+#[tauri::command]
+pub fn browser_profiles() -> profiles::Profiles {
+    profiles::read()
+}
+
+/// Makes a profile, empty or holding a copy of `from`'s sign-ins, cookies and
+/// history. Async, since the copy waits on the main thread's cookie flush.
+#[tauri::command]
+pub async fn browser_profile_create(name: String, from: Option<String>) -> Result<profiles::Profile, String> {
+    tauri::async_runtime::spawn_blocking(move || create_profile(&name, from.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The copy is laid down before the profile is listed, so no tab can open it
+/// half copied, and taken off again where listing then fails.
+fn create_profile(name: &str, from: Option<&str>) -> Result<profiles::Profile, String> {
+    let id = profiles::new_id();
+    let dir = browser_dir().join(profiles::profile_dir(&id));
+    if let Some(from) = from {
+        profiles::free_name(name)?;
+        if !profiles::read().profiles.iter().any(|p| p.id == from) {
+            return Err("No such profile".into());
+        }
+        let source = profiles::profile_dir(from);
+        flush_cookies(&source);
+        history::flush();
+        let source = browser_dir().join(source);
+        if source.is_dir() {
+            if let Err(e) = copy_profile(&source, &dir) {
+                automation::discard(dir);
+                return Err(format!("Could not copy the profile: {e}"));
+            }
+        }
+    }
+    match profiles::create(&id, name) {
+        Ok((profile, change)) => {
+            profiles_changed(change);
+            Ok(profile)
+        }
+        Err(e) => {
+            if dir.exists() {
+                automation::discard(dir);
+            }
+            Err(e)
+        }
+    }
+}
+
+wrap_completion_callback! {
+    struct Flushed {
+        done: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl CompletionCallback {
+        fn on_complete(&self) {
+            let _ = self.done.try_send(());
+        }
+    }
+}
+
+/// Writes an open profile's cookies to disk, which Chromium otherwise does on
+/// its own clock (every 30s or so), so a sign-in made a moment ago is in the
+/// copy. Waits at most two seconds; a closed profile has nothing pending.
+fn flush_cookies(dir: &str) {
+    let Some(ctx) = CONTEXTS.lock().unwrap().as_ref().and_then(|m| m.get(dir).cloned()) else { return };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let posted = on_main(move || {
+        let mut done = Flushed::new(tx);
+        if let Some(manager) = ctx.cookie_manager(None) {
+            manager.flush_store(Some(&mut done));
+        }
+    });
+    if posted.is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+/// Caches, rebuilt on demand and often most of a profile's size.
+const NOT_COPIED: [&str; 8] = [
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GrShaderCache",
+    "ShaderCache",
+    "dray-tabs.json",
+];
+
+/// Copies a profile directory, bar its caches and links (Chromium's
+/// `Singleton*` locks are links, and belong to the profile they name).
+fn copy_profile(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if NOT_COPIED.iter().any(|n| name == *n) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_profile(&entry.path(), &to.join(&name))?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn browser_profile_rename(id: String, name: String) -> Result<(), String> {
+    profiles_changed(profiles::rename(&id, &name)?);
+    Ok(())
+}
+
+/// Deletes a named profile and its directory. Sessions on it fall back to the
+/// setting; the directory goes once their tabs have closed, since Chromium
+/// writes into a profile as its tabs close.
+#[tauri::command]
+pub fn browser_profile_delete(id: String) -> Result<(), String> {
+    profiles_changed(profiles::delete(&id)?);
+    let dir = profiles::profile_dir(&id);
+    history::forget(&dir);
+    let _ = std::thread::Builder::new().name("cef-profile-delete".into()).spawn(move || {
+        std::thread::sleep(PURGE_AFTER);
+        automation::discard(browser_dir().join(dir));
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn browser_profile_per_task(on: bool) -> Result<(), String> {
+    profiles_changed(profiles::set_per_task(on)?);
+    Ok(())
+}
+
+/// Sets the profile tasks in `space` open in when they picked none: a
+/// profile's id, `task`, or `None` to follow the setting.
+#[tauri::command]
+pub fn browser_profile_space(space: String, profile: Option<String>) -> Result<(), String> {
+    profiles_changed(profiles::set_space(&space, profile.as_deref())?);
+    Ok(())
+}
+
+/// Moves a space's profile with a rename, or drops it with the space (`to`
+/// of `None`), as `retag_space` moves the space's projects.
+#[tauri::command]
+pub fn browser_profile_space_rename(from: String, to: Option<String>) -> Result<(), String> {
+    profiles_changed(profiles::rename_space(&from, to.as_deref())?);
+    Ok(())
+}
+
+/// Which space each session is filed in, said by the app on every change,
+/// since only it can tell. A session moved into or out of a space with a
+/// profile moves over. Not published: the app already holds it.
+#[tauri::command]
+pub fn browser_session_spaces(spaces: std::collections::BTreeMap<String, String>) {
+    let (before, after) = profiles::set_session_spaces(spaces);
+    reprofile(&before, &after);
+}
+
+/// Puts a session's tabs on `profile`: a profile's id, or `task` for one of
+/// its own.
+#[tauri::command]
+pub fn browser_profile_pick(session_id: String, profile: String) -> Result<(), String> {
+    if automation::recording(&session_id) {
+        return Err("Stop the recording first".into());
+    }
+    profiles_changed(profiles::pick(&session_id, &profile)?);
+    Ok(())
+}
+
 /// Closes every tab a session holds, for settle and delete.
 pub fn close_session(session_id: &str) {
     automation::drop_recording(session_id);
     history::forget(session_id);
+    // Published, or an unsettled task's picker still shows the pick it lost.
+    if let Some(after) = profiles::forget(session_id) {
+        publish_profiles(&after);
+    }
     let session_id = session_id.to_string();
     let _ = on_main(move || {
         let browsers: Vec<Browser> = {
@@ -2555,7 +3080,7 @@ pub fn close_session(session_id: &str) {
 /// past that the pane hides over nothing, as it did before. The tab is read
 /// after the wait, so the picture is of the tab up when it is taken.
 #[tauri::command]
-pub async fn browser_snapshot(session_id: String) -> Result<String, String> {
+pub async fn browser_snapshot(session_id: String, tab: Option<i32>) -> Result<String, String> {
     // Not while the shutter is open, and that exception is the whole reason
     // a shot can be covered by the page rather than by a blank. The lock is
     // held for the length of a shot, so a cover asked for inside one would
@@ -2572,7 +3097,7 @@ pub async fn browser_snapshot(session_id: String) -> Result<String, String> {
         )
     };
     // The reader's tab, never the agent's: this is the still the pane covers itself with.
-    let tab = active_id(&session_id).ok_or("no tab is open")?;
+    let tab = reader_tab(&session_id, tab).ok_or("no tab is open")?;
     // `innerWidth`, not the layout viewport's `clientWidth`: that one stops
     // at the scrollbar, and a picture a scrollbar short of the view is
     // stretched across it. The clip is in page coordinates, hence the

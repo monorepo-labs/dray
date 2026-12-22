@@ -45,6 +45,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct RpcError {
     pub code: i64,
     pub message: String,
+    /// ACP's `auth_required` lists the agent's sign-in methods here.
+    pub data: Option<Value>,
 }
 
 impl std::fmt::Display for RpcError {
@@ -217,6 +219,7 @@ impl RpcClient {
                             .and_then(Value::as_str)
                             .unwrap_or("unknown error")
                             .to_string(),
+                        data: err.get("data").cloned(),
                     }),
                     None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
                 };

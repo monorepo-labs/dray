@@ -11,7 +11,9 @@
 //! [`IssueTracker::of`]: `owner/repo#123` is GitHub's own cross-repo spelling
 //! and a `#` cannot appear in a Linear one, so no caller has to be told. A bare
 //! `#123` is deliberately refused — a number alone means nothing without a
-//! repository beside it, and a prompt is full of them.
+//! repository beside it, and a prompt is full of them. GitLab's reference,
+//! `group/subgroup/project#123`, is told from GitHub's by its depth: see
+//! [`gitlab`].
 //!
 //! Two halves, and they answer different questions. The **connection** is the
 //! account: Linear's is a personal API key in `credentials.json`, GitHub's is
@@ -21,8 +23,12 @@
 //! session, recorded on its index entry, and it is what draws the panel's tab
 //! and what a tag resolves to.
 
+#[path = "card.rs"]
+pub mod card;
 #[path = "github.rs"]
 pub mod github;
+#[path = "gitlab.rs"]
+pub mod gitlab;
 #[path = "linear.rs"]
 pub mod linear;
 
@@ -45,6 +51,8 @@ pub enum IssueTracker {
     #[default]
     Linear,
     Github,
+    /// Read only: issue cards, tags and the opened issue's pane (#2007).
+    Gitlab,
 }
 
 impl IssueTracker {
@@ -61,10 +69,10 @@ impl IssueTracker {
     /// not know is better tried against the tracker it might belong to than
     /// refused outright.
     pub fn of(identifier: &str) -> Self {
-        if identifier.contains('#') {
-            Self::Github
-        } else {
-            Self::Linear
+        match identifier.rsplit_once('#') {
+            Some((repo, _)) if gitlab::is_gitlab_repo(repo) => Self::Gitlab,
+            Some(_) => Self::Github,
+            None => Self::Linear,
         }
     }
 }
@@ -77,10 +85,17 @@ impl IssueTracker {
 /// retitled issue keeps the old words here until the panel reads it back — and
 /// that is the right way round, since the alternative is a row that cannot be
 /// drawn while the workspace is unreachable.
+///
+/// **A GitLab ref is written with `"tracker":"github"`**, and read back by its
+/// identifier's shape. It lands in `index.json` and every log's prompts, and a
+/// build from before GitLab fails a variant it cannot spell — the session, or
+/// the whole index, with it. Written as GitHub, an older build draws the tag
+/// and fails only on opening it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "StoredIssueRef")]
 pub struct IssueRef {
+    #[serde(serialize_with = "tracker_older_builds_read")]
     pub tracker: IssueTracker,
     /// The tracker's own stable id, which survives a move between teams where
     /// `identifier` does not.
@@ -89,6 +104,34 @@ pub struct IssueRef {
     pub identifier: String,
     pub title: String,
     pub url: String,
+}
+
+fn tracker_older_builds_read<S: serde::Serializer>(tracker: &IssueTracker, out: S) -> Result<S::Ok, S::Error> {
+    match tracker {
+        IssueTracker::Gitlab => IssueTracker::Github.serialize(out),
+        other => other.serialize(out),
+    }
+}
+
+/// [`IssueRef`] as written, its tracker put right on the way in.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredIssueRef {
+    tracker: IssueTracker,
+    id: String,
+    identifier: String,
+    title: String,
+    url: String,
+}
+
+impl From<StoredIssueRef> for IssueRef {
+    fn from(r: StoredIssueRef) -> Self {
+        let tracker = match r.tracker {
+            IssueTracker::Github if IssueTracker::of(&r.identifier) == IssueTracker::Gitlab => IssueTracker::Gitlab,
+            other => other,
+        };
+        IssueRef { tracker, id: r.id, identifier: r.identifier, title: r.title, url: r.url }
+    }
 }
 
 /// Where an issue has got to, folded from the tracker's own vocabulary.
@@ -298,6 +341,10 @@ pub enum IssueScope {
     Assigned,
     Created,
     All,
+    /// Assigned, filed, mentioned or commented on: GitHub's `involves:@me`, the
+    /// question the pull requests page asks. GitHub alone; Linear reads it as
+    /// [`Assigned`](Self::Assigned).
+    Involved,
 }
 
 /// What the issues page can narrow to, and what the picker asks with.
@@ -537,6 +584,15 @@ pub(crate) async fn credential(name: &str) -> Option<String> {
     read_credentials().await.remove(name).filter(|v| !v.trim().is_empty())
 }
 
+/// Every credential holding a value, by name and value, for a caller that
+/// keeps several of one kind (sandbox accounts).
+pub(crate) async fn credentials_named(keep: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> =
+        read_credentials().await.into_iter().filter(|(name, value)| keep(name) && !value.trim().is_empty()).collect();
+    found.sort();
+    found
+}
+
 /// Stores `value` under `name`, or removes the entry for `None`.
 pub(crate) async fn set_credential(name: &str, value: Option<&str>) -> Result<(), String> {
     let _guard = CREDENTIALS_LOCK.lock().await;
@@ -693,7 +749,14 @@ fn parse_github_identifier(text: &str) -> Option<String> {
     if !owner.chars().next()?.is_ascii_alphanumeric() {
         return None;
     }
-    if !owner.chars().all(is_slug_char) || name.is_empty() || !name.chars().all(is_slug_char) {
+    // GitLab's nested groups put more slashes in `name`, each segment named
+    // like an owner — `group/sub/project#12` — and a GitLab host in front may
+    // carry its port, `localhost:8929/group/project#12`, as the composer's
+    // `parseIdentifier` allows.
+    let segment = |s: &str| !s.is_empty() && s.chars().all(is_slug_char);
+    let (owner_name, port) = owner.split_once(':').unwrap_or((owner, ""));
+    let port_fits = !owner.contains(':') || (!port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
+    if !owner_name.chars().all(is_slug_char) || !port_fits || !name.split('/').all(segment) {
         return None;
     }
 
@@ -702,7 +765,7 @@ fn parse_github_identifier(text: &str) -> Option<String> {
         return None;
     }
 
-    Some(format!("{repo}#{digits}"))
+    Some(format!("{}#{digits}", gitlab::lower_host(repo)))
 }
 
 /// What a prompt's tags came to.
@@ -793,6 +856,7 @@ pub async fn expand_tags(prompt: &str, named: &[String]) -> ExpandedTags {
                 None => Err(IssueUnavailable::NotConnected),
             },
             IssueTracker::Github => github::get_issue(tag).await,
+            IssueTracker::Gitlab => gitlab::get_issue(tag).await,
         };
 
         resolved.push(match found {
@@ -1025,13 +1089,14 @@ pub async fn list_issues(query: IssueQuery, limit: usize) -> Result<Vec<Issue>, 
 
             linear::list_issues(&key, &query, limit).await
         }
-        // A number is only addressable within a repository, so there is no
-        // workspace-wide read to fall back to — and reading every attached
-        // project would be one `gh` spawn per repo for a list nobody asked for.
+        // No repository is every repository: one search, the way the pull
+        // requests page reads, so a machine with no project attached still
+        // lists the reader's issues (#2048).
         IssueTracker::Github => match query.team_id.as_deref().filter(|id| !id.is_empty()) {
             Some(repo) => github::list_issues(repo, &query, limit).await,
-            None => Err(IssueUnavailable::Other("Pick a repository".into())),
+            None => github::search_issues(&query, limit).await,
         },
+        IssueTracker::Gitlab => Err(IssueUnavailable::Other("GitLab issues are not listed here".into())),
     }
 }
 
@@ -1055,6 +1120,7 @@ pub async fn get_issue(
         // `id` goes unread: GitHub redirects a transferred issue on its own
         // side, so the identifier keeps working where a Linear one renumbers.
         IssueTracker::Github => github::get_issue(&identifier).await,
+        IssueTracker::Gitlab => gitlab::get_issue(&identifier).await,
     }
 }
 
@@ -1082,6 +1148,10 @@ pub async fn update_issue(
     state_id: Option<String>,
     priority: Option<IssuePriority>,
 ) -> Result<IssueDetail, IssueUnavailable> {
+    // Read only: the pane draws no status menu for one, as `states` is empty.
+    if let IssueTracker::Gitlab = IssueTracker::of(&identifier) {
+        return Err(IssueUnavailable::Other("Dray does not change GitLab issues".into()));
+    }
     if let IssueTracker::Github = IssueTracker::of(&identifier) {
         // **GitHub has no priority field at all**, so this is a refusal rather
         // than a write that quietly does nothing. The menu is not drawn for a
@@ -1156,6 +1226,7 @@ pub async fn list_issue_filters(
         // The repository decides the labels, so this read moves with the pick
         // rather than being made once per connection the way Linear's is.
         IssueTracker::Github => github::list_filters(repo.as_deref()).await,
+        IssueTracker::Gitlab => Err(IssueUnavailable::Other("GitLab issues are not listed here".into())),
     }
 }
 
@@ -1234,6 +1305,14 @@ mod tests {
         assert_eq!(out.prompt, prompt);
         assert_eq!(out.mentioned.len(), 1);
         assert!(out.linked.is_empty());
+    }
+
+    /// `--issue Git.Corp:8443/g/p#5` beside `#git.corp:8443/g/p#5` in the text
+    /// is one issue: a GitLab host is lowercased on both.
+    #[test]
+    fn a_gitlab_host_named_in_two_cases_is_one_tag() {
+        let wanted = wanted_tags("see #git.corp:8443/g/p#5", &["Git.Corp:8443/g/p#5".into()]);
+        assert_eq!(wanted, vec![WantedTag { id: "git.corp:8443/g/p#5".to_string(), in_text: true, named: true }]);
     }
 
     #[test]
@@ -1363,10 +1442,44 @@ mod tests {
     fn the_tracker_is_read_off_the_spelling() {
         assert_eq!(IssueTracker::of("owner/repo#12"), IssueTracker::Github);
         assert_eq!(IssueTracker::of("DRA-53"), IssueTracker::Linear);
+        assert_eq!(IssueTracker::of("group/sub/project#12"), IssueTracker::Gitlab);
+        assert_eq!(IssueTracker::of("gitlab.example.com/group/project#12"), IssueTracker::Gitlab);
+        assert_eq!(parse_identifier("group/sub/project#12).").as_deref(), Some("group/sub/project#12"));
+        assert_eq!(parse_identifier("group//project#12"), None);
+        assert_eq!(parse_identifier("localhost:8929/group/project#12,").as_deref(), Some("localhost:8929/group/project#12"));
+        assert_eq!(IssueTracker::of("localhost:8929/group/project#12"), IssueTracker::Gitlab);
+        assert_eq!(parse_identifier("localhost:/group/project#12"), None);
+        assert_eq!(parse_identifier("localhost:89a/group/project#12"), None);
+        // A GitLab host is lowercased as the issue names it, the frontend's
+        // `parseIdentifier` alike; a path and a GitHub slug keep their case.
+        assert_eq!(parse_identifier("Git.Corp:8443/g/p#5").as_deref(), Some("git.corp:8443/g/p#5"));
+        assert_eq!(parse_identifier("My.Group/Sub/App#1").as_deref(), Some("my.group/Sub/App#1"));
+        assert_eq!(parse_identifier("My.Org/Repo#1").as_deref(), Some("My.Org/Repo#1"));
         // A bare link records the identifier in both fields, so this is the
         // path that decides which tracker an unresolved tag is filed under.
         assert_eq!(bare_ref("a/b#1".into()).tracker, IssueTracker::Github);
         assert_eq!(bare_ref("DRA-53".into()).tracker, IssueTracker::Linear);
+    }
+
+    /// A build from before GitLab fails a tracker it cannot spell, and these
+    /// refs sit in `index.json`, so a GitLab one is written as GitHub and read
+    /// back by its shape.
+    #[test]
+    fn a_gitlab_ref_is_written_so_older_builds_read_it() {
+        let gitlab = bare_ref("group/sub/project#12".into());
+        assert_eq!(gitlab.tracker, IssueTracker::Gitlab);
+        let written = serde_json::to_value(&gitlab).unwrap();
+        assert_eq!(written["tracker"], "github");
+        let back: IssueRef = serde_json::from_value(written).unwrap();
+        assert_eq!(back, gitlab);
+        for other in ["owner/repo#3", "DRA-53"] {
+            let r = bare_ref(other.into());
+            let back: IssueRef = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+            assert_eq!(back, r, "{other}");
+        }
+        // One a build of this branch already wrote as `gitlab` still reads.
+        let raw = r#"{"tracker":"gitlab","id":"","identifier":"a/b/c#1","title":"t","url":""}"#;
+        assert_eq!(serde_json::from_str::<IssueRef>(raw).unwrap().tracker, IssueTracker::Gitlab);
     }
 
     /// A tag is an address and a title, and that is the whole of what the model

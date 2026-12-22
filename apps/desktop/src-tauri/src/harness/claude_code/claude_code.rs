@@ -1,5 +1,5 @@
 use crate::events::ApprovalPolicy;
-use crate::harness::{claude_code, read_stderr, record_failure, Harness::ClaudeCode};
+use crate::harness::{claude_code, read_stderr, record_failure, record_unsupported_request, Harness::ClaudeCode};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker};
 use crate::store::next_seq_by_session_id;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::{ChildStdin, ChildStdout, Command},
+    process::{ChildStdin, ChildStdout},
     sync::Mutex,
 };
 pub mod parser;
@@ -20,7 +20,9 @@ pub mod control;
 pub mod mapper;
 pub mod models;
 pub mod no_reply;
+pub mod nudge;
 pub mod permissions;
+pub mod warm;
 use permissions::PendingPermissions;
 
 /// Appended to the CLI's own system prompt, never replacing it — `--system-prompt`
@@ -43,6 +45,17 @@ const APPEND_SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
 /// reports success for a pattern that matches nothing.
 const ALLOWED_TOOLS: &str = "Bash(dray:*)";
 
+/// The CLI's own schedulers, off in every session: a wake-up or cron job
+/// Dray never shows is work the user cannot see or stop, and their schemas
+/// were ~1.7K tokens on every request.
+const DISALLOWED_TOOLS: &str = "CronCreate,CronDelete,CronList,ScheduleWakeup";
+
+/// A bot schedules through `dray bot routine`, which the reader can see and
+/// stop, so it also loses the cloud scheduler and the skills that drive them
+/// (#972), OpenBot's list.
+const BOT_DISALLOWED_TOOLS: &str =
+    "CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,Skill(schedule),Skill(loop)";
+
 /// Takes a resolved [`Model`] rather than an id: there's no way to build one
 /// outside `models`, so an unknown model can't reach the spawn and this doesn't
 /// re-validate what the caller already checked.
@@ -64,59 +77,19 @@ pub async fn init(
     fork_from: Option<&str>,
     app: &Sink,
 ) -> Result<Session> {
-    let system_prompt = crate::bots::system_prompt(APPEND_SYSTEM_PROMPT, session_id, session_cwd).await;
-    let mut args = vec![
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--model",
-        &model.arg,
-    ];
-
-    // Omitted for models with no effort levels. The CLI accepts and ignores the
-    // flag there, so this is about not recording an effort the session never had.
-    if let Some(effort) = effort {
-        args.extend(["--effort", effort.as_arg()]);
-    }
-
-    args.extend(["--permission-mode", permission_mode.as_arg()]);
-
-    // Fast mode's SDK opt-in, and the reason it has to ride every spawn rather
-    // than being sent once: `flagSettings` is per process, so a resume — or the
-    // respawn an effort change makes — starts a child that has not opted in and
-    // silently drops back to standard speed. Only when on: absent is what the
-    // CLI already means by off, and the flag is a settings layer rather than a
-    // switch, so writing one to say "no" is a layer for nothing.
-    let flag_settings = fast.then(|| control::FlagSettings { fast_mode: true }.as_arg());
-    if let Some(settings) = &flag_settings {
-        args.extend(["--settings", settings]);
-    }
-
-    args.extend(["--append-system-prompt", &system_prompt]);
-
-    // The literal `stdio` is a special case, not a tool name: the flag otherwise
-    // takes an MCP tool, and it is undocumented in `--help`. Without it the CLI
-    // never asks — it auto-denies every call needing approval and reports
-    // `system`/`permission_denied` — which is what made `manual` and `plan` look
-    // broken rather than unasked.
-    args.extend(["--permission-prompt-tool", "stdio"]);
-
-    // Orchestration calls raise no consent card. An additive allow rule, not a
-    // whitelist — everything else still routes through `can_use_tool` exactly
-    // as before. A bot's silent-turn tool rides along: a card for it would ask
-    // the user to approve the bot saying nothing.
+    let system_prompt = system_prompt(session_id, session_cwd).await;
     let bot = crate::bots::bot_at(session_cwd).await.is_some();
-    let allowed = if bot { format!("{ALLOWED_TOOLS},{}", no_reply::TOOL_NAME) } else { ALLOWED_TOOLS.into() };
-    args.extend(["--allowedTools", &allowed]);
+    let launch = Launch { model, effort, permission_mode, fast, bot };
+    let (mut command, suggests) = launch.command().await;
+    command.args(["--append-system-prompt", &system_prompt]);
 
-    let mcp_config = no_reply::mcp_config();
-    if bot {
-        args.extend(["--mcp-config", &mcp_config]);
-    }
+    // A session started on a spare runs under the spare's id, and a fork not
+    // yet spawned names its parent's that way. Not read for a new session,
+    // which has nothing filed yet.
+    let filed_as = match is_new_session {
+        true => None,
+        false => crate::store::get_session_index_item(session_id).await?.and_then(|i| i.claude_id),
+    };
 
     // Three ways in, and the fork is the only one naming two ids: it resumes the
     // parent's conversation but records it under this session's own id. Verified
@@ -125,59 +98,196 @@ pub async fn init(
     // same way it does for a new session, and the CLI writes the fork a complete
     // standalone transcript holding the parent's history.
     if let Some(parent) = fork_from {
-        args.extend([
-            "--resume",
-            parent,
-            "--fork-session",
-            "--session-id",
-            session_id,
-        ]);
+        let parent = filed_as.as_deref().unwrap_or(parent);
+        command.args(["--resume", parent, "--fork-session", "--session-id", session_id]);
     } else if is_new_session {
-        args.extend(["--session-id", session_id]);
+        command.args(["--session-id", session_id]);
     } else {
-        args.extend(["--resume", session_id]);
+        command.args(["--resume", filed_as.as_deref().unwrap_or(session_id)]);
     };
 
     // Only on creation: the CLI resolves the tree relative to its own cwd, so
     // the child must start at the project root even though the session's
     // recorded `cwd` is the worktree it ends up in.
     if let Some(name) = worktree_name {
-        args.extend(["-w", name]);
-    }
-
-    // Resolved rather than spawned by bare name: a bundled `.app` launched from
-    // Finder inherits launchd's `PATH`, which holds no `claude`.
-    let bin = crate::binpath::claude().await;
-    let mut command = Command::new(&bin);
-
-    // Which app the agent's own `dray` calls reach. Set because dev and release
-    // builds listen on different sockets and the CLI's default names the
-    // release one — without this a dev session's agent would file its work into
-    // the release app's sidebar.
-    if let Some(endpoint) = crate::orchestration::child_endpoint() {
-        command.env("DRAY_ENDPOINT", endpoint);
-    }
-    if bot {
-        command.env(no_reply::TERMINAL_TOOLS_ENV, no_reply::TOOL_NAME);
+        command.args(["-w", name]);
     }
 
     let mut child = command
-        .args(args)
         .current_dir(cwd)
         // How the CLI knows which session is calling it, which is what links a
         // spawned session to its parent and what the depth cap reads.
         .env("DRAY_SESSION_ID", session_id)
-        .env("PATH", crate::harness::agent_path(&bin))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .context("couldn't start claude")?;
+    let (stdin, stdout) = take_pipes(&mut child)?;
+    let launched = Launched { model: model.id.clone(), effort, permission_mode, fast, suggests };
+    attach(child, stdin, stdout, session_id, session_cwd, launched, app).await
+}
 
-    let stdin = Arc::new(Mutex::new(child.stdin.take().context("failed to take stdin")?));
+/// The prompt appended to the CLI's own for `session_id`.
+pub(crate) async fn system_prompt(session_id: &str, session_cwd: &str) -> String {
+    crate::bots::system_prompt(APPEND_SYSTEM_PROMPT, session_id, session_cwd, ClaudeCode).await
+}
+
+/// How a child is spawned, short of the session it is for: everything a spare
+/// must already have been started with to stand in for a cold spawn.
+pub(crate) struct Launch<'a> {
+    pub model: &'a Model,
+    pub effort: Option<Effort>,
+    pub permission_mode: ApprovalPolicy,
+    pub fast: bool,
+    pub bot: bool,
+}
+
+impl Launch<'_> {
+    /// The command with every flag and variable that does not name a session,
+    /// and whether it asks for prompt suggestions.
+    pub(crate) async fn command(&self) -> (tokio::process::Command, bool) {
+        let mut args = vec![
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--model",
+            &self.model.arg,
+        ];
+
+        // Omitted for models with no effort levels. The CLI accepts and ignores the
+        // flag there, so this is about not recording an effort the session never had.
+        if let Some(effort) = self.effort {
+            args.extend(["--effort", effort.as_arg()]);
+        }
+
+        args.extend(["--permission-mode", self.permission_mode.as_arg()]);
+
+        // Fast mode's SDK opt-in, and the reason it has to ride every spawn rather
+        // than being sent once: `flagSettings` is per process, so a resume — or the
+        // respawn an effort change makes — starts a child that has not opted in and
+        // silently drops back to standard speed. Only when on: absent is what the
+        // CLI already means by off, and the flag is a settings layer rather than a
+        // switch, so writing one to say "no" is a layer for nothing.
+        let flag_settings = self.fast.then(|| control::FlagSettings::fast(true).as_arg());
+        if let Some(settings) = &flag_settings {
+            args.extend(["--settings", settings]);
+        }
+
+        // The literal `stdio` is a special case, not a tool name: the flag otherwise
+        // takes an MCP tool, and it is undocumented in `--help`. Without it the CLI
+        // never asks — it auto-denies every call needing approval and reports
+        // `system`/`permission_denied` — which is what made `manual` and `plan` look
+        // broken rather than unasked.
+        args.extend(["--permission-prompt-tool", "stdio"]);
+
+        // Orchestration calls raise no consent card. An additive allow rule, not a
+        // whitelist — everything else still routes through `can_use_tool` exactly
+        // as before. A bot's silent-turn tools ride along: a card for one would ask
+        // the user to approve the bot saying nothing.
+        let allowed = if self.bot { format!("{ALLOWED_TOOLS},{}", no_reply::TOOL_NAMES) } else { ALLOWED_TOOLS.into() };
+        args.extend(["--allowedTools", &allowed]);
+
+        let mcp_config = no_reply::mcp_config();
+        if self.bot {
+            args.extend(["--mcp-config", &mcp_config]);
+        }
+
+        args.extend(["--disallowedTools", if self.bot { BOT_DISALLOWED_TOOLS } else { DISALLOWED_TOOLS }]);
+
+        // Resolved rather than spawned by bare name: a bundled `.app` launched from
+        // Finder inherits launchd's `PATH`, which holds no `claude`.
+        let bin = crate::binpath::claude().await;
+        let mut command = crate::binpath::command(&bin);
+        command.args(args);
+
+        // Off means not asked at all: each suggestion is a model call.
+        let suggests = suggestions_wanted(&bin).await;
+        if suggests {
+            command.arg("--prompt-suggestions");
+        }
+
+        // Which app the agent's own `dray` calls reach. Set because dev and release
+        // builds listen on different sockets and the CLI's default names the
+        // release one — without this a dev session's agent would file its work into
+        // the release app's sidebar.
+        if let Some(endpoint) = crate::orchestration::child_endpoint() {
+            command.env("DRAY_ENDPOINT", endpoint);
+        }
+        if self.bot {
+            command.env(no_reply::TERMINAL_TOOLS_ENV, no_reply::TOOL_NAMES);
+            command.env(no_reply::SILENT_TURN_REMINDER_ENV, "0");
+        }
+        command
+            .env("PATH", crate::harness::agent_path(&bin))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        (command, suggests)
+    }
+}
+
+/// Whether a child spawned now should be asked for prompt suggestions: the
+/// switch is on and this `claude` takes the flag.
+pub(crate) async fn suggestions_wanted(bin: &std::path::Path) -> bool {
+    crate::settings::read().await.prompt_suggestions && crate::binpath::claude_suggests(bin).await
+}
+
+/// The sessions whose live child was spawned asking for suggestions.
+static SUGGESTING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether `session_id`'s child asks for suggestions while the switch says
+/// otherwise, or the other way round. Read by `send_msg`, which replaces it at
+/// the next idle send: v2.1.332 acks `set_prompt_suggestions_paused` and keeps
+/// asking, so a child spawned asking asks until it is replaced.
+pub async fn suggestions_stale(session_id: &str) -> bool {
+    let asks = SUGGESTING.lock().unwrap_or_else(|e| e.into_inner()).contains(session_id);
+    asks != suggestions_wanted(&crate::binpath::claude().await).await
+}
+
+/// What a child was started on, recorded on its [`Session`].
+pub(crate) struct Launched {
+    pub model: crate::models::ModelId,
+    pub effort: Option<Effort>,
+    pub permission_mode: ApprovalPolicy,
+    pub fast: bool,
+    pub suggests: bool,
+}
+
+/// Stdin and stdout off a fresh child, with stderr already being drained.
+pub(crate) fn take_pipes(child: &mut tokio::process::Child) -> Result<(ChildStdin, ChildStdout)> {
+    let stdin = child.stdin.take().context("failed to take stdin")?;
     let stdout = child.stdout.take().context("failed to take stdout")?;
     let stderr = child.stderr.take().context("failed to take stderr")?;
+    tokio::spawn(async move {
+        if let Err(error) = read_stderr(ClaudeCode, stderr).await {
+            eprintln!("Failed to read Claude stderr: {error}");
+        }
+    });
+    Ok((stdin, stdout))
+}
 
+/// Makes a running child `session_id`'s: starts reading its stdout as that
+/// session.
+pub(crate) async fn attach(
+    child: tokio::process::Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    session_id: &str,
+    session_cwd: &str,
+    launched: Launched,
+    app: &Sink,
+) -> Result<Session> {
+    let stdin = Arc::new(Mutex::new(stdin));
+    {
+        let mut asking = SUGGESTING.lock().unwrap_or_else(|e| e.into_inner());
+        match launched.suggests {
+            true => asking.insert(session_id.to_string()),
+            false => asking.remove(session_id),
+        };
+    }
 
     let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
     let stdout_status = status.clone();
@@ -186,11 +296,9 @@ pub async fn init(
     let stdout_pending = pending_permissions.clone();
     let stdout_stdin = stdin.clone();
 
-    let seq_start: u64 = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
-    };
+    // Off the log even for a new conversation: one an agent switch starts
+    // (#1414) carries on this session's log, and a new session's has none.
+    let seq_start: u64 = next_seq_by_session_id(session_id).await?;
 
     let seq = Arc::new(AtomicU64::new(seq_start));
     let stdout_seq = seq.clone();
@@ -221,21 +329,16 @@ pub async fn init(
         }
     });
 
-    tokio::spawn(async move {
-        if let Err(error) = read_stderr(ClaudeCode, stderr).await {
-            eprintln!("Failed to read Claude stderr: {error}");
-        }
-    });
-
     Ok(Session {
         id: session_id.to_string(),
         child,
         stdin: crate::session::Transport::Lines(stdin),
         harness: ClaudeCode,
-        model: model.id.clone(),
-        effort,
-        permission_mode,
-        fast,
+        model: launched.model,
+        effort: launched.effort,
+        permission_mode: launched.permission_mode,
+        launch_stance: launched.permission_mode,
+        fast: launched.fast,
         seq,
         status,
         pending_permissions,
@@ -291,6 +394,7 @@ async fn read_stdout(
             continue;
         }
 
+        let mut filed = false;
         let claude_event = match parser::parse_line(&line) {
             Ok(ev) => ev,
             Err(err) => {
@@ -304,9 +408,11 @@ async fn read_stdout(
                 // blocked on. Refused by its id alone, the same answer an
                 // unmodelled subtype gets below, or the turn hangs.
                 if let Some(request_id) = permissions::unparsed_request_id(&line) {
-                    record_failure(ClaudeCode, session_id, "unsupported_request", &why, &line).await;
-                    let denial = permissions::auto_deny_response(
+                    let subtype = permissions::request_subtype(&line);
+                    record_unsupported_request(ClaudeCode, session_id, &subtype, &why, &line).await;
+                    let denial = permissions::refusal(
                         &request_id,
+                        &subtype,
                         "This client could not read that request.",
                     );
                     if let Err(err) = crate::session::write_line(&stdin, &denial).await {
@@ -316,7 +422,15 @@ async fn read_stdout(
                 }
 
                 record_failure(ClaudeCode, session_id, "parse", &why, &line).await;
-                continue;
+
+                // A `result` closes the turn whatever else it says. Dropped,
+                // the session sat `in_progress` with the CLI idle until Stop.
+                if parser::is_unparsed_result(&line) {
+                    filed = true;
+                    ClaudeCodeEvent::Result(parser::ResultEvent::Unrecognized)
+                } else {
+                    continue;
+                }
             }
         };
 
@@ -325,7 +439,13 @@ async fn read_stdout(
             request: parser::ControlRequest::McpMessage { message },
         } = &claude_event
         {
-            let reply = no_reply::response(request_id, message);
+            let reply = match no_reply::reaction_asked(message) {
+                Some(said) => {
+                    let reacted = react(&ingest, &seq, &said, app).await;
+                    no_reply::react_response(request_id, message, reacted)
+                }
+                None => no_reply::response(request_id, message),
+            };
             if let Err(err) = crate::session::write_line(&stdin, &reply).await {
                 eprintln!("[claude mcp reply err] {err}");
             }
@@ -341,16 +461,36 @@ async fn read_stdout(
             request: parser::ControlRequest::Unsupported,
         } = &claude_event
         {
-            record_failure(ClaudeCode, session_id, "unsupported_request", "unanswerable", &line).await;
+            let subtype = permissions::request_subtype(&line);
+            record_unsupported_request(ClaudeCode, session_id, &subtype, "unanswerable", &line).await;
 
-            let denial = permissions::auto_deny_response(
+            let denial = permissions::refusal(
                 request_id,
+                &subtype,
                 "This client cannot answer that request.",
             );
             if let Err(err) = crate::session::write_line(&stdin, &denial).await {
                 eprintln!("[claude auto-deny err] {err}");
             }
             continue;
+        }
+
+        // An elicitation with no card — a form with fields, a sign-in link —
+        // is declined in its own shape, and filed so we learn who asks. One
+        // with a card goes on to the mapper.
+        if let ClaudeCodeEvent::ControlRequest {
+            request_id,
+            request: parser::ControlRequest::Elicitation(elicitation),
+        } = &claude_event
+        {
+            if let Some(why) = permissions::elicitation_unanswerable(elicitation) {
+                record_unsupported_request(ClaudeCode, session_id, "elicitation", &why, &line).await;
+                let decline = permissions::refusal(request_id, "elicitation", "");
+                if let Err(err) = crate::session::write_line(&stdin, &decline).await {
+                    eprintln!("[claude elicitation decline err] {err}");
+                }
+                continue;
+            }
         }
 
         // Parsed, but only by a catch-all — the line is a subtype this build
@@ -362,12 +502,33 @@ async fn read_stdout(
             ClaudeCodeEvent::Unrecognized => Some("unmodeled line type"),
             _ => None,
         };
-        if let Some(detail) = unmodeled {
+        if let (Some(detail), false) = (unmodeled, filed) {
             record_failure(ClaudeCode, session_id, "unknown_subtype", detail, &line).await;
         }
 
+        if let ClaudeCodeEvent::PromptSuggestion { suggestion } = &claude_event {
+            // A prompt sent while it was on its way already opened the next
+            // turn, and this guess was about the one before it.
+            if !status.lock().await.turn_in_flight()
+                && !suggestion.trim().is_empty()
+                && crate::settings::read().await.prompt_suggestions
+            {
+                crate::session::publish_suggestion(session_id, suggestion.trim(), app);
+            }
+            continue;
+        }
+
+        if is_notice_only_result(&claude_event) && status.lock().await.prompt_waiting() {
+            continue;
+        }
+
         let agent_event = match mapper.map(claude_event) {
-            Ok(Some(ev)) => ev,
+            // Ours, not the wire's: a claimed spare's lines carry the id it was
+            // spawned under, and the mapper only ever sees this one session.
+            Ok(Some(mut ev)) => {
+                ev.session_id = session_id.to_string();
+                ev
+            }
             Ok(None) => continue,
             Err(err) => {
                 record_failure(ClaudeCode, session_id, "map", &err.to_string(), &line).await;
@@ -397,9 +558,93 @@ async fn read_stdout(
     Ok(())
 }
 
+/// A model-less task notification turn's `result`, which closes a turn only
+/// where no prompt is waiting.
+///
+/// A resume files a stranded task's notice ahead of the reader's prompt, and
+/// that `result` ended the reader's turn early, so `/compact` read as done for
+/// the whole compaction (#330, v2.1.282). But a notice queued transcript-only
+/// after a subagent already handed back runs the same model-less turn with no
+/// prompt behind it, and its `init` opens a turn only this `result` can close.
+/// Dropped there too, the session sat `in_progress` until Stop (#1227, v2.1.327).
+fn is_notice_only_result(event: &ClaudeCodeEvent) -> bool {
+    matches!(event, ClaudeCodeEvent::Result(r) if r.is_notice_only())
+}
+
+/// Puts the bot's `react` call on the user's newest message, through the same
+/// counter and log as the turn it closes. Answers the emoji used, or why not.
+async fn react(ingest: &crate::session::Ingest<'_>, seq: &AtomicU64, said: &str, app: &Sink) -> Result<&'static str, String> {
+    let payload = crate::bots::react::reaction(ingest.session_id, ingest.session_cwd, said)
+        .await
+        .map_err(|e| e.to_string())?;
+    let n = seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let event = crate::events::AgentEvent::mint(ingest.session_id.to_string(), ClaudeCode, n, None, None, payload);
+    crate::session::ingest(ingest, event, app).await;
+    Ok(crate::bots::react::emoji(said).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::APPEND_SYSTEM_PROMPT;
+    use super::{is_notice_only_result, APPEND_SYSTEM_PROMPT};
+    use crate::harness::claude_code::{mapper::Mapper, parser};
+    use crate::session::StatusTracker;
+    use crate::store::SessionStatus;
+
+    const STRANDED: &str = include_str!("fixtures/stranded_task_resume.jsonl");
+
+    /// Each line through what `read_stdout` does to it — the notice-only skip,
+    /// the mapper, the tracker — answering the status after every line.
+    fn replay<'a>(tracker: &mut StatusTracker, lines: impl IntoIterator<Item = &'a str>) -> Vec<SessionStatus> {
+        let mut mapper = Mapper::default();
+        lines
+            .into_iter()
+            .map(|line| {
+                let event = parser::parse_line(line).unwrap();
+                if !(is_notice_only_result(&event) && tracker.prompt_waiting()) {
+                    if let Ok(Some(event)) = mapper.map(event) {
+                        tracker.on_event(&event.payload);
+                    }
+                }
+                tracker.status()
+            })
+            .collect()
+    }
+
+    /// `/compact` sent to a resumed session whose last child left a background
+    /// task behind: the stranded notice's model-less turn must not close the
+    /// prompt's, or the compaction runs behind a turn that already reads done.
+    #[test]
+    fn a_stranded_task_notice_does_not_end_the_prompt_turn() {
+        let mut tracker = StatusTracker::default();
+        tracker.on_send();
+        let lines: Vec<&str> = STRANDED.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert!(is_notice_only_result(&parser::parse_line(lines[2]).unwrap()));
+
+        let statuses = replay(&mut tracker, lines);
+
+        assert_eq!(statuses[2], SessionStatus::InProgress, "the notice's result closed the prompt's turn");
+        assert_eq!(statuses.last(), Some(&SessionStatus::Completed));
+    }
+
+    /// A notice-only turn with no prompt behind it, captured live from v2.1.327:
+    /// a resume with nothing sent, whose stranded task's notice opens a turn
+    /// with `init` and ends it with a model-less `result`. A notice queued
+    /// transcript-only after a subagent's handback runs the same turn. Nothing
+    /// waits on a prompt here, so that `result` is the only close it gets.
+    #[test]
+    fn a_notice_only_turn_with_no_prompt_waiting_closes() {
+        let mut tracker = StatusTracker::default();
+        let statuses = replay(
+            &mut tracker,
+            include_str!("fixtures/notice_only_turn.jsonl").lines().filter(|l| !l.trim().is_empty()),
+        );
+
+        assert_eq!(
+            statuses,
+            vec![SessionStatus::Idle, SessionStatus::InProgress, SessionStatus::Completed]
+        );
+        assert!(!tracker.turn_in_flight());
+    }
 
     /// Same undefined word Codex read as a git parent. Claude has not been seen
     /// to get it wrong, which is not the same as the prompt saying what it means.

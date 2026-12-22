@@ -13,7 +13,7 @@
 //! app-server behind a Node process.
 
 use crate::events::{AgentEventPayload, ApprovalPolicy};
-use crate::harness::{read_stderr, record_failure, Harness::Codex};
+use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Codex};
 use crate::models::{Effort, Model};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
@@ -26,11 +26,12 @@ use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::{ChildStdout, Command},
+    process::{Child, ChildStdout},
     sync::Mutex,
 };
 
 pub mod commands;
+pub mod warm;
 pub mod mapper;
 pub mod models;
 pub mod parser;
@@ -52,7 +53,7 @@ const CLIENT_NAME: &str = "dray";
 /// the second *replaces* the built-in prompt, tool docs and all. Sent on
 /// resume as well as start — the rollout does not carry it. Verified live:
 /// a codeword placed here comes back when asked for.
-const DEVELOPER_INSTRUCTIONS: &str = include_str!("developer_instructions.md");
+pub(super) const DEVELOPER_INSTRUCTIONS: &str = include_str!("developer_instructions.md");
 
 /// The conversation every write is addressed to, and what each write restates.
 ///
@@ -126,7 +127,7 @@ pub struct TurnSettings {
     /// with no override still could not write), so it is kept and resent.
     sandbox_policy: Option<Value>,
     /// Dray's rules, with a bot's own block where the session is a bot's.
-    developer_instructions: String,
+    pub(super) developer_instructions: String,
 }
 
 /// Codex's id for the faster tier, as `model/list` names it in `serviceTiers`.
@@ -165,7 +166,7 @@ fn sandbox_policy(sandbox: &str) -> Value {
 pub(super) const FAST_SPEED: &str = "fast";
 
 impl TurnSettings {
-    fn new(
+    pub(super) fn new(
         model: &Model,
         effort: Option<Effort>,
         permission_mode: ApprovalPolicy,
@@ -237,6 +238,8 @@ impl TurnSettings {
     }
 }
 
+/// Spawns a session's `codex app-server` and opens its thread: a new one, a
+/// fork's or a resume.
 pub async fn init(
     session_id: &str,
     model: &Model,
@@ -255,15 +258,80 @@ pub async fn init(
     // refusal that owes the caller no process.
     let mut settings = TurnSettings::new(model, effort, permission_mode, fast);
     settings.developer_instructions =
-        crate::bots::system_prompt(DEVELOPER_INSTRUCTIONS, session_id, session_cwd).await;
-    let seq_start = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
+        crate::bots::system_prompt(DEVELOPER_INSTRUCTIONS, session_id, session_cwd, crate::session::Harness::Codex).await;
+    // Off the log even for a new conversation: one an agent switch starts
+    // (#1414) carries on this session's log, and a new session's has none.
+    let seq_start = next_seq_by_session_id(session_id).await?;
+
+    let mut spawned = spawn(cwd, session_cwd, session_id, Some(app), seq_start).await?;
+
+    let opened = open_thread(
+        &spawned.client,
+        session_id,
+        &settings,
+        session_cwd,
+        is_new_session,
+        fork_from,
+    )
+    .await;
+    let (thread_id, opened) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            // Everything above is post-spawn, so the child is running and about
+            // to be dropped with nobody left to talk to it. Killed rather than
+            // dropped: a `Child` is not reaped on drop, so every failed start
+            // would leave an app-server alive for the life of the app — and a
+            // handshake that timed out is exactly the child least likely to
+            // notice its stdin has gone.
+            let _ = spawned.child.kill().await;
+            return Err(error);
+        }
     };
 
+    let launched = Launched { model: model.id.clone(), effort, permission_mode, fast };
+    Ok(spawned.into_session(session_id, app, thread_id, &opened, settings, launched))
+}
+
+/// A running app-server whose reader waits to be told which session it reads
+/// for. That is known at the spawn on a cold start, and only at
+/// [`warm::start`] on a spare.
+pub(super) struct Spawned {
+    pub child: Child,
+    pub client: RpcClient,
+    ready: tokio::sync::oneshot::Sender<Ready>,
+    seq: Arc<AtomicU64>,
+    status: Arc<Mutex<StatusTracker>>,
+    queued: QueuedMessages,
+    pending: PendingPermissions,
+}
+
+/// What the reader is handed once the thread exists.
+struct Ready {
+    thread: Thread,
+    session_id: String,
+    app: Sink,
+}
+
+/// What a session was started on, for the [`Session`] it becomes.
+pub(super) struct Launched {
+    pub model: crate::models::ModelId,
+    pub effort: Option<Effort>,
+    pub permission_mode: ApprovalPolicy,
+    pub fast: bool,
+}
+
+/// Spawns `codex app-server` in `cwd` with `DRAY_SESSION_ID` set to
+/// `session_id`, and starts its reader. `app` is `None` for a spare, which
+/// has no session to draw into yet.
+pub(super) async fn spawn(
+    cwd: &str,
+    session_cwd: &str,
+    session_id: &str,
+    app: Option<&Sink>,
+    seq_start: u64,
+) -> Result<Spawned> {
     let bin = crate::binpath::codex().await;
-    let mut command = Command::new(&bin);
+    let mut command = crate::binpath::command(&bin);
 
     if let Some(endpoint) = crate::orchestration::child_endpoint() {
         command.env("DRAY_ENDPOINT", endpoint);
@@ -298,7 +366,7 @@ pub async fn init(
         session_id: session_id.to_string(),
         session_cwd: session_cwd.to_string(),
         pending: pending.clone(),
-        app: app.clone(),
+        app: app.cloned(),
     };
 
     let seq = Arc::new(AtomicU64::new(seq_start));
@@ -324,57 +392,57 @@ pub async fn init(
         }
     });
 
-    let (thread_id, opened) = match open_thread(
-        &client,
-        session_id,
-        &settings,
-        session_cwd,
-        is_new_session,
-        fork_from,
-    )
-    .await
-    {
-        Ok(opened) => opened,
-        Err(error) => {
-            // Everything above is post-spawn, so the child is running and about
-            // to be dropped with nobody left to talk to it. Killed rather than
-            // dropped: a `Child` is not reaped on drop, so every failed start
-            // would leave an app-server alive for the life of the app — and a
-            // handshake that timed out is exactly the child least likely to
-            // notice its stdin has gone.
-            let _ = child.kill().await;
-            return Err(error);
+    Ok(Spawned { child, client, ready: ready_tx, seq, status, queued, pending })
+}
+
+impl Spawned {
+    /// Sets where the session's log goes on from, for a spare spawned before
+    /// it had one.
+    pub fn resume_seq_at(&self, seq: u64) {
+        self.seq.store(seq, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Hands the open thread to the reader as `session_id`'s and answers the
+    /// session. `opened` is the server's answer to opening the thread.
+    pub fn into_session(
+        self,
+        session_id: &str,
+        app: &Sink,
+        thread_id: String,
+        opened: &Value,
+        mut settings: TurnSettings,
+        launched: Launched,
+    ) -> Session {
+        settings.opened_policy = opened.get("sandbox").cloned();
+        let thread = Thread {
+            client: self.client,
+            id: thread_id,
+            settings: Arc::new(std::sync::Mutex::new(settings)),
+            turn_id: Arc::new(Mutex::new(None)),
+        };
+
+        // The reader can start ingesting now: the thread exists, so every event
+        // from here belongs to a session the frontend can draw. It gets a clone
+        // rather than a copy of the id, so the turn it sees open is the turn Stop
+        // interrupts.
+        let _ = self.ready.send(Ready { thread: thread.clone(), session_id: session_id.to_string(), app: app.clone() });
+
+        Session {
+            id: session_id.to_string(),
+            child: self.child,
+            stdin: Transport::Rpc(thread),
+            harness: Codex,
+            model: launched.model,
+            effort: launched.effort,
+            permission_mode: launched.permission_mode,
+            launch_stance: launched.permission_mode,
+            fast: launched.fast,
+            seq: self.seq,
+            status: self.status,
+            pending_permissions: self.pending,
+            queued: self.queued,
         }
-    };
-
-    settings.opened_policy = opened.get("sandbox").cloned();
-    let thread = Thread {
-        client,
-        id: thread_id,
-        settings: Arc::new(std::sync::Mutex::new(settings)),
-        turn_id: Arc::new(Mutex::new(None)),
-    };
-
-    // The reader can start ingesting now: the thread exists, so every event
-    // from here belongs to a session the frontend can draw. It gets a clone
-    // rather than a copy of the id, so the turn it sees open is the turn Stop
-    // interrupts.
-    let _ = ready_tx.send(thread.clone());
-
-    Ok(Session {
-        id: session_id.to_string(),
-        child,
-        stdin: Transport::Rpc(thread),
-        harness: Codex,
-        model: model.id.clone(),
-        effort,
-        permission_mode,
-        fast,
-        seq,
-        status,
-        pending_permissions: pending,
-        queued,
-    })
+    }
 }
 
 /// Handshakes and opens the thread this session will run on, answering its id
@@ -426,7 +494,7 @@ async fn open_thread(
 
 /// `initialize`, then the `initialized` notification. Every other method on the
 /// connection is rejected with "Not initialized" until both have been sent.
-async fn handshake(client: &RpcClient) -> Result<()> {
+pub(super) async fn handshake(client: &RpcClient) -> Result<()> {
     let params = json!({
         "clientInfo": {
             "name": CLIENT_NAME,
@@ -441,7 +509,7 @@ async fn handshake(client: &RpcClient) -> Result<()> {
 }
 
 /// Opens a fresh thread.
-async fn start_thread(
+pub(super) async fn start_thread(
     client: &RpcClient,
     settings: &TurnSettings,
     cwd: &str,
@@ -555,17 +623,20 @@ fn turn_id_after(event: &parser::CodexEvent, thread_id: &str) -> Option<Option<S
 /// The handles the read loop needs that are not per-event state.
 struct ReaderHandles {
     client: RpcClient,
+    /// A spare's placeholder until [`Ready`] names the session.
     session_id: String,
     session_cwd: String,
     /// Shared with the session, which is what answers the cards this raises.
     pending: PendingPermissions,
-    app: Sink,
+    /// `None` while a spare waits: nothing is drawn, and a child that dies
+    /// then has no session to settle.
+    app: Option<Sink>,
 }
 
 async fn read_stdout(
     stdout: ChildStdout,
-    handles: ReaderHandles,
-    ready: tokio::sync::oneshot::Receiver<Thread>,
+    mut handles: ReaderHandles,
+    ready: tokio::sync::oneshot::Receiver<Ready>,
     status: Arc<Mutex<StatusTracker>>,
     queued: QueuedMessages,
     seq: Arc<AtomicU64>,
@@ -598,7 +669,10 @@ async fn read_stdout(
         if transport.is_none() {
             if let Some(rx) = &mut ready {
                 match rx.try_recv() {
-                    Ok(thread) => {
+                    Ok(Ready { thread, session_id, app }) => {
+                        mapper = mapper::Mapper::new(session_id.clone(), seq.clone());
+                        handles.session_id = session_id;
+                        handles.app = Some(app);
                         transport = Some(Transport::Rpc(thread));
                         ready = None;
                     }
@@ -619,48 +693,7 @@ async fn read_stdout(
             // silence is not neutral: it stalls the session until Codex's own
             // deadline, exactly as an unanswered `can_use_tool` does.
             Incoming::Request { id, method, params } => {
-                let kind = match method.as_str() {
-                    "item/commandExecution/requestApproval" => Some(ApprovalKind::COMMAND),
-                    "item/fileChange/requestApproval" => Some(ApprovalKind::FILE_CHANGE),
-                    _ => None,
-                };
-
-                match kind {
-                    Some(kind) => {
-                        // The card is the answer, and the reply goes out when
-                        // the user presses a button — so nothing is written
-                        // here. An entry left in the map with no card raised is
-                        // the one way this hangs, which is why a request that
-                        // cannot be read is declined below rather than dropped.
-                        if let Err(err) =
-                            raise_permission(&handles, &mut mapper, id, kind, params).await
-                        {
-                            record_failure(Codex,
-                                &handles.session_id,
-                                "unsupported_request",
-                                &err.to_string(),
-                                &line,
-                            )
-                            .await;
-                            let _ = handles.client.respond(id, json!({"decision": "decline"}));
-                        }
-                    }
-                    None => {
-                        record_failure(Codex, &handles.session_id, "unsupported_request", &method, &line)
-                            .await;
-
-                        // Not an approval, so there is nothing to put to the
-                        // user and nothing honest to answer. A protocol error
-                        // leaves the server to decide what to do about a
-                        // request this build cannot serve, which is better than
-                        // a made-up success.
-                        let _ = handles.client.respond_err(
-                            id,
-                            -32601,
-                            "This client cannot answer that request yet.",
-                        );
-                    }
-                }
+                answer_request(&handles, &mut mapper, id, &method, params, &line).await;
                 continue;
             }
 
@@ -697,7 +730,7 @@ async fn read_stdout(
         // Built once the thread exists, then reused: it holds a clone of the
         // client and the thread id, and rebuilding it per line would clone both
         // for every delta.
-        let Some(transport) = transport.as_ref() else {
+        let (Some(transport), Some(app)) = (transport.as_ref(), handles.app.as_ref()) else {
             continue;
         };
 
@@ -723,7 +756,7 @@ async fn read_stdout(
         };
 
         for agent_event in mapper.map(event) {
-            crate::session::ingest(&ingest, agent_event, &handles.app).await;
+            crate::session::ingest(&ingest, agent_event, app).await;
         }
     }
 
@@ -735,16 +768,18 @@ async fn read_stdout(
         // A Stop pressed now names nothing.
         *thread.turn_id.lock().await = None;
     }
-    crate::session::settle_dead_child(
-        &handles.session_id,
-        Codex,
-        &seq,
-        &status,
-        &queued,
-        "Codex stopped before the turn finished",
-        &handles.app,
-    )
-    .await;
+    if let Some(app) = &handles.app {
+        crate::session::settle_dead_child(
+            &handles.session_id,
+            Codex,
+            &seq,
+            &status,
+            &queued,
+            "Codex stopped before the turn finished",
+            app,
+        )
+        .await;
+    }
 
     Ok(())
 }
@@ -839,6 +874,13 @@ pub async fn start_turn(thread: &Thread, input: Value) -> Result<()> {
     Ok(())
 }
 
+/// Compacts the thread. Codex opens a turn for it (`turn/started`, a
+/// `contextCompaction` item, `turn/completed`), so it closes like any other.
+pub async fn compact(thread: &Thread) -> Result<()> {
+    thread.client.request("thread/compact/start", json!({"threadId": thread.id})).await?;
+    Ok(())
+}
+
 /// `turn/start`'s params: the prompt, and every setting restated, since each
 /// is an override that also sticks to the turns after it. That stickiness is
 /// what lets a control change ride the next turn instead of a respawn.
@@ -896,6 +938,108 @@ pub async fn interrupt_turn(thread: &Thread) -> Result<()> {
 /// from [`Session::respond_permission`](crate::session::Session::respond_permission)
 /// when the user picks, and until then Codex is blocked — the same bargain
 /// `can_use_tool` makes.
+/// Answers one server request: an approval becomes a card, anything else is
+/// refused so the turn moves on.
+///
+/// The card is the answer, and the reply goes out when the user presses a
+/// button — so nothing is written here for one. An entry left in the map with
+/// no card raised is the one way this hangs, which is why a request that cannot
+/// be read is declined rather than dropped.
+///
+/// Of the ten requests app-server can send (0.174), only these three reach a
+/// client set up as Dray is. The rest wait on something Dray never does:
+/// `item/tool/requestUserInput` on Plan mode, `item/permissions/requestApproval`
+/// on an unreleased feature, `item/tool/call` on `dynamicTools`,
+/// `account/chatgptAuthTokens/refresh` on externally managed sign-in,
+/// `attestation/generate` on a capability, and `applyPatchApproval` and
+/// `execCommandApproval` on the retired v1 API.
+async fn answer_request(
+    handles: &ReaderHandles,
+    mapper: &mut mapper::Mapper,
+    id: i64,
+    method: &str,
+    params: Value,
+    line: &str,
+) {
+    let kind = match method {
+        "item/commandExecution/requestApproval" => ApprovalKind::COMMAND,
+        "item/fileChange/requestApproval" => ApprovalKind::FILE_CHANGE,
+        "mcpServer/elicitation/request" => {
+            // Any error answer is read as a decline, so before this every MCP
+            // tool call needing approval failed as "user rejected".
+            let raised = match permissions::McpToolApproval::read(&params) {
+                Some(approval) => raise_mcp_approval(handles, mapper, id, &approval)
+                    .await
+                    .map_err(|err| err.to_string()),
+                None => {
+                    let mode = params.get("mode").and_then(Value::as_str).unwrap_or_default();
+                    Err(format!("no card for elicitation mode {mode}"))
+                }
+            };
+            if let Err(why) = raised {
+                record_unsupported_request(Codex, &handles.session_id, method, &why, line).await;
+                let _ = handles.client.respond(id, permissions::elicitation_decline());
+            }
+            return;
+        }
+        _ => {
+            record_unsupported_request(Codex, &handles.session_id, method, "", line).await;
+
+            // Nothing to put to the user and nothing honest to answer. A
+            // protocol error leaves the server to decide what to do about a
+            // request this build cannot serve, which beats a made-up success.
+            let _ = handles
+                .client
+                .respond_err(id, -32601, "This client cannot answer that request yet.");
+            return;
+        }
+    };
+
+    if let Err(err) = raise_permission(handles, mapper, id, kind, params).await {
+        record_unsupported_request(Codex, &handles.session_id, method, &err.to_string(), line).await;
+        let _ = handles.client.respond(id, json!({"decision": "decline"}));
+    }
+}
+
+/// Draws the card for an MCP tool call Codex wants approved.
+async fn raise_mcp_approval(
+    handles: &ReaderHandles,
+    mapper: &mut mapper::Mapper,
+    rpc_id: i64,
+    approval: &permissions::McpToolApproval,
+) -> Result<()> {
+    let app = handles.app.as_ref().context("no session to ask for yet")?;
+    let request_id = rpc_request_id();
+    let (pending, options) = permissions::pending_for_mcp(approval, rpc_id, &request_id);
+
+    handles
+        .pending
+        .lock()
+        .expect("pending permissions mutex poisoned")
+        .insert(request_id.clone(), pending);
+
+    let event = mapper.synthesize(AgentEventPayload::PermissionRequested {
+        request_id: request_id.clone(),
+        // The request names no tool call, so the card stands for itself.
+        tool_use_id: request_id,
+        tool_name: approval.tool.clone(),
+        display_name: Some(format!("{} · {}", approval.server, approval.tool)),
+        title: Some(format!("{} · {}", approval.server, approval.tool)),
+        description: Some(approval.message.clone()).filter(|m| !m.is_empty()),
+        input: approval.arguments.clone(),
+        blocked_path: None,
+        decision_reason: None,
+        decision_reason_type: None,
+        agent_id: None,
+        options,
+    });
+
+    // Emitted, never logged, as every card is.
+    app.emit("agent_event", &event)?;
+
+    Ok(())
+}
+
 async fn raise_permission(
     handles: &ReaderHandles,
     mapper: &mut mapper::Mapper,
@@ -903,6 +1047,7 @@ async fn raise_permission(
     kind: ApprovalKind,
     params: Value,
 ) -> Result<()> {
+    let app = handles.app.as_ref().context("no session to ask for yet")?;
     let request: parser::ApprovalRequest = serde_json::from_value(params)?;
     let (pending, options) = permissions::pending_for(&request, kind, rpc_id);
 
@@ -945,7 +1090,7 @@ async fn raise_permission(
     // Emitted, never logged — the request can only be answered by the child
     // that asked, and no child survives a restart, so a persisted card would
     // come back with buttons that cannot work.
-    handles.app.emit("agent_event", &event)?;
+    app.emit("agent_event", &event)?;
 
     Ok(())
 }
@@ -1212,9 +1357,9 @@ mod tests {
             .find(|o| o.behavior == crate::events::PermissionBehavior::Deny)
             .expect("a card with no refusal cannot be answered honestly");
 
-        // What the button sends, in the envelope `respond` puts around it.
+        // What the button sends: the whole result, as `respond` writes it.
         let decision = pending.options[&deny.id].decision.clone().unwrap();
-        assert_eq!(json!({"decision": decision}), json!({"decision": "cancel"}));
+        assert_eq!(decision, json!({"decision": "cancel"}));
 
         // And the allow carries the server's own word back, not ours.
         let allow = options
@@ -1223,8 +1368,80 @@ mod tests {
             .unwrap();
         assert_eq!(
             pending.options[&allow.id].decision.as_ref().unwrap(),
-            &json!("accept")
+            &json!({"decision": "accept"})
         );
+    }
+
+    /// The real MCP tool approval off 0.174, built into a card and answered.
+    ///
+    /// An unannotated tool under the Auto stance, default config: what every
+    /// reader with an MCP server meets. The capture answered "for this
+    /// session", and Codex ran the tool on it, so that button's result has to
+    /// be the one the capture sent.
+    #[test]
+    fn the_captured_mcp_approval_becomes_a_card_and_an_answer() {
+        let (request, sent) = captured_elicitation();
+        let approval = permissions::McpToolApproval::read(&request).expect("a tool approval");
+        assert_eq!(approval.server, "echo");
+        assert_eq!(approval.tool, "echo");
+        assert_eq!(approval.message, "Allow the echo MCP server to run tool \"echo\"?");
+        assert_eq!(approval.arguments, json!({"message": "hello"}));
+
+        let (pending, options) = permissions::pending_for_mcp(&approval, 0, "req");
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Allow once", "Allow for this session", "Always allow echo", "Deny"]);
+
+        let session = &options[1];
+        assert_eq!(pending.options[&session.id].decision.as_ref(), Some(&sent));
+
+        let deny = &options[3];
+        assert_eq!(
+            pending.options[&deny.id].decision.as_ref().unwrap()["action"],
+            "decline"
+        );
+
+        // The tool ran, which is what says the answer's shape was right.
+        let ran = MCP_TOOL_APPROVAL.lines().any(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let message: Value = serde_json::from_str(record["line"].as_str().unwrap()).unwrap();
+            let item = &message["params"]["item"];
+            message["method"] == "item/completed"
+                && item["type"] == "mcpToolCall"
+                && item["status"] == "completed"
+        });
+        assert!(ran, "the capture's tool call never completed");
+    }
+
+    /// An MCP server's own form, a sign-in link or a verification is not a tool
+    /// approval, and gets no card.
+    #[test]
+    fn only_a_tool_approval_elicitation_draws_a_card() {
+        let (mut request, _) = captured_elicitation();
+        request["_meta"]["codex_approval_kind"] = json!("browser_auth");
+        assert!(permissions::McpToolApproval::read(&request).is_none());
+
+        let url = json!({"mode": "url", "message": "Sign in", "url": "https://example.com", "elicitationId": "e"});
+        assert!(permissions::McpToolApproval::read(&url).is_none());
+
+        let form = json!({"mode": "form", "_meta": null, "message": "Pick one", "requestedSchema": {}});
+        assert!(permissions::McpToolApproval::read(&form).is_none());
+    }
+
+    /// The elicitation request in the MCP capture, and the result Dray's side
+    /// of it sent back.
+    fn captured_elicitation() -> (Value, Value) {
+        let mut request = None;
+        let mut sent = None;
+        for line in MCP_TOOL_APPROVAL.lines().filter(|l| !l.trim().is_empty()) {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let message: Value = serde_json::from_str(record["line"].as_str().unwrap()).unwrap();
+            if message["method"] == "mcpServer/elicitation/request" {
+                request = Some(message["params"].clone());
+            } else if record["dir"] == "out" && message.get("result").is_some() && message["id"] == 0 {
+                sent = Some(message["result"].clone());
+            }
+        }
+        (request.expect("the capture holds the request"), sent.expect("and its answer"))
     }
 
     /// Pulls the one real `requestApproval` out of the capture. A request is not
@@ -1713,14 +1930,53 @@ mod tests {
     const COMMAND_APPROVAL: &str = include_str!("fixtures/command_approval.jsonl");
     const TOOL_KINDS: &str = include_str!("fixtures/tool_kinds.jsonl");
     const PLAN_UPDATED: &str = include_str!("fixtures/plan_updated.jsonl");
+    const SUBAGENT_SLEEP: &str = include_str!("fixtures/subagent_sleep.jsonl");
+    const MCP_TOOL_APPROVAL: &str = include_str!("fixtures/mcp_tool_approval.jsonl");
 
     const FIXTURES: &[(&str, &str)] = &[
+        ("mcp_tool_approval", MCP_TOOL_APPROVAL),
         ("simple_turn", SIMPLE_TURN),
         ("multi_call_turn", MULTI_CALL_TURN),
         ("command_approval", COMMAND_APPROVAL),
         ("tool_kinds", TOOL_KINDS),
         ("plan_updated", PLAN_UPDATED),
+        ("subagent_sleep", SUBAGENT_SLEEP),
     ];
+
+    /// 0.172: the spawn names the child's model and effort, and `clock.sleep`
+    /// has an item of its own. Both drew nothing before.
+    #[test]
+    fn a_spawn_names_its_model_and_a_sleep_draws() {
+        let (events, _) = replay(SUBAGENT_SLEEP);
+        let started = |want: &str| {
+            events
+                .iter()
+                .find_map(|e| match &e.payload {
+                    crate::events::AgentEventPayload::ToolCallStarted {
+                        name, input, title, ..
+                    } if name == want => Some((input.clone(), title.clone())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{want} drew no row"))
+        };
+
+        let (spawn, _) = started("spawn_agent");
+        assert_eq!(spawn["model"], "gpt-6-luna");
+        assert_eq!(spawn["effort"], "low");
+
+        let (_, title) = started("sleep");
+        assert_eq!(title.as_deref(), Some("2s"));
+
+        // One close for the main thread; the child's own is dropped.
+        let closes = events
+            .iter()
+            .filter(|e| {
+                e.subagent.is_none()
+                    && matches!(e.payload, crate::events::AgentEventPayload::TurnCompleted { .. })
+            })
+            .count();
+        assert_eq!(closes, 1);
+    }
 
     /// Drives a real `codex app-server` through this module's own client.
     ///
@@ -1741,7 +1997,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs codex installed and logged in"]
     async fn handshake_against_a_live_server() {
-        let mut child = Command::new(crate::binpath::codex().await)
+        let mut child = crate::binpath::command(&crate::binpath::codex().await)
             .arg("app-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

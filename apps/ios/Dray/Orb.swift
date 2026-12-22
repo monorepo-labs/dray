@@ -14,6 +14,8 @@ enum Activity {
     case reconnecting
     /// Reading something in: a transcript, a list. No desktop twin; searching is the nearest.
     case loading
+    /// A turn held until the usage limit resets (`AutoContinueNotice`).
+    case waiting
 }
 
 extension Orb {
@@ -25,6 +27,7 @@ extension Orb {
         case .background: self.init(state: .background, variant: .spiral, size: size, label: label)
         case .reconnecting: self.init(state: .searching, variant: .lighthouse, size: size, speed: 3, label: label)
         case .loading: self.init(state: .searching, size: size, label: label)
+        case .waiting: self.init(state: .waiting, size: size, label: label)
         }
     }
 }

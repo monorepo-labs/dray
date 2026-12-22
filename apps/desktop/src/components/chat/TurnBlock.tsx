@@ -3,11 +3,12 @@ import { ChevronRight } from "lucide-react";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
 import EventRow from "@/components/chat/EventRow";
+import { Replyable } from "@/components/chat/Replies";
 import MediaRow from "@/components/chat/MediaRow";
 import SubagentRow from "@/components/chat/SubagentRow";
 import ToolGroupRow from "@/components/chat/ToolGroupRow";
 import UserMessage from "@/components/chat/UserMessage";
-import { drawsSameTurn, GROUP_MIN, isQueuedPrompt, isToolGroup, rendersRow, segmentMedia, segmentWork, type SubagentRun, type Turn, type TurnSegment, type WorkItem } from "@/lib/transcript";
+import { drawsSameItem, drawsSameTurn, GROUP_MIN, isQueuedPrompt, isToolGroup, rendersRow, segmentMedia, segmentWork, type RowMaps, type SubagentRun, type Turn, type TurnSegment, type WorkItem } from "@/lib/transcript";
 import type { FileEdit, ToolResult } from "@/types/events";
 import { cn } from "@/lib/utils";
 
@@ -100,39 +101,17 @@ export default memo(function TurnBlock({
   // puts it on screen twice if `finalText` keeps rendering.
   const lastOpen = collapsible && !!openSegments[segments.length - 1];
 
-  /// One work item, shared by the expanded walk and a segment's queued prompt
-  /// so the two views cannot drift on how a row draws.
-  const renderItem = (item: WorkItem) => {
-    if (isToolGroup(item)) {
-      return (
-        <ToolGroupRow
-          key={item.key}
-          group={item}
-          resultByCallId={resultByCallId}
-          editsByCallId={editsByCallId}
-        />
-      );
-    }
-
-    const run =
-      item.payload.type === "tool_call_started"
-        ? subagentById.get(item.payload.callId)
-        : undefined;
-
-    // An `inline` run draws its spawning tool row, which for a harness that
-    // reports nothing about the child is the whole run — see `SubagentRun`.
-    return run && !run.inline ? (
-      <SubagentRow key={item.id} run={run} onOpen={onOpenSubagent} />
-    ) : (
-      <EventRow
-        key={item.id}
-        event={item}
-        resultByCallId={resultByCallId}
-        editsByCallId={editsByCallId}
-        onOpenSession={onOpenSession}
-      />
-    );
-  };
+  const renderItem = (item: WorkItem) => (
+    <WorkRow
+      key={rowKey(item)}
+      item={item}
+      subagentById={subagentById}
+      resultByCallId={resultByCallId}
+      editsByCallId={editsByCallId}
+      onOpenSubagent={onOpenSubagent}
+      onOpenSession={onOpenSession}
+    />
+  );
 
   // Cards sit outside the folds but keep their place against queued prompts:
   // each draws ahead of the first prompt typed after it. Consumed in render
@@ -196,7 +175,9 @@ export default memo(function TurnBlock({
           duplicate. */}
       {cardsBefore(Infinity)}
 
-      {!lastOpen && collapsible && turn.finalText && <AssistantMessage text={turn.finalText} />}
+      {!lastOpen && collapsible && turn.finalText && (
+        <FinalText turn={turn} text={turn.finalText} />
+      )}
 
       {footer}
 
@@ -210,6 +191,47 @@ export default memo(function TurnBlock({
     </div>
   );
 }, drawsTheSame);
+
+type WorkRowProps = RowMaps & Pick<TurnBlockProps, "onOpenSubagent" | "onOpenSession"> & { item: WorkItem };
+
+/// One work item, shared by the expanded walk and a segment's queued prompt so
+/// the two views cannot drift on how a row draws. Memoized, or a running turn
+/// redraws every row it has on every event, the folded ones included.
+const WorkRow = memo(
+  function WorkRow({ item, subagentById, resultByCallId, editsByCallId, onOpenSubagent, onOpenSession }: WorkRowProps) {
+    if (isToolGroup(item)) {
+      return <ToolGroupRow group={item} resultByCallId={resultByCallId} editsByCallId={editsByCallId} />;
+    }
+
+    const run = item.payload.type === "tool_call_started" ? subagentById.get(item.payload.callId) : undefined;
+
+    // An `inline` run draws its spawning tool row, which for a harness that
+    // reports nothing about the child is the whole run — see `SubagentRun`.
+    return run && !run.inline ? (
+      <SubagentRow run={run} onOpen={onOpenSubagent} />
+    ) : (
+      <EventRow event={item} resultByCallId={resultByCallId} editsByCallId={editsByCallId} onOpenSession={onOpenSession} />
+    );
+  },
+  (a, b) =>
+    a.onOpenSubagent === b.onOpenSubagent &&
+    a.onOpenSession === b.onOpenSession &&
+    drawsSameItem(a.item, b.item, a, b),
+);
+
+/// A folded turn's last message, which a reply can quote and jump back to: it
+/// carries the id of the message it repeats.
+function FinalText({ turn, text }: { turn: Turn; text: string }) {
+  const last = [...turn.work]
+    .reverse()
+    .find((item) => !isToolGroup(item) && item.payload.type === "assistant_text" && !item.subagent);
+  if (!last || isToolGroup(last)) return <AssistantMessage text={text} />;
+  return (
+    <Replyable eventId={last.id} text={text}>
+      <AssistantMessage text={text} />
+    </Replyable>
+  );
+}
 
 function SummaryToggle({
   label,
@@ -242,11 +264,37 @@ function SummaryToggle({
 /// growing down the screen and lands already in its finished shape.
 const LIVE_ROWS = 5;
 
+/// How long a row stays laid out after leaving the window. The slide takes
+/// 300ms, and one row after another restarts it, so this is well past any row
+/// still on its way out.
+const PARK_AFTER_MS = 2000;
+
+const rowKey = (item: WorkItem) => (isToolGroup(item) ? item.key : item.id);
+
+/// Whether a row would lose something by leaving layout: a scroll position, or
+/// an opened diff, which holds one of its own.
+function holdsScroll(row: Element): boolean {
+  return [...row.querySelectorAll("*")].some((el) => el.shadowRoot || el.scrollTop || el.scrollLeft);
+}
+
+type LiveView = {
+  offset: number;
+  height: number;
+  /// The rows out of layout, as how many and the first one past them, and where
+  /// that one sits. Out of the browser's hands, or it lays out and paints every
+  /// clipped row again for each new one.
+  parked: { count: number; next: string; top: number } | null;
+};
+
 /// The stretch of a running turn being worked on. Until it holds more than
 /// `LIVE_ROWS` rows it draws them as they come. Past that the window over them
 /// slides rather than snapping, so a row leaving it scrolls up under the
 /// summary line and fades out. Rows vary in height, so the window is measured:
 /// its top is the oldest row still shown, its height everything below that.
+///
+/// Rows long past the window are parked: still mounted, so what the reader
+/// opened in one is there when the fold opens, but out of layout, with the rest
+/// moved down by the height they had. Nothing on screen moves for it.
 function LiveWork({
   items,
   open,
@@ -258,21 +306,59 @@ function LiveWork({
   onToggle: () => void;
   renderItem: (item: WorkItem) => ReactNode;
 }) {
-  const [view, setView] = useState<{ offset: number; height: number } | null>(null);
+  const [view, setView] = useState<LiveView | null>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const rows = items.filter(rendersRow);
   const hidden = rows.slice(0, Math.max(0, rows.length - LIVE_ROWS));
 
+  const windowed = !open && hidden.length > 0 && view !== null;
+  // Checked by key: rows joining a group, or older ones read in above, move
+  // every index, and the heights held no longer belong to what is parked.
+  const held = windowed ? view.parked : null;
+  const parked = held && held.count <= hidden.length && rowKey(rows[held.count]) === held.next ? held : null;
+
+  const drawn = useRef({ windowed, parked, keys: [] as string[] });
+  // How many rows were out of the window, and since when.
+  const left = useRef<{ at: number; count: number }[]>([]);
+
   const measure = useCallback(() => {
     const inner = innerRef.current;
     if (!inner) return;
-    const first = inner.children[Math.max(0, inner.children.length - LIVE_ROWS)] as HTMLElement | undefined;
-    const offset = first?.offsetTop ?? 0;
-    const height = inner.offsetHeight - offset;
-    setView((v) => (v && v.offset === offset && v.height === height ? v : { offset, height }));
+    const { windowed, parked, keys } = drawn.current;
+    const count = Math.max(0, inner.children.length - LIVE_ROWS);
+    // Where a row sits with nothing parked. Off its rect and not `offsetTop`,
+    // which rounds: half a pixel lost here shifts every row still on screen.
+    const box = inner.getBoundingClientRect();
+    const above = parked?.top ?? 0;
+    const topOf = (row: Element) => above + row.getBoundingClientRect().top - box.top;
+    const first = inner.children[count];
+    const offset = first ? Math.round(topOf(first)) : 0;
+    const height = Math.round(above + box.height) - offset;
+
+    const now = performance.now();
+    // Nothing slides out of a window only now going up, so none of it waits.
+    if (!windowed) left.current = [{ at: -Infinity, count }];
+    else if (left.current[left.current.length - 1]?.count !== count) left.current.push({ at: now, count });
+    while (left.current.length > 1 && left.current[1].at <= now - PARK_AFTER_MS) left.current.shift();
+
+    let next = parked;
+    // In a pane that is hidden nothing has a height or a scroll to read.
+    if (windowed && box.height > 0) {
+      const from = parked?.count ?? 0;
+      const gone = left.current[0]?.at <= now - PARK_AFTER_MS ? Math.min(left.current[0].count, count) : 0;
+      let to = from;
+      while (to < gone && !holdsScroll(inner.children[to])) to++;
+      if (to > from) next = { count: to, next: keys[to], top: topOf(inner.children[to]) };
+    }
+    setView((v) =>
+      v && v.offset === offset && v.height === height && v.parked === next ? v : { offset, height, parked: next },
+    );
   }, []);
 
-  useLayoutEffect(measure);
+  useLayoutEffect(() => {
+    drawn.current = { windowed, parked, keys: rows.map(rowKey) };
+    measure();
+  });
   // A window going up on a mount or a closing fold has no earlier position to
   // slide from. With the transition on, measuring's forced style pass makes it
   // animate from the top, replaying every row each time a session opens.
@@ -288,7 +374,6 @@ function LiveWork({
     return () => observer.disconnect();
   }, [measure]);
 
-  const windowed = !open && hidden.length > 0 && view !== null;
   let toolCalls = 0;
   let messages = 0;
   for (const item of hidden) {
@@ -322,12 +407,12 @@ function LiveWork({
           // at once, and rows still sliding back down would spill over the
           // summary above for the length of it.
           className={cn("relative flex flex-col gap-3", windowed && slides.current && "transition-transform duration-300 ease-out")}
-          style={windowed ? { transform: `translateY(${-view.offset}px)` } : undefined}
+          style={windowed ? { top: parked?.top, transform: `translateY(${-view.offset}px)` } : undefined}
         >
           {rows.map((item, i) => (
             // A row above the window is clipped, not gone: `inert` keeps focus
             // out of it, or tabbing in would scroll this box under the transform.
-            <div key={isToolGroup(item) ? item.key : item.id} inert={windowed && i < hidden.length}>
+            <div key={rowKey(item)} inert={windowed && i < hidden.length} hidden={!!parked && i < parked.count}>
               {renderItem(item)}
             </div>
           ))}
@@ -365,6 +450,7 @@ function userProps(turn: Turn) {
         issues: payload.issues,
         from: payload.from,
         cwd: payload.cwd,
+        replyTo: payload.replyTo,
       }
     : { text: "" };
 }

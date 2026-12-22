@@ -221,7 +221,7 @@ fn verify(token: &str, key: &[u8], server_id: &str, now: i64) -> Result<Claims, 
     if head["alg"] != "EdDSA" {
         return Err("algorithm");
     }
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, key)
         .verify(format!("{header}.{payload}").as_bytes(), &b64(signature).ok_or("signature")?)
         .map_err(|_| "signature")?;
     let claims: Claims = serde_json::from_slice(&b64(payload).ok_or("payload")?).map_err(|_| "payload")?;
@@ -332,12 +332,12 @@ pub async fn admit(sink: &Sink, user: Option<&str>) -> Admit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::signature::KeyPair as _;
+    use aws_lc_rs::signature::KeyPair as _;
 
     fn signed(claims: Value) -> (String, Vec<u8>) {
-        let rng = ring::rand::SystemRandom::new();
-        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let pkcs8 = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
         let enc = |v: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
         let input = format!("{}.{}", enc(&json!({ "alg": "EdDSA", "kid": "k1" })), enc(&claims));
         let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pair.sign(input.as_bytes()));

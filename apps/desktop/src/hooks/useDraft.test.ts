@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { appendToDraft, readDraft, writeDraft } from "@/hooks/useDraft";
+import { appendToDraft, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 
 const SESSION = "01931b3c-0000-7000-8000-000000000000";
 
@@ -98,5 +98,33 @@ describe("appendToDraft", () => {
     expect(readDraft(SESSION)).toBe("typed in the session now on screen");
 
     writeDraft(spokenIn, "");
+  });
+});
+
+describe("replaceInDraft", () => {
+  beforeEach(() => writeDraft(SESSION, ""));
+
+  /// Transcribe again: the new reading takes the old one's place, and text
+  /// typed around it stays.
+  it("swaps the old words for the new ones", () => {
+    writeDraft(SESSION, "Fix this. the red balloon flotted away. Thanks");
+    replaceInDraft(SESSION, "the red balloon flotted away.", "the red balloon floated away.");
+
+    expect(readDraft(SESSION)).toBe("Fix this. the red balloon floated away. Thanks");
+  });
+
+  it("replaces the last copy where the words appear twice", () => {
+    writeDraft(SESSION, "yes. yes.");
+    replaceInDraft(SESSION, "yes.", "no.");
+
+    expect(readDraft(SESSION)).toBe("yes. no.");
+  });
+
+  /// The reader edited the old words: nothing of theirs is overwritten.
+  it("appends where the old words are gone", () => {
+    writeDraft(SESSION, "rewritten by hand");
+    replaceInDraft(SESSION, "the words heard first", "the words heard again");
+
+    expect(readDraft(SESSION)).toBe("rewritten by hand the words heard again");
   });
 });

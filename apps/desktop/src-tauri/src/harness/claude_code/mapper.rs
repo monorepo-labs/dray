@@ -14,10 +14,11 @@ use crate::{
         claude_code::{
             parser::{
                 self, AskUserQuestionInput, AssistantMessage, ContentBlock, ContentDelta,
-                ControlRequest, PermissionRequest, ResultEvent, StreamFrame, SystemEvent,
+                ControlRequest, ElicitationRequest, PermissionRequest, ResultEvent, StreamFrame, SystemEvent,
                 UserContent, UserContentBlock, UserMessage, ASK_USER_QUESTION,
             },
-            permissions::{PendingPermissions, PendingRequest},
+            nudge,
+            permissions::{self, PendingPermissions, PendingRequest},
             ClaudeCodeEvent,
         },
         Harness,
@@ -66,6 +67,8 @@ pub struct Mapper {
     pending_permissions: PendingPermissions,
     /// The session every line so far belonged to. See [`Self::build`].
     session_id: Option<String>,
+    /// This turn's replies, for dropping one the CLI's nudge drew again.
+    turn: nudge::Turn,
 }
 
 /// A mapper with a counter of its own, for tests and one-off mapping. The real
@@ -87,6 +90,7 @@ impl Mapper {
             subagent_seq: HashMap::new(),
             pending_permissions,
             session_id: None,
+            turn: nudge::Turn::default(),
         }
     }
 
@@ -112,8 +116,12 @@ impl Mapper {
                 parent_tool_use_id,
                 ..
             } => {
+                let held = parent_tool_use_id.is_none() && self.turn.holds_stream();
                 let subagent = subagent(parent_tool_use_id, None);
                 let payload = self.handle_stream_event(event)?;
+                if held && matches!(payload, Some(AgentEventPayload::Delta(_))) {
+                    return Ok(None);
+                }
                 Ok(payload.map(|p| self.build(session_id, subagent, None, p)))
             }
 
@@ -134,6 +142,11 @@ impl Mapper {
                 }
 
                 let payload = self.handle_assistant_msg(message, parent_tool_use_id.as_deref())?;
+                if let (None, Some(AgentEventPayload::AssistantText { text, .. })) = (&parent_tool_use_id, &payload) {
+                    if !self.turn.keep(text) {
+                        return Ok(None);
+                    }
+                }
                 let subagent = subagent(parent_tool_use_id, subagent_type);
                 Ok(payload.map(|p| self.build(session_id, subagent, None, p)))
             }
@@ -156,6 +169,9 @@ impl Mapper {
                 // than to reconstruct the model's context, so neither is ours
                 // to keep.
                 if is_replay || is_synthetic {
+                    if is_synthetic && parent_tool_use_id.is_none() {
+                        self.turn.note_synthetic(user_text(&message));
+                    }
                     return Ok(None);
                 }
 
@@ -172,19 +188,15 @@ impl Mapper {
                     ResultEvent::Unrecognized => self.session_id.clone().unwrap_or_default(),
                 };
 
-                // A resume files a task stranded by the last child as a
-                // model-less turn ahead of the prompt's own. Its `result` would
-                // end the reader's turn early, and `/compact` then reads as done
-                // for the whole compaction (v2.1.282).
-                if matches!(&result_event, ResultEvent::Success { origin: Some(o), num_turns: 0, .. }
-                    if o.kind == "task-notification")
-                {
-                    return Ok(None);
-                }
-
-                let payload = self
+                let mut payload = self
                     .handle_result_event(result_event)
                     .with_context(|| format!("mapping result event for session {session_id}"))?;
+                if let AgentEventPayload::TurnCompleted { status: TurnStatus::Success, final_text, .. } = &mut payload {
+                    if let Some(shown) = self.turn.final_text() {
+                        *final_text = Some(shown.to_string());
+                    }
+                }
+                self.turn.reset();
                 Ok(Some(self.build(session_id, None, None, payload)))
             }
 
@@ -253,18 +265,26 @@ impl Mapper {
             // Recorded by the read loop when unrecognized; nothing to draw.
             ClaudeCodeEvent::CommandLifecycle | ClaudeCodeEvent::Unrecognized => Ok(None),
 
+            // Taken by the read loop before it gets here; not a turn event.
+            ClaudeCodeEvent::PromptSuggestion { .. } => Ok(None),
+
             ClaudeCodeEvent::ControlRequest {
                 request_id,
                 request,
             } => {
-                let ControlRequest::CanUseTool(request) = request else {
+                let session_id = self.session_id.clone().unwrap_or_default();
+
+                let request = match request {
+                    ControlRequest::CanUseTool(request) => request,
+                    // Only one the read loop judged drawable reaches here.
+                    ControlRequest::Elicitation(elicitation) => {
+                        return Ok(Some(self.elicitation_card(session_id, request_id, elicitation)));
+                    }
                     // Answered in the read loop, which owns the pipe back. The
                     // request needs a reply either way, and this one can't
                     // become a question the user could answer.
-                    return Ok(None);
+                    _ => return Ok(None),
                 };
-
-                let session_id = self.session_id.clone().unwrap_or_default();
 
                 if let Some((pending, payload)) = as_questions(&request_id, &request) {
                     self.pending_permissions
@@ -311,6 +331,39 @@ impl Mapper {
                 Ok(Some(self.build(session_id, None, None, payload)))
             }
         }
+    }
+
+    /// An MCP server's confirmation on the permission card, as Codex draws an
+    /// MCP tool approval. The server's own sentence is the card's subject.
+    fn elicitation_card(
+        &mut self,
+        session_id: String,
+        request_id: String,
+        request: ElicitationRequest,
+    ) -> AgentEvent {
+        let (pending, options) = permissions::pending_for_elicitation(&request_id, &request);
+        self.pending_permissions
+            .lock()
+            .expect("pending permissions mutex poisoned")
+            .insert(request_id.clone(), pending);
+
+        let server = request.mcp_server_name;
+        let message = Some(request.message).filter(|m| !m.trim().is_empty());
+        let payload = AgentEventPayload::PermissionRequested {
+            tool_use_id: request_id.clone(),
+            request_id,
+            tool_name: server.clone(),
+            display_name: request.display_name.or_else(|| Some(server.clone())),
+            title: request.title.or(Some(server)),
+            description: message.or(request.description),
+            input: Value::Null,
+            blocked_path: None,
+            decision_reason: None,
+            decision_reason_type: None,
+            agent_id: None,
+            options,
+        };
+        self.build(session_id, None, None, payload)
     }
 
     /// `&self` because the counter is atomic: `Session` advances the same one
@@ -381,6 +434,7 @@ impl Mapper {
                 ..
             } => {
                 self.model = Some(model.clone());
+                self.turn.reset();
 
                 let settings = Settings {
                     model: Some(model.clone()),
@@ -487,6 +541,7 @@ impl Mapper {
                 // Dropped here so every consumer sees one absence rather than
                 // two spellings of it.
                 reason: error.filter(|e| e != "unknown"),
+                message: None,
             })),
             SystemEvent::CompactBoundary {
                 compact_metadata, ..
@@ -503,6 +558,7 @@ impl Mapper {
                     pre_tokens: compact_metadata.pre_tokens,
                     post_tokens: compact_metadata.post_tokens,
                     duration_ms: compact_metadata.duration_ms,
+                    aborted: false,
                 }))
             }
             // The notice channel is general and keyed, like `status` above, so
@@ -780,15 +836,21 @@ impl Mapper {
                 total_cost_usd,
                 terminal_reason,
                 model_usage,
+                errors,
                 ..
             } => Ok(AgentEventPayload::TurnCompleted {
                 status: TurnStatus::Error,
-                stop_reason: Some(terminal_reason),
-                // This variant carries no sentence at all, so nothing here
-                // could name a login. An auth failure arrives as `Success`
-                // with `is_error`, which is where the read happens.
+                // A turn that threw has no reason here, and its exception's
+                // message is the only sentence saying why, so the row draws
+                // that instead of a bare "Turn failed".
+                final_text: terminal_reason
+                    .is_none()
+                    .then(|| errors.join("\n"))
+                    .filter(|text| !text.trim().is_empty()),
+                stop_reason: terminal_reason,
+                // An auth failure arrives as `Success` with `is_error`, which
+                // is where the read happens.
                 auth_failed: false,
-                final_text: None,
                 usage: Some(self.map_result_usage(&usage, total_cost_usd, &model_usage)),
                 duration_ms: Some(duration_ms),
                 head: None,
@@ -869,6 +931,20 @@ impl Mapper {
     }
 }
 
+/// The first text a `user` line carries, or nothing.
+fn user_text(message: &UserMessage) -> &str {
+    match &message.content {
+        UserContent::Text(text) => text,
+        UserContent::Blocks(blocks) => blocks
+            .iter()
+            .find_map(|b| match b {
+                UserContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default(),
+    }
+}
+
 /// Whether a `user` text block is the CLI narrating an interruption rather than
 /// something the user said. The block carries no other signal, but matching
 /// prose fails safe: the abort is reported for real on the `result` line
@@ -935,7 +1011,7 @@ fn strip_tool_use_error(text: String) -> String {
 /// `content` from computer use. Paper's screenshots put 27.5MB into one log
 /// that way, all of it sent again on every remote load. Hence a walk over the
 /// whole value rather than one shape per tool.
-fn strip_image_bytes(mut structured: Value) -> Value {
+pub(crate) fn strip_image_bytes(mut structured: Value) -> Value {
     fn strip(value: &mut Value) {
         match value {
             Value::Array(items) => items.iter_mut().for_each(strip),
@@ -979,6 +1055,7 @@ fn user_message(text: String) -> AgentEventPayload {
         // written against by definition. Only a fork records one.
         cwd: None,
         kickoff: false,
+        reply_to: None,
     }
 }
 
@@ -993,7 +1070,7 @@ fn subagent(parent_tool_use_id: Option<String>, label: Option<String>) -> Option
 ///
 /// A rendering hint only — which icon and component the UI reaches for — so an
 /// unrecognized name falls back to [`ToolType::Other`] rather than failing.
-fn tool_type(name: &str) -> ToolType {
+pub(crate) fn tool_type(name: &str) -> ToolType {
     match name {
         "Bash" | "BashOutput" | "KillShell" => ToolType::Shell,
         "Read" | "NotebookRead" => ToolType::FileRead,
@@ -2010,6 +2087,7 @@ mod tests {
                     pre_tokens: Some(31872),
                     post_tokens: Some(1318),
                     duration_ms: Some(6681),
+                    aborted: false,
                 },
             ] if trigger == "manual"
         ));
@@ -2022,20 +2100,6 @@ mod tests {
             .filter(|event| matches!(event.payload, AgentEventPayload::UserMessage { .. }))
             .count();
         assert_eq!(prompts, 0, "this app mints its own user events");
-    }
-
-    /// `/compact` sent to a resumed session whose last child left a background
-    /// task behind: the stranded notice's model-less turn must not close the
-    /// prompt's, or the compaction runs behind a turn that already reads done.
-    #[test]
-    fn a_stranded_task_notice_does_not_end_the_prompt_turn() {
-        let events = map_fixture(
-            &mut Mapper::default(),
-            include_str!("fixtures/stranded_task_resume.jsonl"),
-        );
-        let completed = |e: &AgentEvent| matches!(e.payload, AgentEventPayload::TurnCompleted { .. });
-        assert_eq!(events.iter().filter(|e| completed(e)).count(), 1);
-        assert!(completed(events.last().unwrap()));
     }
 
     /// The gauge's whole input, checked end to end on the one capture that
@@ -2539,6 +2603,7 @@ mod tests {
                 max_retries: 10,
                 status: None,
                 reason: None,
+                ..
             }
         ));
 
@@ -2547,6 +2612,7 @@ mod tests {
             max_retries,
             status,
             reason,
+            ..
         } = payloads[1]
         else {
             panic!("expected a retry");
@@ -2618,5 +2684,133 @@ mod tests {
         );
         assert!(map_fixture(&mut mapper, line).is_empty());
     }
-}
 
+    /// A turn that throws ends on an `error_during_execution` with no
+    /// `terminal_reason` (v2.1.322 spreads an undefined one), and a startup
+    /// failure's carries no `stop_reason` either. Each once failed the whole
+    /// line, so nothing closed the turn and the session hung until Stop. Shapes
+    /// copied from the CLI's own builders; no capture holds one.
+    #[test]
+    fn a_result_missing_its_reason_still_closes_the_turn() {
+        let thrown = r#"{"type":"result","subtype":"error_during_execution","duration_api_ms":812,
+            "session_id":"s1","total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":0,
+            "cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},
+            "permission_denials":[],"fast_mode_state":"off","is_error":true,"num_turns":1,
+            "errors":["fetch failed"],"duration_ms":901,"uuid":"u1"}"#;
+        let startup = r#"{"type":"result","subtype":"error_during_execution","duration_ms":0,
+            "duration_api_ms":0,"is_error":true,"num_turns":0,"stop_reason":null,"session_id":"s1",
+            "total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{},
+            "permission_denials":[],"uuid":"u2","errors":[]}"#;
+
+        let closed = |line: &str| {
+            let line = line.replace('\n', "");
+            Mapper::default()
+                .map(parser::parse_line(&line).unwrap_or_else(|e| panic!("{e:#}")))
+                .unwrap()
+                .expect("a result always closes the turn")
+                .payload
+        };
+
+        let AgentEventPayload::TurnCompleted { status, stop_reason, final_text, .. } = closed(thrown) else {
+            panic!("not a turn end");
+        };
+        assert_eq!(status, TurnStatus::Error);
+        assert_eq!(stop_reason, None);
+        assert_eq!(final_text.as_deref(), Some("fetch failed"), "the exception is the only reason given");
+
+        let AgentEventPayload::TurnCompleted { final_text, .. } = closed(startup) else {
+            panic!("not a turn end");
+        };
+        assert_eq!(final_text, None, "no errors, no sentence");
+    }
+
+    /// The backstop for the next shape nobody has seen: any `result` line is
+    /// recognised loosely, and nothing else is.
+    #[test]
+    fn an_unparsed_result_is_still_known_as_one() {
+        let line = r#"{"type":"result","subtype":"success","usage":"from_the_future"}"#;
+        assert!(parser::parse_line(line).is_err(), "the shape this pins now parses");
+        assert!(parser::is_unparsed_result(line));
+        assert!(!parser::is_unparsed_result(r#"{"type":"assistant"}"#));
+        assert!(!parser::is_unparsed_result("not json"));
+    }
+
+    /// A reply, then a Bash call, then a model call with no text: the CLI
+    /// nudges, and the reply comes back word for word. Captured from the real
+    /// CLI against a scripted model, since the repeat is the model's choice.
+    #[test]
+    fn a_reply_the_nudge_draws_again_is_dropped() {
+        let fixture = include_str!("fixtures/nudge_repeat.jsonl");
+        let mut mapper = Mapper::default();
+        let events = map_fixture(&mut mapper, fixture);
+
+        let replies: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                AgentEventPayload::AssistantText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, ["The sky is blue today."]);
+
+        let nudge = fixture.lines().position(|l| l.contains("no visible output")).expect("the capture holds the nudge");
+        let streamed_after = fixture.lines().skip(nudge).filter(|l| l.contains("text_delta")).count();
+        assert_eq!(streamed_after, 1, "the repeat streamed on the wire");
+        let text_deltas = events
+            .iter()
+            .filter(|e| matches!(e.payload, AgentEventPayload::Delta(DeltaEvent::TextDelta { .. })))
+            .count();
+        assert_eq!(text_deltas, 1, "only the first reply previews");
+
+        let Some(AgentEventPayload::TurnCompleted { final_text, .. }) = events.last().map(|e| &e.payload) else {
+            panic!("the turn closes");
+        };
+        assert_eq!(final_text.as_deref(), Some("The sky is blue today."));
+
+        // The next turn starts clean: the same words are a reply again.
+        let again = map_fixture(&mut mapper, fixture);
+        assert!(again.iter().any(|e| matches!(&e.payload, AgentEventPayload::AssistantText { .. })));
+    }
+
+    /// Real `result` lines from Claude Code 2.1.339 against a mock API, one
+    /// per failure, each read into the closed reason analytics sends. Pins
+    /// the sentences the reasons come from, since nothing else names a 529.
+    #[test]
+    fn each_captured_api_failure_reads_as_its_own_reason() {
+        use crate::analytics::{turn_failure, TurnFailure::*};
+        let reasons: Vec<_> = map_fixture(&mut Mapper::default(), include_str!("fixtures/api_errors.jsonl"))
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } => turn_failure(
+                    status == TurnStatus::Error,
+                    stop_reason.as_deref(),
+                    auth_failed,
+                    final_text.as_deref(),
+                ),
+                _ => None,
+            })
+            .collect();
+
+        // Not logged in, then a 401, 429, 529, 500, a prompt too long, no
+        // credit and a refused connection.
+        assert_eq!(reasons, [Auth, Auth, RateLimit, Overloaded, ServerError, ContextLimit, Billing, Network]);
+    }
+
+    /// A turn cut off by `--max-turns` keeps its reason through the parser
+    /// and mapper rather than closing as an unrecognized result.
+    #[test]
+    fn a_max_turns_result_reads_as_max_turns() {
+        let events = map_fixture(&mut Mapper::default(), include_str!("fixtures/max_turns.jsonl"));
+        let [AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. }] =
+            events.iter().map(|e| &e.payload).collect::<Vec<_>>()[..]
+        else {
+            panic!("expected one turn_completed, got {events:?}")
+        };
+        assert_eq!(*status, TurnStatus::Error);
+        assert_eq!(stop_reason.as_deref(), Some("max_turns"));
+        assert_eq!(
+            crate::analytics::turn_failure(true, stop_reason.as_deref(), *auth_failed, final_text.as_deref()),
+            Some(crate::analytics::TurnFailure::MaxTurns)
+        );
+    }
+}

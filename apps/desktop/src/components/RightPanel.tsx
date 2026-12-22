@@ -1,6 +1,8 @@
-import { Suspense, useState } from "react";
+import { Suspense, useRef, useState, type CSSProperties } from "react";
 import { RefreshCw } from "lucide-react";
 
+import { DocControls } from "@/components/DocEditing";
+import DotTrack from "@/components/DotTrack";
 import OpenInButton from "@/components/OpenInButton";
 import TabButton from "@/components/TabButton";
 import PanelRightIcon from "@/components/icons/PanelRightIcon";
@@ -9,6 +11,8 @@ import { FILE_OPENER } from "@/lib/openWith";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useResizable } from "@/components/ResizeHandle";
+import { HAS_SWIPE, useSwipe } from "@/lib/swipe";
+import { playSwipeTick } from "@/lib/tick";
 import { cn } from "@/lib/utils";
 
 /// The header button that opens and closes the pane. Lives here rather than in
@@ -46,7 +50,6 @@ export function PanelToggle({ onToggle }: { onToggle: () => void }) {
 /// see `tabOrder`.
 export const PANEL_TABS = [
   "changes",
-  "browser",
   "tasks",
   "more",
   "pr",
@@ -59,10 +62,6 @@ export type PanelTab = (typeof PANEL_TABS)[number];
 
 export const PANEL_LABELS: Record<PanelTab, string> = {
   changes: "Changes",
-  // The session's browser lives here. Always drawn, unlike PR or Docs: its
-  // empty state is a URL bar, which is a place to start rather than a
-  // sentence saying there is nothing.
-  browser: "Browser",
   // A bot's children: the work it handed off, waiting, running or done.
   tasks: "Tasks",
   // A catch-all, and named as one on purpose. What is in it — the task list,
@@ -126,10 +125,7 @@ export function tabOrder({
   /// review or land. Its tasks' PRs show on their rows in the Tasks tab.
   tasks?: boolean;
 }): readonly PanelTab[] {
-  // Browser always: with no page open its empty state is a URL bar, the
-  // session's recent pages and its local servers — a place to start.
   const tabs: PanelTab[] = tasks ? ["tasks"] : pr ? ["pr", "changes"] : ["changes"];
-  tabs.push("browser");
   // After Changes, which is what keeps Issue immediately before More.
   if (docs) tabs.push("docs");
   // Immediately before More wherever it is drawn, so the row's order is the
@@ -157,6 +153,8 @@ type RightPanelProps = {
   onTabChange: (tab: PanelTab) => void;
   /// The tab row, as `tabOrder` answers it.
   tabs?: readonly PanelTab[];
+  /// A number drawn after a tab's label, muted: a bot's task total on Tasks.
+  counts?: Partial<Record<PanelTab, number>>;
   /// Re-reads whatever the active tab is showing, drawn at the far end of the
   /// tab row. One button rather than one per panel: it means the same thing
   /// everywhere, so it belongs to the frame and always sits in the same place.
@@ -173,7 +171,7 @@ type RightPanelProps = {
   cwd?: string | null;
   /// Drawn at the far end of the top strip, ahead of Open and Refresh. For an
   /// action belonging to whatever the pane is showing rather than to one tab —
-  /// the issues page's "Work on it" is the only one today.
+  /// nothing passes one today.
   actions?: React.ReactNode;
   /// Keys the pane's width, so each session keeps the width it was dragged
   /// to and one never dragged opens at the default. Absent on the issues page,
@@ -187,6 +185,12 @@ type RightPanelProps = {
   /// strip is worse than either, since it reads as chrome that failed to load.
   /// So the row keeps its height, loses its controls, and says what the pane is.
   heading?: string;
+  /// Switches the tabs with the sidebar's dot track at the foot of the pane, a
+  /// tap or a swipe, rather than a row of words at its top, which then goes:
+  /// each view's own section headings already say what it is. A bot's
+  /// pane: its views are few and stable, and words at the top read as a second
+  /// tab row over a chat that already has one.
+  switcher?: boolean;
   /// Which side of the chat column the pane stands on — the reader's pick in
   /// Settings › Appearance. The border and the drag strip face the chat.
   side?: PanelSide;
@@ -237,10 +241,12 @@ export default function RightPanel({
   tab,
   onTabChange,
   tabs = BASE_TABS,
+  counts,
   refresh,
   cwd,
   actions,
   heading,
+  switcher = false,
   widthKey,
   side = "right",
   children,
@@ -260,9 +266,30 @@ export default function RightPanel({
     pane: open ? "panel" : undefined,
   });
 
+  // Not for one view, which a switcher would only offer back to itself.
+  const switches = switcher && tabs.length > 1;
+  // No view names in the strip, and no Open in, which lives in the Files view
+  // alone: each view's sections name themselves. With nothing else to hold —
+  // a Refresh, on a doc or issue view — the strip goes too, or its empty band
+  // pushes every view down.
+  const quiet = !heading && (switcher || (tabs.length === 1 && tabs[0] === "tasks"));
+  const bare = quiet && !refresh && !actions;
+  // Wraps, as the sidebar's does: a tap has no direction, so a dead end at the
+  // last view would just look broken.
+  const step = (delta: -1 | 1) => {
+    if (!switches) return;
+    playSwipeTick();
+    onTabChange(tabs[(tabs.indexOf(tab) + delta + tabs.length) % tabs.length]);
+  };
+  const asideRef = useRef<HTMLElement>(null);
+  useSwipe(asideRef, step);
+
   return (
     <aside
-      style={style}
+      ref={asideRef}
+      // The switcher's height, which a view's scroller pads its end by so the
+      // last row can scroll clear of the dots floating over it.
+      style={{ ...style, "--panel-foot": switches ? "30px" : "0px" } as CSSProperties}
       className={cn(
         // No border of its own: it sits in a card, whose ring is the edge.
         "relative shrink-0 flex-col bg-sidebar",
@@ -272,82 +299,163 @@ export default function RightPanel({
       )}
     >
       {handle}
-      <div
-        // `overflow-hidden` for the reason the app header carries it: this
-        // pane can be dragged narrow, and what runs out of room has to clip
-        // at its own edge rather than draw over the transcript beside it.
-        className="flex h-[34px] shrink-0 items-center gap-0.5 overflow-hidden px-2 pt-1.5"
-        data-tauri-drag-region="deep"
-      >
-        {heading ? (
-          // Padded to sit where a tab's label would, so the pane's first line
-          // lands on the same baseline whichever frame it is wearing.
-          <span className="px-2 py-1 text-ui font-medium">{heading}</span>
-        ) : (
-          // A wrapping row clipped to one line, which sheds the keycaps when
-          // they stop fitting and never a tab sooner — the CSS answer to a
-          // question a resize observer would otherwise have to measure.
-          //
-          // Flex breaks a line between items, never through one, so the caps go
-          // whole where `overflow-hidden` alone would leave half of one on
-          // screen. `h-full` on **both** items is what holds the line open: a
-          // line is only as tall as what is left on it, so caps carrying the
-          // height alone took it with them when they wrapped and the second
-          // line surfaced in the slack. `content-start` pins the first line to
-          // the top, or two lines would centre and clip the tabs.
-          <div className="flex h-full min-w-0 flex-wrap content-start items-center gap-0.5 overflow-hidden">
-            {/* Their own scroll, so a row still too long after the caps have
-                gone gives way here rather than pushing Open and Refresh past
-                the edge: those are reached for by position, where a tab can
-                still be scrolled to. */}
-            <div className="flex h-full min-w-0 items-center gap-0.5 overflow-x-auto">
-              {tabs.map((value) => (
-                <TabButton
-                  key={value}
-                  active={tab === value}
-                  onClick={() => onTabChange(value)}
-                >
-                  {PANEL_LABELS[value]}
-                </TabButton>
-              ))}
+      {!bare && (
+        <div
+          // `overflow-hidden` for the reason the app header carries it: this
+          // pane can be dragged narrow, and what runs out of room has to clip
+          // at its own edge rather than draw over the transcript beside it.
+          className="flex h-[34px] shrink-0 items-center gap-0.5 overflow-hidden px-2 pt-1.5"
+          data-tauri-drag-region="deep"
+        >
+          {heading ? (
+            // Padded to sit where a tab's label would, so the pane's first line
+            // lands on the same baseline whichever frame it is wearing.
+            <span className="px-2 py-1 text-ui font-medium">{heading}</span>
+          ) : quiet ? null : (
+            // A wrapping row clipped to one line, which sheds the keycaps when
+            // they stop fitting and never a tab sooner — the CSS answer to a
+            // question a resize observer would otherwise have to measure.
+            //
+            // Flex breaks a line between items, never through one, so the caps go
+            // whole where `overflow-hidden` alone would leave half of one on
+            // screen. `h-full` on **both** items is what holds the line open: a
+            // line is only as tall as what is left on it, so caps carrying the
+            // height alone took it with them when they wrapped and the second
+            // line surfaced in the slack. `content-start` pins the first line to
+            // the top, or two lines would centre and clip the tabs.
+            <div className="flex h-full min-w-0 flex-wrap content-start items-center gap-0.5 overflow-hidden">
+              {/* Their own scroll, so a row still too long after the caps have
+                  gone gives way here rather than pushing Open and Refresh past
+                  the edge: those are reached for by position, where a tab can
+                  still be scrolled to. */}
+              <div className="flex h-full min-w-0 items-center gap-0.5 overflow-x-auto">
+                {tabs.map((value) => (
+                  <TabButton
+                    key={value}
+                    active={tab === value}
+                    onClick={() => onTabChange(value)}
+                  >
+                    {PANEL_LABELS[value]}
+                    <TabCount n={counts?.[value]} />
+                  </TabButton>
+                ))}
+              </div>
+
+              {/* Beside the tabs rather than at the far end, and with no label:
+                  next to the thing it acts on, the caps read as belonging to the
+                  row without a word saying so. Drawn at all — rather than hidden
+                  in a tooltip the way the rest of the app's shortcuts are —
+                  because a chord for a row of two or three tabs is one nobody
+                  goes looking for.
+
+                  Last in the row and the only thing allowed to wrap: the hint is
+                  the one element here that does nothing, so it is the one to give
+                  up — but only when the row cannot afford it, never at a tab
+                  count guessed in advance.
+
+                  Three caps, not four: `[ ]` is one key with two ends rather than
+                  two alternatives, so splitting it reads as a chord wanting
+                  both. */}
+              {/* `dark:` on the opacity, because holding a keycap back means
+                  different things in the two modes. Opacity fades the group toward
+                  the page, and a cap's fill is a veil running the page's opposite
+                  way: in dark it moves from white toward black and the box softens,
+                  which is what was wanted. In light it moves from black toward
+                  white and the glyphs wash out while the box stays — a hint that is
+                  somehow both faint and still the loudest thing in the row. So
+                  light takes no opacity at all; the caps there are already quieter
+                  than their dark twins, `--muted` being a black veil on a near-white
+                  page rather than a white one on near-black. */}
+              {/* Not for one tab, which the chord would step onto itself. */}
+              {tabs.length > 1 && (
+                <ShortcutKeys ids={["panel.tab.prev", "panel.tab.next"]} className="ml-1.5 h-full shrink-0 dark:opacity-50" />
+              )}
             </div>
+          )}
 
-            {/* Beside the tabs rather than at the far end, and with no label:
-                next to the thing it acts on, the caps read as belonging to the
-                row without a word saying so. Drawn at all — rather than hidden
-                in a tooltip the way the rest of the app's shortcuts are —
-                because a chord for a row of two or three tabs is one nobody
-                goes looking for.
-
-                Last in the row and the only thing allowed to wrap: the hint is
-                the one element here that does nothing, so it is the one to give
-                up — but only when the row cannot afford it, never at a tab
-                count guessed in advance.
-
-                Three caps, not four: `[ ]` is one key with two ends rather than
-                two alternatives, so splitting it reads as a chord wanting
-                both. */}
-            {/* `dark:` on the opacity, because holding a keycap back means
-                different things in the two modes. Opacity fades the group toward
-                the page, and a cap's fill is a veil running the page's opposite
-                way: in dark it moves from white toward black and the box softens,
-                which is what was wanted. In light it moves from black toward
-                white and the glyphs wash out while the box stays — a hint that is
-                somehow both faint and still the loudest thing in the row. So
-                light takes no opacity at all; the caps there are already quieter
-                than their dark twins, `--muted` being a black veil on a near-white
-                page rather than a white one on near-black. */}
-            <ShortcutKeys ids={["panel.tab.prev", "panel.tab.next"]} className="ml-1.5 h-full shrink-0 dark:opacity-50" />
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <PanelActions actions={actions} cwd={quiet ? undefined : cwd} refresh={refresh} />
           </div>
-        )}
-
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          <PanelActions actions={actions} cwd={cwd} refresh={refresh} />
         </div>
-      </div>
+      )}
 
       {children}
+
+      {switches && <PanelSwitcher count={tabs.length} activeIndex={tabs.indexOf(tab)} onStep={step} />}
     </aside>
+  );
+}
+
+/// The foot of a bot's pane: the sidebar project switcher's dot track, alone.
+/// The heading names the view, so the dots carry no label of their own. The
+/// whole band is one tap target that steps on and wraps, as the sidebar's
+/// does; the chord and a swipe over the pane step it too.
+function PanelSwitcher({
+  count,
+  activeIndex,
+  onStep,
+}: {
+  count: number;
+  activeIndex: number;
+  onStep: (delta: -1 | 1) => void;
+}) {
+  return (
+    <Tooltip delayDuration={400}>
+      <TooltipTrigger asChild>
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label="Next panel view"
+          onClick={() => onStep(1)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onStep(1);
+            }
+          }}
+          // Over the view rather than below it, so what scrolls under the dots
+          // fades out instead of being cut off at a hard edge.
+          className="absolute inset-x-0 bottom-0 z-10 flex h-(--panel-foot) cursor-pointer items-center justify-center bg-linear-to-t from-sidebar to-transparent select-none focus-visible:outline-none"
+        >
+          <DotTrack count={count} activeIndex={activeIndex} />
+        </div>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="flex items-center gap-1.5 px-1.5">
+        <ShortcutKeys ids={["panel.tab.prev", "panel.tab.next"]} />
+        {HAS_SWIPE && "or swipe the panel"}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function TabCount({ n }: { n: number | undefined }) {
+  return n === undefined ? null : <span className="ml-1.5 text-muted-foreground tabular-nums">{n}</span>;
+}
+
+/// Re-reads what the pane shows. In the strip, or inside a view where the pane
+/// has no strip, as in a bot's.
+export function RefreshButton({ onRefresh, loading }: { onRefresh: () => void; loading: boolean }) {
+  return (
+    // A real tooltip rather than the `title` this used to carry: the chord has
+    // to be shown somewhere, and the app puts shortcuts in tooltips everywhere
+    // else.
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground/60 hover:text-muted-foreground"
+          onClick={onRefresh}
+          aria-label="Refresh"
+        >
+          <RefreshCw className={cn("size-3", loading && "animate-spin")} />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="left">
+        Refresh
+        <ShortcutKeys ids={["panel.refresh"]} />
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -359,41 +467,25 @@ export function PanelActions({
   cwd,
   refresh,
   file,
+  docStore,
 }: Pick<RightPanelProps, "actions" | "cwd" | "refresh"> & {
   /// A file to open in place of `cwd`, through the file opener's own pick.
   file?: { path: string; line?: number };
+  /// The docs store holding `file`'s draft, where it is markdown in Files.
+  docStore?: string;
 }) {
   return (
     <>
     {actions}
+
+    {file && docStore && <DocControls store={docStore} path={file.path} />}
 
     {/* Gone entirely on Subagents, which has nothing to re-read. It
         reserved its width back when the keycaps sat to its right and
         would have slid on that one tab; with them anchored to the tabs
         there is nothing left to hold still, and an empty box on the far
         edge is a slot for a button the reader is not waiting for. */}
-    {refresh && (
-      // A real tooltip rather than the `title` this used to carry: the
-      // chord has to be shown somewhere, and the app puts shortcuts in
-      // tooltips everywhere else.
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-muted-foreground/60 hover:text-muted-foreground"
-            onClick={refresh.onRefresh}
-            aria-label="Refresh"
-          >
-            <RefreshCw className={cn("size-3", refresh.loading && "animate-spin")} />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="left">
-          Refresh
-          <ShortcutKeys ids={["panel.refresh"]} />
-        </TooltipContent>
-      </Tooltip>
-    )}
+    {refresh && <RefreshButton {...refresh} />}
 
     {/* After Refresh, and outside the tab row's own logic: it acts on the
         session rather than on whatever tab is open. */}

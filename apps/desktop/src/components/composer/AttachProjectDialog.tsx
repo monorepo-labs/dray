@@ -1,5 +1,4 @@
 import { homeDir } from "@tauri-apps/api/path";
-import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { Check, ChevronDown, Folder } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
@@ -22,6 +21,7 @@ import {
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
+import { pickPaths } from "@/lib/filePicker";
 import { MACHINE } from "@/lib/platform";
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, qualify, type ServerId } from "@/lib/transport";
@@ -172,8 +172,8 @@ export default function AttachProjectDialog({
   };
 
   const chooseFolder = async () => {
-    const folder = await openFolder({ directory: true, multiple: false });
-    if (typeof folder === "string") void attach(() => invoke<Project[]>("add_project", { path: folder }, LOCAL));
+    const [folder] = await pickPaths({ directory: true });
+    if (folder) void attach(() => invoke<Project[]>("add_project", { path: folder }, LOCAL));
   };
 
   return (

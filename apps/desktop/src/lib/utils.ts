@@ -19,3 +19,10 @@ const twMerge = extendTailwindMerge({
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
+
+/// The `type` of a field whose value must never show: masked text where the
+/// engine draws `-webkit-text-security`, so no password manager offers to
+/// save a secret, and a password field where it doesn't (Firefox), since
+/// unmasked text is worse than an offer to save.
+export const MASKED_INPUT_TYPE =
+  typeof CSS !== "undefined" && CSS.supports?.("-webkit-text-security", "disc") ? "text" : "password"

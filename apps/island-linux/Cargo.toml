@@ -3,7 +3,7 @@ name = "dray-island"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Dray Island on Linux: the panel that answers, replies and starts tasks without Dray's window."
+description = "Dray Island on Linux and Windows: the panel that answers, replies and starts tasks without Dray's window."
 publish = false
 
 [[bin]]
@@ -11,13 +11,15 @@ name = "dray-island"
 path = "src/main.rs"
 
 # GPUI is taken from one Zed commit, bumped on purpose: the crates.io release
-# is a 2025 snapshot that no longer builds. X11 alone, since the app forces X11
-# too; native Wayland is #839.
+# is a 2025 snapshot that no longer builds. On Linux X11 alone, since the app
+# forces X11 too; native Wayland is #839. Windows draws through GPUI's DirectX.
 [dependencies]
 gpui = { git = "https://github.com/zed-industries/zed", rev = "b1962f7cd8569ecade486c40320e3cff2d4b9d22", default-features = false, features = ["font-kit", "x11"] }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "b1962f7cd8569ecade486c40320e3cff2d4b9d22", default-features = false, features = ["x11", "font-kit"] }
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures = "0.3"
+log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = "0.30"
@@ -25,7 +27,51 @@ unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 raw-window-handle = "0.6"
+# GPUI's own SVG renderer, for the listening face's frames, which GPUI's
+# SVG cache would keep one raster of each.
+resvg = { version = "0.46", default-features = false }
+# Labs' voice replies: Phonon 31m through Phonon's own Rust engine (MIT OR
+# Apache-2.0), the weights the Mac island's Python helper loads, on the CPU.
+# Pinned with its tensor crate, since a voice's sound is the engine's.
+ptts = { version = "=0.9.0", default-features = false, features = ["hf"] }
+xn = "=0.2.16"
+# The reply's text cleaned as the Mac's `speak.py` cleans it. Already in the
+# tree under `ptts`'s tokenizer.
+regex = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["xinput", "shape"] }
+# The voice's output through PulseAudio where its socket answers, PipeWire's
+# included, as the app's dictation captures; ALSA otherwise.
+cpal = { version = "0.18", features = ["pulseaudio"] }
+
+# WASAPI.
+[target.'cfg(windows)'.dependencies.cpal]
+version = "0.18"
+
+# GPUI's own version, so the two share one build.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 strip = true
+
+# The renderer GPUI draws SVGs with, so a test can parse the icons the same way.
+[dev-dependencies]
+usvg = "0.46"
+
+# The voice's hot loops, optimised even in a dev build: unoptimised, Phonon
+# runs slower than speech and the reply stutters.
+[profile.dev.package.ptts]
+opt-level = 3
+[profile.dev.package.xn]
+opt-level = 3

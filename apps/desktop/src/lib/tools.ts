@@ -47,7 +47,15 @@ export function toolSummary(
   // fx's own skill tool, whose only field is an opaque location ending in the
   // skill's name — `skill:68130a4a3e6c5614:0/find-skills`. Tool-keyed for the
   // same reason: `location` names a skill on this tool and nothing else.
-  if (name === "skill") return field(input, "location")?.split("/").pop() ?? null;
+  // OpenCode's takes the skill's `name` instead.
+  if (name === "skill") return field(input, "location")?.split("/").pop() ?? field(input, "name");
+  // fx 0.0.17's toolbox takes what it acts on under the action's own key.
+  if (name === "toolbox") return field(input, "search") ?? field(input, "open");
+  // fx 0.0.17's subagent actions besides a delegation name the child they act
+  // on. A wait takes any child's report, so its agent says nothing.
+  if (name === "subagent" && toolType !== "subagent_spawn" && field(input, "action") !== "wait") {
+    return field(input, "agent");
+  }
 
   // grok's MCP dispatcher: every server's tool arrives as one `use_tool` call
   // whose own name says nothing, with the real one under `tool_name` and that
@@ -82,7 +90,7 @@ export function toolSummary(
     case "web":
       return field(input, "url") ?? field(input, "query");
     case "subagent_spawn":
-      return field(input, "description") ?? field(input, "subagent_type");
+      return field(input, "description") ?? subagentBrief(input)?.task ?? field(input, "subagent_type");
     default:
       break;
   }
@@ -141,6 +149,8 @@ const TOOL_VERBS: Record<string, Verbs> = {
   apply_patch: ["Editing", "Edited", "file"],
   web_search: ["Searching web", "Searched web", "query"],
   view_image: ["Viewing", "Viewed", "image"],
+  image_generation: ["Generating image", "Generated image", "image"],
+  sleep: ["Waiting", "Waited", "pause"],
 
   // pi's own, which are its Unix namesakes in lowercase. `find` is what pi
   // calls the tool every other harness spells `Glob`, so it takes Glob's verbs
@@ -169,8 +179,17 @@ const TOOL_VERBS: Record<string, Verbs> = {
   // fx's hand-off to a nested agent. Not "Subagent", which is the wire name and
   // a noun — the row says what happened, and the task sits beside it.
   subagent: ["Delegating", "Delegated", "task"],
-  // What the agent can reach: skills and MCP tools matching a query.
+  subagent_wait: ["Waiting for subagents", "Waited for subagents", "wait"],
+  subagent_message: ["Messaging", "Messaged", "subagent"],
+  subagent_status: ["Checking", "Checked", "subagent"],
+  subagent_stop: ["Stopping", "Stopped", "subagent"],
+  subagent_close: ["Closing", "Closed", "subagent"],
+  // What the agent can reach: skills and MCP tools matching a query. fx ≤0.0.16
+  // spelled it `capability_search`; 0.0.17 folds it into `toolbox`.
   capability_search: ["Searching", "Searched", "capability"],
+  toolbox: ["Using toolbox", "Used toolbox", "call"],
+  toolbox_search: ["Searching tools", "Searched tools", "search"],
+  toolbox_open: ["Opening", "Opened", "entry"],
   // fx truncates a long tool result and hands the model a handle to query for
   // the rest, so this is the agent going back for what it was not shown.
   read_tool_result: ["Reading output", "Read output", "result"],
@@ -213,6 +232,33 @@ const TOOL_VERBS: Record<string, Verbs> = {
   // itself arrives on `_x.ai/exit_plan_mode` for the card to draw.
   enter_plan_mode: ["Entering plan mode", "Entered plan mode", "plan"],
   exit_plan_mode: ["Presenting plan", "Presented plan", "plan"],
+
+  // OpenCode's own, lowercase. `bash`, `read`, `write`, `edit`, `grep` and
+  // `skill` are above and shared deliberately — one act, one label.
+  glob: ["Searching", "Searched", "pattern"],
+  list: ["Listing", "Listed", "directory"],
+  patch: ["Editing", "Edited", "file"],
+  webfetch: ["Fetching", "Fetched", "page"],
+  websearch: ["Searching web", "Searched web", "query"],
+  todowrite: ["Todo", "Todo", "todo list"],
+  task: ["Delegating", "Delegated", "task"],
+
+  // Antigravity's own, off agy 1.5.26's ACP `name`. `read_file`, `write_file`,
+  // `edit_file` and `list_dir` are above and shared.
+  run_command: ["Bash", "Bash", "command"],
+  view_file: ["Reading", "Read", "file"],
+  write_to_file: ["Writing", "Wrote", "file"],
+  replace_file_content: ["Editing", "Edited", "file"],
+  multi_replace_file_content: ["Editing", "Edited", "file"],
+  sed_file: ["Editing", "Edited", "file"],
+  grep_search: ["Searching", "Searched", "pattern"],
+  find_by_name: ["Searching", "Searched", "pattern"],
+  search_web: ["Searching web", "Searched web", "query"],
+  read_url_content: ["Fetching", "Fetched", "page"],
+  ask_question: ["Asking", "Asked", "question"],
+  invoke_subagent: ["Delegating", "Delegated", "task"],
+  browser_subagent: ["Browsing", "Browsed", "task"],
+  command_status: ["Reading output", "Read output", "output"],
 };
 
 /// What a delegated run was asked to do, and what it was asked to do it with.
@@ -226,15 +272,28 @@ const TOOL_VERBS: Record<string, Verbs> = {
 /// wants to know, since the run is otherwise on the session's own settings.
 export function subagentBrief(
   input: JsonValue,
-): { task: string; model: string | null; effort: string | null } | null {
+): { task: string; model: string | null; effort: string | null; agent: string | null } | null {
   const request = nested(input, "request");
-  const task = request && field(request, "task")?.trim();
+  if (request) {
+    const task = field(request, "task")?.trim();
+    if (!task) return null;
+    return { task, model: field(request, "model"), effort: field(request, "effort"), agent: null };
+  }
+  // fx 0.0.17 messages a named child instead (`{action:"message", agent,
+  // message}`), and that name is what `fx session <id>/<agent>` reads it by.
+  const task = field(input, "action") === "message" ? field(input, "message")?.trim() : null;
   if (!task) return null;
-  return {
-    task,
-    model: field(request, "model"),
-    effort: field(request, "effort"),
-  };
+  return { task, model: field(input, "model"), effort: field(input, "effort"), agent: field(input, "agent") };
+}
+
+/// The model and effort a delegated child runs on, as words in the row's own
+/// sentence — "gpt 6 luna low". fx nests them under `request` or puts them at
+/// the top; Codex puts them at the top. Empty where the call names neither.
+export function runSettings(input: JsonValue): string {
+  const request = nested(input, "request") ?? input;
+  return [field(request, "model")?.replace(/-/g, " "), field(request, "effort")]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /// The brief a `Skill` call was given — the sentence the model wrote for the
@@ -247,9 +306,24 @@ export function skillBrief(input: JsonValue): string | null {
 
 /// The label for a single tool-call row. `pending` picks the tense — a live call
 /// reads "Reading", a settled one "Read".
+/// The name a row's verb is looked up by. fx 0.0.17's `subagent` tool also
+/// waits on, checks, stops and closes its children, and only a message that
+/// starts work delegates, so the other actions are named for what they do
+/// rather than drawn as "Delegated". Its `toolbox` is one tool for three acts.
+export function verbName(name: string, toolType: string, input: JsonValue): string {
+  // fx 0.0.17's toolbox searches, or opens a skill or an MCP tool's schema.
+  if (name === "toolbox") {
+    if (field(input, "search")) return "toolbox_search";
+    return field(input, "kind") === "skill" ? "skill" : "toolbox_open";
+  }
+  if (name !== "subagent" || toolType === "subagent_spawn") return name;
+  const action = field(input, "action");
+  return action ? `subagent_${action}` : name;
+}
+
 export function toolLabel(name: string, pending: boolean): string {
   const verbs = TOOL_VERBS[name];
-  if (!verbs) return name;
+  if (!verbs) return mcpLabel(name) ?? name;
   return pending ? verbs[0] : verbs[1];
 }
 
@@ -268,6 +342,9 @@ const GROUP_VERBS: Record<string, [running: string, done: string]> = {
   WebSearch: ["Searching", "Searched"],
   shell: ["Running", "Ran"],
   web_search: ["Searching", "Searched"],
+  run_command: ["Running", "Ran"],
+  search_web: ["Searching", "Searched"],
+  image_generation: ["Generating", "Generated"],
   // The row's verb carries the noun ("Read Skill pdf"), which a count would
   // then say a second time — "Read Skill 2 skills". The group drops it.
   Skill: ["Reading", "Read"],
@@ -291,7 +368,15 @@ export function groupVerb(name: string, pending: boolean): string {
   const override = GROUP_VERBS[name];
   if (override) return override[pending ? 0 : 1];
   const verbs = TOOL_VERBS[name];
-  return verbs ? verbs[pending ? 0 : 1] : name;
+  return verbs ? verbs[pending ? 0 : 1] : (mcpLabel(name) ?? name);
+}
+
+/// A Claude Code MCP call as its row reads, "MCP Computer Click", for the labels
+/// that otherwise fall back to the tool's wire id `mcp__computer__click`.
+function mcpLabel(name: string): string | null {
+  if (!name.startsWith("mcp__")) return null;
+  const { server, label } = mcpCall(name, null);
+  return server ? `MCP ${server} ${label}` : `MCP ${label}`;
 }
 
 /// Labels a collapsed run: "Reading 4 files" live, "Read 4 files" once settled.

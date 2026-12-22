@@ -14,7 +14,7 @@ pub enum MachineCommand {
 dray machine add vps ssh -p 2222 root@203.0.113.7
 dray machine add vps my-ssh-alias
 cat serve-token | dray machine add vps ws://127.0.0.1:7317
-dray machine add --token-file token mac wss://….opentunnel.xyz")]
+dray machine add --token-file token mac wss://….relay.drayhq.com")]
     Add(Add),
     /// List the machines this one reaches and whether each answers.
     Ls(ServerLs),
@@ -118,7 +118,10 @@ pub fn run(command: MachineCommand) -> Result<(), String> {
         },
         MachineCommand::Rm(args) => {
             let server = acted_on(Request::RemoveServer(ServerRef { name: args.name }))?;
-            eprintln!("Removed {}.", server.name);
+            if let Some(warning) = unfinished_warning(&server) {
+                eprintln!("{warning}");
+            }
+            eprintln!("Removed {}. Its tasks are cleared from this machine.", server.name);
             Ok(())
         }
         MachineCommand::Rename(args) => {
@@ -174,8 +177,33 @@ fn read_token() -> Result<String, String> {
     Ok(token)
 }
 
+/// What a removal says about tasks last seen running, waiting or holding an
+/// unmerged PR. The server read it off what this machine kept, so a machine
+/// with no app beside it says nothing.
+fn unfinished_warning(server: &ServerSummary) -> Option<String> {
+    let titles = &server.unfinished;
+    let (one, rest) = titles.split_first()?;
+    let names = rest.iter().fold(format!("\"{one}\""), |all, t| format!("{all}, \"{t}\""));
+    let count = match titles.len() {
+        1 => "1 task".to_string(),
+        n => format!("{n} tasks"),
+    };
+    Some(format!(
+        "Warning: {count} on {} still looked unfinished (running, waiting on you, or an unmerged PR): {names}. \
+         Anything still running keeps running there.",
+        server.name
+    ))
+}
+
 fn line(server: &ServerSummary) -> String {
     let mut line = format!("{}  {}  {}", server.name, server.address, server.status);
+    // What a bot weighs when work can only run on some machines.
+    match (server.os.as_deref(), server.sandbox.as_deref()) {
+        (Some(os), Some(sandbox)) => line.push_str(&format!("  {os}, {sandbox} sandbox")),
+        (Some(os), None) => line.push_str(&format!("  {os}")),
+        (None, Some(sandbox)) => line.push_str(&format!("  {sandbox} sandbox")),
+        (None, None) => {}
+    }
     if let Some(error) = server.error.as_deref().filter(|_| server.status != "connected") {
         line.push_str(&format!("  — {error}"));
     }
@@ -210,6 +238,45 @@ mod tests {
         assert_eq!(add.address, ["ws://box:7317"]);
 
         assert!(Cli::try_parse_from(["dray", "machine", "add", "vps"]).is_err(), "no address");
+    }
+
+    #[test]
+    fn a_line_names_the_os_and_a_sandbox() {
+        let mut server = ServerSummary {
+            id: "a1".into(),
+            name: "boat-bx_x".into(),
+            address: "wss://box".into(),
+            status: "connected".into(),
+            error: None,
+            unfinished: Vec::new(),
+            os: Some("linux".into()),
+            sandbox: Some("boat".into()),
+        };
+        assert_eq!(line(&server), "boat-bx_x  wss://box  connected  linux, boat sandbox");
+        server.sandbox = None;
+        server.os = Some("macos".into());
+        assert_eq!(line(&server), "boat-bx_x  wss://box  connected  macos");
+        server.os = None;
+        assert_eq!(line(&server), "boat-bx_x  wss://box  connected", "an older server says neither");
+    }
+
+    #[test]
+    fn warns_only_about_unfinished_tasks() {
+        let mut server = ServerSummary {
+            id: "a1".into(),
+            name: "vps".into(),
+            address: "root@box".into(),
+            status: "off".into(),
+            error: None,
+            unfinished: Vec::new(),
+            os: None,
+            sandbox: None,
+        };
+        assert_eq!(unfinished_warning(&server), None);
+        server.unfinished = vec!["Fix login".into(), "Ship docs".into()];
+        let warning = unfinished_warning(&server).unwrap();
+        assert!(warning.starts_with("Warning: 2 tasks on vps"), "{warning}");
+        assert!(warning.contains("\"Fix login\", \"Ship docs\""), "{warning}");
     }
 
     #[test]

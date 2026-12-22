@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
+import { networkOffline, subscribeNetwork } from "@/lib/network";
 import { MACHINE } from "@/lib/platform";
 import { invoke, listen, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import type { ServerInfo } from "@/types/events";
+import type { Provider, ServerInfo } from "@/types/events";
 
 /// The remote servers this app holds a connection to, as Rust last said. A
 /// module store: the sidebar, the picker, the header and Settings all read it,
@@ -33,6 +34,11 @@ function start() {
   }).catch(() => {}));
   // Listen first, so a change landing during the read is not lost under it —
   // and once one has landed, the read's older answer is not wanted at all.
+  // A fresh list, so every reader of the lines below draws again.
+  subscribeNetwork(() => {
+    servers = servers.slice();
+    changed.emit();
+  });
   let heard = false;
   void listen<ServerInfo[]>("servers_changed", ({ payload, server }) => {
     if (server !== LOCAL) return;
@@ -78,10 +84,22 @@ export function useLocalServer(): ServerInfo | null {
 /// What the reader calls a server: its name, "This Mac" ("This machine" off a
 /// Mac) — the machine the app runs on — or "Cloud" for every Dray Cloud
 /// machine, which the reader never picks one by one.
+/// A sandbox provider's name, kept here rather than taken from `byoBoat`,
+/// which reads this file.
+let PROVIDER_NAMES: Record<Provider, string> = { boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+
+/// Names plugins (#2247) beside the built-in providers, as `byoBoat` reads them.
+export function nameProviders(plugins: Record<Provider, string>) {
+  PROVIDER_NAMES = { ...plugins, boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+}
+
 export function serverName(id: ServerId): string {
   if (id === LOCAL) return `This ${MACHINE}`;
   const server = servers.find((s) => s.id === id);
-  return server?.cloud ? "Cloud" : (server?.name ?? id);
+  // A task's machine is one of many and reads as Cloud; a bot's is its own,
+  // named for its bot.
+  if (server?.cloud && !server.cloudBot) return server.provider ? (PROVIDER_NAMES[server.provider] ?? server.provider) : server.kind === "boat" ? "Boat" : "Cloud";
+  return server?.name ?? id;
 }
 
 /// A project's name where only text fits, with its machine after it where that
@@ -99,19 +117,40 @@ export function serverConnected(id: ServerId): boolean {
 /// A Dray Cloud machine. Dray's own service rather than a server the reader
 /// added, so it never reads as stopped or offline: a send wakes it.
 export const cloudServer = (id: ServerId): boolean => servers.some((s) => s.id === id && s.cloud);
+/// The Cloud machine the reader's bots share.
+export const cloudBotServer = (id: ServerId): boolean => servers.some((s) => s.id === id && s.cloudBot);
 
 /// Whether `id` should read as unreachable: not connected, and no cloud machine.
 export const shownOffline = (id: ServerId): boolean => !serverConnected(id) && !cloudServer(id);
+
+/// How to reach `id` through the server the app follows it by (#1660), a
+/// bot's task machine on that bot's server; null for any server added here.
+export function relayOf(id: ServerId): { parent: ServerId; machine: string } | null {
+  const s = servers.find((s) => s.id === id);
+  return s?.via && s.viaMachine ? { parent: s.via, machine: s.viaMachine } : null;
+}
 
 /// A remote's connection state; `undefined` for This Mac and a server no
 /// longer listed.
 export const serverStatus = (id: ServerId) => servers.find((s) => s.id === id)?.status;
 
+/// Whether a remote that is not connected is down because this machine is
+/// offline, which no server is to blame for. One turned off is its own reason.
+const awayFrom = (server: ServerInfo): boolean => server.on && networkOffline();
+
+/// The first half of a not-connected server's line: the server, or this
+/// machine when it is the one without a network — the same words for every
+/// server then.
+export const offlineSubject = (server: ServerInfo): string =>
+  awayFrom(server) ? "You're offline" : `${server.name} is offline`;
+
 /// Why a remote that is not connected is not: its own words where it gave
-/// any, a stopped sandbox's note before them. `null` where nothing was said.
+/// any, a stopped sandbox's note before them. `null` where nothing was said,
+/// and while offline, when its words are only the network failing.
 export function offlineReason(server: ServerInfo): string | null {
   if (!server.on) return "turned off";
   if (server.status === "connecting") return "Reconnecting…";
+  if (awayFrom(server)) return null;
   return server.boat?.note ?? server.error;
 }
 
@@ -121,7 +160,7 @@ export function offlineLine(id: ServerId): string | null {
   const server = servers.find((s) => s.id === id);
   if (!server || server.status === "connected" || server.cloud) return null;
   const reason = offlineReason(server);
-  return reason ? `${server.name} is offline · ${reason}` : `${server.name} is offline`;
+  return reason ? `${offlineSubject(server)} · ${reason}` : offlineSubject(server);
 }
 
 /// `prev` with `server`'s share replaced by `next`, which is how a list merged
@@ -145,9 +184,19 @@ function queued(scope: string, job: () => Promise<unknown> | undefined): Promise
   return next;
 }
 
+const connected = channel<ServerId>();
+
+/// Hears a server's socket come up, This Mac's included: a new socket holds
+/// nothing the old one was told.
+export function onServerConnected(listener: (server: ServerId) => void): () => void {
+  start();
+  return connected.subscribe(listener);
+}
+
 /// Read when the job runs, not when it is queued, so a re-arm sends the
 /// newest set rather than the one open when the server came back.
 function rearm(server: ServerId) {
+  connected.emit(server);
   for (const scope of watched.keys()) {
     void queued(scope, () => {
       const list = (watched.get(scope) ?? []).filter((path) => serverOfPath(path) === server);

@@ -8,12 +8,8 @@
       // Runs before first paint so a stored theme never shows as a flash of the
       // default one. Kept in sync with src/lib/theme.ts by hand — it can't import.
       try {
-        // A dev build opens on Catppuccin so it never reads as the release app;
-        // every dev run is a fresh origin, so this is every dev launch.
-        var t =
-          localStorage.getItem("ade.theme") ||
-          ("%DEV%" === "true" ? "catppuccin" : "default");
-        var m = localStorage.getItem("ade.mode") || "system";
+        var t = localStorage.getItem("ade.theme") || "default";
+        var m = localStorage.getItem("ade.mode") || "dark";
         // The stored mode is the reader's; a dark-only theme draws dark over
         // it. Mirrors `darkOnly` in theme.ts, and theme.test.ts holds the two
         // lists together.
@@ -30,10 +26,11 @@
         // It reads no preference to decide it: a window is translucent, full
         // stop. The stored setting only ever applies in fullscreen, and nothing
         // can know it is fullscreen before first paint, so `useGlass` owns that
-        // case and this owns the ordinary one. Linux is the exception and draws
-        // flat, as a Mac does a flat palette; `useGlass` keeps it so. Deleted
-        // there, not just left unset: the `<html>` tag above carries it.
-        if (/Linux/.test(navigator.platform)) delete el.dataset.transparency;
+        // case and this owns the ordinary one. Linux and Windows are the
+        // exception and draw flat, as a Mac does a flat palette; `useGlass`
+        // keeps them so. Deleted there, not just left unset: the `<html>` tag
+        // above carries it.
+        if (/Linux|Win/.test(navigator.platform)) delete el.dataset.transparency;
         else el.dataset.transparency = "";
         // The window's material is macOS-only, so the translucency that reveals
         // it is too — anywhere else it would punch a hole through to nothing.

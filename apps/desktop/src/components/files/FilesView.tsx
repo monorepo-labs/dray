@@ -11,7 +11,7 @@ import {
 
 import FileIcon from "@/components/FileIcon";
 import FileTree from "@/components/files/FileTree";
-import FileViewer from "@/components/files/FileViewer";
+import FileViewer, { FileCloseConfirm } from "@/components/files/FileViewer";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFileSearch } from "@/hooks/useFileSearch";
 import { useHotkey } from "@/hooks/useHotkey";
@@ -23,7 +23,9 @@ import {
   refreshOpenFiles,
   useOpenFiles,
   useOpenFilesWatcher,
+  type FilesScope,
 } from "@/hooks/useOpenFiles";
+import { membersOf, useSplitGroups } from "@/lib/splitPanes";
 import { cn } from "@/lib/utils";
 
 type Side = "left" | "right";
@@ -51,17 +53,21 @@ const VIEWER_MIN = 360;
 
 /// The session's directory as a tree, with the files it opens beside it.
 ///
-/// Read-only, for the reason the repo view states: the conversation next door
-/// is where work gets made, so a second place to write it would be a second way
-/// to do what the reader is already asking the agent for. Nothing here edits,
-/// commits or deletes.
+/// Read-only for code, for the reason the repo view states: the conversation
+/// next door is where work gets made, so a second place to write it would be a
+/// second way to do what the reader is already asking the agent for. A markdown
+/// file is the exception, editable the Docs panel's way, since a doc is the
+/// reader's own writing. Nothing here commits or deletes.
 export default function FilesView({
   sessionId,
   cwd,
   active,
   revision,
   picker,
+  watchScope,
 }: {
+  /// A split pick's own watcher, so it takes none from the pick in the main view.
+  watchScope?: FilesScope;
   /// A bot-row tab's choice of session, the list's first row (#892). Such a
   /// tab is not its session's own Files view, so opening a file here must not
   /// flip that session's view to it.
@@ -75,7 +81,7 @@ export default function FilesView({
   revision: string;
 }) {
   const { open, active: activePath } = useOpenFiles(sessionId);
-  useOpenFilesWatcher(sessionId, picker ? "pick" : "files");
+  useOpenFilesWatcher(sessionId, watchScope ?? (picker ? "pick" : "files"));
 
   const [side, setSide] = useLocalStorage<Side>(SIDE_KEY, DEFAULT_SIDE);
   const [shown, setShown] = useLocalStorage<boolean>(SHOWN_KEY, true);
@@ -118,6 +124,10 @@ export default function FilesView({
     (path: string) => openInFiles(sessionId, `${cwd}/${path}`, undefined, bring),
     [sessionId, cwd, bring],
   );
+  const openAbsolute = useCallback(
+    (path: string, line?: number) => openInFiles(sessionId, path, line, bring),
+    [sessionId, bring],
+  );
   const selected = activePath?.startsWith(`${cwd}/`)
     ? activePath.slice(cwd.length + 1)
     : null;
@@ -134,8 +144,11 @@ export default function FilesView({
   // the Docs panel's chips are stepped with. Clamped rather than wrapped, and
   // given up inside a text field — the filter box is one, and ⌘⇧← selects to
   // the start of a line there.
+  const split = useSplitGroups(picker ? null : sessionId).flatMap(membersOf);
   const step = (delta: number) => {
-    const next = open[open.findIndex((it) => it.path === activePath) + delta];
+    // A split file is a pane's, not the row's, so the chord steps past it.
+    const row = open.filter((it) => !split.includes(`file:${it.path}`));
+    const next = row[row.findIndex((it) => it.path === activePath) + delta];
     if (next) activateFile(sessionId, next.path);
   };
   const chord = { enabled: active, skipInTextField: true };
@@ -239,8 +252,9 @@ export default function FilesView({
       {list}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <FileViewer file={file} />
+        <FileViewer file={file} sessionId={sessionId} onOpen={openAbsolute} />
       </div>
+      <FileCloseConfirm sessionId={sessionId} />
     </div>
   );
 }

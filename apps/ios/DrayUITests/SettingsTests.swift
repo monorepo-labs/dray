@@ -8,14 +8,11 @@ final class SettingsTests: XCTestCase {
         app.buttons["Settings"].tap()
         XCTAssertTrue(labelled(app, "Dictation").waitForExistence(timeout: 10))
         sleep(2)
+        XCTAssertTrue(labelled(app, "Notifications").exists, "Settings offers no Notifications switch")
         snap(app, "settings-root")
         labelled(app, "Dictation").tap()
         sleep(1)
         snap(app, "settings-dictation")
-        app.navigationBars.buttons.firstMatch.tap()
-        labelled(app, "Notifications").tap()
-        sleep(1)
-        snap(app, "settings-notifications")
         app.navigationBars.buttons.firstMatch.tap()
         labelled(app, "Studio Mac").tap()
         sleep(2)
@@ -66,6 +63,7 @@ final class SettingsTests: XCTestCase {
         app.buttons["Settings"].tap()
         sleep(1)
         labelled(app, "Add server").tap()
+        app.skipScanner()
         let field = app.textFields["Address"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         UIPasteboard.general.string = "\(url) \(token)"

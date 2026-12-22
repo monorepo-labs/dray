@@ -28,6 +28,8 @@ const user = (text: string, kickoff = false) =>
   ev({ type: "user_message", text, images: [], issues: [], baseline: null, queued: false, from: null, cwd: null, kickoff } as AgentEventPayload);
 const said = (text: string, subagent: string | null = null) =>
   ev({ type: "assistant_text", block: null, text } as AgentEventPayload, subagent);
+const done = () =>
+  ev({ type: "turn_completed", status: "success", stopReason: null, finalText: null, usage: null, durationMs: null } as unknown as AgentEventPayload);
 const call = (callId: string, command: string) =>
   ev({ type: "tool_call_started", callId, name: "Bash", input: { command } } as unknown as AgentEventPayload);
 const result = (callId: string, text: string, isError = false) =>
@@ -50,6 +52,36 @@ describe("botItems", () => {
     ]);
     expect(items.map((i) => i.kind)).toEqual(["assistant", "user", "task", "assistant"]);
     expect(items[2]).toMatchObject({ kind: "task", sessionId: ID });
+  });
+
+  it("draws a task from the server's task_started, whatever the bot's call printed", () => {
+    const started = ev({ type: "task_started", taskId: ID, title: "Pricing" } as AgentEventPayload);
+    const piped = botItems([call("c1", `dray session new "Pricing" | tail -1`), started, result("c1", "Started")]);
+    expect(piped).toEqual([{ kind: "task", key: started.id, sessionId: ID, ts: undefined, title: "Pricing" }]);
+    // The call printed the id too: still one row.
+    const plain = botItems([call("c2", `dray session new "Pricing"`), started, result("c2", `${ID}\nStarted`)]);
+    expect(plain.map((i) => i.kind)).toEqual(["task"]);
+  });
+
+  it("names a task from its merge card, which outlives the settled task", () => {
+    const items = botItems([
+      call("c1", `dray session new --project /repo "Write the changelog"`),
+      result("c1", `${ID}\n`),
+      ev({ type: "merge_card", taskId: ID, title: "Write the changelog" } as AgentEventPayload),
+    ]);
+    expect(items[0]).toMatchObject({ kind: "task", sessionId: ID, title: "Write the changelog" });
+  });
+
+  it("puts the bot's newest reaction on the message it names, and draws no row for it", () => {
+    const fix = user("fix the login bug");
+    const thanks = user("thanks!");
+    const react = (target: AgentEvent, emoji: string) =>
+      ev({ type: "reaction", messageId: target.id, emoji } as AgentEventPayload);
+    const items = botItems([fix, react(fix, "👀"), said("Fixed, PR is up."), react(fix, "✅"), thanks, react(thanks, "🎉")]);
+    expect(items.map((i) => i.kind)).toEqual(["user", "assistant", "user"]);
+    expect(items[0]).toMatchObject({ kind: "user", reaction: "✅" });
+    expect(items[2]).toMatchObject({ kind: "user", reaction: "🎉" });
+    expect(botItems([user("hi")])[0]).toMatchObject({ kind: "user", reaction: undefined });
   });
 
   it("draws no bubble for a reply of whitespace and zero-width characters", () => {
@@ -95,6 +127,46 @@ describe("botItems", () => {
       { target: "abc12345", text: "line one\nline two" },
     ]);
     expect(sentMessages("dray session ls")).toEqual([]);
+    expect(sentMessages(`dray bot send --ask Ops "is CI green?"`)).toEqual([{ target: "Ops", text: "is CI green?", bot: true }]);
+    expect(sentMessages(`dray bot send Ops --ask "is CI green?"`)).toEqual([{ target: "Ops", text: "is CI green?", bot: true }]);
+  });
+
+  it("reads a send past its options, wherever they sit", () => {
+    const sent = [{ target: "abc12345", text: "hi there" }];
+    // A task on another machine is reached with `--machine`, before or after the target.
+    expect(sentMessages(`dray session send --machine vps abc12345 "hi there"`)).toEqual(sent);
+    expect(sentMessages(`dray session send --machine=vps abc12345 "hi there"`)).toEqual(sent);
+    expect(sentMessages(`dray session send abc12345 --machine vps "hi there"`)).toEqual(sent);
+    expect(sentMessages(`dray session send abc12345 "hi there" --machine vps`)).toEqual(sent);
+    expect(sentMessages(`dray --machine vps session send abc12345 "hi there"`)).toEqual(sent);
+    expect(sentMessages(`dray session --machine=vps send abc12345 "hi there"`)).toEqual(sent);
+    expect(sentMessages(`dray --machine "my vps" send abc12345 "hi there"`)).toEqual(sent);
+    expect(sentMessages(`dray session send --machine="my vps" abc12345 "hi there"`)).toEqual(sent);
+    expect(sentMessages(`dray session send --machine vps \\\n  abc12345 "hi there"`)).toEqual(sent);
+    expect(sentMessages(`dray session send -- abc12345 "hi there"`)).toEqual(sent);
+    // After `--` a dash is the message.
+    expect(sentMessages(`dray session send abc12345 -- --ask`)).toEqual([{ target: "abc12345", text: "--ask" }]);
+    expect(sentMessages(`dray bot send --machine vps --ask Ops "is CI green?"`)).toEqual([
+      { target: "Ops", text: "is CI green?", bot: true },
+    ]);
+    expect(sentMessages(`dray --machine vps bot send Ops --ask "is CI green?"`)).toEqual([
+      { target: "Ops", text: "is CI green?", bot: true },
+    ]);
+    // The flag's value is no target, and `--help` sends nothing.
+    expect(sentMessages(`dray session send --machine vps`)).toEqual([]);
+    expect(sentMessages(`dray session send --machine abc12345 "hi"`)).toEqual([]);
+    expect(sentMessages(`dray session send --help abc12345 "hi"`)).toEqual([]);
+    // A command ends at its line, so the next one is no message.
+    expect(sentMessages(`dray session send abc12345\nls`)).toEqual([]);
+    expect(sentMessages(`dray session send --machine vps abc12345 hi; dray session send --machine vps bbbb2222 yo`)).toEqual([
+      { target: "abc12345", text: "hi" },
+      { target: "bbbb2222", text: "yo" },
+    ]);
+  });
+
+  it("draws a send to a task on another machine", () => {
+    const items = botItems([call("m", `dray session send --machine vps ${ID} "ship it"`), result("m", "Delivered.")]);
+    expect(items).toEqual([{ kind: "sent", key: "m:0", target: ID, text: "ship it" }]);
   });
 
   it("reads every send out of one command", () => {
@@ -137,6 +209,50 @@ describe("botItems", () => {
     expect(items[0]).toMatchObject({ botId: "b1", title: "Ops" });
     expect(items[1]).toMatchObject({ bot: "Ops", botId: ID, text: "thanks, on it" });
     expect(botRows(items).map((r) => r.kind)).toEqual(["botMessage", "botSent", "talk"]);
+  });
+
+  it("marks the reply Dray passes back to a bot that asked, and no other", () => {
+    const CHAT = "01a2bb00-0000-7000-8000-00000000c4a7";
+    const asked = (botId: string, title: string, ask = true) =>
+      ev({
+        type: "user_message", text: `[message from the Dray bot "${title}" (${CHAT})]\n\nstatus?`, images: [], issues: [],
+        baseline: null, queued: false, from: { sessionId: CHAT, title, machine: null, botId, ask: ask || undefined },
+        cwd: null, kickoff: false,
+      } as unknown as AgentEventPayload);
+    const items = botItems([
+      asked("b1", "Ops"),
+      said("Looking"),
+      said("All green"),
+      done(),
+      user("and you?"),
+      said("Fine"),
+      done(),
+      // A plain message from a bot asks nothing back.
+      asked("b1", "Ops", false),
+      said("Noted"),
+      done(),
+      // Answered by hand with `bot send`: nothing is passed back.
+      asked(ID, "Keeper"),
+      call("a", `dray bot send Keeper "done"`),
+      result("a", `Sent to bot "Keeper" (${ID}).`),
+      said("Told Keeper"),
+      done(),
+      // Or into the asker's chat by its id, which the server counts the same.
+      asked("b1", "Ops"),
+      call("b", `dray session send ${CHAT.slice(0, 8)} "green"`),
+      result("b", "sent"),
+      said("Told Ops"),
+      done(),
+    ]);
+    const replies = items.filter((i) => i.kind === "assistant");
+    expect(replies.map((i) => [i.event.payload.type === "assistant_text" && i.event.payload.text, i.repliedTo])).toEqual([
+      ["Looking", undefined],
+      ["All green", [{ botId: "b1", title: "Ops" }]],
+      ["Fine", undefined],
+      ["Noted", undefined],
+      ["Told Keeper", undefined],
+      ["Told Ops", undefined],
+    ]);
   });
 
   it("folds a run of messages with tasks into one row, broken by anything else", () => {
@@ -235,7 +351,7 @@ dray session new --project /Users/yogesh/Documents/ade --hidden --title "Bot pro
   });
 
   it("draws a hidden review as nothing and each lesson as its own row, undone once taken back", () => {
-    const rule = { path: "INSTRUCTIONS.md", kind: "instructions", change: "changed", summary: "Check the login first" };
+    const rule = { path: "AGENTS.md", kind: "instructions", change: "changed", summary: "Check the login first" };
     const skill = { path: ".claude/skills/fork/SKILL.md", kind: "skill", change: "added", summary: "Fork a sandbox" };
     const items = botItems([
       user("Review: The user just corrected you.", true),
@@ -244,7 +360,7 @@ dray session new --project /Users/yogesh/Documents/ade --hidden --title "Bot pro
       ev({ type: "learned_undone", commit: "abc1234", path: skill.path } as AgentEventPayload),
     ]);
     expect(items.map((i) => (i.kind === "learned" ? [i.file.path, i.undone] : i.kind))).toEqual([
-      ["INSTRUCTIONS.md", false],
+      ["AGENTS.md", false],
       [".claude/skills/fork/SKILL.md", true],
     ]);
   });
@@ -253,6 +369,26 @@ dray session new --project /Users/yogesh/Documents/ade --hidden --title "Bot pro
     expect(inReviewTurn([user("hi"), said("hello"), user("Review: x", true)])).toBe(true);
     expect(inReviewTurn([user("Review: x", true), said("…"), user("thanks")])).toBe(false);
     expect(inReviewTurn([user("start", true)])).toBe(false);
+    // A subagent's hand-back opens a turn with no prompt logged (#2239).
+    expect(inReviewTurn([user("Review: x", true), said("…"), done(), said("Subagent says: 42")])).toBe(false);
+  });
+
+  it("draws a reply in a turn a hand-back opened after a review's turn", () => {
+    const items = botItems([
+      user("Launch it"),
+      said("Started it."),
+      done(),
+      user("Review: Your task failed.", true),
+      said("Nothing to keep."),
+      done(),
+      said("Subagent says: 42"),
+      done(),
+    ]);
+    expect(items.map((i) => (i.kind === "assistant" && i.event.payload.type === "assistant_text" ? i.event.payload.text : i.kind))).toEqual([
+      "user",
+      "Started it.",
+      "Subagent says: 42",
+    ]);
   });
 
   it("names each lesson's kind, and a new or removed one as such", () => {
@@ -277,13 +413,12 @@ describe("chatItems", () => {
     events,
   });
 
-  it("draws every session in order, with a line where the agent changed", () => {
+  it("draws every session in order, with no line where the agent changed", () => {
     const items = chatItems([
       segment("a", "claude_code", [user("hi"), said("hello")]),
       segment("b", "codex", [user("still there?"), said("yes")]),
     ]);
-    expect(items.map((i) => i.kind)).toEqual(["user", "assistant", "switch", "user", "assistant"]);
-    expect(items[2]).toMatchObject({ kind: "switch", harness: "codex", key: "switch:b" });
+    expect(items.map((i) => i.kind)).toEqual(["user", "assistant", "user", "assistant"]);
   });
 
   it("draws no line between two sessions on the same agent", () => {
@@ -314,10 +449,10 @@ describe("taskContext", () => {
     expect([...taskContext(items, ID)]).toEqual([reply.id]);
   });
 
-  it("falls back to the line that started a task with no reply to point at", () => {
+  it("finds nothing for a task with no reply to point at", () => {
     const start = [call("c1", `dray session new "Pricing"`), result("c1", `${ID}\nStarted`)];
-    expect([...taskContext(botItems(start), ID)]).toEqual(["c1"]);
-    expect([...taskContext(botItems([...start, from("done")]), ID)]).toEqual(["c1"]);
+    expect([...taskContext(botItems(start), ID)]).toEqual([]);
+    expect([...taskContext(botItems([...start, from("done")]), ID)]).toEqual([]);
   });
 });
 

@@ -2,11 +2,15 @@
 //! from the right panel's split button, or one file from a transcript row.
 //!
 //! macOS reads `.app` bundles and hands paths over with `open(1)`; Linux reads
-//! `.desktop` files and runs their `Exec` ([`linux`]). Both draw from one
+//! `.desktop` files and runs their `Exec` ([`linux`]); Windows looks where
+//! installers put each `.exe` ([`windows`]). All three draw from one
 //! [`KNOWN`] table. Any other platform answers an empty list.
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+#[path = "apps/windows.rs"]
+mod windows;
 
 use std::{
     collections::HashMap,
@@ -65,7 +69,7 @@ struct Known {
     /// `Cloudflare WARP.app` is not `Warp.app`, and a contains-check lists it
     /// as a terminal that then ignores the directory. `None` for an app Dray
     /// only knows on Linux.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     bundle: Option<&'static str>,
     /// Linux `.desktop` file ids, tried before [`Known::bins`]: distro, Flatpak
     /// and Snap packages each name the same app differently.
@@ -82,8 +86,12 @@ struct Known {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     term: Term,
     /// See [`ExternalApp::folders`].
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     files_only: bool,
+    /// Where a Windows installer puts the program, tried in order. `%VAR%`
+    /// opens a path and `*` stands for one directory level; see [`windows`].
+    #[cfg_attr(not(windows), allow(dead_code))]
+    windows: &'static [&'static str],
 }
 
 /// A Linux terminal's argv for "start in this directory" and "run this".
@@ -101,15 +109,24 @@ pub(crate) struct Term {
 const NO_TERM: Term = Term { dir: None, exec: None };
 
 const fn editor(bundle: &'static str, name: &'static str) -> Known {
-    Known { bundle: Some(bundle), desktop: &[], bins: &[], name, kind: ExternalAppKind::Editor, term: NO_TERM, files_only: false }
+    Known { bundle: Some(bundle), ..other(ExternalAppKind::Editor, name) }
 }
 
 const fn terminal(bundle: &'static str, name: &'static str) -> Known {
-    Known { bundle: Some(bundle), desktop: &[], bins: &[], name, kind: ExternalAppKind::Terminal, term: NO_TERM, files_only: false }
+    Known { bundle: Some(bundle), ..other(ExternalAppKind::Terminal, name) }
+}
+
+/// A row with no Mac bundle: an app Dray knows on Linux or Windows alone.
+const fn other(kind: ExternalAppKind, name: &'static str) -> Known {
+    Known { bundle: None, desktop: &[], bins: &[], name, kind, term: NO_TERM, files_only: false, windows: &[] }
 }
 
 const fn linux(kind: ExternalAppKind, name: &'static str) -> Known {
-    Known { bundle: None, desktop: &[], bins: &[], name, kind, term: NO_TERM, files_only: false }
+    other(kind, name)
+}
+
+const fn windows(kind: ExternalAppKind, name: &'static str) -> Known {
+    other(kind, name)
 }
 
 impl Known {
@@ -126,6 +143,11 @@ impl Known {
 
     const fn args(mut self, dir: Option<&'static str>, exec: Option<&'static str>) -> Self {
         self.term = Term { dir, exec };
+        self
+    }
+
+    const fn on_windows(mut self, paths: &'static [&'static str]) -> Self {
+        self.windows = paths;
         self
     }
 }
@@ -148,34 +170,97 @@ use ExternalAppKind::{Editor as E, Files as F, Terminal as T};
 /// An app absent from this table costs one entry, never the list.
 const KNOWN: &[Known] = &[
     editor("Visual Studio Code.app", "VS Code")
-        .on_linux(&["code.desktop", "com.visualstudio.code.desktop", "code_code.desktop"], &["code"]),
+        .on_linux(&["code.desktop", "com.visualstudio.code.desktop", "code_code.desktop"], &["code"])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+        ]),
     editor("Visual Studio Code - Insiders.app", "VS Code Insiders")
-        .on_linux(&["code-insiders.desktop", "com.visualstudio.code.insiders.desktop"], &["code-insiders"]),
-    editor("Cursor.app", "Cursor").on_linux(&["cursor.desktop", "cursor_cursor.desktop"], &["cursor"]),
-    editor("Windsurf.app", "Windsurf").on_linux(&["windsurf.desktop"], &["windsurf"]),
-    editor("Zed.app", "Zed").on_linux(&["dev.zed.Zed.desktop", "zed.desktop"], &["zed", "zeditor"]),
+        .on_linux(&["code-insiders.desktop", "com.visualstudio.code.insiders.desktop"], &["code-insiders"])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code Insiders\Code - Insiders.exe",
+            r"%ProgramFiles%\Microsoft VS Code Insiders\Code - Insiders.exe",
+        ]),
+    editor("Cursor.app", "Cursor").on_linux(&["cursor.desktop", "cursor_cursor.desktop"], &["cursor"])
+        .on_windows(&[r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe", r"%ProgramFiles%\cursor\Cursor.exe"]),
+    editor("Windsurf.app", "Windsurf").on_linux(&["windsurf.desktop"], &["windsurf"])
+        .on_windows(&[r"%LOCALAPPDATA%\Programs\Windsurf\Windsurf.exe", r"%ProgramFiles%\Windsurf\Windsurf.exe"]),
+    editor("Zed.app", "Zed").on_linux(&["dev.zed.Zed.desktop", "zed.desktop"], &["zed", "zeditor"])
+        .on_windows(&[r"%LOCALAPPDATA%\Programs\Zed\Zed.exe", r"%ProgramFiles%\Zed\Zed.exe"]),
     editor("Zed Preview.app", "Zed Preview").on_linux(&["dev.zed.Zed-Preview.desktop"], &[]),
     editor("Sublime Text.app", "Sublime Text")
-        .on_linux(&["sublime_text.desktop", "com.sublimetext.three.desktop"], &["subl"]),
+        .on_linux(&["sublime_text.desktop", "com.sublimetext.three.desktop"], &["subl"])
+        .on_windows(&[
+            r"%ProgramFiles%\Sublime Text\sublime_text.exe",
+            r"%ProgramFiles%\Sublime Text 3\sublime_text.exe",
+        ]),
     editor("Nova.app", "Nova"),
     editor("BBEdit.app", "BBEdit"),
     editor("Xcode.app", "Xcode"),
     editor("IntelliJ IDEA.app", "IntelliJ IDEA")
-        .on_linux(&["jetbrains-idea.desktop", "com.jetbrains.IntelliJ-IDEA-Ultimate.desktop"], &[]),
+        .on_linux(&["jetbrains-idea.desktop", "com.jetbrains.IntelliJ-IDEA-Ultimate.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\IntelliJ IDEA Ultimate\bin\idea64.exe",
+            r"%ProgramFiles%\JetBrains\IntelliJ IDEA 2*\bin\idea64.exe",
+        ]),
     editor("IntelliJ IDEA CE.app", "IntelliJ IDEA CE")
-        .on_linux(&["jetbrains-idea-ce.desktop", "com.jetbrains.IntelliJ-IDEA-Community.desktop"], &[]),
-    editor("WebStorm.app", "WebStorm").on_linux(&["jetbrains-webstorm.desktop"], &[]),
-    editor("PyCharm.app", "PyCharm").on_linux(&["jetbrains-pycharm.desktop"], &[]),
+        .on_linux(&["jetbrains-idea-ce.desktop", "com.jetbrains.IntelliJ-IDEA-Community.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\IntelliJ IDEA Community Edition\bin\idea64.exe",
+            r"%ProgramFiles%\JetBrains\IntelliJ IDEA Community Edition*\bin\idea64.exe",
+        ]),
+    editor("WebStorm.app", "WebStorm").on_linux(&["jetbrains-webstorm.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\WebStorm\bin\webstorm64.exe",
+            r"%ProgramFiles%\JetBrains\WebStorm*\bin\webstorm64.exe",
+        ]),
+    editor("PyCharm.app", "PyCharm").on_linux(&["jetbrains-pycharm.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\PyCharm Professional\bin\pycharm64.exe",
+            r"%ProgramFiles%\JetBrains\PyCharm 2*\bin\pycharm64.exe",
+        ]),
     editor("PyCharm CE.app", "PyCharm CE")
-        .on_linux(&["jetbrains-pycharm-ce.desktop", "com.jetbrains.PyCharm-Community.desktop"], &[]),
-    editor("GoLand.app", "GoLand").on_linux(&["jetbrains-goland.desktop"], &[]),
-    editor("RustRover.app", "RustRover").on_linux(&["jetbrains-rustrover.desktop"], &[]),
-    editor("CLion.app", "CLion").on_linux(&["jetbrains-clion.desktop"], &[]),
-    editor("PhpStorm.app", "PhpStorm").on_linux(&["jetbrains-phpstorm.desktop"], &[]),
-    editor("RubyMine.app", "RubyMine").on_linux(&["jetbrains-rubymine.desktop"], &[]),
-    editor("DataGrip.app", "DataGrip").on_linux(&["jetbrains-datagrip.desktop"], &[]),
+        .on_linux(&["jetbrains-pycharm-ce.desktop", "com.jetbrains.PyCharm-Community.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\PyCharm Community\bin\pycharm64.exe",
+            r"%ProgramFiles%\JetBrains\PyCharm Community Edition*\bin\pycharm64.exe",
+        ]),
+    editor("GoLand.app", "GoLand").on_linux(&["jetbrains-goland.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\GoLand\bin\goland64.exe",
+            r"%ProgramFiles%\JetBrains\GoLand*\bin\goland64.exe",
+        ]),
+    editor("RustRover.app", "RustRover").on_linux(&["jetbrains-rustrover.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\RustRover\bin\rustrover64.exe",
+            r"%ProgramFiles%\JetBrains\RustRover*\bin\rustrover64.exe",
+        ]),
+    editor("CLion.app", "CLion").on_linux(&["jetbrains-clion.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\CLion\bin\clion64.exe",
+            r"%ProgramFiles%\JetBrains\CLion*\bin\clion64.exe",
+        ]),
+    editor("PhpStorm.app", "PhpStorm").on_linux(&["jetbrains-phpstorm.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\PhpStorm\bin\phpstorm64.exe",
+            r"%ProgramFiles%\JetBrains\PhpStorm*\bin\phpstorm64.exe",
+        ]),
+    editor("RubyMine.app", "RubyMine").on_linux(&["jetbrains-rubymine.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\RubyMine\bin\rubymine64.exe",
+            r"%ProgramFiles%\JetBrains\RubyMine*\bin\rubymine64.exe",
+        ]),
+    editor("DataGrip.app", "DataGrip").on_linux(&["jetbrains-datagrip.desktop"], &[])
+        .on_windows(&[
+            r"%LOCALAPPDATA%\Programs\DataGrip\bin\datagrip64.exe",
+            r"%ProgramFiles%\JetBrains\DataGrip*\bin\datagrip64.exe",
+        ]),
     editor("Android Studio.app", "Android Studio")
-        .on_linux(&["android-studio.desktop", "jetbrains-studio.desktop"], &["android-studio"]),
+        .on_linux(&["android-studio.desktop", "jetbrains-studio.desktop"], &["android-studio"])
+        .on_windows(&[
+            r"%ProgramFiles%\Android\Android Studio\bin\studio64.exe",
+            r"%LOCALAPPDATA%\Programs\Android Studio\bin\studio64.exe",
+        ]),
     editor("VimR.app", "VimR"),
     editor("MacVim.app", "MacVim"),
     linux(E, "Kate").on_linux(&["org.kde.kate.desktop"], &["kate"]),
@@ -190,12 +275,14 @@ const KNOWN: &[Known] = &[
     terminal("Warp.app", "Warp").on_linux(&["dev.warp.Warp.desktop"], &["warp-terminal"]),
     terminal("WezTerm.app", "WezTerm")
         .on_linux(&["org.wezfurlong.wezterm.desktop"], &["wezterm"])
-        .args(Some("start --cwd"), Some("--")),
+        .args(Some("start --cwd"), Some("--"))
+        .on_windows(&[r"%ProgramFiles%\WezTerm\wezterm-gui.exe"]),
     terminal("Terminal.app", "Terminal"),
     linux(T, "Kitty").on_linux(&["kitty.desktop"], &["kitty"]).args(Some("--directory"), Some("")),
     linux(T, "Alacritty")
         .on_linux(&["Alacritty.desktop", "alacritty.desktop", "org.alacritty.Alacritty.desktop"], &["alacritty"])
-        .args(Some("--working-directory"), Some("-e")),
+        .args(Some("--working-directory"), Some("-e"))
+        .on_windows(&[r"%ProgramFiles%\Alacritty\alacritty.exe"]),
     linux(T, "Ptyxis")
         .on_linux(&["org.gnome.Ptyxis.desktop"], &["ptyxis"])
         .args(Some("--new-window --working-directory="), Some("--")),
@@ -215,6 +302,18 @@ const KNOWN: &[Known] = &[
         .on_linux(&["org.codeberg.dnkl.foot.desktop", "foot.desktop"], &["foot"])
         .args(Some("--working-directory="), Some("")),
     linux(T, "XTerm").on_linux(&["xterm.desktop", "debian-xterm.desktop"], &["xterm"]).args(None, Some("-e")),
+    windows(E, "Notepad++")
+        .on_windows(&[r"%ProgramFiles%\Notepad++\notepad++.exe", r"%ProgramFiles(x86)%\Notepad++\notepad++.exe"])
+        .files_only(),
+    windows(T, "Windows Terminal").on_windows(&[r"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe"]),
+    windows(T, "PowerShell").on_windows(&[r"%ProgramFiles%\PowerShell\7\pwsh.exe"]),
+    windows(T, "Windows PowerShell").on_windows(&[r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"]),
+    windows(T, "Command Prompt").on_windows(&[r"%SystemRoot%\System32\cmd.exe"]),
+    windows(T, "Git Bash")
+        .on_windows(&[
+            r"%ProgramFiles%\Git\git-bash.exe",
+            r"%LOCALAPPDATA%\Programs\Git\git-bash.exe",
+        ]),
     // Linux's stand-ins for Finder. One is listed, the reader's default where
     // it is one of these — see `linux::detect`.
     linux(F, "Files").on_linux(&["org.gnome.Nautilus.desktop"], &["nautilus"]),
@@ -223,16 +322,18 @@ const KNOWN: &[Known] = &[
     linux(F, "Thunar").on_linux(&["thunar.desktop", "Thunar.desktop"], &["thunar"]),
     linux(F, "Caja").on_linux(&["caja.desktop", "caja-browser.desktop"], &["caja"]),
     linux(F, "PCManFM").on_linux(&["pcmanfm.desktop"], &["pcmanfm"]),
+    // Windows' Finder, on every machine.
+    windows(F, "File Explorer").on_windows(&[r"%SystemRoot%\explorer.exe"]),
 ];
 
 /// Finder, which is in none of the scanned directories and on every mac.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const FINDER: &str = "/System/Library/CoreServices/Finder.app";
 
 /// Where a `.app` bundle lives. One `read_dir` each and no `mdfind`: Spotlight
 /// can be off or still indexing, and the common case is an app that is not
 /// installed at all — where a per-app query is a spawn that answers nothing.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![
         PathBuf::from("/Applications"),
@@ -250,7 +351,7 @@ fn search_dirs() -> Vec<PathBuf> {
 }
 
 /// Bundle file name to its path, for every `.app` in `dirs`.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn installed(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
     let mut found = HashMap::new();
     for dir in dirs {
@@ -280,7 +381,7 @@ static ICONS: LazyLock<Mutex<HashMap<PathBuf, Option<String>>>> =
 ///
 /// `CFBundleIconFile` may or may not carry the extension, so both spellings are
 /// tried; `AppIcon` is the fallback for a bundle that names none.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn icns_path(bundle: &Path) -> Option<PathBuf> {
     let resources = bundle.join("Contents/Resources");
 
@@ -309,7 +410,7 @@ fn icns_path(bundle: &Path) -> Option<PathBuf> {
 
 /// The bundle's icon as a `data:` PNG, read through `sips` — on every mac, and
 /// the only thing here that turns an `.icns` into something a webview draws.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn read_icon(bundle: &Path) -> Option<String> {
     if let Ok(cache) = ICONS.lock() {
         if let Some(hit) = cache.get(bundle) {
@@ -354,7 +455,7 @@ fn read_icon(bundle: &Path) -> Option<String> {
 /// Finder sits at the end rather than the front on purpose: it is the entry
 /// every machine has, so leading with it puts the least specific answer where
 /// the eye lands first.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn resolve(installed: &HashMap<String, PathBuf>, finder: &Path) -> Vec<ExternalApp> {
     let mut apps: Vec<ExternalApp> = KNOWN
         .iter()
@@ -383,7 +484,7 @@ fn resolve(installed: &HashMap<String, PathBuf>, finder: &Path) -> Vec<ExternalA
     apps
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn detect() -> Vec<ExternalApp> {
     let mut apps = resolve(&installed(&search_dirs()), Path::new(FINDER));
     for app in &mut apps {
@@ -402,7 +503,9 @@ fn detect() -> Vec<ExternalApp> {
 pub async fn list_open_apps() -> Vec<ExternalApp> {
     #[cfg(target_os = "linux")]
     let detect = linux::detect;
-    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+    #[cfg(windows)]
+    let detect = windows::detect;
+    if !cfg!(any(target_os = "macos", target_os = "linux", windows)) {
         return Vec::new();
     }
     tokio::task::spawn_blocking(detect)
@@ -421,6 +524,8 @@ pub async fn list_open_apps() -> Vec<ExternalApp> {
 pub async fn open_in_app(app_path: String, path: String) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     return linux::open_in_app(&app_path, &path).await;
+    #[cfg(windows)]
+    return windows::open_in_app(&app_path, &path).await;
     #[allow(unreachable_code)]
     let out = tokio::process::Command::new("open")
         .arg("-a")
@@ -449,20 +554,20 @@ pub async fn open_in_app(app_path: String, path: String) -> Result<(), String> {
 /// and it outlives Dray on purpose: it talks to the background server, which
 /// does too — so the launch also pings it, and an island left on a binary an
 /// update replaced restarts onto the new one. A build with no island inside it
-/// (`tauri dev`) only writes the pick. On Linux the island is the app's child
+/// (`tauri dev`) only writes the pick. On Linux and Windows the island is the app's child
 /// instead, and quits with it: see `island.rs`.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn configure_island(key: String) -> Result<(), String> {
     if !matches!(key.as_str(), "control" | "option" | "command" | "off") {
         return Err(format!("unknown island key {key}"));
     }
-    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
     return crate::island::configure(&key).await;
-    #[cfg(not(all(feature = "desktop", target_os = "linux")))]
+    #[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
     configure_mac_island(key).await
 }
 
-#[cfg(not(all(feature = "desktop", target_os = "linux")))]
+#[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
 async fn configure_mac_island(key: String) -> Result<(), String> {
     use tokio::process::Command;
     async fn run(cmd: &mut Command) -> Result<std::process::Output, String> {
@@ -508,6 +613,13 @@ pub fn set_app_selection(session_id: Option<String>) {
 
 pub fn app_selection() -> Option<String> {
     APP_SELECTION.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// This computer's own name, as its org's server list and the account's
+/// devices name it: the Mac's ComputerName, the host name elsewhere.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn machine_name() -> String {
+    tokio::task::spawn_blocking(dray_proto::machine_name).await.unwrap_or_default()
 }
 
 /// Seconds since the last key or pointer input anywhere on this desktop. The
@@ -621,9 +733,9 @@ mod x11_idle {
 /// island the reader quit never swallows the banner that would have replaced it.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn island_running() -> bool {
-    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
     return crate::island::running();
-    #[cfg(not(all(feature = "desktop", target_os = "linux")))]
+    #[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
     tokio::process::Command::new("pgrep")
         .args(["-x", "Dray Island"])
         .output()
@@ -631,35 +743,79 @@ pub async fn island_running() -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// Hands a finished session to Dray Island, which shows it in place of the
-/// banner. A Darwin notification carries no payload, so each session is an
-/// empty file named for it in `island_done_dir`: the island deletes only the
-/// files it read, where a shared list read and then cleared would drop one
-/// written between the two.
+/// Hands a session to Dray Island's done pill, which shows it in place of the
+/// banner: a finished one, or with `note`, what it says instead of "Done" — a
+/// bot's "2 tasks waiting on you". A Darwin notification carries no payload,
+/// so each event is a file named for its session in `island_done_dir`, holding the
+/// note: the island deletes only the files it read, where a shared list read
+/// and then cleared would drop one written between the two. `rows` are the bot
+/// card's rows a noted pill grows into under the pointer.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn island_done(session_id: String) -> Result<(), String> {
+pub async fn island_done(
+    session_id: String,
+    note: Option<String>,
+    rows: Option<serde_json::Value>,
+) -> Result<(), String> {
     // The id names a file, so nothing that could step out of the directory.
     if session_id.is_empty() || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("not a session id".into());
     }
     // Linux's island is this app's child, and hears it on the pipe it holds.
-    #[cfg(all(feature = "desktop", target_os = "linux"))]
-    return crate::island::done(&session_id);
-    #[cfg(not(all(feature = "desktop", target_os = "linux")))]
-    island_done_mac(session_id).await
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+    return crate::island::done(&session_id, note, rows);
+    #[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
+    island_done_mac(session_id, note.unwrap_or_default(), rows).await
 }
 
-#[cfg(not(all(feature = "desktop", target_os = "linux")))]
-async fn island_done_mac(session_id: String) -> Result<(), String> {
+#[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
+async fn island_done_mac(session_id: String, note: String, rows: Option<serde_json::Value>) -> Result<(), String> {
     let dir = island_done_dir().ok_or("no home directory")?;
     tokio::fs::create_dir_all(&dir).await.map_err(|err| format!("could not reach the island: {err}"))?;
-    tokio::fs::write(dir.join(&session_id), b"").await.map_err(|err| format!("could not reach the island: {err}"))?;
+    // Written beside the inbox and moved in whole, so the island never reads a
+    // note half-written and takes it for an empty file, a finished turn.
+    // One file per event, `<id>.<n>`: a finish and a notice for one chat can
+    // overlap, and sharing a name, one would replace the other unread. An
+    // island from before that reads the whole name as the id and drops it, so
+    // it gets the bare id, and a note it cannot draw goes to the banner.
+    let current = island_reads_events(&dir).await;
+    if !current && !note.is_empty() {
+        return Err("this Dray Island draws no notes".into());
+    }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let reach = |err: std::io::Error| format!("could not reach the island: {err}");
+    // Beside the inbox, not in it, so an island that reads no rows never takes
+    // them for an event; moved in before the event, so they are there when it is read.
+    if let (true, Some(rows)) = (current, rows) {
+        let waiting = dir.with_file_name("waiting");
+        tokio::fs::create_dir_all(&waiting).await.map_err(reach)?;
+        let staged = dir.with_file_name(format!("{session_id}.{stamp}-{n}.rows"));
+        tokio::fs::write(&staged, rows.to_string()).await.map_err(reach)?;
+        tokio::fs::rename(&staged, waiting.join(format!("{session_id}.json"))).await.map_err(reach)?;
+    }
+    let name = if current { format!("{session_id}.{stamp}-{n}") } else { session_id };
+    let tmp = dir.with_file_name(&name);
+    tokio::fs::write(&tmp, note).await.map_err(reach)?;
+    tokio::fs::rename(&tmp, dir.join(&name)).await.map_err(reach)?;
     tokio::process::Command::new("notifyutil").args(["-p", "com.yogesh.dray.island.done"]).output().await.ok();
     Ok(())
 }
 
+/// Whether the running island reads `<id>.<n>` events and their notes: one
+/// that does writes its pid beside the inbox at launch (`Delegate.eventsMarker`),
+/// so an island an update left running on its old binary answers no.
+#[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
+async fn island_reads_events(dir: &std::path::Path) -> bool {
+    let Ok(pid) = tokio::fs::read_to_string(dir.with_file_name("events-pid")).await else { return false };
+    let Ok(out) = tokio::process::Command::new("pgrep").args(["-x", "Dray Island"]).output().await else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout).lines().any(|line| line.trim() == pid.trim())
+}
+
 /// The island's inbox for finished sessions; `Delegate.doneDir` in the island names it too.
-#[cfg(not(all(feature = "desktop", target_os = "linux")))]
+#[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
 fn island_done_dir() -> Option<std::path::PathBuf> {
     Some(std::env::home_dir()?.join("Library/Caches/com.yogesh.dray.island/done"))
 }
@@ -668,9 +824,19 @@ fn island_done_dir() -> Option<std::path::PathBuf> {
 /// writes the first three as well (a pinch writes the transcript too), so they
 /// are read back rather than kept here, and `captureTaken` is the island's
 /// alone: the chord it could not register.
-#[cfg(not(all(feature = "desktop", target_os = "linux")))]
-const ISLAND_PREFS: [&str; 6] =
-    ["island.placement", "island.mode", "island.transcript", "island.tap", "island.captureKey", "island.captureTaken"];
+#[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
+const ISLAND_PREFS: [&str; 10] = [
+    "island.placement",
+    "island.mode",
+    "island.transcript",
+    "island.tap",
+    "island.captureKey",
+    "island.captureTaken",
+    "island.hold",
+    "island.voice",
+    "island.bubbles",
+    "island.phononVoice",
+];
 
 fn island_pref_valid(name: &str, value: &str) -> bool {
     match name {
@@ -678,6 +844,10 @@ fn island_pref_valid(name: &str, value: &str) -> bool {
         "island.mode" => matches!(value, "compact" | "expanded"),
         "island.transcript" => matches!(value, "shown" | "hidden"),
         "island.tap" => matches!(value, "single" | "double"),
+        // Labs.
+        "island.hold" | "island.voice" | "island.bubbles" => matches!(value, "on" | "off"),
+        // A voice file's name in Phonon's model folder, as the download writes them.
+        "island.phononVoice" => !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
         // A Carbon key code and modifier mask, or none.
         "island.captureKey" => {
             value == "none" || matches!(value.split_once(' '), Some((k, m)) if k.parse::<u32>().is_ok() && m.parse::<u32>().is_ok())
@@ -689,13 +859,13 @@ fn island_pref_valid(name: &str, value: &str) -> bool {
 /// The island's stored picks, by name; an absent one is the island's default.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn island_prefs() -> std::collections::HashMap<String, String> {
-    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
     return crate::island::prefs();
-    #[cfg(not(all(feature = "desktop", target_os = "linux")))]
+    #[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
     island_prefs_mac().await
 }
 
-#[cfg(not(all(feature = "desktop", target_os = "linux")))]
+#[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
 async fn island_prefs_mac() -> std::collections::HashMap<String, String> {
     let reads = ISLAND_PREFS.map(|name| async move {
         let out = tokio::process::Command::new("defaults")
@@ -716,13 +886,13 @@ pub async fn set_island_pref(name: String, value: String) -> Result<(), String> 
     if !island_pref_valid(&name, &value) {
         return Err(format!("not an island setting: {name} = {value}"));
     }
-    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
     return crate::island::set_pref(&name, &value);
-    #[cfg(not(all(feature = "desktop", target_os = "linux")))]
+    #[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
     set_island_pref_mac(name, value).await
 }
 
-#[cfg(not(all(feature = "desktop", target_os = "linux")))]
+#[cfg(not(all(feature = "desktop", any(target_os = "linux", windows))))]
 async fn set_island_pref_mac(name: String, value: String) -> Result<(), String> {
     use tokio::process::Command;
     let out = Command::new("defaults")
@@ -756,7 +926,248 @@ mod island_pref_tests {
         assert!(!island_pref_valid("island.mode", "voice"));
         assert!(!island_pref_valid("island.tap", "triple"));
         assert!(!island_pref_valid("island.key", "control"));
+        assert!(island_pref_valid("island.voice", "on"));
+        assert!(!island_pref_valid("island.bubbles", "true"));
+        assert!(island_pref_valid("island.phononVoice", "elodie-rose"));
+        assert!(!island_pref_valid("island.phononVoice", "../zoey"));
     }
+
+    #[test]
+    fn the_download_takes_english_voices_by_name() {
+        let catalog = r#"{"filename": "voices/a.safetensors", "name": "Zoey", "locale": "en-us"}
+{"filename": "voices/b.safetensors", "name": "Elodie-Rose", "locale": "en-gb"}
+{"filename": "voices/c.safetensors", "name": "Amélie", "locale": "fr-fr"}
+{"filename": "voices/d.safetensors", "name": "../up", "locale": "en-us"}"#;
+        assert_eq!(
+            super::english_voices(catalog),
+            [("voices/a.safetensors".to_string(), "zoey".to_string()), ("voices/b.safetensors".into(), "elodie-rose".into())]
+        );
+    }
+}
+
+/// Labs' Voice replies model: Phonon 31m and its English voices, under the
+/// island's cache, where `Voice.swift` looks for it on a Mac (with the venv
+/// it runs in) and `voice.rs` in the Linux and Windows island.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandVoiceModel {
+    /// `missing`, `downloading`, `ready` or `failed`.
+    state: &'static str,
+    /// Bytes written so far while downloading, and what a finished install holds.
+    done: u64,
+    total: u64,
+}
+
+/// 0 idle, 1 downloading, 2 the last try failed.
+static VOICE_DOWNLOAD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(target_os = "macos")]
+fn voice_dir() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join("Library/Caches/DrayIsland/phonon"))
+}
+
+/// The island's own cache, `voice::dir` in `apps/island-linux`.
+#[cfg(not(target_os = "macos"))]
+fn voice_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|h| h.join(".cache")));
+    Some(base?.join("dray-island").join("phonon"))
+}
+
+/// What a whole install holds. `.done` is written last, so a download cut off
+/// partway never reads as ready. The Mac runs the model in Python; Linux and
+/// Windows link Phonon's Rust engine into the island, which reads the
+/// tokenizer's JSON and needs no venv.
+#[cfg(target_os = "macos")]
+const VOICE_FILES: [&str; 3] = ["model/model.q8.gguf", ".venv/bin/python", ".done"];
+#[cfg(not(target_os = "macos"))]
+const VOICE_FILES: [&str; 4] = ["model/model.q8.gguf", "model/tokenizer.json", "model/config.json", ".done"];
+
+fn voice_installed(dir: &Path) -> bool {
+    VOICE_FILES.iter().all(|f| dir.join(f).exists())
+}
+
+/// A whole install measured on disk: the model and its voices, and on a Mac the venv.
+const VOICE_TOTAL: u64 = if cfg!(target_os = "macos") { 118_000_000 } else { 72_800_000 };
+
+/// Every byte under `dir`, partial downloads included.
+fn bytes_under(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => bytes_under(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn island_voice_model() -> IslandVoiceModel {
+    use std::sync::atomic::Ordering;
+    const TOTAL: u64 = VOICE_TOTAL;
+    let at = |state, done| IslandVoiceModel { state, done, total: TOTAL };
+    let Some(dir) = voice_dir() else { return at("failed", 0) };
+    match VOICE_DOWNLOAD.load(Ordering::SeqCst) {
+        // Never full until `.done` lands, as the venv varies a little by version.
+        1 => at("downloading", bytes_under(&dir).min(TOTAL - TOTAL / 100)),
+        _ if voice_installed(&dir) => at("ready", TOTAL),
+        2 => at("failed", 0),
+        _ => at("missing", 0),
+    }
+}
+
+/// Deletes the voice model and turns Voice replies off, which has the island let go of it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn delete_island_voice_model() -> Result<(), String> {
+    if VOICE_DOWNLOAD.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+        return Err("the voice is still downloading".into());
+    }
+    let dir = voice_dir().ok_or("no home directory")?;
+    set_island_pref("island.voice".into(), "off".into()).await?;
+    tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("could not delete the voice: {err}")),
+        _ => Ok(()),
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+/// Fetches the model in the background, each piece skipped where already there:
+/// the weights and the English voices, and on a Mac a venv with `ptts` through
+/// `uv`. There a login shell runs it, for a `uv` on the reader's own `PATH`,
+/// else one fetched into the voice's own folder, which deleting it takes too;
+/// its output goes to the voice's own log, as a failure does elsewhere. Phonon 31m and its voice catalog are Apache-2.0, where every
+/// other Phonon model is CC BY-NC; both pinned, so a voice's name always names the same voice.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn download_island_voice_model() -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let dir = voice_dir().ok_or("no home directory")?;
+    if VOICE_DOWNLOAD.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+        && VOICE_DOWNLOAD.compare_exchange(2, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+    {
+        return Ok(());
+    }
+    let log = dir.parent().map(|p| p.join("voice.log"));
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tokio::spawn(async move {
+            let got = fetch_voice(&dir).await;
+            if let Err(err) = &got {
+                eprintln!("[island] voice download failed: {err:#}");
+                if let Some(mut f) = log.and_then(|l| std::fs::OpenOptions::new().create(true).append(true).open(l).ok()) {
+                    use std::io::Write as _;
+                    let _ = writeln!(f, "[download] {err:#}");
+                }
+            }
+            let ok = got.is_ok() && voice_installed(&dir);
+            VOICE_DOWNLOAD.store(if ok { 0 } else { 2 }, Ordering::SeqCst);
+        });
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    tokio::spawn(async move {
+        let script = r#"set -e
+D="$HOME/Library/Caches/DrayIsland/phonon"
+mkdir -p "$D/model/voices"
+cd "$D"
+UV=$(command -v uv || true)
+if [ -z "$UV" ]; then
+  [ -x uv/uv ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$D/uv" sh
+  UV="$D/uv/uv"
+fi
+[ -x .venv/bin/python ] || "$UV" venv --python 3.12 .venv
+.venv/bin/python -c 'import ptts, numpy' 2>/dev/null || "$UV" pip install --python .venv/bin/python ptts==0.9.0 numpy
+get() { [ -f "$2" ] || { curl -fsSL -o "$2.part" "$1" && mv "$2.part" "$2"; }; }
+M=https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49
+for f in config.json tokenizer.json tokenizer.model default-voice.safetensors model.q8.gguf; do get "$M/$f" "model/$f"; done
+V=https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36
+curl -fsSL "$V/voices.jsonl" | .venv/bin/python -c 'import json, sys
+for v in map(json.loads, sys.stdin):
+    if v["locale"] in ("en-us", "en-gb"): print(v["filename"], v["name"].lower())' | while read -r f n; do get "$V/$f" "model/voices/$n.safetensors" || exit 1; done
+touch .done"#;
+        let mut cmd = tokio::process::Command::new("/bin/zsh");
+        cmd.args(["-lc", script]);
+        if let Some(f) = log.and_then(|l| std::fs::OpenOptions::new().create(true).append(true).open(l).ok()) {
+            if let Ok(err) = f.try_clone() {
+                cmd.stderr(err);
+            }
+            cmd.stdout(f);
+        }
+        let ok = cmd.status().await.is_ok_and(|s| s.success()) && voice_dir().is_some_and(|d| voice_installed(&d));
+        VOICE_DOWNLOAD.store(if ok { 0 } else { 2 }, Ordering::SeqCst);
+    });
+    #[cfg(target_os = "macos")]
+    Ok(())
+}
+
+/// Phonon 31m and its US and UK English voices, pinned, each skipped where
+/// already there: what the Mac's script fetches, less the venv, since the
+/// Linux and Windows island link the engine. The weights are checked against
+/// their size and hash, where a cut-off file would load into garbage.
+#[cfg(not(target_os = "macos"))]
+async fn fetch_voice(dir: &Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    const MODEL: &str = "https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49";
+    const VOICES: &str = "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36";
+    let model = dir.join("model");
+    tokio::fs::create_dir_all(model.join("voices")).await.context("could not make the voice's folder")?;
+    let weights = model.join("model.q8.gguf");
+    if !weights.exists() {
+        let part = weights.with_extension("gguf.part");
+        let sha = "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae";
+        crate::download::download_verified(&format!("{MODEL}/model.q8.gguf"), &part, 64_512_352, sha, || false, |_| {}).await?;
+        tokio::fs::rename(&part, &weights).await.context("could not put the weights in place")?;
+    }
+    for f in ["config.json", "tokenizer.json", "default-voice.safetensors"] {
+        fetch_small(&format!("{MODEL}/{f}"), &model.join(f)).await?;
+    }
+    let catalog = crate::http().get(format!("{VOICES}/voices.jsonl")).send().await?.error_for_status()?.text().await?;
+    for (file, name) in english_voices(&catalog) {
+        fetch_small(&format!("{VOICES}/{file}"), &model.join("voices").join(format!("{name}.safetensors"))).await?;
+    }
+    tokio::fs::write(dir.join(".done"), b"").await.context("could not finish the voice")?;
+    Ok(())
+}
+
+/// One small file, whole or not at all: written beside, then moved in.
+#[cfg(not(target_os = "macos"))]
+async fn fetch_small(url: &str, to: &Path) -> anyhow::Result<()> {
+    if to.exists() {
+        return Ok(());
+    }
+    let bytes = crate::http().get(url).send().await?.error_for_status()?.bytes().await?;
+    let part = to.with_extension("part");
+    tokio::fs::write(&part, &bytes).await?;
+    tokio::fs::rename(&part, to).await?;
+    Ok(())
+}
+
+/// The catalog's US and UK English voices, each as its file and the name
+/// Settings stores, lower-cased, as the Mac's download names them.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn english_voices(catalog: &str) -> Vec<(String, String)> {
+    catalog
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| matches!(v["locale"].as_str(), Some("en-us" | "en-gb")))
+        .filter_map(|v| {
+            let name = v["name"].as_str()?.to_lowercase();
+            // The name becomes a file name: nothing that could leave the folder.
+            let safe = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+            Some((v["filename"].as_str()?.to_string(), name)).filter(|_| safe)
+        })
+        .collect()
 }
 
 /// Terminal.app, and never the terminal the reader picked in the panel beside
@@ -788,17 +1199,57 @@ const TERMINAL: &str = "/System/Applications/Utilities/Terminal.app";
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn open_login_terminal(harness: Harness, cwd: String) -> Result<(), String> {
     let binary = crate::binpath::agent_binary(harness).await;
-    let mut command = sh_quote(&binary.to_string_lossy());
-    for arg in harness.login_args() {
-        command.push(' ');
-        command.push_str(arg);
-    }
+    run_agent_in_terminal(&binary, &harness.login_args().join(" "), &cwd).await
+}
 
-    run_in_terminal(&command, &cwd).await
+/// Runs an agent's own command in a terminal: `bin` by its full path, with
+/// `PATH` as Dray hands the agent's own spawns, so an agent installed moments
+/// ago runs, and so does a runtime beside it (pi's Node). A terminal started
+/// from Dray otherwise has Dray's `PATH`, older than the install. On Windows a
+/// PowerShell console, so a sign-in needs no Git Bash.
+///
+/// `args` are words from a closed table, as [`run_in_terminal`] requires.
+pub(crate) async fn run_agent_in_terminal(bin: &Path, args: &str, cwd: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    return run_in_powershell(&agent_line(bin, args, cwd)).await;
+    #[cfg(not(windows))]
+    return run_in_terminal(&agent_line(bin, args, ""), cwd).await;
+}
+
+/// The line [`run_agent_in_terminal`] runs: PowerShell on Windows, which `cd`s
+/// itself, and `/bin/sh` elsewhere, whose terminal script does.
+pub(crate) fn agent_line(bin: &Path, args: &str, cwd: &str) -> String {
+    let path = crate::harness::agent_path(bin);
+    let line = if cfg!(windows) {
+        let enter = if cwd.is_empty() { String::new() } else { format!("Set-Location -LiteralPath {}; ", ps_quote(cwd)) };
+        format!("$env:Path = {}; {enter}& {} {args}", ps_quote(&path), ps_quote(&bin.to_string_lossy()))
+    } else {
+        format!("PATH={}; export PATH\n{} {args}", sh_quote(&path), sh_quote(&bin.to_string_lossy()))
+    };
+    line.trim_end().to_string()
+}
+
+/// Quotes one word for PowerShell: single quotes, a quote inside doubled.
+fn ps_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "''"))
+}
+
+/// A PowerShell line in a console window of its own, left open on its last
+/// words. Windows alone: the vendors' Windows installers are PowerShell.
+#[cfg(windows)]
+pub(crate) async fn run_in_powershell(command: &str) -> Result<(), String> {
+    windows::run_in_powershell(command).await
+}
+
+/// `url` in the default browser, from Rust, where the frontend's opener is
+/// not the one asking.
+#[cfg(windows)]
+pub(crate) async fn open_url(url: &str) -> Result<(), String> {
+    windows::open_url(url).await
 }
 
 /// Runs one shell line in a terminal at `cwd`: Terminal.app on a Mac, the
-/// reader's own on Linux.
+/// reader's own on Linux, a Git Bash console on Windows.
 ///
 /// **The caller owns what is in that line**, and every one of them composes it
 /// from a closed set — this harness's [`Harness::login_args`], or an
@@ -810,9 +1261,11 @@ pub async fn open_login_terminal(harness: Harness, cwd: String) -> Result<(), St
 pub(crate) async fn run_in_terminal(command: &str, cwd: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     return linux::run_in_terminal(command, cwd).await;
+    #[cfg(windows)]
+    return windows::run_in_terminal(command, cwd).await;
     #[allow(unreachable_code)]
     if !cfg!(target_os = "macos") {
-        return Err("Opening a terminal needs macOS or Linux. Copy the command instead.".to_string());
+        return Err("Opening a terminal needs macOS, Linux or Windows. Copy the command instead.".to_string());
     }
 
     // Terminal runs a `.command` from the reader's home, not from the script's
@@ -872,6 +1325,28 @@ pub(crate) fn sh_quote(word: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The terminal's line runs the agent by its full path and hands it the
+    /// `PATH` its spawns get, whatever `PATH` the terminal started with.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_line_runs_with_its_own_path() {
+        let dir = std::env::temp_dir().join(format!("dray-agent-line-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("agent");
+        std::fs::write(&bin, "#!/bin/sh\necho \"ran $1 with $PATH\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh").args(["-c", &agent_line(&bin, "login", "")]).env("PATH", "/nowhere").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.starts_with("ran login with "), "{said}");
+        assert!(said.contains(&*dir.to_string_lossy()), "{said}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ps_quote_doubles_a_quote() {
+        assert_eq!(ps_quote(r"C:\Users\o'neil\.pi\agent\bin\pi.cmd"), r"'C:\Users\o''neil\.pi\agent\bin\pi.cmd'");
+    }
+
     /// The quoted word is written into a file that gets executed, so a cwd
     /// holding a quote must stay one argument rather than becoming a command.
     #[test]
@@ -897,7 +1372,12 @@ mod tests {
             for id in known.desktop {
                 assert!(id.ends_with(".desktop"), "{id} is not a desktop file id");
             }
-            assert!(known.bundle.is_some() || !known.desktop.is_empty() || !known.bins.is_empty());
+            for path in known.windows {
+                assert!(path.to_lowercase().ends_with(".exe"), "{path} is not a program");
+            }
+            assert!(
+                known.bundle.is_some() || !known.desktop.is_empty() || !known.bins.is_empty() || !known.windows.is_empty()
+            );
             assert!(!known.name.is_empty());
         }
     }
@@ -972,6 +1452,8 @@ mod tests {
     fn report_detected_apps() {
         #[cfg(target_os = "linux")]
         let detect = linux::detect;
+        #[cfg(windows)]
+        let detect = windows::detect;
         for app in detect() {
             println!(
                 "{:?}\t{}\t{}\ticon={}",

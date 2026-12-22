@@ -17,6 +17,10 @@
 // `~/dray/<repo>`, which every machine here shares. `&key=` starts with a key
 // saved; without it, Settings → Servers asks for one, and any key but `bad` is
 // taken.
+//
+// `&bot=1` makes the first machine the bots' shared one, "Cloud", up at load
+// with a Cloud plan behind it: make a bot on it, Stop it in the panel, then
+// Settings › Cloud's Sign in wakes it before the login starts (#1951).
 
 import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
@@ -30,6 +34,7 @@ import type { CloudInfo, ServerInfo } from "@/types/events";
 
 const query = new URLSearchParams(location.search);
 const token = query.get("serveToken") ?? "";
+const botMachine = query.get("bot") === "1";
 
 /// How long a faked resume takes, standing in for boat's minutes.
 const WAKE_MS = 3000;
@@ -55,7 +60,20 @@ type Machine = {
 };
 
 const machines: Machine[] = [];
-let cloud: CloudInfo = { on: !!query.get("key"), keyed: !!query.get("key"), error: null };
+let cloud: CloudInfo = { on: !!query.get("key") || botMachine, error: null };
+
+/// The site's `GET /api/app/cloud/bots` for a reader on the plan.
+const BOTS = {
+  payments: true,
+  priceCents: 1200,
+  includedHours: 100,
+  centsPerHour: 12,
+  creditDollars: [10, 25],
+  org: { id: "org", name: "Demo", slug: "demo" },
+  plan: { name: "Cloud", status: "active", periodEnd: "2027-01-09T00:00:00Z", ends: false },
+  hours: { used: 12, included: 100, extra: 0 },
+  machine: { id: "cloud1" },
+};
 const changed = channel<void>();
 
 const announce = () => {
@@ -93,19 +111,25 @@ async function resume(m: Machine) {
   if (m.state !== "starting") {
     setState(m, "starting");
     await new Promise((r) => setTimeout(r, WAKE_MS));
+    if (failNext) {
+      failNext = false;
+      setState(m, "stopped");
+      throw "Couldn't reach Dray Cloud: connection refused";
+    }
     setState(m, "running");
   }
   await waitUp(m);
 }
 
 const listed = () => machines.filter((m) => m.listed);
-/// The panel's switch: the next start fails as an unreachable control plane would.
+/// The panel's switch: the next start or wake fails as an unreachable control
+/// plane would.
 let failNext = false;
 const kept = new Map<string, unknown>();
 
 /// `POST /machines`: a spare `dray-serve` becomes this task's machine.
 async function start(): Promise<string> {
-  if (!cloud.keyed) throw "Dray Cloud has no key. Add it in Settings, Servers.";
+  if (!cloud.on) throw "Sign in to Dray to run tasks on Cloud.";
   if (failNext) {
     failNext = false;
     changed.emit();
@@ -128,14 +152,14 @@ mockIPC(
     const byId = (id: unknown) => machines.find((m) => m.info.id === id);
     switch (cmd) {
       case "list_servers":
-        return cloud.keyed ? listed().map((m) => m.info) : [];
+        return cloud.on ? listed().map((m) => m.info) : [];
       case "local_server":
         return null;
       case "cloud_info":
         return cloud;
       case "set_cloud_key":
         if (a.key === "bad") throw "Dray Cloud didn't accept this key.";
-        cloud = { on: !!a.key, keyed: !!a.key, error: null };
+        cloud = { on: !!a.key, error: null };
         announceCloud();
         for (const m of machines) setState(m, m.state);
         return null;
@@ -169,9 +193,16 @@ mockIPC(
         for (const m of machines) m.conn.reconnect();
         return null;
       case "server_invoke": {
+        // The site, which the local server reaches with its own sign-in.
+        if (a.server === "local" && a.cmd === "cloud_api" && botMachine) {
+          if ((a.args as { path?: string }).path === "bots") return BOTS;
+          throw "Not in this demo.";
+        }
         if (a.server === "local") return local.call(String(a.cmd), a.args);
         const m = byId(a.server);
         if (!m) throw `no server named ${a.server}`;
+        // `servers.rs`'s own refusal, word for word.
+        if (m.info.status !== "connected") throw `${m.info.name} is not connected`;
         return m.conn.call(String(a.cmd), a.args);
       }
       default:
@@ -206,9 +237,14 @@ ports.forEach((port, i) => {
       beta: false,
       latest: null,
       app: false,
+      transcription: false,
       restarting: false,
+      terminalTabs: true,
       boat: { phase: "running", stopsAt: null, warning: false, note: null },
       cloud: true,
+      cloudBot: botMachine && i === 0,
+      via: null, viaMachine: null,
+      kind: "cloud",
     },
     conn: connect(
       `ws://127.0.0.1:${port}`,
@@ -221,7 +257,11 @@ ports.forEach((port, i) => {
     ),
   };
   machines.push(m);
-  setState(m, "stopped");
+  if (botMachine && i === 0) {
+    m.listed = true;
+    m.info = { ...m.info, name: "Cloud" };
+    setState(m, "running");
+  } else setState(m, "stopped");
 });
 
 /// Boat, by hand. Drawn over the app's corner.
@@ -245,7 +285,7 @@ function ControlPlane() {
       <span className="text-muted-foreground">{machines.filter((m) => !m.listed).length} spare</span>
       <label className="flex items-center gap-1.5">
         <input type="checkbox" checked={failNext} onChange={(e) => ((failNext = e.target.checked), changed.emit())} />
-        Fail the next start
+        Fail the next start or wake
       </label>
     </div>
   );

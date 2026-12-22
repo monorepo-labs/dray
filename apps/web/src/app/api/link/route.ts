@@ -6,7 +6,6 @@ import {
   hashSecret,
   newSecret,
   newUserCode,
-  serverForToken,
   showCode,
 } from "@/lib/link";
 
@@ -22,7 +21,11 @@ export async function POST(req: Request) {
   const name = typeof body?.name === "string" ? body.name.trim().slice(0, 80) : "";
   if (!name) return Response.json({ error: "invalid_request", error_description: "A server needs a name." }, { status: 400 });
   const token = typeof body?.token === "string" ? body.token : null;
-  const current = token ? await serverForToken(token) : null;
+  // Lapsed or not: a server that hasn't heard its link lapsed re-keys its
+  // own row rather than leaving it behind.
+  const current = token
+    ? ((await pool.query<{ id: string }>(`select id from server where "tokenHash" = $1`, [hashSecret(token)])).rows[0] ?? null)
+    : null;
 
   await pool.query(`delete from server_link where "expiresAt" < now() - interval '1 hour'`);
   const { rows } = await pool.query<{ n: number }>(

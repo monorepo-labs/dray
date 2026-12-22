@@ -31,13 +31,14 @@ export default function MediaRow({ media }: { media: Media[] }) {
     );
   }
 
-  const items = media
-    .map((m) =>
-      "video" in m
-        ? { src: fileSrc(onServer(m.video)), name: basename(m.video), video: true }
-        : { src: m.image.path ? fileSrc(onServer(m.image.path)) : m.image.url, name: m.image.path ? basename(m.image.path) : "image" },
-    )
-    .filter((item): item is LightboxImage => Boolean(item.src));
+  const placed = media.flatMap((m): { item: LightboxImage; key: string | null }[] => {
+    if ("video" in m) return [{ item: { src: fileSrc(onServer(m.video)), name: basename(m.video), video: true }, key: null }];
+    const src = m.image.path ? fileSrc(onServer(m.image.path)) : m.image.url;
+    if (!src) return [];
+    const key = m.image.path ? onServer(m.image.path) : null;
+    return [{ item: { src, name: m.image.path ? basename(m.image.path) : "image" }, key }];
+  });
+  const items = placed.map((p) => p.item);
   if (items.length === 0) return null;
 
   const hidden = items.length - MAX_SHOWN;
@@ -52,7 +53,7 @@ export default function MediaRow({ media }: { media: Media[] }) {
           aria-label={item.video ? `Play ${item.name}` : `Open ${item.name}`}
           className="size-20 cursor-zoom-in overflow-hidden rounded-md border border-border transition-opacity hover:opacity-90"
         >
-          <Thumb item={item} className="size-full" />
+          <Thumb item={item} pictureKey={placed[i].key} className="size-full" />
         </button>
       ))}
 

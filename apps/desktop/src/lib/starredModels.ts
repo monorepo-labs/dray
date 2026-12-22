@@ -1,5 +1,6 @@
-import { readLocalStorage } from "@/hooks/useLocalStorage";
-import { DEFAULT_MODEL_FOR } from "@/lib/model";
+import { isAcpHarness } from "@/lib/acpAgents";
+import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
+import { defaultModelFor } from "@/lib/model";
 import type { Harness, Model, ModelId } from "@/types/events";
 
 /// Where the reader's shortlist lives.
@@ -67,7 +68,9 @@ const FX_DEFAULT_STARS: Record<string, string[]> = {
 /// the list — fx renamed it, or the account cannot reach it — seeds nothing,
 /// which is the same state as before this existed.
 export function defaultStars(harness: Harness, provider: string, models: Model[]): ModelId[] {
-  if (harness === "pi") return [];
+  // OpenCode's list is the reader's providers', as pi's is, and so is an
+  // added agent's.
+  if (harness === "pi" || harness === "omp" || harness === "opencode" || isAcpHarness(harness)) return [];
   if (harness !== "fx") return models.filter((m) => !m.secondary).map((m) => m.id);
   const needles = FX_DEFAULT_STARS[provider] ?? [];
   return models
@@ -111,7 +114,7 @@ export function starsToAdd(
       ? []
       : defaultStars(harness, provider, models);
   } else if (!offered) {
-    const fallback = DEFAULT_MODEL_FOR[harness];
+    const fallback = defaultModelFor(harness);
     add = models.some((m) => m.id === fallback && !m.secondary) ? [fallback] : [];
   } else {
     add = defaultStars(harness, provider, models).filter((id) => !seen.has(id));
@@ -138,6 +141,24 @@ export function shortlist(
 ): Model[] {
   const stars = new Set(starred);
   return models.filter((m) => stars.has(m.id) || m.id === current);
+}
+
+/// The reader's stars for `harness` once `models` has landed, seeded and
+/// recorded as the composer's picker does on a list landing, so a surface
+/// drawing the shortlist before the composer ever opened agrees with it.
+export function seedShortlist(harness: Harness, models: Model[]): ModelId[] {
+  const map = readLocalStorage<StarsByHarness>(STARRED_MODELS_KEY, {});
+  const starred = starsFor(map, harness);
+  if (models.length === 0) return starred;
+  const key = seedKey(harness, models[0].provider);
+  const seeded = readLocalStorage<string[]>(STARS_SEEDED_KEY, []);
+  const offered = readLocalStorage<Record<string, ModelId[]>>(OFFERED_MODELS_KEY, {});
+  const next = starsToAdd(harness, models[0].provider, models, starred, offered[key], seeded.includes(key));
+  if (!seeded.includes(key)) writeLocalStorage(STARS_SEEDED_KEY, [...seeded, key]);
+  writeLocalStorage(OFFERED_MODELS_KEY, { ...offered, [key]: next.offered });
+  const stars = [...starred, ...next.add];
+  if (next.add.length) writeLocalStorage(STARRED_MODELS_KEY, { ...map, [harness]: stars });
+  return stars;
 }
 
 /// [`shortlist`] for Shift+Tab, which cycles exactly what the picker draws — a

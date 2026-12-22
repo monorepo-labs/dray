@@ -4,6 +4,7 @@
 //! `serve.rs`'s; see its module comment.
 
 use crate::asks::Ask;
+use crate::bots::Bot;
 use futures::channel::oneshot;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,9 +40,33 @@ pub struct Session {
     pub permission_mode: String,
     pub fast: Option<bool>,
     pub cwd: String,
+    /// A bot task's one line to the reader, written by its bot.
+    pub need: Option<Need>,
+    /// Who a task reports to: its parent session, a bot that adopted it, or
+    /// the routine that ran it. Any of them means its words are not the reader's.
+    pub parent_session_id: Option<String>,
+    pub adopted_by: Option<String>,
+    pub routine_run: Option<String>,
+}
+
+/// A bot task's need: drawn only while written after the task last moved.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Need {
+    pub text: String,
+    pub at: String,
 }
 
 impl Session {
+    /// A task a bot started, any session started by another, or a bot's
+    /// routine run: what it says goes to whoever started it, never the reader.
+    pub fn reports_to_bot(&self) -> bool {
+        self.hidden == Some(true)
+            || self.routine_run.is_some()
+            || self.adopted_by.is_some()
+            || self.parent_session_id.as_deref().is_some_and(|p| !p.is_empty() && p != self.session_id)
+    }
+
     pub fn project(&self) -> &str {
         Path::new(&self.project_path).file_name().and_then(|n| n.to_str()).unwrap_or("")
     }
@@ -64,6 +89,23 @@ pub enum Update {
     Asked(Ask),
     Decided { session_id: String, request_id: String },
     Tasks { session_id: String, count: usize },
+    /// This computer's bots, as `list_bots` answers.
+    Bots(Vec<Bot>),
+    /// A bot was made, renamed or removed: read the list again.
+    BotsChanged,
+    /// A main-thread turn's milestone, which voice and bubbles follow.
+    Turn { session_id: String, turn: Turn },
+}
+
+/// What a reply's bubble and voice are made from: the prompt that opened a
+/// turn, the newest words, and its end.
+#[derive(Debug)]
+pub enum Turn {
+    /// `typed` is a prompt the reader wrote, here or anywhere: neither a
+    /// kickoff Dray sent nor one relayed from another session.
+    Prompt { kickoff: bool, typed: bool },
+    Text(String),
+    Ended { failed: bool, final_text: Option<String> },
 }
 
 /// What a call answers: the `ok` value, or the server's own sentence.
@@ -71,6 +113,7 @@ pub type Reply = Result<Value, String>;
 
 enum Outbound {
     List,
+    Bots,
     Call(String, Value, oneshot::Sender<Reply>),
 }
 
@@ -102,6 +145,11 @@ impl Server {
     /// settle and delete emit nothing — so the panel asks again on each open.
     pub fn relist(&self) {
         let _ = self.asks.send(Outbound::List);
+    }
+
+    /// Reads the bots again, which name and draw their chats.
+    pub fn list_bots(&self) {
+        let _ = self.asks.send(Outbound::Bots);
     }
 
     /// One command, answered once the server replies. With no connection up
@@ -172,7 +220,7 @@ fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>) -> Result<(),
     // Only after the handshake: a timeout mid-handshake fails it.
     socket.get_ref().set_read_timeout(Some(POLL)).map_err(|_| Gone::Unreachable)?;
     let mut calls = Calls::default();
-    if !calls.send(&mut socket, Outbound::List) {
+    if !calls.send(&mut socket, Outbound::List) || !calls.send(&mut socket, Outbound::Bots) {
         return Ok(());
     }
     let result = loop {
@@ -229,6 +277,7 @@ fn send_waiting(socket: &mut WebSocket<TcpStream>, calls: &mut Calls, asks: &Rec
 struct Calls {
     next: u64,
     lists: Vec<u64>,
+    bots: Vec<u64>,
     waiting: HashMap<u64, oneshot::Sender<Reply>>,
 }
 
@@ -242,6 +291,10 @@ impl Calls {
                 self.lists.push(id);
                 json!({ "id": id, "cmd": "list_session_index_items", "args": { "archived": false } })
             }
+            Outbound::Bots => {
+                self.bots.push(id);
+                json!({ "id": id, "cmd": "list_bots", "args": {} })
+            }
             Outbound::Call(cmd, args, reply) => {
                 self.waiting.insert(id, reply);
                 json!({ "id": id, "cmd": cmd, "args": args })
@@ -254,6 +307,10 @@ impl Calls {
         if let Some(at) = self.lists.iter().position(|l| *l == id) {
             self.lists.remove(at);
             return serde_json::from_value(frame.get_mut("ok")?.take()).ok().map(Update::Sessions);
+        }
+        if let Some(at) = self.bots.iter().position(|b| *b == id) {
+            self.bots.remove(at);
+            return serde_json::from_value(frame.get_mut("ok")?.take()).ok().map(Update::Bots);
         }
         let reply = self.waiting.remove(&id)?;
         let answer = match frame.get_mut("err") {
@@ -294,6 +351,7 @@ fn read(mut frame: Value) -> Option<Update> {
         }),
         "session_title" => Some(Update::Title { session_id: text("sessionId")?, title: text("title")? }),
         "agent_event" => agent_event(&payload),
+        "bots_changed" => Some(Update::BotsChanged),
         "live_state" => {
             let list = |key: &str| payload.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
             let asks = list("asks").iter().filter_map(Ask::from_event).collect();
@@ -325,6 +383,25 @@ fn agent_event(event: &Value) -> Option<Update> {
             session_id,
             count: payload.get("tasks").and_then(Value::as_array).map_or(0, Vec::len),
         }),
-        _ => None,
+        kind => {
+            // A subagent's words are its own, never the turn's reply.
+            if event.get("subagent").is_some_and(|s| !s.is_null()) {
+                return None;
+            }
+            let turn = match kind {
+                "user_message" => {
+                    let kickoff = payload.get("kickoff").and_then(Value::as_bool).unwrap_or(false);
+                    let relayed = payload.get("from").is_some_and(|f| !f.is_null());
+                    Turn::Prompt { kickoff, typed: !kickoff && !relayed }
+                }
+                "assistant_text" => Turn::Text(payload.get("text")?.as_str()?.to_string()),
+                "turn_completed" => Turn::Ended {
+                    failed: payload.get("status").and_then(Value::as_str) == Some("error"),
+                    final_text: payload.get("finalText").and_then(Value::as_str).map(str::to_string),
+                },
+                _ => return None,
+            };
+            Some(Update::Turn { session_id, turn })
+        }
     }
 }

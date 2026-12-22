@@ -253,16 +253,6 @@ pub(super) fn refocus_webview(view: usize) {
     });
 }
 
-/// Destroys a tab's window. CEF reads the `DestroyNotify` as the browser's
-/// window going, which is what lets `on_before_close` follow a `do_close`
-/// answered `1` — the counterpart of the Mac's `removeFromSuperview`.
-pub(super) fn destroy(view: usize) {
-    refocus_webview(view);
-    with_display(|h| unsafe {
-        xlib::XDestroyWindow(h.display, view as xlib::Window);
-    });
-}
-
 /// Where a mouse button went down, as far as keyboard focus cares.
 pub(super) enum Pressed {
     /// On the page.

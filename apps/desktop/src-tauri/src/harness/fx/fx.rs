@@ -13,6 +13,8 @@
 //! permission channel, no cancel. See `apps/desktop/FX-PLAN.md`.
 
 pub mod commands;
+pub mod warm;
+pub mod history;
 pub mod mapper;
 pub mod mcp;
 pub mod models;
@@ -22,7 +24,7 @@ pub mod permissions;
 use crate::events::{AgentEventPayload, ApprovalPolicy};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
-use crate::harness::{read_stderr, record_failure, Harness::Fx};
+use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Fx};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::store::{self, next_seq_by_session_id};
@@ -34,7 +36,7 @@ use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::{Child, ChildStdout, Command},
+    process::{Child, ChildStdout},
     sync::Mutex,
     time::Duration,
 };
@@ -54,6 +56,40 @@ const PROTOCOL_VERSION: u64 = 1;
 /// `~/.claude/skills` among its global roots, so each has to name the path its
 /// own agent will actually find the skill at.
 const SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
+
+/// fx compacts on request only in its own TUI: over ACP and `fx ask` a
+/// `/compact` is text for the model, and ACP has no method for it (0.0.17,
+/// measured). What every surface honours is the automatic threshold, read once
+/// at start from `FX_AUTO_COMPACT_PERCENT`. So a compaction is a child started
+/// at fx's lowest, `10`, sent [`COMPACT_PROMPT`] and swapped out by the next send.
+/// fx compacts before that request goes out and says nothing on the wire about
+/// it: only the occupancy falls. Below a tenth of the window it compacts nothing.
+const COMPACT_PERCENT: &str = "10";
+
+/// What the compacting child is sent. fx answers it after compacting, and the
+/// mapper keeps the answer off the transcript, so it only has to be short.
+const COMPACT_PROMPT: &str = "Dray is compacting this conversation while it is idle. Reply with only the word: ok";
+
+/// Sessions whose next spawn is a compacting child: set by the send carrying
+/// the `/compact`, taken by the spawn it makes.
+static COMPACT_SPAWNS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether `session_id`'s next child is a compacting one. The caller has
+/// stopped the live child, whose threshold is fixed for its life.
+pub fn compact_on_next_spawn(session_id: &str, on: bool) {
+    let mut spawns = COMPACT_SPAWNS.lock().expect("fx compact spawns poisoned");
+    spawns.retain(|id| id != session_id);
+    if on {
+        spawns.push(session_id.to_string());
+    }
+}
+
+fn take_compact_spawn(session_id: &str) -> bool {
+    let mut spawns = COMPACT_SPAWNS.lock().expect("fx compact spawns poisoned");
+    let before = spawns.len();
+    spawns.retain(|id| id != session_id);
+    spawns.len() != before
+}
 
 /// How long a child is given to leave after `session/close` and EOF before it
 /// is killed. fx holds a `session.lock` per session under `~/.fx/sessions`,
@@ -120,6 +156,12 @@ pub struct FxSession {
     /// `ask` — read off the open reply's `modes`, since each build refuses the
     /// other's names and a refused stance at spawn kills the child.
     legacy_modes: bool,
+    /// Started at [`COMPACT_PERCENT`]. Such a child only compacts: any later
+    /// request past a tenth of the window would compact again.
+    compacts: bool,
+    /// The running prompt is [`compact`]'s, holding the occupancy before it,
+    /// which the read loop hands to the mapper until the prompt answers.
+    compacting: Arc<std::sync::Mutex<Option<Option<u64>>>>,
 }
 
 /// What a mid-turn send asked for; `None` where it named no model or level.
@@ -178,6 +220,12 @@ impl FxSession {
     /// Whether fx last reported fast mode on; off where it offers none.
     pub fn current_fast(&self) -> bool {
         self.fast.lock().expect("fx fast poisoned").unwrap_or(false)
+    }
+
+    /// Whether this child was started to compact. The next send that is not a
+    /// `/compact` replaces it.
+    pub fn compacts(&self) -> bool {
+        self.compacts
     }
 
     /// The provider fx last reported for this session.
@@ -239,32 +287,52 @@ pub async fn init(
     // Ahead of the spawn: everything between the spawn and the kill-wrapped
     // `open_session` below has to be infallible, or a `?` returns leaving a
     // child nothing can reach.
-    let seq_start = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
-    };
+    // Off the log even for a new conversation: one an agent switch starts
+    // (#1414) carries on this session's log, and a new session's has none.
+    let seq_start = next_seq_by_session_id(session_id).await?;
 
     // fx's own titling holds the first prompt's reply — see [`disable_fx_titles`].
     if is_new_session {
         disable_fx_titles().await;
     }
 
+    let compacts = take_compact_spawn(session_id) && !is_new_session;
+    let spawned = spawn(cwd, model_arg(model, is_new_session), compacts, session_id).await?;
+    let attached = attach(spawned, session_id, session_cwd, seq_start, app);
+    let opening = Opening { session_id, model, effort, permission_mode, fast, session_cwd, is_new_session };
+    open(attached, None, opening, app).await
+}
+
+/// A running `fx acp` whose read loop has not been told its session yet.
+struct Spawned {
+    child: Child,
+    client: RpcClient,
+    compacts: bool,
+    bind: tokio::sync::oneshot::Sender<Bound>,
+}
+
+/// Spawns `fx acp` in `cwd` and starts reading it. `dray_session_id` is the
+/// session's id, or a spare's placeholder for one not made yet.
+async fn spawn(cwd: &str, model_arg: Option<&str>, compacts: bool, dray_session_id: &str) -> Result<Spawned> {
     let bin = crate::binpath::fx().await;
-    let mut command = Command::new(&bin);
+    let mut command = crate::binpath::command(&bin);
 
     if let Some(endpoint) = crate::orchestration::child_endpoint() {
         command.env("DRAY_ENDPOINT", endpoint);
     }
 
+    if compacts {
+        command.env("FX_AUTO_COMPACT_PERCENT", COMPACT_PERCENT);
+    }
+
     command.arg("acp");
-    if let Some(arg) = model_arg(model, is_new_session) {
+    if let Some(arg) = model_arg {
         command.args(["--model", arg]);
     }
 
     let mut child = command
         .current_dir(cwd)
-        .env("DRAY_SESSION_ID", session_id)
+        .env("DRAY_SESSION_ID", dray_session_id)
         .env("PATH", crate::harness::agent_path(&bin))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -277,28 +345,12 @@ pub async fn init(
     let stderr = child.stderr.take().context("failed to take stderr")?;
 
     let client = RpcClient::new(stdin);
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-    let pending: PendingPermissions = Default::default();
-
-    let reader = ReaderHandles {
-        client: client.clone(),
-        session_id: session_id.to_string(),
-        session_cwd: session_cwd.to_string(),
-        pending: pending.clone(),
-        app: app.clone(),
-    };
-
-    let seq = Arc::new(AtomicU64::new(seq_start));
-    let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
-    let queued: QueuedMessages = Arc::new(Mutex::new(Vec::new()));
+    let (bind, bound) = tokio::sync::oneshot::channel();
 
     tokio::spawn({
-        let status = status.clone();
-        let queued = queued.clone();
-        let seq = seq.clone();
+        let client = client.clone();
         async move {
-            if let Err(error) = read_stdout(stdout, reader, ready_rx, status, queued, seq).await
-            {
+            if let Err(error) = read_stdout(stdout, client, bound).await {
                 eprintln!("Failed to read fx stdout: {error}");
             }
         }
@@ -310,7 +362,66 @@ pub async fn init(
         }
     });
 
-    let (fx_id, answer) = match open_session(&client, session_id, session_cwd, is_new_session).await
+    Ok(Spawned { child, client, compacts, bind })
+}
+
+/// A child bound to its session, with the session's halves of what the read
+/// loop was handed.
+struct Attached {
+    child: Child,
+    client: RpcClient,
+    compacts: bool,
+    ready: tokio::sync::oneshot::Sender<FxSession>,
+    pending: PendingPermissions,
+    seq: Arc<AtomicU64>,
+    status: Arc<Mutex<StatusTracker>>,
+    queued: QueuedMessages,
+}
+
+/// Tells `spawned`'s read loop it reads for `session_id`.
+fn attach(spawned: Spawned, session_id: &str, session_cwd: &str, seq_start: u64, app: &Sink) -> Attached {
+    let Spawned { child, client, compacts, bind } = spawned;
+    let (ready, ready_rx) = tokio::sync::oneshot::channel();
+    let pending: PendingPermissions = Default::default();
+    let seq = Arc::new(AtomicU64::new(seq_start));
+    let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
+    let queued: QueuedMessages = Arc::new(Mutex::new(Vec::new()));
+    // Cannot fail: the read loop waits for this even past the child's exit,
+    // and only stops waiting once the sender is dropped.
+    let _ = bind.send(Bound {
+        handles: ReaderHandles {
+            client: client.clone(),
+            session_id: session_id.to_string(),
+            session_cwd: session_cwd.to_string(),
+            pending: pending.clone(),
+            app: app.clone(),
+        },
+        ready: ready_rx,
+        status: status.clone(),
+        queued: queued.clone(),
+        seq: seq.clone(),
+    });
+    Attached { child, client, compacts, ready, pending, seq, status, queued }
+}
+
+/// What a session opens on.
+struct Opening<'a> {
+    session_id: &'a str,
+    model: Option<&'a Model>,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    session_cwd: &'a str,
+    is_new_session: bool,
+}
+
+/// Opens or resumes the session on an attached child and puts it on the
+/// picks. `hello` is `initialize`'s answer, where a spare already asked.
+async fn open(attached: Attached, hello: Option<Value>, opening: Opening<'_>, app: &Sink) -> Result<Session> {
+    let Attached { mut child, client, compacts, ready: ready_tx, pending, seq, status, queued } = attached;
+    let Opening { session_id, model, effort, permission_mode, fast, session_cwd, is_new_session } = opening;
+
+    let (fx_id, answer) = match open_session(&client, hello, session_id, session_cwd, is_new_session).await
     {
         Ok(opened) => opened,
         Err(error) => {
@@ -334,6 +445,8 @@ pub async fn init(
         deferred: Arc::default(),
         applied: Arc::default(),
         legacy_modes: offers_code_mode(&answer),
+        compacts,
+        compacting: Arc::default(),
     };
     note_config(&session, &config, None, app);
 
@@ -413,6 +526,7 @@ pub async fn init(
         // whole of DRA-221's second half.
         effort: applied,
         permission_mode,
+        launch_stance: permission_mode,
         fast,
         seq,
         status,
@@ -601,23 +715,15 @@ fn announce_ladder(model_arg: &str, reading: Option<models::LadderReading>, app:
 /// is the only statement of what the active model takes, and `modes`.
 async fn open_session(
     client: &RpcClient,
+    hello: Option<Value>,
     session_id: &str,
     session_cwd: &str,
     is_new_session: bool,
 ) -> Result<(String, Value)> {
-    let hello = client
-        .request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                // No `fs` and no `terminal`: fx reads and writes through its
-                // own tools, and advertising either would invite requests
-                // this build cannot serve.
-                "clientCapabilities": {},
-                "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
-            }),
-        )
-        .await?;
+    let hello = match hello {
+        Some(hello) => hello,
+        None => initialize(client).await?,
+    };
 
     // Read once and sent on both paths. `fx acp` reads no MCP config of its
     // own, so this list is the only thing standing between a session and the
@@ -633,7 +739,7 @@ async fn open_session(
                 new_session_params(
                     &hello,
                     session_cwd,
-                    &crate::bots::system_prompt(SYSTEM_PROMPT, session_id, session_cwd).await,
+                    &crate::bots::system_prompt(SYSTEM_PROMPT, session_id, session_cwd, crate::session::Harness::Fx).await,
                 ),
                 mcp_servers,
             )
@@ -653,6 +759,7 @@ async fn open_session(
         .await?
         .and_then(|item| item.thread_id)
         .context("this session has no fx session to resume")?;
+    crate::bots::prepare(session_cwd).await;
 
     let answer = open_with_servers(
         client,
@@ -662,6 +769,23 @@ async fn open_session(
     )
     .await?;
     Ok((recorded, answer))
+}
+
+/// The ACP handshake, which names no session.
+async fn initialize(client: &RpcClient) -> Result<Value> {
+    client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                // No `fs` and no `terminal`: fx reads and writes through its
+                // own tools, and advertising either would invite requests
+                // this build cannot serve.
+                "clientCapabilities": {},
+                "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
+            }),
+        )
+        .await
 }
 
 /// `session/new`'s params, carrying [`SYSTEM_PROMPT`] where fx said it takes one.
@@ -939,6 +1063,18 @@ pub async fn start_turn(session: &FxSession, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Compacts the conversation, as a turn closing like any other. `before` is the
+/// occupancy Dray last logged, for the saving the row draws.
+pub async fn compact(session: &FxSession, before: Option<u64>) -> Result<()> {
+    anyhow::ensure!(session.compacts, "this fx child was not started to compact");
+    *session.compacting.lock().expect("fx compacting poisoned") = Some(before);
+    let started = start_turn(session, COMPACT_PROMPT).await;
+    if started.is_err() {
+        session.compacting.lock().expect("fx compacting poisoned").take();
+    }
+    started
+}
+
 /// Stops the running turn. A notification: fx acknowledges nothing, kills the
 /// running tool and answers the prompt with `cancelled`, which is what the
 /// reader reports the stop through.
@@ -964,7 +1100,7 @@ pub async fn fork_conversation(thread_id: &str) -> Result<String> {
     let bin = crate::binpath::fx().await;
     let output = tokio::time::timeout(
         RECOVER_TIMEOUT,
-        Command::new(&bin)
+        crate::binpath::command(&bin)
             .args(["session", "recover", thread_id, "--json"])
             .env("PATH", crate::harness::agent_path(&bin))
             .kill_on_drop(true)
@@ -1021,16 +1157,25 @@ struct ReaderHandles {
     app: Sink,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn read_stdout(
-    stdout: ChildStdout,
+/// The read loop's per-session state, handed over once the session is known.
+struct Bound {
     handles: ReaderHandles,
     ready: tokio::sync::oneshot::Receiver<FxSession>,
     status: Arc<Mutex<StatusTracker>>,
     queued: QueuedMessages,
     seq: Arc<AtomicU64>,
+}
+
+async fn read_stdout(
+    stdout: ChildStdout,
+    client: RpcClient,
+    bound: tokio::sync::oneshot::Receiver<Bound>,
 ) -> Result<()> {
     let mut lines = BufReader::new(stdout).lines();
+    let bound = crate::harness::acp::await_bind(&mut lines, &client, bound).await;
+    let Some(Bound { handles, ready, status, queued, seq }) = bound else {
+        return Ok(());
+    };
     let mut mapper = mapper::Mapper::new(handles.session_id.clone(), seq.clone());
 
     // Held until the session exists. Lines before it are routed — the
@@ -1116,7 +1261,7 @@ async fn read_stdout(
                 Incoming::Request { id, method, params } => {
                     if method == "session/request_permission" {
                         if let Err(err) = raise_permission(&handles, &mut mapper, id, params).await {
-                            record_failure(Fx, &handles.session_id, "unsupported_request", &err.to_string(), &line)
+                            record_unsupported_request(Fx, &handles.session_id, &method, &err.to_string(), &line)
                                 .await;
                             let _ = handles
                                 .client
@@ -1126,7 +1271,7 @@ async fn read_stdout(
                         // `fs/*` and `terminal/*` were not advertised, so one
                         // arriving is fx asking past the capabilities it was
                         // given. A protocol error leaves it to decide.
-                        record_failure(Fx, &handles.session_id, "unsupported_request", &method, &line)
+                        record_unsupported_request(Fx, &handles.session_id, &method, "", &line)
                             .await;
                         let _ = handles.client.respond_err(
                             id,
@@ -1172,7 +1317,31 @@ async fn read_stdout(
             flush_transport: transport,
         };
 
-        for agent_event in mapper.map(event) {
+        // A compaction opens on the first line after its prompt and is taken
+        // on the prompt's answer, so the next turn maps as an ordinary one.
+        let mut mapped = Vec::new();
+        if let Transport::Fx(session) = transport {
+            let closes = matches!(event, parser::FxEvent::PromptDone(_) | parser::FxEvent::PromptFailed { .. });
+            let mut compacting = session.compacting.lock().expect("fx compacting poisoned");
+            let before = if closes { compacting.take() } else { *compacting };
+            drop(compacting);
+            if let Some(before) = before {
+                mapped.extend(mapper.begin_compaction(before));
+            }
+        }
+        mapped.extend(mapper.map(event));
+
+        for agent_event in mapped {
+            // fx restates a running retry every second with a fresh countdown,
+            // for as long as the network is down. Emitted, never logged: one
+            // line a second is a log read whole on every open, and the next
+            // tick redraws the row after a reconnect anyway.
+            if matches!(agent_event.payload, AgentEventPayload::ApiRetry { .. }) {
+                if let Err(err) = handles.app.emit("agent_event", &agent_event) {
+                    eprintln!("[fx retry emit err] {err}");
+                }
+                continue;
+            }
             crate::session::ingest(&ingest, agent_event, &handles.app).await;
         }
     }
@@ -1222,6 +1391,20 @@ async fn read_stdout(
             }
         }
     }
+
+    // A named subagent still working is a background task, and it died with
+    // the child: emptying the set is what ends its run, since no report can
+    // come now. A no-op where nothing was running.
+    crate::session::settle_dead_child(
+        &handles.session_id,
+        Fx,
+        &seq,
+        &status,
+        &queued,
+        "fx stopped before the turn finished",
+        &handles.app,
+    )
+    .await;
 
     Ok(())
 }
@@ -1464,6 +1647,8 @@ mod tests {
                 deferred: Arc::default(),
                 applied: Arc::default(),
                 legacy_modes: false,
+                compacts: false,
+                compacting: Arc::default(),
                     },
             rx,
         )
@@ -1506,6 +1691,32 @@ mod tests {
         };
         assert!(line.contains("set_config_option"), "{line}");
         assert!(line.contains("\"max\""), "{line}");
+    }
+
+    /// A model switch's reply lists the level fx carried over, so it cannot
+    /// teach the ladder that level — the next send then judged it unsupported
+    /// and saved no effort. fx taking it again is what teaches it, which is why
+    /// `apply_live_controls` re-sends the effort after an fx model switch.
+    /// grok-4.6's real options, as the live switch answered with `low` carried.
+    #[test]
+    fn a_carried_level_is_learned_once_fx_takes_it_again() {
+        let (session, _rx) = session_on(None);
+        let sink = Sink::new(|_, _| {});
+        let reply = |model: &str| {
+            parser::ConfigOptions::of(&json!({"configOptions": [
+                {"id": "model", "currentValue": model, "options": [{"value": model}]},
+                {"id": "effort", "currentValue": "low", "options": [
+                    {"value": "auto"}, {"value": "xhigh"}, {"value": "high"},
+                    {"value": "medium"}, {"value": "low"}]},
+            ]}))
+        };
+
+        note_config(&session, &reply("test/carry"), None, &sink);
+        let switched = models::learned("test/carry").unwrap();
+        assert!(!switched.contains(&Effort::Low), "a carried level proves nothing");
+
+        note_effort(&session, &reply("test/carry"), Effort::Low, &sink);
+        assert!(models::learned("test/carry").unwrap().contains(&Effort::Low));
     }
 
     /// A level a model has stopped taking must not make its session

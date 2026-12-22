@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   byProvider,
   defaultStars,
   matchesQuery,
+  seedShortlist,
   seedKey,
   shortlist,
   starsFor,
@@ -116,7 +117,7 @@ describe("starsToAdd", () => {
   const astra = model("gpt6_astra");
   const sol = model("gpt-6-sol");
   const luna = model("gpt-6-luna", { secondary: true });
-  const newest = model("gpt-6.1-sol");
+  const newest = model("gpt-6.2-sol");
   const ids = (...xs: string[]) => xs as ModelId[];
 
   it("seeds a first landing and records every row it showed", () => {
@@ -131,8 +132,8 @@ describe("starsToAdd", () => {
     const was = ids("gpt6_astra", "gpt-6-sol", "gpt-6-luna");
     const next = starsToAdd("codex", "", [newest, astra, sol, luna], ids("gpt6_astra"), was, true);
     // 6 Sol was offered before and left unstarred, so it stays that way.
-    expect(next.add).toEqual(["gpt-6.1-sol"]);
-    expect(next.offered).toEqual([...was, "gpt-6.1-sol"]);
+    expect(next.add).toEqual(["gpt-6.2-sol"]);
+    expect(next.offered).toEqual([...was, "gpt-6.2-sol"]);
     expect(starsToAdd("codex", "", [newest, astra], [], next.offered, true).add).toEqual([]);
   });
 
@@ -143,8 +144,8 @@ describe("starsToAdd", () => {
   /// Seeded before the record existed: only the harness's default is owed.
   it("stars the default alone on a shortlist with no record", () => {
     const next = starsToAdd("codex", "", [newest, astra, sol], ids("gpt6_astra"), undefined, true);
-    expect(next.add).toEqual(["gpt-6.1-sol"]);
-    expect(next.offered).toEqual(["gpt-6.1-sol", "gpt6_astra", "gpt-6-sol"]);
+    expect(next.add).toEqual(["gpt-6.2-sol"]);
+    expect(next.offered).toEqual(["gpt-6.2-sol", "gpt6_astra", "gpt-6-sol"]);
     expect(starsToAdd("codex", "", [astra, sol], [], undefined, true).add).toEqual([]);
   });
 
@@ -185,5 +186,23 @@ describe("matchesQuery", () => {
     expect(matchesQuery(SOL, "openai")).toBe(true);
     expect(matchesQuery(SOL, "openai-codex/gpt-5.6")).toBe(true);
     expect(matchesQuery(SOL, "grok")).toBe(false);
+  });
+});
+
+describe("seedShortlist", () => {
+  it("seeds and records the stars once, as the composer's picker does", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    const list = [model("anthropic/opus"), model("anthropic/haiku", { secondary: true })];
+    expect(seedShortlist("claude_code", list)).toEqual(["anthropic/opus"]);
+    expect(JSON.parse(store.get("ade.fxStarsSeeded")!)).toEqual(["harness:claude_code"]);
+    // A second landing adds nothing: unstarring after the seed must stick.
+    store.set("ade.starredModelsByHarness", JSON.stringify({ claude_code: [] }));
+    expect(seedShortlist("claude_code", list)).toEqual([]);
+    vi.unstubAllGlobals();
   });
 });

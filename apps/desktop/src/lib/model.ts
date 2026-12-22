@@ -1,3 +1,4 @@
+import { acpLabel, type BuiltinHarness, isAcpHarness } from "@/lib/acpAgents";
 import type { Effort, Harness, Model, ModelId } from "@/types/events";
 
 /// The one spelling of "nothing here can name the model".
@@ -27,16 +28,33 @@ export function isUnsetModel(id: ModelId): boolean {
 /// multi-provider, so any constant here might name a model the reader has no
 /// key for — and pi's own settings already say which one they want. The
 /// composer reads that back instead of seeding it.
-export const DEFAULT_MODEL_FOR: Record<Harness, ModelId> = {
+export const DEFAULT_MODEL_FOR: Record<BuiltinHarness, ModelId> = {
   claude_code: "opus",
-  codex: "gpt-6.1-sol",
+  codex: "gpt-6.2-sol",
   pi: UNSET_MODEL,
+  // pi's fork, multi-provider the same way.
+  omp: UNSET_MODEL,
   // Multi-provider like pi, and its settings file already names a model.
   fx: UNSET_MODEL,
   // One vendor and a list this build can name, so the bare alias does what it
   // does for Claude Code: follow whatever xAI ship under it.
   grok: "grok-4.7",
+  // Multi-provider like pi, and its own config already names a model.
+  opencode: UNSET_MODEL,
+  // On every Antigravity plan, Free included.
+  antigravity: "gemini-4-hydrogen",
 };
+
+/// [`DEFAULT_MODEL_FOR`] for any harness. An added agent names none: it opens
+/// on whatever its own settings say, the way pi does.
+export function defaultModelFor(harness: Harness): ModelId {
+  return isAcpHarness(harness) ? UNSET_MODEL : DEFAULT_MODEL_FOR[harness];
+}
+
+/// The name a reader knows an agent by, added ones included.
+export function agentLabel(harness: Harness): string {
+  return isAcpHarness(harness) ? acpLabel(harness) : AGENT_LABELS[harness];
+}
 
 /// The providers `fx provider` takes, in fx's own words. Fixed by fx's CLI
 /// (`fx provider <gateway|codex|grok>`), not discovered — the *models* are.
@@ -59,7 +77,7 @@ export type ModelByHarness = Partial<Record<Harness, ModelId>>;
 /// happened to start with — a pick nobody made, and one that read as the
 /// composer forgetting.
 export function rememberedModel(remembered: ModelByHarness, harness: Harness): ModelId {
-  return remembered[harness] ?? DEFAULT_MODEL_FOR[harness];
+  return remembered[harness] ?? defaultModelFor(harness);
 }
 
 /// The model to run, given a pick and the list the current harness can run.
@@ -80,7 +98,7 @@ export function rememberedModel(remembered: ModelByHarness, harness: Harness): M
 export function usableModel(models: Model[], picked: ModelId, harness: Harness): ModelId {
   if (models.length === 0 || models.some((m) => m.id === picked)) return picked;
 
-  const fallback = DEFAULT_MODEL_FOR[harness];
+  const fallback = defaultModelFor(harness);
 
   // A harness naming no default answers the sentinel, never the head of the
   // list: pi picks for itself, and the spawn omits the flag. A pick this list
@@ -91,6 +109,18 @@ export function usableModel(models: Model[], picked: ModelId, harness: Harness):
   if (isUnsetModel(fallback)) return UNSET_MODEL;
 
   return models.some((m) => m.id === fallback) ? fallback : models[0].id;
+}
+
+/// [`usableModel`] for a composer showing an open task, whose own model is not
+/// the list's to take away (#2339). The task started on it and resumes on it,
+/// so a read that leaves it out (slow, partial, a provider still loading)
+/// says nothing about it. pi and omp name no default, so repairing it there
+/// drew "Select Model", and a later full read listed it unticked.
+///
+/// `started` is the open task's model where it runs on `harness`, else null.
+export function openTaskModel(models: Model[], picked: ModelId, harness: Harness, started: ModelId | null): ModelId {
+  if (started !== null && !isUnsetModel(started) && picked === started) return picked;
+  return usableModel(models, picked, harness);
 }
 
 /// fx's model repair, per provider. fx lists one provider at a time, so a pick
@@ -201,18 +231,21 @@ export function usableEffort(
 /// The agents in the order the picker draws them, which is also the order ⌘⇧A
 /// steps through. One list: a chord visiting a harness the row cannot show, or
 /// skipping one it can, reads as the chord being broken.
-export const HARNESS_ORDER: Harness[] = ["claude_code", "codex", "pi", "fx", "grok"];
+export const HARNESS_ORDER: BuiltinHarness[] = ["claude_code", "codex", "pi", "omp", "fx", "grok", "opencode", "antigravity"];
 
 /// Named as the reader knows them, not as the wire spells them.
-export const AGENT_LABELS: Record<Harness, string> = {
+export const AGENT_LABELS: Record<BuiltinHarness, string> = {
   claude_code: "Claude Code",
   codex: "Codex",
   pi: "pi",
+  omp: "omp",
   fx: "fx",
   // xAI's own name for the CLI. Not "grok", which is the chat assistant every
   // one of these models is also served by — the installer calls this one Grok
   // Build and the picker is naming an agent, not a model.
   grok: "Grok",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 /// Where ⌘⇧A lands from `current`, wrapping, over the agents the reader has

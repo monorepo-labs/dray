@@ -33,16 +33,27 @@ func recordingPaths(in text: String) -> [String] {
 /// screen, and a path holding no video draws nothing, as on the desktop.
 struct RecordingPlayer: View {
     @Environment(\.imageServer) private var server
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.verticalSizeClass) private var height
     let path: String
     @State private var player: AVPlayer?
     @State private var aspect: CGFloat = 16 / 10
     @State private var failed = false
+    @State private var fullScreen = false
 
     var body: some View {
-        if !failed {
+        if failed {
+            // The message no longer shows the path, so a video that cannot play says which it was.
+            Text(path).font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
+        } else {
             Group {
                 if let player {
-                    VideoPlayer(player: player)
+                    PlayerController(player: player, fullScreen: $fullScreen)
+                        .overlay(alignment: .topLeading) {
+                            // A wide video on an upright phone is too short for AVKit's full layout,
+                            // and its compact one leaves full screen out until the phone is turned.
+                            if aspect > 1, width == .compact, height == .regular { expand }
+                        }
                 } else {
                     Rectangle().fill(.primary.opacity(0.06))
                 }
@@ -55,6 +66,21 @@ struct RecordingPlayer: View {
         }
     }
 
+    /// AVKit's own full screen button, where its full layout draws it.
+    private var expand: some View {
+        Button { fullScreen = true } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 34)
+                .background(.ultraThinMaterial, in: Capsule())
+                .environment(\.colorScheme, .dark)
+        }
+        .buttonStyle(.plain)
+        .padding(8)
+        .accessibilityLabel("Enter full screen")
+    }
+
     private func prepare() async {
         guard player == nil, let server, let url = recordingURL(path, on: server) else { return }
         let asset = AVURLAsset(url: url)
@@ -65,6 +91,37 @@ struct RecordingPlayer: View {
             return
         }
         aspect = size.width / size.height
-        player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        // A simulator recording opens on an empty edit (~0.095s), and paused at 0 it paints
+        // nothing, so the poster is held at the first real frame, as desktop's #1243 does.
+        if let first = try? await track.load(.segments).first(where: { !$0.isEmpty })?.timeMapping.target.start,
+           first > .zero {
+            await player.seek(to: first, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        self.player = player
+    }
+}
+
+/// UIKit's player rather than SwiftUI's `VideoPlayer`, which has no full screen button.
+/// `fullScreen` presents AVKit's own full screen player on the same `AVPlayer`, closed by its X.
+private struct PlayerController: UIViewControllerRepresentable {
+    let player: AVPlayer
+    @Binding var fullScreen: Bool
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.player = player
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        controller.player = player
+        guard fullScreen else { return }
+        DispatchQueue.main.async { fullScreen = false }
+        guard controller.presentedViewController == nil else { return }
+        let full = AVPlayerViewController()
+        full.player = player
+        full.modalPresentationStyle = .fullScreen
+        controller.present(full, animated: true)
     }
 }

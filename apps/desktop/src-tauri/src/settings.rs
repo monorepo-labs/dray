@@ -28,10 +28,9 @@ static SETTINGS_LOCK: Mutex<()> = Mutex::const_new(());
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    /// The old in-app analytics switch, **read by nothing**: Settings offers no
-    /// opt-out any more, so a stored `false` is ignored and `DRAY_NO_ANALYTICS`
-    /// is the only way off. Kept so an older build sharing `~/.dray` still finds
-    /// the field it reads, and so a rewrite here carries its value through.
+    /// Settings' "Share usage analytics" switch. Here because the server and
+    /// `app_started` read it before any webview exists. A `false` stored
+    /// before #658 took the switch away counts again.
     #[serde(default = "enabled_by_default")]
     pub analytics_enabled: bool,
     /// A random id for this install, or `None` where nothing has ever been
@@ -61,15 +60,39 @@ pub struct AppSettings {
     /// Rust starts it at launch, before any webview exists to ask.
     #[serde(default)]
     pub remote_access: bool,
+    /// Whether Remote access goes over the reader's tailnet rather than
+    /// Dray's relay (#1712). One or the other, never both.
+    #[serde(default)]
+    pub remote_tailscale: bool,
     /// Whether a client holding this server's token reaches the machines it
     /// lists through it (#847). Off by default: it hands that token every
     /// machine's reach, SSH logins included.
     #[serde(default)]
     pub share_machines: bool,
-    /// Dray Cloud's switch (#857). Here because Rust lists the machines at
-    /// launch; the key itself sits in `credentials.json`.
+    /// The size a Cloud task gets when its start names none: a bot's
+    /// `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
+    /// machine id (`4cpu-8gb`); `None` is the site's default.
     #[serde(default)]
-    pub dray_cloud: bool,
+    pub cloud_bot_size: Option<String>,
+    /// The Boat size this server's task machines get where a start names
+    /// none, and the composer's pick (`small`, `default`, `large`, `xlarge`);
+    /// `None` is `default`. Kept by the server holding the Boat key.
+    #[serde(default)]
+    pub boat_size: Option<String>,
+    /// The same pick on every other sandbox provider, by its id (`instabox`,
+    /// `agent37`, `e2b`): each names its sizes its own way.
+    #[serde(default)]
+    pub sandbox_sizes: std::collections::BTreeMap<String, String>,
+    /// Whether Claude Code is asked for its guess at the next prompt after
+    /// each turn (#1894). Here because the server spawns the child, turns no
+    /// client sent included.
+    #[serde(default = "enabled_by_default")]
+    pub prompt_suggestions: bool,
+    /// Settings' Update agents automatically switch, for this server's own
+    /// agents and its bases' (#2378). The app keeps its own in local storage
+    /// and tells every server on each connect; on until it has.
+    #[serde(default = "enabled_by_default")]
+    pub auto_update_agents: bool,
 }
 
 /// The transcription picks. Model and device mean "not chosen" when absent.
@@ -93,6 +116,10 @@ pub struct TranscriptionSettings {
     /// the transcript as words nobody said.
     #[serde(default = "enabled_by_default")]
     pub mute_while_recording: bool,
+    /// The connected server dictation runs on, by its `servers.json` id.
+    /// `None` is this machine, and so is an id no server answers to any more.
+    #[serde(default)]
+    pub server: Option<String>,
 }
 
 impl Default for TranscriptionSettings {
@@ -101,6 +128,7 @@ impl Default for TranscriptionSettings {
             model: None,
             device: None,
             mute_while_recording: enabled_by_default(),
+            server: None,
         }
     }
 }
@@ -117,8 +145,13 @@ impl Default for AppSettings {
             linear_account: None,
             transcription: TranscriptionSettings::default(),
             remote_access: false,
+            remote_tailscale: false,
             share_machines: false,
-            dray_cloud: false,
+            cloud_bot_size: None,
+            boat_size: None,
+            sandbox_sizes: Default::default(),
+            prompt_suggestions: enabled_by_default(),
+            auto_update_agents: enabled_by_default(),
         }
     }
 }
@@ -185,9 +218,8 @@ pub async fn update(edit: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> 
 
 /// This install's id, minted and persisted on first use.
 ///
-/// Every install gets one, a stored `analytics_enabled: false` included: the
-/// only opt-out is `DRAY_NO_ANALYTICS`, which [`crate::analytics`] checks before
-/// asking. Minting goes through [`update`], so a malformed file is recovered
+/// Only asked for once [`crate::analytics`] has found reporting on, so an
+/// install that turned it off before its first event never has one. Minting goes through [`update`], so a malformed file is recovered
 /// rather than silencing analytics for good, and an unreadable one is left
 /// untouched.
 ///
@@ -285,8 +317,13 @@ mod tests {
             linear_account: None,
             transcription: TranscriptionSettings::default(),
             remote_access: true,
+            remote_tailscale: true,
             share_machines: true,
-            dray_cloud: true,
+            cloud_bot_size: Some("8cpu-16gb".into()),
+            boat_size: Some("large".into()),
+            sandbox_sizes: [("agent37".to_string(), "4cpu-16gb".to_string())].into(),
+            prompt_suggestions: false,
+            auto_update_agents: false,
         };
 
         write_to(&dir, &off).await.unwrap();

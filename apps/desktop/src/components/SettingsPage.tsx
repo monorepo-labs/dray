@@ -1,20 +1,16 @@
-import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import {
-  BoltIcon,
-  ChatBubbleBottomCenterTextIcon,
-  ClockIcon,
-  ComputerDesktopIcon,
-  InformationCircleIcon,
-  MicrophoneIcon,
-  PuzzlePieceIcon,
-  Square3Stack3DIcon,
-  PaintBrushIcon,
-  KeyIcon,
-  NewspaperIcon,
-  ServerStackIcon,
-} from "@heroicons/react/16/solid";
-import { ArrowLeft, Check, ChevronDown, Heart, RotateCcw, Star } from "lucide-react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star, Trash2 } from "lucide-react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import AppIcon from "@/components/AppIcon";
@@ -25,6 +21,43 @@ import ShortcutKeys from "@/components/ShortcutKeys";
 import TabButton from "@/components/TabButton";
 import ThemeSwatches, { useRovingGroup } from "@/components/ThemeSwatches";
 import ChangelogSettings from "@/components/settings/ChangelogSettings";
+import {
+  AgentsIcon,
+  BoatIcon,
+  BoltIcon,
+  CameraIcon,
+  ChangelogIcon,
+  ChartIcon,
+  ChatIcon,
+  ClockIcon,
+  CloudIcon,
+  DocumentIcon,
+  DownloadIcon,
+  FlaskIcon,
+  FolderIcon,
+  GlobeIcon,
+  HeartIcon,
+  InfoIcon,
+  IntegrationsIcon,
+  IssueIcon,
+  KeyboardIcon,
+  MicrophoneIcon,
+  MoonIcon,
+  PaletteIcon,
+  PanelSideIcon,
+  PlayIcon,
+  PointerIcon,
+  PromptIcon,
+  RefreshIcon,
+  ServersIcon,
+  SidePanelIcon,
+  SpacesIcon,
+  StandingIcon,
+  StarIcon,
+  ToggleIcon,
+  VaultIcon,
+  ZoomIcon,
+} from "@/components/DrayIcons";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import { Button } from "@/components/ui/button";
 import {
@@ -57,27 +90,43 @@ import {
   OPEN_FILE_KEY,
   pickFileOpener,
 } from "@/lib/openWith";
+import AccountCard from "@/components/settings/AccountCard";
 import AccountsSettings from "@/components/settings/AccountsSettings";
+import BrowserSettings from "@/components/settings/BrowserSettings";
+import CloudBotsSettings from "@/components/settings/CloudBotsSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
-import { SettingsHeaderSlot } from "@/components/settings/headerAction";
+import { SettingsHeaderSlot, SettingsOwnTitle } from "@/components/settings/headerAction";
+import ImportSettings from "@/components/settings/ImportSettings";
+import ProjectsSettings from "@/components/settings/ProjectsSettings";
+import SandboxesSettings from "@/components/settings/SandboxesSettings";
+import type { BaseFix } from "@/lib/baseFix";
 import ServersSettings from "@/components/settings/ServersSettings";
+import SecretsSettings from "@/components/settings/SecretsSettings";
 import HandoffSettings from "@/components/settings/HandoffSettings";
 import SettingRow from "@/components/settings/SettingRow";
+import { IconTile, LinkRow, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
+import { version as APP_VERSION } from "../../src-tauri/tauri.conf.json";
 import ShortcutsSettings from "@/components/settings/ShortcutsSettings";
 import SpacesSettings from "@/components/settings/SpacesSettings";
 import TranscriptionSettings from "@/components/settings/TranscriptionSettings";
 import { useTranscriptionSettings } from "@/hooks/useTranscription";
-import { HAS_DICTATION, IS_LINUX, IS_MAC } from "@/lib/platform";
+import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
+import { SETTINGS_TABS as SETTINGS_TAB_IDS, type SettingsTab } from "@/lib/settingsTabs";
 import { applyIsland, ISLAND_ENABLED, ISLAND_KEY, ISLAND_KEYS, type IslandKey } from "@/lib/island";
 import { captureCaps, captureFrom, decodeCapture, DEFAULT_CAPTURE, encodeCapture } from "@/lib/islandCapture";
 import { useWindowFocused } from "@/lib/focus";
-import { invoke } from "@/lib/transport";
+import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptSuggestions";
+import { startSurveys } from "@/lib/surveys";
+import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
+import BotFace from "./BotFace";
 import { cn } from "@/lib/utils";
 import type {
+  AnalyticsSetting,
   ExternalApp,
   Project,
+  SessionIndexItem,
   UpdateChannel,
   UpdateStatus,
 } from "@/types/events";
@@ -86,6 +135,9 @@ import type {
 /// the next person with the same bug can find; a direct message is beside it for
 /// what an issue is too heavy for.
 const CONTACT_URL = "https://x.com/yogesharc";
+
+/// The privacy page's list of every analytics event, error reports included.
+const TRACKED_URL = "https://www.drayhq.com/docs/reference/privacy#what-is-sent";
 const REPO_URL = "https://github.com/monorepo-labs/dray";
 const ISSUES_URL = `${REPO_URL}/issues/new`;
 // The landing page's own link, so both ask through one door.
@@ -115,6 +167,7 @@ export default function SettingsPage({
   spaces,
   startNamingSpace,
   onSetProjectSpace,
+  onSetProjectRunsOn,
   onRemoveProject,
   onCreateSpace,
   onRenameSpace,
@@ -134,6 +187,8 @@ export default function SettingsPage({
   updateChannel,
   onUpdateChannelChange,
   cwd,
+  onOpenChat,
+  onFixBaseApp,
 }: {
   open: boolean;
   onClose: () => void;
@@ -149,6 +204,7 @@ export default function SettingsPage({
   /// the sidebar's own "New space" lands.
   startNamingSpace?: boolean;
   onSetProjectSpace: (path: string, space: string | null) => void;
+  onSetProjectRunsOn: (path: string, runsOn: string | null) => void;
   onRemoveProject: (path: string) => void;
   onCreateSpace: (name: string) => void;
   onRenameSpace: (from: string, to: string) => void;
@@ -168,7 +224,7 @@ export default function SettingsPage({
   /// the same fields, and a second copy of the hook would run its own check.
   updateStatus: UpdateStatus | null;
   updateManual: ManualCheck;
-  /// A turn is in flight somewhere, so installing would kill a child mid-turn.
+  /// A turn is in flight on this machine, so installing would kill a child mid-turn.
   updateBlocked: boolean;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
@@ -180,6 +236,10 @@ export default function SettingsPage({
   /// login terminal opens here, since a CLI resolves its own config against the
   /// directory it is started in.
   cwd: string;
+  /// Leaves Settings for a session: Cloud's setup opens the bot it made.
+  onOpenChat: (chat: SessionIndexItem) => void;
+  /// Fix on a base's failed app: starts the task that mends the base, and opens it.
+  onFixBaseApp?: (fix: BaseFix) => Promise<void>;
 }) {
   const transcription = useTranscriptionSettings(open);
 
@@ -190,11 +250,9 @@ export default function SettingsPage({
       {(goTo) => ({
         appearance: (
           <>
+            <ThemeRow />
             <Section>
-              <ThemeRow />
               <ModeRow />
-            </Section>
-            <Section>
               <ZoomRow />
             </Section>
             <Section>
@@ -207,14 +265,18 @@ export default function SettingsPage({
             </Section>
           </>
         ),
-        composer: <HandoffSettings />,
-        breaks: (
-          <Section>
-            <BreakRows />
-          </Section>
+        composer: (
+          <>
+            <Section>
+              <PromptSuggestionsRow />
+            </Section>
+            <HandoffSettings />
+          </>
         ),
+        breaks: <BreakRows />,
         shortcuts: <ShortcutsSettings onOpenIsland={() => goTo("island")} />,
         island: <IslandSettings />,
+        labs: <LabsSettings />,
         spaces: (
           <SpacesSettings
             projects={projects}
@@ -230,18 +292,16 @@ export default function SettingsPage({
           />
         ),
         servers: <ServersSettings />,
+        sandboxes: <SandboxesSettings projects={projects} channel={updateChannel} onFix={onFixBaseApp} />,
+        projects: <ProjectsSettings projects={projects} onSetRunsOn={onSetProjectRunsOn} />,
+        import: <ImportSettings />,
         accounts: <AccountsSettings cwd={cwd} />,
+        // Cloud is for bots alone while Cloud for tasks is on hold (#1862).
+        cloud: <CloudBotsSettings onOpenChat={onOpenChat} />,
+        secrets: <SecretsSettings />,
+        browser: <BrowserSettings />,
         transcription: (
-          <TranscriptionSettings
-            status={transcription.status}
-            downloads={transcription.downloads}
-            onDownload={transcription.download}
-            onCancelDownload={transcription.cancelDownload}
-            onDelete={transcription.remove}
-            onSelectModel={transcription.selectModel}
-            onSelectDevice={transcription.selectDevice}
-            onSetMute={transcription.setMute}
-          />
+          <TranscriptionSettings t={transcription} />
         ),
         integrations: (
           <Section>
@@ -268,34 +328,32 @@ export default function SettingsPage({
                 channel={updateChannel}
                 onChange={onUpdateChannelChange}
               />
-              <SettingRow
-                id="changelog"
-                label="What's new"
-                description="Every release, with what changed in each."
-              >
+              <SettingRow id="changelog" icon={<ChangelogIcon />} label="What's new">
                 <Button id="changelog" variant="outline" size="sm" onClick={() => goTo("changelog")}>
                   View changelog
                 </Button>
               </SettingRow>
+              <AnalyticsRow />
             </Section>
-            {/* The two blocks here with no label of their own, so they are the
-                ones that still want a heading over them. */}
             <Section title="Support">
               <SupportBlock />
             </Section>
             <Section title="Feedback">
               <ContactBlock />
             </Section>
-            <p className="text-ui text-muted-foreground">
-              Made by{" "}
-              <button
-                type="button"
-                onClick={() => void openUrl(CONTACT_URL)}
-                className="cursor-pointer text-foreground underline-offset-4 hover:underline"
-              >
-                Yogesh
-              </button>
-            </p>
+            <Notes>
+              <Note icon={<ChartColumn />}>Analytics are anonymous counts. Never your prompts or code</Note>
+              <Note icon={<Star />}>
+                Dray is free and open source. Made by{" "}
+                <button
+                  type="button"
+                  onClick={() => void openUrl(CONTACT_URL)}
+                  className="cursor-pointer text-foreground underline-offset-4 hover:underline"
+                >
+                  Yogesh
+                </button>
+              </Note>
+            </Notes>
           </>
         ),
         changelog: <ChangelogSettings channel={updateChannel} />,
@@ -322,7 +380,7 @@ function ZoomRow() {
       id={id}
       asGroup
       label="Zoom"
-      description="Makes text and everything else larger or smaller."
+      icon={<ZoomIcon />}
     >
       <span className="flex items-center gap-3 text-ui text-muted-foreground">
         {hints.map(([word, chord]) => (
@@ -347,22 +405,15 @@ function ThemeRow() {
   useShortcutOverrides();
 
   return (
-    <SettingRow
-      id={id}
-      asGroup
-      stacked
-      label="Theme"
-      // Gone with the chord: "Cycle" and no keys is a word pointing at nothing.
-      trailing={
-        chordFor("theme.next") && (
-          <span className="flex items-center gap-1.5 text-ui text-muted-foreground">
-            Cycle <ShortcutKeys ids={["theme.next"]} />
-          </span>
-        )
-      }
+    <Section
+      title={<span id={id}>Theme</span>}
+      // Gone with the chord: keys with nothing to cycle point at nothing.
+      action={chordFor("theme.next") && <ShortcutKeys ids={["theme.next"]} />}
     >
-      <ThemeSwatches labelledBy={id} />
-    </SettingRow>
+      <div className="p-3 [&>[role=radiogroup]]:justify-around">
+        <ThemeSwatches labelledBy={id} />
+      </div>
+    </Section>
   );
 }
 
@@ -401,11 +452,11 @@ function OpenFilesRow() {
   const choices = fileOpenerChoices(apps ?? []);
   const pick = pickFileOpener(apps ?? [], stored);
   const editors = choices.filter((app) => app.kind === "editor");
-  // Finder on a Mac; on Linux whichever file manager the scan listed.
+  // Finder on a Mac; off it, whichever file manager the scan listed.
   const files = choices.find((app) => app.kind === "files")?.name ?? (IS_MAC ? "Finder" : "the file manager");
 
-  const unavailable = !IS_MAC && !IS_LINUX
-    ? "Opening a file in another app needs macOS or Linux for now."
+  const unavailable = !IS_MAC && !IS_LINUX && !IS_WINDOWS
+    ? "Opening a file in another app needs macOS, Linux or Windows for now."
     : apps !== null && editors.length === 0
       ? `No editor Dray knows about is installed, so filenames open in ${files}.`
       : null;
@@ -413,11 +464,10 @@ function OpenFilesRow() {
   return (
     <SettingRow
       id={id}
+      icon={<DocumentIcon />}
       label="Open files with"
-      description={
-        unavailable ??
-        `Where a filename in the chat opens. Markdown opens in the panel instead, and ${files} selects a file rather than opening it.`
-      }
+      // Only the reason it can't apply; what it does is the label's.
+      description={unavailable}
     >
       {/* Opening the menu re-reads the list — see `refresh`. */}
       <DropdownMenu onOpenChange={(open) => open && refresh()}>
@@ -512,6 +562,7 @@ function ModeRow() {
     <SettingRow
       id={id}
       asGroup
+      icon={<MoonIcon />}
       label="Mode"
       // Hidden where the chord does nothing: a dark-only theme has no light to flip to.
       trailing={
@@ -613,15 +664,22 @@ function BetaUpdatesRow({
   /// the page, since the tab bodies are switched rather than hidden.
   const [confirming, setConfirming] = useState<UpdateChannel | null>(null);
 
+  // Drawn as the frame's switch, but it still only arms the confirm: the
+  // switch never moves until Confirm, and the question takes its place at once,
+  // so a press that does not flip it reads as asked, not broken.
   return (
     <SettingRow
       id={id}
+      icon={<FlaskIcon />}
       label="Beta updates"
-      description="Get new versions early, before they're fully tested."
+      description={
+        confirming &&
+        (confirming === "beta"
+          ? "Get new versions early, before they're fully tested."
+          : "Back to stable releases.")
+      }
     >
       {confirming ? (
-        // "Confirm", not the verb again — the button just pressed said that,
-        // and the same word twice reads as the press not having landed.
         <CancelOrConfirm
           verb="Confirm"
           destructive={false}
@@ -633,14 +691,11 @@ function BetaUpdatesRow({
           }}
         />
       ) : (
-        <Button
+        <Switch
           id={id}
-          variant="outline"
-          size="sm"
-          onClick={() => setConfirming(channel === "beta" ? "stable" : "beta")}
-        >
-          {channel === "beta" ? "Turn off" : "Turn on"}
-        </Button>
+          checked={channel === "beta"}
+          onCheckedChange={() => setConfirming(channel === "beta" ? "stable" : "beta")}
+        />
       )}
     </SettingRow>
   );
@@ -716,17 +771,85 @@ function UpdatesRow({
   // The same sentence the sidebar row draws, since this page covers it — a
   // reader who pressed the button here would otherwise get no answer at all.
   return (
-    <SettingRow id={id} label="Updates" description={updateFailure(manual)}>
+    <SettingRow id={id} icon={<RefreshIcon />} label="Updates" description={updateFailure(manual) ?? APP_VERSION}>
       {ready && blocked ? (
         <Tooltip>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
           <TooltipContent side="top">
-            Waiting for the running turn to finish.
+            Waiting for the turn running on this machine to finish.
           </TooltipContent>
         </Tooltip>
       ) : (
         button
       )}
+    </SettingRow>
+  );
+}
+
+/// The analytics opt-out. This Mac's server owns the setting, since it and
+/// the app both read it before any webview exists.
+function AnalyticsRow() {
+  const id = useId();
+  /// `null` until the first read lands; the switch stays disabled rather than
+  /// guessing, since either guess is wrong for somebody.
+  const [setting, setSetting] = useState<AnalyticsSetting | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    invoke<AnalyticsSetting>("analytics_setting", {}, LOCAL)
+      .then((now) => live && setSetting(now))
+      .catch((e) => console.error("[analytics setting]", e));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  /// Drawn from the server's answer, not optimistically, so a failed write
+  /// leaves the switch where the truth is.
+  const toggle = (on: boolean) => {
+    invoke<AnalyticsSetting>("set_analytics_enabled", { on }, LOCAL)
+      .then((now) => {
+        setSetting(now);
+        void startSurveys();
+      })
+      .catch((e) => console.error("[analytics setting]", e));
+  };
+
+  return (
+    <SettingRow
+      id={id}
+      icon={<ChartIcon />}
+      label="Share usage analytics"
+      description={setting?.locked && "Turned off by DRAY_NO_ANALYTICS."}
+      trailing={
+        <Button variant="ghost" size="sm" className="pl-2 text-muted-foreground" onClick={() => void openUrl(TRACKED_URL)}>
+          <ExternalLink />
+          What's tracked
+        </Button>
+      }
+    >
+      <Switch
+        id={id}
+        disabled={!setting || setting.locked}
+        checked={setting?.enabled ?? false}
+        onCheckedChange={toggle}
+      />
+    </SettingRow>
+  );
+}
+
+/// Claude Code's guess at the next prompt, drawn in an empty composer (#1894).
+/// Held by each server, since the server spawns the agent; this Mac's answer
+/// is the switch, and every connected server is told on a flip.
+function PromptSuggestionsRow() {
+  const id = useId();
+  const on = usePromptSuggestionsEnabled();
+  const toggle = (next: boolean) => {
+    setPromptSuggestions(next).catch((e) => console.error("[prompt suggestions]", e));
+  };
+  return (
+    <SettingRow id={id} icon={<PromptIcon />} label="Prompt suggestions">
+      <Switch id={id} disabled={on === null} checked={on ?? false} onCheckedChange={toggle} />
     </SettingRow>
   );
 }
@@ -748,8 +871,7 @@ function AutoHideRow({
   return (
     <SettingRow
       id={id}
-      // "Auto" carries what the sentence under it used to: the pane comes back
-      // on its own on the way out.
+      icon={<SidePanelIcon />}
       label={label}
     >
       <Switch id={id} checked={checked} onCheckedChange={onChange} />
@@ -770,38 +892,35 @@ export function BreakRows() {
 
   return (
     <>
-      <SettingRow
-        id={switchId}
-        label="Break reminders"
-        description="Asks you to get up, walk and stretch."
-        trailing={
-          <Button variant="ghost" size="sm" onClick={() => setBreakDue(true)}>
-            Preview
-          </Button>
-        }
-      >
-        <Switch
+      <Section>
+        <SettingRow
           id={switchId}
-          checked={settings.on}
-          onCheckedChange={(on) => setBreakSettings({ ...settings, on })}
-        />
-      </SettingRow>
-      <SettingRow id={everyId} asGroup label="Remind every">
-        <SegmentedRadio
-          options={BREAK_OPTIONS}
-          value={String(settings.minutes)}
-          onPick={(m) => setBreakSettings({ ...settings, minutes: Number(m) })}
-          labelledBy={everyId}
-        />
-      </SettingRow>
-      <SettingRow
-        id={cardsId}
-        asGroup
-        stacked
-        label="Cards"
-        description="Click a card to turn it on or off. Each break picks one at random, and the last one on stays on."
-      >
-        <div role="group" aria-labelledby={cardsId} className="grid grid-cols-3 gap-3">
+          icon={<StandingIcon />}
+          label="Break reminders"
+          trailing={
+            <Button variant="ghost" size="sm" className="pl-2" onClick={() => setBreakDue(true)}>
+              <Eye />
+              Preview
+            </Button>
+          }
+        >
+          <Switch
+            id={switchId}
+            checked={settings.on}
+            onCheckedChange={(on) => setBreakSettings({ ...settings, on })}
+          />
+        </SettingRow>
+        <SettingRow id={everyId} asGroup icon={<ClockIcon />} label="Remind every">
+          <SegmentedRadio
+            options={BREAK_OPTIONS}
+            value={String(settings.minutes)}
+            onPick={(m) => setBreakSettings({ ...settings, minutes: Number(m) })}
+            labelledBy={everyId}
+          />
+        </SettingRow>
+      </Section>
+      <Section title={<span id={cardsId}>Cards</span>}>
+        <div role="group" aria-labelledby={cardsId} className="grid grid-cols-3 gap-2 p-2">
           {BREAK_CARDS.map(({ name, text, Scene }) => {
             const on = !settings.off.includes(name);
             return (
@@ -833,7 +952,10 @@ export function BreakRows() {
             );
           })}
         </div>
-      </SettingRow>
+      </Section>
+      <Notes>
+        <Note icon={<SquareCheck />}>Click a card to turn it on or off. Each break picks one at random, and the last one on stays on</Note>
+      </Notes>
     </>
   );
 }
@@ -857,16 +979,12 @@ function PanelSideRow({
     <SettingRow
       id={id}
       asGroup
+      icon={<PanelSideIcon />}
       label="Panel side"
-      description="Where the Changes and PR panel opens beside the chat."
     >
       <span className="flex items-center gap-3">
         {/* Gone with the chord, for the Theme row's reason. */}
-        {chordFor("panel.side") && (
-          <span className="flex items-center gap-1.5 text-ui text-muted-foreground">
-            Switch <ShortcutKeys ids={["panel.side"]} />
-          </span>
-        )}
+        {chordFor("panel.side") && <ShortcutKeys ids={["panel.side"]} />}
         <SegmentedRadio options={PANEL_SIDES} value={value} onPick={onChange} labelledBy={id} />
       </span>
     </SettingRow>
@@ -895,6 +1013,7 @@ function BrowserRow() {
   return (
     <SettingRow
       id={id}
+      icon={<GlobeIcon />}
       label="Browser"
       description={
         error ? (
@@ -975,20 +1094,20 @@ function IssueTrackerRow({
   if (!account) return null;
 
   return (
-    <div className="flex flex-col gap-2">
+    <>
         <SettingRow
           id={id}
-          label="Issue tracker"
+          // The tracker's own mark on the tile, and its name as the label.
+          icon={<LinearIcon />}
+          label="Linear"
           description={
-            confirming
-              ? "Dray will forget the key. Sessions keep the issues they are tagged with."
-              : // The mark rather than the word, since the word is already the row's
-                // subject — and it is what makes this row findable at a glance in a
-                // dialog of sentences.
-                <span className="flex items-center gap-1.5">
-                  <LinearIcon className="size-3.5" />
-                  {account.orgName}, as {account.userName}
-                </span>
+            error ? (
+              <span className="text-destructive">{error}</span>
+            ) : confirming ? (
+              "Dray will forget the key. Sessions keep the issues they are tagged with."
+            ) : (
+              `${account.orgName}, as ${account.userName}`
+            )
           }
         >
           {confirming ? (
@@ -1007,38 +1126,20 @@ function IssueTrackerRow({
             </Button>
           )}
         </SettingRow>
-
-      {error && <p className="text-ui text-destructive">{error}</p>}
-    </div>
+    </>
   );
 }
 
-/// Two ways out of the app, and deliberately not a `SettingRow`.
-///
-/// Nothing here is a setting — there is no state to read back — so the label a row
-/// would demand ("Get in touch") sits under a heading that already says Feedback and
-/// earns nothing but a third line. A sentence and the two buttons it names is the
-/// whole block. An issue leads, since a report there is one the next person with the
-/// same bug can find; a message is for what an issue is too heavy for.
-///
-/// Both go through `openUrl` — the same route the PR panel and transcript links
-/// take, so a link from here lands in the reader's own browser rather than turning
-/// the app window into one.
+/// Two ways out of the app. An issue leads, since a report there is one the
+/// next person with the same bug can find; a message is for what an issue is
+/// too heavy for. Both go through `openUrl`, so they land in the reader's own
+/// browser rather than turning the app window into one.
 function ContactBlock() {
   return (
-    <div className="flex flex-col gap-2.5">
-      <p className="text-ui text-muted-foreground">
-        Found a bug or want something? Open an issue on GitHub, or send a PR.
-      </p>
-      <div className="flex items-center gap-1.5">
-        <Button variant="secondary" size="sm" onClick={() => void openUrl(ISSUES_URL)}>
-          Open an issue
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => void openUrl(CONTACT_URL)}>
-          Message me
-        </Button>
-      </div>
-    </div>
+    <>
+      <LinkRow icon={<IconTile><IssueIcon /></IconTile>} title="Open an issue" onOpen={() => void openUrl(ISSUES_URL)} />
+      <LinkRow icon={<IconTile><ChatIcon /></IconTile>} title="Message me" onOpen={() => void openUrl(CONTACT_URL)} />
+    </>
   );
 }
 
@@ -1048,43 +1149,329 @@ function ContactBlock() {
 /// fail, and a name added is a line in this file.
 function SupportBlock() {
   return (
-    <div className="flex flex-col gap-2.5">
-      <p className="text-ui text-muted-foreground">
-        Dray is free and open source. Sponsoring or starring the repo keeps it going.
-      </p>
-      <div className="flex items-center gap-1.5">
-        <Button variant="secondary" size="sm" onClick={() => void openUrl(SPONSOR_URL)}>
-          <Heart />
-          Sponsor
+    <>
+      <LinkRow icon={<IconTile><HeartIcon /></IconTile>} title="Sponsor" onOpen={() => void openUrl(SPONSOR_URL)} />
+      <LinkRow icon={<IconTile><StarIcon /></IconTile>} title="Star on GitHub" onOpen={() => void openUrl(REPO_URL)} />
+      {SUPPORTERS.map((s) => (
+        <LinkRow
+          key={s.name}
+          icon={
+            s.avatar ? (
+              <img src={s.avatar} alt="" className="size-8 shrink-0 rounded-lg object-cover" />
+            ) : (
+              <IconTile>
+                <span className="text-xs font-medium">{initials(s.name)}</span>
+              </IconTile>
+            )
+          }
+          title={s.name}
+          detail={s.note}
+          onOpen={() => void openUrl(s.url)}
+        />
+      ))}
+    </>
+  );
+}
+
+/// "Guillermo Rauch" → "GR", for a supporter with no picture.
+function initials(name: string): string {
+  return name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? "")
+    .join("");
+}
+
+type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; done: number; total: number };
+
+/// The voice's size on disk before the island has said: a Mac's carries the
+/// Python it runs in, where Linux and Windows link the engine.
+const VOICE_DISK = IS_MAC ? 118e6 : 73e6;
+
+/// Experiments in the island, each off until turned on. They are the
+/// island's own preferences, written as Island's rows are, and its voice model
+/// is fetched from here, since the island never downloads on its own.
+function LabsSettings() {
+  const [prefs, setPrefs] = useState<Record<string, string>>({});
+  const [model, setModel] = useState<VoiceModel | null>(null);
+  useEffect(() => {
+    void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
+  }, []);
+  const save = (name: string, value: string) => {
+    setPrefs((p) => ({ ...p, [name]: value }));
+    invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
+  };
+  const downloading = model?.state === "downloading";
+  useEffect(() => {
+    const read = () =>
+      void invoke<VoiceModel>("island_voice_model")
+        .then((m) => {
+          setModel(m);
+          // Off again, so turning it on is the retry.
+          if (m.state === "failed") save("island.voice", "off");
+        })
+        .catch(() => {});
+    read();
+    if (!downloading) return;
+    const timer = setInterval(read, 1000);
+    return () => clearInterval(timer);
+  }, [downloading]);
+  const download = () => {
+    setModel((m) => ({ state: "downloading", done: 0, total: m?.total ?? 0 }));
+    invoke("download_island_voice_model").catch((err) => console.warn("[island]", err));
+  };
+  const deleteModel = () => {
+    setModel((m) => m && { ...m, state: "missing", done: 0 });
+    setPrefs((p) => ({ ...p, "island.voice": "off" }));
+    invoke("delete_island_voice_model").catch((err) => console.warn("[island]", err));
+  };
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const voiceLabel = useId();
+  const voice = PHONON_VOICES.find((v) => v.id === prefs["island.phononVoice"]) ?? PHONON_VOICES[0];
+  // Recorded once per voice and shipped, so a voice is heard before its model is fetched.
+  const sample = useRef<HTMLAudioElement | null>(null);
+  const playSample = (id: string) => {
+    sample.current?.pause();
+    // WebKitGTK plays AAC only where gst-libav is installed, and Opus always.
+    sample.current = new Audio(`/voice-phonon-${id}.${IS_LINUX ? "ogg" : "m4a"}`);
+    void sample.current.play().catch(() => {});
+  };
+
+  return (
+    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl">
+      <LabCard
+        label="Voice replies"
+        about={`Hear bot replies read aloud when they finish. Takes ${size(model?.total ?? VOICE_DISK)} of disk, and ${IS_MAC ? "280" : "230"} MB of memory while on`}
+        picture={<VoicePicture />}
+        status={model && <VoiceDownload model={model} />}
+        extra={
+          <div className="flex items-center gap-1.5">
+            <VoicePicker
+              value={voice}
+              onPick={(id) => {
+                save("island.phononVoice", id);
+                playSample(id);
+              }}
+            />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button type="button" size="icon-sm" variant="ghost" aria-label="Play sample" onClick={() => playSample(voice.id)}>
+                  <PlayIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Play sample</TooltipContent>
+            </Tooltip>
+            {model?.state === "ready" && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Delete voice model" className="ml-auto" onClick={() => setConfirmDelete(true)}>
+                    <Trash2 />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Delete voice model</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+        }
+        labelId={voiceLabel}
+        checked={prefs["island.voice"] === "on"}
+        onChange={(next) => {
+          save("island.voice", next ? "on" : "off");
+          // Asked fresh: the model may have gone since this page read it.
+          if (next && !downloading)
+            void invoke<VoiceModel>("island_voice_model").then((m) => (m.state === "ready" ? setModel(m) : download()));
+        }}
+      />
+      <LabCard
+        label="Message bubbles"
+        about="See replies from bots and tasks pop up on screen when they finish. Swipe one away to dismiss it"
+        picture={<BubblesPicture />}
+        checked={prefs["island.bubbles"] === "on"}
+        onChange={(next) => save("island.bubbles", next ? "on" : "off")}
+      />
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete the voice model?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Voice replies turn off. Turning them back on downloads it again, about {size(model?.total ?? 0)}.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={deleteModel}>
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+type PhononVoice = (typeof PHONON_VOICES)[number];
+
+/// Phonon's voices a group at a time, the menu kept open on a pick so one voice can be tried after another.
+function VoicePicker({ value, onPick }: { value: PhononVoice; onPick: (id: string) => void }) {
+  const [accent, setAccent] = useState(value.accent);
+  const [gender, setGender] = useState(value.gender);
+  const accentLabel = useId();
+  const genderLabel = useId();
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) {
+          setAccent(value.accent);
+          setGender(value.gender);
+        }
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <Button type="button" size="sm" variant="outline" className="justify-between" aria-label={`Voice: ${value.name}`}>
+          {value.name}
+          <ChevronDown className="size-3 shrink-0 opacity-60" />
         </Button>
-        <Button variant="ghost" size="sm" onClick={() => void openUrl(REPO_URL)}>
-          <Star />
-          Star on GitHub
-        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        {/* The menu's own keys would move its highlight and typeahead; the tabs keep theirs. */}
+        <div className="flex flex-col gap-1 p-1" onKeyDown={(e) => e.stopPropagation()}>
+          <span id={accentLabel} hidden>
+            Accent
+          </span>
+          <span id={genderLabel} hidden>
+            Gender
+          </span>
+          <div className="flex gap-1 [&>div]:flex-1 [&_button]:flex-1">
+            <SegmentedRadio options={VOICE_ACCENTS} value={accent} onPick={setAccent} labelledBy={accentLabel} />
+            <SegmentedRadio options={VOICE_GENDERS} value={gender} onPick={setGender} labelledBy={genderLabel} />
+          </div>
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioGroup value={value.id} onValueChange={onPick}>
+          {PHONON_VOICES.filter((v) => v.accent === accent && v.gender === gender).map((v) => (
+            <DropdownMenuRadioItem key={v.id} value={v.id} onSelect={(e) => e.preventDefault()}>
+              {v.name}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const VOICE_ACCENTS = [
+  { id: "US", label: "US" },
+  { id: "UK", label: "UK" },
+] as const;
+
+const VOICE_GENDERS = [
+  { id: "female", label: "Female" },
+  { id: "male", label: "Male" },
+] as const;
+
+const voices = (accent: "US" | "UK", gender: "female" | "male", names: string[]) =>
+  names.map((name) => ({ name, id: name.toLowerCase(), accent, gender }));
+
+/// Phonon's English voices, as its download names them; a sample of each ships in `public/`.
+const PHONON_VOICES = [
+  ...voices("US", "female", ["Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia", "Marlowe", "Brooklyn"]),
+  ...voices("US", "male", ["Easton", "Micah", "Trevor", "Russell", "Preston", "Miles", "Sterling"]),
+  ...voices("UK", "female", ["Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Bryony", "Tilly"]),
+  ...voices("UK", "male", ["Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy", "Reuben"]),
+];
+
+function LabCard({
+  label,
+  labelId,
+  about,
+  picture,
+  status,
+  extra,
+  checked,
+  onChange,
+}: {
+  label: string;
+  labelId?: string;
+  about: string;
+  picture: ReactNode;
+  status?: ReactNode;
+  extra?: ReactNode;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    // One group with the other cards: square where they meet, the grid rounding its own outer corners.
+    <div className="flex flex-col bg-[var(--settings-card,var(--card))] p-2">
+      {picture}
+      <div className="flex items-center gap-2 px-1.5 pt-3">
+        <label id={labelId} htmlFor={id} className="flex-1 text-ui font-medium">
+          {label}
+        </label>
+        <Switch id={id} checked={checked} onCheckedChange={onChange} />
       </div>
-      <ul className="flex flex-col gap-1 pt-1">
-        {SUPPORTERS.map((s) => (
-          <li key={s.name}>
-            <button
-              type="button"
-              onClick={() => void openUrl(s.url)}
-              className="-mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/50"
-            >
-              {s.avatar ? (
-                <img src={s.avatar} alt="" className="size-7 shrink-0 rounded-full object-cover" />
-              ) : (
-                <span className="grid size-7 shrink-0 place-items-center rounded-full bg-muted text-xs text-muted-foreground">
-                  {s.name[0]}
-                </span>
-              )}
-              <span className="flex min-w-0 flex-col">
-                <span className="text-ui font-medium">{s.name}</span>
-                <span className="text-ui text-muted-foreground">{s.note}</span>
-              </span>
-            </button>
-          </li>
+      <p className="px-1.5 pt-1 pb-1.5 text-ui text-muted-foreground">{about}</p>
+      {status}
+      {extra && <div className="px-1.5 pb-1.5">{extra}</div>}
+    </div>
+  );
+}
+
+const LAB_BOT = { shape: "round", hue: 250, colour: "blue" };
+
+/// The bot's face as it moves while its reply is read out.
+function VoicePicture() {
+  return (
+    <div className="flex h-32 items-center justify-center rounded-lg bg-black">
+      <span className="animate-talk">
+        <BotFace seed="labs" avatar={LAB_BOT} state="alive" motion="full" pace={0.8} className="block size-16" />
+      </span>
+    </div>
+  );
+}
+
+/// A screen, menu bar and all, with a bot's replies stacked beside its face up in the corner.
+function BubblesPicture() {
+  return (
+    <div className="relative h-32 overflow-hidden rounded-lg bg-[radial-gradient(120%_90%_at_20%_110%,#f59e0b_0%,#db2777_35%,#4c1d95_70%,#1e1b4b_100%)]">
+      <div className="flex h-3 items-center gap-1.5 bg-white/25 px-2 backdrop-blur">
+        {/* Apple's mark is a private-use glyph, a box in any font but Apple's. */}
+        {IS_MAC && <span className="text-[8px] leading-none text-white"></span>}
+        {["w-3", "w-2", "w-2", "w-3"].map((w, i) => (
+          <span key={i} className={cn("h-1 rounded-full bg-white/70", w)} />
         ))}
-      </ul>
+        <span className="ml-auto h-1 w-5 rounded-full bg-white/70" />
+      </div>
+      <div className="absolute top-7 right-3 flex w-3/5 gap-1.5">
+        <BotFace seed="labs" avatar={LAB_BOT} className="size-6 shrink-0" />
+        <div className="flex flex-1 flex-col items-start gap-1">
+          {["w-full", "w-3/4"].map((w) => (
+            <div key={w} className={cn("flex flex-col gap-1 rounded-xl bg-[#0a84ff] px-2.5 py-2", w)}>
+              <span className="h-1 w-full rounded-full bg-white/80" />
+              <span className="h-1 w-2/3 rounded-full bg-white/80" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
+
+/// The download's bar and how far along it is, or why it stopped; nothing once it is in or before it starts.
+function VoiceDownload({ model }: { model: VoiceModel }) {
+  if (model.state === "failed") return <p className="px-1.5 pb-2 text-ui text-destructive">Download failed</p>;
+  if (model.state !== "downloading") return null;
+  const percent = model.total ? Math.round((model.done / model.total) * 100) : 0;
+  return (
+    <div className="flex flex-col gap-1.5 px-1.5 pb-2.5">
+      <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={percent} aria-label="Downloading">
+        <div className="h-full rounded-full bg-foreground transition-[width] duration-700" style={{ width: `${percent}%` }} />
+      </div>
+      <span className="text-ui tabular-nums text-muted-foreground">
+        {size(model.done)} of {size(model.total)} · {percent}%
+      </span>
     </div>
   );
 }
@@ -1119,6 +1506,7 @@ function IslandSettings() {
   const onId = useId();
   const keyId = useId();
   const tapId = useId();
+  const holdId = useId();
   const placeId = useId();
   const layoutId = useId();
   const messagesId = useId();
@@ -1127,7 +1515,7 @@ function IslandSettings() {
   return (
     <>
       <Section>
-        <SettingRow id={onId} label="Dray Island" description="A composer that floats over every app, for prompts, dictation and answering cards.">
+        <SettingRow id={onId} icon={<ToggleIcon />} label="Dray Island">
           <Switch
             id={onId}
             checked={on}
@@ -1139,10 +1527,10 @@ function IslandSettings() {
         </SettingRow>
       </Section>
       <Section>
-        <SettingRow id={keyId} label="Shortcut" description="Press and let go of this key on its own to open Dray Island. Do it again while it is open to dictate.">
+        <SettingRow id={keyId} icon={<KeyboardIcon />} label="Shortcut">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button id={keyId} type="button" size="sm" variant="ghost" className="justify-between">
+              <Button id={keyId} type="button" size="sm" variant="outline" className="justify-between">
                 {ISLAND_KEYS.find((k) => k.value === key)?.label}
                 <ChevronDown className="size-3 shrink-0 opacity-60" />
               </Button>
@@ -1164,18 +1552,15 @@ function IslandSettings() {
             </DropdownMenuContent>
           </DropdownMenu>
         </SettingRow>
-        {/* Linux's island opens on one tap, two opening it listening, and
-            takes its screenshot on Super+Shift+2: neither is a pick there. */}
+        {/* The Linux and Windows island opens on one tap, two opening it
+            listening, and takes its screenshot on Super/Win+Shift+2: neither
+            is a pick there. */}
         {IS_MAC && (
           <SettingRow
             id={tapId}
             asGroup
+            icon={<PointerIcon />}
             label="Open with"
-            description={
-              double
-                ? "Two quick taps open it, so a stray tap never does. One tap in the open panel dictates."
-                : "One tap opens it. Two quick taps open it listening."
-            }
           >
             <SegmentedRadio
               options={ISLAND_TAPS}
@@ -1185,6 +1570,9 @@ function IslandSettings() {
             />
           </SettingRow>
         )}
+        <SettingRow id={holdId} icon={<MicrophoneIcon />} label="Hold to talk, release to send">
+          <Switch id={holdId} checked={prefs["island.hold"] === "on"} onCheckedChange={(next) => save("island.hold", next ? "on" : "off")} />
+        </SettingRow>
         {IS_MAC && (
           <CaptureKeyRow
             value={prefs["island.captureKey"]}
@@ -1193,30 +1581,24 @@ function IslandSettings() {
           />
         )}
       </Section>
-      <Section>
-        <SettingRow id={placeId} asGroup stacked label="Position">
-          <PictureRadio
-            options={ISLAND_PLACEMENTS}
-            value={prefs["island.placement"] === "bottom" ? "bottom" : "notch"}
-            onPick={(v) => save("island.placement", v)}
-            labelledBy={placeId}
-          />
-        </SettingRow>
-        <SettingRow id={layoutId} asGroup stacked label="Layout">
-          <PictureRadio
-            options={ISLAND_LAYOUTS}
-            value={prefs["island.mode"] === "compact" ? "compact" : "expanded"}
-            onPick={(v) => save("island.mode", v)}
-            labelledBy={layoutId}
-          />
-        </SettingRow>
-        {/* The Linux island draws no transcript above the draft yet. */}
+      <Section title={<span id={placeId}>Position</span>}>
+        <PictureRadio
+          options={ISLAND_PLACEMENTS}
+          value={prefs["island.placement"] === "bottom" ? "bottom" : "notch"}
+          onPick={(v) => save("island.placement", v)}
+          labelledBy={placeId}
+        />
+      </Section>
+      <Section title={<span id={layoutId}>Layout</span>}>
+        <PictureRadio
+          options={ISLAND_LAYOUTS}
+          value={prefs["island.mode"] === "compact" ? "compact" : "expanded"}
+          onPick={(v) => save("island.mode", v)}
+          labelledBy={layoutId}
+        />
+        {/* The Linux and Windows island draws no transcript above the draft yet. */}
         {IS_MAC && (
-          <SettingRow
-            id={messagesId}
-            label="Messages"
-            description="Pinch on the island to hide them, spread two fingers to bring them back."
-          >
+          <SettingRow id={messagesId} icon={<ChatIcon />} label="Messages">
             <Switch
               id={messagesId}
               checked={prefs["island.transcript"] !== "hidden"}
@@ -1225,6 +1607,10 @@ function IslandSettings() {
           </SettingRow>
         )}
       </Section>
+      <Notes>
+        <Note icon={<MousePointer2 />}>Right-click the island to change these from the island itself</Note>
+        {IS_MAC && <Note icon={<Scan />}>Pinch the island to hide messages, spread two fingers to bring them back</Note>}
+      </Notes>
     </>
   );
 }
@@ -1247,7 +1633,7 @@ function PictureRadio<T extends string>({
   const { refs, onKeyDown } = useRovingGroup(options.length, index, (next) => onPick(options[next].id));
 
   return (
-    <div role="radiogroup" aria-labelledby={labelledBy} onKeyDown={onKeyDown} className="grid grid-cols-2 gap-3">
+    <div role="radiogroup" aria-labelledby={labelledBy} onKeyDown={onKeyDown} className="grid grid-cols-2 gap-2 p-2">
       {options.map(({ id, label, hint, picture }, i) => (
         <button
           key={id}
@@ -1257,19 +1643,25 @@ function PictureRadio<T extends string>({
           type="button"
           role="radio"
           aria-checked={value === id}
+          aria-description={hint}
           tabIndex={value === id ? 0 : -1}
           onClick={() => onPick(id)}
-          className={cn(
-            "flex cursor-pointer flex-col gap-2 rounded-lg p-2 text-left outline-offset-2 transition-colors",
-            "focus-visible:outline-2 focus-visible:outline-ring",
-            value === id ? "outline-2 outline-ring" : "outline-1 outline-border hover:bg-sidebar-accent/50",
-          )}
+          className="group flex cursor-pointer flex-col gap-2 text-left outline-none"
         >
-          {picture}
-          <div className="flex flex-col gap-0.5 px-0.5">
-            <span className="text-ui font-medium">{label}</span>
-            <span className="text-ui text-muted-foreground">{hint}</span>
+          {/* The picked one wears the ring, as a theme swatch does. */}
+          <div
+            className={cn(
+              "rounded-[20px] outline-offset-2 transition-[outline-color]",
+              "group-focus-visible:outline-2 group-focus-visible:outline-ring",
+              value === id ? "outline-2 outline-foreground" : "outline-1 outline-transparent group-hover:outline-border",
+            )}
+          >
+            {picture}
           </div>
+          <span className={cn("flex items-center gap-1.5 px-1 text-ui", value === id ? "font-medium text-foreground" : "text-muted-foreground")}>
+            {value === id && <Check className="size-3.5 text-accent-add" />}
+            {label}
+          </span>
         </button>
       ))}
     </div>
@@ -1326,14 +1718,14 @@ function PositionPicture({ bottom }: { bottom: boolean }) {
   );
 }
 
-/// The Mac's `notch` is the top of the screen on Linux, which has none.
+/// The Mac's `notch` is the top of the screen on Linux and Windows, which have none.
 const ISLAND_PLACEMENTS = [
-  IS_LINUX
-    ? { id: "notch", label: "Top", hint: "At the top of the screen.", picture: <PositionPicture bottom={false} /> }
-    : { id: "notch", label: "Notch", hint: "Hanging from the notch.", picture: <PositionPicture bottom={false} /> },
-  IS_LINUX
-    ? { id: "bottom", label: "Bottom", hint: "At the bottom of the screen.", picture: <PositionPicture bottom /> }
-    : { id: "bottom", label: "Bottom", hint: "Above the Dock.", picture: <PositionPicture bottom /> },
+  IS_MAC
+    ? { id: "notch", label: "Notch", hint: "Hanging from the notch.", picture: <PositionPicture bottom={false} /> }
+    : { id: "notch", label: "Top", hint: "At the top of the screen.", picture: <PositionPicture bottom={false} /> },
+  IS_MAC
+    ? { id: "bottom", label: "Bottom", hint: "Above the Dock.", picture: <PositionPicture bottom /> }
+    : { id: "bottom", label: "Bottom", hint: "At the bottom of the screen.", picture: <PositionPicture bottom /> },
 ] as const;
 const ISLAND_LAYOUTS = [
   { id: "compact", label: "Compact", hint: "The orb beside the input.", picture: <LayoutPicture expanded={false} /> },
@@ -1361,8 +1753,14 @@ function CaptureKeyRow({
   const isDefault = value === undefined || encodeCapture(capture) === fallback;
 
   return (
-    <div className="flex flex-col gap-1.5">
-      <SettingRow id={id} label="Screenshot key" description="Take a screenshot into the draft from any app.">
+    <SettingRow
+      id={id}
+      icon={<CameraIcon />}
+      label="Screenshot key"
+      description={
+        (refused || taken) && <span className="text-destructive">{refused ?? "Another app already uses this shortcut. Pick another."}</span>
+      }
+    >
         <span className="flex items-center gap-0.5">
           {!isDefault && (
             <Tooltip>
@@ -1407,7 +1805,9 @@ function CaptureKeyRow({
             }}
           >
             {recording ? (
-              <span className="text-ui text-muted-foreground">Press a shortcut, ⌫ for none…</span>
+              <span className="text-ui text-muted-foreground">
+                Press a shortcut, {IS_MAC ? "⌫" : "Backspace"} for none…
+              </span>
             ) : capture ? (
               <KbdGroup>
                 {captureCaps(capture).map((cap) => (
@@ -1419,68 +1819,50 @@ function CaptureKeyRow({
             )}
           </button>
         </span>
-      </SettingRow>
-      {(refused || taken) && (
-        <p className="text-ui text-destructive">{refused ?? "Another app already uses this shortcut. Pick another."}</p>
-      )}
-    </div>
+    </SettingRow>
   );
 }
 
-/// A run of rows, optionally under a quiet heading.
-///
-/// The heading is the exception now that the groups are tabs: the tab's own
-/// label already names what is below it, so a heading repeating it is a second
-/// copy of one word. What still earns one is a block carrying no label of its
-/// own, which is the support and feedback links and nothing else.
-///
-/// Untitled it is still worth being: the tab panel spaces its groups apart at
-/// `gap-7` and this holds rows together at `gap-4`, which is the whole of how a
-/// heading ends up nearer what it names than what it follows.
-function Section({ title, children }: { title?: string; children: ReactNode }) {
+/// A card of rows, under a quiet heading where the block has no label of its
+/// own: the tab's title already names the first card.
+function Section({ title, action, children }: { title?: ReactNode; action?: ReactNode; children: ReactNode }) {
+  const card = <SettingsCard>{children}</SettingsCard>;
+  if (!title) return card;
   return (
-    <section className="flex flex-col gap-4">
-      {title && <h2 className="text-ui font-medium text-foreground">{title}</h2>}
-      {children}
-    </section>
+    <SettingsSection title={title} action={action}>
+      {card}
+    </SettingsSection>
   );
 }
 
-/// Set *and* order, so a group added later is one entry plus one body. Icons
-/// are Heroicons' filled 16px set, drawn for small sizes, at the sidebar rows'
-/// own 14px. No keyboard in heroicons, so Shortcuts takes the bolt.
-const ALL_TABS = [
-  { id: "appearance", label: "Appearance", Icon: PaintBrushIcon },
-  { id: "spaces", label: "Spaces", Icon: Square3Stack3DIcon },
-  { id: "servers", label: "Servers", Icon: ServerStackIcon },
-  { id: "accounts", label: "Accounts", Icon: KeyIcon },
-  { id: "transcription", label: "Transcription", Icon: MicrophoneIcon },
-  { id: "integrations", label: "Integrations", Icon: PuzzlePieceIcon },
-  { id: "shortcuts", label: "Shortcuts", Icon: BoltIcon },
-  { id: "island", label: "Island", Icon: ComputerDesktopIcon },
-  { id: "composer", label: "Composer", Icon: ChatBubbleBottomCenterTextIcon },
-  { id: "breaks", label: "Breaks", Icon: ClockIcon },
-  { id: "changelog", label: "Changelog", Icon: NewspaperIcon },
-  { id: "about", label: "About", Icon: InformationCircleIcon },
-] as const;
-
-export type SettingsTab = (typeof ALL_TABS)[number]["id"];
-
-/// Dray Island runs on a Mac and on Linux, so elsewhere its tab would be a page of controls for nothing.
-const SETTINGS_TABS = ALL_TABS.filter(
-  (t) => (IS_MAC || IS_LINUX || t.id !== "island") && (HAS_DICTATION || t.id !== "transcription"),
-);
-
-/// A line under a tab's title saying what the tab is for. Accounts has one
-/// because its harness switches change what the composer's picker offers,
-/// which nothing on the page itself would show.
-const TAB_SUBTITLES: Partial<Record<SettingsTab, string>> = {
-  accounts: "Manage each harness's sign-in. Switch one off to hide it from the model picker.",
-  composer:
-    "The buttons that rise out of the composer's top edge on hover. Each sends its prompt as if you had typed it.",
-  // Nothing on the island says it has a menu.
-  island: "Right-click the island to change these from the island itself.",
+/// Set and order live in [settingsTabs.ts](../lib/settingsTabs.ts), so a group
+/// added later is one id there, one entry here and one body. Icons are Dray's
+/// own set from Paper ([DrayIcons](./DrayIcons.tsx)), at the rows' own 14px.
+const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }> = {
+  appearance: { label: "Appearance", Icon: PaletteIcon },
+  spaces: { label: "Spaces", Icon: SpacesIcon },
+  servers: { label: "Servers", Icon: ServersIcon },
+  sandboxes: { label: "Sandboxes", Icon: BoatIcon },
+  projects: { label: "Projects", Icon: FolderIcon },
+  import: { label: "Import", Icon: DownloadIcon },
+  accounts: { label: "Agents", Icon: AgentsIcon },
+  cloud: { label: "Cloud", Icon: CloudIcon },
+  secrets: { label: "Vault", Icon: VaultIcon },
+  transcription: { label: "Transcription", Icon: MicrophoneIcon },
+  integrations: { label: "Integrations", Icon: IntegrationsIcon },
+  browser: { label: "Browser", Icon: GlobeIcon },
+  shortcuts: { label: "Shortcuts", Icon: BoltIcon },
+  island: { label: "Island", Icon: ToggleIcon },
+  labs: { label: "Labs", Icon: FlaskIcon },
+  composer: { label: "Composer", Icon: ChatIcon },
+  breaks: { label: "Breaks", Icon: ClockIcon },
+  changelog: { label: "Changelog", Icon: ChangelogIcon },
+  about: { label: "About", Icon: InfoIcon },
 };
+
+export type { SettingsTab };
+
+const SETTINGS_TABS = SETTINGS_TAB_IDS.map((id) => ({ id, ...TAB_LOOKS[id] }));
 
 /// The page's groups as a list down the left, standing where the sidebar
 /// stands, with the picked group filling the rest of the window.
@@ -1512,6 +1894,7 @@ function SettingsTabs({
   // State rather than a ref, since a portal needs the node during render and a
   // ref holds nothing on the first one.
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [ownTitle, setOwnTitle] = useState(false);
 
   const index = SETTINGS_TABS.findIndex((t) => t.id === tab);
   const { refs, onKeyDown } = useRovingGroup(SETTINGS_TABS.length, index, (next) =>
@@ -1564,11 +1947,14 @@ function SettingsTabs({
               </TooltipContent>
             </Tooltip>
           </div>
-          <WindowControls />
+          <WindowControls padded />
         </header>
       }
       sidebar={
-        <aside className="flex w-60 shrink-0 flex-col px-2">
+        // Scrolls, since the account card above twelve tabs nearly fills a
+        // window at its 480px minimum and the shell clips what overflows.
+        <aside className="flex min-h-0 w-60 shrink-0 flex-col overflow-y-auto px-2">
+          <AccountCard />
           <div
             role="tablist"
             aria-label="Settings"
@@ -1606,29 +1992,28 @@ function SettingsTabs({
           since a column flex item shrinks toward its content before the
           container agrees to scroll. */}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="flex w-full max-w-160 flex-col gap-7 px-8 pt-2 pb-16 [&>*]:shrink-0">
+        {/* Centred: the column is cards now, and cards read as the page rather
+            than as rows hung off its left edge. */}
+        <div className="mx-auto flex w-full max-w-160 flex-col gap-4 px-8 pt-2 pb-16 [&>*]:shrink-0">
           {/* A tab hangs a header action here through a portal. The slot is
               `contents`, so what lands in it lays out in this row — an action
               takes `ml-auto` to the far end, a back arrow `-order-1` to lead
               the title. */}
-          {/* One block with its subtitle, so the line reads as the title's
-              rather than taking the column's gap like a section of its own. */}
-          <div className="flex flex-col gap-1">
-            <div className="flex h-7 items-center gap-2">
-              <h1 className="text-base font-medium">{SETTINGS_TABS[index].label}</h1>
-              <div ref={setSlot} className="contents" />
-            </div>
-            {TAB_SUBTITLES[tab] && (
-              <p className="text-ui text-muted-foreground">{TAB_SUBTITLES[tab]}</p>
-            )}
+          {/* No line under the title: what a tab is for is said in its notes,
+              under its cards. */}
+          <div className={cn("flex h-8 items-center gap-2", ownTitle && "hidden")}>
+            <h1 className="text-lg font-medium tracking-[-0.01em]">{SETTINGS_TABS[index].label}</h1>
+            <div ref={setSlot} className="contents" />
           </div>
           <div
             role="tabpanel"
             id={`${id}-panel`}
             aria-labelledby={`${id}-${tab}`}
-            className="flex flex-col gap-7 [&>*]:shrink-0"
+            className="flex flex-col gap-4 [&>*]:shrink-0"
           >
-            <SettingsHeaderSlot.Provider value={slot}>{children(setTab)[tab]}</SettingsHeaderSlot.Provider>
+            <SettingsHeaderSlot.Provider value={slot}>
+              <SettingsOwnTitle.Provider value={setOwnTitle}>{children(setTab)[tab]}</SettingsOwnTitle.Provider>
+            </SettingsHeaderSlot.Provider>
           </div>
         </div>
       </div>

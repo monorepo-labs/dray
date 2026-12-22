@@ -21,7 +21,10 @@ const cache = new Map<string, WorkStatus>();
 /// would be several `git` spawns a second to catch something rare — the row
 /// going one turn stale is the trade, and the same one every other read in
 /// this app makes.
-export function useWorkStatus(cwd: string, busy: boolean) {
+///
+/// `session` is what makes arriving count where two sessions share a checkout
+/// (a task machine's tasks, #1927): the directory alone would not change.
+export function useWorkStatus(cwd: string, busy: boolean, session?: string) {
   const [status, setStatus] = useState<WorkStatus | null>(() => cache.get(cwd) ?? null);
 
   // Guards a read that outlives the session it started in, so a slow answer
@@ -48,7 +51,7 @@ export function useWorkStatus(cwd: string, busy: boolean) {
   useEffect(() => {
     setStatus(cache.get(cwd) ?? null);
     read(cwd);
-  }, [cwd, read]);
+  }, [cwd, session, read]);
 
   // The falling edge alone: a turn *starting* changes nothing yet, and reading
   // on every render of a running turn would spawn `git` through the whole of it.

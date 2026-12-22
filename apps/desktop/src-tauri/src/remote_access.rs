@@ -1,8 +1,12 @@
-//! Remote access: this machine as a Dray server, reached through an
-//! OpenTunnel address that stays the same across restarts ([`crate::tunnel`]).
+//! Remote access: this machine as a Dray server, reached through Dray's own
+//! relay at an address that stays the same across restarts ([`crate::relay`]).
 //! On a Mac the server runs a listener of its own for it, apart from the
 //! app's, so a remote Mac is never handed the host calls; `dray-serve` fronts
 //! the listener it already has ([`fronts`]). See TUNNEL-PLAN.md.
+//!
+//! Or, where the reader picked it, over their own tailnet alone
+//! ([`crate::tailscale`], #1712): the relay's bridge is taken down, and a
+//! phone with Tailscale off reaches nothing.
 
 use std::{future::Future, path::PathBuf, sync::LazyLock, sync::OnceLock, time::Duration};
 
@@ -10,19 +14,29 @@ use serde::Serialize;
 use std::sync::Mutex;
 use ts_rs::TS;
 
-use crate::{serve, sink::Sink, store, tunnel};
+use crate::relay::log;
+use crate::{serve, sink::Sink, store};
 
 /// What the This Mac row draws. No token: it is asked for on Copy, and never
 /// stored in the webview.
-#[derive(Debug, Clone, Default, Serialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteAccess {
     pub on: bool,
+    /// Over Tailscale rather than Dray's relay. A server from before #1712
+    /// sends none, which a client reads as the relay.
+    pub tailscale: bool,
     /// `wss://…`, once the relay has it attached.
     pub address: Option<String>,
     /// Why this Mac is not answering, while on.
     pub error: Option<String>,
+    /// What Tailscale still wants on this machine, while on over it.
+    pub need: Option<crate::tailscale::TailscaleNeed>,
+    /// Remote access has been on here before, so a device may have connected
+    /// over the way it last used. A server from before sends none, which a
+    /// client reads as used.
+    pub used: bool,
 }
 
 static STATE: LazyLock<Mutex<(RemoteAccess, Option<tokio::task::JoinHandle<()>>)>> = LazyLock::new(Default::default);
@@ -31,10 +45,7 @@ fn state() -> std::sync::MutexGuard<'static, (RemoteAccess, Option<tokio::task::
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The route's label on the [`tunnel::REMOTE`] tunnel.
-const ROUTE: &str = "remote";
-
-/// The port `dray-serve` already listens on, which the tunnel fronts instead
+/// The port `dray-serve` already listens on, which the relay fronts instead
 /// of a listener of its own.
 static FRONTED: OnceLock<u16> = OnceLock::new();
 
@@ -57,19 +68,49 @@ static SWITCHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// launch serving from the saved setting is no new use, so it reports nothing.
 static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Wakes the tailnet loop to look again now, after a fix.
+static KICK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 /// The address file while one is written, for [`stop_on_exit`].
 static WRITTEN: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Serves at launch if the switch was left on.
 pub async fn start(sink: Sink) {
     let _held = SWITCHING.lock().await;
-    if crate::settings::read().await.remote_access {
+    let saved = crate::settings::read().await;
+    let used = saved.remote_access || saved.remote_tailscale || ever_served().await;
+    forget_opentunnel().await;
+    // Reported while off too, so turning on starts from the way last picked.
+    {
+        let mut state = state();
+        state.0.tailscale = saved.remote_tailscale;
+        state.0.used |= used;
+    }
+    // A client may have read the state before this was known.
+    announce(&sink);
+    if saved.remote_access {
         switch(&sink, true).await;
     }
 }
 
+/// Whether the relay ever served this home: it writes its keys there on its
+/// first start and never removes them. Read off disk, not a saved flag, so a
+/// server that served before this was asked counts too.
+async fn ever_served() -> bool {
+    let Ok(home) = store::get_home_app_dir().await else { return true };
+    home.join("relay").exists()
+}
+
+/// Deletes the keys OpenTunnel kept here before Dray moved off it: nothing
+/// reads them, and a private key no one uses is one less to leak.
+async fn forget_opentunnel() {
+    if let Ok(home) = store::get_home_app_dir().await {
+        let _ = tokio::fs::remove_dir_all(home.join("opentunnel")).await;
+    }
+}
+
 /// Removes the address on quit, which leaves through `_exit` and runs no
-/// destructor. The tunnel goes with the process.
+/// destructor. The bridge goes with the process.
 pub fn stop_on_exit() {
     if let Some(file) = WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = std::fs::remove_file(file);
@@ -85,10 +126,24 @@ pub fn get_remote_access() -> RemoteAccess {
 ///
 /// Boxed behind a named type: it starts a listener whose connections
 /// dispatch back here, and an `async fn` would be a future containing itself.
-pub fn set_remote_access(sink: Sink, on: bool) -> std::pin::Pin<Box<dyn Future<Output = Result<RemoteAccess, String>> + Send>> {
+///
+/// `tailscale` picks the way in, kept where it is when absent; switching it
+/// changes the address, so every device pairs again.
+pub fn set_remote_access(
+    sink: Sink,
+    on: bool,
+    tailscale: Option<bool>,
+) -> std::pin::Pin<Box<dyn Future<Output = Result<RemoteAccess, String>> + Send>> {
     Box::pin(async move {
         let _held = SWITCHING.lock().await;
-        crate::settings::update(|s| s.remote_access = on).await.map_err(|e| format!("{e:#}"))?;
+        crate::settings::update(|s| {
+            s.remote_access = on;
+            if let Some(tailscale) = tailscale {
+                s.remote_tailscale = tailscale;
+            }
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))?;
         ASKED.store(on, std::sync::atomic::Ordering::Relaxed);
         switch(&sink, on).await;
         Ok(get_remote_access())
@@ -102,13 +157,22 @@ pub async fn remote_access_token() -> Result<String, String> {
     Ok(token)
 }
 
+/// Sees to what Tailscale still wants here, where Dray can, then looks again
+/// at once. Answers a sign-in page for the reader to open.
+pub async fn remote_access_fix() -> Result<Option<String>, String> {
+    let page = crate::tailscale::fix().await;
+    KICK.notify_one();
+    page
+}
+
 /// The phone's pairing QR, as SVG: [`dray_proto::pair_link`] for this
 /// address. It carries the token, so it is asked for when the reader opens it,
 /// the same as Copy.
 pub async fn remote_access_qr() -> Result<String, String> {
     let address = get_remote_access().address.ok_or("Remote access has no address yet")?;
     let token = remote_access_token().await?;
-    let name = tokio::task::spawn_blocking(dray_proto::machine_name).await.map_err(|e| e.to_string())?;
+    let home = crate::store::get_home_app_dir().await.map_err(|e| e.to_string())?;
+    let name = tokio::task::spawn_blocking(move || dray_proto::pair_name(&home)).await.map_err(|e| e.to_string())?;
     let code = qrcode::QrCode::new(dray_proto::pair_link(&address, &token, &name)).map_err(|e| e.to_string())?;
     Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(176, 176).build())
 }
@@ -117,9 +181,11 @@ pub async fn remote_access_qr() -> Result<String, String> {
 /// drops the listener and every connection it holds. Callers hold
 /// [`SWITCHING`].
 async fn switch(sink: &Sink, on: bool) {
+    let tailscale = crate::settings::read().await.remote_tailscale;
     let old = {
         let mut state = state();
-        state.0 = RemoteAccess { on, address: None, error: None };
+        let used = state.0.used || on;
+        state.0 = RemoteAccess { on, tailscale, used, ..Default::default() };
         state.1.take()
     };
     if let Some(task) = old {
@@ -127,16 +193,20 @@ async fn switch(sink: &Sink, on: bool) {
         // Until it is dropped, so the listener is gone before the next bind.
         let _ = task.await;
     }
-    tunnel::withdraw(tunnel::REMOTE, ROUTE, None).await;
+    crate::relay::withdraw().await;
+    crate::tailscale::unserve().await;
     WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Ok(file) = tunnel_file().await {
         let _ = tokio::fs::remove_file(file).await;
     }
     if on {
-        let task = tokio::spawn(serve_and_tunnel(sink.clone()));
+        let task = tokio::spawn(serve_and_tunnel(sink.clone(), tailscale));
         state().1 = Some(task);
         // A machine reachable remotely is one a phone may ask to share from.
-        tokio::spawn(tunnel::warm(tunnel::SHARE));
+        // Not one kept to a tailnet: a share is a public address.
+        if !tailscale {
+            tokio::spawn(crate::share::warm());
+        }
     }
     announce(sink);
 }
@@ -154,7 +224,83 @@ fn set(sink: &Sink, address: Option<String>, error: Option<String>) {
     announce(sink);
 }
 
-async fn serve_and_tunnel(sink: Sink) {
+/// [`set`] for the tailnet loop, which looks every few seconds: only a
+/// change is announced.
+fn set_tailnet(sink: &Sink, address: Option<String>, error: Option<String>, need: Option<crate::tailscale::TailscaleNeed>) {
+    let changed = {
+        let mut state = state();
+        let next = RemoteAccess { address, error, need, ..state.0.clone() };
+        std::mem::replace(&mut state.0, next.clone()) != next
+    };
+    if changed {
+        announce(sink);
+    }
+}
+
+/// Serves `port` on the tailnet and keeps it served: Tailscale signed out,
+/// stopped or reconfigured underneath is noticed within [`TAILNET_LOOK`] and
+/// put back once it can be.
+async fn tailnet(sink: &Sink, port: u16, file: &std::path::Path) {
+    use crate::tailscale::{self, TailscaleNeed};
+    let mut served: Option<String> = None;
+    // Tailscale's page to turn HTTPS on, asked of `serve` once: it waits on
+    // the reader for as long as it is let.
+    let mut https_page: Option<Option<String>> = None;
+    loop {
+        let now = match tailscale::check().await {
+            Ok(host) => tailscale::serve(&host, port).await.map(|()| host),
+            Err(TailscaleNeed::Https { url: None }) => {
+                if https_page.is_none() {
+                    let asked = match tailscale::host().await {
+                        Some(host) => tailscale::serve(&host, port).await,
+                        None => Err(Ok(TailscaleNeed::Https { url: None })),
+                    };
+                    https_page = Some(match asked {
+                        Err(Ok(TailscaleNeed::Https { url })) => url,
+                        _ => None,
+                    });
+                }
+                Err(Ok(TailscaleNeed::Https { url: https_page.clone().flatten() }))
+            }
+            Err(need) => Err(Ok(need)),
+        };
+        match now {
+            Ok(host) => {
+                let url = format!("https://{host}");
+                if served.as_deref() != Some(&url) {
+                    let _ = store::write_atomic(file, format!("{url}\n")).await;
+                    *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(file.to_path_buf());
+                    log("tailscale", &format!("serving at {url}"));
+                    if ASKED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        crate::analytics::feature_used("remote_access");
+                    }
+                    served = Some(url.clone());
+                }
+                set_tailnet(sink, Some(url.replacen("https://", "wss://", 1)), None, None);
+            }
+            Err(blocked) => {
+                if served.take().is_some() {
+                    let _ = tokio::fs::remove_file(file).await;
+                    log("tailscale", "stopped serving");
+                }
+                match blocked {
+                    Ok(need) => set_tailnet(sink, None, None, Some(need)),
+                    Err(e) => set_tailnet(sink, None, Some(e), None),
+                }
+            }
+        }
+        let wait = if served.is_some() { TAILNET_LOOK } else { Duration::from_secs(4) };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = KICK.notified() => {}
+        }
+    }
+}
+
+/// How often a served tailnet address is looked at again.
+const TAILNET_LOOK: Duration = Duration::from_secs(15);
+
+async fn serve_and_tunnel(sink: Sink, tailscale: bool) {
     let prepared = async {
         let file = tunnel_file().await.map_err(|e| format!("{e:#}"))?;
         if let Some(&port) = FRONTED.get() {
@@ -171,9 +317,15 @@ async fn serve_and_tunnel(sink: Sink) {
         Err(e) => return set(&sink, None, Some(e)),
     };
     let tunnel = async {
+        if tailscale {
+            return tailnet(&sink, port, &file).await;
+        }
         let mut backoff = Duration::from_secs(2);
         loop {
-            match tunnel::expose(tunnel::REMOTE, ROUTE, format!("127.0.0.1:{port}")).await {
+            let target = format!("127.0.0.1:{port}");
+            // Read each try, so writing `relay-url` takes effect on the next.
+            let base = crate::relay::configured().await;
+            match crate::relay::expose(base, target).await {
                 Ok(url) => {
                     let _ = store::write_atomic(&file, format!("{url}\n")).await;
                     *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(file.clone());
@@ -185,7 +337,10 @@ async fn serve_and_tunnel(sink: Sink) {
                     backoff = Duration::from_secs(2);
                     follow(&sink, &address).await;
                 }
-                Err(e) => set(&sink, None, Some(format!("{e:#}"))),
+                Err(e) => {
+                    log("relay", &format!("could not open, trying again in {}s: {e:#}", backoff.as_secs()));
+                    set(&sink, None, Some(format!("{e:#}")));
+                }
             }
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(Duration::from_secs(60));
@@ -203,22 +358,22 @@ async fn serve_and_tunnel(sink: Sink) {
     }
 }
 
-/// Draws the relay dropping and coming back, which the tunnel does on its
+/// Draws the relay's bridge dropping and coming back, which it does on its
 /// own under the same address. Returns once it has stopped for good.
 async fn follow(sink: &Sink, address: &str) {
-    let Some(mut status) = tunnel::status(tunnel::REMOTE).await else { return };
+    use crate::relay::State;
+    let Some(mut status) = crate::relay::status().await else { return };
     let mut drawn = None;
     loop {
         let now = status.borrow_and_update().clone();
-        // The status moves with every connection too; only the state is news.
         if drawn.replace(now.state.clone()) != Some(now.state.clone()) {
             match now.state {
-                opentunnel::State::Connected => set(sink, Some(address.into()), None),
-                opentunnel::State::Stopped => {
+                State::Connected => set(sink, Some(address.into()), None),
+                State::Stopped => {
                     let why = now.last_error.unwrap_or_default();
-                    return set(sink, None, Some(format!("The tunnel stopped: {why}. Starting it again.")));
+                    return set(sink, None, Some(format!("The relay stopped: {why}. Starting it again.")));
                 }
-                _ => {
+                State::Connecting | State::Reconnecting => {
                     let why = now.last_error.map(|e| format!(": {e}")).unwrap_or_default();
                     set(sink, Some(address.into()), Some(format!("Reconnecting to the relay{why}")));
                 }
@@ -236,16 +391,16 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
-    /// This process serving through a real tunnel, in a throwaway
+    /// This process serving through the real relay, in a throwaway
     /// `DRAY_HOME`: a client admitted at the address, an event the core emits
     /// reaching it, off dropping it, and on again answering the same address.
     ///
     /// ```text
-    /// cargo test remote_access::tests::serves_through_a_tunnel -- --ignored --nocapture
+    /// cargo test remote_access::tests::serves_through_the_relay -- --ignored --nocapture
     /// ```
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
-    async fn serves_through_a_tunnel() {
+    async fn serves_through_the_relay() {
         let home = std::env::temp_dir().join(format!("dray-remote-test-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&home).unwrap();
         std::env::set_var("DRAY_HOME", &home);
@@ -266,7 +421,7 @@ mod tests {
         switch(&sink, true).await;
         let address = wait_for_address().await;
         eprintln!("address {address} in {:?}", t0.elapsed());
-        assert!(address.starts_with("wss://") && address.ends_with(".opentunnel.xyz"), "{address}");
+        assert!(address.starts_with("wss://") && address.contains(".relay.drayhq.com"), "{address}");
         let file = home.join(dray_proto::TUNNEL_URL_FILE);
         assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), address.replacen("wss://", "https://", 1));
         let token = remote_access_token().await.unwrap();

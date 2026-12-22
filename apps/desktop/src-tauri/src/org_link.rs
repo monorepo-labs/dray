@@ -4,9 +4,10 @@
 //! its row on the site and never a copy of anyone's session. Unlinking on the
 //! site deletes that row, which is what revokes it.
 //!
-//! The server runs the flow, not its client, so `dray login`, and the app's
-//! sign-in later, start the same one and watch it through [`state`] or
-//! [`CHANGED`].
+//! The server runs the flow, not its client, so `dray login` and the app's
+//! Link buttons start the same one and watch it through [`state`] or
+//! [`CHANGED`]. The app's sign-in links this machine its own way, through
+//! the browser ([`crate::dray_account`]), and hands the result to [`adopt`].
 
 use std::{
     sync::Mutex,
@@ -22,7 +23,7 @@ use crate::{sink::Sink, store};
 pub const CHANGED: &str = "org_link_changed";
 const SITE: &str = "https://www.drayhq.com";
 /// A code still this fresh is handed to a second caller rather than replaced,
-/// so `dray login` beside the app's sign-in doesn't kill the code being typed.
+/// so `dray login` beside the app's Link doesn't kill the code being typed.
 const REUSE_MIN: Duration = Duration::from_secs(60);
 /// How long a credential is trusted between checks with the site.
 const RECHECK: Duration = Duration::from_secs(60);
@@ -95,6 +96,8 @@ struct Pending {
     deadline: Instant,
     /// Tells a poll loop it has been replaced or cancelled.
     generation: u64,
+    /// The site row whose credential this flow sent, which approving re-keys.
+    replaces: Option<String>,
 }
 
 #[derive(Default)]
@@ -114,7 +117,7 @@ fn memory() -> std::sync::MutexGuard<'static, Memory> {
 }
 
 /// The site to link with: drayhq.com, or `DRAY_ACCOUNT_URL` for a local one.
-fn site() -> String {
+pub(crate) fn site() -> String {
     std::env::var("DRAY_ACCOUNT_URL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| SITE.into()).trim_end_matches('/').into()
 }
 
@@ -173,16 +176,26 @@ async fn recheck(sink: &Sink) -> Option<Held> {
         }
         memory.checked = Some(Instant::now());
     }
+    // What the org's server list shows beside the name: this machine's OS
+    // and its tasks not settled.
+    let tasks = crate::store::read_index().await.map(|all| all.iter().filter(|s| !s.archived).count()).unwrap_or(0);
     let answer = crate::http()
         .get(format!("{}/api/link/server", held.site))
+        .query(&[("os", std::env::consts::OS.to_string()), ("tasks", tasks.to_string())])
         .bearer_auth(&held.token)
         .timeout(CHECK_TIMEOUT)
         .send()
         .await;
     let Ok(answer) = answer else { return Some(held) };
     if answer.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let lapsed = answer.json::<Value>().await.is_ok_and(|b| b["error"] == "link_expired");
         // Unlinked on the site. Kept if a write fails, and checked again.
         if write(None).await.is_ok() {
+            if lapsed {
+                let why = lapsed_message(&held.org.name);
+                eprintln!("{why}");
+                memory().error = Some(why);
+            }
             let _ = sink.emit(CHANGED, ());
             return None;
         }
@@ -223,6 +236,26 @@ pub async fn credential(sink: &Sink) -> Option<Credential> {
 /// [`credential`] asks rather than trusting a minute-old answer.
 pub fn recheck_soon() {
     memory().checked = None;
+}
+
+/// What a server says once drayhq.com drops a link left unused for 90 days.
+fn lapsed_message(org: &str) -> String {
+    format!("This server's link to {org} expired after 90 days unused. Run `dray login` to link it again.")
+}
+
+/// Checks the link with the site every few hours for as long as the server
+/// runs. The site lapses a link unused for 90 days, and a server driven only
+/// from a phone never asks for its link state, so without this one in use
+/// would lapse. Stops asking once nothing is held.
+pub fn keep_alive(sink: Sink) {
+    const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+    tokio::spawn(async move {
+        loop {
+            memory().checked = None;
+            recheck(&sink).await;
+            tokio::time::sleep(EVERY).await;
+        }
+    });
 }
 
 /// Asks the site for a code and polls it until someone approves, cancels or
@@ -275,6 +308,7 @@ pub async fn start(sink: Sink) -> Result<PendingLink, String> {
             shown: shown.clone(),
             deadline: Instant::now() + Duration::from_secs(shown.expires_in_secs),
             generation: memory.generation,
+            replaces: held.filter(|h| h.site == site).map(|h| h.server_id),
         });
         memory.generation
     };
@@ -305,16 +339,10 @@ async fn poll_once(site: &str, device_code: &str) -> Poll {
     let ok = answer.status().is_success();
     let Ok(body) = answer.json::<Value>().await else { return Poll::Wait };
     if ok {
-        let held = (|| {
-            Some(Held {
-                token: body["token"].as_str()?.into(),
-                server_id: body["server"]["id"].as_str()?.into(),
-                server_name: body["server"]["name"].as_str()?.into(),
-                org: serde_json::from_value(body["org"].clone()).ok()?,
-                site: site.into(),
-            })
-        })();
-        return held.map_or_else(|| Poll::Ended(format!("{site} sent a credential this server can't read.")), Poll::Linked);
+        return held_from(&body, site).map_or_else(
+            || Poll::Ended(format!("{site} sent a credential this server can't read.")),
+            Poll::Linked,
+        );
     }
     match body["error"].as_str() {
         Some("authorization_pending") => Poll::Wait,
@@ -328,10 +356,10 @@ async fn poll_once(site: &str, device_code: &str) -> Poll {
 async fn poll(sink: Sink, site: String, generation: u64, mut interval: Duration) {
     loop {
         tokio::time::sleep(interval).await;
-        let (device_code, deadline) = {
+        let (device_code, deadline, replaces) = {
             let memory = memory();
             match memory.pending.as_ref() {
-                Some(p) if p.generation == generation => (p.device_code.clone(), p.deadline),
+                Some(p) if p.generation == generation => (p.device_code.clone(), p.deadline, p.replaces.clone()),
                 _ => return,
             }
         };
@@ -351,9 +379,18 @@ async fn poll(sink: Sink, site: String, generation: u64, mut interval: Duration)
         let current = memory().pending.as_ref().is_some_and(|p| p.generation == generation);
         let error = match outcome {
             Poll::Linked(held) if !current => {
-                // Cancelled while the claim was in flight: the site already
-                // made the link, so take it back rather than drop the credential.
-                revoke(&held).await;
+                // Cancelled while the claim was in flight. Where it re-keyed
+                // the row still on disk, revoking would delete the link this
+                // machine had, so keep it. Anything else is taken back: a new
+                // row, or one a newer flow has since moved this machine off.
+                let held_now = read().await.map(|h| h.server_id);
+                if replaces.as_ref() == Some(&held.server_id) && held_now == replaces {
+                    if write(Some(&held)).await.is_ok() {
+                        let _ = sink.emit(CHANGED, ());
+                    }
+                } else {
+                    revoke(&held).await;
+                }
                 return;
             }
             Poll::Linked(held) => write(Some(&held)).await.err(),
@@ -374,6 +411,49 @@ async fn poll(sink: Sink, site: String, generation: u64, mut interval: Duration)
     }
 }
 
+/// The link a claim's answer carries, in [`Held`]'s shape.
+fn held_from(body: &Value, site: &str) -> Option<Held> {
+    Some(Held {
+        token: body["token"].as_str()?.into(),
+        server_id: body["server"]["id"].as_str()?.into(),
+        server_name: body["server"]["name"].as_str()?.into(),
+        org: serde_json::from_value(body["org"].clone()).ok()?,
+        site: site.into(),
+    })
+}
+
+/// The credential this server holds with `site`, sent with a sign-in so the
+/// site re-keys this machine's row rather than adding a second.
+pub(crate) async fn held_token(site: &str) -> Option<String> {
+    read().await.filter(|h| h.site == site).map(|h| h.token)
+}
+
+/// Keeps the link a browser sign-in brought back ([`crate::dray_account`]),
+/// replacing whatever was held and ending any code still waiting.
+pub(crate) async fn adopt(sink: &Sink, body: &Value, site: &str) -> Result<(), String> {
+    let held = held_from(body, site).ok_or_else(|| format!("{site} sent a link this server can't read."))?;
+    let replaced = {
+        let _file = FILE.lock().await;
+        let before = read().await;
+        write(Some(&held)).await?;
+        {
+            let mut memory = memory();
+            memory.pending = None;
+            memory.error = None;
+            memory.checked = Some(Instant::now());
+        }
+        before
+    };
+    let _ = sink.emit(CHANGED, ());
+    // The sign-in sent the old credential so the site would re-key its row, but
+    // a code claimed meanwhile re-keys that row first, and the site then adds a
+    // second. The one replaced here is held by nobody, so it goes.
+    if let Some(old) = replaced.filter(|old| old.site == held.site && old.server_id != held.server_id) {
+        revoke(&old).await;
+    }
+    Ok(())
+}
+
 /// Asks the site to delete this credential's row. True once the site has
 /// none, whether this call deleted it or someone already had.
 async fn revoke(held: &Held) -> bool {
@@ -384,6 +464,18 @@ async fn revoke(held: &Held) -> bool {
         .send()
         .await;
     answer.is_ok_and(|a| a.status().is_success() || a.status() == reqwest::StatusCode::UNAUTHORIZED)
+}
+
+/// Stops waiting on a code. The site's row expires on its own, and an
+/// approval nobody collects leaves nothing behind.
+pub async fn cancel(sink: Sink) {
+    let _file = FILE.lock().await;
+    {
+        let mut memory = memory();
+        memory.pending = None;
+        memory.error = None;
+    }
+    let _ = sink.emit(CHANGED, ());
 }
 
 /// What `dray logout` reports.

@@ -49,6 +49,7 @@ const row = (item: SessionIndexItem, more: Partial<CrewRow> = {}): CrewRow => ({
   asking: false,
   unread: false,
   background: false,
+  serving: [],
   ...more,
 });
 
@@ -66,7 +67,7 @@ const ROWS: { row: CrewRow; pr?: PrMark }[] = [
 const PRS = new Map(ROWS.map((r) => [r.row.item.sessionId, r.pr]));
 
 const face = (item: SessionIndexItem) => (
-  <BotAvatar seed={item.sessionId} avatar={seededAvatar(item.sessionId)} className="block size-4 shrink-0 scale-[1.18]" />
+  <BotAvatar seed={item.sessionId} avatar={seededAvatar(item.sessionId)} className="block size-4 shrink-0" />
 );
 
 /// The bot's titlebar row with its remote task lit: the bot's chat, both task
@@ -119,6 +120,7 @@ function Demo() {
             <TasksPanel
               rows={ROWS.map((r) => r.row)}
               prOf={(r) => PRS.get(r.item.sessionId)}
+              mergeBlock={() => null}
               onOpen={() => {}}
               onSetFlags={async () => {}}
               onFork={async () => {}}

@@ -18,7 +18,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use tokio::fs;
 use uuid::Uuid;
 
-use super::audio::TARGET_RATE;
+use super::vad::TARGET_RATE;
 
 /// How long a recording nobody came back for is kept.
 ///
@@ -71,9 +71,9 @@ pub async fn save(samples: &[f32]) -> Result<PathBuf> {
 /// A phone's dictation is the other place one may sit: uploaded through
 /// `/upload`, so at `attachments/uploads/<uuid>/<name>`, one level deeper.
 pub async fn read(path: &Path) -> Result<Vec<f32>> {
-    let home = fs::canonicalize(dir().await?).await?;
-    let uploads = fs::canonicalize(crate::attachments::uploads_dir().await?).await.ok();
-    let real = fs::canonicalize(path)
+    let home = crate::platform::canonicalize(dir().await?).await?;
+    let uploads = crate::platform::canonicalize(crate::attachments::uploads_dir().await?).await.ok();
+    let real = crate::platform::canonicalize(path)
         .await
         .with_context(|| format!("{} is not there any more", path.display()))?;
 
@@ -93,6 +93,21 @@ pub async fn read(path: &Path) -> Result<Vec<f32>> {
         .with_context(|| format!("could not read {}", path.display()))?;
 
     decode(&bytes)
+}
+
+/// Deletes a kept recording the frontend names, once the draft its words went
+/// to is sent or emptied. Refuses anything but a file directly in [`dir`],
+/// canonicalized for [`read`]'s reason; one already gone is no error.
+pub async fn discard_named(path: &Path) -> Result<()> {
+    let home = crate::platform::canonicalize(dir().await?).await?;
+    let Ok(real) = crate::platform::canonicalize(path).await else {
+        return Ok(());
+    };
+    if real.parent() != Some(home.as_path()) || !fs::metadata(&real).await.is_ok_and(|m| m.is_file()) {
+        bail!("{} is not a saved recording", path.display());
+    }
+    discard(&real).await;
+    Ok(())
 }
 
 /// Throws a recording away. Best effort: a file that will not delete is worth
@@ -226,6 +241,22 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frontend names the file, so only a recording here goes: one
+    /// elsewhere is refused and left, and one already gone is no error.
+    #[tokio::test]
+    async fn discard_named_deletes_only_recordings() {
+        let kept = save(&[0.1; 100]).await.unwrap();
+        discard_named(&kept).await.unwrap();
+        assert!(!kept.exists());
+        discard_named(&kept).await.unwrap();
+
+        let elsewhere = std::env::temp_dir().join(format!("{}.wav", Uuid::now_v7()));
+        std::fs::write(&elsewhere, encode(&[0.1; 4])).unwrap();
+        assert!(discard_named(&elsewhere).await.is_err());
+        assert!(elsewhere.exists());
+        std::fs::remove_file(elsewhere).ok();
+    }
 
     #[test]
     fn round_trips_within_quantization() {

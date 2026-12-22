@@ -1,19 +1,23 @@
 import { stripSenderPrefix } from "@/lib/relay";
-import { drawsFailure } from "@/lib/transcript";
+import { drawsFailure, drawsSecretAnswer } from "@/lib/transcript";
 import type { AgentEvent, Harness, LearnedFile } from "@/types/events";
 import type { JsonValue } from "@/types/serde_json/JsonValue";
 
 /// One row of a bot's chat. A bot is talked to like a person, so its chat draws
 /// the conversation and the tasks it started, never the tool calls between.
 export type BotItem =
-  | { kind: "user"; event: AgentEvent }
-  | { kind: "assistant"; event: AgentEvent }
+  /// `reaction` is the bot's emoji on it, the newest where it reacted twice.
+  | { kind: "user"; event: AgentEvent; reaction?: string }
+  /// `repliedTo`: the bots whose `--ask` this reply answers, since Dray passes
+  /// a turn's last words back to each (bots/talk.rs).
+  | { kind: "assistant"; event: AgentEvent; repliedTo?: AskingBot[] }
   /// An error, or a turn that failed: drawn as the transcript draws them, since
   /// a bot turn that fails before answering otherwise ends with no word why.
   | { kind: "notice"; event: AgentEvent }
-  /// A task's pull request, posted by `dray session merge-card`.
+  /// A task's pull request, posted by `dray session merge-card`, or issues
+  /// posted by `dray session issue-card`.
   | { kind: "card"; event: AgentEvent }
-  | { kind: "task"; key: string; sessionId: string; ts: string }
+  | { kind: "task"; key: string; sessionId: string; ts: string; title?: string }
   | { kind: "report"; event: AgentEvent; sessionId: string; title: string }
   | { kind: "sent"; key: string; target: string; text: string; ts: string }
   /// A message from another bot, by `dray bot send` or a send to its chat.
@@ -22,10 +26,12 @@ export type BotItem =
   /// `botId` is the one the CLI printed, absent from a send made before it did.
   | { kind: "botSent"; key: string; bot: string; botId?: string; text: string; ts: string }
   /// Where the chat moved to another agent: one session ends and the next begins.
-  | { kind: "switch"; key: string; harness: Harness; ts: string }
   /// One file a turn changed in the bot's instructions, skills or memory, with
   /// whether the reader has since undone it.
   | { kind: "learned"; key: string; sessionId: string; commit: string; file: LearnedFile; undone: boolean; ts: string };
+
+/// A bot that asked this one something with `dray bot send --ask`.
+export type AskingBot = { botId: string; title: string };
 
 /// One session of a bot's chat. An agent switch starts a new one, and the chat
 /// draws them all in order.
@@ -60,15 +66,10 @@ export function earlierTurns(events: readonly AgentEvent[], from: number, turns:
   return lastTurns(events.slice(0, from), turns);
 }
 
-/// The rows of a bot's whole chat, its sessions oldest first, with a line where
-/// the agent changed.
+/// The rows of a bot's whole chat, its sessions oldest first. An agent switch
+/// draws nothing: the reader just picked the agent (#1414).
 export function chatItems(segments: readonly BotSegment[]): BotItem[] {
-  return segments.flatMap((segment, i) => {
-    const items = botItems(segment.events);
-    if (i === 0 || segments[i - 1].harness === segment.harness) return items;
-    const ts = segment.events[0]?.ts ?? segment.created;
-    return [{ kind: "switch" as const, key: `switch:${segment.sessionId}`, harness: segment.harness, ts }, ...items];
-  });
+  return segments.flatMap((segment) => botItems(segment.events));
 }
 
 /// When an item happened, for the chat's time labels — never its order, which
@@ -113,21 +114,10 @@ const STARTS_SESSION = /\bdray\s+(session\s+new|new)\b/;
 const TASK_ID = new RegExp(`^\\s*(${UUID.source})\\s*$`, "im");
 /// A session id, or a prefix of one long enough to name it, as `taskOf` takes.
 const SESSION_ID = /^[0-9a-f][0-9a-f-]{7,}$/i;
-const SENDS = /\bdray\s+(?:(session|bot)\s+)?send\b/g;
+/// Where a `dray` command may start; the words after it say whether it sends.
+const DRAY = /\bdray(?=[ \t])/g;
 /// What `dray bot send` prints, in `apps/cli/src/bot.rs`.
 const BOT_SENT = new RegExp(`^(?:Sent to|Queued for) bot ".*" \\((${UUID.source})\\)\\.$`, "gim");
-
-/// The first shell word of `text` and its length: quoted, which a bot's name
-/// with a space needs, or bare.
-function firstWord(text: string): { word: string; length: number } | null {
-  const quote = text[0];
-  if (quote === "'" || quote === '"') {
-    const end = text.indexOf(quote, 1);
-    return end > 0 ? { word: text.slice(1, end), length: end + 1 } : null;
-  }
-  const word = text.match(/^\S+/)?.[0];
-  return word ? { word, length: word.length } : null;
-}
 
 /// The message a shell word carries: a heredoc fed through `$(cat <<EOF …)`,
 /// a single- or double-quoted string, or a bare word. Best effort, since it is
@@ -167,7 +157,8 @@ function shellWord(text: string): { value: string; length: number } {
     }
     return { value: out, length: text.length };
   }
-  const bare = text.match(/^\S*/)![0];
+  // Quotes inside a bare word stay in it, so `--machine="my vps"` is one word.
+  const bare = text.match(/^(?:[^\s'";&|]|'[^']*'|"(?:\\[\s\S]|[^"\\])*")*/)![0];
   return { value: bare, length: bare.length };
 }
 
@@ -232,6 +223,35 @@ function unquoted(cmd: string): string {
   return out;
 }
 
+/// The words of the one `dray` command whose arguments start at `at`, with the
+/// send commands' options taken out wherever clap lets them sit: the global
+/// `--machine <name>` or `--machine=<name>` (apps/cli/src/main.rs), `bot
+/// send`'s `--ask` (apps/cli/src/bot.rs), and a `--` ending them. Stops at the
+/// command's end or once it holds a send's target and message, never reading
+/// past the message; `null` for `--help`, which sends nothing.
+function drayWords(cmd: string, at: number): string[] | null {
+  const words: string[] = [];
+  let options = true;
+  let machine = false;
+  // `send <target> <message>`, or `session send …` and `bot send …`.
+  while (words.length < (words[0] === "send" ? 3 : 4)) {
+    // A `\` line continuation is space to the shell.
+    while (cmd[at] === " " || cmd[at] === "\t" || cmd.startsWith("\\\n", at)) at += cmd[at] === "\\" ? 2 : 1;
+    if (at >= cmd.length || ";&|\n".includes(cmd[at])) break;
+    const word = shellWord(cmd.slice(at));
+    if (word.length === 0) break;
+    at += word.length;
+    const v = word.value;
+    if (machine) machine = false;
+    else if (!options) words.push(v);
+    else if (v === "--") options = false;
+    else if (v === "--machine") machine = true;
+    else if (v === "-h" || v === "--help") return null;
+    else if (v !== "--ask" && !v.startsWith("--machine=")) words.push(v);
+  }
+  return words;
+}
+
 /// Every `dray session send` and `dray bot send` in one command the bot ran —
 /// one command often carries several, joined by `&&` — each with who to, what
 /// it said, and whether it went to a bot. A task is named by its id or an id
@@ -239,20 +259,15 @@ function unquoted(cmd: string): string {
 /// misread — is skipped rather than drawn as a task that opens nothing.
 export function sentMessages(cmd: string): { target: string; text: string; bot?: true }[] {
   const out: { target: string; text: string; bot?: true }[] = [];
-  for (const m of unquoted(cmd).matchAll(SENDS)) {
-    let at = m.index + m[0].length;
-    const skipSpace = () => {
-      while (at < cmd.length && /\s/.test(cmd[at])) at++;
-    };
-    skipSpace();
-    const target = firstWord(cmd.slice(at));
-    if (!target || (m[1] !== "bot" && !SESSION_ID.test(target.word))) continue;
-    at += target.length;
-    skipSpace();
-    const message = shellWord(cmd.slice(at));
-    if (message.length === 0) continue;
-    const sent = { target: target.word, text: message.value };
-    out.push(m[1] === "bot" ? { ...sent, bot: true as const } : sent);
+  for (const m of unquoted(cmd).matchAll(DRAY)) {
+    const words = drayWords(cmd, m.index + m[0].length);
+    if (!words) continue;
+    // `dray send` is `dray session send` spelled short.
+    const bot = words[0] === "bot";
+    const path = words[0] === "send" ? 1 : (bot || words[0] === "session") && words[1] === "send" ? 2 : 0;
+    const [target, text] = words.slice(path);
+    if (!path || text === undefined || (!bot && !SESSION_ID.test(target))) continue;
+    out.push(bot ? { target, text, bot: true } : { target, text });
   }
   return out;
 }
@@ -322,33 +337,54 @@ export function hasText(text: string): boolean {
 
 /// The rows of a bot's chat, in log order.
 ///
-/// A task is found by its `dray session new` call and named by the id that
-/// command prints alone on its first stdout line — printed that way so a shell
-/// can capture it, which is what makes reading it back here safe.
+/// A task is the `task_started` the server logs as it creates one. A log from
+/// before that event has only the bot's `dray session new` call and the id it
+/// prints alone on its first stdout line, read as a fallback for an id no
+/// event names, so no task draws twice.
 export function botItems(events: readonly AgentEvent[]): BotItem[] {
   const starts = new Set<string>();
   const sends = new Map<string, ReturnType<typeof sentMessages>>();
   const items: BotItem[] = [];
   const undone = undoneLessons(events);
+  const reactions = reactionsOf(events);
+  // Merging from a card settles the task, which takes it off the active index
+  // `taskOf` reads, so its start line is named from the card.
+  const cardTitles = new Map(
+    events.flatMap(({ payload }) => (payload.type === "merge_card" ? [[payload.taskId, payload.title] as const] : [])),
+  );
+  const announced = new Set(events.flatMap(({ payload }) => (payload.type === "task_started" ? [payload.taskId] : [])));
   // Inside a turn Dray's review opened, whose words are for nobody: told to
-  // write no reply, the bot sometimes explains itself anyway.
+  // write no reply, the bot sometimes explains itself anyway. It ends with
+  // that turn, since a hand-back's turn logs no prompt to end it (#2239).
   let review = false;
+  // Asks this turn will answer, and where each landed: the server passes the
+  // turn's last reply back unless the bot wrote to the asker itself, by bot
+  // or into its chat by session id (`talk::answered`).
+  let asks: (AskingBot & { at: number; chat: string })[] = [];
   for (const event of events) {
     if (event.subagent) continue;
     const p = event.payload;
     if (p.type === "user_message") {
       review = !!p.kickoff && p.text.startsWith(REVIEW);
+      if (p.from?.botId && p.from.ask) {
+        asks.push({ botId: p.from.botId, title: p.from.title, at: items.length, chat: p.from.sessionId.toLowerCase() });
+      }
       // A task's report-back is the bot's input, not the reader's: the bot's
       // reply carries what it said, so the chat names who wrote and folds the rest.
       if (p.from?.botId) items.push({ kind: "botMessage", event, botId: p.from.botId, title: p.from.title });
       else if (p.from) items.push({ kind: "report", event, sessionId: p.from.sessionId, title: p.from.title });
-      else if (!p.kickoff) items.push({ kind: "user", event });
+      else if (!p.kickoff) items.push({ kind: "user", event, reaction: reactions.get(event.id) });
     } else if (p.type === "assistant_text") {
       if (hasText(p.text) && !review) items.push({ kind: "assistant", event });
-    } else if (p.type === "error") {
+    } else if (p.type === "error" || p.type === "notice") {
       items.push({ kind: "notice", event });
-    } else if (p.type === "merge_card") {
+    } else if (p.type === "merge_card" || p.type === "issue_card") {
       items.push({ kind: "card", event });
+    } else if (p.type === "secret_answered" && drawsSecretAnswer(p.outcome)) {
+      items.push({ kind: "notice", event });
+    } else if (p.type === "task_started") {
+      const title = cardTitles.get(p.taskId) ?? p.title;
+      items.push({ kind: "task", key: event.id, sessionId: p.taskId, ts: event.ts, title });
     } else if (p.type === "learned") {
       for (const file of p.files) {
         items.push({
@@ -385,7 +421,7 @@ export function botItems(events: readonly AgentEvent[]): BotItem[] {
       if (starts.has(p.callId)) {
         // `dray session new` prints the id alone on its line, unlike a send's.
         const id = p.result.text.match(TASK_ID)?.[1];
-        if (id) items.push({ kind: "task", key: p.callId, sessionId: id, ts: event.ts });
+        if (id && !announced.has(id)) items.push({ kind: "task", key: p.callId, sessionId: id, ts: event.ts, title: cardTitles.get(id) });
       }
       // `dray bot send` names the bot it reached on a line of its own, one per
       // send in order; its id still names the bot after a rename. Matched on
@@ -393,15 +429,40 @@ export function botItems(events: readonly AgentEvent[]): BotItem[] {
       const ids = [...p.result.text.matchAll(BOT_SENT)].map((m) => m[1]);
       sends.get(p.callId)?.forEach(({ bot, target, text }, i) => {
         const key = `${p.callId}:${i}`;
-        items.push(
-          bot
-            ? { kind: "botSent", key, bot: target, botId: ids.shift(), text, ts: event.ts }
-            : { kind: "sent", key, target, text, ts: event.ts },
-        );
+        if (bot) {
+          const botId = ids.shift();
+          const to = target.toLowerCase();
+          asks = asks.filter((a) => a.botId !== botId && a.botId !== target && a.title.toLowerCase() !== to);
+          items.push({ kind: "botSent", key, bot: target, botId, text, ts: event.ts });
+        } else {
+          asks = asks.filter((a) => !a.chat.startsWith(target.toLowerCase()));
+          items.push({ kind: "sent", key, target, text, ts: event.ts });
+        }
       });
+    }
+    if (p.type === "turn_completed") {
+      review = false;
+      let last = items.length - 1;
+      while (last >= 0 && items[last].kind !== "assistant") last--;
+      const reply = items[last];
+      const answered = asks.filter((a) => a.at <= last);
+      if (reply?.kind === "assistant" && answered.length > 0 && !drawsFailure(p)) {
+        items[last] = { ...reply, repliedTo: answered.map(({ botId, title }) => ({ botId, title })) };
+      }
+      asks = [];
     }
   }
   return items;
+}
+
+/// The bot's reaction on each message it reacted to, by message id. Read whole
+/// before the rows, since a reaction lands after its message; the newest wins.
+function reactionsOf(events: readonly AgentEvent[]): Map<string, string> {
+  const reactions = new Map<string, string>();
+  for (const { payload } of events) {
+    if (payload.type === "reaction" && !payload.byUser) reactions.set(payload.messageId, payload.emoji);
+  }
+  return reactions;
 }
 
 const lessonKey = (commit: string, path: string) => `${commit}\0${path}`;
@@ -431,7 +492,8 @@ function undoneLessons(events: readonly AgentEvent[]): Set<string> {
 /// by item key: the bot's reply to the task's last report, everything it did
 /// before the next message came in. The report itself stays folded, since the
 /// reply already says what it held. A stall nudge is Dray's, not the task's, so
-/// it is skipped. With no reply to point at, the line that started the task.
+/// it is skipped. Empty where there is no reply to point at, and the card opens
+/// the task instead.
 export function taskContext(items: readonly BotItem[], sessionId: string): Set<string> {
   let at = items.length - 1;
   for (; at >= 0; at--) {
@@ -450,9 +512,7 @@ export function taskContext(items: readonly BotItem[], sessionId: string): Set<s
     if (item.kind === "user" || item.kind === "report" || item.kind === "botMessage") break;
     keys.add(itemKey(item));
   }
-  if (keys.size > 0) return keys;
-  const started = items.find((i) => i.kind === "task" && i.sessionId === sessionId);
-  return new Set(started ? [itemKey(started)] : []);
+  return keys;
 }
 
 /// An item's React key, as the chat draws it.
@@ -462,12 +522,14 @@ export const itemKey = (item: BotItem): string => ("key" in item ? item.key : it
 const REVIEW = "Review:";
 
 /// Whether the turn now open was started by Dray's review, whose reply is
-/// hidden, so nothing it streams may draw a bubble either.
+/// hidden, so nothing it streams may draw a bubble either. A turn closed since
+/// the newest prompt means this one opened with none, like a hand-back's.
 export function inReviewTurn(events: readonly AgentEvent[]): boolean {
   for (let i = events.length - 1; i >= 0; i--) {
     const { payload, subagent } = events[i];
-    if (subagent || payload.type !== "user_message") continue;
-    return !!payload.kickoff && payload.text.startsWith(REVIEW);
+    if (subagent) continue;
+    if (payload.type === "turn_completed") return false;
+    if (payload.type === "user_message") return !!payload.kickoff && payload.text.startsWith(REVIEW);
   }
   return false;
 }

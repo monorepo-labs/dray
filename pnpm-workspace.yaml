@@ -11,8 +11,34 @@ allowBuilds:
   # Next's image optimizer; without it `next build` warns and falls back to a
   # slower JS decoder.
   sharp: true
+  # The runtime under `wrangler dev` in apps/upload-worker; its postinstall
+  # checks the platform binary is in place.
+  workerd: true
 
 minimumReleaseAgeExclude:
-  - '@pierre/diffs@1.6.1'
-  - '@pierre/highlights@0.2.0'
-  - '@pierre/theming@1.0.2'
+  - '@tauri-apps/cli-darwin-arm64@2.13.1'
+  - '@tauri-apps/cli-darwin-x64@2.13.1'
+  - '@tauri-apps/cli-linux-arm-gnueabihf@2.13.1'
+  - '@tauri-apps/cli-linux-arm64-gnu@2.13.1'
+  - '@tauri-apps/cli-linux-arm64-musl@2.13.1'
+  - '@tauri-apps/cli-linux-riscv64-gnu@2.13.1'
+  - '@tauri-apps/cli-linux-x64-gnu@2.13.1'
+  - '@tauri-apps/cli-linux-x64-musl@2.13.1'
+  - '@tauri-apps/cli-win32-arm64-msvc@2.13.1'
+  - '@tauri-apps/cli-win32-ia32-msvc@2.13.1'
+  - '@tauri-apps/cli-win32-x64-msvc@2.13.1'
+  - '@tauri-apps/cli@2.13.1'
+
+patchedDependencies:
+  # The orb's draw allocated 3-6 KB a frame (an array and a scope per dot), and
+  # with a task working WebKit's heap climbed until a collection (#1872). The
+  # patch draws the same frames allocating nothing; drop it once upstream does.
+  # It also stills Idle · Blink between blinks and says how long, so the idle
+  # task orb sleeps on one timer instead of drawing ~20 frames a second (#2140).
+  '@yogesharc/thinking-orbs@0.1.2': patches/@yogesharc__thinking-orbs@0.1.2.patch
+
+peerDependencyRules:
+  allowedVersions:
+    # Optional, and only imported under `react({ compiler: true })`, which the
+    # app doesn't set. blume pins 0.145 and pnpm shares that copy.
+    '@vitejs/plugin-react>oxc-transform-react': '0.145'

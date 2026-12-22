@@ -8,6 +8,7 @@
 //! → {"id":1,"cmd":"send_msg","args":{…}}        args exactly as `invoke` sends them
 //! ← {"id":1,"ok":…}  or  {"id":1,"err":…}       err as a rejected `invoke` carries it
 //! ← {"event":"agent_event","payload":{…}}       every event, to every client
+//! → {"cancel":1}                                drop call 1 unanswered; reads only
 //! ```
 //!
 //! A hello carrying `"deflate":true` gets every frame from [`DEFLATE_FLOOR`]
@@ -59,9 +60,15 @@ use tokio_tungstenite::tungstenite::{
 /// The frontend states it again in `transport.ts`.
 pub const PROTOCOL: u32 = 1;
 
+/// A hello's refusal for a token this server does not hold.
+pub const WRONG_TOKEN: &str = "wrong token";
+
 /// Frames shorter than this go out as text even to a client that asked for
 /// deflate: an event or a short reply saves too little to be worth the CPU.
-const DEFLATE_FLOOR: usize = 16 * 1024;
+/// Low enough to take one tool call's events and a page of cut ones, which
+/// are what a transcript read as a first frame asks for after it: at 16KB
+/// both went out whole, a cut page larger on the wire than the uncut one.
+const DEFLATE_FLOOR: usize = 4 * 1024;
 
 /// One outgoing frame. A transcript page is 0.6–1.3MB of JSON and deflates
 /// about 4.7×, which on a slow link is most of the wait — and tungstenite
@@ -109,10 +116,51 @@ pub fn frame_in(message: Message) -> Option<String> {
 /// would leave a transcript wrong with nothing to say so.
 const EVENT_BACKLOG: usize = 4096;
 
+/// How far one client may fall behind a terminal's output. Past it the client
+/// skips ahead rather than being dropped: each chunk carries its offset, and a
+/// gap makes the client fetch the screen again.
+const TERMINAL_BACKLOG: usize = 256;
+
+/// How far a terminal's output may run ahead of what a client's emulator has
+/// parsed (`terminal_ack`). Past it the rest is skipped and the client fetches
+/// the screen again: unchecked, a `yes` flood queued faster than WebKit drew
+/// it, and the WebContent process grew 340MB and kept most of it after.
+const TERMINAL_WINDOW: u64 = 512 * 1024;
+
+/// What a connection knows of a terminal it opened: how far its emulator has
+/// parsed, and whether it has been told output was skipped since it opened.
+/// The gap goes out with the first skipped chunk, never on a later ack: a
+/// client that has acked all it was sent acks nothing more, so a gap held for
+/// its ack froze the screen for good after a burst (#1988).
+#[derive(Default)]
+struct Watch {
+    parsed: u64,
+    gapped: bool,
+}
+
+/// Tells the client its copy of these terminals has a hole: it fetches the
+/// screen again, which reopens its window.
+fn gap_frame(terminals: &[&str]) -> String {
+    json!({ "event": "terminal_gap", "payload": { "terminals": terminals } }).to_string()
+}
+
+/// One chunk of a terminal's output: its id, where it ends, its frame.
+struct TerminalChunk {
+    id: String,
+    end: u64,
+    frame: String,
+}
+
 /// How long a connection may take to prove itself — the `/file` head, or the
 /// handshake plus hello — before it is dropped. Everything before the token is
 /// checked is somebody unknown spending this process's memory.
 const ADMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a `/file` connection waits for its next request. A player asks
+/// for range after range, and through the relay a fresh connection is a TCP
+/// and TLS handshake, a cold window and one of the few new connections the
+/// relay lets an address open a second.
+const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The most a `/file` request head may hold. Its URL carries a token and a
 /// path; nothing a real client sends comes near this.
@@ -139,11 +187,32 @@ pub async fn run(port: u16) -> Result<()> {
     if let Ok(exe) = std::env::current_exe() {
         let _ = STARTED_FROM.set((exe.clone(), stamp_of(&exe)));
     }
+    // Taken off the environment so no agent inherits it.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os(dray_proto::SELF_RESTART_ENV).is_some() {
+        std::env::remove_var(dray_proto::SELF_RESTART_ENV);
+        RESTARTS_ITSELF.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let sink = Sink::new(|event, payload| HUB.publish(event, &payload));
     let home = start_core(sink.clone()).await?;
-    if let Some(sandbox) = crate::cloud_machine::boat_id().await {
-        tokio::spawn(crate::cloud_machine::heartbeat(home.clone(), sandbox));
-    }
+    // Here and not in `start_core`: This Mac's agents are the app's to update.
+    tokio::spawn(crate::agent_upkeep::run(sink.clone()));
+    // A login shell, which a heavy profile makes slow, so not before the bind.
+    // The heartbeat reads it, and a cloud machine's welcome (`wake_route`).
+    let beat_home = home.clone();
+    tokio::spawn(async move {
+        if let Some(sandbox) = crate::cloud_machine::this_machine().await {
+            #[cfg(not(feature = "desktop"))]
+            tokio::spawn(auto_update(beat_home.clone()));
+            crate::cloud_machine::heartbeat(beat_home, sandbox).await;
+        }
+    });
+
+    // Before the bind: a client that connects must find the restored sessions.
+    crate::cloud_machine::restore_pending(&home, sink.clone()).await;
+    // Before the bind too, so no agent starts ahead of it and waits on a prompt.
+    #[cfg(target_os = "linux")]
+    crate::cloud_machine::open_keyring(&home).await;
 
     let (token, token_path) = mint_token().await?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -154,7 +223,7 @@ pub async fn run(port: u16) -> Result<()> {
     // Remote access fronts this listener rather than binding one of its own.
     crate::remote_access::fronts(listener.local_addr()?.port());
     tokio::spawn(crate::remote_access::start(sink.clone()));
-    tokio::spawn(crate::tunnel::warm(crate::tunnel::SHARE));
+    tokio::spawn(crate::share::warm());
 
     eprintln!(
         "dray-serve listening on ws://{}, token in {}",
@@ -188,6 +257,7 @@ pub async fn run_mac() -> Result<()> {
     tokio::spawn(crate::remote_access::start(sink.clone()));
 
     // launchd, and Quit and stop sessions in dev, stop the server with SIGTERM.
+    #[cfg(unix)]
     tokio::spawn(async {
         use tokio::signal::unix::{signal, SignalKind};
         let (Ok(mut term), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) else {
@@ -199,6 +269,14 @@ pub async fn run_mac() -> Result<()> {
         }
         shut_down(0).await;
     });
+    // Windows has no SIGTERM; a stop there is `TerminateProcess`, which no
+    // handler sees. Ctrl-C reaches a server run in a console.
+    #[cfg(windows)]
+    tokio::spawn(async {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            shut_down(0).await;
+        }
+    });
 
     eprintln!("dray --serve listening on 127.0.0.1:{port}, home {}", home.display());
     listen(listener, HUB.clone(), sink, token.into(), home.join(dray_proto::TUNNEL_URL_FILE).into(), true).await
@@ -207,6 +285,7 @@ pub async fn run_mac() -> Result<()> {
 /// Written by `dray-serve` too, so a Dray app installed later on a Mac
 /// already serving finds this server rather than starting one of its own.
 async fn write_port_file(home: &Path, port: u16) -> Result<()> {
+    crate::dray_account::listening_on(port);
     let stamp = exe_stamp().unwrap_or_default();
     store::write_atomic(&home.join(PORT_FILE), format!("{port}\n{stamp}\n{}\n", std::process::id())).await
 }
@@ -362,10 +441,21 @@ async fn restart_when_idle() {
 
 /// Runs `dray update` from beside this binary, then restarts once idle where
 /// it brought a new one. Answers `"restarting"`, or `"current"` where the
-/// channel had nothing newer. The `dray` there shipped in the same archive, so
-/// it always knows `--channel`.
+/// channel had nothing newer.
 #[cfg(not(feature = "desktop"))]
 async fn update_server(channel: String) -> Result<&'static str, String> {
+    if !install_update(&channel).await? {
+        return Ok("current");
+    }
+    restart_when_idle().await;
+    Ok("restarting")
+}
+
+/// Runs `dray update` from beside this binary, answering whether the binary on
+/// disk moved. The `dray` there shipped in the same archive, so it always
+/// knows `--channel`.
+#[cfg(not(feature = "desktop"))]
+async fn install_update(channel: &str) -> Result<bool, String> {
     // One at a time: two apps on different channels would otherwise run two
     // installers over one binary, and the slower could land the older one.
     // Queued, the second runs the `dray` the first installed, which reports
@@ -375,7 +465,7 @@ async fn update_server(channel: String) -> Result<&'static str, String> {
     let dray =STARTED_FROM.get().map(|(exe, _)| exe.with_file_name("dray")).ok_or("could not find this server's binary")?;
     use tokio::io::AsyncReadExt;
     let mut child = tokio::process::Command::new(&dray)
-        .args(["update", "--channel", &channel])
+        .args(["update", "--channel", channel])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -408,11 +498,124 @@ async fn update_server(channel: String) -> Result<&'static str, String> {
         let said = said.await.unwrap_or_default();
         return Err(said.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("dray update failed").trim().to_string());
     }
-    if !stale() {
-        return Ok("current");
+    Ok(stale())
+}
+
+/// How often a Cloud bots machine asks itself whether it may update.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+/// Quiet ticks in a row before it may: a minute this process saw idle, so a
+/// wake for a send or a sign-in is never raced. Ticks rather than idle time,
+/// which counts a paused day.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_QUIET: u32 = 3;
+/// Wall clock between reads of GitHub's releases. Unauthenticated, the API
+/// allows 60 an hour from one address, shared with the installer.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Client calls being answered now, which an auto-update never restarts under.
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts one client call for as long as it lives.
+struct InFlight;
+
+impl InFlight {
+    fn new() -> Self {
+        IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        InFlight
     }
-    restart_when_idle().await;
-    Ok("restarting")
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Nothing runs and no client waits on an answer.
+#[cfg(not(feature = "desktop"))]
+async fn quiet_now() -> bool {
+    IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) == 0 && crate::idle::report().await.idle
+}
+
+/// The newest CLI release a server on this channel would install, the one
+/// install.sh resolves. Beta takes stable ones too.
+#[cfg(not(feature = "desktop"))]
+async fn read_newest_release(beta: bool) -> Result<Option<semver::Version>, String> {
+    let (found, failed) = crate::releases::read().await;
+    match (found.newest(beta, false), failed) {
+        (None, Some(e)) => Err(e),
+        (newest, _) => Ok(newest.cloned()),
+    }
+}
+
+/// Keeps a Cloud bots machine on the newest release of its channel. Nothing
+/// else updates it: the machine is made once from the image and lives on, and
+/// the app only offers its Update chip. Runs on the machine because only it
+/// knows, in the moment, that no turn, task, sign-in or client call is under
+/// way, and the app may be closed for days while routines run. Checks at most
+/// hourly by wall clock, so the first quiet minute after a long sleep checks.
+/// A local build says no release and never updates.
+#[cfg(not(feature = "desktop"))]
+async fn auto_update(home: PathBuf) {
+    let Some(running) = option_env!("DRAY_CLI_VERSION").and_then(|v| semver::Version::parse(v).ok()) else {
+        return;
+    };
+    let beta = !running.pre.is_empty();
+    let channel = if beta { "beta" } else { "stable" };
+    let mut every = tokio::time::interval(AUTO_UPDATE_TICK);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut quiet = 0;
+    let mut checked: Option<std::time::SystemTime> = None;
+    loop {
+        every.tick().await;
+        if !crate::cloud_machine::is_bot_machine(&home).await {
+            continue;
+        }
+        quiet = if quiet_now().await { quiet + 1 } else { 0 };
+        if quiet < AUTO_UPDATE_QUIET {
+            continue;
+        }
+        if checked.is_some_and(|at| at.elapsed().is_ok_and(|d| d < AUTO_UPDATE_EVERY)) {
+            continue;
+        }
+        checked = Some(std::time::SystemTime::now());
+        let newest = match read_newest_release(beta).await {
+            Ok(Some(newest)) if newest > running => newest,
+            Ok(_) => continue,
+            Err(e) => {
+                eprintln!("[update] could not read releases: {e}");
+                continue;
+            }
+        };
+        // The read took a moment; a send may have landed in it.
+        if !quiet_now().await {
+            quiet = 0;
+            checked = None;
+            continue;
+        }
+        eprintln!("[update] {running} -> {newest} on {channel}, installing while idle");
+        let updating = crate::idle::Updating::start();
+        let installed = install_update(channel).await;
+        drop(updating);
+        match installed {
+            Err(e) => eprintln!("[update] failed: {e}"),
+            Ok(false) => eprintln!("[update] dray update left the binary as it was"),
+            Ok(true) => {
+                // The manual path waits on turns alone; this one waits on
+                // everything `quiet_now` reads, a dev server included.
+                loop {
+                    if quiet_now().await && crate::session::manager().close_if_idle().await {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+                eprintln!("[update] installed {newest}, restarting onto it");
+                shut_down(RESTART_CODE).await;
+            }
+        }
+    }
 }
 
 /// Restarts now, stopping every running turn. After a beat, so the reply
@@ -448,12 +651,76 @@ async fn shut_down(code: i32) -> ! {
     // ponytail: a pid that exited in those 3s could be reused; a process
     // group per agent would make this one signal.
     for pid in tree.into_iter().filter(|&p| p != me) {
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        crate::platform::kill(pid);
+    }
+    #[cfg(all(windows, not(feature = "desktop")))]
+    if code == RESTART_CODE {
+        respawn();
+    }
+    #[cfg(all(target_os = "linux", not(feature = "desktop")))]
+    if code == RESTART_CODE && RESTARTS_ITSELF.load(std::sync::atomic::Ordering::Relaxed) {
+        respawn();
     }
     // `_exit`, not `process::exit`: once a phone's dictation has loaded a
     // model, ggml-metal's atexit handler aborts (lib.rs's `RunEvent::Exit`
     // says how), which would end every stop and restart as 134, not `code`.
     unsafe { libc::_exit(code) }
+}
+
+/// Named to the server [`respawn`] starts: the pid it waits out before taking
+/// `serve.lock`, which the old one holds until it is gone.
+#[cfg(any(windows, target_os = "linux"))]
+const RESTART_AFTER: &str = "DRAY_RESTART_AFTER";
+
+/// A server [`dray_proto::SELF_RESTART_ENV`] marked: Linux with no systemd.
+#[cfg(target_os = "linux")]
+static RESTARTS_ITSELF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where nothing brings back a server that exits [`RESTART_CODE`] — Windows,
+/// and Linux with no systemd — it starts its own successor, with the arguments
+/// it was given (a login `Run` command's `--log` and `--env` among them), its
+/// output where this one's went, and no window. Started after the tree is
+/// killed, or it would be killed with it.
+#[cfg(all(any(windows, target_os = "linux"), not(feature = "desktop")))]
+fn respawn() {
+    #[cfg(windows)]
+    let Ok(exe) = std::env::current_exe() else { return };
+    // The path taken at start: once an update renamed a new binary over it,
+    // Linux's `current_exe` names the deleted old one.
+    #[cfg(target_os = "linux")]
+    let Some(exe) = STARTED_FROM.get().map(|(exe, _)| exe.clone()) else { return };
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(std::env::args_os().skip(1))
+        .env(RESTART_AFTER, std::process::id().to_string())
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(crate::platform::CREATE_NO_WINDOW | 0x0000_0200); // CREATE_NEW_PROCESS_GROUP
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        command.env(dray_proto::SELF_RESTART_ENV, "1").process_group(0);
+    }
+    if let Err(e) = command.spawn() {
+        eprintln!("[serve] could not start the next server: {e}");
+    }
+}
+
+/// Waits for the server this one replaces to exit, up to 30s, then forgets
+/// its pid so no agent inherits the variable.
+#[cfg(any(windows, target_os = "linux"))]
+async fn wait_for_predecessor() {
+    let Some(pid) = std::env::var(RESTART_AFTER).ok().and_then(|p| p.parse::<u32>().ok()) else { return };
+    std::env::remove_var(RESTART_AFTER);
+    for _ in 0..300 {
+        if !crate::platform::pid_alive(pid) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 /// Removes the browser profiles of deleted and settled sessions, the backlog
@@ -473,7 +740,7 @@ async fn sweep_browser_profiles() {
     // session made or unsettled meanwhile would lose a profile it just opened.
     // Only the renames are waited on; the removals run on.
     let _ = tokio::task::spawn_blocking(move || {
-        #[cfg(all(feature = "cef", any(target_os = "macos", target_os = "linux")))]
+        #[cfg(feature = "cef")]
         crate::cef::automation::sweep_profiles(&live);
         crate::headless::automation::sweep_profiles(&live);
     })
@@ -488,6 +755,8 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     // each other's socket and rewrite one index whole, each over the other.
     // A socket that answers is a Dray already living here.
     let home = store::get_home_app_dir().await?;
+    #[cfg(any(windows, target_os = "linux"))]
+    wait_for_predecessor().await;
     // Held for the life of the process. The socket check below alone lets
     // two servers starting at once both pass it, since neither has bound yet.
     let held = std::fs::OpenOptions::new()
@@ -496,12 +765,25 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
         .write(true)
         .open(home.join("serve.lock"))
         .context("could not open serve.lock")?;
-    if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&held), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if held.try_lock().is_err() {
         anyhow::bail!("a Dray server is already running on {}", home.display());
     }
     std::mem::forget(held);
     let socket = home.join(dray_proto::SOCKET_NAME);
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+    #[cfg(unix)]
+    let answers = std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    // Opening a pipe instance is connecting to it, as a client would.
+    #[cfg(windows)]
+    // Every instance busy is a server just as surely as one answering.
+    let answers = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dray_proto::pipe_name(&socket.to_string_lossy()))
+    {
+        Ok(_) => true,
+        Err(e) => e.raw_os_error() == Some(231), // ERROR_PIPE_BUSY
+    };
+    if answers {
         anyhow::bail!(
             "a Dray is already running on {} ({} answers). Quit it, or start \
              dray-serve with DRAY_HOME set to a directory of its own.",
@@ -519,7 +801,22 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     sweep_browser_profiles().await;
     crate::auto_continue::rearm(&sink).await;
 
+    crate::remote_asks::forget_unanswered().await;
+    crate::secrets::start(sink.clone()).await;
+    crate::questions::init().await;
     tokio::spawn(crate::remote_reports::run(sink.clone()));
+    tokio::spawn(crate::remote_asks::run(sink.clone()));
+    tokio::spawn(crate::stalls::run(sink.clone()));
+    tokio::spawn(crate::held_flags::run(sink.clone()));
+    tokio::spawn(crate::routines::run(sink.clone()));
+    tokio::spawn(crate::byo_boat::watch(sink.clone()));
+    crate::org_link::keep_alive(sink.clone());
+    tokio::spawn(crate::analytics::read_cli_failures());
+    tokio::spawn(crate::analytics::flush_local_turns());
+    tokio::spawn(crate::bots::compact::run(sink.clone()));
+    tokio::spawn(crate::bots::audit::run(sink.clone()));
+    tokio::spawn(crate::harness::opencode::service::run());
+    tokio::spawn(crate::heap::keep_trimmed());
     // Agents this server spawns reach it through `dray`, so it serves the
     // socket the desktop app does — under `DRAY_HOME` where that is set.
     tokio::spawn(async move {
@@ -536,28 +833,63 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
 #[derive(Clone)]
 pub struct Hub {
     events: broadcast::Sender<Arc<str>>,
+    /// Terminal output, by terminal id, apart from `events`: a connection
+    /// forwards only the terminals it opened (#1988). Broadcast whole, a
+    /// `seq` flood in one terminal held every client's webview at full CPU
+    /// throwing it away, and could push a client past `EVENT_BACKLOG`.
+    terminals: broadcast::Sender<Arc<TerminalChunk>>,
     live: Arc<Mutex<Live>>,
 }
 
 impl Default for Hub {
     fn default() -> Self {
-        Self { events: broadcast::channel(EVENT_BACKLOG).0, live: Default::default() }
+        Self {
+            events: broadcast::channel(EVENT_BACKLOG).0,
+            terminals: broadcast::channel(TERMINAL_BACKLOG).0,
+            live: Default::default(),
+        }
     }
 }
 
 impl Hub {
     pub fn publish(&self, event: &str, payload: &Value) {
+        // Never noted or held for a later client: a terminal is joined by
+        // `terminal_open`, which answers its own replay.
+        if event == "terminal_output" {
+            if self.terminals.receiver_count() > 0 {
+                let start = payload["start"].as_u64().unwrap_or_default();
+                let len = payload["data"].as_str().map_or(0, str::len) as u64;
+                let _ = self.terminals.send(Arc::new(TerminalChunk {
+                    id: payload["terminal"].as_str().unwrap_or_default().to_string(),
+                    end: start + len,
+                    frame: event_frame(event, payload),
+                }));
+            }
+            return;
+        }
         // Noted and sent under one lock, which is what lets a connecting
         // client take a snapshot and subscribe with nothing falling between
         // the two or landing in both.
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.note(event, payload);
+        crate::stalls::poke(event, payload);
         // No receivers is ordinary — nobody connected, or the app not
         // serving — and the frame would be built for nobody.
         if self.events.receiver_count() > 0 {
-            let _ = self.events.send(json!({ "event": event, "payload": payload }).to_string().into());
+            let _ = self.events.send(event_frame(event, payload).into());
         }
     }
+}
+
+/// `{"event":…,"payload":…}`, serialized off the borrowed payload: `json!`
+/// cloned the whole tree to wrap it.
+fn event_frame(event: &str, payload: &Value) -> String {
+    #[derive(Serialize)]
+    struct Frame<'a> {
+        event: &'a str,
+        payload: &'a Value,
+    }
+    serde_json::to_string(&Frame { event, payload }).unwrap_or_default()
 }
 
 /// Every server's hub, a static because Remote access serves it from a
@@ -599,24 +931,48 @@ pub async fn listen(
             // Reaps finished connections, so the set holds live ones alone.
             Some(_) = connections.join_next() => continue,
         };
+        // The welcome and `live_state` go out as two small writes, and Nagle
+        // held the second for the client's delayed ACK: 40ms on every connect.
+        let _ = stream.set_nodelay(true);
         let (sink, hub, token, tunnel_file) = (sink.clone(), hub.clone(), token.clone(), tunnel_file.clone());
         connections.spawn(async move {
-            // Bounded like the rest of what comes before the token: `peek`
-            // waits for a first byte, so a connect that sends nothing held
-            // its task and its socket until the peer went away.
-            let first = tokio::time::timeout(ADMIT, request_line(&stream)).await.ok().flatten();
-            let served = match first {
-                Some(line) if relayed(&line) => relay_http(stream, &token).await,
-                Some(line) if line.starts_with("GET /file?") => file(stream, &token).await,
-                Some(line) if line.starts_with("POST /upload?") => upload(stream, &token).await,
-                // Its own sign-in, never the serve token: an assistant's cloud
-                // must not hold the key to every other door here.
-                Some(line) if dray_proto::REMOTE_MCP && crate::mcp::routes(&line) =>crate::mcp::serve(stream, sink).await,
-                Some(_) => connection(stream, sink, hub, &token, &tunnel_file, hosts).await,
-                None => Ok(()),
-            };
-            if let Err(e) = served {
-                eprintln!("[serve conn {peer}] {e:#}");
+            let mut stream = stream;
+            let mut wait = ADMIT;
+            // A `/file` answer can hand its connection back for the next
+            // request, which may be any route.
+            loop {
+                // Bounded like the rest of what comes before the token: `peek`
+                // waits for a first byte, so a connect that sends nothing held
+                // its task and its socket until the peer went away.
+                let first = tokio::time::timeout(wait, request_line(&stream)).await.ok().flatten();
+                let served = match first {
+                    Some(line) if relayed(&line) => relay_http(stream, &token).await,
+                    Some(line) if line.starts_with("GET /file?") => file(stream, &token).await,
+                    Some(line) if line.starts_with("POST /upload?") => upload(stream, &token).await.map(|()| None),
+                    // The browser back from drayhq.com: no token, since the
+                    // sign-in's own state is what it must match.
+                    Some(line) if line.starts_with("GET /auth/callback?") => {
+                        auth_callback(stream, sink.clone()).await.map(|()| None)
+                    }
+                    // Its own sign-in, never the serve token: an assistant's cloud
+                    // must not hold the key to every other door here.
+                    Some(line) if dray_proto::REMOTE_MCP && crate::mcp::routes(&line) => {
+                        crate::mcp::serve(stream, sink.clone()).await.map(|()| None)
+                    }
+                    Some(_) => connection(stream, sink.clone(), hub.clone(), &token, &tunnel_file, hosts).await.map(|()| None),
+                    None => Ok(None),
+                };
+                match served {
+                    Ok(Some(kept)) => {
+                        stream = kept;
+                        wait = KEEP_ALIVE;
+                    }
+                    Ok(None) => return,
+                    Err(e) => {
+                        eprintln!("[serve conn {peer}] {e:#}");
+                        return;
+                    }
+                }
             }
         });
     }
@@ -692,6 +1048,15 @@ fn same_token(given: &str, token: &str) -> bool {
             == 0
 }
 
+/// Who this server is, the same however it was reached: a phone pairing it
+/// directly and reaching it through a Mac that shares it (#1404) holds the
+/// token itself, so hashing that matches the two. One-way, so the welcome
+/// that carries it through a relay gives the token to no one.
+pub fn server_id(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("dray-server\0{token}"))[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[derive(Deserialize)]
 struct Hello {
     v: u32,
@@ -726,8 +1091,7 @@ struct HostOffer {
     browser: bool,
 }
 
-/// The app connected to its own server, and the calls waiting on it. One at a
-/// time: a second app on one home replaces the first.
+/// The app connected to its own server, and the calls waiting on it.
 struct Host {
     connection: u64,
     browser: bool,
@@ -735,24 +1099,66 @@ struct Host {
     waiting: HashMap<u64, tokio::sync::oneshot::Sender<Result<Value, Value>>>,
 }
 
-static HOST: Mutex<Option<Host>> = Mutex::new(None);
+/// Every connection that offered to host, oldest first; the newest answers.
+///
+/// A list, not one slot, because connections can close out of order: an app
+/// relaunching, or a stalled connect finishing after its retry. With one slot
+/// the last to close emptied it while an app was still connected, so for the
+/// rest of that app's run `dray machine` edits landed in `servers.json` and its
+/// reload reached nobody: machines added never showed, nor their tasks (#1629).
+#[derive(Default)]
+struct Hosts(Vec<Host>);
+
+impl Hosts {
+    fn current(&mut self) -> Option<&mut Host> {
+        self.0.last_mut()
+    }
+
+    fn offer(&mut self, host: Host) {
+        self.0.push(host);
+    }
+
+    /// Drops `connection`'s offer, answering every call waiting on it.
+    fn leave(&mut self, connection: u64) -> Left {
+        let Some(at) = self.0.iter().position(|h| h.connection == connection) else { return Left::Unseen };
+        let was_current = at + 1 == self.0.len();
+        self.0.remove(at);
+        match (was_current, self.0.is_empty()) {
+            (false, _) => Left::Unseen,
+            (true, false) => Left::HandedOn,
+            (true, true) => Left::NoHost,
+        }
+    }
+}
+
+/// What a connection closing did to who hosts.
+#[derive(Debug, PartialEq)]
+enum Left {
+    /// Nothing anyone sees: it was not answering.
+    Unseen,
+    /// An earlier connection, still open, answers now.
+    HandedOn,
+    NoHost,
+}
+
+static HOSTS: Mutex<Hosts> = Mutex::new(Hosts(Vec::new()));
 static NEXT_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn host() -> std::sync::MutexGuard<'static, Option<Host>> {
-    HOST.lock().unwrap_or_else(|e| e.into_inner())
+fn host_list() -> std::sync::MutexGuard<'static, Hosts> {
+    HOSTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Whether the connected app runs browser steps itself.
 pub fn host_browser() -> bool {
-    host().as_ref().is_some_and(|h| h.browser)
+    host_list().current().is_some_and(|h| h.browser)
 }
 
 /// Asks the app connected as host. `None` where no app is connected; an app
 /// that leaves mid-call answers an error, since the step may have half run.
 pub async fn host_call(cmd: &str, args: Value) -> Option<Result<Value, Value>> {
     let answer = {
-        let mut host = host();
-        let host = host.as_mut()?;
+        let mut hosts = host_list();
+        let host = hosts.current()?;
         let call = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = tokio::sync::oneshot::channel();
         host.waiting.insert(call, tx);
@@ -782,10 +1188,16 @@ fn judge_hello(raw: &str, token: &str) -> Option<String> {
         ));
     }
     if !same_token(&hello.token, token) {
-        return Some("wrong token".to_string());
+        return Some(WRONG_TOKEN.to_string());
     }
     None
 }
+
+/// The calls a client may cancel: reads alone, since aborting a write between
+/// two awaits could leave it half done. A cancel names a call the client has
+/// already answered itself, so the server sends nothing back. A server from
+/// before cancels logs the frame as unreadable and answers the call as usual.
+const CANCELLABLE: &[&str] = &["get_session_by_id", "get_session_page"];
 
 #[derive(Deserialize)]
 struct Call {
@@ -793,6 +1205,17 @@ struct Call {
     cmd: String,
     #[serde(default)]
     args: Value,
+}
+
+/// The terminal a `terminal_open`, `terminal_ack`, `terminal_unwatch` or
+/// `terminal_close` names, as terminal.rs keys it.
+fn terminal_watch(call: &Call) -> Option<String> {
+    if !matches!(call.cmd.as_str(), "terminal_open" | "terminal_close" | "terminal_ack" | "terminal_unwatch") {
+        return None;
+    }
+    let session = call.args["sessionId"].as_str()?;
+    let n = call.args["n"].as_u64().unwrap_or(1) as u32;
+    Some(crate::terminal::key(session, call.args["home"].as_bool().unwrap_or(false), n))
 }
 
 /// What lives in this process's memory and in no log, sent to every client as
@@ -809,8 +1232,14 @@ struct Live {
     tasks: HashMap<String, Value>,
     running: std::collections::HashSet<String>,
     queued: HashMap<String, Value>,
+    /// Each session's last non-empty `session_serving`, which no event repeats.
+    serving: HashMap<String, Value>,
     /// The boat sandboxes about to stop, which only the app reads timers for.
     boat: Value,
+    /// Each bot's "Waiting on you" card, by bot id, as last judged here.
+    stalls: std::collections::BTreeMap<String, Value>,
+    /// Each session's latest `prompt_suggestion`, until its next turn opens.
+    suggestions: HashMap<String, Value>,
 }
 
 impl Live {
@@ -826,6 +1255,8 @@ impl Live {
                     .retain(|a| !(a["sessionId"] == session.as_str() && &a["payload"]["requestId"] == id));
             }
             ("agent_event", Some("background_tasks_changed")) => {
+                // A moved set voids the verdict, on clients and here alike.
+                self.serving.remove(&session);
                 if payload["payload"]["tasks"].as_array().is_some_and(|t| t.is_empty()) {
                     self.tasks.remove(&session);
                     self.strand(&session);
@@ -840,9 +1271,33 @@ impl Live {
                     self.queued.insert(session, payload.clone());
                 }
             }
+            ("session_serving", _) => {
+                if payload["ports"].as_array().is_some_and(|p| p.is_empty()) {
+                    self.serving.remove(&session);
+                } else {
+                    self.serving.insert(session, payload.clone());
+                }
+            }
             ("boat_alerts", _) => self.boat = payload["alerts"].clone(),
+            ("bot_stalls_changed", _) => {
+                let bot = payload["botId"].as_str().unwrap_or_default().to_string();
+                if payload["rows"].as_array().is_some_and(|r| r.is_empty()) && payload["tasks"] == 0 {
+                    self.stalls.remove(&bot);
+                } else {
+                    self.stalls.insert(bot, payload.clone());
+                }
+            }
+            ("prompt_suggestion", _) => {
+                self.suggestions.insert(session, payload.clone());
+            }
+            ("prompt_suggestions_changed", _) => {
+                if payload == &Value::Bool(false) {
+                    self.suggestions.clear();
+                }
+            }
             ("session_status", _) => {
                 if payload["status"] == "in_progress" {
+                    self.suggestions.remove(&session);
                     self.running.insert(session);
                 } else {
                     self.running.remove(&session);
@@ -868,8 +1323,55 @@ impl Live {
     fn payload(&self) -> Value {
         let tasks: Vec<&Value> = self.tasks.values().collect();
         let queued: Vec<&Value> = self.queued.values().collect();
-        json!({ "asks": self.asks, "tasks": tasks, "queued": queued, "boat": self.boat })
+        let serving: Vec<&Value> = self.serving.values().collect();
+        // Always present, so a client tells a server that judges stalls from
+        // one too old to, whose `live_state` has no such key.
+        let stalls: Vec<&Value> = self.stalls.values().collect();
+        // Logged cards, so apart from `asks`, which a client merges into the
+        // transcript: these are already there, and only mark who is waiting.
+        let secrets = crate::secrets::open_cards();
+        let suggestions: Vec<&Value> = self.suggestions.values().collect();
+        // Kept on disk, so read here rather than noted off events.
+        let questions = crate::questions::all();
+        json!({
+            "asks": self.asks, "tasks": tasks, "queued": queued, "serving": serving, "boat": self.boat, "stalls": stalls,
+            "secrets": secrets, "suggestions": suggestions, "questions": questions, "vault": crate::vault::status(),
+        })
     }
+
+    fn flags(&self) -> LiveFlags {
+        let ids = |m: &HashMap<String, Value>| m.keys().cloned().collect();
+        LiveFlags {
+            asking: self.asks
+                .iter()
+                .filter_map(|a| a["sessionId"].as_str().map(String::from))
+                .chain(crate::secrets::asking())
+                .collect(),
+            tasks: ids(&self.tasks),
+            serving: ids(&self.serving),
+            queued: ids(&self.queued),
+        }
+    }
+}
+
+/// Which sessions are behind a card, hold background tasks, or hold only
+/// servers: what a client reads off `live_state` and the events after it, read
+/// here by the stall judge so it sees exactly what a client would.
+#[derive(Default)]
+pub struct LiveFlags {
+    pub asking: std::collections::HashSet<String>,
+    pub tasks: std::collections::HashSet<String>,
+    pub serving: std::collections::HashSet<String>,
+    pub queued: std::collections::HashSet<String>,
+}
+
+pub fn live_flags() -> LiveFlags {
+    HUB.live.lock().unwrap_or_else(|e| e.into_inner()).flags()
+}
+
+/// Every bot's card here, for `bot_stalls`.
+fn live_stalls() -> Vec<Value> {
+    HUB.live.lock().unwrap_or_else(|e| e.into_inner()).stalls.values().cloned().collect()
 }
 
 /// The request's first line, read without consuming it so the WebSocket
@@ -948,14 +1450,19 @@ where
 /// untouched both ways, so the machine's welcome, events and replies reach the
 /// client as if it had connected there. Admitted by this server's token; the
 /// machine is told its own. Only what a plain client says is passed on — never
-/// `host` or `client`, which a machine honours on its local listener, where
-/// an SSH forward lands — and no `via`, so a relay is one hop.
+/// `host`, nor `client` as sent, since a machine honours `island` on its local
+/// listener, where an SSH forward lands — and no `via`, so a relay is one hop.
+/// The client's kind goes on as one of the four analytics words alone, so a
+/// phone reached through here still counts as a phone there.
 async fn relay<W, R>(mut write: W, mut read: R, hello: Hello) -> Result<()>
 where
     W: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
-    let theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts });
+    let mut theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts });
+    if let Some(kind) = crate::analytics::Client::of_hello(hello.client.as_deref(), hello.counts) {
+        theirs["client"] = json!(kind);
+    }
     let upstream = match crate::machines::relay(hello.via.as_deref().unwrap_or_default(), theirs).await {
         Ok(upstream) => upstream,
         Err(refusal) => {
@@ -1018,8 +1525,9 @@ fn relayed(line: &str) -> bool {
 
 /// `/file` or `/upload` with `via=<machine id>`: answered by that machine under
 /// its own token, the HTTP half of [`relay`]. This server's token admits it,
-/// as a header or `token=` in the query the way `/file` takes it.
-async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
+/// as a header or `token=` in the query the way `/file` takes it. A `/file`
+/// answer hands the connection back, as [`file`] does.
+async fn relay_http(stream: TcpStream, token: &str) -> Result<Option<TcpStream>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (head, reader) = read_head(stream).await?;
@@ -1043,11 +1551,11 @@ async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
     let refuse = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     if !same_token(&given, token) {
         stream.write_all(refuse("401 Unauthorized").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     }
     let Ok((base, theirs)) = crate::machines::relay_http(&via).await else {
         stream.write_all(refuse("502 Bad Gateway").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     };
     let url = format!("{base}{route}?{rest}");
     // An upload's body goes out inside `send`, so its wait grows with the
@@ -1057,7 +1565,7 @@ async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
         "/upload" => {
             let Some(length) = head.length.filter(|&l| l <= crate::attachments::MAX_UPLOAD_BYTES) else {
                 stream.write_all(refuse("413 Content Too Large").as_bytes()).await?;
-                return Ok(());
+                return Ok(None);
             };
             // ponytail: held whole, which a phone's dictation fits; stream it
             // if a client starts relaying attachments.
@@ -1076,7 +1584,7 @@ async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
     // so the wait is bounded per step: the answer's head, then each chunk.
     let Ok(Ok(mut response)) = tokio::time::timeout(wait, request.send()).await else {
         stream.write_all(refuse("502 Bad Gateway").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     };
     let status = response.status();
     let mut reply = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), status.canonical_reason().unwrap_or_default());
@@ -1085,22 +1593,32 @@ async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
             reply.push_str(&format!("{name}: {value}\r\n"));
         }
     }
-    reply.push_str("Connection: close\r\n\r\n");
+    // Kept only where the length says where this answer ends.
+    let promised = response.content_length();
+    let keep = head.keep && route == "/file" && promised.is_some();
+    reply.push_str(if keep { "\r\n" } else { "Connection: close\r\n\r\n" });
     stream.write_all(reply.as_bytes()).await?;
+    let mut sent = 0;
     while let Some(chunk) = tokio::time::timeout(PIPE_SILENCE, response.chunk()).await.context("the machine stopped sending")?? {
         stream.write_all(&chunk).await?;
+        sent += chunk.len() as u64;
+    }
+    if keep && Some(sent) == promised {
+        return Ok(Some(stream));
     }
     stream.shutdown().await.ok();
-    Ok(())
+    Ok(None)
 }
 
 /// An HTTP request head: its target, the bearer token if one was sent, the
-/// body length it declared, and the byte range it asked for.
+/// body length it declared, the byte range it asked for, and whether the
+/// connection may carry another request after this one's answer.
 struct Head {
     target: String,
     bearer: Option<String>,
     length: Option<u64>,
     range: Option<String>,
+    keep: bool,
 }
 
 /// Reads a request head off `stream`, bounded in size and time. The reader
@@ -1112,7 +1630,7 @@ async fn read_head(
 
     let mut reader = BufReader::new(stream.take(FILE_HEAD_LIMIT));
     let mut line = String::new();
-    let (mut bearer, mut length, mut range) = (None, None, None);
+    let (mut bearer, mut length, mut range, mut close) = (None, None, None, false);
     // The rest of the head is read too, so closing does not reset the
     // connection under a response the client has not finished reading.
     let head = async {
@@ -1129,6 +1647,8 @@ async fn read_head(
                     length = value.trim().parse().ok();
                 } else if name.eq_ignore_ascii_case("range") {
                     range = Some(value.trim().to_string());
+                } else if name.eq_ignore_ascii_case("connection") {
+                    close = value.split(',').any(|v| v.trim().eq_ignore_ascii_case("close"));
                 }
             }
         }
@@ -1138,7 +1658,33 @@ async fn read_head(
         anyhow::bail!("request head over {FILE_HEAD_LIMIT} bytes");
     }
     let target = line.split(' ').nth(1).unwrap_or_default().to_string();
-    Ok((Head { target, bearer, length, range }, reader))
+    // Bytes already read past the head are a body or a pipelined request,
+    // which the next request's `peek` could not see.
+    let keep = line.trim_end().ends_with("HTTP/1.1") && !close && reader.buffer().is_empty();
+    Ok((Head { target, bearer, length, range, keep }, reader))
+}
+
+/// `GET /auth/callback?…`: where drayhq.com sends the browser once the reader
+/// has signed in ([`crate::dray_account::callback`]).
+async fn auth_callback(stream: TcpStream, sink: Sink) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let (head, reader) = read_head(stream).await?;
+    let mut stream = reader.into_inner().into_inner();
+    let query = head.target.split_once('?').map(|(_, q)| q).unwrap_or_default();
+    let (status, body) = crate::dray_account::callback(&sink, query).await;
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        _ => "Bad Gateway",
+    };
+    let reply = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(reply.as_bytes()).await?;
+    stream.shutdown().await.ok();
+    Ok(())
 }
 
 /// `POST /upload?name=…`: a file attached on another machine, written under
@@ -1202,17 +1748,21 @@ async fn upload(stream: TcpStream, token: &str) -> Result<()> {
 /// `<img>` cannot set a header, hence the token in the query; a client that
 /// can sends `Authorization: Bearer …` instead and leaves it out of the URL.
 ///
-/// Confined to those three directories, plus videos `read_file` handed out, by
+/// Confined to those three directories, plus videos `read_file` handed out
+/// and media a report waiting for its bot's server names, by
 /// **canonical** path, so neither `..` nor a symlink inside one reaches
 /// anything else.
 ///
 /// Answers a `Range`, without which a video cannot seek and iOS's AVPlayer will
-/// not play at all.
-async fn file(stream: TcpStream, token: &str) -> Result<()> {
+/// not play at all. Hands the connection back where the client may send
+/// another request on it, since a player asks for range after range.
+async fn file(stream: TcpStream, token: &str) -> Result<Option<TcpStream>> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
     let (head, reader) = read_head(stream).await?;
     let range = head.range.clone();
+    let keep = head.keep;
+    let connection = if keep { "" } else { "Connection: close\r\n" };
     let mut stream = reader.into_inner().into_inner();
     let query = head.target.split_once('?').map(|(_, q)| q).unwrap_or_default();
     // A header where the client can set one — the desktop app's proxy — so the
@@ -1229,11 +1779,11 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
     let refuse = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     if !same_token(&given.0, token) {
         stream.write_all(refuse("401 Unauthorized").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     }
     let Some(path) = servable(&given.1).await else {
         stream.write_all(refuse("404 Not Found").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     };
 
     let mut body = tokio::fs::File::open(&path).await?;
@@ -1242,7 +1792,7 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
     let (head, sending) = match byte_span(range.as_deref(), len) {
         ByteSpan::Whole => (
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\n{connection}\r\n"
             ),
             len,
         ),
@@ -1251,7 +1801,7 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
             let sending = end - start + 1;
             (
                 format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {kind}\r\nContent-Length: {sending}\r\nContent-Range: bytes {start}-{end}/{len}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {kind}\r\nContent-Length: {sending}\r\nContent-Range: bytes {start}-{end}/{len}\r\nAccept-Ranges: bytes\r\n{connection}\r\n"
                 ),
                 sending,
             )
@@ -1261,13 +1811,18 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
                 "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(refusal.as_bytes()).await?;
-            return Ok(());
+            return Ok(None);
         }
     };
     stream.write_all(head.as_bytes()).await?;
-    tokio::io::copy(&mut body.take(sending), &mut stream).await?;
+    // A file that shrank under the read sent less than its head promised,
+    // and the client can only find the end of it by the close.
+    let sent = tokio::io::copy(&mut body.take(sending), &mut stream).await?;
+    if keep && sent == sending {
+        return Ok(Some(stream));
+    }
     stream.shutdown().await.ok();
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Debug, PartialEq)]
@@ -1315,9 +1870,11 @@ async fn servable(path: &str) -> Option<PathBuf> {
     if let Some(real) = servable_under(&store::get_home_app_dir().await.ok()?, path).await {
         return Some(real);
     }
-    let real = tokio::fs::canonicalize(path).await.ok()?;
-    let opened = OPENED_VIDEOS.lock().unwrap_or_else(|e| e.into_inner());
-    opened.contains(&real).then_some(real)
+    let real = crate::platform::canonicalize(path).await.ok()?;
+    if OPENED_VIDEOS.lock().unwrap_or_else(|e| e.into_inner()).contains(&real) {
+        return Some(real);
+    }
+    (real.is_file() && crate::remote_reports::names_proof(&real).await).then_some(real)
 }
 
 /// Videos the Files view opened, by canonical path — the desktop app's
@@ -1339,10 +1896,10 @@ async fn read_file(path: &str) -> Result<files::FileBody, String> {
 }
 
 async fn servable_under(home: &std::path::Path, path: &str) -> Option<PathBuf> {
-    let real = tokio::fs::canonicalize(path).await.ok()?;
+    let real = crate::platform::canonicalize(path).await.ok()?;
     let browser = home.join("browser");
     for root in [home.join("attachments"), browser.join("recordings"), browser.join("shots")] {
-        if let Ok(root) = tokio::fs::canonicalize(&root).await {
+        if let Ok(root) = crate::platform::canonicalize(&root).await {
             if real.starts_with(&root) && real.is_file() {
                 return Some(real);
             }
@@ -1439,20 +1996,44 @@ async fn connection(
         let live = hub.live.lock().unwrap_or_else(|e| e.into_inner());
         (hub.events.subscribe(), live.snapshot())
     };
+    let mut terminal_out = hub.terminals.subscribe();
+    // The terminals this connection opened, which alone it is sent output of,
+    // each with how far its emulator has parsed.
+    let watching: Arc<Mutex<HashMap<String, Watch>>> = Default::default();
+    let watched = watching.clone();
     // `release` is the CLI release this binary shipped in, which is what the
     // app compares with the newest one out. Set by release-cli.yml alone, so a
     // local build says none and is never offered an update. `dictation` is
-    // whether `transcribe_upload` exists here, so a phone knows to draw a mic.
+    // whether a phone may send its recording here, so it knows to draw a mic:
+    // the Mac's always, a `dray-serve`'s once a model is ready (#1731), read
+    // at connect. `transcription` is whether the models can be managed here,
+    // ready or not, and `app` what `dictation` alone used to say.
+    let dictation = cfg!(feature = "desktop") || crate::transcription::dictation_ready().await;
+    let wake = match store::get_home_app_dir().await {
+        Ok(home) => crate::cloud_machine::wake_route(&home).await,
+        Err(_) => None,
+    };
     let welcome = json!({
         "v": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
         "release": option_env!("DRAY_CLI_VERSION"),
         "stale": stale(),
-        "dictation": cfg!(feature = "desktop"),
+        "dictation": dictation,
+        "transcription": crate::transcription::unsupported().is_none(),
+        "app": cfg!(feature = "desktop"),
         // A dev build's version is whatever its checkout says, never a release.
         "dev": cfg!(debug_assertions),
         // Read by the app to tag a session it starts here, as a closed value.
         "os": std::env::consts::OS,
+        // This server judges its bots' "Waiting on you" cards (`bot_stalls`).
+        "stalls": true,
+        // Its terminal commands take `n`: an older server ignores it, and a
+        // second tab would join the first one's shell.
+        "terminal_tabs": true,
+        // Never `id`: every client reads a frame's `id` as a call's, and a phone's fails on a string.
+        "identity": server_id(token),
+        // A Dray Cloud machine's way to be woken once paused, kept by a phone for then.
+        "wake": wake,
     });
     // The welcome stays text whatever was asked: a client reads it before it
     // knows whether this server understood `deflate` at all.
@@ -1478,10 +2059,38 @@ async fn connection(
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
+                chunk = terminal_out.recv() => match chunk {
+                    Ok(chunk) => {
+                        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+                        match watched.get_mut(&chunk.id) {
+                            Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone(),
+                            Some(watch) if !watch.gapped => {
+                                watch.gapped = true;
+                                gap_frame(&[&chunk.id])
+                            }
+                            _ => continue,
+                        }
+                    }
+                    // Chunks of any terminal may be among those lost.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+                        let ids: Vec<String> = watched.keys().cloned().collect();
+                        if ids.is_empty() {
+                            continue;
+                        }
+                        for watch in watched.values_mut() {
+                            watch.gapped = true;
+                        }
+                        gap_frame(&ids.iter().map(String::as_str).collect::<Vec<_>>())
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
             };
+            let len = frame.len();
             if write.send(frame_out(frame, deflate)).await.is_err() {
                 break;
             }
+            crate::heap::sent(len);
         }
         write.close().await.ok();
     });
@@ -1490,18 +2099,21 @@ async fn connection(
     // Read before the filter: a remote reader's app reaches this server
     // through the tunnel or a `dray-serve` listener too, neither of them hosts.
     let counts = hello.as_ref().is_some_and(|h| h.counts);
+    let client = crate::analytics::Client::of_hello(hello.as_ref().and_then(|h| h.client.as_deref()), counts);
     let hello = hello.filter(|_| hosts);
     // The local listener alone, like the host offer: the island runs on this Mac.
     let island = hello.as_ref().is_some_and(|h| h.client.as_deref() == Some("island"));
     let offer = hello.and_then(|h| h.host);
     if let Some(offer) = offer {
-        *host() = Some(Host { connection, browser: offer.browser, frames: replies.clone(), waiting: HashMap::new() });
+        host_list().offer(Host { connection, browser: offer.browser, frames: replies.clone(), waiting: HashMap::new() });
         let _ = sink.emit("host_changed", Value::Null);
         // This server writes the machine list itself while no app is
         // connected, so the copy the app read at launch may be stale (#760).
         tokio::spawn(host_call("reload_servers", Value::Null));
     }
 
+    // Cancellable reads in flight on this connection, by the call's id as JSON.
+    let running: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>> = Default::default();
     // Not `?`: a reset must still reach the cleanup below, or a call
     // waiting on this host waits forever.
     let mut failed = None;
@@ -1520,6 +2132,12 @@ async fn connection(
             answered(connection, frame);
             continue;
         }
+        if let Some(id) = frame.get("cancel") {
+            if let Some(task) = running.lock().unwrap_or_else(|e| e.into_inner()).remove(&id.to_string()) {
+                task.abort();
+            }
+            continue;
+        }
         let call: Call = match serde_json::from_value(frame) {
             Ok(call) => call,
             Err(e) => {
@@ -1529,44 +2147,155 @@ async fn connection(
         };
         // Concurrently, as Tauri runs async commands: a send that spawns a
         // child must not hold a permission reply behind it.
+        // Answered off the connection, which is whose word it is.
+        if let Some(id) = terminal_watch(&call) {
+            let mut watching = watching.lock().unwrap_or_else(|e| e.into_inner());
+            match call.cmd.as_str() {
+                // Before the open runs, so no chunk after its snapshot is
+                // missed, and counted from where it stands: the snapshot
+                // carries everything before.
+                "terminal_open" => {
+                    watching.insert(id.clone(), Watch { parsed: crate::terminal::end_of(&id), gapped: false });
+                }
+                "terminal_ack" => {
+                    if let (Some(watch), Some(end)) = (watching.get_mut(&id), call.args["end"].as_u64()) {
+                        watch.parsed = watch.parsed.max(end);
+                    }
+                    let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
+                    continue;
+                }
+                // A tab hidden a while: its client stops drawing it, so this
+                // connection stops sending it, and the shell runs on.
+                "terminal_unwatch" => {
+                    watching.remove(&id);
+                    let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
+                    continue;
+                }
+                _ => {
+                    watching.remove(&id);
+                }
+            }
+        }
+        if call.cmd == "set_viewing" {
+            crate::analytics::client_used(client, &call.cmd, &call.args);
+            let answer = viewing(connection, call.args);
+            let _ = replies.send(reply(&call.id, answer));
+            continue;
+        }
+        if call.cmd == "set_present" {
+            let answer = presence(connection, call.args);
+            let _ = replies.send(reply(&call.id, answer));
+            continue;
+        }
+        if call.cmd == "viewed_elsewhere" {
+            let replies = replies.clone();
+            tokio::spawn(async move {
+                let answer = viewed_elsewhere(connection, call.args).await;
+                let _ = replies.send(reply(&call.id, answer));
+            });
+            continue;
+        }
         let (sink, replies) = (sink.clone(), replies.clone());
-        tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, async move {
+        let key = CANCELLABLE.contains(&call.cmd.as_str()).then(|| call.id.to_string());
+        let tracked = key.clone().map(|key| (key, running.clone()));
+        // Held across the spawn, so the task's own untracking cannot run
+        // before it is tracked and leave a handle behind.
+        let mut tracking = key.is_some().then(|| running.lock().unwrap_or_else(|e| e.into_inner()));
+        let held = InFlight::new();
+        let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, crate::analytics::CLIENT.scope(client, async move {
+            let _held = held;
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
-                "island_links" => island_links(island).await,
+                "island_links" => island_links(island).await.into_reply(),
                 _ => dispatch(&call.cmd, args, sink).await,
             };
-            let reply = match answer {
-                Ok(ok) => {
-                    if island {
-                        island_used(&call.cmd);
-                    }
-                    json!({ "id": call.id, "ok": ok })
-                }
-                Err(err) => json!({ "id": call.id, "err": err }),
-            };
-            let _ = replies.send(reply.to_string());
-        }));
+            if island && answer.is_ok() {
+                island_used(&call.cmd);
+            }
+            if answer.is_ok() {
+                crate::analytics::client_used(client, &call.cmd, &Value::Null);
+            }
+            // Untracked before the reply is queued, so a cancel landing now
+            // finds nothing to abort rather than a reply half sent.
+            if let Some((key, running)) = tracked {
+                running.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            }
+            let _ = replies.send(reply(&call.id, answer));
+        })));
+        if let (Some(key), Some(tracking)) = (key, tracking.as_mut()) {
+            tracking.insert(key, task.abort_handle());
+        }
+        drop(tracking);
+    }
+    for (_, task) in running.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        task.abort();
     }
 
+    crate::push::connection_closed(connection);
     // Dropping its waiters answers every call still out on it.
-    let mut host = host();
-    let left = host.as_ref().is_some_and(|h| h.connection == connection);
-    if left {
-        *host = None;
-    }
-    drop(host);
-    if left {
+    let left = host_list().leave(connection);
+    if left != Left::Unseen {
         // The island follows the app's links, so it drops them with the app.
         let _ = sink.emit("host_changed", Value::Null);
+    }
+    match left {
+        Left::Unseen => {}
+        // Edits made while the one leaving answered went to it, not this one.
+        Left::HandedOn => drop(tokio::spawn(host_call("reload_servers", Value::Null))),
         // Only the app reads boat timers, so its warnings go with it rather than
         // counting down on the island past a stop nobody is watching for.
         #[cfg(feature = "desktop")]
-        let _ = sink.emit("boat_alerts", json!({ "alerts": [] }));
+        Left::NoHost => {
+            let _ = sink.emit("boat_alerts", json!({ "alerts": [] }));
+        }
+        #[cfg(not(feature = "desktop"))]
+        Left::NoHost => {}
     }
     drop(replies);
     writer.abort();
     failed.map_or(Ok(()), |e| Err(e.into()))
+}
+
+/// `set_viewing {sessions}`: the chats this client's reader is looking at,
+/// which hold back the phone's alerts for them (#1654). Any client may say it;
+/// a relayed one reaches the machine on a connection of its own.
+fn viewing(connection: u64, args: Value) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        sessions: Vec<String>,
+    }
+    let Args { sessions } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_viewing: {e}")))?;
+    crate::push::set_viewing(connection, sessions);
+    Ok(Json::from(Value::Null))
+}
+
+/// `set_present {present}`: whether this client's reader used their computer
+/// in the last two minutes, which holds every phone alert while it does. The
+/// desktop app says it; a phone never does.
+fn presence(connection: u64, args: Value) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        present: bool,
+    }
+    let Args { present } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_present: {e}")))?;
+    crate::push::set_present(connection, present);
+    Ok(Json::from(Value::Null))
+}
+
+/// `viewed_elsewhere {sessionId}`: whether a reader on some other client is
+/// looking at that chat now, so this one holds its own banner and sound.
+/// Answered off the connection so the asker's own `set_viewing` never counts.
+async fn viewed_elsewhere(connection: u64, args: Value) -> Answer {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        session_id: String,
+    }
+    let Args { session_id } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to viewed_elsewhere: {e}")))?;
+    Ok(Json::from(Value::Bool(crate::push::viewed_elsewhere(&session_id, connection).await)))
 }
 
 /// The app's links to other machines, tokens included, for the island alone.
@@ -1625,31 +2354,88 @@ fn answered(connection: u64, frame: Value) {
         None => Ok(frame.get("ok").cloned().unwrap_or(Value::Null)),
     };
     let waiter = frame["reply"].as_u64().and_then(|call| {
-        host().as_mut().filter(|h| h.connection == connection).and_then(|h| h.waiting.remove(&call))
+        host_list().0.iter_mut().find(|h| h.connection == connection).and_then(|h| h.waiting.remove(&call))
     });
     if let Some(waiter) = waiter {
         let _ = waiter.send(reply);
     }
 }
 
+/// JSON text, serialized straight off a command's typed result. Going through
+/// a `Value` tree first was most of a transcript read's CPU and its peak memory.
+#[derive(Debug, PartialEq)]
+struct Json(String);
+
+impl Json {
+    fn of<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<Self> {
+        serde_json::to_string(value).map(Self)
+    }
+
+    /// A JSON string holding `text`, how every refusal here is worded.
+    fn text(text: impl std::fmt::Display) -> Self {
+        Self::from(Value::String(text.to_string()))
+    }
+}
+
+impl From<Value> for Json {
+    fn from(value: Value) -> Self {
+        Self(serde_json::to_string(&value).unwrap_or_else(|_| "null".into()))
+    }
+}
+
 /// A command's answer as the wire carries it: the value, or the error as
 /// Tauri would have serialized it for a rejected `invoke`.
+type Answer = Result<Json, Json>;
+
 trait IntoReply {
-    fn into_reply(self) -> Result<Value, Value>;
+    fn into_reply(self) -> Answer;
 }
 
 impl<T: Serialize, E: Serialize> IntoReply for Result<T, E> {
-    fn into_reply(self) -> Result<Value, Value> {
+    fn into_reply(self) -> Answer {
         match self {
-            Ok(value) => serde_json::to_value(value).map_err(|e| json!(e.to_string())),
-            Err(err) => Err(serde_json::to_value(err).unwrap_or_else(|e| json!(e.to_string()))),
+            Ok(value) => Json::of(&value).map_err(Json::text),
+            Err(err) => Err(Json::of(&err).unwrap_or_else(Json::text)),
         }
     }
+}
+
+/// The reply frame. Its keys stay in the order `json!` sorted them, so the
+/// envelope reads byte for byte as it did; the answer is copied once, not reparsed.
+fn reply(id: &Value, answer: Answer) -> String {
+    let id = Json::from(id.clone()).0;
+    let (body, ok) = match answer {
+        Ok(Json(body)) => (body, true),
+        Err(Json(body)) => (body, false),
+    };
+    let mut frame = String::with_capacity(body.len() + id.len() + 16);
+    if ok {
+        frame.push_str("{\"id\":");
+        frame.push_str(&id);
+        frame.push_str(",\"ok\":");
+        frame.push_str(&body);
+    } else {
+        frame.push_str("{\"err\":");
+        frame.push_str(&body);
+        frame.push_str(",\"id\":");
+        frame.push_str(&id);
+    }
+    frame.push('}');
+    frame
 }
 
 /// For a command that cannot fail.
 fn ok<T>(value: T) -> Result<T, ()> {
     Ok(value)
+}
+
+/// Builds an arm's future in a frame of its own and hands it back on the heap
+/// (#1880). An unoptimized build gives every arm's temporaries their own stack
+/// slot, so built inline the table's ~300 arms made `dispatch` a 1.2 MB frame,
+/// and a forwarded create on top of it overflowed the 2 MiB worker stack.
+#[inline(never)]
+fn boxed<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(make())
 }
 
 /// One arm per command: its name, its arguments as `invoke` names them, the
@@ -1666,65 +2452,70 @@ macro_rules! table {
                 let args = if $args.is_null() { json!({}) } else { $args };
                 #[allow(unused_variables)]
                 let Args { $($arg),* } = serde_json::from_value(args)
-                    .map_err(|e| json!(format!("invalid arguments to {}: {e}", $cmd)))?;
-                IntoReply::into_reply($call)
+                    .map_err(|e| Json::text(format!("invalid arguments to {}: {e}", $cmd)))?;
+                IntoReply::into_reply(boxed(move || async move { $call }).await)
             })*
             // How a desktop-only command looks from here.
-            _ => Err(json!(format!("unknown command {}", $cmd))),
+            _ => Err(Json::text(format!("unknown command {}", $cmd))),
         }
     };
 }
 
-/// What the Mac's server answers beyond the core: Remote access, which moved
-/// into it from the app, and the restart an update asks for.
-#[cfg(feature = "desktop")]
-async fn dispatch_mac(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
+/// Remote access, on every server: the Mac's, where it moved from the app,
+/// and a `dray-serve`'s, which Settings turns on from another machine as
+/// `dray server tunnel on` does on its own.
+async fn dispatch_remote_access(cmd: &str, args: Value, sink: Sink) -> Answer {
     table! { cmd, args;
         get_remote_access() => ok(crate::remote_access::get_remote_access());
-        set_remote_access(on: bool) => crate::remote_access::set_remote_access(sink, on).await;
+        set_remote_access(on: bool, tailscale: Option<bool>) => crate::remote_access::set_remote_access(sink, on, tailscale).await;
+        remote_access_fix() => crate::remote_access::remote_access_fix().await;
         remote_access_token() => crate::remote_access::remote_access_token().await;
         remote_access_qr() => crate::remote_access::remote_access_qr().await;
+    }
+}
+
+/// What the Mac's server answers beyond the core: the restart an update asks for.
+#[cfg(feature = "desktop")]
+async fn dispatch_mac(cmd: &str, args: Value, _sink: Sink) -> Answer {
+    table! { cmd, args;
         restart_when_idle() => ok(restart_when_idle().await);
-        transcribe_upload(path: String) => crate::transcription::transcribe_upload(path).await;
     }
 }
 
 /// Every core command the desktop exposes, minus the ones that act on the
 /// server's own desktop: opening apps and terminals, and the pasteboard.
 /// Mac-only modules are not compiled here.
-async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
+async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
     if !dray_proto::REMOTE_MCP && cmd.starts_with("mcp_") {
-        return Err(json!(format!("unknown command {cmd}")));
+        return Err(Json::text(format!("unknown command {cmd}")));
     }
-    #[cfg(feature = "desktop")]
     if matches!(
         cmd,
-        "get_remote_access"
-            | "set_remote_access"
-            | "remote_access_token"
-            | "remote_access_qr"
-            | "restart_when_idle"
-            | "transcribe_upload"
+        "get_remote_access" | "set_remote_access" | "remote_access_token" | "remote_access_qr" | "remote_access_fix"
     ) {
+        return dispatch_remote_access(cmd, args, sink).await;
+    }
+    #[cfg(feature = "desktop")]
+    if cmd == "restart_when_idle" {
         return dispatch_mac(cmd, args, sink).await;
     }
     // The recorder and model live in the app, so a client with no microphone
     // of its own — the Island — dictates through the app's.
     #[cfg(feature = "desktop")]
     if crate::transcription::HOSTED.contains(&cmd) {
-        return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Open Dray to dictate.")));
+        return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Open Dray to dictate."))).into_reply();
     }
     // The Island's title opens its session in the app's window, which only the
     // app can raise, and the island opens on the session that window shows.
     #[cfg(feature = "desktop")]
     if matches!(cmd, "show_session" | "selected_session" | "extend_boat") {
-        return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Dray's window is closed.")));
+        return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Dray's window is closed."))).into_reply();
     }
     // The app's word to the island, which only this server reaches.
     #[cfg(feature = "desktop")]
     if cmd == "boat_alerts" {
         let _ = sink.emit("boat_alerts", &args);
-        return Ok(Value::Null);
+        return Ok(Json::from(Value::Null));
     }
     // A `dray-serve` updates itself; the Mac's server follows the app instead.
     #[cfg(not(feature = "desktop"))]
@@ -1740,67 +2531,195 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
         // not yet listening when it connected — `dray-serve` included, which
         // an app installed after it meets as This Mac.
         live_state() => ok(HUB.live.lock().unwrap_or_else(|e| e.into_inner()).payload());
+        // Whether anything runs on this machine and since when, which Dray
+        // Cloud pauses an idle one by (#1800); clients say when their reader types.
+        machine_idle() => ok(crate::idle::report().await);
+        note_typing(session_id: String) => ok(crate::idle::note_typing(session_id));
+        note_woken(brief: Option<bool>) => ok(crate::idle::note_woken(brief.unwrap_or(false)));
+        // Transcription, on whatever this server holds: a phone's or a
+        // desktop's upload, and the models Settings manages here (#1731).
+        transcribe_upload(path: String, via: Option<String>) => crate::transcription::transcribe_upload(path, via).await;
+        transcription_status() => crate::transcription::transcription_status().await;
+        download_transcription_model(model_id: String) => crate::transcription::download_transcription_model(sink, model_id).await;
+        cancel_transcription_download(model_id: String) => crate::transcription::cancel_transcription_download(model_id).await;
+        delete_transcription_model(model_id: String) => crate::transcription::delete_transcription_model(model_id).await;
+        select_transcription_model(model_id: Option<String>) => crate::transcription::select_transcription_model(model_id).await;
         // Sessions.
         send_msg(
             session_id: String, prompt: String, attachment_paths: Vec<String>,
             harness: Harness, model: ModelId, effort: Option<Effort>,
             permission_mode: ApprovalPolicy, fast: bool, cwd: String,
             branch: Option<String>, use_worktree: bool, worktree_name: Option<String>,
-            base_ref: Option<String>, is_new_session: bool,
+            base_ref: Option<String>, is_new_session: bool, issue_ids: Option<Vec<String>>,
+            device: Option<crate::session::Device>, sent_at: Option<String>,
+            reply_to: Option<crate::events::ReplyRef>,
         ) => crate::send_msg(
             &session_id, &prompt, attachment_paths, harness, model, effort,
             permission_mode, fast, &cwd, branch.as_deref(), use_worktree,
-            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, sink,
+            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, reply_to, sink,
+        ).await;
+        // Open questions (#1937): every session's on this server, and the
+        // reader putting one away for good.
+        // Terminals (#1988): the shell runs here, every client draws it.
+        terminal_open(session_id: String, home: bool, n: Option<u32>, rows: u16, cols: u16) => crate::terminal::terminal_open(session_id, home, n.unwrap_or(1), rows, cols, sink).await;
+        terminal_write(session_id: String, home: bool, n: Option<u32>, data: String) => crate::terminal::terminal_write(session_id, home, n.unwrap_or(1), data).await;
+        terminal_resize(session_id: String, home: bool, n: Option<u32>, rows: u16, cols: u16) => crate::terminal::terminal_resize(session_id, home, n.unwrap_or(1), rows, cols).await;
+        terminal_close(session_id: String, home: bool, n: Option<u32>) => crate::terminal::terminal_close(session_id, home, n.unwrap_or(1), sink).await;
+        open_questions() => ok(crate::questions::all());
+        dismiss_question(session_id: String, id: String) => crate::questions::dismiss_question(session_id, id, sink).await;
+        prewarm_session(
+            harness: Harness, model: ModelId, effort: Option<Effort>,
+            permission_mode: ApprovalPolicy, fast: bool, cwd: String, worktree: Option<bool>,
+        ) => crate::prewarm_session(harness, model, effort, permission_mode, fast, cwd, worktree).await;
+        drop_prewarm(cwd: String) => ok(crate::drop_prewarm(cwd).await);
+        start_pr_session(
+            session_id: String, prompt: String, harness: Harness, model: ModelId,
+            effort: Option<Effort>, permission_mode: ApprovalPolicy, fast: bool, cwd: String,
+            pr_head: crate::git::PrHead, pr_number: u64, bot: Option<String>,
+        ) => crate::start_pr_session(
+            session_id, prompt, harness, model, effort, permission_mode, fast, cwd,
+            pr_head, pr_number, bot, sink,
         ).await;
         // The reader's own stop, settle and delete are noted for the task's bot
         // here, on the client wire: `dray` is how the bot does each itself.
         interrupt_session(session_id: String) => crate::bots::reader_did(
-            &session_id, Some(crate::bots::Act::Stopped), crate::interrupt_session(&session_id, sink),
+            &session_id, Some(crate::bots::Act::Stopped), &sink.clone(), crate::interrupt_session(&session_id, sink),
         ).await;
         stop_task(session_id: String, task_id: String) => crate::stop_task(&session_id, &task_id).await;
+        switch_agent(
+            session_id: String, harness: Harness, model: ModelId, effort: Option<Effort>,
+            permission_mode: ApprovalPolicy, fast: bool,
+        ) => crate::switch_agent(&session_id, harness, model, effort, permission_mode, fast, sink).await;
         cancel_queued(session_id: String) => crate::cancel_queued(&session_id, sink).await;
         respond_permission(session_id: String, request_id: String, option_id: String) =>
             crate::respond_permission(&session_id, &request_id, &option_id, sink).await;
         answer_questions(session_id: String, request_id: String, answers: HashMap<String, String>) =>
             crate::answer_questions(&session_id, &request_id, answers, sink).await;
+        // A phone's alerts (#1299), through the relay.
+        push_register(handle: String, tag: String, off: Option<Vec<String>>) => crate::push::push_register(handle, tag, off).await;
+        push_unregister(handle: String) => crate::push::push_unregister(handle).await;
+        react_to_message(session_id: String, message_id: String, emoji: String) =>
+            crate::bots::react::react_to_message(session_id, message_id, emoji, sink).await;
+        // The value rides this call alone and goes straight into the vault
+        // or a grant. `passphrase` sets the vault's on its first save.
+        answer_secret_request(
+            session_id: String, request_id: String, value: Option<String>, keep: bool,
+            use_saved: Option<bool>, always: Option<bool>, from: Option<String>, passphrase: Option<String>,
+        ) => crate::secrets::answer_secret_request(session_id, request_id, value, keep, use_saved, always, from, passphrase, sink).await;
+        // A card asking for several names, answered whole.
+        answer_secret_requests(session_id: String, answers: Vec<crate::secrets::SecretReply>, passphrase: Option<String>) =>
+            crate::secrets::answer_secret_requests(session_id, answers, passphrase, sink).await;
+        set_secret_always(name: String, on: bool) => crate::secrets::set_secret_always(name, on, sink).await;
+        list_secrets() => crate::secrets::list_secrets().await;
+        save_secret(name: String, value: String, passphrase: Option<String>) =>
+            crate::secrets::save_secret(name, value, passphrase, sink).await;
+        delete_secret(name: String) => crate::secrets::delete_secret(name, sink).await;
+        vault_status() => crate::vault::vault_status().await;
+        unlock_vault(passphrase: String) => crate::secrets::unlock_vault(passphrase, sink).await;
+        lock_vault() => crate::secrets::lock_vault(sink).await;
+        change_vault_passphrase(old: String, new: String) => crate::secrets::change_vault_passphrase(old, new, sink).await;
+        reset_vault() => crate::secrets::reset_vault(sink).await;
+        // Use from another machine: the asking machine mints a key for its
+        // card, the keeping machine seals the value to it, and the app
+        // carries the sealed value back through `answer_secret_requests`.
+        secret_delivery_key(session_id: String, request_id: String) =>
+            crate::secrets::secret_delivery_key(session_id, request_id).await;
+        seal_secret_for(name: String, public_key: String, asked: Option<String>) =>
+            crate::secrets::seal_secret_for(name, public_key, asked).await;
+        approve_issue(session_id: String, card_id: String, number: u64) =>
+            crate::issues::card::approve_issue(session_id, card_id, number, sink).await;
+        send_issue_to_bot(bot_id: String, issue: crate::issues::IssueRef, note: Option<String>) =>
+            crate::issues::card::send_issue_to_bot(bot_id, issue, note, sink).await;
         mark_session_read(session_id: String, read: bool) => crate::mark_session_read(&session_id, read, sink).await;
         set_session_flags(session_id: String, archived: Option<bool>, pinned: Option<bool>, hidden: Option<bool>, aside: Option<bool>) =>
             crate::bots::reader_did(
                 &session_id,
                 (archived == Some(true)).then_some(crate::bots::Act::Settled),
+                &sink.clone(),
                 crate::set_session_flags(&session_id, archived, pinned, hidden, aside, sink),
             ).await;
+        // Set aside on a row whose own server is down (#1050).
+        held_session_flags() => ok(crate::held_flags::shown().await);
+        // `bot`: the server the task's bot is on, which is shown the flag too (#1932).
+        // `via`: how to reach a machine the app follows through another server.
+        hold_session_flags(machine: String, session_id: String, aside: bool, pinned: Option<bool>, bot: Option<String>, via: Option<crate::held_flags::Via>) =>
+            crate::held_flags::hold_and_announce(machine, session_id, aside, pinned, bot, via, sink).await;
+        // A bot task's PR merged from here while its server is down (#1178).
+        hold_session_settle(machine: String, session_id: String, remove_worktree: bool, bot: Option<String>, via: Option<crate::held_flags::Via>) =>
+            crate::held_flags::hold_settle_and_announce(machine, session_id, remove_worktree, bot, via, sink).await;
+        mirror_held_flags(source: String, held: Vec<crate::held_flags::Held>) =>
+            crate::held_flags::take_mirror_and_announce(source, held, sink).await;
+        unhold_session_flags(session_id: String) => crate::held_flags::unhold_and_announce(session_id, sink).await;
+        release_held_flag(session_id: String, at: String) =>
+            crate::held_flags::release_and_announce(session_id, at, sink).await;
+        flush_held_flags(machine: String) => ok(crate::held_flags::flush_now(machine, sink).await);
         rename_session(session_id: String, title: String) => crate::rename_session(session_id, title, sink).await;
         delete_session(session_id: String) => crate::bots::reader_did(
-            &session_id, Some(crate::bots::Act::Deleted), crate::delete_session(&session_id),
+            &session_id, Some(crate::bots::Act::Deleted), &sink.clone(), crate::delete_session(&session_id, sink),
         ).await;
         fork_session(session_id: String, fork_id: String, worktree: bool) =>
-            crate::fork_session(&session_id, &fork_id, worktree).await;
+            crate::fork_session(&session_id, &fork_id, worktree, sink).await;
         session_index_item(session_id: String) => crate::session_index_item(&session_id).await;
+        // Dray Cloud keeps an idle task as one file and rebuilds it on a fresh
+        // machine (#1791).
+        archive_session(session_id: String, path: String) => crate::archive::archive_session(session_id, path).await;
+        restore_session(path: String, project_path: Option<String>) =>
+            crate::archive::restore_session(path, project_path, sink).await;
+        // Sessions from the reader's other agents (#2294).
+        import_scan(onto: Option<crate::import::Known>) => crate::import::import_scan(onto).await;
+        import_sessions(projects: Vec<String>) => crate::import::import_sessions(projects, sink).await;
+        import_known() => crate::import::import_known().await;
+        import_pack(projects: Vec<String>, onto: Option<crate::import::Known>) => crate::import::import_pack(projects, onto).await;
+        import_read(token: String, offset: u64) => crate::import::import_read(token, offset).await;
+        import_receive(token: String, offset: u64, data: String) => crate::import::import_receive(token, offset, data).await;
+        import_unpack(token: String) => crate::import::import_unpack(token, sink).await;
+        session_keeps_children(session_id: String) => crate::session_keeps_children(&session_id).await;
+        fx_subagent_events(session_id: String, agent: String) =>
+            crate::harness::fx::history::fx_subagent_events(session_id, agent).await;
         // `dray --machine` from an agent on the Mac that added this machine.
         orchestrate(
             line: String, origin: Option<String>, caller: Option<crate::orchestration::Caller>,
-            sender: Option<crate::events::MessageSender>,
+            sender: Option<crate::events::MessageSender>, ask: Option<String>,
         ) => ok(crate::orchestration::answer_forward(
-            crate::orchestration::Forward { line, origin, caller, sender }, sink,
+            crate::orchestration::Forward { line, origin, caller, sender, ask }, sink,
         ).await);
         // A bot's server collecting what its tasks here said (#958).
         parent_reports(children: Vec<String>, ack: Vec<String>, forget: Option<Vec<String>>) =>
             crate::remote_reports::take(children, ack, forget.unwrap_or_default()).await;
+        // A bot's server answering its task's ask for a secret: the value
+        // rides this call alone and becomes a one-time grant in memory.
+        secret_deliver(session_id: String, request_id: String, value: Option<String>) =>
+            crate::secrets::deliver(session_id, request_id, value, sink).await;
+        secret_deliver_many(session_id: String, answers: Vec<crate::secrets::Delivery>, passphrase: Option<String>) =>
+            crate::secrets::deliver_many(session_id, answers, passphrase, sink).await;
+        // An asking server collecting its questions' answers here (#1463).
+        bot_answers(asks: Vec<String>, ack: Vec<String>, undelivered: Vec<String>) =>
+            crate::remote_asks::take(asks, ack, undelivered, &sink).await;
+        // A machine of this org reading its bots' memory, never writing (#1967).
+        bot_memory(org: String, query: String, bots: Vec<String>, file: Option<String>, exclude: Option<String>) =>
+            crate::bots::recall::answer_far(org, query, bots, file, exclude, &sink).await;
+        bot_stalls() => ok(live_stalls());
         worktree_disposition(session_id: String) =>crate::worktree_disposition(&session_id).await;
         remove_session_worktree(session_id: String) => crate::remove_session_worktree(&session_id).await;
-        detach_session(session_id: String) => store::detach_session(&session_id).await;
+        detach_session(session_id: String) => crate::detach_session(&session_id, sink).await;
+        // `null` for a task on another machine, which announces its own row.
+        attach_session(session_id: String, bot: String) => crate::orchestration::attach_to_bot(&session_id, &bot, &sink).await.map(|a| match a { crate::orchestration::Attached::Here(item) => Some(item), crate::orchestration::Attached::There(_) => None }).map_err(crate::Fail::from);
         set_auto_continue(session_id: String, on: bool) => crate::auto_continue::set_auto_continue(session_id, on, sink).await;
         list_session_index_items(archived: bool) => store::list_session_index_items(archived).await;
         reachable_sessions() => ok(crate::machines::reachable_sessions().await);
         share_machines() => ok(crate::machines::sharing().await);
         set_share_machines(on: bool) => crate::machines::set_sharing(on).await;
-        get_session_by_id(session_id: String, turns: Option<u32>) => store::get_session_by_id(&session_id, turns).await;
-        get_session_page(session_id: String, before: u64, turns: u32) => store::get_session_page(&session_id, before, turns).await;
+        prompt_suggestions() => ok(crate::session::prompt_suggestions().await);
+        set_prompt_suggestions(on: bool) => crate::session::set_prompt_suggestions(on).await;
+        get_session_by_id(session_id: String, turns: Option<u32>, lite: Option<bool>, bot: Option<bool>) => store::get_session_by_id(&session_id, turns, lite, bot).await;
+        get_session_page(session_id: String, before: u64, turns: u32, bot: Option<bool>, lite: Option<bool>) => store::get_session_page(&session_id, before, turns, bot, lite).await;
+        get_session_calls(session_id: String, call_ids: Vec<String>) => store::get_session_calls(&session_id, call_ids).await;
+        list_subagents(session_id: String, also: Vec<String>, cursor: Option<store::SubagentCursor>, limit: u32, live: Option<Vec<String>>) => store::list_subagents(session_id, also, cursor, limit, live).await;
+        list_attachments(session_id: String, before: u64, limit: u32) => store::list_attachments(&session_id, before, limit).await;
         get_session_since(session_id: String, after: Vec<String>) => store::get_session_since(&session_id, after).await;
 
         // Agents and models.
-        agent_availability() => ok(crate::agent_availability().await);
+        agent_availability() => ok(crate::agent_availability(sink).await);
         list_models(harness: Option<Harness>) => ok(crate::list_models(sink, harness).await);
         refresh_models() => ok(crate::refresh_models().await);
         set_fx_provider(provider: String) => crate::set_fx_provider(provider).await;
@@ -1808,27 +2727,56 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
         agent_accounts(cwd: String) => ok(crate::accounts::agent_accounts(cwd).await);
         agent_auth_options(harness: Harness, provider: Option<String>) =>
             ok(crate::accounts::agent_auth_options(harness, provider).await);
+        agent_sign_in_choices(harness: Harness) => ok(crate::accounts::agent_sign_in_choices(harness).await);
         add_agent_account(harness: Harness, provider: Option<String>, auth: String, key: Option<String>) =>
             crate::accounts::add_agent_account(harness, provider, auth, key).await;
         sign_out_agent(harness: Harness, provider: Option<String>) =>
             crate::accounts::sign_out_agent(harness, provider).await;
         check_agent_updates() => ok(crate::agent_updates::check_agent_updates().await);
+        update_agents() => ok(crate::agent_upkeep::update_agents(sink).await);
+        set_auto_update_agents(on: bool) => crate::agent_upkeep::set_auto_update_agents(on).await;
         update_agent(harness: Harness) => crate::agent_updates::update_agent(harness).await;
+        install_agent(harness: Harness) => crate::agent_updates::install_agent(harness).await;
+        recheck_agent(harness: Harness) => ok(crate::agent_updates::recheck_agent(harness).await);
+        acp_registry() => crate::acp_registry().await;
+        acp_agent_add(id: String) => crate::acp_agent_add(sink, id).await;
+        acp_agent_add_custom(command: String) => crate::acp_agent_add_custom(sink, command).await;
+        acp_agent_remove(id: String) => crate::acp_agent_remove(sink, id).await;
+        acp_agents() => ok(crate::acp_agents().await);
+        acp_agent_sign_in(id: String, method: Option<String>, row: Option<String>, home: Option<bool>, n: Option<u32>) =>
+            crate::acp_agent_sign_in(sink, id, method, row, home.unwrap_or(false), n).await;
+        acp_agent_adopt(agent: crate::harness::acp_agent::AcpAgent) => crate::acp_agent_adopt(sink, agent).await;
 
         // Projects and settings.
         list_projects() => crate::projects::list_projects().await;
+        new_scratch_dir(hint: String) => crate::scratch::new_dir(&hint).await.map_err(crate::Fail::from);
         add_project(path: String) => crate::projects::add_project(&path).await;
         github_repos() => crate::projects::github_repos().await;
+        github_repo_access(slug: String) => ok(crate::projects::github_repo_access(slug).await);
+        work_suggestions(cwd: String) => ok(crate::git::work_suggestions(cwd).await);
         clone_github_repo(slug: String) => crate::projects::clone_github_repo(slug, sink).await;
         remove_project(path: String) => crate::projects::remove_project(&path).await;
         set_last_selected_project(path: String) => crate::projects::set_last_selected_project(&path).await;
         set_project_space(path: String, space: Option<String>) => crate::projects::set_project_space(&path, space).await;
+        set_project_runs_on(path: String, runs_on: Option<String>) => crate::projects::set_project_runs_on(&path, runs_on).await;
         move_project(path: String, delta: isize) => crate::projects::move_project(&path, delta).await;
         retag_space(from: String, to: Option<String>) => crate::projects::retag_space(&from, to).await;
         analytics_identity() => ok(crate::analytics::analytics_identity().await);
+        analytics_setting() => ok(crate::analytics::analytics_setting().await);
+        // A keyless server's errors, for the app to report as its own (#2240).
+        analytics_take_held() => ok(crate::analytics::take_held());
+        analytics_take_usage() => ok(crate::analytics::take_usage());
+        set_analytics_enabled(on: bool) => crate::analytics::set_analytics_enabled(on).await;
         track_feature(feature: String, target: Option<crate::BrowserTarget>) => ok(crate::track_feature(feature, target));
-        track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::track_render_error(code, frames));
+        track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::script_errors::track_render_error(code, frames));
+        track_script_error(kind: crate::script_errors::ScriptErrorKind, thrown: crate::script_errors::Thrown, frames: Vec<String>, command: Option<String>) =>
+            ok(crate::script_errors::track_script_error(kind, thrown, frames, command));
+        track_call_failed(command: String, class: crate::script_errors::CallFailure, remote: bool, method: Option<crate::script_errors::CloudMethod>, path: Option<String>) =>
+            ok(crate::script_errors::track_call_failed(command, class, remote, method, path));
         track_active_day() => ok(crate::analytics::track_active_day());
+        track_sign_in_gate(step: crate::analytics::GateStep, reason: crate::analytics::GateReason) => ok(crate::analytics::track_sign_in_gate(step, reason));
+        track_onboarding(step: crate::analytics::OnboardingStep, outcome: crate::analytics::OnboardingOutcome, detail: Option<crate::analytics::OnboardingDetail>) =>
+            ok(crate::analytics::track_onboarding(step, outcome, detail));
         // The panel opening, which nothing else reaches the server for; counted
         // by `island_used` off the connection, so the call itself does nothing.
         island_opened() => ok(());
@@ -1853,7 +2801,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
         list_local_servers(session_id: String) => crate::local_servers::list_local_servers(session_id).await;
         share_port(session_id: String, port: u16) => crate::share::share_port(session_id, port).await;
         stop_share(session_id: String, port: u16) => ok(crate::share::stop_share(session_id, port));
-        share_ready() => ok(crate::share::share_ready().await);
+        share_ready(session_id: Option<String>, port: Option<u16>) => ok(crate::share::share_ready(session_id, port).await);
         read_attachments(paths: Vec<String>) => ok(crate::attachments::read_attachments(paths).await);
         list_drafts() => crate::drafts::list_drafts().await;
         save_draft(draft: Value) => crate::drafts::save_draft(draft).await;
@@ -1868,16 +2816,33 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
         };
         delete_draft(id: String) => crate::drafts::delete_draft(id).await;
         list_bots() => crate::bots::list_bots().await;
+        greet_next(id: String, messages: Vec<String>) => ok(crate::bots::greet_next(id, messages, sink).await);
         create_bot(name: String, avatar: Option<crate::bots::BotAvatar>) => crate::bots::create_bot(name, avatar).await;
         bot_previews(session_ids: Vec<String>) => crate::bots::bot_previews(session_ids).await;
-        nudge_bot(session_id: String, problem: Option<String>, ready: Option<u32>) => crate::orchestration::nudge_bot(session_id, problem, ready, sink).await;
+        bot_task_reply(session_id: String, task_id: String) => crate::bots::bot_task_reply(session_id, task_id).await;
+        nudge_bot(session_id: String, problem: Option<String>, ready: Option<u32>, judged: Option<String>) => crate::orchestration::nudge_bot(session_id, problem, ready, judged, sink).await;
         auto_merge_card(session_id: String, task_id: String, number: u64, url: String, branch: String) =>
             crate::orchestration::auto_merge_card(session_id, task_id, number, url, branch, sink).await;
         start_bot(id: String, harness: crate::session::Harness, model: crate::models::ModelId, effort: Option<crate::models::Effort>, permission_mode: crate::events::ApprovalPolicy, fast: bool) =>
             crate::bots::start_bot(id, harness, model, effort, permission_mode, fast, sink).await;
         delete_bot(id: String) => crate::bots::delete_bot(id, sink).await;
+        // Edit bot's Runs on: packed here, carried by the app, made anew there.
+        export_bot(id: String) => crate::bots::transfer::export_bot(id).await;
+        drop_bot_export(path: String) => crate::bots::transfer::drop_bot_export(path).await;
+        import_bot(path: String) => crate::bots::transfer::import_bot(path, sink).await;
+        leave_bot(id: String, export: Option<String>) => crate::bots::transfer::leave_bot(id, export, sink).await;
+        edit_bot(id: String, name: String, avatar: crate::bots::BotAvatar, permission_mode: Option<crate::events::ApprovalPolicy>) => crate::bots::edit_bot(id, name, avatar, permission_mode, sink).await;
+        set_bot_order(places: std::collections::HashMap<String, i64>) => crate::bots::set_bot_order(places, sink).await;
+        set_bot_auto_merge(id: String, on: bool) => crate::bots::auto_merge::set_bot_auto_merge(id, on, sink).await;
         bot_learned_diff(session_id: String, commit: String, path: String) => crate::bots::bot_learned_diff(session_id, commit, path).await;
         bot_undo_learned(session_id: String, commit: String, path: String) => crate::bots::bot_undo_learned(session_id, commit, path, sink).await;
+        list_routines(bot_id: String) => crate::routines::list_routines(bot_id).await;
+        set_routine_paused(id: String, paused: bool) => crate::routines::set_routine_paused(id, paused, sink).await;
+        delete_routine(id: String) => crate::routines::delete_routine(id, sink).await;
+        update_routine(id: String, name: String, prompt: String) => crate::routines::update_routine(id, name, prompt, sink).await;
+        list_library(bot_id: String) => crate::library::list_library(bot_id).await;
+        remove_library_item(bot_id: String, id: String) => crate::library::remove_library_item(bot_id, id, sink).await;
+        set_library_pinned(bot_id: String, key: String, pinned: bool) => crate::library::set_library_pinned(bot_id, key, pinned, sink).await;
 
         // Assistants signed in to `/mcp`.
         mcp_pair(read_only: bool, replaces: Option<String>) => crate::mcp::pair(sink, read_only, replaces).await;
@@ -1886,7 +2851,66 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
         // This server's link to an org at drayhq.com.
         org_link_state() => ok(crate::org_link::state(&sink).await);
         org_link_start() => crate::org_link::start(sink).await;
+        org_link_cancel() => ok(crate::org_link::cancel(sink).await);
         org_unlink() => crate::org_link::unlink(sink).await;
+        // Who the app on this machine is signed in to drayhq.com as.
+        account_state() => ok(crate::dray_account::state(&sink).await);
+        account_sign_in_start(method: crate::dray_account::SignInMethod) => crate::dray_account::start(sink, method).await;
+        account_sign_in_cancel() => ok(crate::dray_account::cancel(sink).await);
+        account_reachable() => ok(crate::dray_account::reachable().await);
+        account_sign_out() => crate::dray_account::sign_out(sink).await;
+        // Settings › Cloud: the site's Dray Cloud API, and a project's setup read off its files.
+        cloud_api(method: String, path: String, body: Option<serde_json::Value>) => crate::dray_account::cloud_api(method, path, body).await;
+        detect_cloud_setup(path: String) => crate::cloud_setup::detect_cloud_setup(path).await;
+        detect_cloud_setup_github(repo: String) => crate::cloud_setup::detect_cloud_setup_github(repo).await;
+        // An agent's own sign-in, run on this server: its credential stays in
+        // the agent's store here and never reaches Dray.
+        agent_login_start(agent: String) => crate::agent_login::start(agent).await;
+        agent_login_finish(code: String) => crate::agent_login::finish(code).await;
+        agent_login_wait() => crate::agent_login::wait().await;
+        agent_login_cancel() => ok(crate::agent_login::cancel().await);
+        // Bring your own Boat (#1861): the reader's key, their project bases, their task machines.
+        boat_account(provider: Option<String>) => ok(crate::byo_boat::boat_account(provider).await);
+        sandbox_accounts() => ok(crate::byo_boat::sandbox_accounts().await);
+        sandbox_plugins() => ok(crate::byo_boat::sandbox_plugins().await);
+        plugin_listings(fresh: bool) => crate::byo_boat::plugin_listings(fresh).await;
+        plugin_add(source: String) => crate::byo_boat::plugin_add(source).await;
+        plugin_remove(id: String) => crate::byo_boat::plugin_remove(id).await;
+        boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
+        sandbox_add(key: String, provider: String) => crate::byo_boat::sandbox_add(key, provider).await;
+        boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;
+        boat_sign_ins(provider: Option<String>) => crate::byo_boat::boat_sign_ins(provider).await;
+        boat_sign_in(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in(agent, provider).await;
+        boat_sign_in_code(code: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_code(code, provider).await;
+        boat_sign_in_state(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_state(agent, provider).await;
+        boat_sign_in_cancel(provider: Option<String>) => crate::byo_boat::boat_sign_in_cancel(provider).await;
+        boat_home_connect(provider: Option<String>) => crate::byo_boat::boat_home_connect(provider).await;
+        boat_home_disconnect(provider: Option<String>) => crate::byo_boat::boat_home_disconnect(provider).await;
+        boat_home_acp_begin(agent: String, provider: Option<String>) => crate::byo_boat::boat_home_acp_begin(agent, provider).await;
+        boat_home_acp_finish(agent: String, provider: Option<String>) => crate::byo_boat::boat_home_acp_finish(agent, provider).await;
+        boat_sign_in_start(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_start(agent, provider).await;
+        boat_sign_in_key(agent: String, auth: String, key_provider: Option<String>, key: String, provider: Option<String>) =>
+            crate::byo_boat::boat_sign_in_key(agent, auth, key_provider, key, provider).await;
+        boat_sign_in_progress(provider: Option<String>) => crate::byo_boat::boat_sign_in_progress(provider).await;
+        boat_github_repos(provider: Option<String>) => crate::byo_boat::boat_github_repos(provider).await;
+        boat_bases(provider: Option<String>) => crate::byo_boat::boat_bases(provider).await;
+        boat_base_save_setup(repo: String, setup: crate::byo_boat::SetupSave, provider: Option<String>) => crate::byo_boat::boat_base_save_setup(repo, setup, provider).await;
+        boat_base_reveal(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_reveal(repo, provider).await;
+        boat_base_build(repo: String, current: bool, provider: Option<String>) => crate::byo_boat::boat_base_build(repo, current, provider).await;
+        boat_base_cancel(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_cancel(repo, provider).await;
+        boat_base_log(repo: String, step: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_log(repo, step, provider).await;
+        boat_base_delete(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_delete(repo, provider).await;
+        boat_base_update_dray(repo: String, channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_update_dray(repo, channel, at_least, provider).await;
+        boat_base_update_agents(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_update_agents(repo, provider).await;
+        boat_home_update_agents(provider: Option<String>) => crate::byo_boat::boat_home_update_agents(provider).await;
+        boat_base_set_auto(repo: String, auto: Option<crate::byo_boat::AutoRebuild>, provider: Option<String>) => crate::byo_boat::boat_base_set_auto(repo, auto, provider).await;
+        boat_home(provider: Option<String>) => crate::byo_boat::boat_home(provider).await;
+        boat_home_update_dray(channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_home_update_dray(channel, at_least, provider).await;
+        boat_start_machine(repo: String, size: Option<String>, provider: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size, provider)).await;
+        boat_sizes(provider: Option<String>) => crate::byo_boat::boat_sizes(provider).await;
+        boat_set_size(size: String, provider: Option<String>) => crate::byo_boat::boat_set_size(size, provider).await;
+        boat_wake(id: String) => crate::byo_boat::boat_wake(id).await;
+        boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
         watch_docs(scope: String, paths: Vec<String>) => {
@@ -1900,12 +2924,21 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
 
         // GitHub and issues.
         prs_for_branch(cwd: String, branch: String) => github::prs_for_branch(cwd, branch).await;
-        pr_marks(cwd: String) => github::pr_marks(cwd).await;
-        merge_pr(cwd: String, number: u64, method: MergeMethod) => github::merge_pr(cwd, number, method).await;
+        pr_marks(cwd: String, listing: Option<bool>) => github::pr_marks(cwd, listing).await;
+        pr_detail(cwd: String, number: u64) => github::pr_detail(cwd, number).await;
+        pr_search(owner: Option<String>, org: Option<bool>, filter: Option<github::PrSearchFilter>) =>
+            github::pr_search(owner, org, filter).await;
+        repo_checkouts(paths: Vec<String>, repos: Vec<String>) => crate::git::repo_checkouts(paths, repos).await;
+        merge_pr(cwd: String, number: u64, method: MergeMethod, settle: Option<String>) =>
+            github::merge_pr(cwd, number, method, settle, sink).await;
         delete_branch(cwd: String, number: u64) => github::delete_branch(cwd, number).await;
         reopen_pr(cwd: String, number: u64) => github::reopen_pr(cwd, number).await;
         mark_pr_ready(cwd: String, number: u64) => github::mark_pr_ready(cwd, number).await;
         recheck_gh() => ok(github::recheck_gh().await);
+        recheck_glab() => ok(github::recheck_glab().await);
+        install_gh() => github::install_gh().await;
+        ensure_git() => crate::tool_install::ensure_git().await;
+        merge_access(cwd: String) => ok(github::merge_access(cwd).await);
         get_integrations() => ok(issues::get_integrations().await);
         github_repo(cwd: String) => ok(issues::github_repo(cwd).await);
         connect_linear(key: String) => issues::connect_linear(key).await;
@@ -1922,6 +2955,31 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Result<Value, Value> {
 
 #[cfg(test)]
 mod tests {
+    fn host(connection: u64) -> super::Host {
+        let (frames, _) = tokio::sync::mpsc::unbounded_channel();
+        super::Host { connection, browser: false, frames, waiting: Default::default() }
+    }
+
+    /// #1629: an older host connection closing last must hand host back to the
+    /// app still connected, never leave no host behind it.
+    #[test]
+    fn a_host_leaving_hands_on_to_the_one_still_open() {
+        use super::{Hosts, Left};
+        let mut hosts = Hosts::default();
+        hosts.offer(host(1));
+        hosts.offer(host(2));
+        assert_eq!(hosts.current().map(|h| h.connection), Some(2), "the newest answers");
+        assert_eq!(hosts.leave(2), Left::HandedOn);
+        assert_eq!(hosts.current().map(|h| h.connection), Some(1));
+
+        hosts.offer(host(3));
+        assert_eq!(hosts.leave(1), Left::Unseen, "an older one leaving changes nothing seen");
+        assert_eq!(hosts.current().map(|h| h.connection), Some(3));
+        assert_eq!(hosts.leave(9), Left::Unseen, "a connection that never hosted");
+        assert_eq!(hosts.leave(3), Left::NoHost);
+        assert!(hosts.current().is_none());
+    }
+
     #[test]
     fn a_range_is_read_as_http_writes_it() {
         use super::{byte_span, ByteSpan::*};
@@ -1946,6 +3004,13 @@ mod tests {
         assert!(!relayed("GET /file?path=%2Fvia%3Dx HTTP/1.1"), "a path holding via= is not a via");
         assert!(!relayed("GET /file?path=%2Fa HTTP/1.1"));
         assert!(!relayed("GET /?via=69b4 HTTP/1.1"), "the socket's upgrade carries via in its hello");
+    }
+
+    /// The phone hashes the token it holds the same way (`serverId` in its
+    /// Store.swift, whose test pins this value too), or the copies never match.
+    #[test]
+    fn server_id_is_the_phones_hash_of_the_token() {
+        assert_eq!(super::server_id("test-token"), "4b3f3d0f73afd9cc");
     }
 
     use super::*;
@@ -2136,6 +3201,31 @@ mod tests {
         assert!(live.queued.is_empty());
     }
 
+    #[test]
+    fn live_state_holds_serving_until_the_task_set_moves() {
+        let mut live = Live::default();
+        live.note("session_serving", &json!({ "sessionId": "s", "ports": [1420] }));
+        assert_eq!(live.payload()["serving"][0]["ports"][0], 1420);
+        live.note("session_serving", &json!({ "sessionId": "s", "ports": [] }));
+        assert!(live.serving.is_empty());
+        live.note("session_serving", &json!({ "sessionId": "s", "ports": [1420] }));
+        let tasks = json!({ "sessionId": "s", "payload": { "type": "background_tasks_changed", "tasks": [{}] } });
+        live.note("agent_event", &tasks);
+        assert!(live.serving.is_empty(), "a moved set voids the verdict");
+    }
+
+    #[test]
+    fn live_state_holds_a_suggestion_until_the_next_turn() {
+        let mut live = Live::default();
+        live.note("prompt_suggestion", &json!({ "sessionId": "s", "text": "run the tests" }));
+        live.note("prompt_suggestion", &json!({ "sessionId": "t", "text": "commit this" }));
+        assert_eq!(live.payload()["suggestions"].as_array().unwrap().len(), 2);
+        live.note("session_status", &json!({ "sessionId": "s", "status": "in_progress" }));
+        assert_eq!(live.payload()["suggestions"][0]["sessionId"], "t");
+        live.note("prompt_suggestions_changed", &json!(false));
+        assert!(live.suggestions.is_empty(), "off drops every one");
+    }
+
     #[tokio::test]
     async fn files_are_served_from_the_two_directories_alone() {
         let home = std::env::temp_dir().join(format!("dray-serve-test-{}", uuid::Uuid::new_v4()));
@@ -2155,6 +3245,45 @@ mod tests {
         assert!(serve(PathBuf::from("/etc/passwd")).await.is_none());
         assert_eq!(content_type(&inside), "image/png");
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// A player's ranges share one connection until it asks for the close.
+    #[tokio::test]
+    async fn ranges_share_one_connection() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let dir = store::get_home_app_dir().await.unwrap().join(format!("attachments/{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        std::fs::write(&path, (0..100u8).collect::<Vec<_>>()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            while let Ok(Some(kept)) = file(stream, "tok").await {
+                stream = kept;
+            }
+        });
+
+        let mut conn = BufReader::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+        let target = format!("/file?token=tok&path={}", form_urlencoded::byte_serialize(path.to_str().unwrap().as_bytes()).collect::<String>());
+        for (range, close, want) in [("0-9", false, 0..10u8), ("50-54", false, 50..55), ("90-", true, 90..100)] {
+            let close = if close { "Connection: close\r\n" } else { "" };
+            let ask = format!("GET {target} HTTP/1.1\r\nHost: x\r\nRange: bytes={range}\r\n{close}\r\n");
+            conn.get_mut().write_all(ask.as_bytes()).await.unwrap();
+            let (mut head, mut line) = (String::new(), String::new());
+            while conn.read_line(&mut line).await.unwrap() > 2 {
+                head.push_str(&line);
+                line.clear();
+            }
+            assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+            assert_eq!(head.contains("Connection: close"), !close.is_empty(), "{head}");
+            let mut body = vec![0; want.len()];
+            conn.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, want.collect::<Vec<_>>());
+        }
+        assert_eq!(conn.read(&mut [0; 1]).await.unwrap(), 0, "closed once asked");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A streamed body larger than one read lands whole under its own name, as
@@ -2191,12 +3320,17 @@ mod tests {
         let landed = post("tok", "data.csv").await.text().await.unwrap();
         let uploads = store::get_home_app_dir().await.unwrap().join("attachments/uploads");
         assert!(Path::new(&landed).starts_with(&uploads), "{landed}");
-        assert!(landed.ends_with("/data.csv"));
+        assert!(Path::new(&landed).ends_with("data.csv"), "{landed}");
         assert_eq!(std::fs::read(&landed).unwrap(), body);
         std::fs::remove_dir_all(Path::new(&landed).parent().unwrap()).ok();
 
-        assert_eq!(post("nope", "data.csv").await.status(), 401);
-        assert_eq!(post("tok", "..").await.status(), 400);
+        // Refused before the body is read, and Windows resets a socket closed
+        // with unread data, so the client there reads a reset, not the status.
+        #[cfg(unix)]
+        {
+            assert_eq!(post("nope", "data.csv").await.status(), 401);
+            assert_eq!(post("tok", "..").await.status(), 400);
+        }
     }
 
     #[test]
@@ -2249,8 +3383,64 @@ mod tests {
     async fn unknown_and_malformed_commands_answer_err() {
         let sink = Sink::new(|_, _| {});
         let err = dispatch("browser_open", Value::Null, sink.clone()).await.unwrap_err();
-        assert_eq!(err, json!("unknown command browser_open"));
+        assert_eq!(err, Json::from(json!("unknown command browser_open")));
         let err = dispatch("stop_task", json!({ "sessionId": 1 }), sink).await.unwrap_err();
+        let err: Value = serde_json::from_str(&err.0).unwrap();
         assert!(err.as_str().unwrap().starts_with("invalid arguments to stop_task"));
+    }
+
+    /// `dispatch` sits under every call, a forwarded create's deep stack
+    /// included (#1880), so its own frame must stay small in a debug build.
+    /// Before the arms were boxed it was 1.2 MB and this overflowed.
+    #[test]
+    fn dispatch_runs_on_a_small_stack() {
+        let answered = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+                runtime.block_on(dispatch("stop_task", json!({ "sessionId": 1 }), Sink::new(|_, _| {})))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(answered.is_err());
+    }
+
+    /// Replies are serialized off the typed result; the JSON must read the same
+    /// as the `Value` tree it replaced, key order aside.
+    #[test]
+    fn a_reply_reads_as_the_value_tree_did() {
+        use super::{reply, IntoReply, Json};
+        use crate::harness::claude_code::{mapper::Mapper, parser};
+        let mut mapper = Mapper::default();
+        let events: Vec<_> = include_str!("harness/claude_code/fixtures/complex.jsonl")
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| mapper.map(parser::parse_line(line).unwrap()).unwrap())
+            .collect();
+        assert!(events.len() > 100);
+        let mut item = crate::store::SessionIndexItem::new(
+            "s", crate::session::Harness::ClaudeCode, "/p", "/p", None, None, "hi",
+            crate::models::ModelId::new("opus"), None, crate::events::ApprovalPolicy::Auto, false, None,
+        );
+        item.unknown.insert("fromNewerBuild".into(), json!({ "z": 1, "a": [true] }));
+        let snapshot = crate::store::SessionSnapshot { index_item: item, events, older_before: Some(7), lite: false };
+        let read = |frame: String| serde_json::from_str::<Value>(&frame).unwrap();
+
+        let old = json!({ "id": 3, "ok": serde_json::to_value(Some(&snapshot)).unwrap() }).to_string();
+        let new = reply(&json!(3), Ok::<_, String>(Some(&snapshot)).into_reply());
+        assert_eq!(read(new), read(old));
+
+        let old = json!({ "id": "x\"y", "err": "no such session" }).to_string();
+        assert_eq!(reply(&json!("x\"y"), Err::<(), _>("no such session").into_reply()), old, "byte for byte");
+        let old = json!({ "id": 9, "ok": { "b": [1.5, null], "a": "\u{1}\n" } }).to_string();
+        assert_eq!(reply(&json!(9), Ok(Json::from(json!({ "b": [1.5, null], "a": "\u{1}\n" })))), old);
+    }
+
+    #[test]
+    fn an_event_frame_is_what_json_wrote() {
+        let payload = json!({ "sessionId": "s", "seq": 4, "payload": { "text": "a\"b", "z": null } });
+        let old = json!({ "event": "agent_event", "payload": payload }).to_string();
+        assert_eq!(super::event_frame("agent_event", &payload), old);
     }
 }

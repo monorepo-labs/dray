@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { senderPrefix, stripSenderPrefix } from "@/lib/relay";
+import { clampLines, senderPrefix, stripSenderPrefix } from "@/lib/relay";
 
 const from = { sessionId: "abc-123", title: "Fix the login redirect", machine: null };
 
@@ -25,6 +25,16 @@ describe("stripSenderPrefix", () => {
     const bot = { sessionId: "abc-123", title: "Ops", machine: null, botId: "b1" };
     expect(senderPrefix(bot)).toBe('[message from the Dray bot "Ops" (abc-123)]\n\n');
     expect(stripSenderPrefix(`${senderPrefix(bot)}hi`, bot)).toBe("hi");
+    // An ask and its passed-back answer, as `attribute` words them.
+    const ask = { ...bot, ask: true };
+    expect(senderPrefix(ask)).toBe(
+      '[message from the Dray bot "Ops" (abc-123); it asks for an answer: end your turn with it, written for that bot, and Dray passes it back]\n\n',
+    );
+    const reply = { ...bot, reply: true };
+    expect(stripSenderPrefix(`${senderPrefix(reply)}green`, reply)).toBe("green");
+    expect(senderPrefix(reply)).toBe(
+      '[reply from the Dray bot "Ops" (abc-123) to your question, passed back by Dray; it needs no answer]\n\n',
+    );
   });
 
   it("survives a title holding brackets and quotes", () => {
@@ -49,5 +59,17 @@ describe("stripSenderPrefix", () => {
     expect(stripSenderPrefix(`${senderPrefix(from)}\nreview is done`, from)).toBe(
       "\nreview is done",
     );
+  });
+});
+
+describe("clampLines", () => {
+  it("shows one line of a message another agent sent", () => {
+    expect(clampLines(from)).toBe(1);
+    expect(clampLines({ ...from, botId: "bot-1" })).toBe(1);
+  });
+
+  it("keeps three for the reader's own and a routine's", () => {
+    expect(clampLines(null)).toBe(3);
+    expect(clampLines({ ...from, routine: true })).toBe(3);
   });
 });

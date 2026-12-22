@@ -64,6 +64,22 @@ pub fn spawn_writer(mut stdin: ChildStdin) -> mpsc::UnboundedSender<Outbound> {
     tx
 }
 
+/// A request the child refused, saying the same as before while keeping the
+/// child's own error, which a caller can downcast to for its `data`.
+#[derive(Debug)]
+pub struct Refused<E> {
+    text: String,
+    pub error: E,
+}
+
+impl<E> Display for Refused<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl<E: std::fmt::Debug> std::error::Error for Refused<E> {}
+
 /// The requests waiting on an answer, keyed by whatever id the harness mints.
 ///
 /// A std mutex: nothing awaits under it, and the read loop settling an answer
@@ -82,7 +98,7 @@ impl<K, E> std::fmt::Debug for Pending<K, E> {
     }
 }
 
-impl<K: Eq + Hash, E: Display> Pending<K, E> {
+impl<K: Eq + Hash, E: Display + std::fmt::Debug + Send + Sync + 'static> Pending<K, E> {
     pub fn new() -> Self {
         Self(Arc::new(Mutex::new(HashMap::new())))
     }
@@ -134,7 +150,7 @@ impl<K: Eq + Hash, E: Display> Pending<K, E> {
     ) -> Result<Value> {
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(value))) => Ok(value),
-            Ok(Ok(Err(err))) => bail!("{what} failed: {err}"),
+            Ok(Ok(Err(error))) => Err(Refused { text: format!("{what} failed: {error}"), error }.into()),
             // The sender was dropped without answering: the read loop reached
             // the end of the child's output and called `fail_all`.
             Ok(Err(_)) => bail!("{what} was never answered — {who} exited"),

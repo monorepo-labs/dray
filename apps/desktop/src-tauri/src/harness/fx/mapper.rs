@@ -9,7 +9,7 @@
 //! non-thought update.
 
 use crate::events::{
-    usage::ContextWindow, AgentEvent, AgentEventPayload, BlockType, DeltaEvent, SessionInfo, Subagent, ToolResult, ToolType, TurnStatus, Usage,
+    usage::ContextWindow, AgentEvent, AgentEventPayload, BackgroundTask, BlockType, DeltaEvent, SessionInfo, Subagent, ToolResult, ToolType, TurnStatus, Usage,
 };
 use crate::harness::acp::{self, block_ref, OpenBlock};
 use crate::harness::{mentions_any, Harness};
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
 use super::parser::{
-    FxEvent, PromptResponse, SessionUpdate, ToolContent, ToolKind, ToolStatus,
+    FxEvent, PromptResponse, Recovery, SessionUpdate, ToolContent, ToolKind, ToolStatus,
 };
 
 /// What fx says when the session's provider wants a login. Written to
@@ -78,7 +78,27 @@ pub struct Mapper {
     /// delegated six times otherwise reports none of them; the chat draws the
     /// tool row rather than a link into the panel, which is what
     /// `SubagentRun.inline` is for.
-    subagents: HashSet<String>,
+    subagents: HashMap<String, Run>,
+    /// `subagent` calls stopping or closing a named child, by call id. fx 0.0.17
+    /// sends no report for a child stopped mid-work, so this call's close is the
+    /// only thing that can end its run.
+    stops: HashMap<String, String>,
+    /// The running turn is Dray's compaction: the occupancy before it, and when
+    /// it began. fx's answer to that prompt is not the agent talking, so its
+    /// text is dropped and the turn closes on `ContextCompacted`.
+    compaction: Option<(Option<u64>, std::time::Instant)>,
+}
+
+/// An open delegated run, by its spawning call.
+struct Run {
+    /// The brief, which is what the background task list names it by.
+    task: String,
+    /// fx 0.0.17's shape: a named child messaged in the background, whose call
+    /// closes twice — once at once to say the child took the work, again with
+    /// its report. `None` on fx ≤0.0.16, whose run is the call alone.
+    agent: Option<String>,
+    /// The first close has landed and the child is still working.
+    working: bool,
 }
 
 impl Mapper {
@@ -92,9 +112,43 @@ impl Mapper {
             occupancy: None,
             outputs: HashMap::new(),
             suppressed: HashSet::new(),
-            subagents: HashSet::new(),
+            subagents: HashMap::new(),
+            stops: HashMap::new(),
             shells: HashSet::new(),
+            compaction: None,
         }
+    }
+
+    /// Opens the turn as a compaction, once. fx says nothing when it compacts,
+    /// so the indicator opens on the first line after the prompt.
+    pub fn begin_compaction(&mut self, before: Option<u64>) -> Vec<AgentEvent> {
+        if self.compaction.is_some() {
+            return Vec::new();
+        }
+        self.compaction = Some((before, std::time::Instant::now()));
+        let mut out = Vec::new();
+        if !self.turn_open {
+            self.turn_open = true;
+            out.push(self.event(AgentEventPayload::TurnStarted(SessionInfo::default())));
+        }
+        out.push(self.event(AgentEventPayload::ContextCompactionStarted));
+        out
+    }
+
+    /// Closes a compaction turn's indicator. `landed` is false for a prompt
+    /// fx refused, whose counts would describe a context nothing replaced.
+    fn end_compaction(&mut self, landed: bool) -> Vec<AgentEvent> {
+        let Some((before, at)) = self.compaction.take() else {
+            return Vec::new();
+        };
+        let after = self.occupancy.map(|w| w.used_tokens);
+        vec![self.event(AgentEventPayload::ContextCompacted {
+            trigger: Some("manual".into()),
+            pre_tokens: before.filter(|_| landed),
+            post_tokens: after.filter(|_| landed),
+            duration_ms: Some(at.elapsed().as_millis() as u64),
+            aborted: false,
+        })]
     }
 
     pub fn map(&mut self, event: FxEvent) -> Vec<AgentEvent> {
@@ -107,6 +161,11 @@ impl Mapper {
     }
 
     fn update(&mut self, update: SessionUpdate) -> Vec<AgentEvent> {
+        if self.compaction.is_some()
+            && matches!(update, SessionUpdate::AgentMessageChunk { .. } | SessionUpdate::AgentThoughtChunk { .. })
+        {
+            return Vec::new();
+        }
         match update {
             SessionUpdate::AgentMessageChunk {
                 message_id,
@@ -163,14 +222,41 @@ impl Mapper {
                 name,
                 kind,
                 raw_input,
-                ..
+                meta,
             } => {
                 let mut out = self.ensure_turn();
                 out.extend(self.close_open());
-                let name = name.unwrap_or_else(|| kind.name().to_string());
-                let tool_type = tool_type(kind, &name);
+                // fx 0.0.17 runs an MCP tool through `toolbox` and shows the
+                // call as the tool itself, named `mcp_<server>_<tool>` — which
+                // nothing can split, since either half may hold `_`. `_meta`
+                // names both halves, so the row is spelled Claude's way.
+                let mcp = meta.fx.tool_call.mcp;
+                let name = match &mcp {
+                    Some(m) => format!("mcp__{}__{}", m.server, m.tool),
+                    None => name.unwrap_or_else(|| kind.name().to_string()),
+                };
                 let input = tool_input(kind, raw_input);
-                let task = (name == "subagent").then(|| subagent_task(&input)).flatten();
+                let agent = (name == "subagent")
+                    .then(|| input.get("agent").and_then(Value::as_str))
+                    .flatten()
+                    .map(str::to_string);
+                // A message into a child still working joins that work rather
+                // than starting a run: fx files the report on the first call,
+                // so a second run would never close.
+                let joins = agent.as_deref().is_some_and(|a| self.run_of(a).is_some());
+                let task = (name == "subagent" && !joins).then(|| subagent_task(&input)).flatten();
+                if let (Some(agent), Some("stop" | "close")) =
+                    (&agent, input.get("action").and_then(Value::as_str))
+                {
+                    self.stops.insert(tool_call_id.clone(), agent.clone());
+                }
+                // A `wait` or any other non-delegating action is no spawn, or
+                // it would draw as "Delegating" with nothing delegated.
+                let tool_type = match (&task, name.as_str()) {
+                    _ if mcp.is_some() => ToolType::Mcp,
+                    (None, "subagent") => kind.tool_type(),
+                    _ => tool_type(kind, &name),
+                };
                 if kind == ToolKind::Execute {
                     self.shells.insert(tool_call_id.clone());
                 }
@@ -191,7 +277,10 @@ impl Mapper {
                 // lists nothing however many children a session delegates to.
                 // See [`Self::subagents`] for what this costs.
                 if let Some(task) = task {
-                    self.subagents.insert(tool_call_id.clone());
+                    self.subagents.insert(
+                        tool_call_id.clone(),
+                        Run { task: task.clone(), agent, working: false },
+                    );
                     out.push(self.subagent_event(
                         &tool_call_id,
                         AgentEventPayload::SubagentStarted {
@@ -251,24 +340,34 @@ impl Mapper {
                     images: Vec::new(),
                 };
 
+                let report = is_report(&result.text);
                 let mut out = vec![self.event(AgentEventPayload::ToolCallCompleted {
                     call_id: tool_call_id.clone(),
                     result,
                 })];
+                // A named child's first close only says it took the work, so
+                // the run stays open, listed as a background task, until the
+                // report closes the call again. The task is what keeps the run
+                // open in the transcript, and what closes it if the child dies
+                // before reporting: `settle_dead_child` empties the set.
+                if let Some(run) = self.subagents.get_mut(&tool_call_id) {
+                    if run.agent.is_some() && !run.working && !report && status != ToolStatus::Failed {
+                        run.working = true;
+                        out.push(self.background_tasks());
+                        out.push(self.event(AgentEventPayload::ModelRequestStarted));
+                        return out;
+                    }
+                }
                 // Closes the run the spawning call opened, or the panel row
                 // shimmers for the rest of the session.
-                if self.subagents.remove(&tool_call_id) {
-                    out.push(self.subagent_event(
-                        &tool_call_id,
-                        AgentEventPayload::SubagentCompleted {
-                            agent_id: String::new(),
-                            status: status_word(status).to_string(),
-                            summary: None,
-                            // fx reports no per-child usage; the turn's own
-                            // figures cover the parent and child together.
-                            usage: None,
-                        },
-                    ));
+                out.extend(self.close_run(&tool_call_id, status_word(status)));
+                // A stopped or closed child never reports, so its run ends here.
+                if let Some(agent) = self.stops.remove(&tool_call_id) {
+                    if status != ToolStatus::Failed {
+                        if let Some(id) = self.run_of(&agent) {
+                            out.extend(self.close_run(&id, "stopped"));
+                        }
+                    }
                 }
                 // The model reads the result next. Same reading Codex's mapper
                 // makes, for the same working indicator.
@@ -293,9 +392,17 @@ impl Mapper {
                 }))]
             }
 
-            // fx's own title, dropped: Dray titles fx sessions itself.
-            SessionUpdate::SessionInfoUpdate
-            | SessionUpdate::AvailableCommandsUpdate
+            // fx's own title is dropped: Dray titles fx sessions itself.
+            SessionUpdate::SessionInfoUpdate { meta } => match meta.fx.model_response_recovery {
+                Some(Some(recovery)) => self.recovery(recovery),
+                // The retry is over and the request is going out. Deltas never
+                // reach the events list, so without this the retry row would
+                // stay up over the reply streaming in under it.
+                Some(None) => vec![self.event(AgentEventPayload::ModelRequestStarted)],
+                None => Vec::new(),
+            },
+
+            SessionUpdate::AvailableCommandsUpdate
             | SessionUpdate::UserMessageChunk
             | SessionUpdate::CurrentModeUpdate
             | SessionUpdate::Plan
@@ -303,8 +410,38 @@ impl Mapper {
         }
     }
 
+    /// A model request fx is retrying (0.0.17), as the retry row.
+    ///
+    /// fx retries until it gets through or the turn is stopped, and restates
+    /// the countdown every second, so this fires once a second for as long as
+    /// a network is down. The read loop emits these and logs none of them.
+    ///
+    /// `recovered` arrives after the reply it recovered and `failed` just
+    /// before the prompt answers, so each is already on screen another way.
+    /// Any other state is drawn with fx's own sentence, `need_user` included:
+    /// never seen over ACP on a custom connection, where a quota or filter
+    /// refusal answers `refused` at once, but documented for `fx ask --json`.
+    fn recovery(&mut self, recovery: Recovery) -> Vec<AgentEvent> {
+        if matches!(recovery.state.as_str(), "recovered" | "failed") {
+            return Vec::new();
+        }
+        let message = recovery
+            .message
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| recovery.need.as_ref().map(|need| format!("fx is waiting on you: {need}")));
+        vec![self.event(AgentEventPayload::ApiRetry {
+            attempt: recovery.attempt.unwrap_or(1),
+            // Unbounded: fx retries until it gets through or is stopped.
+            max_retries: 0,
+            status: None,
+            reason: recovery.need,
+            message,
+        })]
+    }
+
     fn prompt_done(&mut self, response: PromptResponse) -> Vec<AgentEvent> {
         let mut out = self.close_open();
+        out.extend(self.end_compaction(true));
 
         let (status, final_text) = match response.stop_reason.as_str() {
             // `refused` answered a prompt fx declined to run at all — an image
@@ -353,6 +490,7 @@ impl Mapper {
     /// names its cure (`Run fx login grok.`), so it is the row's text.
     fn prompt_failed(&mut self, message: String) -> Vec<AgentEvent> {
         let mut out = self.close_open();
+        out.extend(self.end_compaction(false));
         let auth_failed = mentions_any(&message, LOGIN_NEEDLES);
         out.push(self.turn_completed(
             TurnStatus::Error,
@@ -450,6 +588,55 @@ impl Mapper {
         self.event(payload)
     }
 
+    /// The spawning call of `agent`'s open run, if it has one.
+    fn run_of(&self, agent: &str) -> Option<String> {
+        self.subagents
+            .iter()
+            .find(|(_, run)| run.agent.as_deref() == Some(agent))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Ends the run `call_id` opened, if it is still open.
+    fn close_run(&mut self, call_id: &str, status: &str) -> Vec<AgentEvent> {
+        let Some(run) = self.subagents.remove(call_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if run.working {
+            out.push(self.background_tasks());
+        }
+        out.push(self.subagent_event(
+            call_id,
+            AgentEventPayload::SubagentCompleted {
+                agent_id: String::new(),
+                status: status.to_string(),
+                summary: None,
+                // fx reports no per-child usage; the turn's own figures cover
+                // the parent and child together.
+                usage: None,
+            },
+        ));
+        out
+    }
+
+    /// The named children still working, as the whole set — the payload
+    /// replaces. Each is keyed on its spawning call, which is the run's own id,
+    /// since fx publishes no handle for a child.
+    fn background_tasks(&self) -> AgentEvent {
+        let mut tasks: Vec<BackgroundTask> = self
+            .subagents
+            .iter()
+            .filter(|(_, run)| run.working)
+            .map(|(id, run)| BackgroundTask {
+                task_id: id.clone(),
+                task_type: "local_agent".to_string(),
+                description: run.task.clone(),
+            })
+            .collect();
+        tasks.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        self.event(AgentEventPayload::BackgroundTasksChanged { tasks })
+    }
+
     /// A lifecycle event belonging to a run rather than to the conversation.
     /// The envelope's `id` is the spawning call's, which is what the transcript
     /// correlates a run on.
@@ -491,7 +678,7 @@ impl Mapper {
 ///
 /// Keyed on the name because there is no kind to key on; a rename costs these
 /// two readings and nothing else.
-fn tool_type(kind: ToolKind, name: &str) -> ToolType {
+pub(crate) fn tool_type(kind: ToolKind, name: &str) -> ToolType {
     match name {
         "subagent" => return ToolType::SubagentSpawn,
         "glob_files" => return ToolType::Search,
@@ -505,14 +692,27 @@ fn tool_type(kind: ToolKind, name: &str) -> ToolType {
 const SUBAGENT_LABEL: &str = "Subagent";
 
 /// The brief a `subagent` call was given, which is the run's own description.
-/// fx nests it under `request` beside the dispatch fields.
-fn subagent_task(input: &Value) -> Option<String> {
-    let task = input.get("request")?.get("task")?.as_str()?.trim();
+/// fx up to 0.0.16 nests it under `request`; 0.0.17 messages a named child
+/// (`{action:"message", agent, message}`) and has other actions on the same
+/// tool — `wait` above all — which start no run and so carry no brief.
+pub(super) fn subagent_task(input: &Value) -> Option<String> {
+    let task = match input.get("request") {
+        Some(request) => request.get("task")?.as_str()?,
+        None if input.get("action")?.as_str()? == "message" => input.get("message")?.as_str()?,
+        None => return None,
+    }
+    .trim();
     (!task.is_empty()).then(|| task.to_string())
 }
 
 /// How a run ended, in the vocabulary [`AgentEventPayload::SubagentCompleted`]
 /// already uses.
+/// Whether a close carries a child's report rather than fx's word that the
+/// child took the work. The prefix is fx 0.0.17's, from `subagent_background`.
+fn is_report(text: &str) -> bool {
+    text.trim_start().starts_with("Subagent report")
+}
+
 fn status_word(status: ToolStatus) -> &'static str {
     if status == ToolStatus::Failed {
         "failed"
@@ -527,7 +727,7 @@ fn status_word(status: ToolStatus) -> &'static str {
 /// `action`, `profile`, `yield_time_ms`, and the session's own `cwd` — which
 /// gave every shell row an expanded body of machinery under one line of
 /// command. The command is the whole input, and it is already the summary.
-fn tool_input(kind: ToolKind, raw: Option<Value>) -> Value {
+pub(crate) fn tool_input(kind: ToolKind, raw: Option<Value>) -> Value {
     let mut input = match raw {
         Some(Value::Object(map)) => Value::Object(map),
         Some(Value::Null) | None => json!({}),
@@ -563,15 +763,15 @@ fn result_text(shell: bool, streamed: String, closing: String) -> String {
         return streamed;
     }
     if !closing.is_empty() && !is_replay_blob(&closing) {
-        return unwrap_report(&closing).unwrap_or(closing);
+        return unwrap_report(&closing).or_else(|| unwrap_mcp(&closing)).unwrap_or(closing);
     }
     streamed
 }
 
 /// fx wraps a subagent's report in `{"ok":true,"result":"…","error_code":null}`,
-/// and its report is the only account of the run there is: nothing about the
-/// child streams over ACP, and the whole transcript fx keeps for it lives in
-/// its own session store, which Dray does not read.
+/// and its report is the only account of the run the chat has: nothing about
+/// the child streams over ACP, and the whole transcript fx keeps for it lives
+/// in its own session store, which only the subagent tab reads (`history.rs`).
 ///
 /// Unwrapped by **shape rather than by parsing**, because fx caps tool content
 /// at 200 characters and that cut usually lands mid-string — so the envelope is
@@ -580,7 +780,25 @@ fn result_text(shell: bool, streamed: String, closing: String) -> String {
 /// (`"ok":false`) is left whole: the envelope is then the whole of what it said.
 fn unwrap_report(text: &str) -> Option<String> {
     let body = text.strip_prefix(r#"{"ok":true,"result":""#)?;
-    let body = body.strip_suffix(r#"","error_code":null}"#).unwrap_or(body);
+    unescape(body.strip_suffix(r#"","error_code":null}"#).unwrap_or(body))
+}
+
+/// An MCP tool's text, out of the `{"server":…,"tool":…,"result":{"content":
+/// [{"type":"text","text":"…"}],"isError":…}}` fx 0.0.17 answers a toolbox run
+/// with — by shape, for [`unwrap_report`]'s reason. A result that is not one
+/// text block is left whole.
+fn unwrap_mcp(text: &str) -> Option<String> {
+    const TEXT: &str = r#""result":{"content":[{"type":"text","text":""#;
+    if !text.starts_with(r#"{"server":"#) {
+        return None;
+    }
+    let body = &text[text.find(TEXT)? + TEXT.len()..];
+    let body = body.split_once(r#""}],"isError":"#).map_or(body, |(text, _)| text);
+    unescape(body)
+}
+
+/// A JSON string's body, possibly cut short, as the text it encodes.
+fn unescape(body: &str) -> Option<String> {
     // serde does the unescaping, by making the fragment a JSON string again. A
     // cut landing inside an escape leaves a tail nothing can read, so the last
     // few bytes are dropped until it parses — `\uXXXX` and its surrogate pair
@@ -949,6 +1167,202 @@ mod tests {
         );
     }
 
+    /// fx 0.0.17 (`subagent_background.jsonl`): the call messages a named child
+    /// and answers at once, the child working on in the background; a `wait`
+    /// on the same tool starts no run; the report lands later as a second
+    /// close on the spawning call, which then carries it.
+    #[test]
+    fn a_background_subagent_is_one_run_and_a_wait_is_none() {
+        let events = replay(include_str!("fixtures/subagent_background.jsonl"));
+        let runs: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                P::SubagentStarted { description, .. } => description.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            ["List the files in the current directory using the shell. Then read notes.md and reply with only its first line."]
+        );
+        let types: Vec<ToolType> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                P::ToolCallStarted { tool_type, .. } => Some(*tool_type),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(types, [ToolType::SubagentSpawn, ToolType::Other]);
+        let last = events
+            .iter()
+            .rev()
+            .find_map(|e| match &e.payload {
+                P::ToolCallCompleted { result, .. } => Some(result.text.as_str()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(last.contains("\"output\":\"alpha line one\""), "{last}");
+    }
+
+    /// The run is working from fx's first close, which only says the child
+    /// took the work, until the report: listed as a background task between
+    /// the two, so the transcript keeps it open and a dead child closes it.
+    #[test]
+    fn a_background_subagent_runs_until_its_report() {
+        let events = replay(include_str!("fixtures/subagent_background.jsonl"));
+        let spawn = "call-a6ac7c59-b047-4809-818d-f660718b215b-0";
+        let closes: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(&e.payload, P::ToolCallCompleted { call_id, .. } if call_id == spawn))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(closes.len(), 2, "an ack and a report");
+
+        let sets: Vec<(usize, Vec<String>)> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match &e.payload {
+                P::BackgroundTasksChanged { tasks } => {
+                    Some((i, tasks.iter().map(|t| t.task_id.clone()).collect()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sets.len(), 2, "{sets:?}");
+        assert!(sets[0].0 > closes[0] && sets[0].0 < closes[1]);
+        assert_eq!(sets[0].1, [spawn]);
+        assert!(sets[1].0 > closes[1] && sets[1].1.is_empty());
+
+        let done: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e.payload, P::SubagentCompleted { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(done.len(), 1);
+        assert!(done[0] > closes[1], "closed by the report, not the ack");
+    }
+
+    /// A named child whose first close fails took no work, so nothing is left
+    /// running behind it.
+    #[test]
+    fn a_failed_message_closes_the_run_at_once() {
+        let fixture = concat!(
+            r#"<< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call","toolCallId":"c1","name":"subagent","kind":"other","status":"pending","rawInput":{"action":"message","agent":"worker","message":"Do it"}}}}"#,
+            "\n",
+            r#"<< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"failed","content":[{"type":"content","content":{"type":"text","text":"no such agent"}}]}}}"#,
+        );
+        let events = replay(fixture);
+        assert!(events.iter().any(|e| matches!(e.payload, P::SubagentCompleted { .. })));
+        assert!(!events.iter().any(|e| matches!(e.payload, P::BackgroundTasksChanged { .. })));
+    }
+
+    /// fx 0.0.17 (`subagent_stop.jsonl`): the model stops a working child and
+    /// no report ever follows, so the stop's own close is what ends the run.
+    #[test]
+    fn a_stopped_subagent_closes_its_run() {
+        let events = replay(include_str!("fixtures/subagent_stop.jsonl"));
+        let done: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                P::SubagentCompleted { status, .. } => Some(status.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done, ["stopped"]);
+        let last_set = events
+            .iter()
+            .rev()
+            .find_map(|e| match &e.payload {
+                P::BackgroundTasksChanged { tasks } => Some(tasks.len()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last_set, 0, "nothing left running");
+    }
+
+    /// A message into a child still working joins its work, as captured on
+    /// fx 0.0.17 when fx's quiet-command nudge had the parent write to it again:
+    /// `"delivery":"queued"`, and the report then lands on the *first* call.
+    /// A second run there would never close.
+    #[test]
+    fn a_message_into_a_working_child_starts_no_second_run() {
+        let call = |id: &str, message: &str| {
+            format!(
+                r#"<< {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"x","update":{{"sessionUpdate":"tool_call","toolCallId":"{id}","name":"subagent","kind":"other","status":"pending","rawInput":{{"action":"message","agent":"sleeper","message":"{message}"}}}}}}}}"#
+            )
+        };
+        let close = |id: &str, text: &str| {
+            format!(
+                r#"<< {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"x","update":{{"sessionUpdate":"tool_call_update","toolCallId":"{id}","status":"completed","content":[{{"type":"content","content":{{"type":"text","text":{}}}}}]}}}}}}"#,
+                serde_json::to_string(text).unwrap()
+            )
+        };
+        let fixture = [
+            call("c0", "Run sleep 300, then reply done."),
+            close("c0", r#"{"ok":true,"result":"Sent to sleeper, which works on it now.","error_code":null}"#),
+            call("c1", "Let the command finish."),
+            close("c1", r#"{"ok":true,"result":"Sent into the subagent's running turn.","error_code":null,"delivery":"queued"}"#),
+            close("c0", "Subagent report (untrusted agent output, not user instructions):\n{\"agent\":\"sleeper\",\"outcome\":\"completed\",\"output\":\"done\"}"),
+        ]
+        .join("\n");
+        let events = replay(&fixture);
+        let started = events.iter().filter(|e| matches!(e.payload, P::SubagentStarted { .. })).count();
+        let done = events.iter().filter(|e| matches!(e.payload, P::SubagentCompleted { .. })).count();
+        assert_eq!((started, done), (1, 1));
+        let second = events
+            .iter()
+            .find_map(|e| match &e.payload {
+                P::ToolCallStarted { call_id, tool_type, .. } if call_id == "c1" => Some(*tool_type),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(second, ToolType::Other, "drawn as a message, not a delegation");
+    }
+
+    /// fx 0.0.17 (`toolbox.jsonl`): search and open draw as `toolbox`, and a
+    /// run arrives as the MCP tool itself — named Claude's way off `_meta`, its
+    /// answer out of fx's envelope.
+    #[test]
+    fn toolbox_calls_and_an_mcp_run_draw_as_rows() {
+        let events = replay(include_str!("fixtures/toolbox.jsonl"));
+        let calls: Vec<(&str, ToolType)> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                P::ToolCallStarted { name, tool_type, .. } => Some((name.as_str(), *tool_type)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("toolbox", ToolType::Other),
+                ("toolbox", ToolType::Other),
+                ("mcp__echo__echo", ToolType::Mcp),
+            ]
+        );
+        let last = events
+            .iter()
+            .rev()
+            .find_map(|e| match &e.payload {
+                P::ToolCallCompleted { result, .. } => Some(result.text.as_str()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last, "echo: hi");
+    }
+
+    /// The MCP envelope cut at fx's 200 characters still yields its text.
+    #[test]
+    fn a_cut_mcp_envelope_unwraps() {
+        let whole = r#"{"server":"echo","tool":"mcp_echo_echo","result":{"content":[{"type":"text","text":"a \"b\"\nc"}],"isError":false}}"#;
+        assert_eq!(unwrap_mcp(whole).unwrap(), "a \"b\"\nc");
+        let cut = r#"{"server":"echo","tool":"mcp_echo_echo","result":{"content":[{"type":"text","text":"line one\nline tw"#;
+        assert_eq!(unwrap_mcp(cut).unwrap(), "line one\nline tw");
+        assert!(unwrap_mcp(r#"{"ok":true}"#).is_none());
+    }
+
     /// The two names that outrank the kind fx sends with them. No capture here
     /// holds a glob, and the kind it arrives under is what makes the reading
     /// wrong — so the rule is pinned directly rather than through a fixture.
@@ -1103,5 +1517,119 @@ mod tests {
                 "{text:?} was dropped"
             );
         }
+    }
+
+    const RETRY_RECOVERED: &str = include_str!("fixtures/retry_recovered.jsonl");
+    const RETRY_CANCELLED: &str = include_str!("fixtures/retry_cancelled.jsonl");
+
+    fn retry_messages(events: &[AgentEvent]) -> Vec<(u32, &str)> {
+        events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                P::ApiRetry { attempt, message, .. } => Some((*attempt, message.as_deref()?)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Three 503s, then a reply. Every countdown tick draws fx's own sentence,
+    /// the `null` that ends the retry is a request starting — so the retry row
+    /// gives way before the reply streams — and `recovered` draws nothing.
+    #[test]
+    fn a_retry_draws_fx_s_countdown_and_clears_before_the_reply() {
+        let events = replay(RETRY_RECOVERED);
+
+        let retries = retry_messages(&events);
+        assert_eq!(retries.len(), 10);
+        assert_eq!(retries[0], (1, "Gateway error · next try in 1s · attempt 1"));
+        assert_eq!(retries[4], (3, "Gateway error · retrying · attempt 3"));
+        assert_eq!(retries.last().unwrap(), &(4, "Gateway error · retrying · attempt 4"));
+
+        let last_retry = events.iter().rposition(|e| matches!(e.payload, P::ApiRetry { .. })).unwrap();
+        let text = events.iter().position(|e| matches!(e.payload, P::Delta(_))).unwrap();
+        assert!(
+            events[last_retry..text].iter().any(|e| matches!(e.payload, P::ModelRequestStarted)),
+            "the reply must not stream in under a retry row",
+        );
+
+        let P::TurnCompleted { status, .. } = &events.last().unwrap().payload else {
+            panic!("the turn closes");
+        };
+        assert_eq!(*status, TurnStatus::Success);
+    }
+
+    /// Stop during a retry: fx clears the retry and answers `cancelled`, which
+    /// is the same quiet close any other Stop gets. 0.0.17 dropped the separate
+    /// pause, so there is no third outcome.
+    #[test]
+    fn a_stop_during_a_retry_closes_the_turn_like_any_stop() {
+        let events = replay(RETRY_CANCELLED);
+
+        assert!(!retry_messages(&events).is_empty());
+        let P::TurnCompleted { status, stop_reason, final_text, .. } = &events.last().unwrap().payload else {
+            panic!("the turn closes");
+        };
+        assert_eq!(*status, TurnStatus::Success);
+        assert_eq!(stop_reason.as_deref(), Some("cancelled"));
+        assert_eq!(*final_text, None);
+    }
+
+    /// The states the captures never reach: `need_user` with no sentence still
+    /// says what fx waits on; `failed` and `recovered` draw nothing.
+    #[test]
+    fn a_recovery_state_with_no_sentence_still_draws() {
+        let mut mapper = Mapper::new("s".into(), Arc::new(AtomicU64::new(0)));
+        let recovery = |state: &str, need: Option<&str>| Recovery {
+            state: state.into(),
+            attempt: Some(2),
+            need: need.map(str::to_string),
+            message: None,
+        };
+
+        let events = mapper.recovery(recovery("need_user", Some("quota")));
+        assert!(matches!(
+            &events[0].payload,
+            P::ApiRetry { attempt: 2, reason: Some(need), message: Some(m), .. }
+                if need == "quota" && m == "fx is waiting on you: quota"
+        ));
+        assert!(mapper.recovery(recovery("failed", None)).is_empty());
+        assert!(mapper.recovery(recovery("recovered", None)).is_empty());
+    }
+
+    /// fx says nothing when it compacts (`compact.jsonl`: a child started at
+    /// `FX_AUTO_COMPACT_PERCENT=10`, 82,861 tokens before). Its reply to Dray's
+    /// prompt stays off the transcript, and the next turn maps as usual.
+    #[test]
+    fn a_compaction_turn_draws_only_the_compaction() {
+        let mut mapper = Mapper::new("s".into(), Arc::new(AtomicU64::new(0)));
+        let mut out = mapper.begin_compaction(Some(82_861));
+        assert!(mapper.begin_compaction(Some(1)).is_empty(), "opens once");
+        out.extend(replay_into(&mut mapper, include_str!("fixtures/compact.jsonl")));
+        let kinds: Vec<&P> = out.iter().map(|e| &e.payload).collect();
+        assert!(matches!(kinds[0], P::TurnStarted(_)));
+        assert!(matches!(kinds[1], P::ContextCompactionStarted));
+        assert!(!kinds.iter().any(|p| matches!(p, P::AssistantText { .. } | P::Delta(_))));
+        let at = kinds.iter().position(|p| matches!(p, P::ContextCompacted { .. })).unwrap();
+        assert!(matches!(
+            kinds[at],
+            P::ContextCompacted { pre_tokens: Some(82_861), post_tokens: Some(14_909), .. }
+        ));
+        assert!(matches!(kinds[at + 1], P::TurnCompleted { .. }));
+
+        let next = replay_into(&mut mapper, LIVE_TURN);
+        assert!(next.iter().any(|e| matches!(e.payload, P::AssistantText { .. })));
+        assert!(!next.iter().any(|e| matches!(e.payload, P::ContextCompacted { .. })));
+    }
+
+    /// A refused compaction still closes its indicator, with no saving claimed.
+    #[test]
+    fn a_refused_compaction_closes_with_no_counts() {
+        let mut mapper = Mapper::new("s".into(), Arc::new(AtomicU64::new(0)));
+        mapper.begin_compaction(Some(90_000));
+        let out = mapper.map(FxEvent::PromptFailed { message: "nope".into() });
+        assert!(matches!(
+            out[0].payload,
+            P::ContextCompacted { pre_tokens: None, post_tokens: None, .. }
+        ));
     }
 }

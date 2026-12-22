@@ -1,10 +1,13 @@
+import { Bots } from "@/components/home/Bots";
 import { Closing } from "@/components/home/Closing";
 import { Everywhere } from "@/components/home/Everywhere";
 import { Faq } from "@/components/home/Faq";
 import { Features } from "@/components/home/Features";
 import { Hero } from "@/components/home/Hero";
 import { Island } from "@/components/home/Island";
-import { Orchestrate } from "@/components/home/Orchestrate";
+import { Proof } from "@/components/home/Proof";
+import { Sandboxes } from "@/components/home/Sandboxes";
+import { Subscriptions } from "@/components/home/Subscriptions";
 import { Testimonials } from "@/components/home/Testimonials";
 import { COMPANY, DOWNLOAD, REPO } from "@/lib/links";
 
@@ -27,9 +30,9 @@ const SCHEMA = JSON.stringify({
       "@type": "SoftwareApplication",
       name: "Dray",
       url: SITE,
-      description: "One Mac app for every coding agent: Claude Code, Codex, Grok Build, pi and fx.",
+      description: "A free, open-source agentic development environment (ADE) for every coding agent: Claude Code, Codex, Grok Build, pi, omp, fx, OpenCode, Antigravity and any ACP agent.",
       applicationCategory: "DeveloperApplication",
-      operatingSystem: "macOS",
+      operatingSystem: "macOS, Windows, Linux, iOS, Android",
       downloadUrl: DOWNLOAD,
       license: "https://www.apache.org/licenses/LICENSE-2.0",
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
@@ -47,10 +50,13 @@ export default function Home() {
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: SCHEMA }} />
       <Hero />
       <main>
-        <Orchestrate />
+        <Bots />
+        <Proof />
         <Everywhere />
-        <Features />
+        <Subscriptions />
+        <Sandboxes />
         <Island />
+        <Features />
         <Testimonials />
         <Faq />
       </main>
