@@ -89,10 +89,11 @@ fn installer(script: &str) -> Command {
 /// A failed installer's reason: its newest line that says something. Colour
 /// codes come out first, since OpenCode ends on a bare `ESC[0m`, and so does
 /// PowerShell's error furniture (`At line:1`, `+ ~~~`, `+ CategoryInfo`),
-/// which follows the one line naming what went wrong.
+/// which follows the one line naming what went wrong. A progress bar redraws
+/// its line on a bare `\r`, so only what it last drew counts: fx erases its own.
 fn reason(text: &str) -> Option<String> {
     text.lines()
-        .map(crate::title::readable)
+        .map(|line| crate::title::readable(line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default()))
         .filter(|line| !line.is_empty() && !line.starts_with('+') && !line.starts_with("At line:"))
         .next_back()
 }
@@ -177,11 +178,22 @@ pub async fn update_agent(harness: Harness) -> Result<Option<AgentUpdate>, Strin
         );
         return Err(reason(&text).unwrap_or_else(|| format!("{} update failed", harness.label())));
     }
+    leave_old_version(harness).await;
     // "Updated" is read back, never assumed, so a recheck that cannot answer
     // is a failure rather than the success its silence would look like.
     check(harness)
         .await
         .map_err(|()| format!("{} updated, but its new version could not be read", harness.label()))
+}
+
+/// Stops what still runs the version an update replaced and has nothing going
+/// on: each session's next message then starts on the new one.
+async fn leave_old_version(harness: Harness) {
+    crate::harness::warm::drop_agent(harness).await;
+    crate::session::manager().retire_idle(harness).await;
+    if harness == Harness::OpenCode {
+        crate::harness::opencode::service::updated().await;
+    }
 }
 
 /// Runs an installer to its end. It is cut off once its whole process tree has
@@ -691,6 +703,9 @@ mod tests {
         );
         assert_eq!(reason("failed\n\x1b[0m\n").as_deref(), Some("failed"));
         assert_eq!(reason("\n \n"), None);
+        // fx 0.0.18, its folder read-only: the reason on stdout, its bar on stderr.
+        let fx = "error: failed to replace binary (permission denied?)\n\nfx 0.0.18 -> 0.0.21\r\x1b[K18%\r\x1b[K100%\r\x1b[K";
+        assert_eq!(reason(fx).as_deref(), Some("error: failed to replace binary (permission denied?)"));
     }
 
     #[test]

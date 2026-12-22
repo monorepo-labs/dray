@@ -21,7 +21,7 @@ use crate::harness::Harness;
 /// is sent on connect.
 const FIRST_CHECK: Duration = Duration::from_secs(5 * 60);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-const IDLE_POLL: Duration = Duration::from_secs(20);
+const IDLE_POLL: Duration = Duration::from_secs(5);
 
 /// What an update asked for by hand did to one agent.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -94,6 +94,10 @@ impl Drop for Hold {
     }
 }
 
+/// One agent at a time, taken before its [`Hold`]: held while queued behind
+/// another's updater, its sends would wait on that one too.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Holds a send until its agent's files are whole again.
 pub async fn wait_out_update(harness: Harness) {
     while lock(&HELD).contains(&harness) {
@@ -127,6 +131,7 @@ async fn round(sink: &crate::sink::Sink, asked: bool) -> Vec<AgentRun> {
     let behind = due(check_agent_updates().await.into_iter().filter_map(|c| c.update).collect(), asked, &lock(&TRIED));
     let mut runs = Vec::new();
     for update in behind {
+        let _turn = TURN.lock().await;
         let hold = match overwrites_in_place(update.harness) {
             true => match Hold::take(update.harness).await {
                 Some(hold) => Some(hold),
@@ -178,6 +183,7 @@ fn wait_for_turn(sink: crate::sink::Sink, update: AgentUpdate, asked: bool) {
             if !asked && !auto_on().await {
                 break;
             }
+            let _turn = TURN.lock().await;
             if let Some(hold) = Hold::take(update.harness).await {
                 let run = attempt(&update).await;
                 drop(hold);

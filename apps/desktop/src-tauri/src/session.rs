@@ -1456,10 +1456,21 @@ impl SessionManager {
     /// nothing, and the next send resumes it as it does after a restart. A slot
     /// or tracker locked right now is busy by definition, so it is skipped.
     async fn reap_idle(&self, now: Instant) {
+        self.stop_idle(now, IDLE_LIMIT, None).await;
+    }
+
+    /// Stops `harness`'s idle children after an update, or each session's next
+    /// message would run on the version that was replaced. One mid-turn, or
+    /// with a card or a background task, keeps its child, as in [`Self::reap_idle`].
+    pub async fn retire_idle(&self, harness: Harness) {
+        self.stop_idle(Instant::now(), Duration::ZERO, Some(harness)).await;
+    }
+
+    async fn stop_idle(&self, now: Instant, limit: Duration, only: Option<Harness>) {
         let slots: Vec<Slot> = self.sessions.lock().await.values().cloned().collect();
         for slot in slots {
             let Ok(mut guard) = slot.try_lock() else { continue };
-            if !guard.as_ref().is_some_and(|s| s.idle_past(now, IDLE_LIMIT)) {
+            if !guard.as_ref().is_some_and(|s| only.is_none_or(|h| s.harness == h) && s.idle_past(now, limit)) {
                 continue;
             }
             // Plain `kill`, as a respawn does: the next send stands in for one.
@@ -6773,6 +6784,17 @@ mod tests {
 
         manager.reap_idle(Instant::now()).await;
         assert!(idle.lock().await.is_some(), "not idle long enough yet");
+
+        let mine = idle.lock().await.as_ref().unwrap().harness;
+        let other = if mine == Harness::Fx { Harness::Pi } else { Harness::Fx };
+        manager.retire_idle(other).await;
+        assert!(idle.lock().await.is_some(), "another agent's update");
+        let updated = child_with(&manager, "updated", done()).await;
+        manager.retire_idle(mine).await;
+        assert!(updated.lock().await.is_none(), "its agent was updated");
+        assert!(tasked.lock().await.is_some() && running.lock().await.is_some());
+        assert!(carded.lock().await.is_some() && queued.lock().await.is_some());
+        let idle = child_with(&manager, "idle", done()).await;
 
         manager.reap_idle(Instant::now() + IDLE_LIMIT).await;
         assert!(idle.lock().await.is_none());

@@ -276,6 +276,17 @@ pub async fn drop_in(cwd: &str) {
     }
 }
 
+/// Stops a spare of an agent just updated: it runs the version replaced.
+pub async fn drop_agent(harness: Harness) {
+    let mut pool = POOL.lock().await;
+    if pool.spare.as_ref().is_some_and(|s| s.picks.harness == harness) {
+        retire(&mut pool, Instant::now());
+    }
+    if pool.parking.as_ref().is_some_and(|(_, p)| p.harness == harness) {
+        pool.parking = None;
+    }
+}
+
 async fn ensure(picks: Picks) -> Result<()> {
     let ticket = {
         let mut pool = POOL.lock().await;
