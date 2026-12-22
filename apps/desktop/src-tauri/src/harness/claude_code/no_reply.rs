@@ -63,10 +63,16 @@ pub fn names_only(reply: &str) -> bool {
 }
 
 /// Whether a reply still streaming, `so_far`, could yet turn out
-/// [`names_only`].
+/// [`names_only`]: every finished word a name, and the last one the start of one.
 pub fn may_name(so_far: &str) -> bool {
-    let bare = so_far.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_');
-    WRITTEN.iter().any(|name| name.starts_with(bare)) || names_only(so_far)
+    let (finished, last) = match so_far.rfind(char::is_whitespace) {
+        Some(at) => so_far.split_at(at),
+        None => ("", so_far),
+    };
+    let named = |word: &str| word.is_empty() || WRITTEN.contains(&word);
+    let start = last.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_');
+    finished.split_whitespace().map(undecorated).all(named)
+        && (WRITTEN.iter().any(|name| name.starts_with(start)) || named(undecorated(last)))
 }
 
 /// `--mcp-config` declaring the in-process server.
@@ -187,10 +193,19 @@ mod tests {
 
     #[test]
     fn a_streaming_reply_is_a_possible_name_until_it_says_otherwise() {
-        let whole = "`mcp__dray__no_reply_needed`";
-        for end in 0..=whole.len() {
-            assert!(may_name(&whole[..end]), "{:?}", &whole[..end]);
+        for whole in [
+            "`mcp__dray__no_reply_needed`",
+            "no_reply_needed mcp__dray__react",
+            "**mcp__dray__no_reply_needed**\n\n`mcp__dray__no_reply_needed()`\n",
+            "👀 mcp__dray__react 👀",
+        ] {
+            assert!(names_only(whole), "{whole:?}");
+            for (end, _) in whole.char_indices().chain([(whole.len(), ' ')]) {
+                assert!(may_name(&whole[..end]), "{:?}", &whole[..end]);
+            }
         }
+        assert!(!may_name("mcp "));
+        assert!(!may_name("no_reply_needed is"));
         assert!(!may_name("Merged"));
         assert!(!may_name("mcp is"));
         assert!(!may_name("`mcp__dray__no_reply_needed` ends"));

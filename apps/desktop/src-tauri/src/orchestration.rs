@@ -3840,11 +3840,24 @@ async fn first_pick(create: &dray_proto::CreateBot, parent: Option<&SessionIndex
     }
     let model = resolve_model(create.model.as_deref(), parent, harness).await?;
     let spec = crate::session::runnable_model_spec(harness, &model).await?;
+    if let (Some(named), None) = (&create.model, &spec) {
+        bail!("{}", unlisted_model(named, harness, lists_models(harness).await));
+    }
     let label = spec.as_ref().map_or_else(|| model.to_string(), |m| m.label.clone());
     let asked = resolve_effort(create.effort.as_deref(), None, harness)?;
     let inherited = resolve_effort(None, parent, harness)?;
     let effort = effort_for(spec.as_ref(), asked, inherited, &label, harness)?;
     Ok(bots::FirstPick { harness, model, effort })
+}
+
+/// Why a named model `harness` has no row for is refused: its spawn would drop
+/// the name and run the agent's own default. `listed`: the agent gave a list.
+fn unlisted_model(named: &str, harness: Harness, listed: bool) -> String {
+    let label = harness.label();
+    match listed {
+        true => format!("{label} has no model {named:?}"),
+        false => format!("couldn't check {named:?}: {label} listed no models. Is it signed in on this machine?"),
+    }
 }
 
 /// `dray bot send`: a message into a bot's chat, by the bot's name.
@@ -4864,6 +4877,13 @@ mod tests {
         assert_eq!(pick(Some(&flat), Some(Effort::Low), None).unwrap_err().to_string(), "M takes no effort level");
         assert!(pick(None, Some(Effort::Low), None).is_err());
         assert_eq!(pick(None, None, Some(Effort::Low)).unwrap(), Some(Effort::Low));
+    }
+
+    /// fx resolves any name, so only its list tells a typo from a model (#2358).
+    #[test]
+    fn a_bots_unlisted_model_is_refused_by_name() {
+        assert_eq!(unlisted_model("typo", Harness::Fx, true), format!("{} has no model \"typo\"", Harness::Fx.label()));
+        assert!(unlisted_model("typo", Harness::Fx, false).contains("signed in"));
     }
 
     /// The two harnesses' ladders share their names and not their scale —

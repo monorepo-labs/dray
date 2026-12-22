@@ -23,7 +23,7 @@ Prints the new bot's id, then a line saying how to start its chat. It shows in t
 | `--shape <shape>` | Its face: `round`, `organic`, `boxy`, `capsule`, `nub`, `cloud`, `hexagon`, `sun` or `triangle`. Random without it. |
 | `--colour <colour>` | `red`, `orange`, `amber`, `green`, `teal`, `blue`, `purple`, `pink`, or a hue in degrees. `--color` works too. White without it. |
 | `--harness <name>` | Which agent its first chat runs on, by the names [`dray session new`](/cli/sessions) takes: `claude_code`, `codex`, `pi`, `omp`, `fx`, `grok`, `opencode`, `antigravity`, or `acp:<id>`. It must be installed on the bot's machine. |
-| `--model <alias>` | The model its first chat runs on: `opus`, `sonnet`, `fable` or `haiku` on Claude Code. |
+| `--model <alias>` | The model its first chat runs on: `opus`, `sonnet`, `fable` or `haiku` on Claude Code. A name the agent doesn't have is refused. Grok, OpenCode and Antigravity take a name they don't list as written, as they do on `dray session new`. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. A level the model lacks is refused, naming the ones it has. |
 
 A bot made here has no chat until its first message, and does not greet you: whoever made it is about to tell it its job.
