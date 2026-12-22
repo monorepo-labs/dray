@@ -622,6 +622,7 @@ function groupTools(work: AgentEvent[], subagentIds: Set<string>): WorkItem[] {
 function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
   const turns: Turn[] = [];
   let current: OpenTurn | null = null;
+  const startedAt = new Map<string, { turn: OpenTurn; index: number }>();
 
   // A turn is only pushed once, here, so the tool grouping runs exactly once
   // per turn rather than on every render.
@@ -738,7 +739,18 @@ function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
     }
     // Drawn on its card, never as a row of its own.
     if (event.payload.type === "issue_approved") continue;
-    if (event.payload.type === "tool_call_started") current.toolCalls += 1;
+    if (event.payload.type === "tool_call_started") {
+      // Started again once its input is known, as a Codex web search is: one
+      // call, one row, under the first's identity so an opened row stays open.
+      const at = startedAt.get(event.payload.callId);
+      if (at?.turn === current) {
+        const { id, seq } = current.work[at.index];
+        current.work[at.index] = { ...event, id, seq };
+        continue;
+      }
+      startedAt.set(event.payload.callId, { turn: current, index: current.work.length });
+      current.toolCalls += 1;
+    }
     if (event.payload.type === "assistant_text") current.messages += 1;
     // Only a *rendered* row unseats the flag. A replayed log carries trailing
     // `delta`s the live path filters out of `events` — let those clear it and
