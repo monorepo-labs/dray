@@ -11,7 +11,7 @@ vi.mock("@/lib/transport", () => ({
   listen: () => Promise.resolve(() => {}),
 }));
 
-import { forget, keepUploading, MAX_UPLOAD_BYTES, upload } from "@/lib/uploads";
+import { forget, keepUploading, MAX_UPLOAD_BYTES, originalOf, upload } from "@/lib/uploads";
 
 describe("upload", () => {
   it("sends a file once, and again only after it failed", async () => {
@@ -117,6 +117,15 @@ describe("upload", () => {
     forget(["/f.txt"]);
     await Promise.all([upload("vps", "/f.txt", 10), upload("box", "/f.txt", 10)]);
     expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
+  it("names the file a server's copy came from, after a send forgot the upload", async () => {
+    invoke.mockReset();
+    invoke.mockResolvedValue("/srv/9/g.txt");
+    await upload("vps", "/g.txt", 10);
+    forget(["/g.txt"]);
+    expect(originalOf("vps", "/srv/9/g.txt")).toBe("/g.txt");
+    expect(originalOf("box", "/srv/9/g.txt")).toBeUndefined();
   });
 
   it("refuses a file over the cap without sending it", async () => {
