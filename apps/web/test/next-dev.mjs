@@ -9,12 +9,15 @@ export async function freePort() {
   return port;
 }
 
-/// Starts `next dev` with `env` over the process's own, and waits until `probe` answers.
+const CLOCK = new URL("./clock.mjs", import.meta.url).href;
+
+/// Starts `next dev` with `env` over the process's own, and waits until `probe`
+/// answers. A request can set the clock it is served on: see `clock.mjs`.
 export async function nextDev(probe, env) {
   const port = await freePort();
   const child = spawn("node_modules/.bin/next", ["dev", "-p", String(port), "-H", "127.0.0.1"], {
     cwd: new URL("..", import.meta.url),
-    env: { ...process.env, ...env, NEXT_TELEMETRY_DISABLED: "1" },
+    env: { ...process.env, ...env, NEXT_TELEMETRY_DISABLED: "1", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${CLOCK}`.trim() },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });

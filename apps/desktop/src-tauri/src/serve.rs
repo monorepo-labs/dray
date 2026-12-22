@@ -2578,11 +2578,13 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
             branch: Option<String>, use_worktree: bool, worktree_name: Option<String>,
             base_ref: Option<String>, is_new_session: bool, issue_ids: Option<Vec<String>>,
             device: Option<crate::session::Device>, sent_at: Option<String>,
-            reply_to: Option<crate::events::ReplyRef>,
+            reply_to: Option<crate::events::ReplyRef>, first_pick_shown: Option<bool>,
+            from_draft: Option<bool>,
         ) => crate::send_msg(
             &session_id, &prompt, attachment_paths, harness, model, effort,
             permission_mode, fast, &cwd, branch.as_deref(), use_worktree,
-            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, reply_to, sink,
+            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, reply_to,
+            first_pick_shown, from_draft, sink,
         ).await;
         // Open questions (#1937): every session's on this server, and the
         // reader putting one away for good.

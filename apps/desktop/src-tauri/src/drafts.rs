@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,13 +24,39 @@ use crate::{
 /// `useDrafts.ts` field for field.
 static DRAFTS_LOCK: Mutex<()> = Mutex::const_new(());
 
-/// Ids removed this run. An autosave already queued when the CLI removes or
-/// starts its draft would otherwise write it straight back; no caller ever
-/// saves a removed id again, so refusing them costs nothing.
-static TAKEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Drafts removed this run. An autosave already queued when the CLI removes or
+/// starts its draft would otherwise write it straight back.
+static TAKEN: std::sync::Mutex<Option<Taken>> = std::sync::Mutex::new(None);
 
-fn taken(id: &str) -> bool {
-    TAKEN.lock().unwrap().iter().any(|t| t == id)
+/// Each removed id with the newest save refused for it. The app is told such a
+/// save landed, so this is the only copy if the start fails.
+#[derive(Default)]
+struct Taken(HashMap<String, Option<Value>>);
+
+impl Taken {
+    fn take(&mut self, id: &str) {
+        self.0.insert(id.to_owned(), None);
+    }
+
+    /// Whether `draft` was taken, keeping the save if so.
+    fn refuses(&mut self, id: &str, draft: &Value) -> bool {
+        match self.0.get_mut(id) {
+            Some(refused) => {
+                *refused = Some(draft.clone());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Lets `id` be saved again, answering what goes back in the file.
+    fn give_back(&mut self, id: &str, held: Value) -> Value {
+        self.0.remove(id).flatten().unwrap_or(held)
+    }
+}
+
+fn with_taken<T>(f: impl FnOnce(&mut Taken) -> T) -> T {
+    f(TAKEN.lock().unwrap().get_or_insert_default())
 }
 
 /// Emitted when the CLI changes the list, so the sidebar follows without the
@@ -88,15 +116,20 @@ pub async fn stored() -> Result<Vec<StoredDraft>> {
 pub async fn save_draft(draft: Value) -> Result<(), Fail> {
     let id = id_of(&draft).ok_or_else(|| anyhow!("a draft needs an id"))?.to_owned();
     let _guard = DRAFTS_LOCK.lock().await;
-    if taken(&id) {
+    if with_taken(|t| t.refuses(&id, &draft)) {
         return Ok(());
     }
-    let mut drafts = list_drafts().await?;
-    match drafts.iter_mut().find(|d| id_of(d) == Some(id.as_str())) {
+    Ok(put(&id, draft).await?)
+}
+
+/// Caller holds `DRAFTS_LOCK`.
+async fn put(id: &str, draft: Value) -> Result<()> {
+    let mut drafts = list_drafts().await.map_err(|e| e.0)?;
+    match drafts.iter_mut().find(|d| id_of(d) == Some(id)) {
         Some(existing) => *existing = draft,
         None => drafts.push(draft),
     }
-    Ok(write_drafts(&drafts).await?)
+    write_drafts(&drafts).await
 }
 
 /// Removes a draft. An unknown id is not an error: the send that turns a
@@ -116,13 +149,42 @@ pub async fn take(id: &str) -> Result<Option<Value>> {
     };
     let draft = drafts.remove(at);
     write_drafts(&drafts).await?;
-    TAKEN.lock().unwrap().push(id.to_owned());
+    with_taken(|t| t.take(id));
     Ok(Some(draft))
 }
 
-/// Puts back a draft [`take`] removed, for a start that failed.
-pub async fn restore(draft: Value) -> Result<()> {
-    let id = id_of(&draft).unwrap_or_default().to_owned();
-    TAKEN.lock().unwrap().retain(|t| *t != id);
-    save_draft(draft).await.map_err(|e| e.0)
+/// Puts back a draft [`take`] removed, for a start that failed, with any edit
+/// saved meanwhile. One lock over both halves, so no autosave lands between
+/// them to be overwritten.
+pub async fn restore(held: Value) -> Result<()> {
+    let id = id_of(&held).unwrap_or_default().to_owned();
+    let _guard = DRAFTS_LOCK.lock().await;
+    let draft = with_taken(|t| t.give_back(&id, held));
+    put(&id, draft).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// An autosave sent just before `dray draft start` took the draft lands
+    /// just after: refused, then lost once the failed start put the older copy
+    /// back (#417).
+    #[test]
+    fn a_failed_start_gives_back_the_newest_edit() {
+        let held = json!({ "id": "a", "prompt": "fix the" });
+        let mut taken = Taken::default();
+
+        assert!(!taken.refuses("a", &held));
+        taken.take("a");
+        assert!(taken.refuses("a", &json!({ "id": "a", "prompt": "fix the login" })));
+        assert!(taken.refuses("a", &json!({ "id": "a", "prompt": "fix the login loop" })));
+        assert!(!taken.refuses("b", &json!({ "id": "b" })));
+        assert_eq!(taken.give_back("a", held.clone())["prompt"], "fix the login loop");
+        assert!(!taken.refuses("a", &held));
+
+        taken.take("a");
+        assert_eq!(taken.give_back("a", held.clone()), held);
+    }
 }
