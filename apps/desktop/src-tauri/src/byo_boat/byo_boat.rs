@@ -4713,14 +4713,48 @@ fn in_progress(row: &Value) -> bool {
     row.get("status").and_then(Value::as_str) == Some("in_progress")
 }
 
+/// What a machine's server says of itself.
+#[derive(Deserialize)]
+struct Told {
+    live: Vec<Value>,
+    settled: usize,
+    /// `machine_idle`'s answer. None from a server older than it.
+    report: Option<Value>,
+}
+
+/// Asks a machine's server at its address. None where any answer is missing:
+/// a session's status alone hides a subagent running past its turn, and calls
+/// a turn waiting on the reader work.
+async fn told_there(saved: &Saved) -> Option<Told> {
+    let live = rows(saved, false).await?;
+    let settled = rows(saved, true).await?.len();
+    let report = match machines::call(saved, "machine_idle", Value::Null).await {
+        Ok(report) => Some(report),
+        Err(e) if e.contains("unknown command") => None,
+        Err(_) => return None,
+    };
+    Some(Told { live, settled, report })
+}
+
+const LOAD_PY: &str = include_str!("load.py");
+
+/// Asks the same from inside the machine, through the provider's exec, which
+/// often answers where the address doesn't. None where its server doesn't
+/// answer there either.
+async fn told_inside(c: &Conn, sandbox: &str, port: u16) -> Result<Option<Told>, Refusal> {
+    let env = json!({ "DRAY_LOAD_PY": LOAD_PY, "DRAY_PORT": port.to_string(), "DRAY_PROTOCOL": crate::serve::PROTOCOL.to_string() });
+    let ran = c.exec(sandbox, r#"timeout 25 python3 -I -c "$DRAY_LOAD_PY" 2>/dev/null"#, &env, 30).await?;
+    Ok(serde_json::from_str(ran.stdout.trim()).ok())
+}
+
 /// A machine's load: its own report where its server has one, else read off
 /// the sessions there — a turn running is work — and timed here.
-async fn load(saved: &Saved, sandbox: &str, live: &[Value]) -> Load {
-    if let Ok(report) = machines::call(saved, "machine_idle", Value::Null).await {
-        return unless_waking(sandbox, load_of(&report));
+fn load(sandbox: &str, told: &Told) -> Load {
+    if let Some(report) = &told.report {
+        return unless_waking(sandbox, load_of(report));
     }
     let mut quiet = quiet();
-    if live.iter().any(in_progress) {
+    if told.live.iter().any(in_progress) {
         quiet.retain(|(s, _)| s != sandbox);
         return Load::Working;
     }
@@ -4734,11 +4768,8 @@ async fn load(saved: &Saved, sandbox: &str, live: &[Value]) -> Load {
     unless_waking(sandbox, Load::Idle(since.elapsed().as_secs()))
 }
 
-/// Sandboxes whose long hold was taken back since a turn last ran there, and
-/// those found finished while their server couldn't be reached: asked once,
-/// each would otherwise be pushed on every pass and never stop.
+/// Sandboxes whose long hold was taken back since a turn last ran there.
 static RESTED: Held = std::sync::Mutex::new(Vec::new());
-static DONE_UNREACHED: Held = std::sync::Mutex::new(Vec::new());
 
 fn forget(set: &'static Held, sandbox: &str) {
     set.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s != sandbox);
@@ -4761,25 +4792,6 @@ async fn rest(c: &Conn, sandbox: &str) -> Result<(), Refusal> {
 async fn hold(c: &Conn, sandbox: &str) -> Result<(), Refusal> {
     forget(&RESTED, sandbox);
     c.hold_awake(sandbox).await
-}
-
-/// The sessions on a machine, through its own `dray` rather than its server's
-/// address: a provider's API often answers where that address doesn't.
-const SESSIONS_SH: &str = "timeout 20 dray session ls --all --json";
-
-/// Tends a running machine whose server didn't answer. Skipped before, its
-/// timer ran out under a working turn (#2396). Neither answering, the hold it
-/// already has is left to run down.
-async fn tend_unreached(c: &Conn, sandbox: &str) -> Result<(), Refusal> {
-    if holds(&DONE_UNREACHED, sandbox) {
-        return Ok(());
-    }
-    let ran = c.exec(sandbox, SESSIONS_SH, &json!({}), 30).await?;
-    let Ok(rows) = serde_json::from_str::<Vec<Value>>(&ran.stdout) else { return Ok(()) };
-    if rows.iter().any(in_progress) {
-        return hold(c, sandbox).await;
-    }
-    rest(c, sandbox).await.inspect(|()| note(&DONE_UNREACHED, sandbox))
 }
 
 /// Wakes tried for one stop before the bot is told it won't come back.
@@ -4857,16 +4869,26 @@ async fn tend_one(c: &Conn, saved: &Saved, sandbox: &str) -> Result<(), Refusal>
         forget_quiet(sandbox);
         if at.is_ok_and(|s| s.stopped()) {
             forget(&RESTED, sandbox);
-            forget(&DONE_UNREACHED, sandbox);
             rescue(c, saved, sandbox).await;
         }
         return Ok(());
     }
-    let (Some(live), Some(settled)) = (rows(saved, false).await, rows(saved, true).await) else {
-        return tend_unreached(c, sandbox).await;
+    // Skipped where the address didn't answer, its timer ran out under a
+    // working turn (#2396). With no answer inside either, the hold it already
+    // has is left to run down.
+    let told = match told_there(saved).await {
+        Some(told) => told,
+        None => match told_inside(c, sandbox, sandbox::PORT).await? {
+            Some(told) => told,
+            None => return Ok(()),
+        },
     };
-    forget(&DONE_UNREACHED, sandbox);
-    match step(load(saved, sandbox, &live).await, live.len(), settled.len()) {
+    follow(c, saved, sandbox, &told).await
+}
+
+/// Does what [`step`] says of a machine that `told` its state.
+async fn follow(c: &Conn, saved: &Saved, sandbox: &str, told: &Told) -> Result<(), Refusal> {
+    match step(load(sandbox, told), told.live.len(), told.settled) {
         Step::Hold => hold(c, sandbox).await,
         Step::KeepAwake => c.keep_awake(sandbox).await,
         Step::Rest => rest(c, sandbox).await,
@@ -5526,34 +5548,71 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         }
     }
 
-    /// A machine whose server can't be reached is asked through its provider:
-    /// a turn there is held for hours, and one found finished is set back
-    /// once, or every pass would push its stop on for good.
+    /// A dray-serve on a local port, as [`LOAD_PY`] finds one inside a
+    /// machine, answering with the rows and idle report it is given.
+    #[cfg(target_os = "linux")]
+    async fn inside_server(says: std::sync::Arc<std::sync::Mutex<Value>>) -> u16 {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let read = |m: Option<Result<Message, _>>| m.and_then(Result::ok).and_then(|m: Message| serde_json::from_str::<Value>(m.to_text().ok()?).ok());
+                let hello = read(ws.next().await).unwrap();
+                assert_eq!((&hello["v"], &hello["token"]), (&json!(crate::serve::PROTOCOL), &json!("tok")));
+                ws.send(Message::text("{}")).await.unwrap();
+                while let Some(ask) = read(ws.next().await) {
+                    let says = says.lock().unwrap().clone();
+                    let ok = match (ask["cmd"].as_str().unwrap(), ask["args"]["archived"].as_bool()) {
+                        ("list_session_index_items", Some(archived)) => says[if archived { "settled" } else { "live" }].clone(),
+                        _ => says["report"].clone(),
+                    };
+                    // An event ahead of the answer, long enough for each frame size.
+                    ws.send(Message::text(json!({ "event": "x".repeat(70_000) }).to_string())).await.unwrap();
+                    ws.send(Message::text(json!({ "id": ask["id"], "ok": ok }).to_string())).await.unwrap();
+                }
+            }
+        });
+        port
+    }
+
+    /// A machine whose address doesn't answer is asked from inside, and held
+    /// or let go by the same rules: a subagent past its turn's end is work, a
+    /// card waiting on the reader isn't, and a quiet one is set back once.
     #[cfg(target_os = "linux")]
     async fn unreached_is_tended_through_the_provider(fake: &fakes::Fake, c: &Conn, id: &str) {
-        let home = fake.home(id);
-        let says = |status: &str| std::fs::write(home.join("rows"), json!([{ "sessionId": "a", "status": status }]).to_string()).unwrap();
-        tend_unreached(c, id).await.unwrap();
-        assert!(fake.take_ttls(id).is_empty(), "no answer from inside moves nothing");
+        let says = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+        let port = inside_server(says.clone()).await;
+        let saved: Saved = serde_json::from_value(json!({ "id": "unreached", "name": "unreached" })).unwrap();
+        let token = fake.home(id).join(".dray/serve-token");
+        let was = std::fs::read(&token).ok();
+        std::fs::remove_file(&token).ok();
+        assert!(told_inside(c, id, port).await.unwrap().is_none(), "no answer inside is no answer");
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        std::fs::write(&token, "tok\n").unwrap();
 
-        std::fs::create_dir_all(home.join("bin")).unwrap();
-        std::fs::write(home.join("bin/dray"), "#!/bin/sh\ncat \"$HOME/rows\"\n").unwrap();
-        std::fs::write(home.join(".bash_profile"), "chmod +x ~/bin/dray; PATH=\"$HOME/bin:$PATH\"\n").unwrap();
-        says("in_progress");
-        tend_unreached(c, id).await.unwrap();
-        tend_unreached(c, id).await.unwrap();
-        assert_eq!(fake.take_ttls(id), [sandbox::WORK_TTL; 2], "a turn is held on every pass");
-        says("completed");
-        tend_unreached(c, id).await.unwrap();
-        tend_unreached(c, id).await.unwrap();
-        assert_eq!(fake.take_ttls(id), [sandbox::AWAKE_TTL], "a finished one is set back once");
-        // Reached again, idle, then at work, then idle: set back once more.
-        rest(c, id).await.unwrap();
-        assert!(fake.take_ttls(id).is_empty());
-        hold(c, id).await.unwrap();
-        rest(c, id).await.unwrap();
-        rest(c, id).await.unwrap();
-        assert_eq!(fake.take_ttls(id), [sandbox::WORK_TTL, sandbox::AWAKE_TTL]);
+        let pass = async |status: &str, report: Value| {
+            *says.lock().unwrap() = json!({ "live": [{ "sessionId": "a", "status": status }], "settled": [{}, {}], "report": report });
+            let told = told_inside(c, id, port).await.unwrap().expect("it answers inside");
+            assert_eq!((told.live.len(), told.settled), (1, 2));
+            follow(c, &saved, id, &told).await.unwrap();
+            fake.take_ttls(id)
+        };
+        let busy = |busy: Value| json!({ "idle": false, "idleSeconds": 0, "busy": [busy] });
+        let turn = |waiting: bool| busy(json!({ "kind": "turn", "sessionId": "a", "waiting": waiting }));
+        let subagent = busy(json!({ "kind": "task", "sessionId": "a", "taskId": "t", "taskType": "local_agent" }));
+        let quiet = json!({ "idle": true, "idleSeconds": 5, "busy": [] });
+        assert_eq!(pass("in_progress", turn(false)).await, [sandbox::WORK_TTL]);
+        assert_eq!(pass("completed", subagent).await, [sandbox::WORK_TTL], "a subagent runs on past its turn");
+        assert_eq!(pass("in_progress", turn(true)).await, [sandbox::AWAKE_TTL], "a card isn't work");
+        assert_eq!(pass("completed", quiet.clone()).await, [sandbox::AWAKE_TTL]);
+        assert!(pass("completed", quiet.clone()).await.is_empty(), "set back once");
+        assert_eq!(pass("in_progress", turn(false)).await, [sandbox::WORK_TTL]);
+        assert_eq!(pass("completed", quiet).await, [sandbox::AWAKE_TTL], "and once more after more work");
+        assert_eq!(pass("in_progress", Value::Null).await, [sandbox::WORK_TTL], "a server with no report is read off its rows");
+        std::fs::write(token, was.unwrap_or_default()).unwrap();
     }
 
     /// The seam against a real account: `DRAY_LIVE_PROVIDER` names it and
