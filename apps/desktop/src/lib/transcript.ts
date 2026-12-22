@@ -1105,6 +1105,9 @@ type TurnView = {
   editsByCallId?: Map<string, FileEdit[]>;
 };
 
+/// What a row reads besides its own events, each rebuilt on every event.
+export type RowMaps = Omit<TurnView, "turn">;
+
 /// Whether a turn would draw exactly what it drew last time, as far as its data
 /// goes — `TurnBlock`'s memo.
 ///
@@ -1136,24 +1139,25 @@ export function drawsSameTurn(a: TurnView, b: TurnView): boolean {
     return false;
   }
 
-  const calls: string[] = [];
-  for (let i = 0; i < t.work.length; i++) {
-    const x = t.work[i];
-    const y = u.work[i];
-    if (isToolGroup(x) || isToolGroup(y)) {
-      if (!isToolGroup(x) || !isToolGroup(y) || !sameItems(x.calls, y.calls)) return false;
-      for (const call of x.calls) if (call.payload.type === "tool_call_started") calls.push(call.payload.callId);
-    } else {
-      if (x !== y) return false;
-      if (x.payload.type === "tool_call_started") calls.push(x.payload.callId);
-    }
-  }
+  return t.work.every((item, i) => drawsSameItem(item, u.work[i], a, b));
+}
 
-  return calls.every(
-    (id) =>
-      a.resultByCallId.get(id) === b.resultByCallId.get(id) &&
-      sameItems(a.editsByCallId?.get(id), b.editsByCallId?.get(id)) &&
-      sameRun(a.subagentById.get(id), b.subagentById.get(id)),
+/// [`drawsSameTurn`] for one row of the work: its own events, and the map
+/// entries its calls read.
+export function drawsSameItem(x: WorkItem, y: WorkItem, a: RowMaps, b: RowMaps): boolean {
+  if (isToolGroup(x)) {
+    return isToolGroup(y) && sameItems(x.calls, y.calls) && x.calls.every((call) => drawsSameCall(call, a, b));
+  }
+  return x === y && drawsSameCall(x, a, b);
+}
+
+function drawsSameCall({ payload }: AgentEvent, a: RowMaps, b: RowMaps): boolean {
+  if (payload.type !== "tool_call_started") return true;
+  const id = payload.callId;
+  return (
+    a.resultByCallId.get(id) === b.resultByCallId.get(id) &&
+    sameItems(a.editsByCallId?.get(id), b.editsByCallId?.get(id)) &&
+    sameRun(a.subagentById.get(id), b.subagentById.get(id))
   );
 }
 
