@@ -3124,7 +3124,16 @@ impl SessionManager {
     /// Not [`delete`](Self::delete): the app's browser and a retry both go on
     /// under this id, and the worktree is waited for, or a retry on the same
     /// base branch finds it still checked out. Answers whether a row went.
+    ///
+    /// Nothing goes where a send that waited out the failed start has since
+    /// started a child: the row and worktree are that one's. The slot is held
+    /// throughout, so none starts in the middle either.
     pub async fn undo_start(&self, session_id: &str) -> bool {
+        let slot = self.slot(session_id).await;
+        let running = slot.lock().await;
+        if running.is_some() {
+            return false;
+        }
         let item = match get_session_index_item(session_id).await {
             Ok(Some(item)) => item,
             Ok(None) => return false,

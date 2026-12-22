@@ -62,8 +62,14 @@ async fn a_send_during_the_first_spawn_starts_no_second_child() {
     first.await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
 
+    // What a failed draft start calls once it lets the slot go, which is when a
+    // send that waited on it starts a child of its own.
+    let undone = ade_lib::session::manager().undo_start(ID).await;
+    let row = ade_lib::store::get_session_index_item(ID).await.unwrap();
+
     let started = std::fs::read_to_string(&spawns).unwrap();
     ade_lib::session::manager().stop_all().await;
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(started.lines().count(), 1, "one session, one child:\n{started}");
+    assert!(!undone && row.is_some(), "took the row from under a running child");
 }
