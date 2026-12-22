@@ -59,6 +59,7 @@ import { forgetTranscript, keepTranscript, takeTranscript } from "@/lib/keptTran
 import { playNotification } from "@/lib/sound";
 import { activeSpace, allowedInSpace, moveSpace, orderProjects, PROJECT_ORDER_KEY, SPACE_KEY, SPACE_LIST_KEY } from "@/lib/space";
 import { FIRST_MOUNT } from "@/lib/turnWindow";
+import { queueRows } from "@/lib/queueRows";
 import { forget, stopWaiting, upload, waitFor } from "@/lib/uploads";
 import type { Draft } from "./useDrafts";
 import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, Bot, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, ReplyRef, SendOutcome, SessionIndexItem, SessionPage, SessionDeletedEvent, SessionSnapshot, SessionStatus, SessionServingEvent, SessionStatusEvent, SessionTitleEvent } from "../types/events";
@@ -1534,7 +1535,11 @@ const handleCancelQueued = async (): Promise<QueuedMessage | null> => {
     // nothing else holds them. Synchronous, so an Enter pressed straight after
     // Esc cannot send that sentence without them.
     const held = before.find((q) => q.message.id === cancelled.id);
-    if (held) restoreAttachments(sessionId, held.attachments);
+    if (held) {
+      // Another tray may have uploaded the same file since this was queued.
+      forget(held.attachments.map((a) => a.path));
+      restoreAttachments(sessionId, held.attachments);
+    }
 
     setQueuedBySession((prev) => ({
       ...prev,
@@ -4103,19 +4108,7 @@ const applyQueue = async (sessionId: string, queued: QueuedMessage[]) => {
       const { [sessionId]: _, ...rest } = prev;
       return rest;
     }
-    const next = queued.map(
-      (m) =>
-        cur.find((q) => q.message.id === m.id) ?? {
-          message: m,
-          // Qualified: these are the server's own copies, so a cancel that puts
-          // them back in the tray resends them as they are — `upload` passes a
-          // path already on its server through rather than reading this Mac.
-          attachments: read
-            .filter((a) => m.attachmentPaths.includes(a.path))
-            .map((a) => ({ ...a, path: qualify(a.path, server) })),
-        },
-    );
-    return { ...prev, [sessionId]: next };
+    return { ...prev, [sessionId]: queueRows(cur, queued, read, server) };
   });
 };
 
