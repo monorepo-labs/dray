@@ -1046,7 +1046,12 @@ order?: number | null,
  * `list_bots` from its agent's own settings and never saved. Absent where
  * its agent takes no such permission. See [`auto_merge`].
  */
-autoMerge?: boolean, };
+autoMerge?: boolean, 
+/**
+ * What `dray bot new` was told to run its first chat on, kept until there
+ * is one: from then on the chat's own index entry says (#2358).
+ */
+firstPick?: FirstPick, };
 
 /**
  * A bot's face: which shape and which colour, by name. `hue` is the colour as
@@ -1433,6 +1438,11 @@ newText: string | null,
  * reason instead of drawing an empty diff and looking broken.
  */
 unreadable: Unreadable | null, };
+
+/**
+ * The agent, model and effort a bot's first chat starts on.
+ */
+export type FirstPick = { harness: Harness, model: ModelId, effort: Effort | null, };
 
 /**
  * What the reader can do about a failure, drawn beside its sentence.

@@ -85,8 +85,10 @@ pub mod login;
 /// success. v49 added `get_secret` and moved every secret request onto it
 /// (#1876): a value now comes out of the vault through the server, never a
 /// file, so an older CLI would tell the agent to `cat` a path that is no
-/// longer there.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// longer there. v50 added `harness`, `model` and `effort` on a bot's create
+/// (#2358): an older server ignores them and answers like success, and the
+/// bot's first turn runs on another agent.
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -170,6 +172,7 @@ impl Request {
             Request::ShareMachines(_) => 14,
             Request::PairAssistant(_) | Request::ListAssistants | Request::RevokeAssistant(_) => 15,
             Request::Login | Request::LinkStatus | Request::Logout => 16,
+            Request::CreateBot(create) if create.picks() => 50,
             Request::CreateBot(_)
             | Request::ListBots
             | Request::RenameBot(_)
@@ -921,6 +924,24 @@ pub struct CreateBot {
     /// app ignores it and draws the hue sent beside it, which the caller sees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colour: Option<String>,
+    /// What its first chat runs on, spelled as [`CreateSession`] spells them.
+    /// With any of the three named, the rest come from the calling session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The calling session, from `DRAY_SESSION_ID`, sent beside a pick alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+}
+
+impl CreateBot {
+    /// Whether it names what the bot's first chat runs on.
+    pub fn picks(&self) -> bool {
+        self.harness.is_some() || self.model.is_some() || self.effort.is_some()
+    }
 }
 
 /// A bot by its name, matched without regard to case, or by its id.
@@ -2370,6 +2391,9 @@ mod tests {
         for request in &routines {
             assert_eq!(Envelope::new(request.clone()).v, 23, "{request:?}");
         }
+        // Only a pick needs the server that keeps it.
+        let picked = Request::CreateBot(CreateBot { effort: Some("low".into()), ..Default::default() });
+        assert_eq!(Envelope::new(picked.clone()).v, 50);
         // Only an ask needs the app that passes the answer back.
         let ask = Request::SendToBot(SendToBot { ask: true, ..Default::default() });
         assert_eq!(Envelope::new(ask.clone()).v, 24);
@@ -2473,7 +2497,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &sign_in])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &sign_in, &picked])
             .chain(&vaulted)
             .map(Request::version)
             .max();
