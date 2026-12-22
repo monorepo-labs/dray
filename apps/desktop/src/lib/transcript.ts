@@ -408,6 +408,8 @@ export function rendersRow(item: WorkItem): boolean {
   if (payload.type === "secret_answered") return drawsSecretAnswer(payload.outcome);
   if (payload.type === "secret_requested") return !!payload.bot;
   if (payload.type === "context_compacted") return !payload.aborted;
+  // With a call, the call's own row draws the diff.
+  if (payload.type === "file_edits") return !payload.callId;
   return RENDERS.has(payload.type);
 }
 

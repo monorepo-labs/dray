@@ -1085,6 +1085,13 @@ describe("drawsSameItem", () => {
     expect(redrawn(log, edits)).toContain(0);
   });
 
+  it("counts edits as a row only where no call draws them", () => {
+    const edits = (callId: string | null) => event(5, { type: "file_edits", callId, edits: [] } as AgentEventPayload);
+    expect([rendersRow(edits(null)), rendersRow(edits("a"))]).toEqual([true, false]);
+    const rows = (callId: string | null) => buildTranscript([...log, edits(callId)], true).turns[0].rows;
+    expect(rows(null)).toBe(rows("a") + 1);
+  });
+
   it("redraws a subagent's row as the subagent moves", () => {
     const started = [...log, child(5, "a", { type: "subagent_started", agentId: "t", label: "Explore", description: null, prompt: null })];
     const moved = child(6, "a", { type: "subagent_progress", agentId: "t", description: "reading", lastTool: null, usage: null });
