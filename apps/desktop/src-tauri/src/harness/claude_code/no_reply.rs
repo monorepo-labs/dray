@@ -46,6 +46,29 @@ pub fn is_silent(name: &str) -> bool {
     name == TOOL_NAME || name == REACT_NAME
 }
 
+/// The tools' names as a model writes them in prose. Never a bare `react`,
+/// which is a reply of its own ("React.").
+const WRITTEN: [&str; 3] = [TOOL_NAME, REACT_NAME, TOOL];
+
+fn undecorated(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+}
+
+/// Whether `reply` is nothing but a silent tool's name: the model writing the
+/// call out as text instead of making it (#2311). Punctuation and emoji around
+/// the name don't count; any other word makes it a reply.
+pub fn names_only(reply: &str) -> bool {
+    let mut words = reply.split_whitespace().map(undecorated).filter(|w| !w.is_empty()).peekable();
+    words.peek().is_some() && words.all(|w| WRITTEN.contains(&w))
+}
+
+/// Whether a reply still streaming, `so_far`, could yet turn out
+/// [`names_only`].
+pub fn may_name(so_far: &str) -> bool {
+    let bare = so_far.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_');
+    WRITTEN.iter().any(|name| name.starts_with(bare)) || names_only(so_far)
+}
+
 /// `--mcp-config` declaring the in-process server.
 pub fn mcp_config() -> String {
     json!({"mcpServers": {SERVER: {"type": "sdk", "name": SERVER}}}).to_string()
@@ -135,6 +158,43 @@ fn envelope(request_id: &str, message: &Value, result: Result<Value, Value>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_is_a_tool_name_only_with_no_other_word() {
+        for reply in [
+            "mcp__dray__no_reply_needed",
+            "  `mcp__dray__no_reply_needed`\n",
+            "**mcp__dray__react**",
+            "mcp__dray__no_reply_needed()",
+            "mcp__dray__react 👀",
+            "no_reply_needed.",
+            "mcp__dray__no_reply_needed\n\nmcp__dray__no_reply_needed",
+        ] {
+            assert!(names_only(reply), "{reply:?}");
+        }
+        for reply in [
+            "",
+            "👍",
+            "React.",
+            "I called `mcp__dray__no_reply_needed` for that one.",
+            "Done. mcp__dray__no_reply_needed",
+            "mcp__dray__no_reply_needed_v2",
+            "mcp__linear__react",
+        ] {
+            assert!(!names_only(reply), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_streaming_reply_is_a_possible_name_until_it_says_otherwise() {
+        let whole = "`mcp__dray__no_reply_needed`";
+        for end in 0..=whole.len() {
+            assert!(may_name(&whole[..end]), "{:?}", &whole[..end]);
+        }
+        assert!(!may_name("Merged"));
+        assert!(!may_name("mcp is"));
+        assert!(!may_name("`mcp__dray__no_reply_needed` ends"));
+    }
 
     fn reply(message: Value) -> Value {
         response("r1", &message)["response"]["response"]["mcp_response"].clone()

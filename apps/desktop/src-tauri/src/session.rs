@@ -5026,6 +5026,86 @@ static REACTED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, String>>> =
 static CLOSED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, std::collections::HashSet<String>>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// Each bot session's streaming reply while it could still be only a silent
+/// tool's name written out as text (#2311): its opening event and its text so
+/// far. Kept back, or the name flashes as a bubble before it is dropped.
+static HELD_NAMES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (AgentEvent, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// What a stream event does to a reply held as a possible tool name.
+enum HeldName {
+    /// Kept back, or part of one that was: nothing to send.
+    Kept,
+    /// The reply says more than a name. This opening goes out first, then the
+    /// event itself, now carrying all the text held.
+    Opens(Box<AgentEvent>),
+    /// Not a held block's.
+    Passes,
+}
+
+/// Holds a bot's reply back while it streams as a possible tool name. The
+/// committed text still draws whatever was held to the end, unless it is one.
+fn hold_name(event: &mut AgentEvent) -> HeldName {
+    use crate::events::{BlockType, DeltaEvent};
+    use crate::harness::claude_code::no_reply::may_name;
+    let session_id = event.session_id.clone();
+    let AgentEventPayload::Delta(delta) = &mut event.payload else { return HeldName::Passes };
+    let mut held = HELD_NAMES.lock().unwrap();
+    if matches!(delta, DeltaEvent::BlockStart { block_type: BlockType::Text, .. }) {
+        held.insert(session_id, (event.clone(), String::new()));
+        return HeldName::Kept;
+    }
+    let same = |block: &crate::events::BlockRef| {
+        held.get(&session_id).is_some_and(|(opening, _)| {
+            matches!(&opening.payload, AgentEventPayload::Delta(DeltaEvent::BlockStart { block: b, .. }) if b == block)
+        })
+    };
+    match delta {
+        DeltaEvent::TextDelta { block, text } if same(block) => {
+            let so_far = &mut held.get_mut(&session_id).expect("matched above").1;
+            so_far.push_str(text);
+            if may_name(so_far) {
+                return HeldName::Kept;
+            }
+            let (opening, so_far) = held.remove(&session_id).expect("matched above");
+            *text = so_far;
+            HeldName::Opens(Box::new(opening))
+        }
+        DeltaEvent::BlockStop { block } if same(block) => {
+            held.remove(&session_id);
+            HeldName::Kept
+        }
+        _ => HeldName::Passes,
+    }
+}
+
+/// Whether `payload` could be a bot writing a silent tool's name as its reply,
+/// so whose session it is matters. Everything else skips the look-up.
+fn could_name(payload: &AgentEventPayload) -> bool {
+    use crate::events::{BlockType, DeltaEvent};
+    use crate::harness::claude_code::no_reply::names_only;
+    match payload {
+        AgentEventPayload::Delta(DeltaEvent::BlockStart { block_type: BlockType::Text, .. }) => true,
+        AgentEventPayload::AssistantText { text, .. } => names_only(text),
+        AgentEventPayload::TurnCompleted { final_text: Some(text), .. } => names_only(text),
+        _ => false,
+    }
+}
+
+/// Drops a bot's reply that is only a silent tool's name, as if it had made the
+/// call: no text event, and no `final_text` for the turn's close to report.
+fn drops_name(payload: &mut AgentEventPayload) -> bool {
+    use crate::harness::claude_code::no_reply::names_only;
+    match payload {
+        AgentEventPayload::AssistantText { text, .. } => names_only(text),
+        AgentEventPayload::TurnCompleted { final_text, .. } => {
+            final_text.take_if(|t| names_only(t));
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Drops what `session_id`'s turn noted for its close, for a turn that closes
 /// without a `TurnCompleted` reaching `ingest_event`: kept, it would count
 /// against the next turn.
@@ -5034,6 +5114,7 @@ fn forget_turn(session_id: &str) {
     POSTED.lock().unwrap().remove(session_id);
     REACTED.lock().unwrap().remove(session_id);
     CLOSED.lock().unwrap().remove(session_id);
+    HELD_NAMES.lock().unwrap().remove(session_id);
 }
 
 /// Records a reaction landing in `session_id`, for [`REACTED`].
@@ -5140,6 +5221,22 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // Never logged or drawn: the `block_stop` behind it retires its preview.
     if agent_event.subagent.is_none() && drops_echo(ctx.session_id, &mut agent_event.payload) {
         return;
+    }
+    if agent_event.subagent.is_none() {
+        let of_bot = could_name(&agent_event.payload) && crate::bots::bot_at(ctx.session_cwd).await.is_some();
+        if of_bot && drops_name(&mut agent_event.payload) {
+            return;
+        }
+        let opens = matches!(agent_event.payload, AgentEventPayload::Delta(crate::events::DeltaEvent::BlockStart { .. }));
+        if of_bot || !opens {
+            match hold_name(&mut agent_event) {
+                HeldName::Kept => return,
+                HeldName::Opens(opening) => {
+                    app.emit("agent_event", &*opening).ok();
+                }
+                HeldName::Passes => {}
+            }
+        }
     }
     if agent_event.subagent.is_none() {
         if let AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } = &agent_event.payload {
@@ -6152,6 +6249,53 @@ mod tests {
         let mut closing = close("❤️");
         drops_echo(session, &mut closing);
         assert!(matches!(closing, AgentEventPayload::TurnCompleted { final_text: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_tool_name_written_as_the_reply_counts_as_none() {
+        let text = |t: &str| drops_name(&mut AgentEventPayload::AssistantText { block: None, text: t.into() });
+        assert!(text("mcp__dray__no_reply_needed"));
+        assert!(!text("I used mcp__dray__no_reply_needed there."));
+        let close = |t: &str| {
+            let mut payload: AgentEventPayload = serde_json::from_value(
+                serde_json::json!({"type": "turn_completed", "status": "success", "finalText": t}),
+            )
+            .unwrap();
+            assert!(!drops_name(&mut payload), "the turn still closes");
+            match payload {
+                AgentEventPayload::TurnCompleted { final_text, .. } => final_text,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(close("`mcp__dray__react`"), None);
+        assert_eq!(close("Merged it.").as_deref(), Some("Merged it."));
+    }
+
+    #[test]
+    fn a_reply_streaming_as_a_tool_name_is_held_until_it_says_more() {
+        use crate::events::{BlockRef, BlockType, DeltaEvent};
+        let block = |index| BlockRef { message_id: "m".into(), index };
+        let event = |delta| {
+            AgentEvent::mint("held-name".into(), Harness::ClaudeCode, 0, None, None, AgentEventPayload::Delta(delta))
+        };
+        let open = |index| event(DeltaEvent::BlockStart { block: block(index), block_type: BlockType::Text });
+        let more = |index, text: &str| event(DeltaEvent::TextDelta { block: block(index), text: text.into() });
+
+        assert!(matches!(hold_name(&mut open(0)), HeldName::Kept));
+        for part in ["mcp", "__dray__", "no_reply_needed"] {
+            assert!(matches!(hold_name(&mut more(0, part)), HeldName::Kept), "{part}");
+        }
+        assert!(matches!(hold_name(&mut event(DeltaEvent::BlockStop { block: block(0) })), HeldName::Kept));
+
+        assert!(matches!(hold_name(&mut open(1)), HeldName::Kept));
+        assert!(matches!(hold_name(&mut more(1, "mcp")), HeldName::Kept));
+        let mut said = more(1, " is a protocol");
+        assert!(matches!(hold_name(&mut said), HeldName::Opens(_)));
+        assert!(matches!(
+            said.payload,
+            AgentEventPayload::Delta(DeltaEvent::TextDelta { text, .. }) if text == "mcp is a protocol"
+        ));
+        assert!(matches!(hold_name(&mut more(1, " for")), HeldName::Passes));
     }
 
     #[test]
