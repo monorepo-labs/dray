@@ -501,12 +501,14 @@ pub async fn prewarm(
     cwd: &str,
     worktree: bool,
 ) -> Result<()> {
-    if !warm::warms(harness) || !crate::binpath::agent_available(harness).await {
+    // A task wanting a tree is warmed only where it will take the checkout in
+    // place instead: a tree is made at spawn, after any spare. What it can have
+    // ready is the commit it starts from.
+    if worktree && !crate::cloud_machine::is_task_machine().await {
+        git::fetch_ahead(cwd);
         return Ok(());
     }
-    // A task wanting a tree is warmed only where it will take the checkout in
-    // place instead: a tree is made at spawn, after any spare.
-    if worktree && !crate::cloud_machine::is_task_machine().await {
+    if !warm::warms(harness) || !crate::binpath::agent_available(harness).await {
         return Ok(());
     }
     let model_spec = runnable_model_spec(harness, model).await?;
@@ -516,6 +518,30 @@ pub async fn prewarm(
         warm::want(picks);
     }
     Ok(())
+}
+
+/// How lately a checkout must have been fetched for Claude Code to start on it
+/// before its own fetch has answered.
+const JUST_FETCHED: Duration = Duration::from_secs(120);
+
+/// The commit a new task's tree starts from: the default branch as its remote
+/// has it now. With it comes the fetch itself where the tree can be made while
+/// it runs, to be moved should the fetch find a newer commit.
+async fn default_start(cwd: &str, harness: Harness) -> (Option<String>, Option<git::Start>) {
+    let beside = !crate::cloud_machine::is_task_machine().await
+        && match harness.caps().creates_own_worktree {
+            // `-w` takes the ref as it stands and no commit, so a newer one
+            // costs that child: only where a fetch moments ago, made while the
+            // reader typed, leaves that unlikely.
+            true => cfg!(unix) && git::fetched_within(cwd, JUST_FETCHED),
+            false => !git::hooks_checkout(cwd).await,
+        };
+    if beside {
+        if let Some(start) = git::Start::at(cwd).await {
+            return (Some(start.commit.clone()), Some(start));
+        }
+    }
+    (git::fetched_default_base(cwd).await, None)
 }
 
 /// Whether a send has to replace the child rather than write to it.
@@ -1703,9 +1729,9 @@ impl SessionManager {
                 Some(git::Base::Branch(b)) if git::is_default_branch(cwd, b).await => None,
                 other => other,
             };
-            let default_base = match (use_worktree, base) {
-                (true, None) => git::fetched_default_base(cwd).await,
-                _ => None,
+            let (default_base, mut start) = match (use_worktree, base) {
+                (true, None) => default_start(cwd, harness).await,
+                _ => (None, None),
             };
             let resolved_base = match (harness.caps().creates_own_worktree, use_worktree, base) {
                 (false, true, None) => Some(git::Base::Fork(default_base.clone().unwrap_or_else(|| "HEAD".into()))),
@@ -1825,6 +1851,17 @@ impl SessionManager {
                 }
                 (Some(git::Base::Fork(base)), Some(name)) => {
                     git::create_worktree(cwd, name, base).await?;
+                    let moved = match start.take() {
+                        Some(start) => start.moved().await,
+                        None => None,
+                    };
+                    if let Some(now) = moved {
+                        if let Err(e) = git::restart_worktree(&session_cwd, name, &now).await {
+                            eprintln!("[worktree] making {session_cwd} again at {now}: {e:#}");
+                            git::remove_worktree(cwd, &session_cwd, Some(&git::worktree_branch(name))).await?;
+                            git::create_worktree(cwd, name, &now).await?;
+                        }
+                    }
                     Some((None, None))
                 }
                 (Some(_), None) => bail!("a base needs a worktree to check it out into"),
@@ -1959,9 +1996,13 @@ impl SessionManager {
             // fetches `origin/<default>` again and an upstream commit landing
             // since the fetch above would read as this turn's work. A tree created above has
             // none of that: it is on disk and clean, so its snapshot is exact.
+            // With the fetch still running, the fork point is read after it.
+            let fetching = start.is_some();
             let baseline = async {
                 match (owned_worktree, worktree_name.is_some()) {
+                    (false, true) if fetching => None,
                     (false, true) => git::base_ref_tree(cwd).await,
+                    (true, _) => git::fresh_tree(&session_cwd).await,
                     _ => git::snapshot_tree(&session_cwd).await,
                 }
             };
@@ -2008,12 +2049,17 @@ impl SessionManager {
                         spawn_cwd,
                         &session_cwd,
                         spawn_worktree,
+                        start,
                         is_new_session,
                         None,
                         app,
                     )
                     .await?
                 }
+            };
+            let baseline = match fetching {
+                true => git::base_ref_tree(cwd).await,
+                false => baseline,
             };
             // After the title and the index's first-prompt reading, which
             // describe the reader's words, not how the tree pushes.
@@ -2496,6 +2542,7 @@ impl SessionManager {
             &spawn_cwd,
             &session_cwd,
             pending_worktree.as_deref(),
+            None,
             is_new_session || fresh,
             cli_fork,
             app,
@@ -3401,6 +3448,7 @@ impl Session {
         // on a worktree creation, where the child spawns at the project root.
         session_cwd: &str,
         worktree_name: Option<&str>,
+        start: Option<git::Start>,
         is_new_session: bool,
         fork_from: Option<&str>,
         app: &Sink,
@@ -3415,6 +3463,7 @@ impl Session {
             cwd,
             session_cwd,
             worktree_name,
+            start,
             is_new_session,
             fork_from,
             app,
@@ -3444,6 +3493,7 @@ impl Session {
         // on a worktree creation, where the child spawns at the project root.
         session_cwd: &str,
         worktree_name: Option<&str>,
+        start: Option<git::Start>,
         is_new_session: bool,
         fork_from: Option<&str>,
         app: &Sink,
@@ -3461,6 +3511,7 @@ impl Session {
                     cwd,
                     session_cwd,
                     worktree_name,
+                    start,
                     is_new_session,
                     fork_from,
                     app,

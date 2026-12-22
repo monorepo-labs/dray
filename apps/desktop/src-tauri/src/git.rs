@@ -1,8 +1,8 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -383,6 +383,21 @@ pub async fn github_slug(cwd: &str) -> Option<String> {
         .filter_map(|line| line.split_whitespace().nth(1))
         .filter(|url| remote_host(url) == Some("github.com"))
         .find_map(|url| remote_path(url).map(str::to_string))
+}
+
+/// The GitHub repository `cwd` can only mean: [`github_slug`] where every
+/// remote is that one address and nobody picked another with `gh repo
+/// set-default`. `None` sends the question to `gh`, which decides between
+/// remotes and knows its own hosts and SSH's aliases.
+pub async fn sole_github_slug(cwd: &str) -> Option<String> {
+    let (remotes, picked) = tokio::join!(
+        git(cwd, &["remote", "-v"]),
+        git(cwd, &["config", "--get-regexp", r"^remote\..*\.gh-resolved$"]),
+    );
+    let remotes = remotes.filter(|_| picked.is_none())?;
+    let mut urls = remotes.lines().filter(|l| l.ends_with("(fetch)")).filter_map(|l| l.split_whitespace().nth(1));
+    let url = urls.next().filter(|url| remote_host(url) == Some("github.com"))?;
+    urls.all(|other| other == url).then(|| remote_path(url).map(str::to_string))?
 }
 
 /// `owner/repo` out of a remote URL: the path, without its leading slash and
@@ -2301,14 +2316,110 @@ pub async fn fetched_default_base(cwd: &str) -> Option<String> {
     if let Some(branch) = base.strip_prefix("origin/") {
         let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
         let args = ["fetch", "-q", "--no-tags", "origin", &refspec];
-        let fetch = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
-        match tokio::time::timeout(DEFAULT_FETCH_LIMIT, fetch).await {
-            Ok(Ok(_)) => {}
+        let fetch = || exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
+        let fetched = async {
+            match fetch().await {
+                // Another fetch of it, one ahead of a task beside the task's
+                // own, held the ref for the moment this one wanted it.
+                Err(e) if format!("{e:#}").contains("cannot lock ref") => fetch().await,
+                answer => answer,
+            }
+        };
+        match tokio::time::timeout(DEFAULT_FETCH_LIMIT, fetched).await {
+            Ok(Ok(_)) => {
+                fetched_at().insert(cwd.to_string(), Instant::now());
+            }
             Ok(Err(e)) => eprintln!("[fetch] {base} in {cwd}, starting from it as last fetched: {e:#}"),
             Err(_) => eprintln!("[fetch] {base} in {cwd} timed out, starting from it as last fetched"),
         }
     }
     Some(base)
+}
+
+/// When each checkout's default branch was last fetched here.
+static FETCHED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+
+fn fetched_at() -> std::sync::MutexGuard<'static, HashMap<String, Instant>> {
+    FETCHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether `cwd`'s default branch was fetched here within `within`.
+pub fn fetched_within(cwd: &str, within: Duration) -> bool {
+    fetched_at().get(cwd).is_some_and(|at| at.elapsed() < within)
+}
+
+/// How often [`fetch_ahead`] fetches one checkout, however often it is asked.
+const AHEAD_EVERY: Duration = Duration::from_secs(30);
+
+/// Fetches `cwd`'s default branch behind the caller, while the reader types
+/// the task that will start from it. The task still fetches on its own, so
+/// this decides nothing but how likely that fetch is to find nothing new.
+pub fn fetch_ahead(cwd: &str) {
+    static UNDER_WAY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    let under_way = || UNDER_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    if fetched_within(cwd, AHEAD_EVERY) || !under_way().insert(cwd.to_string()) {
+        return;
+    }
+    let cwd = cwd.to_string();
+    tokio::spawn(async move {
+        fetched_default_base(&cwd).await;
+        under_way().remove(&cwd);
+    });
+}
+
+/// The commit a new task starts from as last fetched, with the fetch that
+/// says whether it has moved since under way, so the tree is made during that
+/// fetch rather than after it.
+pub struct Start {
+    pub commit: String,
+    fetched: tokio::task::JoinHandle<Option<String>>,
+}
+
+impl Start {
+    /// `None` where there is no `origin` to fetch, so nothing to wait on.
+    pub async fn at(cwd: &str) -> Option<Self> {
+        let base = default_base(cwd).await.filter(|base| base.starts_with("origin/"))?;
+        let commit = resolve_commit(cwd, &base).await?;
+        let cwd = cwd.to_string();
+        let fetched = tokio::spawn(async move {
+            fetched_default_base(&cwd).await?;
+            resolve_commit(&cwd, &base).await
+        });
+        Some(Self { commit, fetched })
+    }
+
+    /// Waits out the fetch and answers the commit the task starts from after
+    /// all, where that is another one.
+    pub async fn moved(self) -> Option<String> {
+        let now = self.fetched.await.ok()??;
+        (now != self.commit).then_some(now)
+    }
+}
+
+/// Whether git runs something of the reader's own after a checkout, which may
+/// leave the tree changed or cost as much again to run twice.
+pub async fn hooks_checkout(cwd: &str) -> bool {
+    let (file, configured) = tokio::join!(
+        git_line(cwd, &["rev-parse", "--git-path", "hooks/post-checkout"]),
+        git(cwd, &["config", "--get-regexp", r"^hook\..*\.event$", "^post-checkout$"]),
+    );
+    configured.is_some() || file.is_some_and(|file| Path::new(cwd).join(file).exists())
+}
+
+/// Puts a tree [`create_worktree`] just made at `path` on `commit` instead, as
+/// if it had been made from it.
+pub async fn restart_worktree(path: &str, name: &str, commit: &str) -> Result<()> {
+    run(path, &["switch", "-q", "--no-track", "-C", &worktree_branch(name), commit]).await
+}
+
+/// [`snapshot_tree`] of a tree just made: its commit's own tree wherever git
+/// finds nothing changed in it, which costs no walk through a second index.
+pub async fn fresh_tree(cwd: &str) -> Option<String> {
+    let (status, tree) = tokio::join!(git(cwd, &["status", "--porcelain"]), head_tree(cwd));
+    match status.is_some_and(|status| status.is_empty()) {
+        true => tree,
+        false => snapshot_tree(cwd).await,
+    }
 }
 
 /// How long [`create_worktree_on_branch`] waits on its fetch.
@@ -2909,6 +3020,14 @@ pub(crate) mod tests {
             has_github_remote(at).await,
             "the ssh spelling counts, and so does a remote that isn't origin",
         );
+
+        assert_eq!(sole_github_slug(at).await, None, "several remotes are `gh`'s to choose between");
+        for other in ["origin", "github.com-mirror"] {
+            run(at, &["remote", "remove", other]).await.unwrap();
+        }
+        assert_eq!(sole_github_slug(at).await.as_deref(), Some("a/b"));
+        run(at, &["config", "remote.upstream.gh-resolved", "c/d"]).await.unwrap();
+        assert_eq!(sole_github_slug(at).await, None, "picked with `gh repo set-default`");
 
         fs::remove_dir_all(&dir).await.ok();
     }
@@ -4163,6 +4282,63 @@ pub(crate) mod tests {
 
         fs::remove_dir_all(&dir).await.ok();
         fs::remove_dir_all(&bare).await.ok();
+    }
+
+    /// A tree made beside the fetch ends where one made after it would, and its
+    /// baseline is what a snapshot of it reads.
+    #[tokio::test]
+    async fn a_tree_made_beside_the_fetch_starts_at_the_newest_commit() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        assert!(Start::at(at).await.is_none(), "nothing to fetch");
+        run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await.unwrap();
+        run(at, &["fetch", "-q", "origin"]).await.unwrap();
+        run(at, &["remote", "set-head", "origin", "main"]).await.unwrap();
+
+        let still = Start::at(at).await.unwrap();
+        let path = create_worktree(at, "still", &still.commit).await.unwrap();
+        assert_eq!(still.moved().await, None);
+        assert!(fetched_within(at, Duration::from_secs(60)));
+        assert_eq!(fresh_tree(&path).await, snapshot_tree(&path).await);
+
+        // A commit with another file lands there, unheard of here.
+        let blob = std::env::temp_dir().join(format!("dray-new-{}", Uuid::now_v7()));
+        run(at, &["worktree", "add", "-q", "--detach", blob.to_str().unwrap(), "HEAD"]).await.unwrap();
+        fs::write(blob.join("landed.txt"), "new\n").await.unwrap();
+        run(blob.to_str().unwrap(), &["add", "."]).await.unwrap();
+        run(blob.to_str().unwrap(), &["commit", "-qm", "landed"]).await.unwrap();
+        let newer = resolve_commit(blob.to_str().unwrap(), "HEAD").await.unwrap();
+        run(at, &["push", "-q", "origin", &format!("{newer}:refs/heads/elsewhere")]).await.unwrap();
+        run(bare.to_str().unwrap(), &["update-ref", "refs/heads/main", &newer]).await.unwrap();
+
+        let start = Start::at(at).await.unwrap();
+        let path = create_worktree(at, "moved", &start.commit).await.unwrap();
+        let now = start.moved().await.unwrap();
+        assert_eq!(now, newer);
+        restart_worktree(&path, "moved", &now).await.unwrap();
+        assert_eq!(resolve_commit(&path, "HEAD").await, Some(newer));
+        assert_eq!(head_branch(&path).await, Some(worktree_branch("moved")));
+        assert!(Path::new(&path).join("landed.txt").exists());
+        let baseline = fresh_tree(&path).await;
+        assert_eq!(baseline, snapshot_tree(&path).await);
+
+        // Anything already in it is part of the baseline, as a snapshot has it.
+        fs::write(Path::new(&path).join("hooked.txt"), "x\n").await.unwrap();
+        assert_ne!(fresh_tree(&path).await, baseline);
+        assert_eq!(fresh_tree(&path).await, snapshot_tree(&path).await);
+
+        assert!(!hooks_checkout(at).await);
+        fs::create_dir_all(dir.join(".git/hooks")).await.unwrap();
+        fs::write(dir.join(".git/hooks/post-checkout"), "#!/bin/sh\n").await.unwrap();
+        assert!(hooks_checkout(at).await);
+
+        for gone in [dir, bare, blob] {
+            fs::remove_dir_all(&gone).await.ok();
+        }
     }
 
     /// A clone whose `origin/main` is behind its remote starts a new task at

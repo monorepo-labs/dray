@@ -82,6 +82,13 @@ pub(crate) fn descendants(root: u32) -> HashSet<u32> {
     subtree(&processes().children, root)
 }
 
+/// Whether a `git` is running under `root`. One that exited unreaped isn't.
+#[cfg(unix)]
+pub(crate) fn runs_git(root: u32) -> bool {
+    let processes = processes();
+    subtree(&processes.children, root).into_iter().any(|pid| processes.name(pid) == "git")
+}
+
 /// The processes `pid` started.
 #[cfg(not(unix))]
 pub(crate) fn children(pid: u32) -> Vec<u32> {

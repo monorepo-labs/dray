@@ -14,7 +14,13 @@ export type PrewarmPicks = {
   /// Set where the task gets a Boat machine of its own: the machine is what
   /// warms, and the agent then warms on it.
   boat?: BoatTarget | null;
+  /// The task gets a worktree, so nothing is held for it: the server only
+  /// fetches the commit the tree will start from.
+  worktree?: boolean;
 };
+
+/// What warming on `picks` holds, each dropped its own way.
+const kind = (picks: PrewarmPicks | null) => (picks?.boat ? "machine" : picks?.worktree ? "nothing" : "agent");
 
 /// How long a warm agent outlives the reader's last keystroke, or the end of
 /// their dictation. Each costs ~200MB, so it is held only while a thread is
@@ -65,8 +71,8 @@ function ask(force = false) {
 
 /// Lets go of what `held` warmed: its machine, or its agent here.
 function release(held: PrewarmPicks) {
-  if (held.boat) dropBoatWarm();
-  else void invoke("drop_prewarm", { cwd: held.cwd }).catch(() => {});
+  if (kind(held) === "machine") dropBoatWarm();
+  if (kind(held) === "agent") void invoke("drop_prewarm", { cwd: held.cwd }).catch(() => {});
 }
 
 /// Drops what is warm once its hold has run from the last keystroke or the
@@ -90,12 +96,12 @@ function coolLater() {
 /// up or cannot start warm. A change never warms by itself: only a warm agent
 /// already held moves onto the new picks, so it still matches the send. Boat
 /// is the exception, since its machine is the long wait: picked while the
-/// reader is writing, it starts at once. A machine for other picks, or none,
-/// is dropped.
+/// reader is writing, it starts at once, as does a worktree's fetch, which
+/// holds nothing. A machine for other picks, or none, is dropped.
 export function setPrewarmPicks(next: PrewarmPicks | null) {
   if (same(picks, next)) return;
   picks = next;
-  if (warm && !!warm.boat !== !!next?.boat) {
+  if (warm && next && kind(warm) !== kind(next)) {
     release(warm);
     warm = null;
   } else if (warm?.boat && !sameTarget(warm.boat, next?.boat)) {
@@ -103,7 +109,7 @@ export function setPrewarmPicks(next: PrewarmPicks | null) {
     warm = null;
   }
   const writing = dictating || Date.now() - typedAt < BOAT_COOL_AFTER_MS;
-  if (picks && (warm || (picks.boat && writing))) {
+  if (picks && (warm || (kind(picks) !== "agent" && writing))) {
     ask(true);
     if (!dictating) coolLater();
   }

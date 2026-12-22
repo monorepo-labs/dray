@@ -71,6 +71,9 @@ pub async fn init(
     // closing snapshot must describe the worktree the CLI moves into.
     session_cwd: &str,
     worktree_name: Option<&str>,
+    // The fetch of the commit `-w` starts from, still running: the child makes
+    // its tree meanwhile, and is started over where the commit moved.
+    start: Option<crate::git::Start>,
     is_new_session: bool,
     // The session to fork from, on the one spawn that carries out a fork. See
     // [`SessionIndexItem::fork_from`](crate::store::SessionIndexItem::fork_from).
@@ -113,16 +116,47 @@ pub async fn init(
         command.args(["-w", name]);
     }
 
-    let mut child = command
+    command
         .current_dir(cwd)
         // How the CLI knows which session is calling it, which is what links a
         // spawned session to its parent and what the depth cap reads.
-        .env("DRAY_SESSION_ID", session_id)
-        .spawn()
-        .context("couldn't start claude")?;
+        .env("DRAY_SESSION_ID", session_id);
+    let mut child = command.spawn().context("couldn't start claude")?;
+    #[cfg(unix)]
+    if let (Some(start), Some(name)) = (start, worktree_name) {
+        if start.moved().await.is_some() {
+            if let Err(e) = undo_start(child, cwd, session_cwd, name).await {
+                eprintln!("[worktree] couldn't take away {session_cwd} to make it again: {e:#}");
+            }
+            child = command.spawn().context("couldn't start claude")?;
+        }
+    }
+    #[cfg(not(unix))]
+    drop(start);
     let (stdin, stdout) = take_pipes(&mut child)?;
     let launched = Launched { model: model.id.clone(), effort, permission_mode, fast, suggests };
     attach(child, stdin, stdout, session_id, session_cwd, launched, app).await
+}
+
+/// Ends a child no prompt has reached and takes away the tree it was making.
+/// Stopped first, so it starts no more `git`, and the one it is running is let
+/// finish: killed part way, it leaves locks the next start trips on.
+#[cfg(unix)]
+async fn undo_start(mut child: tokio::process::Child, cwd: &str, tree: &str, name: &str) -> Result<()> {
+    if let Some(pid) = child.id() {
+        // SAFETY: signals a child this still owns, so the pid is its own.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) };
+        for _ in 0..200 {
+            let busy = tokio::task::spawn_blocking(move || crate::local_servers::runs_git(pid)).await;
+            if !busy.unwrap_or(false) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    child.kill().await.ok();
+    crate::git::remove_worktree(cwd, tree, Some(&crate::git::worktree_branch(name))).await?;
+    Ok(())
 }
 
 /// The prompt appended to the CLI's own for `session_id`.
