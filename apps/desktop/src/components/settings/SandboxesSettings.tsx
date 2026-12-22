@@ -54,6 +54,7 @@ import {
   clockTime,
   DAYS,
   agentsBehind,
+  offersHomeAgents,
   drayBehind,
   latestDray,
   machineHere,
@@ -425,7 +426,7 @@ function Overview({
     (drayBehind(base.dray, latest) || agentsBehind(base));
   const behindBases = bases.filter(offerUpdate);
   const homeBehind = !!home?.exists && !home.updating && drayBehind(home.dray, latest);
-  const homeAgentsBehind = !!home?.exists && !home.updating && agentsBehind(home);
+  const homeAgentsDue = offersHomeAgents(home);
   const updateBase = (base: BoatBase) =>
     latest && drayBehind(base.dray, latest)
       ? act(api.updateDray(server, base.repo, channel, latest))
@@ -434,7 +435,7 @@ function Overview({
     latest && homeBehind ? act(api.updateHomeDray(server, channel, latest)) : act(api.updateHomeAgents(server));
   const updateAll = () => {
     for (const base of behindBases) void updateBase(base);
-    if (homeBehind || homeAgentsBehind) void updateHome();
+    if (homeBehind || homeAgentsDue) void updateHome();
   };
   // Asked for from the menu: with nothing behind no job starts, so the row
   // says it looked.
@@ -521,7 +522,7 @@ function Overview({
                 {home?.updating ? (
                   <Spinner className="size-4" />
                 ) : (
-                  (homeBehind || homeAgentsBehind) && (
+                  (homeBehind || homeAgentsDue) && (
                     <UpdateChip label={homeBehind && latest ? latest : UPDATE_AGENTS} onClick={() => void updateHome()} />
                   )
                 )}

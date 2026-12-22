@@ -525,6 +525,12 @@ export function drayBehind(have: string | null | undefined, latest: string | nul
 /// server, no.
 export const agentsBehind = (on: Pick<BoatBase, "agents"> | null | undefined): boolean => !!on?.agents?.behind.length;
 
+/// Whether to offer Update agents on the sign-ins sandbox: one behind, or one
+/// never read. The daily check reads it only with the switch on, and it has no
+/// menu to ask from. An older server says nothing at all and gets no offer.
+export const offersHomeAgents = (home: BoatHome | null | undefined): boolean =>
+  !!home?.exists && !home.updating && (home.agents === null || agentsBehind(home));
+
 /// A base's auto rebuild schedule, server side in UTC and here in the
 /// reader's own day and time; `day` is Monday 0 to Sunday 6 either way.
 const monday0 = (sunday0: number) => (sunday0 + 6) % 7;
