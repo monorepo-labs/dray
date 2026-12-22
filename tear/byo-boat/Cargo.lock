@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "dray"
-version = "0.50.0"
+version = "0.51.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -596,6 +596,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "rustls-native-certs",
  "security-framework",
  "semver",
  "serde",

@@ -790,8 +790,11 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
         );
     }
 
-    if let Err(e) = store::reset_in_progress_sessions().await {
-        eprintln!("[status reset err] {e}");
+    // Only on a task's own sandbox: elsewhere a turn is mostly ended by the
+    // reader quitting, which is no failure to report.
+    match store::reset_in_progress_sessions(crate::cloud_machine::is_task_machine().await).await {
+        Ok(cut) => crate::session::close_cut_off(cut, &sink).await,
+        Err(e) => eprintln!("[status reset err] {e}"),
     }
     if let Err(e) = store::backfill_removed_worktrees().await {
         eprintln!("[worktree backfill err] {e}");

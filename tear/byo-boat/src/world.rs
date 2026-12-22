@@ -58,6 +58,8 @@ pub fn init() {
     std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
     std::env::set_var("DRAY_HOME", home.join("data"));
     std::env::set_var("DRAY_NO_ANALYTICS", "1");
+    // The stand-in answers for each machine's server, so a wake finds one.
+    std::env::set_var("DRAY_FAKE_SERVES", "1");
     for (var, prefix) in [
         ("DRAY_BOAT_API", "boat"),
         ("DRAY_INSTABOX_API", "instabox"),

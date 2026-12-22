@@ -4113,6 +4113,11 @@ async fn send_nudge(
             "Stall nudge: this task's PR #{n} is ready to merge and has sat for {idle}; the user merges it from the card. Its last message:\n\n{}",
             last_message_tail(&session_id).await?
         ),
+        (None, None) if store::was_cut_off(&session_id).await? => format!(
+            "Stall nudge: this task has sat idle for {idle}. Its sandbox stopped while it was working, which cut its \
+             turn off: it is not waiting on the user. Message it to carry on. The last it wrote:\n\n{}",
+            last_message_tail(&session_id).await?
+        ),
         (None, None) => format!(
             "Stall nudge: this task has sat idle for {idle}, waiting on the user. Its last message:\n\n{}",
             last_message_tail(&session_id).await?

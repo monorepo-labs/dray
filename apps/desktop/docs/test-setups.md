@@ -32,7 +32,7 @@ It targets the dev home of the checkout it runs from: `~/.dray-worktrees/<name>`
 
 **Turns are faked, but a seeded session can still take a real one.** Every seeded Claude Code session also gets the same conversation, text alone, as Claude Code's own transcript under `~/.claude/projects/<cwd>/`, so a send resumes it rather than failing with "no conversation found". Seeded sessions are on Haiku at low effort.
 
-**Working is written after the restart**, since a server's start resets every `in_progress` to idle (`reset_in_progress_sessions`), and a rename to the same title makes the server send the row out again. No child is behind it. Every run puts seeded working tasks back (`seedWorking` on the row), so `pnpm seed pr` after `bot` keeps it; a restart from anything else leaves it idle until the next `pnpm seed`.
+**Working is written after the restart**, since a server's start resets every `in_progress` to idle (`reset_in_progress_sessions`), bar a task's own sandbox, which reports it cut off, and a rename to the same title makes the server send the row out again. No child is behind it. Every run puts seeded working tasks back (`seedWorking` on the row), so `pnpm seed pr` after `bot` keeps it; a restart from anything else leaves it idle until the next `pnpm seed`.
 
 **Event ids are fixed too**, by session and `seq`. An open tab merges a reread log by event id, so fresh ids drew every message twice after a re-seed.
 

@@ -19,6 +19,8 @@ struct World {
     next: u64,
     /// Sandbox id → its state and how many reads until it runs.
     boxes: HashMap<String, (String, u32)>,
+    /// Boat's `ttlSeconds` as each PATCH set it, by sandbox, in order.
+    ttls: HashMap<String, Vec<u64>>,
     /// Snapshot name → its id and the folder it copied.
     snapshots: HashMap<String, String>,
 }
@@ -32,6 +34,11 @@ pub struct Fake {
 impl Fake {
     pub fn home(&self, id: &str) -> PathBuf {
         self.world.lock().unwrap().root.join("boxes").join(id)
+    }
+
+    /// The timers set on Boat sandbox `id` since last asked.
+    pub fn take_ttls(&self, id: &str) -> Vec<u64> {
+        self.world.lock().unwrap().ttls.remove(id).unwrap_or_default()
     }
 }
 
@@ -99,7 +106,10 @@ fn stubs() -> &'static Path {
         let dir = std::env::temp_dir().join(format!("dray-fake-stubs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // `pgrep` finds nothing: the host's own dray-serve is no machine's.
-        for (name, exit) in [("systemctl", 0), ("loginctl", 0), ("pkill", 0), ("killall", 0), ("dray", 0), ("dray-serve", 0), ("sudo", 0), ("pgrep", 1)] {
+        // A test whose machines do have a server says so, or every wake waits
+        // half a minute for one.
+        let no_serve = i32::from(std::env::var_os("DRAY_FAKE_SERVES").is_none());
+        for (name, exit) in [("systemctl", 0), ("loginctl", 0), ("pkill", 0), ("killall", 0), ("dray", 0), ("dray-serve", 0), ("sudo", 0), ("pgrep", no_serve)] {
             let path = dir.join(name);
             std::fs::write(&path, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
             make_executable(&path);
@@ -284,7 +294,13 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                     Some(s) => answer(200, s),
                     None => answer(404, json!({ "code": "not_found", "message": "No such sandbox" })),
                 },
-                ("PATCH", ["sandboxes", _]) | ("POST", ["sandboxes", _, "host"]) => answer(200, json!({})),
+                ("PATCH", ["sandboxes", id]) => {
+                    if let Some(ttl) = body["ttlSeconds"].as_u64() {
+                        world.lock().unwrap().ttls.entry(id.to_string()).or_default().push(ttl);
+                    }
+                    answer(200, json!({}))
+                }
+                ("POST", ["sandboxes", _, "host"]) => answer(200, json!({})),
                 ("POST", ["sandboxes", id, "stop"]) => answer(if set(&mut world.lock().unwrap(), id, "stopped") { 200 } else { 404 }, json!({})),
                 ("POST", ["sandboxes", id, "resume"]) => answer(if set(&mut world.lock().unwrap(), id, "running") { 200 } else { 404 }, json!({})),
                 ("DELETE", ["sandboxes", id]) if confirm_boat != *id => answer(400, json!({ "code": "confirm", "message": "Confirm" })),

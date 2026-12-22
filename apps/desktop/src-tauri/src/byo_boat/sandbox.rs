@@ -43,6 +43,10 @@ pub const PORT: u16 = 7317;
 /// How long a provider keeps a machine up unasked, where it takes one:
 /// [`super::watch`] moves it on while the machine is busy.
 pub const AWAKE_TTL: u64 = 1800;
+/// How long a machine is kept up while a turn runs on it. A sandbox can't move
+/// its own timer, so this is what a turn gets with no server left to move it,
+/// and the most one that finishes meanwhile is billed for nothing.
+pub const WORK_TTL: u64 = 3 * 60 * 60;
 pub const QUICK: Duration = Duration::from_secs(30);
 /// A provider's refusal code where it can't change a sandbox's size.
 pub const NO_RESIZE: &str = "resize_unsupported";
@@ -684,6 +688,15 @@ impl Conn {
     /// Moves the provider's own idle stop on, while a turn runs.
     pub async fn keep_awake(&self, id: &str) -> Result<(), Refusal> {
         each!(self, keep_awake(id))
+    }
+
+    /// Keeps a machine up while a turn runs on it, for [`WORK_TTL`] where the
+    /// provider's timer goes that far: E2B's smallest plan stops at an hour.
+    pub async fn hold_awake(&self, id: &str) -> Result<(), Refusal> {
+        match self.account.provider {
+            Provider::Boat => super::boat_api::hold_awake(&self.key, id).await,
+            _ => self.keep_awake(id).await,
+        }
     }
 
     /// Writes `text` to `path` under the sandbox user's home, owner-only.
