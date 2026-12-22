@@ -3,7 +3,7 @@
 //! `bx_` ids, subdomain URLs, hosting the port again on a running sandbox,
 //! labels, the delete confirm header, saved snapshots as a plan feature.
 
-use super::sandbox::{self, Ran, Refusal, Sandbox, Snap, Source, State, AWAKE_TTL, PORT, QUICK};
+use super::sandbox::{self, Ran, Refusal, Sandbox, Snap, Source, State, AWAKE_TTL, PORT, QUICK, WORK_TTL};
 use crate::analytics::ConnectFailure;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -278,8 +278,21 @@ pub async fn keeps_snapshots(key: &str) -> bool {
     feature.and_then(|f| f.get("available")).and_then(Value::as_bool).unwrap_or(true)
 }
 
+/// Sets the time left from now, up or down: Boat's timer counts no activity.
+async fn set_ttl(key: &str, id: &str, seconds: u64) -> Result<(), Refusal> {
+    call(key, Method::PATCH, &format!("/sandboxes/{id}"), Some(json!({ "ttlSeconds": seconds })), QUICK).await.map(drop)
+}
+
 pub async fn keep_awake(key: &str, id: &str) -> Result<(), Refusal> {
-    call(key, Method::PATCH, &format!("/sandboxes/{id}"), Some(json!({ "ttlSeconds": AWAKE_TTL })), QUICK).await.map(drop)
+    set_ttl(key, id, AWAKE_TTL).await
+}
+
+/// A trial account is refused more than two hours, and gets [`AWAKE_TTL`].
+pub async fn hold_awake(key: &str, id: &str) -> Result<(), Refusal> {
+    match set_ttl(key, id, WORK_TTL).await {
+        Err(e) if !e.unreached => keep_awake(key, id).await,
+        done => done,
+    }
 }
 
 #[cfg(test)]

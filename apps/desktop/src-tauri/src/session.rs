@@ -1061,6 +1061,57 @@ fn closing_turn(stop_reason: &str, final_text: Option<&str>) -> AgentEventPayloa
     }
 }
 
+/// `stop_reason` of a turn that ended because its sandbox did.
+pub const MACHINE_STOPPED: &str = "machine_stopped";
+
+/// How a cut-off turn's report opens, for [`is_cut_off`].
+const CUT_OFF: &str = "(this task was cut off:";
+
+/// Whether a report says its task was cut off, not something the task wrote.
+pub fn is_cut_off(text: &str) -> bool {
+    text.starts_with(CUT_OFF)
+}
+
+/// The report for a task whose sandbox stopped under it and won't wake, which
+/// the bot's server sends in its place.
+pub fn unwoken_report(provider: &str, why: &str) -> String {
+    format!(
+        "{CUT_OFF} its {provider} sandbox stopped while it was last seen working, and it could not be woken: \
+         {why} It is not waiting on the user. Messaging it tries the wake again.)"
+    )
+}
+
+/// Closes the turns that were running when this sandbox stopped, and tells
+/// each one's parent. Left open, a task read as idle on the reader and its bot
+/// waited on a report that was never coming (#2396).
+///
+/// The log is written before this server listens, so no send can number its
+/// own events alongside; the reports go after, since one may start a turn.
+pub async fn close_cut_off(cut: Vec<SessionIndexItem>, app: &Sink) {
+    for item in cut {
+        let id = item.session_id;
+        let said = "Cut off: the sandbox stopped while this turn was running.";
+        let logged = match next_seq_by_session_id(&id).await {
+            Ok(seq) => {
+                let payload = closing_turn(MACHINE_STOPPED, Some(said));
+                append_session_event(&id, AgentEvent::mint(id.clone(), item.harness, seq, None, None, payload)).await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = logged {
+            eprintln!("[cut off write err] {id}: {e:#}");
+        }
+        report(
+            &id,
+            format!(
+                "{CUT_OFF} its sandbox stopped while it was working. The turn never finished and whatever it was running \
+                 is gone; its files are as it left them. It is not waiting on the user: message it to carry on.)"
+            ),
+            app,
+        );
+    }
+}
+
 /// Closes the turn `epoch` names with `closing`, where nothing has moved it
 /// since, and answers whether it did.
 ///
@@ -1230,6 +1281,10 @@ fn report_turn_failure(
 /// Named rather than "anything but a subagent", so a kind first seen tomorrow
 /// keeps its task working, which is today's reading.
 const SHELL_TASKS: &[&str] = &["local_bash", "bash", "shell"];
+
+pub fn is_shell_task(kind: &str) -> bool {
+    SHELL_TASKS.contains(&kind)
+}
 
 /// One question the serving sweep asks: how many background shells must be
 /// found listening, and which turn and task set that was asked of.
