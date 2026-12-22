@@ -2,7 +2,8 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
-    time::SystemTime,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{bail, Context, Result};
@@ -11,7 +12,10 @@ use tokio::{fs, io::AsyncWriteExt, process::Command};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::Fail;
+use crate::{
+    untracked::{self, Lesson, Seeded},
+    Fail,
+};
 
 /// What the composer's branch picker needs to render and guard itself.
 #[derive(Debug, Clone, Default, Serialize, TS)]
@@ -563,25 +567,106 @@ fn parse_branches(raw: &str) -> Vec<String> {
 /// also what makes it cheap — the copy carries git's stat cache, so unchanged
 /// files are not re-hashed (~18ms on this repo).
 ///
+/// Untracked files have no stat cache to carry, so what git hashed of them is
+/// remembered instead — see [`crate::untracked`].
+///
 /// `None` for a directory that isn't a repo, which is how the panel stays
 /// hidden there rather than reporting an error the user can't act on.
 ///
 /// The blobs `add` writes are unreachable and a routine `git gc` collects them;
 /// a session's worth is a few dozen small loose objects.
 pub async fn snapshot_tree(cwd: &str) -> Option<String> {
-    let index = std::env::temp_dir().join(format!("dray-index-{}", Uuid::now_v7()));
-    let tree = write_snapshot(cwd, &index).await;
-    let _ = fs::remove_file(&index).await;
-    tree
+    let begun = Instant::now();
+    let (tree, lesson) = snapshot(cwd).await?;
+
+    let slow = begun.elapsed() >= WORTH_LEARNING;
+    if let Some(lesson) = lesson.filter(|lesson| lesson.seeded.as_ref().map_or(slow, |s| s.learn)) {
+        // After the answer: a prompt waits on this snapshot and not on the next.
+        tokio::spawn(async move {
+            if let Err(err) = lesson.learn().await {
+                eprintln!("[snapshot err] remembering untracked files: {err:#}");
+            }
+        });
+    }
+    Some(tree)
 }
 
-async fn write_snapshot(cwd: &str, index: &Path) -> Option<String> {
+/// A snapshot quicker than this has nothing worth remembering in it.
+const WORTH_LEARNING: Duration = Duration::from_millis(80);
+
+/// The tree, and what the next snapshot can take from this one.
+pub(crate) async fn snapshot(cwd: &str) -> Option<(String, Option<Lesson>)> {
+    let started = SystemTime::now();
+    let (repo, config) = tokio::join!(index_and_root(cwd), untracked::config(cwd));
     // A repo that has never been staged has no index file yet; `add` builds one
-    // from nothing, so a failed copy is not fatal.
-    if let Some(real) = real_index_path(cwd).await {
-        let _ = fs::copy(&real, index).await;
+    // from nothing, so a failed read is not fatal.
+    let before = match &repo {
+        Some((index, _)) => fs::read(index).await.ok(),
+        None => None,
+    };
+    let repo = repo.map(|(_, root)| root).zip(config);
+
+    if let Some((root, config)) = &repo {
+        if let Some(checkout) = untracked::known(root, config) {
+            if let Some((tree, after, seeded)) = seeded_snapshot(cwd, root, before.as_deref(), checkout).await {
+                let (root, config) = (root.clone(), config.clone());
+                return Some((tree, Some(Lesson { root, config, before, after, started, seeded: Some(seeded) })));
+            }
+            untracked::forget(root);
+        }
     }
 
+    let after = TempIndex::holding(before.as_deref()).await.ok()?;
+    let tree = write_snapshot(cwd, after.path()).await?;
+    let lesson = repo.map(|(root, config)| Lesson { root, config, before, after, started, seeded: None });
+    Some((tree, lesson))
+}
+
+/// A snapshot over the untracked files already known. `None` says take a plain
+/// one: too few still hold, or git refused, which it does where a remembered
+/// blob was pruned.
+async fn seeded_snapshot(
+    cwd: &str,
+    root: &Path,
+    before: Option<&[u8]>,
+    checkout: Arc<untracked::Checkout>,
+) -> Option<(String, TempIndex, Seeded)> {
+    let index = TempIndex::holding(before).await.ok()?;
+    let seeded = untracked::seed(root, index.path(), checkout)
+        .await
+        .map_err(|err| eprintln!("[snapshot err] reusing untracked files: {err:#}"))
+        .ok()??;
+    let tree = write_snapshot(cwd, index.path()).await?;
+    Some((tree, index, seeded))
+}
+
+/// An index file of one snapshot's own, so any number can run at once. Gone
+/// with its lock on drop, which a snapshot given up on half way reaches too.
+pub(crate) struct TempIndex(PathBuf);
+
+impl TempIndex {
+    /// `None` writes no file, which is how git spells an index with nothing in it.
+    pub(crate) async fn holding(index: Option<&[u8]>) -> std::io::Result<Self> {
+        let at = Self(std::env::temp_dir().join(format!("dray-index-{}", Uuid::now_v7())));
+        if let Some(index) = index {
+            fs::write(at.path(), index).await?;
+        }
+        Ok(at)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("lock"));
+    }
+}
+
+pub(crate) async fn write_snapshot(cwd: &str, index: &Path) -> Option<String> {
     let index = index.to_str()?;
     git_with_index(cwd, index, &["add", "-A"]).await?;
     let tree = git_with_index(cwd, index, &["write-tree"]).await?;
@@ -590,22 +675,18 @@ async fn write_snapshot(cwd: &str, index: &Path) -> Option<String> {
     (!tree.is_empty()).then_some(tree)
 }
 
-/// Where this repo keeps its index. Not hardcoded to `.git/index`: a `-w`
-/// worktree has its own under `.git/worktrees/<name>/`, and that is the one
-/// holding the stat cache for the files the session is actually editing.
-async fn real_index_path(cwd: &str) -> Option<PathBuf> {
-    let raw = git(cwd, &["rev-parse", "--git-path", "index"]).await?;
+/// Where this repo keeps its index, and the checkout's root. Not hardcoded to
+/// `.git/index`: a `-w` worktree has its own under `.git/worktrees/<name>/`,
+/// and that is the one holding the stat cache for the files the session is
+/// actually editing.
+async fn index_and_root(cwd: &str) -> Option<(PathBuf, PathBuf)> {
+    let raw = git(cwd, &["rev-parse", "--git-path", "index", "--show-toplevel"]).await?;
+    let (index, root) = raw.split_once('\n')?;
 
     // `--git-path` answers relative to where git ran, which is `cwd` — not the
     // process's own working directory, which is somewhere else entirely.
-    let path = Path::new(raw.trim());
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        Path::new(cwd).join(path)
-    };
-
-    fs::try_exists(&path).await.ok()?.then_some(path)
+    let root = root.strip_suffix('\n').unwrap_or(root);
+    Some((Path::new(cwd).join(index), PathBuf::from(root)))
 }
 
 /// Runs git against an index other than the repo's own. `GIT_OPTIONAL_LOCKS` is
@@ -2419,7 +2500,7 @@ fn most_todos(grep: &str) -> Option<(&str, u32)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2726,7 +2807,7 @@ mod tests {
     /// modes are all environmental — a `GIT_INDEX_FILE` that didn't take, a
     /// `--git-path` resolved against the wrong directory — and none of them
     /// show up in a string fixture.
-    async fn scratch_repo() -> PathBuf {
+    pub(crate) async fn scratch_repo() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dray-gittest-{}", Uuid::now_v7()));
         fs::create_dir_all(&dir).await.unwrap();
         let at = dir.to_str().unwrap();
