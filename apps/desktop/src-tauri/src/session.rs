@@ -1022,26 +1022,28 @@ fn closing_turn(stop_reason: &str, final_text: Option<&str>) -> AgentEventPayloa
     }
 }
 
-/// Closes the turn Stop was pressed on, where nothing has moved it since.
+/// Closes the turn `epoch` names with `closing`, where nothing has moved it
+/// since, and answers whether it did.
 ///
 /// Through [`ingest`] like a real `result`, so the closing snapshot is taken
 /// and a prompt queued behind the stuck turn goes out rather than waiting on a
 /// boundary that is never coming.
-async fn close_unanswered_stop(
+async fn close_open_turn(
     slot: &Slot,
     session_id: &str,
     status: &Arc<Mutex<StatusTracker>>,
     epoch: u64,
+    closing: AgentEventPayload,
     app: &Sink,
-) {
+) -> bool {
     let guard = slot.lock().await;
     // A respawn put a new tracker in the slot; that child has a turn of its own.
     let Some(s) = guard.as_ref().filter(|s| Arc::ptr_eq(&s.status, status)) else {
-        return;
+        return false;
     };
     let session_cwd = match get_session_index_item(session_id).await {
         Ok(Some(item)) => item.cwd,
-        _ => return,
+        _ => return false,
     };
 
     // Checked and closed under one lock. Released between the two, the read
@@ -1049,7 +1051,7 @@ async fn close_unanswered_stop(
     let (closed, next) = {
         let mut tracker = status.lock().await;
         if !tracker.turn_in_flight() || tracker.epoch() != epoch {
-            return;
+            return false;
         }
         let closed = AgentEvent::mint(
             session_id.to_string(),
@@ -1057,7 +1059,7 @@ async fn close_unanswered_stop(
             s.seq.fetch_add(1, Relaxed),
             None,
             None,
-            closing_turn("aborted", None),
+            closing,
         );
         tracker.note_tool_call(&closed.payload);
         let next = tracker.on_event(&closed.payload);
@@ -1077,6 +1079,7 @@ async fn close_unanswered_stop(
         flush_transport: &s.stdin,
     };
     ingest_event(&ctx, closed, app, false).await;
+    true
 }
 
 /// What a child that exited leaves behind: its background tasks, which died
@@ -2804,7 +2807,7 @@ impl SessionManager {
             let (slot, session_id, app) = (slot.clone(), session_id.to_string(), app.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(STOP_GRACE).await;
-                close_unanswered_stop(&slot, &session_id, &status, epoch, &app).await;
+                close_open_turn(&slot, &session_id, &status, epoch, closing_turn("aborted", None), &app).await;
             });
         }
         Ok(())
@@ -3701,7 +3704,7 @@ impl Session {
             }
         }
         let since = self.status.lock().await.epoch();
-        let (_, runs) = deliver_prompt(
+        let (_, sent) = deliver_prompt(
             &self.id,
             self.harness,
             prompt,
@@ -3729,7 +3732,7 @@ impl Session {
         // `on_send`, since doing it before would be reopened by it. The head is
         // the baseline: nothing ran, so the changes panel reads the turn as
         // having changed nothing rather than diffing it against "now".
-        if !runs {
+        if matches!(sent, Delivered::Handled) {
             let closed = AgentEvent::mint(
                 self.id.clone(),
                 self.harness,
@@ -3756,8 +3759,18 @@ impl Session {
         if let Some(next) = next {
             publish_status(&self.id, next, app).await;
         }
+        if let Delivered::Held(held) = sent {
+            self.settle_later(held, true, app).await;
+        }
 
         Ok(())
+    }
+
+    /// Leaves a held prompt to [`settle_held`], so its send can let go of the
+    /// session's lock.
+    async fn settle_later(&self, held: HeldPrompt, opened: bool, app: &Sink) {
+        let epoch = self.status.lock().await.epoch();
+        tokio::spawn(settle_held(self.id.clone(), self.status.clone(), epoch, opened, held, app.clone()));
     }
 
     /// Holds a prompt typed during a running turn. Nothing is written or
@@ -3905,7 +3918,12 @@ impl Session {
             }
             // Nothing logged yet — an attachment that could not be read — so the
             // composer keeps the draft and says why.
-            other => other.map(|_| ()),
+            Err(err) => Err(err),
+            Ok((_, Delivered::Held(held))) => {
+                self.settle_later(held, false, app).await;
+                Ok(())
+            }
+            Ok(_) => Ok(()),
         }
     }
 
@@ -4657,27 +4675,99 @@ impl std::fmt::Display for Undelivered {
 /// A bot chat's hand-over, taken for one send and put back unless that send
 /// reached the agent, so a retry still carries the conversation. An ask the
 /// prompt armed is taken back the same way, or the next turn would answer it.
-struct HandoverGuard<'a> {
-    session_id: &'a str,
+struct HandoverGuard {
+    session_id: String,
     text: Option<String>,
     ask: bool,
 }
 
-impl HandoverGuard<'_> {
+impl HandoverGuard {
     fn sent(&mut self) {
         self.text = None;
         self.ask = false;
     }
 }
 
-impl Drop for HandoverGuard<'_> {
+impl Drop for HandoverGuard {
     fn drop(&mut self) {
         if let Some(text) = self.text.take() {
-            crate::bots::restore_handover(self.session_id, text);
+            crate::bots::restore_handover(&self.session_id, text);
         }
         if self.ask {
-            crate::bots::talk::undo_ask(self.session_id);
+            crate::bots::talk::undo_ask(&self.session_id);
         }
+    }
+}
+
+/// What the child made of a prompt.
+enum Delivered {
+    Runs,
+    /// Taken with no run to follow, so nothing will close its turn.
+    Handled,
+    Held(HeldPrompt),
+}
+
+/// A prompt pi has not accepted yet, one of its extensions asking the reader
+/// first. [`settle_held`] sees it through, off the session's lock.
+struct HeldPrompt {
+    runs: tokio::task::JoinHandle<Result<bool>>,
+    client: crate::harness::pi::rpc::PiClient,
+    handover: HandoverGuard,
+}
+
+/// Waits out a [`HeldPrompt`] and does what its send would have: closes the
+/// turn it `opened` where no run follows, and says why where pi refused it.
+/// `epoch` is that turn's, so one stopped or taken over since is left alone.
+async fn settle_held(
+    session_id: String,
+    status: Arc<Mutex<StatusTracker>>,
+    epoch: u64,
+    opened: bool,
+    held: HeldPrompt,
+    app: Sink,
+) {
+    let HeldPrompt { runs, client, mut handover } = held;
+    let refused = match runs.await.unwrap_or_else(|err| Err(err.into())) {
+        Ok(true) => return handover.sent(),
+        Ok(false) => {
+            handover.sent();
+            None
+        }
+        Err(err) => {
+            // Asks are taken by the turn that ends, so past it the last one
+            // armed is another prompt's.
+            handover.ask &= status.lock().await.epoch() == epoch;
+            Some(format!("{err:#}"))
+        }
+    };
+    drop(handover);
+
+    let Some(slot) = manager().existing(&session_id).await else { return };
+    // The reader's own Stop, which draws nothing.
+    let refused = refused.filter(|_| !client.stopping());
+    if opened {
+        let closing = match &refused {
+            Some(why) => closing_turn("error", Some(&format!("This message could not be sent: {why}"))),
+            None => AgentEventPayload::TurnCompleted {
+                status: TurnStatus::Success,
+                stop_reason: None,
+                final_text: None,
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+            },
+        };
+        if close_open_turn(&slot, &session_id, &status, epoch, closing, &app).await {
+            return;
+        }
+    }
+    let Some(why) = refused else { return };
+    // Under the lock, and only on the child it was sent to: past a delete the
+    // write would bring the log back.
+    let guard = slot.lock().await;
+    if let Some(s) = guard.as_ref().filter(|s| Arc::ptr_eq(&s.status, &status)) {
+        report_send_failure(&session_id, s.harness, &why, &s.seq, &app).await;
     }
 }
 
@@ -4740,7 +4830,7 @@ async fn deliver_prompt(
     seq: &Arc<AtomicU64>,
     transport: &Transport,
     app: &Sink,
-) -> Result<(String, bool)> {
+) -> Result<(String, Delivered)> {
     // Ahead of the event, because it is what decides the event's own text:
     // a non-image attachment becomes an `@path` mention on the prompt, and
     // the transcript has to show what the model was actually given.
@@ -4765,7 +4855,7 @@ async fn deliver_prompt(
             || (send && matches!(transport, Transport::Fx(session) if session.compacts())));
     let lead_in = send && !compact && (!slash || fx || matches!(transport, Transport::Rpc(_)));
     let mut handover =
-        HandoverGuard { session_id, text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
+        HandoverGuard { session_id: session_id.to_string(), text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
     // Here, where the prompt reaches the child, not at send: a queued message
     // joins whichever turn takes it, and that turn is the one that answers.
     handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
@@ -4889,7 +4979,7 @@ async fn deliver_prompt(
     // Logged, not sent: the caller holds the text and opens the turn itself.
     if !send {
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
 
     // Codex's and fx's compactions open a turn of their own, closed as any
@@ -4899,18 +4989,18 @@ async fn deliver_prompt(
             Transport::Rpc(thread) => {
                 crate::harness::codex::compact(thread).await?;
                 handover.sent();
-                return Ok((given, true));
+                return Ok((given, Delivered::Runs));
             }
             Transport::Pi(client) => {
                 crate::harness::pi::compact(client).await?;
                 handover.sent();
-                return Ok((given, false));
+                return Ok((given, Delivered::Handled));
             }
             Transport::Fx(session) => {
                 let before = crate::bots::compact::occupancy(session_id).await;
                 crate::harness::fx::compact(session, before).await?;
                 handover.sent();
-                return Ok((given, true));
+                return Ok((given, Delivered::Runs));
             }
             _ => {}
         }
@@ -4922,17 +5012,24 @@ async fn deliver_prompt(
     if let Some((thread, input)) = codex {
         crate::harness::codex::start_turn(thread, input).await?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // pi takes a prompt as a command whose answer says it was accepted, so the
     // write is the send rather than a line the child picks up on its own
     // schedule.
     if let Transport::Pi(client) = transport {
-        let runs = crate::harness::pi::send_prompt(session_id, client, &given, delivery, &prepared.images)
+        let accepted = crate::harness::pi::send_prompt(session_id, client, &given, delivery, &prepared.images)
             .await
             .context(Undelivered)?;
+        let runs = match accepted {
+            crate::harness::pi::Accepted::Now { runs } => runs,
+            crate::harness::pi::Accepted::Held(runs) => {
+                let held = HeldPrompt { runs, client: client.clone(), handover };
+                return Ok((given, Delivered::Held(held)));
+            }
+        };
         handover.sent();
-        return Ok((given, runs));
+        return Ok((given, if runs { Delivered::Runs } else { Delivered::Handled }));
     }
     // grok takes a prompt into the running turn through a method of its own;
     // a second `session/prompt` would take over the id the turn settles on.
@@ -4941,7 +5038,7 @@ async fn deliver_prompt(
             .await
             .context(Undelivered)?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // OpenCode 2 takes a prompt into the running turn through
     // `_session/steering`. A turn that ended under the caller's check answers
@@ -4954,7 +5051,7 @@ async fn deliver_prompt(
             .await
             .context(Undelivered)?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     if let (Transport::OpenCode(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
         let injected = crate::harness::opencode::steer(session, &given, &prepared.images)
@@ -4966,7 +5063,7 @@ async fn deliver_prompt(
                 .context(Undelivered)?;
         }
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // An added agent's `_session/steering`, OpenCode 2's shape.
     if let (Transport::Acp(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
@@ -4979,14 +5076,14 @@ async fn deliver_prompt(
                 .context(Undelivered)?;
         }
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // fx and grok take a prompt as a request that blocks for the turn, so the
     // write is the send and the reader settles the answer.
     if let Some(sent) = transport.open_turn(&given, &prepared.images).await {
         sent?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     let stdin = transport.lines()?;
 
@@ -5016,7 +5113,7 @@ async fn deliver_prompt(
     let line = json!({"type":"user","message":{"role":"user","content": content}});
     write_line(stdin, &line).await?;
     handover.sent();
-    Ok((given, true))
+    Ok((given, Delivered::Runs))
 }
 
 /// The handles a read loop needs once its harness has stopped being relevant.
@@ -6032,7 +6129,7 @@ async fn flush_one_per_turn(
         // success the reservation stands as `InProgress` and the turn is this
         // batch's; on failure every message is already on screen and in the log,
         // so the sentence saying why is the only thing still owing.
-        let mut handover = HandoverGuard { session_id, text: None, ask: false };
+        let mut handover = HandoverGuard { session_id: session_id.to_string(), text: None, ask: false };
         if !texts.is_empty() {
             handover.text = take_hidden(session_id).await;
         }

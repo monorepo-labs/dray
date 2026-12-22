@@ -183,6 +183,14 @@ impl PiClient {
         Self::over(tx, Dialect::Pi)
     }
 
+    /// A client whose child takes every line and says nothing back, for tests.
+    #[cfg(test)]
+    pub fn silent() -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        Self::over(tx, Dialect::Pi)
+    }
+
     /// Opens the window in which extension dialogs are refused on sight.
     ///
     /// Stop drains the dialogs already registered, and that drain is a snapshot:
@@ -360,18 +368,7 @@ mod tests {
     /// fail, so a client built without one exercises the write-failure path on
     /// every test rather than the demux these are about.
     fn detached() -> PiClient {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Outbound>();
-        tokio::spawn(async move { while rx.recv().await.is_some() {} });
-
-        PiClient {
-            tx,
-            next_id: Arc::new(AtomicU64::new(1)),
-            closed: Arc::new(std::sync::Mutex::new(false)),
-            stopping: Arc::new(AtomicBool::new(false)),
-            pending: Pending::new(),
-            context_window: Arc::new(AtomicU64::new(0)),
-            dialect: Dialect::Pi,
-        }
+        PiClient::silent()
     }
 
     /// A real child, ended by EOF rather than by force.
