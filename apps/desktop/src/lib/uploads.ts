@@ -24,7 +24,7 @@ export type Upload = {
 type Entry = Upload & { id: string; done: Promise<string> };
 
 /// Keyed on server and local path, so a tile and the send that carries it find
-/// one upload, and the same file pinned twice goes over once.
+/// one upload.
 const uploads = new Map<string, Entry>();
 /// Provisional prompt id → the uploads its send is waiting on.
 const waiting = new Map<string, string[]>();
@@ -129,9 +129,9 @@ export function keepUploading(
 }
 
 /// Drops these files' uploads, so each is read and sent again the next time it
-/// is pinned — after a send has used it, or a tile was taken off. Kept, a file
-/// edited and attached again would go over as it was the first time. On every
-/// server, since a new task's files follow it from project to project and can
+/// is pinned — as it is attached, after a send has used it, or once a tile is
+/// taken off. Kept, a file edited and attached again would go over as it was the
+/// first time. On every server, since a new task's files follow it from project to project and can
 /// have gone to several.
 export function forget(paths: string[]) {
   const gone = new Set(paths);

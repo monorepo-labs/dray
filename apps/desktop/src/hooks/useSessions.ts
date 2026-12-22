@@ -1523,7 +1523,11 @@ const handleCancelQueued = async (): Promise<QueuedMessage | null> => {
     // nothing else holds them. Synchronous, so an Enter pressed straight after
     // Esc cannot send that sentence without them.
     const held = before.find((q) => q.message.id === cancelled.id);
-    if (held) restoreAttachments(sessionId, held.attachments);
+    if (held) {
+      // Another tray may have uploaded the same file since this was queued.
+      forget(held.attachments.map((a) => a.path));
+      restoreAttachments(sessionId, held.attachments);
+    }
 
     setQueuedBySession((prev) => ({
       ...prev,

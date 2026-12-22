@@ -3,6 +3,7 @@ import { invoke } from "@/lib/transport";
 import { pickPaths } from "@/lib/filePicker";
 
 import { channel } from "@/lib/channel";
+import { forget } from "@/lib/uploads";
 import type { Attachment } from "@/types/events";
 
 /// What is pinned to the composer but not yet sent, keyed by the session it was
@@ -36,8 +37,12 @@ function write(sessionId: string | null, next: Attachment[]) {
 }
 
 /// Describes each path in the backend and pins the ones that can be attached.
-/// Deduped on path, so dropping the same screenshot twice pins one — the path is
-/// the identity, and a second copy of one file says nothing the first didn't.
+/// Deduped on path, so dropping the same screenshot twice pins one. One already
+/// pinned is described again in place, since it may have been edited since.
+///
+/// Every upload of these files is forgotten here, whatever tray, draft or
+/// deleted session left it behind, so a server is always sent the file as it is
+/// now. Not judged by size or date, which an edit can leave as they were.
 ///
 /// Answers whether any of `paths` is pinned afterwards, counting one already in
 /// the tray — a folder alone pins nothing, and a paste must then fall back to
@@ -46,19 +51,22 @@ export async function addAttachmentPaths(
   sessionId: string | null,
   paths: string[],
 ): Promise<boolean> {
-  const current = bySession.get(sessionId) ?? EMPTY;
-  const fresh = paths.filter((path) => !current.some((a) => a.path === path));
-  const already = fresh.length < paths.length;
-  if (!fresh.length) return already;
+  if (!paths.length) return false;
+  const described = await invoke<Attachment[]>("read_attachments", { paths });
+  const added = new Map(described.map((a) => [a.path, a]));
 
-  const added = await invoke<Attachment[]>("read_attachments", { paths: fresh });
-  if (!added.length) return already;
-
-  // Re-read rather than closing over `current`: the dialog and the reads above
-  // are both awaited, and a drop landing in between must not be dropped.
+  // Read after the await, or a drop landing during it would be lost.
   const now = bySession.get(sessionId) ?? EMPTY;
-  write(sessionId, [...now, ...added.filter((a) => !now.some((b) => b.path === a.path))]);
-  return true;
+  if (added.size) {
+    const pinned = new Set(now.map((a) => a.path));
+    write(sessionId, [
+      ...now.map((a) => added.get(a.path) ?? a),
+      ...[...added.values()].filter((a) => !pinned.has(a.path)),
+    ]);
+    // After the write, so a tray on screen restarts with the size just read.
+    forget([...added.keys()]);
+  }
+  return added.size > 0 || now.some((a) => paths.includes(a.path));
 }
 
 /// Pins what the clipboard holds as files — copied files, or an image the
