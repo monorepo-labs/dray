@@ -358,6 +358,16 @@ impl Resampler {
     }
 }
 
+/// Hands freed memory back to Linux, which glibc otherwise keeps. Only once
+/// quiet: doing it as blocks are freed cost a fifth more CPU for every reply.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: safe from any thread.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 struct Job {
     id: u64,
     voice: String,
@@ -454,6 +464,7 @@ impl Worker {
             Cmd::Unload => {
                 self.synth = None;
                 self.output = None;
+                give_back();
             }
         }
     }
@@ -479,9 +490,11 @@ impl Worker {
         if self.output.is_some() && empty && self.last_sound.elapsed() > RELEASE_AFTER {
             self.output = None;
             self.level.store(0, Ordering::Relaxed);
+            give_back();
         }
         if self.synth.is_some() && empty && self.last_used.elapsed() > UNLOAD_AFTER {
             self.synth = None;
+            give_back();
         }
     }
 

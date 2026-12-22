@@ -1367,6 +1367,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "log",
  "polling",
  "ptts",

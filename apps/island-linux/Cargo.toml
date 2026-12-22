@@ -43,6 +43,7 @@ xn = "=0.2.16"
 regex = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 x11rb = { version = "0.13", features = ["xinput", "shape"] }
 # The voice's output through PulseAudio where its socket answers, PipeWire's
 # included, as the app's dictation captures; ALSA otherwise.

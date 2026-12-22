@@ -490,6 +490,13 @@ impl Island {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // Two heaps, not one per thread: each keeps what it freed, so memory grew
+    // with every reply read aloud. One made the threads wait on each other.
+    // SAFETY: first in `main`, before any other thread.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     if log::set_logger(&StderrLog).is_ok() {
         log::set_max_level(log::LevelFilter::Warn);
     }
