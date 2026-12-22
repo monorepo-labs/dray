@@ -59,6 +59,7 @@ import { forgetTranscript, keepTranscript, takeTranscript } from "@/lib/keptTran
 import { playNotification } from "@/lib/sound";
 import { activeSpace, allowedInSpace, moveSpace, orderProjects, PROJECT_ORDER_KEY, SPACE_KEY, SPACE_LIST_KEY } from "@/lib/space";
 import { FIRST_MOUNT } from "@/lib/turnWindow";
+import { queueRows } from "@/lib/queueRows";
 import { forget, stopWaiting, upload, waitFor } from "@/lib/uploads";
 import type { Draft } from "./useDrafts";
 import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, Bot, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, ReplyRef, SendOutcome, SessionIndexItem, SessionPage, SessionDeletedEvent, SessionSnapshot, SessionStatus, SessionServingEvent, SessionStatusEvent, SessionTitleEvent } from "../types/events";
@@ -1008,6 +1009,9 @@ const handleSendMsg = async (
   baseRef: string | null = null,
   // The message or open question the composer's quote strip names.
   replyTo: ReplyRef | null = null,
+  // A saved draft being started: the server takes back the row of a start that
+  // failed, or starting it again would list the task twice.
+  fromDraft = false,
 ): Promise<boolean> => {
   const attachmentPaths = attachments.map((a) => a.path);
 
@@ -1292,12 +1296,14 @@ const handleSendMsg = async (
       uploadsAhead.set(sessionId, settled);
       try {
         sentPaths = await gate;
-        if (remote) forget(server, attachmentPaths);
       } finally {
         stopWaiting(provisional);
         if (uploadsAhead.get(sessionId) === settled) uploadsAhead.delete(sessionId);
       }
     }
+    // A local send too: a new task can have uploaded them to a machine it was
+    // on before this one.
+    if (attachments.length) forget(attachmentPaths);
     // A task moving agent moves ahead of its send, once its machine is awake,
     // so a server from before #1414 refuses it rather than the old agent
     // answering under the new one's name.
@@ -1341,6 +1347,9 @@ const handleSendMsg = async (
       device: DEVICE,
       sentAt: localNow(),
       ...(replyTo ? { replyTo } : {}),
+      // `handleNewBotSession` drew it, so these picks are the reader's own.
+      firstPickShown: true,
+      ...(isNewSession && fromDraft ? { fromDraft } : {}),
     });
     if (heldAtSend) {
       void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));
@@ -1467,7 +1476,12 @@ const handleSendMsg = async (
       if (!switching) {
         const failed = sessionId;
         void invoke<SessionIndexItem | null>("session_index_item", { sessionId: failed })
-          .then((item) => item === null && giveBackNewTaskId(failed))
+          .then((item) => {
+            if (item !== null) return;
+            // An index read while the start was out may have listed it.
+            setSessionIndexItems((prev) => prev.filter((i) => i.sessionId !== failed));
+            giveBackNewTaskId(failed);
+          })
           .catch(() => undefined);
       }
     } else {
@@ -1521,7 +1535,11 @@ const handleCancelQueued = async (): Promise<QueuedMessage | null> => {
     // nothing else holds them. Synchronous, so an Enter pressed straight after
     // Esc cannot send that sentence without them.
     const held = before.find((q) => q.message.id === cancelled.id);
-    if (held) restoreAttachments(sessionId, held.attachments);
+    if (held) {
+      // Another tray may have uploaded the same file since this was queued.
+      forget(held.attachments.map((a) => a.path));
+      restoreAttachments(sessionId, held.attachments);
+    }
 
     setQueuedBySession((prev) => ({
       ...prev,
@@ -1617,13 +1635,28 @@ const heldCard = (sessionId: string, requestId: string) => ({
 // would either be a lie or an unasked-for checkout.
 /// The empty composer pointed at a bot's folder, for a bot with no chat yet.
 /// Not `handleSelectProject`: that remembers the pick, and a bot is no project.
-const handleNewBotSession = (path: string) => {
+const handleNewBotSession = (bot: Bot) => {
   handleNewSession();
-  setProjectPath(path);
+  setProjectPath(bot.path);
+  newBotPick.current = bot.firstPick;
+  // One made by `dray bot new` with a pick opens on it, off fast mode as the
+  // server starts it.
+  if (bot.firstPick) {
+    const { harness, model, effort } = bot.firstPick;
+    restoreSessionControls({
+      sessionId: bot.id,
+      harness,
+      model,
+      effort,
+      permissionMode: prefs.permissionMode,
+      fast: false,
+    });
+  }
 };
 
 const handleNewSession = () => {
   selectionRequestRef.current = null;
+  newBotPick.current = undefined;
   setSelectedSessionId(null);
   // A bot opened before its first chat aimed the composer at its folder, and a
   // new task left there would be that bot's chat again. Judged as "not a
@@ -2510,7 +2543,7 @@ useEffect(() => {
       const task = open
         ? (sessionIndexItemsRef.current.find((i) => i.sessionId === open) ??
           sessionsRef.current.find((s) => s.sessionId === open))
-        : undefined;
+        : newBotPick.current;
       const started = task?.harness === harness ? task.model : null;
       setModelId((current) =>
         harness === "fx" && server === LOCAL
@@ -3119,6 +3152,9 @@ const selectionRequestRef = useRef<string | null>(selectedSessionId);
 // tracks the live one so "already being viewed" is judged against reality.
 const selectedSessionIdRef = useRef(selectedSessionId);
 selectedSessionIdRef.current = selectedSessionId;
+// The pick a bot with no chat yet opened on. It may name a model its agent
+// doesn't list, which the list landing must not replace.
+const newBotPick = useRef<Bot["firstPick"]>(undefined);
 useEffect(() => setShownChats([selectedSessionId, ...onScreenRef.current]), [selectedSessionId]);
 
 // Same reason as the selection ref above: the status listener is registered
@@ -4072,19 +4108,7 @@ const applyQueue = async (sessionId: string, queued: QueuedMessage[]) => {
       const { [sessionId]: _, ...rest } = prev;
       return rest;
     }
-    const next = queued.map(
-      (m) =>
-        cur.find((q) => q.message.id === m.id) ?? {
-          message: m,
-          // Qualified: these are the server's own copies, so a cancel that puts
-          // them back in the tray resends them as they are — `upload` passes a
-          // path already on its server through rather than reading this Mac.
-          attachments: read
-            .filter((a) => m.attachmentPaths.includes(a.path))
-            .map((a) => ({ ...a, path: qualify(a.path, server) })),
-        },
-    );
-    return { ...prev, [sessionId]: next };
+    return { ...prev, [sessionId]: queueRows(cur, queued, read, server) };
   });
 };
 

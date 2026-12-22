@@ -408,6 +408,8 @@ export function rendersRow(item: WorkItem): boolean {
   if (payload.type === "secret_answered") return drawsSecretAnswer(payload.outcome);
   if (payload.type === "secret_requested") return !!payload.bot;
   if (payload.type === "context_compacted") return !payload.aborted;
+  // With a call, the call's own row draws the diff.
+  if (payload.type === "file_edits") return !payload.callId;
   return RENDERS.has(payload.type);
 }
 
@@ -622,6 +624,7 @@ function groupTools(work: AgentEvent[], subagentIds: Set<string>): WorkItem[] {
 function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
   const turns: Turn[] = [];
   let current: OpenTurn | null = null;
+  const startedAt = new Map<string, { turn: OpenTurn; index: number }>();
 
   // A turn is only pushed once, here, so the tool grouping runs exactly once
   // per turn rather than on every render.
@@ -738,7 +741,18 @@ function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
     }
     // Drawn on its card, never as a row of its own.
     if (event.payload.type === "issue_approved") continue;
-    if (event.payload.type === "tool_call_started") current.toolCalls += 1;
+    if (event.payload.type === "tool_call_started") {
+      // Started again once its input is known, as a Codex web search is: one
+      // call, one row, under the first's identity so an opened row stays open.
+      const at = startedAt.get(event.payload.callId);
+      if (at?.turn === current) {
+        const { id, seq } = current.work[at.index];
+        current.work[at.index] = { ...event, id, seq };
+        continue;
+      }
+      startedAt.set(event.payload.callId, { turn: current, index: current.work.length });
+      current.toolCalls += 1;
+    }
     if (event.payload.type === "assistant_text") current.messages += 1;
     // Only a *rendered* row unseats the flag. A replayed log carries trailing
     // `delta`s the live path filters out of `events` — let those clear it and
@@ -1105,6 +1119,9 @@ type TurnView = {
   editsByCallId?: Map<string, FileEdit[]>;
 };
 
+/// What a row reads besides its own events, each rebuilt on every event.
+export type RowMaps = Omit<TurnView, "turn">;
+
 /// Whether a turn would draw exactly what it drew last time, as far as its data
 /// goes — `TurnBlock`'s memo.
 ///
@@ -1136,24 +1153,25 @@ export function drawsSameTurn(a: TurnView, b: TurnView): boolean {
     return false;
   }
 
-  const calls: string[] = [];
-  for (let i = 0; i < t.work.length; i++) {
-    const x = t.work[i];
-    const y = u.work[i];
-    if (isToolGroup(x) || isToolGroup(y)) {
-      if (!isToolGroup(x) || !isToolGroup(y) || !sameItems(x.calls, y.calls)) return false;
-      for (const call of x.calls) if (call.payload.type === "tool_call_started") calls.push(call.payload.callId);
-    } else {
-      if (x !== y) return false;
-      if (x.payload.type === "tool_call_started") calls.push(x.payload.callId);
-    }
-  }
+  return t.work.every((item, i) => drawsSameItem(item, u.work[i], a, b));
+}
 
-  return calls.every(
-    (id) =>
-      a.resultByCallId.get(id) === b.resultByCallId.get(id) &&
-      sameItems(a.editsByCallId?.get(id), b.editsByCallId?.get(id)) &&
-      sameRun(a.subagentById.get(id), b.subagentById.get(id)),
+/// [`drawsSameTurn`] for one row of the work: its own events, and the map
+/// entries its calls read.
+export function drawsSameItem(x: WorkItem, y: WorkItem, a: RowMaps, b: RowMaps): boolean {
+  if (isToolGroup(x)) {
+    return isToolGroup(y) && sameItems(x.calls, y.calls) && x.calls.every((call) => drawsSameCall(call, a, b));
+  }
+  return x === y && drawsSameCall(x, a, b);
+}
+
+function drawsSameCall({ payload }: AgentEvent, a: RowMaps, b: RowMaps): boolean {
+  if (payload.type !== "tool_call_started") return true;
+  const id = payload.callId;
+  return (
+    a.resultByCallId.get(id) === b.resultByCallId.get(id) &&
+    sameItems(a.editsByCallId?.get(id), b.editsByCallId?.get(id)) &&
+    sameRun(a.subagentById.get(id), b.subagentById.get(id))
   );
 }
 

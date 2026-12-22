@@ -8,7 +8,7 @@
 //! and each token sits in `credentials.json` under `server:<id>`, never on a
 //! struct the frontend is handed.
 
-use crate::machines::{admit_with, credential_name, default_name, normalize, BoatLink, Saved, Socket, Welcome, ADMIT, REFUSED};
+use crate::machines::{admit_with, credential_name, default_name, normalize, try_admit, BoatLink, Miss, Saved, Socket, Welcome, ADMIT, REFUSED};
 use crate::releases::Releases;
 use crate::byo_boat::sandbox::Provider;
 use crate::{boat, cloud, sink::Sink, ssh, store};
@@ -38,6 +38,9 @@ const MAX_BACKOFF: Duration = Duration::from_secs(10);
 /// machine behind it — usually a sandbox stopped or gone — and every try has
 /// the parent log in to it again. Eight such retrying at 10s kept the app busy.
 const MAX_RELAYED_BACKOFF: Duration = Duration::from_secs(60);
+
+/// What a relayed machine's row says while its parent can't be reached.
+const PARENT_DOWN: &str = "Its server is not connected.";
 
 /// A remote socket can die without closing — the Mac sleeps, the network
 /// moves, a tunnel drops it — and then nothing reaches `run`'s retry and a
@@ -582,6 +585,16 @@ async fn local_address() -> Result<(String, String, bool), String> {
     Ok((format!("ws://127.0.0.1:{port}"), token.trim().to_string(), stale))
 }
 
+/// Whether the server met on this Mac runs older code than it should. The
+/// app's own server is this binary, so `stamp_moved` says it; a `dray-serve`
+/// already serving this home never matches that stamp and speaks for itself.
+fn outdated(stamp_moved: bool, met: &Welcome) -> bool {
+    match met.app {
+        Some(false) => met.stale,
+        _ => stamp_moved,
+    }
+}
+
 async fn save() -> Result<(), String> {
     let list: Vec<Saved> = conns().iter().filter(|c| c.saved.id != LOCAL && c.via.is_none()).map(|c| c.saved.clone()).collect();
     crate::machines::save(&list).await
@@ -841,8 +854,8 @@ async fn run(id: String) {
         if id == LOCAL {
             match local_address().await {
                 Ok((url, token, stale)) => match admit_as_host(&url, &token).await {
-                    Ok((mut ws, _)) => {
-                        if stale || crate::launchd::reload_pending() {
+                    Ok((mut ws, welcome)) => {
+                        if outdated(stale, &welcome) || crate::launchd::reload_pending() {
                             // The reply has no waiter and is dropped.
                             let restart = json!({ "id": 0, "cmd": "restart_when_idle", "args": {} });
                             let _ = ws.send(Message::text(restart.to_string())).await;
@@ -1029,15 +1042,15 @@ async fn run_relayed(id: String, via: Via) {
             list.iter().find(|c| c.saved.id == via.parent).and_then(|c| c.live.clone())
         };
         let Some((url, token)) = parent else {
-            if conns().iter().find(|c| c.saved.id == id).is_some_and(|c| c.status != ServerStatus::Disconnected) {
-                set_status(&id, ServerStatus::Disconnected, Some("Its server is not connected.".into()));
+            if conns().iter().any(|c| c.saved.id == id && c.error.as_deref() != Some(PARENT_DOWN)) {
+                set_status(&id, ServerStatus::Disconnected, Some(PARENT_DOWN.into()));
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };
         set(&id, ServerStatus::Connecting, None, None, None);
         let hello = json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true, "via": via.machine, "client": "desktop" });
-        match admit_with(&url, hello).await {
+        match try_admit(&url, hello).await {
             Ok((ws, welcome)) => {
                 if is_twin(&welcome).await {
                     drop(ws);
@@ -1059,7 +1072,15 @@ async fn run_relayed(id: String, via: Via) {
                 serve(&id, ws).await;
                 set_status(&id, ServerStatus::Disconnected, Some("connection lost".into()));
             }
-            Err(e) => set_status(&id, ServerStatus::Disconnected, Some(e)),
+            Err(miss) => {
+                let why = match miss {
+                    // The parent's own row says why it can't be reached.
+                    Miss::Unopened(_) => PARENT_DOWN.into(),
+                    Miss::Silent => "It did not answer in time.".into(),
+                    Miss::Said(e) => e,
+                };
+                set_status(&id, ServerStatus::Disconnected, Some(why));
+            }
         }
         pause(MAX_RELAYED_BACKOFF, &mut backoff, &mut back).await;
     }
@@ -3768,6 +3789,18 @@ mod tests {
         assert!(behind(&mac("0.28.9", false), false, &out), "another Mac's app is measured on app releases");
         assert!(!behind(&mac("0.29.0", false), false, &out));
         assert!(!behind(&mac("0.28.9", true), false, &out), "a dev build is never offered one");
+    }
+
+    /// A `dray-serve` found running as This Mac was asked to restart on every
+    /// connect, since its binary is never the app's.
+    #[test]
+    fn a_dray_serve_is_not_judged_by_the_apps_own_binary() {
+        let met = |app: Option<bool>, stale: bool| Welcome { app, stale, ..Default::default() };
+        assert!(!outdated(true, &met(Some(false), false)));
+        assert!(outdated(false, &met(Some(false), true)), "its own binary moved under it");
+        assert!(outdated(true, &met(Some(true), false)), "the app's own server after an update");
+        assert!(!outdated(false, &met(Some(true), false)));
+        assert!(outdated(true, &met(None, false)), "a server too old to say is judged as before");
     }
 
     /// Against GitHub itself, which refuses a request with no User-Agent.

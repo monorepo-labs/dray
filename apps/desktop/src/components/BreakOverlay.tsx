@@ -238,7 +238,7 @@ function useSecondsLeft(ms: number) {
 }
 
 /// A suggested minute, one tick a second, counted from when the overlay opened. It asks for
-/// nothing at zero: "I'm back" is still the only way out.
+/// nothing at zero: "I'm back" or Escape still closes it.
 export function Countdown() {
   const left = useSecondsLeft(BREAK_MS);
   return (

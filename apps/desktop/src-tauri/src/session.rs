@@ -733,7 +733,12 @@ impl StatusTracker {
             // a `local_bash` task that never ends: a dev server, a Monitor, a
             // poll loop kept the Stop button, the indicator and the completion
             // notice hanging until the reader clicked Stop.
-            AgentEventPayload::TurnCompleted { auth_failed, .. } => {
+            AgentEventPayload::TurnCompleted { auth_failed, status, .. } => {
+                // The turn got through, so the limit reported in it stopped
+                // nothing and there is nothing to pick up again.
+                if *status == TurnStatus::Success {
+                    self.limit_reset = None;
+                }
                 self.model_call_open = false;
                 self.prompt_waiting = false;
                 self.epoch += 1;
@@ -1068,26 +1073,28 @@ pub async fn close_cut_off(cut: Vec<SessionIndexItem>, app: &Sink) {
     }
 }
 
-/// Closes the turn Stop was pressed on, where nothing has moved it since.
+/// Closes the turn `epoch` names with `closing`, where nothing has moved it
+/// since, and answers whether it did.
 ///
 /// Through [`ingest`] like a real `result`, so the closing snapshot is taken
 /// and a prompt queued behind the stuck turn goes out rather than waiting on a
 /// boundary that is never coming.
-async fn close_unanswered_stop(
+async fn close_open_turn(
     slot: &Slot,
     session_id: &str,
     status: &Arc<Mutex<StatusTracker>>,
     epoch: u64,
+    closing: AgentEventPayload,
     app: &Sink,
-) {
+) -> bool {
     let guard = slot.lock().await;
     // A respawn put a new tracker in the slot; that child has a turn of its own.
     let Some(s) = guard.as_ref().filter(|s| Arc::ptr_eq(&s.status, status)) else {
-        return;
+        return false;
     };
     let session_cwd = match get_session_index_item(session_id).await {
         Ok(Some(item)) => item.cwd,
-        _ => return,
+        _ => return false,
     };
 
     // Checked and closed under one lock. Released between the two, the read
@@ -1095,7 +1102,7 @@ async fn close_unanswered_stop(
     let (closed, next) = {
         let mut tracker = status.lock().await;
         if !tracker.turn_in_flight() || tracker.epoch() != epoch {
-            return;
+            return false;
         }
         let closed = AgentEvent::mint(
             session_id.to_string(),
@@ -1103,7 +1110,7 @@ async fn close_unanswered_stop(
             s.seq.fetch_add(1, Relaxed),
             None,
             None,
-            closing_turn("aborted", None),
+            closing,
         );
         tracker.note_tool_call(&closed.payload);
         let next = tracker.on_event(&closed.payload);
@@ -1123,6 +1130,7 @@ async fn close_unanswered_stop(
         flush_transport: &s.stdin,
     };
     ingest_event(&ctx, closed, app, false).await;
+    true
 }
 
 /// What a child that exited leaves behind: its background tasks, which died
@@ -1418,7 +1426,7 @@ impl SessionManager {
     /// so one of the two always sees the other.
     pub async fn close_if_idle(&self) -> bool {
         CLOSING.store(true, SeqCst);
-        if SENDS.load(SeqCst) == 0 && !self.any_turn_in_flight().await {
+        if SENDS.load(SeqCst) == 0 && !self.any_turn_in_flight().await && !crate::idle::updating() {
             return true;
         }
         CLOSING.store(false, SeqCst);
@@ -1511,10 +1519,21 @@ impl SessionManager {
     /// nothing, and the next send resumes it as it does after a restart. A slot
     /// or tracker locked right now is busy by definition, so it is skipped.
     async fn reap_idle(&self, now: Instant) {
+        self.stop_idle(now, IDLE_LIMIT, None).await;
+    }
+
+    /// Stops `harness`'s idle children after an update, or each session's next
+    /// message would run on the version that was replaced. One mid-turn, or
+    /// with a card or a background task, keeps its child, as in [`Self::reap_idle`].
+    pub async fn retire_idle(&self, harness: Harness) {
+        self.stop_idle(Instant::now(), Duration::ZERO, Some(harness)).await;
+    }
+
+    async fn stop_idle(&self, now: Instant, limit: Duration, only: Option<Harness>) {
         let slots: Vec<Slot> = self.sessions.lock().await.values().cloned().collect();
         for slot in slots {
             let Ok(mut guard) = slot.try_lock() else { continue };
-            if !guard.as_ref().is_some_and(|s| s.idle_past(now, IDLE_LIMIT)) {
+            if !guard.as_ref().is_some_and(|s| only.is_none_or(|h| s.harness == h) && s.idle_past(now, limit)) {
                 continue;
             }
             // Plain `kill`, as a respawn does: the next send stands in for one.
@@ -1649,6 +1668,7 @@ impl SessionManager {
             Some(i) => (i.harness, i.model, i.effort, i.permission_mode, i.fast),
             None => (harness, model, effort, permission_mode, fast),
         };
+        crate::agent_upkeep::wait_out_update(harness).await;
         // A bot's composer draws no stance picker, so a chat it opens again (an
         // agent switch, or the first after a settle) takes the bot's saved one
         // rather than whatever the composer last held. A new bot has none yet
@@ -1937,6 +1957,12 @@ impl SessionManager {
             };
             item.claude_id = spare.as_ref().and_then(|s| s.claude_id());
 
+            // Held from before the row exists until the child is in the slot: a
+            // send arriving off that row would find the slot empty and start a
+            // second child on the same id.
+            let slot = self.slot(session_id).await;
+            let mut slot_guard = slot.lock().await;
+
             // The one failure that has to undo the tree, and the row that just
             // failed to be written is exactly why: removal is offered from a
             // session's own row, so an orphan here is one nothing in the app can
@@ -1971,6 +1997,9 @@ impl SessionManager {
                 return Err(e);
             }
             drop(in_place_lock);
+            if let Err(e) = crate::bots::spend_first_pick(session_id, cwd, app).await {
+                eprintln!("[bot first pick] {e:#}");
+            }
 
             // Reported here rather than at the top of this block, where the
             // harness is already known: everything between the two can still
@@ -2065,7 +2094,7 @@ impl SessionManager {
                 .send_msg(&sent, attachment_paths, issues, baseline, from, origin, app)
                 .await
             {
-                // Nothing has this session yet — it is inserted below — so
+                // Nothing has this session yet — the slot is filled below — so
                 // returning here is the last anything can reach that child, and
                 // a `Child` is not reaped on drop. Reachable with the child
                 // alive and well on Codex, where the send is a request the
@@ -2082,13 +2111,20 @@ impl SessionManager {
             // The prompt event is synthesized by `send_msg`, so read the log
             // back rather than returning empty — otherwise the frontend's first
             // render drops the user's own message.
-            let events = list_session_events(session_id).await?;
+            let events = match list_session_events(session_id).await {
+                Ok(events) => events,
+                Err(error) => {
+                    // As above: nothing has this session yet.
+                    let _ = session.kill_tree().await;
+                    return Err(error);
+                }
+            };
             // pi and omp started on no model have recorded the one they run,
             // and the snapshot must not put the unset pick back over it.
             if item.model.is_unset() && matches!(harness, Harness::Pi | Harness::Omp) {
                 item.model = session.model.clone();
             }
-            *self.slot(session_id).await.lock().await = Some(session);
+            *slot_guard = Some(session);
 
             // Returned so the frontend learns the resolved worktree name and
             // the backend-truncated title rather than guessing either.
@@ -2826,7 +2862,7 @@ impl SessionManager {
             let (slot, session_id, app) = (slot.clone(), session_id.to_string(), app.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(STOP_GRACE).await;
-                close_unanswered_stop(&slot, &session_id, &status, epoch, &app).await;
+                close_open_turn(&slot, &session_id, &status, epoch, closing_turn("aborted", None), &app).await;
             });
         }
         Ok(())
@@ -3132,6 +3168,47 @@ impl SessionManager {
         let id = session_id.to_string();
         tokio::spawn(async move { sweep_deleted(&id, item).await });
         Ok(existed)
+    }
+}
+
+impl SessionManager {
+    /// Takes back what a failed start left behind: the row written ahead of the
+    /// spawn, its log and its worktree. Only for a start from a draft, which
+    /// holds the task itself; any other keeps its row, the one trace of it.
+    ///
+    /// Not [`delete`](Self::delete): the app's browser and a retry both go on
+    /// under this id, and the worktree is waited for, or a retry on the same
+    /// base branch finds it still checked out. Answers whether a row went.
+    ///
+    /// Nothing goes where a send that waited out the failed start has since
+    /// started a child: the row and worktree are that one's. The slot is held
+    /// throughout, so none starts in the middle either.
+    pub async fn undo_start(&self, session_id: &str) -> bool {
+        let slot = self.slot(session_id).await;
+        let running = slot.lock().await;
+        if running.is_some() {
+            return false;
+        }
+        let item = match get_session_index_item(session_id).await {
+            Ok(Some(item)) => item,
+            Ok(None) => return false,
+            Err(e) => {
+                eprintln!("could not read {session_id} to undo its start: {e:#}");
+                return false;
+            }
+        };
+        if let Err(e) = delete_session(session_id).await {
+            eprintln!("could not undo the start of {session_id}: {e:#}");
+            return false;
+        }
+        let _one_at_a_time = SWEEPS.lock().await;
+        if let Err(e) = remove_session_worktree(&item).await {
+            eprintln!("could not remove worktree for {session_id}: {e:#}");
+        }
+        if let Err(e) = attachments::delete_session_attachments(session_id).await {
+            eprintln!("could not delete attachments for {session_id}: {e:#}");
+        }
+        true
     }
 }
 
@@ -3691,7 +3768,7 @@ impl Session {
             }
         }
         let since = self.status.lock().await.epoch();
-        let (_, runs) = deliver_prompt(
+        let (_, sent) = deliver_prompt(
             &self.id,
             self.harness,
             prompt,
@@ -3719,7 +3796,7 @@ impl Session {
         // `on_send`, since doing it before would be reopened by it. The head is
         // the baseline: nothing ran, so the changes panel reads the turn as
         // having changed nothing rather than diffing it against "now".
-        if !runs {
+        if matches!(sent, Delivered::Handled) {
             let closed = AgentEvent::mint(
                 self.id.clone(),
                 self.harness,
@@ -3746,8 +3823,18 @@ impl Session {
         if let Some(next) = next {
             publish_status(&self.id, next, app).await;
         }
+        if let Delivered::Held(held) = sent {
+            self.settle_later(held, true, app).await;
+        }
 
         Ok(())
+    }
+
+    /// Leaves a held prompt to [`settle_held`], so its send can let go of the
+    /// session's lock.
+    async fn settle_later(&self, held: HeldPrompt, opened: bool, app: &Sink) {
+        let epoch = self.status.lock().await.epoch();
+        tokio::spawn(settle_held(self.id.clone(), self.status.clone(), epoch, opened, held, app.clone()));
     }
 
     /// Holds a prompt typed during a running turn. Nothing is written or
@@ -3895,7 +3982,12 @@ impl Session {
             }
             // Nothing logged yet — an attachment that could not be read — so the
             // composer keeps the draft and says why.
-            other => other.map(|_| ()),
+            Err(err) => Err(err),
+            Ok((_, Delivered::Held(held))) => {
+                self.settle_later(held, false, app).await;
+                Ok(())
+            }
+            Ok(_) => Ok(()),
         }
     }
 
@@ -4647,27 +4739,102 @@ impl std::fmt::Display for Undelivered {
 /// A bot chat's hand-over, taken for one send and put back unless that send
 /// reached the agent, so a retry still carries the conversation. An ask the
 /// prompt armed is taken back the same way, or the next turn would answer it.
-struct HandoverGuard<'a> {
-    session_id: &'a str,
+struct HandoverGuard {
+    session_id: String,
     text: Option<String>,
     ask: bool,
 }
 
-impl HandoverGuard<'_> {
+impl HandoverGuard {
     fn sent(&mut self) {
         self.text = None;
         self.ask = false;
     }
 }
 
-impl Drop for HandoverGuard<'_> {
+impl Drop for HandoverGuard {
     fn drop(&mut self) {
         if let Some(text) = self.text.take() {
-            crate::bots::restore_handover(self.session_id, text);
+            crate::bots::restore_handover(&self.session_id, text);
         }
         if self.ask {
-            crate::bots::talk::undo_ask(self.session_id);
+            crate::bots::talk::undo_ask(&self.session_id);
         }
+    }
+}
+
+/// What the child made of a prompt.
+enum Delivered {
+    Runs,
+    /// Taken with no run to follow, so nothing will close its turn.
+    Handled,
+    Held(HeldPrompt),
+}
+
+/// A prompt pi has not accepted yet, one of its extensions asking the reader
+/// first. [`settle_held`] sees it through, off the session's lock.
+struct HeldPrompt {
+    runs: tokio::task::JoinHandle<Result<bool>>,
+    client: crate::harness::pi::rpc::PiClient,
+    handover: HandoverGuard,
+}
+
+/// Waits out a [`HeldPrompt`] and does what its send would have: closes the
+/// turn it `opened` where no run follows, and says why where pi refused it.
+/// `epoch` is that turn's, so one stopped or taken over since is left alone.
+async fn settle_held(
+    session_id: String,
+    status: Arc<Mutex<StatusTracker>>,
+    epoch: u64,
+    opened: bool,
+    held: HeldPrompt,
+    app: Sink,
+) {
+    let HeldPrompt { runs, client, mut handover } = held;
+    let refused = match runs.await.unwrap_or_else(|err| Err(err.into())) {
+        Ok(true) => return handover.sent(),
+        Ok(false) => {
+            handover.sent();
+            None
+        }
+        Err(err) => {
+            // Asks are taken by the turn that ends, so past it the last one
+            // armed is another prompt's.
+            handover.ask &= status.lock().await.epoch() == epoch;
+            Some(format!("{err:#}"))
+        }
+    };
+    drop(handover);
+
+    let Some(slot) = manager().existing(&session_id).await else { return };
+    // The reader's own Stop draws nothing, and is no success whatever pi
+    // answers: a routine's run would count its input as looked at.
+    let stopped = client.stopping();
+    let refused = refused.filter(|_| !stopped);
+    if opened {
+        let closing = match &refused {
+            _ if stopped => closing_turn("aborted", None),
+            Some(why) => closing_turn("error", Some(&format!("This message could not be sent: {why}"))),
+            None => AgentEventPayload::TurnCompleted {
+                status: TurnStatus::Success,
+                stop_reason: None,
+                final_text: None,
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+            },
+        };
+        if close_open_turn(&slot, &session_id, &status, epoch, closing, &app).await {
+            return;
+        }
+    }
+    let Some(why) = refused else { return };
+    // Under the lock, and only on the child it was sent to: past a delete the
+    // write would bring the log back.
+    let guard = slot.lock().await;
+    if let Some(s) = guard.as_ref().filter(|s| Arc::ptr_eq(&s.status, &status)) {
+        report_send_failure(&session_id, s.harness, &why, &s.seq, &app).await;
     }
 }
 
@@ -4730,7 +4897,7 @@ async fn deliver_prompt(
     seq: &Arc<AtomicU64>,
     transport: &Transport,
     app: &Sink,
-) -> Result<(String, bool)> {
+) -> Result<(String, Delivered)> {
     // Ahead of the event, because it is what decides the event's own text:
     // a non-image attachment becomes an `@path` mention on the prompt, and
     // the transcript has to show what the model was actually given.
@@ -4755,7 +4922,7 @@ async fn deliver_prompt(
             || (send && matches!(transport, Transport::Fx(session) if session.compacts())));
     let lead_in = send && !compact && (!slash || fx || matches!(transport, Transport::Rpc(_)));
     let mut handover =
-        HandoverGuard { session_id, text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
+        HandoverGuard { session_id: session_id.to_string(), text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
     // Here, where the prompt reaches the child, not at send: a queued message
     // joins whichever turn takes it, and that turn is the one that answers.
     handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
@@ -4879,7 +5046,7 @@ async fn deliver_prompt(
     // Logged, not sent: the caller holds the text and opens the turn itself.
     if !send {
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
 
     // Codex's and fx's compactions open a turn of their own, closed as any
@@ -4889,18 +5056,18 @@ async fn deliver_prompt(
             Transport::Rpc(thread) => {
                 crate::harness::codex::compact(thread).await?;
                 handover.sent();
-                return Ok((given, true));
+                return Ok((given, Delivered::Runs));
             }
             Transport::Pi(client) => {
                 crate::harness::pi::compact(client).await?;
                 handover.sent();
-                return Ok((given, false));
+                return Ok((given, Delivered::Handled));
             }
             Transport::Fx(session) => {
                 let before = crate::bots::compact::occupancy(session_id).await;
                 crate::harness::fx::compact(session, before).await?;
                 handover.sent();
-                return Ok((given, true));
+                return Ok((given, Delivered::Runs));
             }
             _ => {}
         }
@@ -4912,17 +5079,24 @@ async fn deliver_prompt(
     if let Some((thread, input)) = codex {
         crate::harness::codex::start_turn(thread, input).await?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // pi takes a prompt as a command whose answer says it was accepted, so the
     // write is the send rather than a line the child picks up on its own
     // schedule.
     if let Transport::Pi(client) = transport {
-        let runs = crate::harness::pi::send_prompt(client, &given, delivery, &prepared.images)
+        let accepted = crate::harness::pi::send_prompt(session_id, client, &given, delivery, &prepared.images)
             .await
             .context(Undelivered)?;
+        let runs = match accepted {
+            crate::harness::pi::Accepted::Now { runs } => runs,
+            crate::harness::pi::Accepted::Held(runs) => {
+                let held = HeldPrompt { runs, client: client.clone(), handover };
+                return Ok((given, Delivered::Held(held)));
+            }
+        };
         handover.sent();
-        return Ok((given, runs));
+        return Ok((given, if runs { Delivered::Runs } else { Delivered::Handled }));
     }
     // grok takes a prompt into the running turn through a method of its own;
     // a second `session/prompt` would take over the id the turn settles on.
@@ -4931,7 +5105,7 @@ async fn deliver_prompt(
             .await
             .context(Undelivered)?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // OpenCode 2 takes a prompt into the running turn through
     // `_session/steering`. A turn that ended under the caller's check answers
@@ -4944,7 +5118,7 @@ async fn deliver_prompt(
             .await
             .context(Undelivered)?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     if let (Transport::OpenCode(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
         let injected = crate::harness::opencode::steer(session, &given, &prepared.images)
@@ -4956,7 +5130,7 @@ async fn deliver_prompt(
                 .context(Undelivered)?;
         }
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // An added agent's `_session/steering`, OpenCode 2's shape.
     if let (Transport::Acp(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
@@ -4969,14 +5143,14 @@ async fn deliver_prompt(
                 .context(Undelivered)?;
         }
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // fx and grok take a prompt as a request that blocks for the turn, so the
     // write is the send and the reader settles the answer.
     if let Some(sent) = transport.open_turn(&given, &prepared.images).await {
         sent?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     let stdin = transport.lines()?;
 
@@ -5006,7 +5180,7 @@ async fn deliver_prompt(
     let line = json!({"type":"user","message":{"role":"user","content": content}});
     write_line(stdin, &line).await?;
     handover.sent();
-    Ok((given, true))
+    Ok((given, Delivered::Runs))
 }
 
 /// The handles a read loop needs once its harness has stopped being relevant.
@@ -5069,6 +5243,86 @@ static REACTED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, String>>> =
 static CLOSED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, std::collections::HashSet<String>>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// Each bot session's streaming reply while it could still be only a silent
+/// tool's name written out as text (#2311): its opening event and its text so
+/// far. Kept back, or the name flashes as a bubble before it is dropped.
+static HELD_NAMES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (AgentEvent, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// What a stream event does to a reply held as a possible tool name.
+enum HeldName {
+    /// Kept back, or part of one that was: nothing to send.
+    Kept,
+    /// The reply says more than a name. This opening goes out first, then the
+    /// event itself, now carrying all the text held.
+    Opens(Box<AgentEvent>),
+    /// Not a held block's.
+    Passes,
+}
+
+/// Holds a bot's reply back while it streams as a possible tool name. The
+/// committed text still draws whatever was held to the end, unless it is one.
+fn hold_name(event: &mut AgentEvent) -> HeldName {
+    use crate::events::{BlockType, DeltaEvent};
+    use crate::harness::claude_code::no_reply::may_name;
+    let session_id = event.session_id.clone();
+    let AgentEventPayload::Delta(delta) = &mut event.payload else { return HeldName::Passes };
+    let mut held = HELD_NAMES.lock().unwrap();
+    if matches!(delta, DeltaEvent::BlockStart { block_type: BlockType::Text, .. }) {
+        held.insert(session_id, (event.clone(), String::new()));
+        return HeldName::Kept;
+    }
+    let same = |block: &crate::events::BlockRef| {
+        held.get(&session_id).is_some_and(|(opening, _)| {
+            matches!(&opening.payload, AgentEventPayload::Delta(DeltaEvent::BlockStart { block: b, .. }) if b == block)
+        })
+    };
+    match delta {
+        DeltaEvent::TextDelta { block, text } if same(block) => {
+            let so_far = &mut held.get_mut(&session_id).expect("matched above").1;
+            so_far.push_str(text);
+            if may_name(so_far) {
+                return HeldName::Kept;
+            }
+            let (opening, so_far) = held.remove(&session_id).expect("matched above");
+            *text = so_far;
+            HeldName::Opens(Box::new(opening))
+        }
+        DeltaEvent::BlockStop { block } if same(block) => {
+            held.remove(&session_id);
+            HeldName::Kept
+        }
+        _ => HeldName::Passes,
+    }
+}
+
+/// Whether `payload` could be a bot writing a silent tool's name as its reply,
+/// so whose session it is matters. Everything else skips the look-up.
+fn could_name(payload: &AgentEventPayload) -> bool {
+    use crate::events::{BlockType, DeltaEvent};
+    use crate::harness::claude_code::no_reply::names_only;
+    match payload {
+        AgentEventPayload::Delta(DeltaEvent::BlockStart { block_type: BlockType::Text, .. }) => true,
+        AgentEventPayload::AssistantText { text, .. } => names_only(text),
+        AgentEventPayload::TurnCompleted { final_text: Some(text), .. } => names_only(text),
+        _ => false,
+    }
+}
+
+/// Drops a bot's reply that is only a silent tool's name, as if it had made the
+/// call: no text event, and no `final_text` for the turn's close to report.
+fn drops_name(payload: &mut AgentEventPayload) -> bool {
+    use crate::harness::claude_code::no_reply::names_only;
+    match payload {
+        AgentEventPayload::AssistantText { text, .. } => names_only(text),
+        AgentEventPayload::TurnCompleted { final_text, .. } => {
+            final_text.take_if(|t| names_only(t));
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Drops what `session_id`'s turn noted for its close, for a turn that closes
 /// without a `TurnCompleted` reaching `ingest_event`: kept, it would count
 /// against the next turn.
@@ -5077,6 +5331,7 @@ fn forget_turn(session_id: &str) {
     POSTED.lock().unwrap().remove(session_id);
     REACTED.lock().unwrap().remove(session_id);
     CLOSED.lock().unwrap().remove(session_id);
+    HELD_NAMES.lock().unwrap().remove(session_id);
 }
 
 /// Records a reaction landing in `session_id`, for [`REACTED`].
@@ -5183,6 +5438,22 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // Never logged or drawn: the `block_stop` behind it retires its preview.
     if agent_event.subagent.is_none() && drops_echo(ctx.session_id, &mut agent_event.payload) {
         return;
+    }
+    if agent_event.subagent.is_none() {
+        let of_bot = could_name(&agent_event.payload) && crate::bots::bot_at(ctx.session_cwd).await.is_some();
+        if of_bot && drops_name(&mut agent_event.payload) {
+            return;
+        }
+        let opens = matches!(agent_event.payload, AgentEventPayload::Delta(crate::events::DeltaEvent::BlockStart { .. }));
+        if of_bot || !opens {
+            match hold_name(&mut agent_event) {
+                HeldName::Kept => return,
+                HeldName::Opens(opening) => {
+                    app.emit("agent_event", &*opening).ok();
+                }
+                HeldName::Passes => {}
+            }
+        }
     }
     if agent_event.subagent.is_none() {
         if let AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } = &agent_event.payload {
@@ -5925,7 +6196,7 @@ async fn flush_one_per_turn(
         // success the reservation stands as `InProgress` and the turn is this
         // batch's; on failure every message is already on screen and in the log,
         // so the sentence saying why is the only thing still owing.
-        let mut handover = HandoverGuard { session_id, text: None, ask: false };
+        let mut handover = HandoverGuard { session_id: session_id.to_string(), text: None, ask: false };
         if !texts.is_empty() {
             handover.text = take_hidden(session_id).await;
         }
@@ -6195,6 +6466,53 @@ mod tests {
         let mut closing = close("❤️");
         drops_echo(session, &mut closing);
         assert!(matches!(closing, AgentEventPayload::TurnCompleted { final_text: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_tool_name_written_as_the_reply_counts_as_none() {
+        let text = |t: &str| drops_name(&mut AgentEventPayload::AssistantText { block: None, text: t.into() });
+        assert!(text("mcp__dray__no_reply_needed"));
+        assert!(!text("I used mcp__dray__no_reply_needed there."));
+        let close = |t: &str| {
+            let mut payload: AgentEventPayload = serde_json::from_value(
+                serde_json::json!({"type": "turn_completed", "status": "success", "finalText": t}),
+            )
+            .unwrap();
+            assert!(!drops_name(&mut payload), "the turn still closes");
+            match payload {
+                AgentEventPayload::TurnCompleted { final_text, .. } => final_text,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(close("`mcp__dray__react`"), None);
+        assert_eq!(close("Merged it.").as_deref(), Some("Merged it."));
+    }
+
+    #[test]
+    fn a_reply_streaming_as_a_tool_name_is_held_until_it_says_more() {
+        use crate::events::{BlockRef, BlockType, DeltaEvent};
+        let block = |index| BlockRef { message_id: "m".into(), index };
+        let event = |delta| {
+            AgentEvent::mint("held-name".into(), Harness::ClaudeCode, 0, None, None, AgentEventPayload::Delta(delta))
+        };
+        let open = |index| event(DeltaEvent::BlockStart { block: block(index), block_type: BlockType::Text });
+        let more = |index, text: &str| event(DeltaEvent::TextDelta { block: block(index), text: text.into() });
+
+        assert!(matches!(hold_name(&mut open(0)), HeldName::Kept));
+        for part in ["mcp", "__dray__", "no_reply_needed"] {
+            assert!(matches!(hold_name(&mut more(0, part)), HeldName::Kept), "{part}");
+        }
+        assert!(matches!(hold_name(&mut event(DeltaEvent::BlockStop { block: block(0) })), HeldName::Kept));
+
+        assert!(matches!(hold_name(&mut open(1)), HeldName::Kept));
+        assert!(matches!(hold_name(&mut more(1, "mcp")), HeldName::Kept));
+        let mut said = more(1, " is a protocol");
+        assert!(matches!(hold_name(&mut said), HeldName::Opens(_)));
+        assert!(matches!(
+            said.payload,
+            AgentEventPayload::Delta(DeltaEvent::TextDelta { text, .. }) if text == "mcp is a protocol"
+        ));
+        assert!(matches!(hold_name(&mut more(1, " for")), HeldName::Passes));
     }
 
     #[test]
@@ -6828,6 +7146,17 @@ mod tests {
         manager.reap_idle(Instant::now()).await;
         assert!(idle.lock().await.is_some(), "not idle long enough yet");
 
+        let mine = idle.lock().await.as_ref().unwrap().harness;
+        let other = if mine == Harness::Fx { Harness::Pi } else { Harness::Fx };
+        manager.retire_idle(other).await;
+        assert!(idle.lock().await.is_some(), "another agent's update");
+        let updated = child_with(&manager, "updated", done()).await;
+        manager.retire_idle(mine).await;
+        assert!(updated.lock().await.is_none(), "its agent was updated");
+        assert!(tasked.lock().await.is_some() && running.lock().await.is_some());
+        assert!(carded.lock().await.is_some() && queued.lock().await.is_some());
+        let idle = child_with(&manager, "idle", done()).await;
+
         manager.reap_idle(Instant::now() + IDLE_LIMIT).await;
         assert!(idle.lock().await.is_none());
         assert!(tasked.lock().await.is_some(), "a dev server keeps its child");
@@ -7074,8 +7403,9 @@ mod tests {
         turn_completed_auth(false)
     }
 
-    /// A limit with nothing to fall back on schedules the auto-continue, once;
-    /// overage in use carried the turn on and schedules nothing.
+    /// A limit that refused the turn schedules the auto-continue, once. Overage
+    /// in use, or a turn that finished under the report, schedules nothing: with
+    /// v2.1.340 against a stand-in API, a surfaced limit can precede either end.
     #[test]
     fn only_a_blocking_limit_schedules_a_continue() {
         let limited = |using_overage| AgentEventPayload::RateLimited {
@@ -7094,8 +7424,20 @@ mod tests {
 
         tracker.on_event(&limited(false));
         tracker.on_event(&turn_completed());
+        assert_eq!(tracker.take_limit_reset(), None, "the turn finished anyway");
+
+        tracker.on_event(&limited(false));
+        tracker.on_event(&turn_refused());
         assert_eq!(tracker.take_limit_reset().as_deref(), Some("2026-10-12T20:00:00.000Z"));
         assert_eq!(tracker.take_limit_reset(), None, "taken once");
+    }
+
+    fn turn_refused() -> AgentEventPayload {
+        let mut refused = turn_completed();
+        if let AgentEventPayload::TurnCompleted { status, .. } = &mut refused {
+            *status = TurnStatus::Error;
+        }
+        refused
     }
 
     fn turn_completed_auth(auth_failed: bool) -> AgentEventPayload {

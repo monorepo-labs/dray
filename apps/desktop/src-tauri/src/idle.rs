@@ -13,7 +13,7 @@
 //! - **typing**: a client said its reader typed into a chat here within
 //!   [`TYPING_LEASE`];
 //! - **login**: an agent's own sign-in running here, for at most [`LOGIN_HOLD`];
-//! - **update**: this server installing a new release of itself.
+//! - **update**: this server installing a new release of itself or of an agent.
 //!
 //! A client that woke the machine to look at it says so once (`note_woken`),
 //! which moves the last time and nothing else, so the control plane's usual
@@ -144,11 +144,28 @@ pub enum Busy {
 /// mid-sign-in never cancels it.
 pub const LOGIN_HOLD: Duration = Duration::from_secs(15 * 60);
 
-static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static UPDATING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Says this server is installing an update of itself, or has stopped.
-pub fn set_updating(on: bool) {
-    UPDATING.store(on, std::sync::atomic::Ordering::Relaxed);
+/// Held while this server installs an update of itself or of an agent, so
+/// nothing pauses the machine or restarts the server halfway through one.
+pub struct Updating(());
+
+impl Updating {
+    pub fn start() -> Self {
+        UPDATING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Updating(())
+    }
+}
+
+impl Drop for Updating {
+    fn drop(&mut self) {
+        UPDATING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether an [`Updating`] is held.
+pub fn updating() -> bool {
+    UPDATING.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
 /// When each kind was last seen, as RFC 3339.
@@ -278,7 +295,7 @@ fn work_busy(now: SystemTime) -> Vec<Busy> {
     }
     #[cfg(not(any(feature = "serve", feature = "desktop")))]
     let _ = now;
-    if UPDATING.load(std::sync::atomic::Ordering::Relaxed) {
+    if updating() {
         busy.push(Busy::Update);
     }
     busy
@@ -525,9 +542,9 @@ mod tests {
     fn login_and_update_say_their_kind() {
         assert_eq!(serde_json::to_value(Busy::Login).unwrap(), serde_json::json!({ "kind": "login" }));
         assert_eq!(serde_json::to_value(Busy::Update).unwrap(), serde_json::json!({ "kind": "update" }));
-        set_updating(true);
+        let held = Updating::start();
         assert!(work_busy(at(0)).contains(&Busy::Update));
-        set_updating(false);
+        drop(held);
         assert!(!work_busy(at(0)).contains(&Busy::Update));
     }
 

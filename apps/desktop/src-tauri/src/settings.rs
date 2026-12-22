@@ -88,6 +88,11 @@ pub struct AppSettings {
     /// client sent included.
     #[serde(default = "enabled_by_default")]
     pub prompt_suggestions: bool,
+    /// Settings' Update agents automatically switch, for this server's own
+    /// agents and its bases' (#2378). The app keeps its own in local storage
+    /// and tells every server on each connect; on until it has.
+    #[serde(default = "enabled_by_default")]
+    pub auto_update_agents: bool,
 }
 
 /// The transcription picks. Model and device mean "not chosen" when absent.
@@ -146,6 +151,7 @@ impl Default for AppSettings {
             boat_size: None,
             sandbox_sizes: Default::default(),
             prompt_suggestions: enabled_by_default(),
+            auto_update_agents: enabled_by_default(),
         }
     }
 }
@@ -317,6 +323,7 @@ mod tests {
             boat_size: Some("large".into()),
             sandbox_sizes: [("agent37".to_string(), "4cpu-16gb".to_string())].into(),
             prompt_suggestions: false,
+            auto_update_agents: false,
         };
 
         write_to(&dir, &off).await.unwrap();

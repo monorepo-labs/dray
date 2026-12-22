@@ -195,6 +195,8 @@ pub async fn run(port: u16) -> Result<()> {
     }
     let sink = Sink::new(|event, payload| HUB.publish(event, &payload));
     let home = start_core(sink.clone()).await?;
+    // Here and not in `start_core`: This Mac's agents are the app's to update.
+    tokio::spawn(crate::agent_upkeep::run(sink.clone()));
     // A login shell, which a heavy profile makes slow, so not before the bind.
     // The heartbeat reads it, and a cloud machine's welcome (`wake_route`).
     let beat_home = home.clone();
@@ -594,9 +596,9 @@ async fn auto_update(home: PathBuf) {
             continue;
         }
         eprintln!("[update] {running} -> {newest} on {channel}, installing while idle");
-        crate::idle::set_updating(true);
+        let updating = crate::idle::Updating::start();
         let installed = install_update(channel).await;
-        crate::idle::set_updating(false);
+        drop(updating);
         match installed {
             Err(e) => eprintln!("[update] failed: {e}"),
             Ok(false) => eprintln!("[update] dray update left the binary as it was"),
@@ -2208,6 +2210,14 @@ async fn connection(
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
                 "island_links" => island_links(island).await.into_reply(),
+                "watch_docs" => {
+                    let answer = watch_docs(connection, args, sink).await;
+                    // Armed after the client left, so nothing else drops it.
+                    if replies.is_closed() {
+                        let _ = tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection)).await;
+                    }
+                    answer
+                }
                 _ => dispatch(&call.cmd, args, sink).await,
             };
             if island && answer.is_ok() {
@@ -2233,6 +2243,7 @@ async fn connection(
     }
 
     crate::push::connection_closed(connection);
+    tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection));
     // Dropping its waiters answers every call still out on it.
     let left = host_list().leave(connection);
     if left != Left::Unseen {
@@ -2269,6 +2280,23 @@ fn viewing(connection: u64, args: Value) -> Answer {
         serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_viewing: {e}")))?;
     crate::push::set_viewing(connection, sessions);
     Ok(Json::from(Value::Null))
+}
+
+/// `watch_docs {scope, paths}`: the files this client has open, watched until
+/// it names others or leaves. Off the runtime's workers, since replacing a
+/// watcher joins its thread.
+async fn watch_docs(connection: u64, args: Value, sink: Sink) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        scope: String,
+        paths: Vec<String>,
+    }
+    let Args { scope, paths } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to watch_docs: {e}")))?;
+    tokio::task::spawn_blocking(move || crate::docs::watch_docs(sink, connection, scope, paths))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .into_reply()
 }
 
 /// `set_present {present}`: whether this client's reader used their computer
@@ -2553,11 +2581,13 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
             branch: Option<String>, use_worktree: bool, worktree_name: Option<String>,
             base_ref: Option<String>, is_new_session: bool, issue_ids: Option<Vec<String>>,
             device: Option<crate::session::Device>, sent_at: Option<String>,
-            reply_to: Option<crate::events::ReplyRef>,
+            reply_to: Option<crate::events::ReplyRef>, first_pick_shown: Option<bool>,
+            from_draft: Option<bool>,
         ) => crate::send_msg(
             &session_id, &prompt, attachment_paths, harness, model, effort,
             permission_mode, fast, &cwd, branch.as_deref(), use_worktree,
-            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, reply_to, sink,
+            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, reply_to,
+            first_pick_shown, from_draft, sink,
         ).await;
         // Open questions (#1937): every session's on this server, and the
         // reader putting one away for good.
@@ -2734,6 +2764,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         sign_out_agent(harness: Harness, provider: Option<String>) =>
             crate::accounts::sign_out_agent(harness, provider).await;
         check_agent_updates() => ok(crate::agent_updates::check_agent_updates().await);
+        update_agents() => ok(crate::agent_upkeep::update_agents(sink).await);
+        set_auto_update_agents(on: bool) => crate::agent_upkeep::set_auto_update_agents(on).await;
         update_agent(harness: Harness) => crate::agent_updates::update_agent(harness).await;
         install_agent(harness: Harness) => crate::agent_updates::install_agent(harness).await;
         recheck_agent(harness: Harness) => ok(crate::agent_updates::recheck_agent(harness).await);
@@ -2900,6 +2932,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_base_log(repo: String, step: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_log(repo, step, provider).await;
         boat_base_delete(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_delete(repo, provider).await;
         boat_base_update_dray(repo: String, channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_update_dray(repo, channel, at_least, provider).await;
+        boat_base_update_agents(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_update_agents(repo, provider).await;
+        boat_home_update_agents(provider: Option<String>) => crate::byo_boat::boat_home_update_agents(provider).await;
         boat_base_set_auto(repo: String, auto: Option<crate::byo_boat::AutoRebuild>, provider: Option<String>) => crate::byo_boat::boat_base_set_auto(repo, auto, provider).await;
         boat_home(provider: Option<String>) => crate::byo_boat::boat_home(provider).await;
         boat_home_update_dray(channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_home_update_dray(channel, at_least, provider).await;
@@ -2910,14 +2944,6 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
-        watch_docs(scope: String, paths: Vec<String>) => {
-            let sink = sink.clone();
-            // Synchronous and it joins a watcher thread on replace, so off
-            // the runtime's workers — the desktop's `(async)` for the same reason.
-            tokio::task::spawn_blocking(move || crate::docs::watch_docs(sink, scope, paths))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-        };
 
         // GitHub and issues.
         prs_for_branch(cwd: String, branch: String) => github::prs_for_branch(cwd, branch).await;

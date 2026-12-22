@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTranscript, canOpenTab, drawsSecretAnswer, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
+import { buildTranscript, canOpenTab, drawsSameItem, drawsSecretAnswer, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
 import type { AgentEvent, AgentEventPayload, ToolResult } from "@/types/events";
 
 /// Only the envelope fields `buildTranscript` orders and keys by are filled;
@@ -55,6 +55,33 @@ function completed(seq: number, finalText: string | null = null): AgentEvent {
     head: null,
   } as AgentEventPayload);
 }
+
+/// Codex opens a web search with no query and starts it again once it has one.
+describe("a call started twice", () => {
+  const search = (seq: number, query: string) =>
+    event(seq, {
+      type: "tool_call_started",
+      callId: "s1",
+      name: "web_search",
+      toolType: "web",
+      input: { query },
+      rawInput: null,
+      title: query || null,
+    } as AgentEventPayload);
+
+  it("draws one row, on the newest input, where the first stood", () => {
+    const { turns } = buildTranscript(
+      [prompt(0, "look it up", false), search(1, ""), callStarted(2, "b1"), search(3, "codex rpc")],
+      true,
+    );
+
+    expect(turns[0].toolCalls).toBe(2);
+    expect(turns[0].work.map((item) => (isToolGroup(item) ? "group" : item.payload))).toMatchObject([
+      { callId: "s1", input: { query: "codex rpc" } },
+      { callId: "b1" },
+    ]);
+  });
+});
 
 /// A turn that ended badly. `stopReason` is what tells a real failure from the
 /// reader's own Stop, which closes as an error too and draws no row for it.
@@ -1021,6 +1048,61 @@ describe("drawsSameTurn", () => {
   it("breaks when a result lands for one of the turn's calls", () => {
     const open = [prompt(1, "one", false), callStarted(2, "a")];
     expect(drawsSameTurn(view(open, 0), view([...open, result(3, "a")], 0))).toBe(false);
+  });
+});
+
+describe("drawsSameItem", () => {
+  const result = (seq: number, callId: string) =>
+    event(seq, {
+      type: "tool_call_completed",
+      callId,
+      result: { text: "ok", isError: false, structured: null, exitCode: 0, durationMs: null, images: [] },
+    } as AgentEventPayload);
+  const child = (seq: number, callId: string, payload: object) =>
+    ({ ...event(seq, payload as AgentEventPayload), subagent: { id: callId, label: "Explore" } }) as AgentEvent;
+
+  /// Which of a running turn's rows a new event redraws.
+  const redrawn = (before: AgentEvent[], next: AgentEvent) => {
+    const a = buildTranscript(before, true);
+    const b = buildTranscript([...before, next], true);
+    const [x, y] = [a.turns[0].work, b.turns[0].work];
+    return y.flatMap((item, i) => (x[i] && drawsSameItem(x[i], item, a, b) ? [] : [i]));
+  };
+
+  const log = [prompt(1, "one", false), callStarted(2, "a"), text(3, "between"), callStarted(4, "b")];
+
+  it("redraws the new row alone", () => {
+    expect(redrawn(log, text(5, "next"))).toEqual([3]);
+  });
+
+  it("redraws an old row its result lands on", () => {
+    expect(redrawn(log, result(5, "a"))).toContain(0);
+    expect(redrawn(log, result(5, "a"))).not.toContain(2);
+  });
+
+  it("redraws an old row its edits land on", () => {
+    const edits = event(5, { type: "file_edits", callId: "a", edits: [] } as AgentEventPayload);
+    expect(redrawn(log, edits)).toContain(0);
+  });
+
+  it("counts edits as a row only where no call draws them", () => {
+    const edits = (callId: string | null) => event(5, { type: "file_edits", callId, edits: [] } as AgentEventPayload);
+    expect([rendersRow(edits(null)), rendersRow(edits("a"))]).toEqual([true, false]);
+    const rows = (callId: string | null) => buildTranscript([...log, edits(callId)], true).turns[0].rows;
+    expect(rows(null)).toBe(rows("a") + 1);
+  });
+
+  it("redraws a subagent's row as the subagent moves", () => {
+    const started = [...log, child(5, "a", { type: "subagent_started", agentId: "t", label: "Explore", description: null, prompt: null })];
+    const moved = child(6, "a", { type: "subagent_progress", agentId: "t", description: "reading", lastTool: null, usage: null });
+    expect(redrawn(started, moved)).toEqual([0]);
+  });
+
+  it("redraws a group a call joins", () => {
+    const calls = [2, 3, 4, 5].map((seq) => callStarted(seq, `g${seq}`));
+    const before = [prompt(1, "one", false), ...calls];
+    expect(isToolGroup(buildTranscript(before, true).turns[0].work[0])).toBe(true);
+    expect(redrawn(before, callStarted(6, "g6"))).toEqual([0]);
   });
 });
 

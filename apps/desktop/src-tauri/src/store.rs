@@ -1021,18 +1021,16 @@ fn fork_title(parent: &str) -> String {
 /// else's merged PR. A stale local branch is the same one rung down — `-B`
 /// reuses it silently.
 ///
+/// The index's `branch` too, since a merged PR's branch is pruned from `origin`
+/// in time and the record is then all that still ties the name to its PR.
+///
 /// Every landed PR retires a name for good, so the pool drains; 32³ of them is
 /// what keeps that slow.
 pub async fn resolve_unclaimed_worktree_name(
     project_path: &str,
     requested: Option<&str>,
 ) -> Result<String> {
-    let mut claimed: Vec<String> = read_index()
-        .await?
-        .into_iter()
-        .filter(|i| i.project_path == project_path)
-        .filter_map(|i| i.worktree_name)
-        .collect();
+    let mut claimed = names_in_index(&read_index().await?, project_path);
     claimed.extend(crate::git::worktree_branch_names(project_path).await);
 
     // One spawn, read once. A directory that is not a repository answers
@@ -1054,7 +1052,7 @@ pub async fn resolve_unclaimed_worktree_name(
     // collision here is an error rather than a redraw.
     if let Some(name) = requested {
         if claimed.iter().any(|c| c == name) {
-            bail!("a session is already using the worktree name '{name}'");
+            bail!("a session has already used the worktree name '{name}'");
         }
         if branches.contains(&crate::git::worktree_branch(name)) {
             bail!(
@@ -1080,6 +1078,20 @@ pub async fn resolve_unclaimed_worktree_name(
     }
 
     bail!("could not find an unused worktree name after 16 attempts")
+}
+
+/// The worktree names `project_path`'s sessions hold or once held.
+fn names_in_index(items: &[SessionIndexItem], project_path: &str) -> Vec<String> {
+    items
+        .iter()
+        .filter(|i| i.project_path == project_path)
+        .flat_map(|i| {
+            let recorded = i.branch.as_deref().and_then(|b| b.strip_prefix("worktree-"));
+            [i.worktree_name.as_deref(), recorded]
+        })
+        .flatten()
+        .map(str::to_string)
+        .collect()
 }
 
 /// The branch a session's work lands on — the reading `--from <session-id>`
@@ -4488,6 +4500,43 @@ mod tests {
             session_branch(&settled, Some("main")).as_deref(),
             Some("worktree-calm-owl")
         );
+    }
+
+    /// A settled session holds its name by `branch` alone: its tree, its local
+    /// branch and, once pruned, its remote one are gone, and a session drawing
+    /// the name again opened onto the old merged PR (#448).
+    #[test]
+    fn a_settled_session_still_claims_its_worktree_name() {
+        let item = |project: &str, name: Option<&str>, branch: Option<&str>| {
+            SessionIndexItem::new(
+                "s",
+                Harness::ClaudeCode,
+                project,
+                project,
+                name,
+                branch,
+                "hi",
+                ModelId::new("opus"),
+                None,
+                ApprovalPolicy::Auto,
+                false,
+                None,
+            )
+        };
+        let mut settled = item("/p", Some("glad-gold-grove"), None);
+        settled.worktree_name = None;
+        settled.worktree_removed = true;
+        // An agent that pushed under a name of its own still holds its tree's.
+        let mut renamed = item("/p", Some("calm-owl"), None);
+        renamed.branch = Some("fix/login".into());
+
+        let items = [
+            settled,
+            renamed,
+            item("/p", None, Some("main")),
+            item("/other", Some("bold-otter"), None),
+        ];
+        assert_eq!(names_in_index(&items, "/p"), ["glad-gold-grove", "calm-owl"]);
     }
 
     /// A fork is a copy, so it sits exactly where the original sits: beside its

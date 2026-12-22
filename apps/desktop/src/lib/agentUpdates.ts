@@ -1,4 +1,4 @@
-import type { AgentUpdate, Harness, SessionIndexItem, SessionStatus } from "@/types/events";
+import type { AgentRun, AgentUpdate, Harness, SessionIndexItem, SessionStatus } from "@/types/events";
 
 /// Whether this agent's updater overwrites files a live child reads. The other
 /// three install beside the running binary, so only these wait on a turn and
@@ -26,6 +26,18 @@ export function turnRunningOn(
       isLocal(sessionId) &&
       (harnessOf.get(sessionId) ?? harness) === harness,
   );
+}
+
+/// What Update agents did on a server, as its row says it. A failure leads
+/// with why; an agent mid-turn updates once that ends.
+export function agentRunsSaid(runs: AgentRun[]): string {
+  if (!runs.length) return "Up to date.";
+  const of = (outcome: AgentRun["outcome"]) => runs.filter((r) => r.outcome === outcome);
+  return [
+    ...of("failed").map((r) => `${r.label} failed: ${r.error ?? "no reason given"}`),
+    ...of("updated").map((r) => `${r.label} ${r.latest}`),
+    ...of("waiting").map((r) => `${r.label} after its turn`),
+  ].join(" · ");
 }
 
 /// The update to run on its own now, or `null`.

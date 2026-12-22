@@ -4,6 +4,8 @@ import {
   autoToLocal,
   autoToUtc,
   boatPicked,
+  agentsBehind,
+  offersHomeAgents,
   drayBehind,
   isSandboxId,
   providerOf,
@@ -30,6 +32,30 @@ describe("signedInDetail", () => {
     expect(signedInDetail({ who: "octocat", plan: null, at })).toBe("octocat");
     expect(signedInDetail({ who: null, plan: null, at })).toBe("Signed in");
     expect(signedInDetail(null)).toBe("Not signed in");
+  });
+});
+
+describe("agentsBehind", () => {
+  it("follows the server's last check, and reads an older server's base as current", () => {
+    expect(agentsBehind({ agents: { on: { codex: "0.170.0" }, behind: ["codex"] } })).toBe(true);
+    expect(agentsBehind({ agents: { on: { codex: "0.170.0" }, behind: [] } })).toBe(false);
+    expect(agentsBehind({ agents: null })).toBe(false);
+    expect(agentsBehind({} as Parameters<typeof agentsBehind>[0])).toBe(false);
+  });
+});
+
+describe("offersHomeAgents", () => {
+  const home = { dray: null, exists: true, updating: false, error: null };
+  it("offers one never read, which the switch off would leave unread for good", () => {
+    expect(offersHomeAgents({ ...home, agents: null })).toBe(true);
+    expect(offersHomeAgents({ ...home, agents: { on: {}, behind: ["codex"] } })).toBe(true);
+    expect(offersHomeAgents({ ...home, agents: { on: { codex: "0.179.0" }, behind: [] } })).toBe(false);
+  });
+  it("offers nothing where there is none, one is updating, or the server is older", () => {
+    expect(offersHomeAgents({ ...home, exists: false, agents: null })).toBe(false);
+    expect(offersHomeAgents({ ...home, updating: true, agents: null })).toBe(false);
+    expect(offersHomeAgents(home as unknown as Parameters<typeof offersHomeAgents>[0])).toBe(false);
+    expect(offersHomeAgents(null)).toBe(false);
   });
 });
 

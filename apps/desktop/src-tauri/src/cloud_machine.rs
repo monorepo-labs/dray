@@ -41,6 +41,17 @@ pub async fn is_task_machine() -> bool {
     tokio::fs::try_exists(home.join(TASK_MACHINE_FILE)).await.unwrap_or(false)
 }
 
+/// Whether Dray made this machine to be thrown away: a task's, a base's or
+/// the sign-ins sandbox, each of which has a [`CLOUD_FILE`] that names no bot.
+/// Never the reader's own sandbox added as a server, which has none.
+pub async fn is_throwaway() -> bool {
+    let Ok(home) = crate::store::get_home_app_dir().await else {
+        return false;
+    };
+    let cloud = tokio::fs::try_exists(home.join(CLOUD_FILE)).await.unwrap_or(false);
+    is_task_machine().await || cloud && !is_bot_machine(&home).await
+}
+
 /// This machine's id, as its provider names it, or `None` off Dray Cloud.
 /// `BOAT_ID` is set for a login alone, and the systemd unit that runs
 /// `dray-serve` is not one, so it is read through a login shell, once, at

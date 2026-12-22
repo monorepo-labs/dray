@@ -383,44 +383,82 @@ pub fn tls() -> Option<tokio_tungstenite::Connector> {
 /// How `admit_with` opens a refusal: the server answered, so retrying cannot help.
 pub const REFUSED: &str = "the server refused: ";
 
+/// How long a relay may take to answer for the machine behind it. The relay's
+/// own wait is an SSH login and then [`ADMIT`], so a client giving up at
+/// `ADMIT` too never heard why the machine did not answer (#2316).
+const RELAYED: Duration = if cfg!(test) { Duration::from_secs(6) } else { Duration::from_secs(15) };
+
+/// Why a hello was not admitted.
+#[derive(Debug, PartialEq)]
+pub enum Miss {
+    /// No socket opened, so nothing at the address answered.
+    Unopened(String),
+    /// The socket opened and nothing answered the hello. Through a relay that
+    /// is the machine behind it, the relay itself having answered.
+    Silent,
+    /// The server's own words, or the socket's.
+    Said(String),
+}
+
 /// Connects and says `hello`. Answers the admitted socket, or why not.
 pub async fn admit_with(url: &str, hello: Value) -> Result<(Socket, Welcome), String> {
-    // `Err(Ok(why))` is a connect that never reached the server, explained
-    // outside the timeout since asking Tailscale why takes time of its own.
-    let attempt = async {
-        // `true` is TCP_NODELAY: without it a small frame after another waits
-        // for the server's delayed ACK, ~40ms.
-        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(url, None, true, tls())
-            .await
-            .map_err(|e| Ok(format!("could not reach {url}: {e}")))?;
-        ws.send(Message::text(hello.to_string()))
-            .await
-            .map_err(|e| Err(e.to_string()))?;
-        loop {
-            match ws.next().await {
-                Some(Ok(Message::Text(text))) => {
-                    let frame: Value = serde_json::from_str(&text).unwrap_or_default();
-                    return match frame.get("err").and_then(Value::as_str) {
-                        Some(err) => Err(Err(format!("{REFUSED}{err}"))),
-                        None => Ok((ws, serde_json::from_value(frame).unwrap_or_default())),
-                    };
-                }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                Some(Err(e)) => return Err(Err(e.to_string())),
-                _ => return Err(Err("the server closed the connection".to_string())),
-            }
-        }
-    };
-    let why = match tokio::time::timeout(ADMIT, attempt).await {
-        Ok(Ok(admitted)) => return Ok(admitted),
-        Ok(Err(Err(e))) => return Err(e),
-        Ok(Err(Ok(why))) => why,
-        Err(_) => format!("{url} did not answer in time"),
+    let relayed = names_a_machine(&hello);
+    let why = match try_admit(url, hello).await {
+        Ok(admitted) => return Ok(admitted),
+        Err(Miss::Said(e)) => return Err(e),
+        Err(Miss::Silent) if relayed => return Err("the machine behind it did not answer in time".into()),
+        Err(Miss::Silent) => format!("{url} did not answer in time"),
+        Err(Miss::Unopened(why)) => why,
     };
     match tailnet_host(url) {
         Some(host) => Err(unreached(crate::tailscale::reach(host).await).into()),
         None => Err(why),
     }
+}
+
+fn names_a_machine(hello: &Value) -> bool {
+    hello.get("via").is_some_and(|via| !via.is_null())
+}
+
+/// [`admit_with`], telling a server never reached from one that stayed silent.
+pub async fn try_admit(url: &str, hello: Value) -> Result<(Socket, Welcome), Miss> {
+    let relayed = names_a_machine(&hello);
+    // `true` is TCP_NODELAY: without it a small frame after another waits
+    // for the server's delayed ACK, ~40ms.
+    let open = tokio_tungstenite::connect_async_tls_with_config(url, None, true, tls());
+    let started = tokio::time::Instant::now();
+    let (mut ws, _) = tokio::time::timeout(ADMIT, open)
+        .await
+        .map_err(|_| Miss::Unopened(format!("{url} did not answer in time")))?
+        .map_err(|e| Miss::Unopened(format!("could not reach {url}: {e}")))?;
+    let answer = async {
+        ws.send(Message::text(hello.to_string())).await.map_err(|e| Miss::Said(e.to_string()))?;
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    let frame: Value = serde_json::from_str(&text).unwrap_or_default();
+                    return match frame.get("err").and_then(Value::as_str) {
+                        Some(err) if relayed && !refuses(err) => Err(Miss::Said(err.to_string())),
+                        Some(err) => Err(Miss::Said(format!("{REFUSED}{err}"))),
+                        None => Ok((ws, serde_json::from_value(frame).unwrap_or_default())),
+                    };
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Err(e)) => return Err(Miss::Said(e.to_string())),
+                _ => return Err(Miss::Said("the server closed the connection".to_string())),
+            }
+        }
+    };
+    let until = if relayed { tokio::time::Instant::now() + RELAYED } else { started + ADMIT };
+    tokio::time::timeout_at(until, answer).await.unwrap_or(Err(Miss::Silent))
+}
+
+/// Whether `err`, answered through a relay, is a server refusing the hello
+/// rather than the relay saying it could not reach the machine, which
+/// retrying can cure. Told by the words, since a relay of any age sends both
+/// in one shape.
+fn refuses(err: &str) -> bool {
+    err == crate::serve::WRONG_TOKEN || err.contains("speaks serve protocol")
 }
 
 /// The `*.ts.net` name `url` points at. Such an address answers nobody off
@@ -1030,6 +1068,52 @@ mod tests {
         assert!(unreached(Reach::Off).contains("Turn it on"));
         for reach in [Reach::Offline, Reach::Online, Reach::Unseen] {
             assert!(!unreached(reach).contains("Turn"), "{reach:?}");
+        }
+    }
+
+    /// A relay that opens its socket and then answers `answer`, or nothing.
+    async fn relay_answering(answer: Option<&'static str>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.next().await;
+            if let Some(err) = answer {
+                ws.send(Message::text(json!({ "err": err }).to_string())).await.unwrap();
+            }
+            std::future::pending::<()>().await;
+        });
+        url
+    }
+
+    /// The relay answered, so a machine silent behind it is what is down, and
+    /// it is given longer than the relay's own wait (#2316).
+    #[tokio::test]
+    async fn a_silent_relayed_machine_is_not_the_relay_unreached() {
+        let started = std::time::Instant::now();
+        let miss = try_admit(&relay_answering(None).await, json!({ "via": "box" })).await.err();
+        assert_eq!(miss, Some(Miss::Silent));
+        assert!(started.elapsed() > ADMIT, "gave up before the relay could say why");
+
+        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", gone.local_addr().unwrap());
+        drop(gone);
+        let miss = try_admit(&url, json!({ "via": "box" })).await.err();
+        assert!(matches!(miss, Some(Miss::Unopened(_))), "{miss:?}");
+    }
+
+    /// Only a server's own no opens with [`REFUSED`], which ends a wake.
+    #[tokio::test]
+    async fn a_relay_that_cannot_reach_the_machine_refuses_nothing() {
+        let said = "could not reach box: HTTP error: 502 Bad Gateway";
+        let miss = try_admit(&relay_answering(Some(said)).await, json!({ "via": "box" })).await.err();
+        assert_eq!(miss, Some(Miss::Said(said.into())));
+
+        let wrong = crate::serve::WRONG_TOKEN;
+        for hello in [json!({ "via": "box" }), json!({})] {
+            let miss = try_admit(&relay_answering(Some(wrong)).await, hello).await.err();
+            assert_eq!(miss, Some(Miss::Said(format!("{REFUSED}{wrong}"))));
         }
     }
 
