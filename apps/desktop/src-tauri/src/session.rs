@@ -2039,7 +2039,14 @@ impl SessionManager {
             // The prompt event is synthesized by `send_msg`, so read the log
             // back rather than returning empty — otherwise the frontend's first
             // render drops the user's own message.
-            let events = list_session_events(session_id).await?;
+            let events = match list_session_events(session_id).await {
+                Ok(events) => events,
+                Err(error) => {
+                    // As above: nothing has this session yet.
+                    let _ = session.kill_tree().await;
+                    return Err(error);
+                }
+            };
             // pi and omp started on no model have recorded the one they run,
             // and the snapshot must not put the unset pick back over it.
             if item.model.is_unset() && matches!(harness, Harness::Pi | Harness::Omp) {
@@ -3089,6 +3096,38 @@ impl SessionManager {
         let id = session_id.to_string();
         tokio::spawn(async move { sweep_deleted(&id, item).await });
         Ok(existed)
+    }
+}
+
+impl SessionManager {
+    /// Takes back what a failed start left behind: the row written ahead of the
+    /// spawn, its log and its worktree. Only for a start from a draft, which
+    /// holds the task itself; any other keeps its row, the one trace of it.
+    ///
+    /// Not [`delete`](Self::delete): the app's browser and a retry both go on
+    /// under this id, and the worktree is waited for, or a retry on the same
+    /// base branch finds it still checked out. Answers whether a row went.
+    pub async fn undo_start(&self, session_id: &str) -> bool {
+        let item = match get_session_index_item(session_id).await {
+            Ok(Some(item)) => item,
+            Ok(None) => return false,
+            Err(e) => {
+                eprintln!("could not read {session_id} to undo its start: {e:#}");
+                return false;
+            }
+        };
+        if let Err(e) = delete_session(session_id).await {
+            eprintln!("could not undo the start of {session_id}: {e:#}");
+            return false;
+        }
+        let _one_at_a_time = SWEEPS.lock().await;
+        if let Err(e) = remove_session_worktree(&item).await {
+            eprintln!("could not remove worktree for {session_id}: {e:#}");
+        }
+        if let Err(e) = attachments::delete_session_attachments(session_id).await {
+            eprintln!("could not delete attachments for {session_id}: {e:#}");
+        }
+        true
     }
 }
 
