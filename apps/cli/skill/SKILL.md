@@ -49,7 +49,7 @@ Options:
 | `--no-project` | Run in a fresh scratch folder with no project, repo or worktree — see *Work that belongs to no project*. |
 | `--model <alias>` | `opus`, `sonnet`, `fable`, `haiku` on Claude Code; a `provider/model` id on pi. Defaults to the current session's model — see *Model and effort*. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. Defaults to the current session's — see *Model and effort*. |
-| `--harness <name>` | `claude_code`, `codex`, `pi`, `fx` or `grok`. Defaults to the current session's. |
+| `--harness <name>` | `claude_code`, `codex`, `pi`, `omp`, `fx`, `grok`, `opencode` or `antigravity`. Defaults to the current session's. |
 | `--base <session\|ref>` | Start the worktree on existing work instead of `origin/<default>`. |
 | `--title <title>` | The session's title. Without it one is generated from the prompt; pass one when you already know the right name, like the issue's title. |
 | `--issue <ID>` | The issue this work is against, like `DRA-53`. Repeat for several. |
@@ -99,7 +99,7 @@ the answer.
 
 Changing harness carries nothing across, because the ladders are not one scale.
 A Codex session spawned from a Claude one takes Codex's own default, and the
-reverse likewise: Claude Code is Opus 5.5 on High, Codex is Sol on Medium. Pass
+reverse likewise: Claude Code is Opus on High, Codex is Sol on Medium. Pass
 `--model` and `--effort` there only when the user named them.
 
 ### Switching a running session's model
@@ -265,7 +265,9 @@ of the same commits — so it collides with nobody while it reads.
 
 A session spawned to review this one's work must be told to send its findings
 back to this session — the user asked *you* for the review, so that is where it
-has to land. No other kind of session reports back unless the user says so.
+has to land. No other kind of session reports back unless the user says so. The
+exception is work under a bot: Dray sends the bot every turn its tasks close, so
+never ask one to send its answer too.
 
 Three things to know:
 
@@ -315,8 +317,8 @@ dray session ls --all        # every project
 Each row carries the session id, title, status (`idle`, `in_progress`,
 `completed`), and branch. A session created by another one also says which —
 `spawned by <id>` in the table, `parentSessionId` in the JSON. This is how you
-check on sessions you started — nothing reports back on its own, so poll
-`dray session ls` if you need to know when one finishes.
+check on sessions you started. Only work under a bot reports back on its own; for
+anything else, poll `dray session ls` if you need to know when it finishes.
 
 ## Messaging a session
 
