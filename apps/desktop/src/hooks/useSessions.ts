@@ -1008,6 +1008,9 @@ const handleSendMsg = async (
   baseRef: string | null = null,
   // The message or open question the composer's quote strip names.
   replyTo: ReplyRef | null = null,
+  // A saved draft being started: the server takes back the row of a start that
+  // failed, or starting it again would list the task twice.
+  fromDraft = false,
 ): Promise<boolean> => {
   const attachmentPaths = attachments.map((a) => a.path);
 
@@ -1292,12 +1295,14 @@ const handleSendMsg = async (
       uploadsAhead.set(sessionId, settled);
       try {
         sentPaths = await gate;
-        if (remote) forget(server, attachmentPaths);
       } finally {
         stopWaiting(provisional);
         if (uploadsAhead.get(sessionId) === settled) uploadsAhead.delete(sessionId);
       }
     }
+    // A local send too: a new task can have uploaded them to a machine it was
+    // on before this one.
+    if (attachments.length) forget(attachmentPaths);
     // A task moving agent moves ahead of its send, once its machine is awake,
     // so a server from before #1414 refuses it rather than the old agent
     // answering under the new one's name.
@@ -1341,6 +1346,7 @@ const handleSendMsg = async (
       device: DEVICE,
       sentAt: localNow(),
       ...(replyTo ? { replyTo } : {}),
+      ...(isNewSession && fromDraft ? { fromDraft } : {}),
     });
     if (heldAtSend) {
       void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));
@@ -1467,7 +1473,12 @@ const handleSendMsg = async (
       if (!switching) {
         const failed = sessionId;
         void invoke<SessionIndexItem | null>("session_index_item", { sessionId: failed })
-          .then((item) => item === null && giveBackNewTaskId(failed))
+          .then((item) => {
+            if (item !== null) return;
+            // An index read while the start was out may have listed it.
+            setSessionIndexItems((prev) => prev.filter((i) => i.sessionId !== failed));
+            giveBackNewTaskId(failed);
+          })
           .catch(() => undefined);
       }
     } else {
