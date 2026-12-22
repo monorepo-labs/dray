@@ -216,3 +216,13 @@ async fn the_check_names_what_is_wrong() {
         assert!(report.lines.iter().any(|l| l.verdict == Verdict::Fail && l.step == step && l.said.contains(says)), "{mode}: {:#?}", report.lines);
     }
 }
+
+#[test]
+fn a_crash_is_told_by_the_line_that_names_it() {
+    let python = "Traceback (most recent call last):\n  File \"/home/ada/p.py\", line 4, in <module>\n    go()\nKeyError: 'id'\n";
+    assert_eq!(error_line(python), "KeyError: 'id'");
+    let node = "file:///home/ada/p.mjs:3\nthrow new Error()\n\nTypeError: x is not a function\n    at file:///home/ada/p.mjs:3:7\n\nNode.js v24.1.0\n";
+    assert_eq!(error_line(node), "TypeError: x is not a function");
+    assert_eq!(error_line("sh: 1: jq: not found\n"), "sh: 1: jq: not found");
+    assert_eq!(error_line(""), "");
+}

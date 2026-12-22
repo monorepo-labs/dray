@@ -418,9 +418,18 @@ fn read_answer(a: &Plugin, auth: &Auth, stdout: &str, stderr: &str) -> Result<Va
         }
         return Err(Fault::new(code, format!("{who}: {said}")));
     }
-    let words = clean(&envelope::last_words(stderr));
+    // Cleaned before it is cut, or a key split by the cut would slip through.
+    let words = error_line(&clean(stderr));
     let words = if words.is_empty() { ".".into() } else { format!(": {words}") };
     Err(Fault::new("broken", format!("The {who} plugin answered nothing Dray reads{words}")))
+}
+
+/// The line of a crash that names the error, without the traceback around it:
+/// Python's comes last, Node's sits above its stack.
+fn error_line(stderr: &str) -> String {
+    let lines = || stderr.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    let names = |l: &&str| l.split_once(':').is_some_and(|(kind, _)| !kind.contains(' ') && (kind.ends_with("Error") || kind.ends_with("Exception")));
+    lines().find(names).or_else(|| lines().next()).unwrap_or_default().chars().take(300).collect()
 }
 
 fn limited(who: &str, seconds: u64) -> Fault {
