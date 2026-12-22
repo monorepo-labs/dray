@@ -171,7 +171,8 @@ class Connection(
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             // `client` names the kind alone, so a server can tell a phone's use from the desktop's.
-            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via, "client" to "android")
+            // `deltas`: this app draws no streamed words, so the server need not send them.
+            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via, "client" to "android", "deltas" to false)
             val fields = hello.filterValues { it != JsonNull }
             webSocket.send(JsonObject(fields).toString())
         }

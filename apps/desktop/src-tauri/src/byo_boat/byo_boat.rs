@@ -1929,7 +1929,8 @@ pub async fn boat_home_connect(provider: Option<String>) -> Result<String, Strin
         seed(&c, &id, &token, false).await?;
         let row = machines::add_unfinished_byo(&mark, p.provider.id(), &token).await?;
         let saved = Saved { url: machines::normalize(&url)?, off: false, ..row.clone() };
-        let deadline = tokio::time::Instant::now() + START;
+        let started = tokio::time::Instant::now();
+        let deadline = started + START;
         loop {
             match ask(saved.clone()).await {
                 Ok(_) => break,
@@ -1937,7 +1938,7 @@ pub async fn boat_home_connect(provider: Option<String>) -> Result<String, Strin
                     let _ = machines::remove(&row.id).await;
                     return Err(format!("The sign-ins sandbox started, but Dray never answered on it. Last try: {e}"));
                 }
-                Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+                Err(_) => tokio::time::sleep(sandbox::look_again(started)).await,
             }
         }
         machines::finish_byo(&row.id, &url).await.map(|s| s.id)
@@ -4418,7 +4419,8 @@ async fn drop_cut_off_agents(c: &Conn) {
 /// writing the files. Waiting never cures that, so the token is written
 /// again and the server restarted onto it.
 async fn answers(c: &Conn, sandbox: &str, saved: &Saved, token: &str) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + START;
+    let started = tokio::time::Instant::now();
+    let deadline = started + START;
     let ask = || machines::call(saved, "list_session_index_items", json!({ "archived": false }));
     let mut reseated = None;
     loop {
@@ -4444,7 +4446,7 @@ async fn answers(c: &Conn, sandbox: &str, saved: &Saved, token: &str) -> Result<
                     Err(_) => {}
                 }
             }
-            Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+            Err(_) => tokio::time::sleep(sandbox::look_again(started)).await,
         }
     }
 }

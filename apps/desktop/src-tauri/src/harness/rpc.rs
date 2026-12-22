@@ -80,6 +80,13 @@ impl<E> Display for Refused<E> {
 
 impl<E: std::fmt::Debug> std::error::Error for Refused<E> {}
 
+/// What the child itself said on refusing a request, on either framing. `None`
+/// for a child that never answered, or a line that never reached it.
+pub fn refusal(err: &anyhow::Error) -> Option<String> {
+    let json_rpc = || err.downcast_ref::<Refused<super::codex::rpc::RpcError>>().map(Refused::to_string);
+    err.downcast_ref::<Refused<String>>().map(Refused::to_string).or_else(json_rpc)
+}
+
 /// The requests waiting on an answer, keyed by whatever id the harness mints.
 ///
 /// A std mutex: nothing awaits under it, and the read loop settling an answer

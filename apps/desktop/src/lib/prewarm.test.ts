@@ -96,6 +96,27 @@ describe("prewarm", () => {
     expect(invoke).toHaveBeenLastCalledWith("prewarm_session", { ...picks, model: "sonnet" });
   });
 
+  describe("into a worktree", () => {
+    const tree = { ...picks, worktree: true };
+
+    it("asks for the fetch while the reader types, and has nothing to drop", () => {
+      setPrewarmPicks(tree);
+      expect(calls()).toEqual([]);
+      prewarmTyped();
+      expect(invoke).toHaveBeenLastCalledWith("prewarm_session", tree);
+      vi.advanceTimersByTime(COOL_AFTER_MS);
+      expect(calls()).toEqual(["prewarm_session"]);
+    });
+
+    it("drops the agent held for a thread once a worktree is picked, and fetches", () => {
+      setPrewarmPicks(picks);
+      prewarmTyped();
+      setPrewarmPicks(tree);
+      expect(calls()).toEqual(["prewarm_session", "drop_prewarm", "prewarm_session"]);
+      expect(invoke).toHaveBeenLastCalledWith("prewarm_session", tree);
+    });
+  });
+
   describe("on Boat", () => {
     const boat = { cwd: "/p", remote: "github.com/o/r", size: "large", key: "local", provider: "boat" as const };
     const onBoat = { ...picks, boat };

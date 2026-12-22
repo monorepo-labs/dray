@@ -43,7 +43,7 @@ import { fastFor, fastNotice } from "@/lib/fastMode";
 import { isWindowFocused, onFocusChange } from "@/lib/focus";
 import { setShownChats, viewedElsewhere } from "@/lib/presence";
 import { lockedMidTurn } from "@/lib/liveControls";
-import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
+import { isUnknownCommand, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
 import { postOS } from "@/lib/notify";
@@ -561,22 +561,33 @@ const effort: Effort | null = model
 // a model with no faster tier and the send cannot carry one the row never showed.
 const fast = fastFor(fastState, harness, models, modelId);
 
-// What a warm agent for the New task composer's thread would start on. Not
-// into a worktree, which the agent makes as it starts, nor a bot's folder or
-// a cloud project, which start elsewhere. A Boat project warms a machine of
-// its own, with the agent on it, and never one here. Typing or dictating is
-// what warms.
+// What a warm agent for the New task composer's thread would start on. Into a
+// worktree, which the agent makes as it starts, only the commit it forks from
+// is readied, on a server that knows to start no agent for it. Not a bot's
+// folder or a cloud project, which start elsewhere. A Boat project warms a
+// machine of its own, with the agent on it, and never one here. Typing or
+// dictating is what warms.
 useSandboxAccounts();
 useBoatPicks();
 useSandboxSizes();
 const warmBoatTarget = !selectedSessionId ? boatTarget(projects, projectPath) : null;
+const warmTree = useWorktree && !worktreeBranch && !serverOlderThan(activeServer, SINCE.boatWarm);
 const prewarmPicks =
   !selectedSessionId &&
   projectPath &&
   !isStandInPick(projectPath) &&
   !isBotPath(projectPath) &&
-  (warmBoatTarget || (!useWorktree && !onCloud(projects, projectPath)))
-    ? { harness, model: modelId, effort, permissionMode: stanceFor(harness, permissionMode), fast, cwd: projectPath, boat: warmBoatTarget }
+  (warmBoatTarget || ((!useWorktree || warmTree) && !onCloud(projects, projectPath)))
+    ? {
+        harness,
+        model: modelId,
+        effort,
+        permissionMode: stanceFor(harness, permissionMode),
+        fast,
+        cwd: projectPath,
+        boat: warmBoatTarget,
+        worktree: !warmBoatTarget && warmTree,
+      }
     : null;
 useEffect(() => setPrewarmPicks(prewarmPicks), [JSON.stringify(prewarmPicks)]);
 

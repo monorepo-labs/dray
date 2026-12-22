@@ -49,8 +49,9 @@ fn stall_ms() -> i64 {
 
 /// How often the judge runs with nothing poking it: rows ripen with time alone.
 const TICK: Duration = Duration::from_secs(15);
-/// How long a repo's PR marks stand before they are asked for again.
-const MARKS_FRESH: i64 = 30_000;
+/// How long a repo's PR marks stand before they are asked for again. A second
+/// short of 30, since one read of several repos answers later than one alone.
+const MARKS_FRESH: i64 = 29_000;
 /// The wait after a read `gh` can never mend (no CLI, no GitHub remote).
 const MARKS_GAVE_UP: i64 = 10 * 60_000;
 /// The wait after any other failed read: a spent rate limit is not hammered.
