@@ -25,6 +25,7 @@ extern crate transcribe_serve as transcribe_cpp;
 
 pub mod accounts;
 pub mod agent_updates;
+pub mod agent_upkeep;
 pub mod analytics;
 pub mod script_errors;
 pub mod apps;

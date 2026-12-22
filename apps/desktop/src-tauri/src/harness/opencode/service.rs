@@ -58,7 +58,7 @@ pub fn settled() {
     tokio::spawn(async move {
         tokio::time::sleep(GRACE + Duration::from_secs(5)).await;
         if SETTLED.load(Ordering::Acquire) == mine {
-            stop_if_idle().await;
+            stop_if_idle(false).await;
         }
     });
 }
@@ -70,7 +70,7 @@ pub async fn run() {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + SWEEP_EVERY, SWEEP_EVERY);
     loop {
         tick.tick().await;
-        stop_if_idle().await;
+        stop_if_idle(false).await;
     }
 }
 
@@ -79,19 +79,28 @@ fn unused_for_grace() -> bool {
     EPOCH.elapsed().saturating_sub(last) >= GRACE
 }
 
+/// OpenCode was just updated: a service left running keeps answering the model
+/// list on the version replaced, and no newer client restarts it (2.6.6).
+pub async fn updated() {
+    stop_if_idle(true).await;
+}
+
 #[cfg(not(unix))]
-async fn stop_if_idle() {}
+async fn stop_if_idle(_updated: bool) {}
 
 /// Stops the service where nothing uses it. Every doubt keeps it running.
+/// `updated` skips the grace and Dray's own turns, which never run in it.
 #[cfg(unix)]
-async fn stop_if_idle() {
-    if !unused_for_grace() {
+async fn stop_if_idle(updated: bool) {
+    if !updated && !unused_for_grace() {
         return;
     }
     // A missing file is the common answer and costs one read.
     let Some(file) = registration_file() else { return };
     let Some(service) = read_registration(&file).await else { return };
-    if !crate::binpath::opencode_v2().await || crate::session::manager().harness_busy(crate::harness::Harness::OpenCode).await {
+    if !crate::binpath::opencode_v2().await
+        || !updated && crate::session::manager().harness_busy(crate::harness::Harness::OpenCode).await
+    {
         return;
     }
     match active_sessions(&service).await {
@@ -111,7 +120,7 @@ async fn stop_if_idle() {
         return;
     }
     // Asking took time; a use or a new registration in it wins.
-    if !unused_for_grace() || read_registration(&file).await.is_none_or(|now| now.pid != service.pid) {
+    if !updated && !unused_for_grace() || read_registration(&file).await.is_none_or(|now| now.pid != service.pid) {
         return;
     }
     let bin = crate::binpath::opencode().await;

@@ -569,6 +569,17 @@ trigger: string | null, preTokens: number | null, postTokens: number | null, dur
  */
 aborted?: boolean, } | { "type": "error", source: ErrorSource, message: string, fatal: boolean, } | { "type": "unrecognized" };
 
+export type AgentOutcome = "updated" | "waiting" | "failed";
+
+/**
+ * What an update asked for by hand did to one agent.
+ */
+export type AgentRun = { label: string, latest: string, outcome: AgentOutcome, 
+/**
+ * Why it failed.
+ */
+error: string | null, };
+
 export type AgentUpdate = { harness: Harness, label: string, current: string, latest: string, };
 
 /**
@@ -668,7 +679,13 @@ sandboxSizes: { [key in string]: string },
  * each turn (#1894). Here because the server spawns the child, turns no
  * client sent included.
  */
-promptSuggestions: boolean, };
+promptSuggestions: boolean, 
+/**
+ * Settings' Update agents automatically switch, for this server's own
+ * agents and its bases' (#2378). The app keeps its own in local storage
+ * and tells every server on each connect; on until it has.
+ */
+autoUpdateAgents: boolean, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of
@@ -794,6 +811,16 @@ export type BackgroundTask = { taskId: string,
 taskType: string, description: string, };
 
 /**
+ * The agents on a base or the sign-ins sandbox, as last read there and as
+ * last measured against their vendors.
+ */
+export type BaseAgents = { on: { [key in string]: string }, 
+/**
+ * Agents a newer version is out for.
+ */
+behind: Array<string>, };
+
+/**
  * One app of a project, as the setup page lists it.
  */
 export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
@@ -802,7 +829,7 @@ export type BaseApp = { name: string, path: string, enabled: boolean, build: str
  * What a base's sandbox is doing: a build, or Dray or the sign-ins alone
  * updated on it.
  */
-export type BaseJob = "build" | "auto" | "updateDray" | "signIns";
+export type BaseJob = "build" | "auto" | "updateDray" | "signIns" | "updateAgents";
 
 /**
  * A project's base setup as saved: the fields of Cloud's, env by name alone.
@@ -891,6 +918,11 @@ builtAt: string | null, error: string | null,
  */
 dray: string | null, 
 /**
+ * The agents on the saved base, read at its save. None for a base saved
+ * before Dray read them.
+ */
+agents: BaseAgents | null, 
+/**
  * What runs on it now, while `status` is building.
  */
 job: BaseJob | null, 
@@ -928,7 +960,7 @@ export type BoatHome = {
 /**
  * None where there is no sandbox yet, or one from before Dray read it.
  */
-dray: string | null, exists: boolean, updating: boolean, 
+dray: string | null, agents: BaseAgents | null, exists: boolean, updating: boolean, 
 /**
  * Why the last update failed.
  */

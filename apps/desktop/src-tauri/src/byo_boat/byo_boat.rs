@@ -40,12 +40,15 @@ use crate::analytics::{ConnectFailure, SandboxFailure, SandboxJob, SandboxPhase,
 use crate::harness::Harness;
 use crate::machines::{self, Saved};
 use crate::store;
+use agents::BaseAgents;
 use sandbox::{Account, Begun, Conn, Provider, Ran, Refusal, Snap, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 use ts_rs::TS;
 
+#[path = "agents.rs"]
+pub mod agents;
 #[path = "assist.rs"]
 pub mod assist;
 #[path = "sandbox_cli.rs"]
@@ -629,6 +632,12 @@ struct Home {
     /// The Dray release on it, read when it was made or last updated.
     #[serde(default)]
     dray: Option<String>,
+    /// The agents on it, read when it was made, one was installed there or its
+    /// agents were last updated. None for one from before Dray read them.
+    #[serde(default)]
+    agents: Option<BaseAgents>,
+    #[serde(default)]
+    agents_checked_at: Option<String>,
     /// Dray's image, saved in the reader's account as [`IMAGE_NAME`] once
     /// made, on a provider Dray shares none on. Boat's is Dray's own.
     #[serde(default)]
@@ -919,6 +928,7 @@ async fn home_up(c: &Conn, step: &(impl Fn(&str) + Sync)) -> Result<String, Stri
     }
     let dray = dray_on(c, &id).await;
     edit_home(p, |h| h.dray = dray).await?;
+    note_home_agents(c, &id).await;
     Ok(id)
 }
 
@@ -990,7 +1000,23 @@ async fn ensure_installed(c: &Conn, id: &str, agent: &Agent, step: &(impl Fn(&st
         })
         .await?;
     }
+    if let (Some(harness), Some(agents)) = (agent.harness, read_home(c.account).await.agents) {
+        if !agents.on.contains_key(&harness.wire_name()) {
+            note_home_agents(c, id).await;
+        }
+    }
     Ok(())
+}
+
+/// Reads the sign-ins sandbox's agents into its record. Best effort: unread,
+/// the next daily check reads them itself.
+async fn note_home_agents(c: &Conn, id: &str) {
+    let on = agents::read(c, id).await;
+    let _ = edit_home(c.account, |h| match on {
+        Ok(on) => h.agents.get_or_insert_default().read(on),
+        Err(_) => h.agents = None,
+    })
+    .await;
 }
 
 /// Puts `agent` on the sandbox where it is missing, with the vendor's own
@@ -2054,6 +2080,7 @@ pub async fn boat_github_repos(provider: Option<String>) -> Result<Vec<crate::pr
 pub struct BoatHome {
     /// None where there is no sandbox yet, or one from before Dray read it.
     pub dray: Option<String>,
+    pub agents: Option<BaseAgents>,
     pub exists: bool,
     pub updating: bool,
     /// Why the last update failed.
@@ -2072,7 +2099,7 @@ pub async fn boat_home(provider: Option<String>) -> Result<BoatHome, String> {
 async fn home_state(p: Account) -> BoatHome {
     let home = read_home(p).await;
     let (updating, error) = HOME_UPDATE.of(p).lock().unwrap_or_else(|e| e.into_inner()).clone();
-    BoatHome { dray: home.dray, exists: home.sandbox.is_some(), updating, error }
+    BoatHome { dray: home.dray, agents: home.agents, exists: home.sandbox.is_some(), updating, error }
 }
 
 /// Updates Dray on the sign-ins sandbox in the background, as on a base:
@@ -2086,12 +2113,7 @@ pub async fn boat_home_update_dray(channel: String, at_least: Option<String>, pr
     if read_home(p).await.sandbox.is_none() {
         return Err(format!("Sign in on {} first.", p.label()));
     }
-    let running = {
-        let slot = HOME_UPDATE.of(p);
-        let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::replace(&mut *held, (true, None)).0
-    };
-    if running {
+    if !take_home(p) {
         return Ok(home_state(p).await);
     }
     tokio::spawn(async move {
@@ -2109,6 +2131,95 @@ pub async fn boat_home_update_dray(channel: String, at_least: Option<String>, pr
         *HOME_UPDATE.of(p).lock().unwrap_or_else(|e| e.into_inner()) = (false, done.err());
     });
     Ok(home_state(p).await)
+}
+
+/// Marks an update of the sign-ins sandbox running. False where one already is.
+fn take_home(p: Account) -> bool {
+    let slot = HOME_UPDATE.of(p);
+    let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if held.0 {
+        return false;
+    }
+    *held = (true, None);
+    true
+}
+
+fn home_updating(p: Account) -> bool {
+    HOME_UPDATE.of(p).lock().unwrap_or_else(|e| e.into_inner()).0
+}
+
+/// Updates the agents on the sign-ins sandbox in the background, asking each
+/// vendor now. An agent its updater broke is put back there, since this one
+/// is no copy: new bases fork from it and it holds the logins.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home_update_agents(provider: Option<String>) -> Result<BoatHome, String> {
+    let p = Account::from_arg(provider)?;
+    let c = conn(p).await?;
+    if read_home(p).await.sandbox.is_none() {
+        return Err(format!("Sign in on {} first.", p.label()));
+    }
+    update_home_agents(c, true);
+    Ok(home_state(p).await)
+}
+
+/// Runs [`boat_home_update_agents`]'s work, or the daily check's, whose
+/// failure is logged and drawn nowhere: nobody asked for it.
+fn update_home_agents(c: Conn, asked: bool) {
+    let p = c.account;
+    if !take_home(p) {
+        return;
+    }
+    tokio::spawn(async move {
+        let done = async {
+            let id = {
+                let _one = OPENING.of(p).lock_owned().await;
+                home_up(&c, &|_: &str| {}).await?
+            };
+            // A sign-in ending meanwhile must not stop the sandbox under it.
+            let reading = READING_HOME.of(p);
+            reading.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let ran = home_agents_on(&c, &id, asked).await;
+            reading.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            rest_home(&c, &id).await;
+            ran
+        }
+        .await;
+        if let Err(e) = &done {
+            eprintln!("[byo {}] the sign-ins sandbox's agents: {e}", p.id());
+        }
+        *HOME_UPDATE.of(p).lock().unwrap_or_else(|e| e.into_inner()) = (false, done.err().filter(|_| asked));
+    });
+}
+
+async fn home_agents_on(c: &Conn, id: &str, asked: bool) -> Result<(), String> {
+    let p = c.account;
+    let awake = Awake::keep(c, id);
+    let known = read_home(p).await.agents.unwrap_or_default();
+    let mut agents = measured(c, id, known).await?;
+    let due = agents.due(asked);
+    agents.trying(&due);
+    edit_home(p, |h| h.agents = Some(agents.clone())).await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let done = agents::update_all(c, id, &agents, &due).await?;
+    awake.end().await;
+    agents.read(done.after.clone());
+    edit_home(p, |h| h.agents = Some(agents)).await?;
+    match done.failed.is_empty() {
+        true => Ok(()),
+        false => Err(done.summary()),
+    }
+}
+
+/// The agents on running sandbox `id` as they are now, against each vendor's
+/// newest as it is now. `known` is their record, for what was tried.
+async fn measured(c: &Conn, id: &str, known: BaseAgents) -> Result<BaseAgents, String> {
+    let mut agents = known;
+    agents.read(agents::read(c, id).await?);
+    let latest = agents::vendors(&agents).await;
+    agents.heard(&latest);
+    Ok(agents)
 }
 
 // Bases.
@@ -2229,6 +2340,14 @@ pub struct BoatBase {
     /// saved before Dray read it, which the app takes for behind.
     #[serde(default)]
     pub dray: Option<String>,
+    /// The agents on the saved base, read at its save. None for a base saved
+    /// before Dray read them.
+    #[serde(default)]
+    pub agents: Option<BaseAgents>,
+    /// When the vendors were last asked about them ([`agents_due`]).
+    #[serde(default)]
+    #[ts(skip)]
+    pub agents_checked_at: Option<String>,
     /// What runs on it now, while `status` is building.
     #[serde(default)]
     pub job: Option<BaseJob>,
@@ -2283,6 +2402,8 @@ pub enum BaseJob {
     UpdateDray,
     /// The sign-ins sandbox's logins copied in, the project left as built.
     SignIns,
+    /// Each agent CLI behind updated, the project left as built (#2378).
+    UpdateAgents,
 }
 
 /// A base's rebuild schedule, in UTC: the app turns the reader's local day
@@ -2399,6 +2520,8 @@ async fn edit_base(p: Account, repo: &str, change: impl FnOnce(&mut BoatBase)) -
                     built_at: None,
                     error: None,
                     dray: None,
+                    agents: None,
+                    agents_checked_at: None,
                     job: None,
                     auto: None,
                     auto_from: None,
@@ -2450,12 +2573,18 @@ fn building_here(p: Account, repo: &str) -> bool {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_bases(provider: Option<String>) -> Result<Vec<BoatBase>, String> {
     let p = Account::from_arg(provider)?;
-    let orphans: Vec<String> = read_bases(p)
-        .await
-        .into_iter()
-        .filter(|b| b.status == BaseStatus::Building && !building_here(p, &b.repo))
-        .map(|b| b.repo)
-        .collect();
+    let bases = read_bases(p).await;
+    let orphan = |b: &BoatBase| b.status == BaseStatus::Building && !building_here(p, &b.repo);
+    if !bases.iter().any(orphan) {
+        return Ok(bases);
+    }
+    if let Ok(c) = conn(p).await {
+        drop_cut_off_agents(&c).await;
+    }
+    // A job starting says building before its handle is in `builds`: judged
+    // without this, a read landing between the two called it dead.
+    let _one = STARTING.lock().await;
+    let orphans: Vec<String> = read_bases(p).await.into_iter().filter(orphan).map(|b| b.repo).collect();
     for repo in orphans {
         edit_base(p, &repo, |b| {
             b.status = BaseStatus::Failed;
@@ -2573,6 +2702,39 @@ pub async fn boat_base_update_dray(repo: String, channel: String, at_least: Opti
     start(c, repo, BaseJob::UpdateDray, Work::Dray { channel: valid_channel(channel)?, at_least }).await
 }
 
+/// Updates the agents on `repo`'s base, asking each vendor now. Where every
+/// agent recorded there is current no job starts, and the base comes back
+/// ready. A version that failed before is tried again, since it was asked for.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_update_agents(repo: String, provider: Option<String>) -> Result<BoatBase, String> {
+    let p = Account::from_arg(provider)?;
+    let c = conn(p).await?;
+    let base = base_of(&read_bases(p).await, &repo).cloned().ok_or("That project has no base.")?;
+    if let (Some(agents), false) = (&base.agents, building_here(p, &repo)) {
+        let latest = agents::vendors(agents).await;
+        let base = heard_vendors(p, &repo, &latest).await?;
+        if base.agents.as_ref().is_some_and(|a| a.behind.is_empty()) {
+            let unheard: Vec<&str> = agents.on.keys().filter(|a| !latest.contains_key(*a)).map(|a| agents::label(a)).collect();
+            return match latest.is_empty() {
+                true => Err(format!("Couldn't check {} for updates.", unheard.join(", "))),
+                false => Ok(base),
+            };
+        }
+    }
+    start(c, repo, BaseJob::UpdateAgents, Work::Agents { asked: true }).await
+}
+
+/// Notes the vendors' answers on `repo`'s base, and that they were asked.
+async fn heard_vendors(p: Account, repo: &str, latest: &agents::Versions) -> Result<BoatBase, String> {
+    edit_base(p, repo, |b| {
+        b.agents_checked_at = Some(now_rfc3339());
+        if let Some(agents) = &mut b.agents {
+            agents.heard(latest);
+        }
+    })
+    .await
+}
+
 /// Sets `repo`'s auto rebuild, or turns it off with none. Only slots from
 /// now on count, so a time already past today waits for the next one.
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -2672,6 +2834,9 @@ enum Work {
     Build { current: bool },
     Dray { channel: String, at_least: Option<String> },
     SignIns,
+    /// The daily check's where not `asked`: it takes no version that failed
+    /// before, and however it ends the row reads as it did.
+    Agents { asked: bool },
 }
 
 /// Held from the check that no job runs on a base to that job's handle
@@ -2691,7 +2856,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
     // build, and once after a build some app failed.
     let helper = match &work {
         Work::Build { .. } => assist::assistant().await,
-        Work::Dray { .. } | Work::SignIns => None,
+        Work::Dray { .. } | Work::SignIns | Work::Agents { .. } => None,
     };
     let precheck = helper.is_some() && base.built_at.is_none();
     let steps = match &work {
@@ -2703,12 +2868,13 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         Work::Build { .. } => plan(&repo, &setup),
         Work::Dray { .. } if base.ready() => dray_plan(),
         Work::SignIns if base.ready() => sign_ins_plan(),
-        Work::Dray { .. } | Work::SignIns => return Err("Build the base first.".into()),
+        Work::Agents { .. } if base.ready() => agents_plan(),
+        Work::Dray { .. } | Work::SignIns | Work::Agents { .. } => return Err("Build the base first.".into()),
     };
     let fresh = matches!(work, Work::Build { .. });
     // A build takes the sign-ins as they are when it reaches them, so one
     // finishing after this is copied in after the build.
-    let takes_logins = !matches!(work, Work::Dray { .. });
+    let takes_logins = matches!(work, Work::Build { .. } | Work::SignIns);
     if fresh {
         clear_logs(p, &repo).await;
     }
@@ -2731,15 +2897,18 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         Work::Build { .. } => Track { job: SandboxJob::Build, phase: SandboxPhase::Sandbox, reason: None },
         Work::Dray { .. } => Track { job: SandboxJob::UpdateDray, phase: SandboxPhase::Sandbox, reason: None },
         Work::SignIns => Track { job: SandboxJob::SignIns, phase: SandboxPhase::Sandbox, reason: None },
+        Work::Agents { .. } => Track { job: SandboxJob::UpdateAgents, phase: SandboxPhase::Sandbox, reason: None },
     };
     let task = tokio::spawn({
         let repo = repo.clone();
+        let was = base.clone();
         async move {
             let job = async {
                 let done = match &work {
                     Work::Build { current } => assisted(&c, &repo, setup, *current && base.ready(), helper, precheck).await,
                     Work::Dray { channel, at_least } => update_base_dray(&c, &repo, channel, at_least.as_deref()).await,
                     Work::SignIns => base_sign_ins(&c, &repo).await,
+                    Work::Agents { asked } => update_base_agents(&c, &repo, *asked).await,
                 };
                 (done, TRACK.with(|t| t.get()))
             };
@@ -2754,8 +2923,28 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
                     delete_soon(&c, &id).await;
                 }
             }
+            // The daily check's job leaves the row as it found it, and an asked
+            // one that worked leaves a failed build's error standing: neither
+            // touched what the last build did.
+            let (agents, quiet) = match work {
+                Work::Agents { asked } => (true, !asked),
+                _ => (false, false),
+            };
+            if let (Err(e), true) = (&done, quiet) {
+                eprintln!("[byo {}] {repo}'s agents: {e}", p.id());
+            }
             let _ = edit_base(p, &repo, |b| {
                 b.job = None;
+                if quiet || agents && done.is_ok() {
+                    b.status = was.status;
+                    b.sandbox = None;
+                    b.error = was.error;
+                    b.cancelled_at = was.cancelled_at;
+                    if quiet || was.status == BaseStatus::Failed {
+                        b.steps = was.steps;
+                    }
+                    return;
+                }
                 let Err(e) = done else { return };
                 b.status = BaseStatus::Failed;
                 b.sandbox = None;
@@ -2882,6 +3071,13 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
         let snapshot = base.snapshot.as_deref().unwrap_or_default();
         create(c, Source::Snapshot(snapshot), &name, &mint_token(), &size, false).await.map(|id| (id, FROM_BASE.to_string()))
     } else if let Some(home) = home.as_ref().filter(|_| p.forks()) {
+        // Its agents may be half written while they update in place.
+        for _ in 0..600 {
+            if !home_updating(p) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
         c.fork(home, &size).await.map(|id| (id, from_home.clone()))
     } else {
         let image = image(c, &|_: &str| {}).await?;
@@ -3236,6 +3432,65 @@ async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
     save(c, repo, &base, &id, awake).await
 }
 
+/// The steps an agents job shows, in order.
+fn agents_plan() -> Vec<BuildStep> {
+    let step = |name: &str| BuildStep { name: name.into(), detail: None, state: StepState::Waiting, log: None };
+    vec![step("Sandbox"), step("Update agents"), step("Save base")]
+}
+
+/// Updates each agent behind on a copy of `repo`'s base with its own updater
+/// and saves that as the base. Saved only where an agent moved and none was
+/// lost, so the base is never worse for it; a copy with nothing to update or
+/// save is deleted.
+async fn update_base_agents(c: &Conn, repo: &str, asked: bool) -> Result<(), String> {
+    let p = c.account;
+    let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
+    step_to(p, repo, 0, StepState::Running, None).await?;
+    let Made { id, from, awake, .. } = base_sandbox(c, repo, &base, true).await?;
+    step_to(p, repo, 0, StepState::Done, Some(from)).await?;
+
+    step_to(p, repo, 1, StepState::Running, None).await?;
+    phase(SandboxPhase::UpdateAgents);
+    let mut agents = measured(c, &id, base.agents.clone().unwrap_or_default()).await?;
+    let due = agents.due(asked);
+    // Noted before they run, so a server stopped halfway through one doesn't
+    // come back to it every day.
+    agents.trying(&due);
+    edit_base(p, repo, |b| {
+        b.agents = Some(agents.clone());
+        b.agents_checked_at = Some(now_rfc3339());
+    })
+    .await?;
+    let done = agents::update_all(c, &id, &agents, &due).await?;
+    if !done.broken.is_empty() {
+        // Only what broke is held back: the rest go again at the next check.
+        edit_base(p, repo, |b| {
+            if let Some(agents) = &mut b.agents {
+                agents.tried.retain(|a, _| !done.moved.contains(a));
+            }
+        })
+        .await?;
+        let lost: Vec<&str> = done.broken.iter().map(|a| agents::label(a)).collect();
+        return Err(format!("{} stopped running, so the base was left as it was.", lost.join(", ")));
+    }
+    if done.moved.is_empty() {
+        if !done.failed.is_empty() {
+            return Err(done.summary());
+        }
+        step_to(p, repo, 1, StepState::Done, Some("Up to date".into())).await?;
+        delete_soon(c, &id).await;
+        return edit_base(p, repo, |b| b.steps.truncate(2)).await.map(drop);
+    }
+    if !done.failed.is_empty() {
+        eprintln!("[byo {}] {repo}'s agents: {}", p.id(), done.summary());
+    }
+    step_to(p, repo, 1, StepState::Done, Some(done.summary())).await?;
+
+    step_to(p, repo, 2, StepState::Running, None).await?;
+    phase(SandboxPhase::Save);
+    save(c, repo, &base, &id, awake).await
+}
+
 /// Updates Dray on a copy of `repo`'s base and saves that as the base, with
 /// no clone or install: the project stays as it was built.
 async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<&str>) -> Result<(), String> {
@@ -3342,6 +3597,8 @@ async fn refresh_helper(c: &Conn, id: &str) -> Result<(), String> {
 async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> Result<(), String> {
     let p = c.account;
     let dray = dray_on(c, id).await;
+    // Unread, the next daily check reads them itself.
+    let on = agents::read(c, id).await.ok();
     refresh_helper(c, id).await?;
     let sealed = exec(c, id, SEAL_SH, json!({}), 120).await?;
     if !sealed.stdout.contains("sealed") {
@@ -3376,7 +3633,20 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> 
         b.kept = snapshot.is_none().then(|| id.to_string());
         b.kept_at = snapshot.is_none().then(|| now.clone());
         b.snapshot = snapshot.clone();
-        b.built_at = Some(now.clone());
+        // A rebuild by hand may have mended what an update failed on. An auto
+        // one is no such thing, and would bring a failed version back daily.
+        if let (Some(BaseJob::Build), Some(agents)) = (b.job, &mut b.agents) {
+            agents.tried.clear();
+        }
+        match on {
+            Some(on) => b.agents.get_or_insert_default().read(on),
+            None => b.agents = None,
+        }
+        // A day's agent updates are no build: counted as one, they would take
+        // an auto rebuild's slot (`auto_due`) and move the row's date.
+        if b.job != Some(BaseJob::UpdateAgents) || b.built_at.is_none() {
+            b.built_at = Some(now.clone());
+        }
         b.error = None;
         if dray.is_some() {
             b.dray = dray.clone();
@@ -4049,6 +4319,94 @@ async fn rebuild_due(c: &Conn) {
     }
 }
 
+/// How often the vendors are asked about a base's agents.
+fn check_due(checked_at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    checked_at
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= chrono::Duration::days(1))
+}
+
+/// Once a day, measures each base's agents, and the sign-ins sandbox's,
+/// against their vendors with no sandbox started, and starts one update where
+/// an agent is behind. One nobody has read yet is read by its job, once. With
+/// the switch off it only measures, for the row's chip. Never beside another
+/// job on this server.
+async fn agents_due(c: &Conn) {
+    let p = c.account;
+    if builds().iter().any(|(_, h)| !h.is_finished()) || home_updating(p) {
+        return;
+    }
+    let now = chrono::Utc::now();
+    let auto = crate::agent_upkeep::auto_on().await;
+    let wants = |agents: &Option<BaseAgents>| auto && agents.as_ref().is_none_or(|a| !a.due(false).is_empty());
+    let due = read_bases(p)
+        .await
+        .into_iter()
+        .filter(|b| b.status != BaseStatus::Building && b.ready() && b.setup.is_some() && check_due(b.agents_checked_at.as_deref(), now));
+    for base in due {
+        let latest = match &base.agents {
+            Some(agents) => agents::vendors(agents).await,
+            None => Default::default(),
+        };
+        let Ok(base) = heard_vendors(p, &base.repo, &latest).await else { continue };
+        if !wants(&base.agents) {
+            continue;
+        }
+        match start(c.clone(), base.repo.clone(), BaseJob::UpdateAgents, Work::Agents { asked: false }).await {
+            Ok(_) => return,
+            Err(e) => eprintln!("[byo {}] couldn't update {}'s agents: {e}", p.id(), base.repo),
+        }
+    }
+    let home = read_home(p).await;
+    let Some(id) = home.sandbox.filter(|_| check_due(home.agents_checked_at.as_deref(), now)) else { return };
+    // Running, a sign-in is using it: asked again next minute. Gone, a
+    // sign-in makes it anew, never this.
+    if !c.get(&id).await.is_ok_and(|s| !s.running() && !s.failed()) {
+        return;
+    }
+    let latest = match &home.agents {
+        Some(agents) => agents::vendors(agents).await,
+        None => Default::default(),
+    };
+    let heard = edit_home(p, |h| {
+        h.agents_checked_at = Some(now_rfc3339());
+        if let Some(agents) = &mut h.agents {
+            agents.heard(&latest);
+        }
+        h.agents.clone()
+    })
+    .await;
+    if heard.is_ok_and(|agents| wants(&agents)) {
+        update_home_agents(c.clone(), false);
+    }
+}
+
+/// Puts back each base whose agents were updating when this server last
+/// stopped: the base itself was never touched, and nobody asked for the job,
+/// so it must not read as a build that failed.
+async fn drop_cut_off_agents(c: &Conn) {
+    let p = c.account;
+    let _one = STARTING.lock().await;
+    let cut_off = read_bases(p)
+        .await
+        .into_iter()
+        .filter(|b| b.status == BaseStatus::Building && b.job == Some(BaseJob::UpdateAgents) && !building_here(p, &b.repo));
+    for base in cut_off {
+        let _ = edit_base(p, &base.repo, |b| {
+            b.status = BaseStatus::Ready;
+            b.job = None;
+            b.sandbox = None;
+            b.steps.clear();
+        })
+        .await;
+        // Its retries must hold up neither a read nor a job starting.
+        if let Some(id) = base.sandbox {
+            let c = c.clone();
+            tokio::spawn(async move { delete_soon(&c, &id).await });
+        }
+    }
+}
+
 /// Waits for dray-serve on a new or woken machine to take its token. The
 /// image's server waits up to a minute for the files a create writes. Asked
 /// something every released server knows: the image's is often older than
@@ -4388,6 +4746,9 @@ pub async fn watch(sink: crate::sink::Sink) {
     plugin::ensure_loaded().await;
     let mut every = tokio::time::interval(WATCH_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    for c in conns().await {
+        drop_cut_off_agents(&c).await;
+    }
     loop {
         every.tick().await;
         for c in conns().await {
@@ -4395,6 +4756,8 @@ pub async fn watch(sink: crate::sink::Sink) {
             refresh_bases(&c).await;
             copy_logins_due(&c).await;
             rebuild_due(&c).await;
+            // Last: a rebuild due now goes first.
+            agents_due(&c).await;
         }
     }
 }
@@ -5341,6 +5704,8 @@ BUILD FAILED in 41s\n\
             built_at: Some("2026-12-01T00:00:00Z".into()),
             error: None,
             dray: None,
+            agents: None,
+            agents_checked_at: None,
             job: None,
             auto: None,
             auto_from: None,

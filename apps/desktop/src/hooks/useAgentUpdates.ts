@@ -1,9 +1,10 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { invoke } from "@/lib/transport";
+import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { nextAutoUpdate } from "@/lib/agentUpdates";
 import { channel } from "@/lib/channel";
+import { onServerConnected, remoteServers } from "@/lib/servers";
 import type { AgentCheck, AgentUpdate, Harness } from "@/types/events";
 
 const FIRST_CHECK_MS = 30 * 1000;
@@ -47,6 +48,20 @@ function withFailure(harness: Harness, message: string | null) {
 export function setAutoUpdateAgents(on: boolean) {
   writeLocalStorage(AUTO_KEY, on);
   set({ auto: on });
+  tellServers();
+}
+
+/// Each server updates its own agents and its sandbox bases' with this app
+/// closed, so each keeps a copy of the switch, This Mac's included: told as it
+/// moves, and again on every connect.
+function tellServers() {
+  tell(LOCAL);
+  for (const s of remoteServers()) if (s.status === "connected") tell(s.id);
+}
+
+function tell(server: ServerId) {
+  // An older server answers `unknown command`, and updates nothing by itself.
+  void invoke("set_auto_update_agents", { on: state.auto }, server).catch(() => {});
 }
 
 /// Bumped as an update starts and as it ends. A check spanning either read a
@@ -81,6 +96,8 @@ let started = false;
 export function startAgentUpdateChecks() {
   if (started) return;
   started = true;
+  tellServers();
+  onServerConnected(tell);
   setTimeout(() => void check(), FIRST_CHECK_MS);
   setInterval(() => void check(), CHECK_EVERY_MS);
 }

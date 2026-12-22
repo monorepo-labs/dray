@@ -48,16 +48,19 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCopied } from "@/hooks/useCopied";
 import { useRemoteAccess, useServerOrgs, useSharing } from "@/hooks/useServerOrgs";
+import { agentRunsSaid } from "@/lib/agentUpdates";
 import { boatAsleep, resumeBoat } from "@/lib/boat";
 import { relativeTime } from "@/lib/format";
 import { MACHINE } from "@/lib/platform";
 import { connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
 import { serverName, useLocalServer, useServers } from "@/lib/servers";
+import { olderThan, SINCE } from "@/lib/serverUpdate";
 import { useVault } from "@/lib/serverVault";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { unfinishedWarning } from "@/lib/serverCache";
 import { cn } from "@/lib/utils";
 import type {
+  AgentRun,
   AssistantSummary,
   Failure,
   Fix,
@@ -170,6 +173,17 @@ export default function ServersSettings() {
         patchUpdate(id, { checking: false, said: latest ? undefined : "Up to date." });
         // A verdict, not a state: it retires the way the app's own check does.
         if (!latest) setTimeout(() => setUpdates((all) => all[id]?.said === "Up to date." ? { ...all, [id]: { ...all[id], said: undefined } } : all), 4000);
+      })
+      .catch((e) => patchUpdate(id, { checking: false, said: String(e) }));
+  };
+  const updateAgents = (id: string) => {
+    patchUpdate(id, { checking: true, said: "Updating agents…" });
+    invoke<AgentRun[]>("update_agents", {}, id)
+      .then((runs) => {
+        const said = agentRunsSaid(runs);
+        patchUpdate(id, { checking: false, said });
+        if (runs.some((r) => r.outcome === "failed")) return;
+        setTimeout(() => setUpdates((all) => (all[id]?.said === said ? { ...all, [id]: { ...all[id], said: undefined } } : all)), 8000);
       })
       .catch((e) => patchUpdate(id, { checking: false, said: String(e) }));
   };
@@ -289,6 +303,13 @@ export default function ServersSettings() {
             setRenaming(server.id);
           }}
           onCheckUpdate={connected ? () => checkUpdate(server.id) : undefined}
+          // Another Mac's Dray.app updates its own agents, and says no release
+          // to tell one that answers this from one that doesn't.
+          onUpdateAgents={
+            connected && !server.app && !state.checking && !olderThan(server, SINCE.agentUpkeep)
+              ? () => updateAgents(server.id)
+              : undefined
+          }
           onAssistant={REMOTE_MCP && connected ? () => setPairing({ id: server.id, name: server.name }) : undefined}
           confirming={confirming === server.id || confirming === `unlink:${server.id}` ? (confirming === server.id ? "Remove" : "Unlink") : null}
           warning={confirming === server.id ? unfinishedWarning(unfinished[server.id]) : null}
@@ -909,6 +930,7 @@ function RemoteRow({
   onRetry,
   onRename,
   onCheckUpdate,
+  onUpdateAgents,
   onAssistant,
   confirming,
   warning,
@@ -930,6 +952,7 @@ function RemoteRow({
   onRetry?: () => void;
   onRename: () => void;
   onCheckUpdate?: () => void;
+  onUpdateAgents?: () => void;
   onAssistant?: () => void;
   confirming: "Remove" | "Unlink" | null;
   warning: string | null;
@@ -1011,6 +1034,7 @@ function RemoteRow({
             </DropdownMenuItem>
           )}
           {onCheckUpdate && <DropdownMenuItem onSelect={onCheckUpdate}>Check for updates</DropdownMenuItem>}
+          {onUpdateAgents && <DropdownMenuItem onSelect={onUpdateAgents}>Update agents</DropdownMenuItem>}
           <DropdownMenuItem
             onSelect={() => void invoke("set_server_beta", { id: server.id, beta: !server.beta }, LOCAL).catch(console.error)}
           >
