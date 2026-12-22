@@ -22,6 +22,19 @@ export async function mayConnect(serverId: string, userId: string): Promise<bool
   return (rowCount ?? 0) > 0;
 }
 
+/// The account `userId`, or with none, whoever linked `serverId`.
+export async function personFor(
+  serverId: string,
+  userId: string | null,
+): Promise<{ id: string; email: string; name: string } | null> {
+  const { rows } = await pool.query<{ id: string; email: string; name: string }>(
+    `select u.id, u.email, u.name from "user" u
+      where u.id = coalesce($2, (select s."linkedBy" from server s where s.id = $1))`,
+    [serverId, userId],
+  );
+  return rows[0] ?? null;
+}
+
 /// Where a server may ask the browser to be sent back: its own address, which
 /// is `https:` behind Remote access, or loopback `http:` for an assistant on
 /// the same machine.

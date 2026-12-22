@@ -5,9 +5,9 @@ sidebar:
   order: 2
 ---
 
-Every Dray server speaks MCP, the protocol AI assistants use to reach other apps. Add one as a custom connector in Grok, Claude or ChatGPT, and you can ask it to start a task, check how it is going, answer the agent's questions and stop it, from your phone or by voice.
+Every Dray server speaks MCP, the protocol AI assistants use to reach other apps. Connect Grok, Claude, ChatGPT, or an agent like Claude Code or Codex on another machine, and you can ask it to start a task, check how it is going, pass on your answers and stop it, from your phone or by voice.
 
-Each machine is its own connector: your Mac, and each Linux server you run.
+One connection reaches the server you connect and the machines it reaches, as `dray` does there.
 
 ## Before you start
 
@@ -24,10 +24,10 @@ Each machine is its own connector: your Mac, and each Linux server you run.
     The dialog shows the connector URL (`https://….relay.drayhq.com/mcp`) and a one-time code like `ABCD-EFGH`. If Remote access is off, this turns it on first. The first time takes about 30 seconds.
   </Step>
   <Step title="Add the connector">
-    In the assistant, add a custom connector and paste the URL. In Grok, open grok.com/connectors → **New Connector** → **Custom**; in Grok Bot, ask it to "add a custom MCP server" with the URL. In Claude, use Settings → Connectors → **Add custom connector**. In ChatGPT, turn on developer mode and create an app with the URL.
+    In the assistant, add a custom connector and paste the URL. In Claude, open the connectors directory → **Add** → **Add custom connector**. In ChatGPT, open Plugins → **+** → **Add custom MCP server**. In Grok, open grok.com/connectors → **New Connector** → **Custom**; in Grok Bot, ask it to add the remote MCP server with the URL.
   </Step>
   <Step title="Sign in">
-    The assistant opens a Dray page. Press **Continue with drayhq.com**, sign in with Google, choose **Full access** or **Read only**, and press **Allow**. Or open **Use a pairing code** and type the code from the dialog. A code works once, for 10 minutes.
+    The assistant opens a Dray page. Press **Continue with drayhq.com**, sign in, choose **Full access** or **Read only**, and press **Allow**. Or open **Use a pairing code** and type the code from the dialog. A code works once, for 10 minutes.
   </Step>
 </Steps>
 
@@ -39,24 +39,34 @@ dray server assistant add
 
 It prints the URL and the code. `--read-only` makes a read-only one.
 
+### Ask an agent to connect itself
+
+In Claude Code, Codex or any agent with a shell, say "Run `curl -s https://….relay.drayhq.com/mcp` and follow what it prints to connect yourself." It shows you a link and a code. Open the link on any device, check that the page shows the same code, and sign in. Its tools are there from its next session.
+
+Give it a pairing code as well and it connects at once, with no page to open.
+
+If a page shows a code you didn't ask for, close it: someone else is trying to connect as you.
+
+### Whose access it is
+
+An assistant acts as one person: whoever signed in, or whoever made the pairing code. A code you give away connects its user as you. When that person leaves the org or the server's allow list, the assistant stops within seconds.
+
 ## What it can do
 
-| Tool | What it does |
-|---|---|
-| `list_projects` | Lists the projects on that machine. |
-| `list_sessions` | Lists recent sessions, with their status and whether one is waiting on you. |
-| `read_session` | Shows a session's latest prompt, what the agent said since, and any open question or permission. |
-| `wait_for_session` | Waits up to 50 seconds for a session to finish or to need you. |
-| `start_session` | Starts an agent on a task, in its own worktree and branch, like `dray session new`. |
-| `send_message` | Sends a session a follow-up. |
-| `stop_session` | Stops a session's running turn. |
-| `answer_card` | Answers a permission or question the agent is blocked on. |
+Nearly everything the `dray` command does:
+
+- **Sessions**: list, read, start, message, wait for, rename, settle and stop them, and switch their model.
+- **Bots**: list, read, message, create and rename them, with their routines, library and memory.
+- **Drafts, issues, machines, sandboxes and plugins**: list and change them.
+- **A session's browser and terminal**: use them, and share a dev server.
+
+It can't read your saved secrets, make a session that never asks you, connect another assistant, or change this server's own address or link. Keys and passwords go in the Dray app, never in the chat.
 
 A session started this way shows in your sidebar like any other. It uses the same defaults as a new task: agent, model and permission mode.
 
-When an agent stops to ask for permission, the assistant sees the card the next time it checks, asks you, and answers it. It is told never to answer for you.
+When an agent stops to ask for permission, the assistant sees the card the next time it checks, shows it to you, and passes on your answer: allow or decline. It is told never to answer for you. Keep your assistant's own confirmation on for **Pass on the user's answer to a card**, and it can't act without you.
 
-**Read only.** Choose **Read only** on drayhq.com, turn it on in the dialog for a code, or pass `--read-only`, and the assistant can list and read sessions but not start, message or stop them.
+**Read only.** Choose **Read only** on drayhq.com, turn it on in the dialog for a code, or pass `--read-only`, and the assistant can list and read, on that machine alone, and change nothing.
 
 ## See and sign out assistants
 
@@ -76,5 +86,7 @@ What to know:
 - **Access is checked on every call.** Take someone off the allow list, or out of the org, and their assistants stop working within seconds. Unlink the server and every assistant stops.
 - **drayhq.com being down doesn't stop you at once.** An assistant signed in with drayhq.com keeps working for up to 10 minutes while the site can't be reached.
 - **Sign-in lasts while it is used.** An assistant stays signed in as long as it uses the connector at least once every 30 days.
-- **The code is not the server's token.** An assistant never gets the token that gives full access to the server. Sign out one assistant without touching the others or your paired phones.
+- **Full access is full.** An assistant with it can run agents and commands on the machine, so it can do what you can. Choose Read only where that is too much.
+- **It needs Remote access through Dray's relay.** Over Tailscale only your own devices get in.
+- **The code is not the server's token.** Sign out one assistant without touching the others or your paired phones.
 - **The assistant can't watch live.** It checks in when you ask it, or while it waits on a session. It is not told when a session finishes.

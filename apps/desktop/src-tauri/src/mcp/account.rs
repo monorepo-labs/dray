@@ -108,7 +108,8 @@ pub fn site_host(site: &str) -> String {
 const UNLINKED: &str = "This server is no longer linked to a Dray account. Link it again, then connect.";
 
 /// Pushes a sign-in to the site and answers where to send the browser.
-pub async fn begin(cred: &Credential, ask: AuthorizeAsk, base: &str, client: &str, redirect_host: &str) -> Result<String, String> {
+/// The flow's state comes with it, for the browser to carry back.
+pub async fn begin(cred: &Credential, ask: AuthorizeAsk, base: &str, client: &str, redirect_host: &str) -> Result<(String, String), String> {
     {
         let mut memory = memory();
         let window = Instant::now().checked_sub(Duration::from_secs(60));
@@ -146,8 +147,8 @@ pub async fn begin(cred: &Credential, ask: AuthorizeAsk, base: &str, client: &st
         let oldest = memory.flows.iter().min_by_key(|(_, f)| f.born).map(|(k, _)| k.clone());
         memory.flows.remove(&oldest.unwrap_or_default());
     }
-    memory.flows.insert(state, Flow { ask, born: Instant::now() });
-    Ok(url.to_string())
+    memory.flows.insert(state.clone(), Flow { ask, born: Instant::now() });
+    Ok((url.to_string(), state))
 }
 
 /// How a trip to the site ended.
@@ -162,16 +163,24 @@ fn take_flow(state: &str) -> Option<AuthorizeAsk> {
 }
 
 /// `GET /oauth/dray`: the site sends the browser back with an assertion, or
-/// with `error=access_denied` when the reader cancelled.
-pub async fn finish(cred: &Credential, query: &HashMap<String, String>) -> Result<Finished, String> {
+/// with `error=access_denied` when the reader cancelled. A flow `began` does
+/// not know as this browser's is left alone for the one that started it.
+pub async fn finish(cred: &Credential, query: &HashMap<String, String>, began: impl Fn(&str) -> bool) -> Result<Finished, String> {
     if query.get("error").is_some_and(|e| e == "access_denied") {
-        let ask = query.get("state").and_then(|s| take_flow(s)).ok_or(EXPIRED)?;
+        let state = query.get("state").ok_or(EXPIRED)?;
+        if !began(state) {
+            return Err(ELSEWHERE.into());
+        }
+        let ask = take_flow(state).ok_or(EXPIRED)?;
         return Ok(Finished::Cancelled(ask));
     }
     let token = query.get("assertion").ok_or(EXPIRED)?;
     let kid = header_kid(token).ok_or(UNREADABLE)?;
     let key = key(&cred.site, &kid).await.ok_or(UNREADABLE)?;
     let claims = verify(token, &key, &cred.server_id, chrono::Utc::now().timestamp()).map_err(|_| UNREADABLE)?;
+    if !began(&claims.nonce) {
+        return Err(ELSEWHERE.into());
+    }
     let ask = take_flow(&claims.nonce).ok_or(EXPIRED)?;
     let access = if claims.access == "read" { Access::Read } else { Access::Full };
     let user = DrayUser { id: claims.sub, email: claims.email, name: claims.name };
@@ -184,6 +193,7 @@ pub async fn finish(cred: &Credential, query: &HashMap<String, String>) -> Resul
 }
 
 const EXPIRED: &str = "This sign-in has expired. Start again from your assistant.";
+const ELSEWHERE: &str = "This sign-in began in another browser. Finish it there, or start again from your assistant.";
 const UNREADABLE: &str = "drayhq.com's answer couldn't be checked. Start again from your assistant.";
 
 #[derive(Debug, Deserialize)]
@@ -288,12 +298,34 @@ pub enum Admit {
     Unreachable,
 }
 
-/// Every MCP call's check: the server must be linked, and an assistant signed
-/// in through the site must still be allowed there. A pairing code's grant
-/// names no account, so being linked is all it needs.
-pub async fn admit(sink: &Sink, user: Option<&str>) -> Admit {
+/// The person a pairing code will belong to: the account `id`, or whoever
+/// linked this server. Refused where they may not connect an assistant to it.
+pub async fn who(sink: &Sink, id: Option<&str>) -> Result<DrayUser, String> {
+    let cred = org_link::credential(sink).await.ok_or("Link this server to a Dray account first.")?;
+    let site = site_host(&cred.site);
+    let answer = crate::http()
+        .post(format!("{}/api/mcp/access", cred.site))
+        .bearer_auth(&cred.token)
+        .json(&json!({ "userId": id }))
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|_| format!("Couldn't reach {site}. Try again in a minute."))?;
+    if answer.status() == reqwest::StatusCode::UNAUTHORIZED {
+        org_link::recheck_soon();
+        return Err(UNLINKED.into());
+    }
+    let body: Value = answer.json().await.unwrap_or_default();
+    let user = serde_json::from_value::<DrayUser>(body["user"].clone()).ok();
+    let whose = if id.is_some() { "Your account" } else { "Whoever linked this server" };
+    user.filter(|_| body["allowed"] == true)
+        .ok_or_else(|| format!("{whose} can't connect assistants to it. Someone in its organization can allow that at {site}, under Servers."))
+}
+
+/// Every MCP call's check: the server must be linked, and the person the
+/// assistant acts for must still be allowed there, however it was signed in.
+pub async fn admit(sink: &Sink, user: &str) -> Admit {
     let Some(cred) = org_link::credential(sink).await else { return Admit::Unlinked };
-    let Some(user) = user else { return Admit::Yes };
     let key = seen_key(&cred, user);
     {
         let memory = memory();

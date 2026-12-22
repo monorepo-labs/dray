@@ -1650,17 +1650,82 @@ pub(crate) mod elsewhere {
     }
 }
 
-/// Answers a request here and nowhere else, for a caller already inside this
-/// process: an MCP assistant's start, send and stop take the same path as
-/// `dray session new`, `send` and `stop`. Never through [`route`], which
-/// sends a session id this index lacks on to other machines under their own
-/// tokens — an assistant is signed in to this server alone.
+/// Answers a request from an MCP assistant with full access, which has this
+/// machine's `dray` in all but these: what hands out a secret, what moves the
+/// server's own address, link or guest list, and so who else gets in.
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub async fn answer_here(request: Request, app: &Sink) -> Response {
-    if this_machine_only(&request) || matches!(request, Request::OnMachine(_)) {
-        return Response::error("not an assistant's request");
+pub async fn answer_assistant(request: Request, app: &Sink) -> Response {
+    if !for_assistants(&request) {
+        return Response::error("not an assistant's to ask");
     }
-    dispatch(request, app).await.unwrap_or_else(|e| Response::error(format!("{e:#}")))
+    route(request, app).await.unwrap_or_else(|e| Response::error(format!("{e:#}")))
+}
+
+/// Named one by one, so a request added later is refused until someone has
+/// asked what it hands out.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+fn for_assistants(request: &Request) -> bool {
+    match request {
+        Request::OnMachine(on) => !matches!(*on.request, Request::OnMachine(_)) && for_assistants(&on.request),
+        // A token given in a chat is a token in a chat.
+        Request::AddServer(add) => add.token.is_none(),
+        Request::Sandbox(call) => {
+            !matches!(call.verb, dray_proto::SandboxRequest::Connect { .. } | dray_proto::SandboxRequest::SignInCode { .. })
+        }
+        Request::CreateSession(_)
+        | Request::ListSessions(_)
+        | Request::SendMessage(_)
+        | Request::LinkIssues(_)
+        | Request::Browser(_)
+        | Request::CreateDraft(_)
+        | Request::ListDrafts(_)
+        | Request::RemoveDraft(_)
+        | Request::StartDraft(_)
+        | Request::Share(_)
+        | Request::ListServers
+        | Request::RemoveServer(_)
+        | Request::RenameServer(_)
+        | Request::SetServerOn(_)
+        | Request::RenameSession(_)
+        | Request::StopSession(_)
+        | Request::SettleSession(_)
+        | Request::SetAside(_)
+        | Request::CreateBot(_)
+        | Request::ListBots
+        | Request::RenameBot(_)
+        | Request::RemoveBot(_)
+        | Request::SendToBot(_)
+        | Request::SetModel(_)
+        | Request::AddRoutine(_)
+        | Request::ListRoutines(_)
+        | Request::SetRoutinePaused(_)
+        | Request::RemoveRoutine(_)
+        | Request::RunRoutine(_)
+        | Request::DetachSession(_)
+        | Request::AttachSession(_)
+        | Request::ListSecrets
+        | Request::ListTranscription
+        | Request::DownloadTranscription(_)
+        | Request::CancelTranscriptionDownload(_)
+        | Request::DeleteTranscription(_)
+        | Request::SelectTranscription(_)
+        | Request::AddLibraryItem(_)
+        | Request::ListLibrary(_)
+        | Request::RemoveLibraryItem(_)
+        | Request::BotMemory(_)
+        | Request::Plugin(_)
+        | Request::Terminal(_) => true,
+        _ => false,
+    }
+}
+
+/// The machine holding session `id`, for a tool about one that isn't here.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub async fn holder_of(id: &str) -> Option<String> {
+    match elsewhere::locate(id).await {
+        elsewhere::Located::On(machine) => Some(machine),
+        elsewhere::Located::Missing(_) => None,
+    }
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -1950,12 +2015,19 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
         }),
         #[cfg(any(feature = "serve", feature = "desktop"))]
         Request::PairAssistant(pair) => job(move || async move {
-            let pairing = crate::mcp::pair(app.clone(), pair.read_only, None).await.map_err(anyhow::Error::msg)?;
+            // Made at the machine, so it is the signed-in account's where the
+            // app is here, else whoever linked this server.
+            let owner = match crate::dray_account::signed_in_user().await {
+                Some(user) => crate::mcp::Owner::Account(user.id),
+                None => crate::mcp::Owner::Linker,
+            };
+            let pairing = crate::mcp::pair(app.clone(), pair.read_only, None, owner).await.map_err(anyhow::Error::msg)?;
             Ok(Response::AssistantPairing {
                 url: pairing.url,
                 code: pairing.code,
                 expires_in_secs: pairing.expires_in_secs,
                 read_only: pair.read_only,
+                user: Some(pairing.user),
             })
         }),
         #[cfg(any(feature = "serve", feature = "desktop"))]

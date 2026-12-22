@@ -42,7 +42,7 @@ dray server assistant ls
 dray server assistant revoke <id>
 ```
 
-`add` prints the URL to add as a custom connector in Grok, Claude or ChatGPT, and a code the connector's sign-in asks for. The code works once, for 10 minutes. It turns on the public address first if it is off, and waits for it. `--read-only` makes an assistant that can list and read sessions but not change them.
+`add` prints the URL to add as a custom connector in Grok, Claude or ChatGPT, and a code the connector's sign-in asks for. For Claude Code, Codex or another agent, it prints a sentence to paste to it. The code works once, for 10 minutes, and connects the assistant as the account signed in on this machine, or whoever linked the server: when that person loses access, so does the assistant. It turns on the public address first if it is off, and waits for it. `--read-only` makes an assistant that can list and read sessions but not change them.
 
 `ls` lists the assistants signed in, with their id, name, access and when each was last used. `revoke` signs one out at once. See [Connect an assistant](/reference/assistants).
 ````
@@ -61,7 +61,7 @@ and the paragraph below it ends:
 apart from `tunnel`, which is the Remote access button in Settings → Servers,
 and `assistant`, which is Connect an assistant there. The code `assistant add`
 prints is a sign-in for the user's own assistant: hand it to the user, never
-to a service yourself.
+to a service yourself. Whoever uses it connects as the user.
 ```
 
 **Changelog.** Nothing to restore: no entry was written. Add one under the

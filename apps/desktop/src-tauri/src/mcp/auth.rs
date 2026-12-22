@@ -2,14 +2,16 @@
 //! `/mcp`. Who is signing in is settled at drayhq.com ([`super::account`]), or
 //! by a pairing code standing in for a password; either only on a server
 //! linked to an org. OAuth because it is
-//! the one method all three take: Claude's static headers are a beta for org
-//! Owners, Grok Bot's connectors are OAuth only, and a token in the URL is
-//! forbidden by the spec and cannot be revoked per client.
+//! the one method all three take: Grok Bot's connectors are OAuth only, and a
+//! token in the URL is forbidden by the spec and cannot be revoked per client.
 //!
-//! Registration is open (DCR) and every client is public, proving itself with
-//! PKCE. What an assistant holds is a grant: listed, revocable, kept across
-//! restarts in `mcp.json`. Access tokens live in memory alone, so a restart
-//! costs a client one refresh, which every client does on a `401`.
+//! A client names itself by its own document ([`super::client_doc`]) or
+//! registers here (DCR), and every one is public, proving itself with PKCE.
+//! One that can't open a browser asks for a link and a code instead
+//! ([`super::device`]). What an assistant holds is a grant: a person's, listed,
+//! revocable, kept across restarts in `mcp.json`. Access tokens live in memory
+//! alone, so a restart costs a client one refresh, which every client does on
+//! a `401`; a device's one token is the exception, kept in the book as a hash.
 
 use std::{
     collections::HashMap,
@@ -24,7 +26,10 @@ use serde_json::{json, Value};
 use sha2::Digest;
 use ts_rs::TS;
 
-use super::account::{self, Admit, DrayUser};
+use super::{
+    account::{self, Admit, DrayUser},
+    client_doc, device,
+};
 use crate::{org_link, sink::Sink, store};
 
 /// A pairing code is typed by hand, so it is short; this keeps a guess at it
@@ -33,14 +38,19 @@ const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
 const CODE_LIFE: Duration = Duration::from_secs(5 * 60);
 const ACCESS_LIFE: Duration = Duration::from_secs(60 * 60);
 /// Rolling: every refresh moves it, so an assistant in use never signs out.
-const REFRESH_DAYS: i64 = 30;
+pub(super) const REFRESH_DAYS: i64 = 30;
+/// How often a device's token in use moves its own end.
+const TOUCH_HOURS: i64 = 1;
 /// Wrong codes tolerated before every outstanding code is thrown away. With
 /// ~39 bits a code, ten guesses are nothing, and a reader whose code died
 /// mints another.
 const MAX_FAILURES: u32 = 10;
-/// Registered clients that never signed in, kept a day and then dropped.
-/// Claude registers afresh on every new connection, so these pile up.
-const IDLE_CLIENT_HOURS: i64 = 24;
+/// How long a registered client is kept with no assistant signed in: a month
+/// for one that never was, half a year after the last sign-in. ChatGPT
+/// registers once per connector and reuses that id for good, so one forgotten
+/// here can only be deleted and added again.
+const UNUSED_CLIENT_DAYS: i64 = 30;
+const USED_CLIENT_DAYS: i64 = 180;
 /// Registration is open to anyone who reaches the address, so what it may
 /// store is bounded three ways: per client, in count, and in rate. Past
 /// [`MAX_PENDING`] the oldest clients that never signed in make room.
@@ -50,6 +60,10 @@ const MAX_PENDING: usize = 100;
 const REGISTRATIONS_PER_MINUTE: usize = 20;
 /// Unambiguous when read off a screen: no 0/O, 1/I/L, U.
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
+
+/// An assistant calls from its maker's cloud, which is on nobody's tailnet.
+const TAILNET_ONLY: &str = "Remote access here goes over Tailscale, which only your own devices can reach. \
+    An assistant runs in its company's cloud, so switch Remote access to Dray's relay first.";
 
 pub const CHANGED: &str = "mcp_assistants_changed";
 
@@ -76,7 +90,7 @@ pub struct AssistantSummary {
     pub created: String,
     /// Moves on each token refresh, so it is right to the hour.
     pub last_used: String,
-    /// The Dray account it signed in with at drayhq.com; none for a pairing code.
+    /// The Dray account it acts for: who signed in, or whose pairing code it used.
     pub user: Option<String>,
 }
 
@@ -91,6 +105,8 @@ pub struct Pairing {
     pub code: String,
     pub expires_in_secs: u64,
     pub access: Access,
+    /// The account the code is good for. Whoever uses it connects as them.
+    pub user: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +117,20 @@ struct Client {
     name: Option<String>,
     redirect_uris: Vec<String>,
     created: String,
+    /// When an assistant last signed in as it.
+    #[serde(default)]
+    signed_in: Option<String>,
+}
+
+impl Client {
+    /// Whether it is worth keeping with no grant of its own.
+    fn fresh(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let (since, days) = match &self.signed_in {
+            Some(at) => (at, USED_CLIENT_DAYS),
+            None => (&self.created, UNUSED_CLIENT_DAYS),
+        };
+        chrono::DateTime::parse_from_rfc3339(since).is_ok_and(|t| t + chrono::Duration::days(days) > now)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,9 +145,13 @@ struct Grant {
     /// The refresh token's hash, never the token.
     refresh: String,
     expires: String,
-    /// Who signed it in at drayhq.com, asked about again on every call.
+    /// Whose it is, asked about again on every call. None only in a file from
+    /// before pairing codes had an owner, and such a grant admits nobody.
     #[serde(default)]
     user: Option<DrayUser>,
+    /// A device's one token, hashed: it has nothing to refresh with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -130,24 +164,39 @@ struct Book {
 
 struct Code {
     client_id: String,
+    /// What the grant is listed as.
+    name: String,
     redirect_uri: String,
     challenge: String,
     access: Access,
-    user: Option<DrayUser>,
+    user: DrayUser,
     born: Instant,
 }
 
-/// An access token's grant, what it may do, and whose it is.
+/// What a good token stands for: its grant, what it may do, and whose it is,
+/// which the caller asks [`account::admit`] about.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub grant: String,
+    pub access: Access,
+    pub user: String,
+}
+
 struct Live {
-    grant: String,
+    caller: Caller,
+    born: Instant,
+}
+
+/// A pairing code: whose, and what it lets an assistant do.
+struct Paired {
     access: Access,
-    user: Option<String>,
+    user: DrayUser,
     born: Instant,
 }
 
 #[derive(Default)]
 struct Memory {
-    pairings: HashMap<String, (Access, Instant)>,
+    pairings: HashMap<String, Paired>,
     failures: u32,
     /// Keyed by the code's hash, like everything a client holds.
     codes: HashMap<String, Code>,
@@ -163,15 +212,15 @@ fn memory() -> std::sync::MutexGuard<'static, Memory> {
     MEMORY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn now() -> String {
+pub(super) fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-fn hash(secret: &str) -> String {
+pub(super) fn hash(secret: &str) -> String {
     sha2::Sha256::digest(secret.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn secret(prefix: &str) -> String {
+pub(super) fn secret(prefix: &str) -> String {
     format!("{prefix}{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
 
@@ -200,12 +249,22 @@ async fn write_book(book: &Book) -> Result<()> {
 /// access on first if it is off, since that address is the only one an
 /// assistant's cloud can reach. `replaces` is a code this one stands in for,
 /// which dies now rather than in ten minutes: switching a dialog to read-only
-/// must not leave its full-access code good.
-pub async fn pair(sink: Sink, read_only: bool, replaces: Option<String>) -> Result<Pairing, String> {
+/// must not leave its full-access code good. The code belongs to `owner`, and
+/// what it connects ends with that person's access.
+pub async fn pair(sink: Sink, read_only: bool, replaces: Option<String>, owner: Owner) -> Result<Pairing, String> {
     if let Some(old) = replaces {
         memory().pairings.remove(&normalize(&old));
     }
-    if !crate::remote_access::get_remote_access().on {
+    let reach = crate::remote_access::get_remote_access();
+    // Refused rather than switched: a new address signs out every paired device.
+    if reach.tailscale {
+        return Err(TAILNET_ONLY.into());
+    }
+    let user = match owner {
+        Owner::Account(id) => account::who(&sink, Some(&id)).await?,
+        Owner::Linker => account::who(&sink, None).await?,
+    };
+    if !reach.on {
         crate::remote_access::set_remote_access(sink, true, None).await?;
     }
     // A first start provisions a certificate, which has taken minutes.
@@ -224,37 +283,52 @@ pub async fn pair(sink: Sink, read_only: bool, replaces: Option<String>) -> Resu
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
     let access = if read_only { Access::Read } else { Access::Full };
-    let raw: String = uuid::Uuid::new_v4()
-        .as_bytes()
-        .iter()
-        .take(8)
-        .map(|b| CODE_ALPHABET[*b as usize % CODE_ALPHABET.len()] as char)
-        .collect();
+    let raw = typed_code();
+    let email = user.email.clone();
     {
         let mut memory = memory();
-        memory.pairings.retain(|_, (_, born)| born.elapsed() < PAIRING_LIFE);
-        memory.pairings.insert(raw.clone(), (access, Instant::now()));
+        memory.pairings.retain(|_, p| p.born.elapsed() < PAIRING_LIFE);
+        memory.pairings.insert(raw.clone(), Paired { access, user, born: Instant::now() });
     }
     Ok(Pairing {
         url: format!("{}/mcp", address.replacen("wss://", "https://", 1).trim_end_matches('/')),
-        code: format!("{}-{}", &raw[..4], &raw[4..]),
+        code: show_code(&raw),
         expires_in_secs: PAIRING_LIFE.as_secs(),
         access,
+        user: email,
     })
 }
 
+/// Whose a pairing code is.
+pub enum Owner {
+    /// The Dray account with this id: the app's own, when it asks for a code.
+    Account(String),
+    /// Whoever linked this server, for a code made on the machine itself.
+    Linker,
+}
+
+/// Eight characters someone can read off a screen and type.
+pub(super) fn typed_code() -> String {
+    uuid::Uuid::new_v4().as_bytes().iter().take(8).map(|b| CODE_ALPHABET[*b as usize % CODE_ALPHABET.len()] as char).collect()
+}
+
+/// `ABCD-EFGH`.
+pub(super) fn show_code(raw: &str) -> String {
+    format!("{}-{}", &raw[..4], &raw[4..])
+}
+
 /// A code as stored: dashes, spaces and case dropped.
-fn normalize(code: &str) -> String {
+pub(super) fn normalize(code: &str) -> String {
     code.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_uppercase()
 }
 
 /// Takes a typed code, once. Wrong ones count against every outstanding code.
-fn redeem(typed: &str) -> Option<Access> {
+fn redeem(typed: &str) -> Option<(Access, DrayUser)> {
     let typed = normalize(typed);
     let mut memory = memory();
-    memory.pairings.retain(|_, (_, born)| born.elapsed() < PAIRING_LIFE);
-    if let Some((access, _)) = memory.pairings.remove(&typed) {
-        return Some(access);
+    memory.pairings.retain(|_, p| p.born.elapsed() < PAIRING_LIFE);
+    if let Some(paired) = memory.pairings.remove(&typed) {
+        return Some((paired.access, paired.user));
     }
     memory.failures += 1;
     if memory.failures >= MAX_FAILURES {
@@ -262,6 +336,16 @@ fn redeem(typed: &str) -> Option<Access> {
         memory.failures = 0;
     }
     None
+}
+
+/// [`redeem`], refused where the code's owner has lost access since making it.
+pub(super) async fn redeem_for(typed: &str, sink: &Sink) -> Result<(Access, DrayUser), String> {
+    let (access, user) = redeem(typed).ok_or("That code is wrong or has expired. Make a new one in Dray.")?;
+    match account::admit(sink, &user.id).await {
+        Admit::Yes => Ok((access, user)),
+        Admit::Unreachable => Err("Can't reach drayhq.com to check that code. Make a new one and try again in a minute.".into()),
+        Admit::Unlinked | Admit::Refused => Err("Whoever made that code no longer has access to this server.".into()),
+    }
 }
 
 pub async fn assistants() -> Result<Vec<AssistantSummary>, String> {
@@ -294,22 +378,54 @@ pub async fn revoke(sink: Sink, id: String) -> Result<Vec<AssistantSummary>, Str
             return Err(format!("no assistant {id}"));
         }
         write_book(&book).await.map_err(|e| format!("{e:#}"))?;
-        memory().access.retain(|_, live| live.grant != id);
+        memory().access.retain(|_, live| live.caller.grant != id);
     }
     let _ = sink.emit(CHANGED, ());
     assistants().await
+}
+
+/// Drops the grant of someone who lost access. Its live tokens go with it, or
+/// restoring the person before they expire would revive a grant no list shows
+/// and nothing can revoke.
+pub async fn forget(id: &str, sink: &Sink) {
+    if revoke(sink.clone(), id.to_string()).await.is_err() {
+        memory().access.retain(|_, live| live.caller.grant != id);
+    }
 }
 
 fn live(expires: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
     chrono::DateTime::parse_from_rfc3339(expires).is_ok_and(|e| e > now)
 }
 
-/// What a bearer token on `/mcp` is good for, if anything, and the Dray
-/// account behind it, which the caller asks [`account::admit`] about.
-pub fn check(token: &str) -> Option<(Access, Option<String>)> {
-    let mut memory = memory();
-    memory.access.retain(|_, live| live.born.elapsed() < ACCESS_LIFE);
-    memory.access.get(&hash(token)).map(|live| (live.access, live.user.clone()))
+/// Who a bearer token on `/mcp` speaks for, if anyone.
+pub async fn check(token: &str) -> Option<Caller> {
+    let hashed = hash(token);
+    {
+        let mut memory = memory();
+        memory.access.retain(|_, live| live.born.elapsed() < ACCESS_LIFE);
+        if let Some(live) = memory.access.get(&hashed) {
+            return Some(live.caller.clone());
+        }
+    }
+    if !token.starts_with(DEVICE_TOKEN) {
+        return None;
+    }
+    let now = chrono::Utc::now();
+    let held = |g: &Grant| g.token.as_deref() == Some(hashed.as_str()) && live(&g.expires, now);
+    let grant = read_book().await.ok()?.grants.into_iter().find(held)?;
+    let caller = Caller { grant: grant.id, access: grant.access, user: grant.user?.id };
+    let stale = chrono::DateTime::parse_from_rfc3339(&grant.last_used)
+        .is_ok_and(|at| at + chrono::Duration::hours(TOUCH_HOURS) < now);
+    if stale {
+        let _held = BOOK.lock().await;
+        if let Ok(mut book) = read_book().await {
+            if let Some(grant) = book.grants.iter_mut().find(|g| g.id == caller.grant) {
+                grant.used();
+                let _ = write_book(&book).await;
+            }
+        }
+    }
+    Some(caller)
 }
 
 pub fn resource_metadata(base: &str) -> Value {
@@ -326,11 +442,14 @@ pub fn server_metadata(base: &str) -> Value {
         "issuer": base,
         "authorization_endpoint": format!("{base}/oauth/authorize"),
         "token_endpoint": format!("{base}/oauth/token"),
+        "device_authorization_endpoint": format!("{base}/oauth/device_authorization"),
         "registration_endpoint": format!("{base}/oauth/register"),
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "grant_types_supported": ["authorization_code", "refresh_token", device::GRANT],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
+        "client_id_metadata_document_supported": true,
+        "authorization_response_iss_parameter_supported": true,
     })
 }
 
@@ -396,19 +515,19 @@ pub async fn register(body: &[u8]) -> (u16, Value) {
         name: ask.client_name.map(|n| n.chars().take(80).collect()),
         redirect_uris: ask.redirect_uris,
         created: now(),
+        signed_in: None,
     };
     let saved = async {
         let _held = BOOK.lock().await;
         let mut book = read_book().await?;
-        let cutoff = chrono::Utc::now() - chrono::Duration::hours(IDLE_CLIENT_HOURS);
         let granted: std::collections::HashSet<String> = book.grants.iter().map(|g| g.client_id.clone()).collect();
-        book.clients.retain(|c| {
-            granted.contains(&c.id) || chrono::DateTime::parse_from_rfc3339(&c.created).is_ok_and(|t| t > cutoff)
-        });
+        let now = chrono::Utc::now();
+        book.clients.retain(|c| granted.contains(&c.id) || c.fresh(now));
         // Oldest first, as they were pushed: drop pending ones from the front.
-        let mut pending = book.clients.iter().filter(|c| !granted.contains(&c.id)).count();
+        let waiting = |c: &Client| c.signed_in.is_none() && !granted.contains(&c.id);
+        let mut pending = book.clients.iter().filter(|c| waiting(c)).count();
         book.clients.retain(|c| {
-            let drop = pending >= MAX_PENDING && !granted.contains(&c.id);
+            let drop = pending >= MAX_PENDING && waiting(c);
             pending -= usize::from(drop);
             !drop
         });
@@ -441,6 +560,8 @@ pub struct AuthorizeAsk {
     challenge: String,
     method: String,
     response_type: String,
+    /// Set where the sign-in is a device's ([`device`]), which redirects nowhere.
+    user_code: String,
 }
 
 impl AuthorizeAsk {
@@ -457,6 +578,7 @@ impl AuthorizeAsk {
                 "code_challenge" => ask.challenge = value,
                 "code_challenge_method" => ask.method = value,
                 "response_type" => ask.response_type = value,
+                "user_code" => ask.user_code = normalize(&value),
                 "pairing_code" => code = Some(value),
                 "via" => via = value == "dray",
                 _ => {}
@@ -477,8 +599,15 @@ pub enum Typed {
 /// would be an open redirect.
 pub enum Page {
     /// `site` is where Continue goes, `drayhq.com` outside testing. `pairing`
-    /// opens the pairing-code form, for an answer to a code typed there.
-    Ask { client: String, redirect_host: String, site: String, error: Option<String>, pairing: bool },
+    /// opens the pairing-code form, for an answer to a code typed there. `code`
+    /// is what a device shows its user, for them to check.
+    Ask { client: String, redirect_host: String, site: String, error: Option<String>, pairing: bool, code: Option<String> },
+    /// The device page with no good code yet.
+    TypeCode { error: Option<String> },
+    /// Off to drayhq.com, remembering in this browser that it began here.
+    ToSite { url: String, state: String },
+    /// A device's sign-in is settled; its assistant hears by asking.
+    Settled { client: String, connected: bool },
     /// Nothing signs in to a server not linked to an org.
     Unlinked,
     Refused(String),
@@ -486,12 +615,29 @@ pub enum Page {
 }
 
 async fn vet(ask: &AuthorizeAsk) -> Result<Client, String> {
-    let book = read_book().await.map_err(|e| format!("{e:#}"))?;
-    let client = book
-        .clients
-        .into_iter()
-        .find(|c| c.id == ask.client_id)
-        .ok_or("This assistant is not registered here. Remove the connector and add it again.")?;
+    if !ask.user_code.is_empty() {
+        let name = device::waiting(&ask.user_code).ok_or(device::GONE)?;
+        return Ok(Client { id: "device".into(), name: Some(name), redirect_uris: vec![], created: now(), signed_in: None });
+    }
+    let client = match client_doc::is_address(&ask.client_id) {
+        true => {
+            let doc = client_doc::fetch(&ask.client_id).await?;
+            Client {
+                id: ask.client_id.clone(),
+                name: Some(doc.label()),
+                redirect_uris: doc.redirect_uris.into_iter().filter(|u| acceptable_redirect(u)).collect(),
+                created: now(),
+                signed_in: None,
+            }
+        }
+        false => read_book()
+            .await
+            .map_err(|e| format!("{e:#}"))?
+            .clients
+            .into_iter()
+            .find(|c| c.id == ask.client_id)
+            .ok_or("This assistant is not registered here. Remove the connector and add it again.")?,
+    };
     if !redirect_matches(&client.redirect_uris, &ask.redirect_uri) {
         return Err("The address this sign-in returns to was not registered.".into());
     }
@@ -517,7 +663,16 @@ fn ask_page(client: &Client, ask: &AuthorizeAsk, site: &str, error: Option<Strin
         site: account::site_host(site),
         error,
         pairing,
+        code: (!ask.user_code.is_empty()).then(|| show_code(&ask.user_code)),
     }
+}
+
+/// What a client that has registered here, or publishes a document, is called.
+pub(super) async fn name_of(client_id: &str) -> Option<String> {
+    if client_doc::is_address(client_id) {
+        return client_doc::fetch(client_id).await.ok().map(|doc| doc.label());
+    }
+    read_book().await.ok()?.clients.into_iter().find(|c| c.id == client_id)?.name
 }
 
 /// `GET /oauth/authorize`.
@@ -532,11 +687,23 @@ pub async fn authorize_page(ask: &AuthorizeAsk, sink: &Sink) -> Page {
     }
 }
 
+/// `GET /oauth/device`: the page a waiting assistant's link opens.
+pub async fn device_page(ask: &AuthorizeAsk, sink: &Sink) -> Page {
+    if ask.user_code.is_empty() {
+        return Page::TypeCode { error: None };
+    }
+    match authorize_page(ask, sink).await {
+        Page::Refused(why) => Page::TypeCode { error: Some(why) },
+        page => page,
+    }
+}
+
 /// `POST /oauth/authorize`: Continue, which hands the reader to drayhq.com,
 /// or a pairing code, which a right one turns into an authorization code at
-/// once. `base` is where the site may send the reader back to, none where
-/// the page was reached at an address that isn't this server's own.
-pub async fn authorize(ask: &AuthorizeAsk, typed: Typed, base: Option<&str>, sink: &Sink) -> Page {
+/// once. `issuer` is the origin the page was reached at; `base` is where the
+/// site may send the reader back to, none where that origin isn't this
+/// server's own.
+pub async fn authorize(ask: &AuthorizeAsk, typed: Typed, issuer: &str, base: Option<&str>, sink: &Sink) -> Page {
     let client = match vet(ask).await {
         Ok(client) => client,
         Err(why) => return Page::Refused(why),
@@ -548,28 +715,32 @@ pub async fn authorize(ask: &AuthorizeAsk, typed: Typed, base: Option<&str>, sin
                 let why = "Open this sign-in at the server's Remote access address.".to_string();
                 return ask_page(&client, ask, &cred.site, Some(why), false);
             };
-            let label = client_label(&client);
-            match account::begin(&cred, ask.clone(), base, &label, &redirect_host(&ask.redirect_uri)).await {
-                Ok(url) => Page::Redirect(url),
+            // The site's page names the code too, since it is what the reader
+            // checks and that page is the one with Allow on it.
+            let (label, back_to) = match ask.user_code.is_empty() {
+                true => (client_label(&client), redirect_host(&ask.redirect_uri)),
+                false => (format!("{} (code {})", client_label(&client), show_code(&ask.user_code)), redirect_host(base)),
+            };
+            match account::begin(&cred, ask.clone(), base, &label, &back_to).await {
+                Ok((url, state)) => Page::ToSite { url, state },
                 Err(why) => ask_page(&client, ask, &cred.site, Some(why), false),
             }
         }
-        Typed::Code(typed) => match redeem(&typed) {
-            Some(access) => send_code(client.id, ask, access, None),
-            None => {
-                let why = "That code is wrong or has expired. Make a new one in Dray.".to_string();
-                ask_page(&client, ask, &cred.site, Some(why), true)
-            }
+        Typed::Code(typed) => match redeem_for(&typed, sink).await {
+            Ok((access, user)) => allow(&client, ask, access, user, issuer),
+            Err(why) => ask_page(&client, ask, &cred.site, Some(why), true),
         },
     }
 }
 
 /// `GET /oauth/dray`: back from drayhq.com. An assertion that checks out
 /// becomes an authorization code; a cancel goes back to the assistant as one.
-pub async fn dray_return(query: &str, sink: &Sink) -> Page {
+/// `began` answers whether this browser is the one that started a sign-in, so
+/// a link to its second half, sent to someone else, connects nothing.
+pub async fn dray_return(query: &str, issuer: &str, began: impl Fn(&str) -> bool, sink: &Sink) -> Page {
     let Some(cred) = org_link::credential(sink).await else { return Page::Unlinked };
     let query: HashMap<String, String> = form_urlencoded::parse(query.as_bytes()).into_owned().collect();
-    let (ask, outcome) = match account::finish(&cred, &query).await {
+    let (ask, outcome) = match account::finish(&cred, &query, began).await {
         Ok(account::Finished::Allowed { ask, access, user }) => (ask, Some((access, user))),
         Ok(account::Finished::Cancelled(ask)) => (ask, None),
         Err(why) => return Page::Refused(why.into()),
@@ -580,13 +751,24 @@ pub async fn dray_return(query: &str, sink: &Sink) -> Page {
         Err(why) => return Page::Refused(why),
     };
     match outcome {
-        Some((access, user)) => send_code(client.id, &ask, access, Some(user)),
-        None => send_back(&ask, &[("error", "access_denied")]),
+        Some((access, user)) => allow(&client, &ask, access, user, issuer),
+        None if !ask.user_code.is_empty() => {
+            device::deny(&ask.user_code);
+            Page::Settled { client: client_label(&client), connected: false }
+        }
+        None => send_back(&ask, &[("error", "access_denied")], issuer),
     }
 }
 
-/// Mints an authorization code and sends the browser back to the assistant.
-fn send_code(client_id: String, ask: &AuthorizeAsk, access: Access, user: Option<DrayUser>) -> Page {
+/// Mints an authorization code and sends the browser back to the assistant,
+/// or tells a waiting device yes.
+fn allow(client: &Client, ask: &AuthorizeAsk, access: Access, user: DrayUser, issuer: &str) -> Page {
+    if !ask.user_code.is_empty() {
+        return match device::allow(&ask.user_code, access, user) {
+            true => Page::Settled { client: client_label(client), connected: true },
+            false => Page::Refused(device::GONE.into()),
+        };
+    }
     let code = secret("");
     {
         let mut memory = memory();
@@ -594,7 +776,8 @@ fn send_code(client_id: String, ask: &AuthorizeAsk, access: Access, user: Option
         memory.codes.insert(
             hash(&code),
             Code {
-                client_id,
+                client_id: client.id.clone(),
+                name: client_label(client),
                 redirect_uri: ask.redirect_uri.clone(),
                 challenge: ask.challenge.clone(),
                 access,
@@ -603,11 +786,12 @@ fn send_code(client_id: String, ask: &AuthorizeAsk, access: Access, user: Option
             },
         );
     }
-    send_back(ask, &[("code", &code)])
+    send_back(ask, &[("code", &code)], issuer)
 }
 
-/// The assistant's redirect with `params` and its own `state` added.
-fn send_back(ask: &AuthorizeAsk, params: &[(&str, &str)]) -> Page {
+/// The assistant's redirect with `params`, its own `state`, and `iss`, which
+/// tells it which server answered (RFC 9207).
+fn send_back(ask: &AuthorizeAsk, params: &[(&str, &str)], issuer: &str) -> Page {
     let mut target = ask.redirect_uri.clone();
     target.push(if target.contains('?') { '&' } else { '?' });
     let mut query = form_urlencoded::Serializer::new(String::new());
@@ -615,12 +799,54 @@ fn send_back(ask: &AuthorizeAsk, params: &[(&str, &str)]) -> Page {
     if let Some(state) = &ask.state {
         query.append_pair("state", state);
     }
+    query.append_pair("iss", issuer);
     target.push_str(&query.finish());
     Page::Redirect(target)
 }
 
-fn token_error(error: &str, description: &str) -> (u16, Value) {
+pub(super) fn token_error(error: &str, description: &str) -> (u16, Value) {
     (400, json!({ "error": error, "error_description": description }))
+}
+
+impl Grant {
+    fn new(client_id: &str, name: String, access: Access, user: DrayUser) -> Self {
+        let mut grant = Grant {
+            id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+            client_id: client_id.into(),
+            name,
+            access,
+            created: now(),
+            last_used: String::new(),
+            refresh: String::new(),
+            expires: String::new(),
+            user: Some(user),
+            token: None,
+        };
+        grant.used();
+        grant
+    }
+
+    fn used(&mut self) {
+        self.last_used = now();
+        self.expires = (chrono::Utc::now() + chrono::Duration::days(REFRESH_DAYS)).to_rfc3339();
+    }
+}
+
+const DEVICE_TOKEN: &str = "dray_dt_";
+
+/// A device's grant, and the one token it ever gets: what holds it is a line
+/// in an assistant's own config, which nothing there would refresh.
+pub(super) async fn grant_device(name: String, access: Access, user: DrayUser, sink: &Sink) -> Result<String> {
+    let token = secret(DEVICE_TOKEN);
+    let _held = BOOK.lock().await;
+    let mut book = read_book().await?;
+    let mut grant = Grant::new("device", name, access, user);
+    grant.token = Some(hash(&token));
+    book.grants.push(grant);
+    write_book(&book).await?;
+    let _ = sink.emit(CHANGED, ());
+    crate::analytics::feature_used("mcp_assistant");
+    Ok(token)
 }
 
 /// Mints an access token and a fresh refresh token for `grant`, which the
@@ -629,10 +855,10 @@ fn issue(grant: &mut Grant) -> Value {
     let access = secret("dray_at_");
     let refresh = secret("dray_rt_");
     grant.refresh = hash(&refresh);
-    grant.last_used = now();
-    grant.expires = (chrono::Utc::now() + chrono::Duration::days(REFRESH_DAYS)).to_rfc3339();
-    let user = grant.user.as_ref().map(|u| u.id.clone());
-    memory().access.insert(hash(&access), Live { grant: grant.id.clone(), access: grant.access, user, born: Instant::now() });
+    grant.used();
+    let user = grant.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+    let caller = Caller { grant: grant.id.clone(), access: grant.access, user };
+    memory().access.insert(hash(&access), Live { caller, born: Instant::now() });
     json!({
         "access_token": access,
         "token_type": "Bearer",
@@ -641,11 +867,20 @@ fn issue(grant: &mut Grant) -> Value {
     })
 }
 
+/// A posted form, or the JSON a model sends where it was shown a form.
+pub(super) fn fields(body: &[u8]) -> HashMap<String, String> {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(map)) => map.into_iter().filter_map(|(k, v)| Some((k, v.as_str()?.to_string()))).collect(),
+        _ => form_urlencoded::parse(body).into_owned().collect(),
+    }
+}
+
 /// `POST /oauth/token`: a code exchanged, or a refresh token rotated.
 pub async fn token(body: &[u8], sink: &Sink) -> (u16, Value) {
-    let form: HashMap<String, String> = form_urlencoded::parse(body).into_owned().collect();
+    let form = fields(body);
     let field = |k: &str| -> String { form.get(k).cloned().unwrap_or_default() };
     match field("grant_type").as_str() {
+        device::GRANT => device::poll(&field("device_code"), sink).await,
         "authorization_code" => {
             let Some(code) = memory().codes.remove(&hash(&field("code"))) else {
                 return token_error("invalid_grant", "unknown or used code");
@@ -664,23 +899,10 @@ pub async fn token(body: &[u8], sink: &Sink) -> (u16, Value) {
             let issued = async {
                 let _held = BOOK.lock().await;
                 let mut book = read_book().await?;
-                let name = book
-                    .clients
-                    .iter()
-                    .find(|c| c.id == code.client_id)
-                    .map(client_label)
-                    .unwrap_or_else(|| "An assistant".into());
-                let mut grant = Grant {
-                    id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
-                    client_id: code.client_id.clone(),
-                    name,
-                    access: code.access,
-                    created: now(),
-                    last_used: now(),
-                    refresh: String::new(),
-                    expires: String::new(),
-                    user: code.user.clone(),
-                };
+                if let Some(client) = book.clients.iter_mut().find(|c| c.id == code.client_id) {
+                    client.signed_in = Some(now());
+                }
+                let mut grant = Grant::new(&code.client_id, code.name.clone(), code.access, code.user.clone());
                 let answer = issue(&mut grant);
                 book.grants.push(grant);
                 write_book(&book).await?;
@@ -698,11 +920,14 @@ pub async fn token(body: &[u8], sink: &Sink) -> (u16, Value) {
         "refresh_token" => {
             let wanted = hash(&field("refresh_token"));
             // Asked before the lock, since it may wait on the site.
-            let user = match read_book().await {
-                Ok(book) => book.grants.into_iter().find(|g| g.refresh == wanted).and_then(|g| g.user).map(|u| u.id),
+            let grant = match read_book().await {
+                Ok(book) => book.grants.into_iter().find(|g| g.refresh == wanted),
                 Err(e) => return (500, json!({ "error": "server_error", "error_description": format!("{e:#}") })),
             };
-            match account::admit(sink, user.as_deref()).await {
+            let Some((id, user)) = grant.and_then(|g| Some((g.id, g.user?.id))) else {
+                return token_error("invalid_grant", "unknown, expired or revoked refresh token");
+            };
+            match account::admit(sink, &user).await {
                 Admit::Yes => {}
                 Admit::Unlinked => return token_error("invalid_grant", "this server is not linked to a Dray account"),
                 Admit::Unreachable => {
@@ -710,22 +935,7 @@ pub async fn token(body: &[u8], sink: &Sink) -> (u16, Value) {
                     return (503, json!({ "error": "temporarily_unavailable", "error_description": why }));
                 }
                 Admit::Refused => {
-                    // Gone for good: the assistant must sign in again, so the
-                    // list shouldn't show it. Its live access tokens go too, or
-                    // restoring the person's access before they expire would
-                    // revive a grant no list shows and nothing can revoke.
-                    let dropped = async {
-                        let _held = BOOK.lock().await;
-                        let mut book = read_book().await?;
-                        let gone: Vec<String> =
-                            book.grants.iter().filter(|g| g.refresh == wanted).map(|g| g.id.clone()).collect();
-                        memory().access.retain(|_, live| !gone.contains(&live.grant));
-                        book.grants.retain(|g| g.refresh != wanted);
-                        write_book(&book).await
-                    };
-                    if dropped.await.is_ok() {
-                        let _ = sink.emit(CHANGED, ());
-                    }
+                    forget(&id, sink).await;
                     return token_error("invalid_grant", "this account no longer has access to this server");
                 }
             }
@@ -748,7 +958,7 @@ pub async fn token(body: &[u8], sink: &Sink) -> (u16, Value) {
                 Err(e) => (500, json!({ "error": "server_error", "error_description": format!("{e:#}") })),
             }
         }
-        _ => token_error("unsupported_grant_type", "authorization_code or refresh_token"),
+        _ => token_error("unsupported_grant_type", "grant_type is authorization_code, refresh_token or a device code's, in a url-encoded body (curl -d)"),
     }
 }
 
@@ -768,6 +978,32 @@ mod tests {
     }
 
     #[test]
+    fn a_client_outlives_its_grant_long_enough_to_sign_in_again() {
+        let now = chrono::Utc::now();
+        let ago = |days| (now - chrono::Duration::days(days)).to_rfc3339();
+        let client = |created: i64, signed_in: Option<i64>| Client {
+            id: "c".into(),
+            name: None,
+            redirect_uris: vec![],
+            created: ago(created),
+            signed_in: signed_in.map(ago),
+        };
+        assert!(client(2, None).fresh(now), "added and not signed in yet");
+        assert!(!client(31, None).fresh(now));
+        assert!(client(300, Some(90)).fresh(now), "signed out, but its connector still holds this id");
+        assert!(!client(300, Some(181)).fresh(now));
+    }
+
+    #[test]
+    fn every_answer_names_the_server_it_came_from() {
+        let ask = AuthorizeAsk { redirect_uri: "https://a.test/cb?x=1".into(), state: Some("s".into()), ..Default::default() };
+        for params in [[("code", "c")], [("error", "access_denied")]] {
+            let Page::Redirect(to) = send_back(&ask, &params, "https://b.test") else { panic!("not a redirect") };
+            assert!(to.ends_with("&state=s&iss=https%3A%2F%2Fb.test"), "{to}");
+        }
+    }
+
+    #[test]
     fn loopback_matches_on_any_port() {
         let registered = vec!["http://localhost/callback".to_string()];
         assert!(redirect_matches(&registered, "http://localhost:51234/callback"));
@@ -775,11 +1011,24 @@ mod tests {
         assert!(!redirect_matches(&["https://a.test/cb".to_string()], "https://a.test/cb2"));
     }
 
+    fn paired(access: Access) -> Paired {
+        let user = DrayUser { id: "u1".into(), email: "a@b.c".into(), name: "A".into() };
+        Paired { access, user, born: Instant::now() }
+    }
+
     #[test]
-    fn a_code_works_once_and_reads_loosely() {
-        memory().pairings.insert("ABCDEFGH".into(), (Access::Read, Instant::now()));
-        assert_eq!(redeem("abcd-efgh"), Some(Access::Read));
-        assert_eq!(redeem("ABCD-EFGH"), None, "a code is spent on use");
+    fn a_code_works_once_reads_loosely_and_names_its_owner() {
+        memory().pairings.insert("ABCDEFGH".into(), paired(Access::Read));
+        let (access, user) = redeem("abcd-efgh").expect("a good code");
+        assert_eq!((access, user.id.as_str()), (Access::Read, "u1"));
+        assert!(redeem("ABCD-EFGH").is_none(), "a code is spent on use");
+    }
+
+    #[test]
+    fn a_grant_from_before_codes_had_owners_still_reads() {
+        let old = r#"{"id":"g","clientId":"c","name":"Claude","access":"full","created":"","lastUsed":"","refresh":"","expires":""}"#;
+        let grant: Grant = serde_json::from_str(old).unwrap();
+        assert!(grant.user.is_none() && grant.token.is_none(), "and admits nobody");
     }
 
     #[tokio::test]
@@ -799,8 +1048,8 @@ mod tests {
 
     #[test]
     fn a_replaced_code_dies_at_once() {
-        memory().pairings.insert("JKMNPQRS".into(), (Access::Full, Instant::now()));
+        memory().pairings.insert("JKMNPQRS".into(), paired(Access::Full));
         memory().pairings.remove(&normalize("jkmn-pqrs"));
-        assert_eq!(redeem("JKMN-PQRS"), None);
+        assert!(redeem("JKMN-PQRS").is_none());
     }
 }

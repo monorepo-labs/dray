@@ -1011,7 +1011,7 @@ fn token_at(path: &Path) -> Result<String> {
 /// WebSocket to localhost, so without this check a website the reader has
 /// open could try tokens against the port. No `Origin` at all is a client
 /// that is not a browser, which the token alone answers for.
-fn local_origin(origin: &str) -> bool {
+pub(crate) fn local_origin(origin: &str) -> bool {
     let Some((scheme, rest)) = origin.split_once("://") else {
         return false;
     };
@@ -2845,7 +2845,13 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         set_library_pinned(bot_id: String, key: String, pinned: bool) => crate::library::set_library_pinned(bot_id, key, pinned, sink).await;
 
         // Assistants signed in to `/mcp`.
-        mcp_pair(read_only: bool, replaces: Option<String>) => crate::mcp::pair(sink, read_only, replaces).await;
+        // `account` is the asking app's own: the code is that person's, and ends with their access.
+        mcp_pair(read_only: bool, replaces: Option<String>, account: Option<String>) => match account {
+            Some(id) => crate::mcp::pair(sink, read_only, replaces, crate::mcp::Owner::Account(id)).await,
+            None => Err("Sign in to Dray in this app first. A code connects an assistant as the person who made it.".to_string()),
+        };
+        // One of `/mcp`'s tools, for an assistant signed in to a machine that reaches this one.
+        mcp_tool(name: String, args: Value) => crate::mcp::for_machine(name, args, sink).await;
         mcp_assistants() => crate::mcp::assistants().await;
         mcp_revoke(id: String) => crate::mcp::revoke(sink, id).await;
         // This server's link to an org at drayhq.com.

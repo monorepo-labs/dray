@@ -98,16 +98,19 @@ fn assistant(command: AssistantCommand) -> Result<(), String> {
         AssistantCommand::Revoke { id } => Request::RevokeAssistant(AssistantRef { id }),
     };
     match super::send_to(&endpoint, request)? {
-        Response::AssistantPairing { url, code, expires_in_secs, read_only } => {
+        Response::AssistantPairing { url, code, expires_in_secs, read_only, user } => {
             let reach = if read_only {
                 "Read-only: it can list and read sessions."
             } else {
-                "Full access: it can start, message and stop sessions, and answer their questions."
+                "Full access: it can do what you can do with Dray here."
             };
+            let whose = user.map(|u| format!("It connects as {u}, and stops when they lose access. ")).unwrap_or_default();
             println!(
                 "In Grok, Claude or ChatGPT, add a custom connector with this URL:\n\n   {url}\n\n\
                  When it asks you to sign in, enter this code:\n\n   {code}\n\n\
-                 {DIM}Good once, for {} minutes. {reach}{RESET}",
+                 To Claude Code, Codex or another agent, say:\n\n   \
+                 Run `curl -s {url}` and follow what it prints to connect yourself. My pairing code is {code}.\n\n\
+                 {DIM}Good once, for {} minutes. {whose}{reach}{RESET}",
                 expires_in_secs / 60
             );
             Ok(())

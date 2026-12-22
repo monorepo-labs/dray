@@ -489,7 +489,7 @@ fn on_card(stall: &Stall) -> bool {
 }
 
 /// What the bot wrote the reader needs, written since the task last moved.
-fn need_line(item: &SessionIndexItem) -> Option<String> {
+pub fn need_line(item: &SessionIndexItem) -> Option<String> {
     let need = item.need.as_ref()?;
     (ms(&need.at)? >= ms(&item.modified)?).then(|| need.text.clone())
 }

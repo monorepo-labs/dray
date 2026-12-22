@@ -39,8 +39,8 @@ export function ConnectApprove({
 
   const row = "flex items-center gap-4 px-4 py-3";
   const choices = [
-    { readOnly: false, title: "Full access", detail: "List, start, message and stop sessions, and answer their cards." },
-    { readOnly: true, title: "Read only", detail: "List and read sessions. Nothing it does changes anything." },
+    { readOnly: false, title: "Full access", detail: "Everything you can do with Dray there: run agents, pass on your answers to them, use their terminals and browsers." },
+    { readOnly: true, title: "Read only", detail: "List and read sessions and bots. Nothing it does changes anything." },
   ];
   return (
     <>

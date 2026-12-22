@@ -62,6 +62,7 @@ import { cn } from "@/lib/utils";
 import type {
   AgentRun,
   AssistantSummary,
+  DrayAccountState,
   Failure,
   Fix,
   LinkedOrg,
@@ -1326,7 +1327,11 @@ function ConnectAssistantDialog({ server, name, onClose }: { server: string; nam
     let live = true;
     setPairing(null);
     setError(null);
-    void invoke<Pairing>("mcp_pair", { readOnly, replaces: shown.current }, server)
+    // The code is this app's person's, so it asks as the account signed in here.
+    void invoke<DrayAccountState>("account_state", {}, LOCAL)
+      .then((me) =>
+        invoke<Pairing>("mcp_pair", { readOnly, replaces: shown.current, account: me.user?.id ?? null }, server),
+      )
       .then((next) => {
         if (!live) return;
         shown.current = next.code;

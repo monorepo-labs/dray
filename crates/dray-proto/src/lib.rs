@@ -1784,7 +1784,15 @@ pub enum Response {
     MachinesShared { on: bool, machines: Vec<String> },
     /// What to paste into the assistant, and the code its sign-in page asks
     /// for, good once for `expires_in_secs`.
-    AssistantPairing { url: String, code: String, expires_in_secs: u64, read_only: bool },
+    AssistantPairing {
+        url: String,
+        code: String,
+        expires_in_secs: u64,
+        read_only: bool,
+        /// Whose the code is: whoever uses it connects as them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
     /// Every assistant signed in, after the change for a revoke.
     Assistants { assistants: Vec<AssistantSummary> },
     /// A link code waiting for approval at `url`, or at `short_url` typed.

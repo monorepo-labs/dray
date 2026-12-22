@@ -3,15 +3,21 @@
 //! public address, letting Grok Bot, Claude or ChatGPT start and follow
 //! sessions here (#858). Sign-in is this server's own OAuth ([`auth`]), the
 //! reader proving who they are at drayhq.com ([`account`]) or with a pairing
-//! code, and only on a server linked to an org; the tools are in [`tools`].
-//! See MCP-PLAN.md.
+//! code, and only on a server linked to an org. An assistant with no browser
+//! signs in by link and code ([`device`]), and `GET /mcp` tells one how
+//! ([`guide`]). The tools are in [`tools`]. See MCP-PLAN.md.
 //!
 //! Streamable HTTP in its plainest form: each POST answered with one JSON
-//! body, no session id and no SSE stream, since nothing here is pushed and a
-//! stateless server survives a restart mid-conversation.
+//! body ([`protocol`]), no session id and no SSE stream, since nothing here is
+//! pushed and a stateless server survives a restart mid-conversation.
 
 mod account;
 mod auth;
+mod client_doc;
+mod commands;
+mod device;
+mod guide;
+mod protocol;
 mod tools;
 
 use std::convert::Infallible;
@@ -22,13 +28,11 @@ use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
 
-pub use auth::{assistants, pair, revoke, AssistantSummary, Pairing, CHANGED};
+pub use auth::{assistants, pair, revoke, AssistantSummary, Owner, Pairing, CHANGED};
+pub use tools::for_machine;
 
 use crate::sink::Sink;
 
-/// Protocol revisions this server speaks, newest first. Only the transport
-/// changed shape across them, and nothing here uses what changed.
-const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const BODY_LIMIT: usize = 1 << 20;
 /// Bounds a whole connection: `wait_for_session` holds a request for 50s.
 const CONNECTION_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
@@ -103,6 +107,32 @@ fn return_base(base: &str, port: u16) -> Option<String> {
     (base == public).then(|| public.to_string())
 }
 
+/// The assistants that run in a browser tab or say which site they act for.
+const ASSISTANT_ORIGINS: [&str; 6] = [
+    "https://claude.ai",
+    "https://claude.com",
+    "https://chatgpt.com",
+    "https://grok.com",
+    "https://www.cursor.com",
+    "https://cursor.com",
+];
+
+/// Whether a page may call `/mcp`, by the `Origin` its browser sends: this
+/// server's own, a local tool's, or an assistant's. Most clients are servers
+/// and send none. The spec asks for this against DNS rebinding; the token is
+/// what admits a call.
+fn welcome_origin(req: &Request<hyper::body::Incoming>, base: &str) -> bool {
+    let Some(origin) = req.headers().get(header::ORIGIN) else { return true };
+    origin.to_str().is_ok_and(|o| origin_ok(o, base))
+}
+
+fn origin_ok(origin: &str, base: &str) -> bool {
+    // Its own address off the tunnel, never off `Host`, which a rebinding
+    // page controls.
+    let own = base.starts_with("https://") && origin == base && return_base(base, 0).is_some();
+    own || crate::serve::local_origin(origin) || ASSISTANT_ORIGINS.contains(&origin)
+}
+
 async fn body(req: Request<hyper::body::Incoming>) -> Option<Bytes> {
     Limited::new(req.into_body(), BODY_LIMIT).collect().await.ok().map(|b| b.to_bytes())
 }
@@ -133,7 +163,7 @@ async fn handle(req: Request<hyper::body::Incoming>, sink: Sink, port: u16) -> A
         },
         (Method::GET, "/oauth/authorize") => {
             let (ask, _) = auth::AuthorizeAsk::from_pairs(form_urlencoded::parse(query.as_bytes()));
-            page(auth::authorize_page(&ask, &sink).await, &query)
+            page(auth::authorize_page(&ask, &sink).await, &query, &base)
         }
         (Method::POST, "/oauth/authorize") => {
             let Some(bytes) = body(req).await else { return json_reply(413, &json!({ "error": "invalid_request" })) };
@@ -142,9 +172,24 @@ async fn handle(req: Request<hyper::body::Incoming>, sink: Sink, port: u16) -> A
                 .extend_pairs(form_urlencoded::parse(&bytes).filter(|(k, _)| !FORM_FIELDS.contains(&&**k)))
                 .finish();
             let typed = typed.unwrap_or(auth::Typed::Code(String::new()));
-            page(auth::authorize(&ask, typed, return_base(&base, port).as_deref(), &sink).await, &echoed)
+            page(auth::authorize(&ask, typed, &base, return_base(&base, port).as_deref(), &sink).await, &echoed, &base)
         }
-        (Method::GET, "/oauth/dray") => page(auth::dray_return(&query, &sink).await, ""),
+        (Method::GET, "/oauth/dray") => {
+            let cookies = req.headers().get(header::COOKIE).and_then(|c| c.to_str().ok()).unwrap_or_default().to_string();
+            let began = |state: &str| cookies.split(';').any(|c| c.trim() == began_cookie(state, &base));
+            page(auth::dray_return(&query, &base, began, &sink).await, "", &base)
+        }
+        (Method::POST, "/oauth/device_authorization") => match body(req).await {
+            Some(bytes) => {
+                let (status, answer) = device::start(&bytes, &base, &sink).await;
+                json_reply(status, &answer)
+            }
+            None => json_reply(413, &json!({ "error": "invalid_request" })),
+        },
+        (Method::GET, "/oauth/device") => {
+            let (ask, _) = auth::AuthorizeAsk::from_pairs(form_urlencoded::parse(query.as_bytes()));
+            page(auth::device_page(&ask, &sink).await, &query, &base)
+        }
         (Method::POST, "/oauth/token") => match body(req).await {
             Some(bytes) => {
                 let (status, answer) = auth::token(&bytes, &sink).await;
@@ -152,22 +197,42 @@ async fn handle(req: Request<hyper::body::Incoming>, sink: Sink, port: u16) -> A
             }
             None => json_reply(413, &json!({ "error": "invalid_request" })),
         },
+        (Method::POST, "/mcp") if !welcome_origin(&req, &base) => {
+            json_reply(403, &protocol::error(Value::Null, -32600, "origin not allowed"))
+        }
         (Method::POST, "/mcp") => {
-            let Some((access, user)) = bearer.as_deref().and_then(auth::check) else { return unauthorized(&base) };
-            match account::admit(&sink, user.as_deref()).await {
+            let caller = match &bearer {
+                Some(token) => auth::check(token).await,
+                None => None,
+            };
+            let Some(caller) = caller else { return unauthorized(&base) };
+            match account::admit(&sink, &caller.user).await {
                 account::Admit::Yes => {}
                 // Not a 401: that would send the assistant to sign in again,
                 // and a sign-in needs the site too.
                 account::Admit::Unreachable => {
                     let why = "Can't reach drayhq.com to check this account's access. Try again in a minute.";
-                    return json_reply(503, &rpc_error(Value::Null, -32000, why));
+                    return json_reply(503, &protocol::error(Value::Null, -32000, why));
                 }
-                account::Admit::Unlinked | account::Admit::Refused => return unauthorized(&base),
+                account::Admit::Unlinked => return unauthorized(&base),
+                account::Admit::Refused => {
+                    auth::forget(&caller.grant, &sink).await;
+                    return unauthorized(&base);
+                }
             }
+            let headers = req.headers().clone();
             match body(req).await {
-                Some(bytes) => rpc(&bytes, access, &sink).await,
-                None => json_reply(413, &rpc_error(Value::Null, -32600, "request too large")),
+                Some(bytes) => match protocol::serve(&bytes, &headers, caller.access, &sink).await {
+                    (status, Some(answer)) => json_reply(status.as_u16(), &answer),
+                    (status, None) => reply(status.as_u16(), "", ""),
+                },
+                None => json_reply(413, &protocol::error(Value::Null, -32600, "request too large")),
             }
+        }
+        // Someone holding the address and wanting in, not a client after a stream.
+        (Method::GET, "/mcp") if bearer.is_none() && !wants_stream(&req) => {
+            let text = if reads_pages(&req) { guide::pointer(&base) } else { guide::text(&base) };
+            reply(200, "text/plain; charset=utf-8", text)
         }
         // No server-sent stream and no sessions to end: both are optional.
         (Method::GET | Method::DELETE, "/mcp") => {
@@ -179,76 +244,61 @@ async fn handle(req: Request<hyper::body::Incoming>, sink: Sink, port: u16) -> A
     }
 }
 
+fn accepts(req: &Request<hyper::body::Incoming>, kind: &str) -> bool {
+    req.headers().get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains(kind))
+}
+
+fn wants_stream(req: &Request<hyper::body::Incoming>) -> bool {
+    accepts(req, "text/event-stream")
+}
+
+/// A browser, or an assistant's page-reading tool, which asks for these where
+/// `curl` takes anything.
+fn reads_pages(req: &Request<hyper::body::Incoming>) -> bool {
+    accepts(req, "text/html") || accepts(req, "text/markdown")
+}
+
+/// The cookie that says this browser began the sign-in `state`, as `name=value`.
+/// Without it a link to drayhq.com's half, sent to someone on the allow list,
+/// would connect the sender's assistant as them. `__Host-` keeps another
+/// machine under the relay's domain from planting one.
+fn began_cookie(state: &str, base: &str) -> String {
+    let hash = auth::hash(state);
+    let prefix = if base.starts_with("https://") { "__Host-" } else { "" };
+    format!("{prefix}dray_sign_in_{}={}", &hash[..8], &hash[8..])
+}
+
 /// The sign-in page's own fields, never echoed back into its hidden inputs.
 const FORM_FIELDS: [&str; 2] = ["pairing_code", "via"];
 
 /// A `/mcp` call with no good token. The pointer is what starts sign-in:
 /// Claude ignores it on anything but a 401.
 fn unauthorized(base: &str) -> Answer {
-    let mut answer = json_reply(401, &json!({ "error": "invalid_token" }));
+    let how = format!("Not signed in. GET {base}/mcp says how to connect, in plain text.");
+    let mut answer = json_reply(401, &json!({ "error": "invalid_token", "error_description": how }));
     let challenge = format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\"");
     answer.headers_mut().insert(header::WWW_AUTHENTICATE, challenge.parse().expect("ascii header"));
     answer
 }
 
-fn rpc_error(id: Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-}
-
-async fn rpc(bytes: &[u8], access: auth::Access, sink: &Sink) -> Answer {
-    let Ok(message) = serde_json::from_slice::<Value>(bytes) else {
-        return json_reply(400, &rpc_error(Value::Null, -32700, "parse error"));
-    };
-    // A batch is 2025-03-26's alone; answered in case an older client sends one.
-    let answer = match message {
-        Value::Array(batch) => {
-            let mut answers = Vec::new();
-            for one in batch {
-                answers.extend(answer(one, access, sink).await);
-            }
-            (!answers.is_empty()).then_some(Value::Array(answers))
-        }
-        one => answer(one, access, sink).await,
-    };
-    match answer {
-        Some(answer) => json_reply(200, &answer),
-        // A notification or a response: accepted, nothing to say.
-        None => reply(202, "", ""),
-    }
-}
-
-async fn answer(message: Value, access: auth::Access, sink: &Sink) -> Option<Value> {
-    let id = message.get("id").cloned()?;
-    let method = message.get("method")?.as_str().unwrap_or_default();
-    let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
-    let result = match method {
-        "initialize" => initialize(&params),
-        "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools::list(access) }),
-        "tools/call" => tools::call(&params, access, sink).await,
-        _ => return Some(rpc_error(id, -32601, &format!("method not found: {method}"))),
-    };
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
-}
-
-fn initialize(params: &Value) -> Value {
-    let asked = params["protocolVersion"].as_str().unwrap_or_default();
-    let version = VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]);
-    json!({
-        "protocolVersion": version,
-        "capabilities": { "tools": {} },
-        "serverInfo": { "name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Dray runs coding agents (Claude Code, Codex and others) on this machine. \
-            start_session gives a task to an agent in its own git worktree and returns at once; \
-            follow it with wait_for_session, calling again while timed_out is true. When a session \
-            reports an open card, the agent is blocked on the user: ask the user, then answer with \
-            answer_card. Never answer a card on the user's behalf.",
-    })
-}
-
 /// The sign-in page, or where it sends the browser.
-fn page(page: auth::Page, query: &str) -> Answer {
+fn page(page: auth::Page, query: &str, base: &str) -> Answer {
     match page {
+        auth::Page::ToSite { url, state } => {
+            let mut answer = reply(302, "", "");
+            let secure = if base.starts_with("https://") { "; Secure" } else { "" };
+            let cookie = format!("{}; Path=/; Max-Age=600; HttpOnly; SameSite=Lax{secure}", began_cookie(&state, base));
+            match (url.parse(), cookie.parse()) {
+                (Ok(location), Ok(cookie)) => {
+                    answer.headers_mut().insert(header::LOCATION, location);
+                    answer.headers_mut().insert(header::SET_COOKIE, cookie);
+                    answer
+                }
+                _ => html(400, &refused("drayhq.com answered with an address a browser can't open.")),
+            }
+        }
+        auth::Page::TypeCode { error } => html(if error.is_some() { 400 } else { 200 }, &type_code(error.as_deref())),
+        auth::Page::Settled { client, connected } => html(200, &settled(&client, connected)),
         auth::Page::Redirect(target) => {
             let mut answer = reply(302, "", "");
             match target.parse() {
@@ -261,9 +311,9 @@ fn page(page: auth::Page, query: &str) -> Answer {
         }
         auth::Page::Refused(why) => html(400, &refused(&why)),
         auth::Page::Unlinked => html(403, &unlinked()),
-        auth::Page::Ask { client, redirect_host, site, error, pairing } => {
+        auth::Page::Ask { client, redirect_host, site, error, pairing, code } => {
             let status = if error.is_some() { 401 } else { 200 };
-            html(status, &ask(&client, &redirect_host, &site, error.as_deref(), pairing, query))
+            html(status, &ask(&client, &redirect_host, &site, error.as_deref(), pairing, code.as_deref(), query))
         }
     }
 }
@@ -323,7 +373,7 @@ fn document(body: &str) -> String {
     )
 }
 
-fn ask(client: &str, redirect_host: &str, site: &str, error: Option<&str>, pairing: bool, query: &str) -> String {
+fn ask(client: &str, redirect_host: &str, site: &str, error: Option<&str>, pairing: bool, code: Option<&str>, query: &str) -> String {
     let machine = escape(&dray_proto::machine_name());
     let hidden: String = form_urlencoded::parse(query.as_bytes())
         .filter(|(k, _)| !FORM_FIELDS.contains(&&**k))
@@ -331,10 +381,24 @@ fn ask(client: &str, redirect_host: &str, site: &str, error: Option<&str>, pairi
         .collect();
     let error = error.map(|e| format!("<p class=\"error\">{}</p>", escape(e))).unwrap_or_default();
     let (open, focus) = if pairing { (" open", " autofocus") } else { ("", "") };
+    let check = code
+        .map(|c| {
+            format!(
+                "<p class=\"lead\">Your assistant shows the code <code>{}</code>. If it shows another one, or you didn't ask to \
+                 connect anything, close this page.</p>",
+                escape(c)
+            )
+        })
+        .unwrap_or_default();
+    let foot = match code {
+        Some(_) => String::new(),
+        None => format!("<p class=\"small foot\">Sends you back to <b>{}</b>.</p>", escape(redirect_host)),
+    };
     document(&format!(
         "<h1>Connect {client} to Dray on {machine}.</h1>\
-         <p class=\"lead\">It will be able to list, start, message and stop coding sessions on this machine. \
-         Sign in with your Dray account to allow it.</p>{error}\
+         <p class=\"lead\">It will be able to do what you can do with Dray here: run coding agents, pass on your answers to them, \
+         and use their terminals and browsers, on this machine and the ones it reaches. \
+         Sign in with your Dray account to allow it.</p>{check}{error}\
          <form class=\"actions\" method=\"post\" action=\"/oauth/authorize\">{hidden}<input type=\"hidden\" name=\"via\" value=\"dray\">\
          <button class=\"primary\" type=\"submit\">Continue with {site}</button></form>\
          <details{open}><summary>Use a pairing code</summary>\
@@ -342,12 +406,32 @@ fn ask(client: &str, redirect_host: &str, site: &str, error: Option<&str>, pairi
          <input name=\"pairing_code\" placeholder=\"ABCD-EFGH\" aria-label=\"Pairing code\" autocomplete=\"off\" autocapitalize=\"characters\" \
          spellcheck=\"false\" maxlength=\"12\" required{focus}><button class=\"secondary\" type=\"submit\">Connect</button></div></form>\
          <p class=\"small\">Get a code in Dray: Settings, Servers, Connect an assistant. Or run <code>dray server assistant add</code>.</p>\
-         </details>\
-         <p class=\"small foot\">Sends you back to <b>{redirect}</b>.</p>",
+         </details>{foot}",
         client = escape(client),
         site = escape(site),
-        redirect = escape(redirect_host),
     ))
+}
+
+/// The device page opened without its code.
+fn type_code(error: Option<&str>) -> String {
+    let error = error.map(|e| format!("<p class=\"error\">{}</p>", escape(e))).unwrap_or_default();
+    document(&format!(
+        "<h1>Connect an assistant.</h1><p class=\"lead\">Enter the code your assistant shows.</p>{error}\
+         <form method=\"get\" action=\"/oauth/device\"><div class=\"row\">\
+         <input name=\"user_code\" placeholder=\"ABCD-EFGH\" aria-label=\"Code\" autocomplete=\"off\" autocapitalize=\"characters\" \
+         spellcheck=\"false\" maxlength=\"12\" required autofocus><button class=\"secondary\" type=\"submit\">Continue</button></div></form>"
+    ))
+}
+
+fn settled(client: &str, connected: bool) -> String {
+    let client = escape(client);
+    document(&match connected {
+        true => format!(
+            "<h1>{client} is connected.</h1><p class=\"lead\">Go back to it: it carries on by itself. \
+             Sign it out any time in Dray, under Settings, Servers.</p>"
+        ),
+        false => format!("<h1>Not connected.</h1><p class=\"lead\">{client} got no access. You can close this page.</p>"),
+    })
 }
 
 fn unlinked() -> String {
@@ -385,15 +469,21 @@ mod tests {
     }
 
     #[test]
-    fn a_version_the_client_asks_for_is_echoed_when_spoken() {
-        assert_eq!(initialize(&json!({ "protocolVersion": "2025-06-18" }))["protocolVersion"], "2025-06-18");
-        assert_eq!(initialize(&json!({ "protocolVersion": "1999-01-01" }))["protocolVersion"], VERSIONS[0]);
+    fn a_sign_in_is_known_by_the_browser_that_began_it() {
+        let secure = began_cookie("state", "https://abc.relay.drayhq.com");
+        assert!(secure.starts_with("__Host-dray_sign_in_"));
+        assert!(!secure.contains("state"), "the state itself is never handed over");
+        assert_ne!(secure, began_cookie("other", "https://abc.relay.drayhq.com"));
     }
 
     #[test]
-    fn a_read_only_grant_is_never_shown_a_tool_that_changes_anything() {
-        let read: Vec<Value> = tools::list(auth::Access::Read);
-        assert!(read.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
-        assert!(tools::list(auth::Access::Full).len() > read.len());
+    fn a_page_elsewhere_may_not_call_this_server() {
+        let base = "https://abc.relay.drayhq.com";
+        assert!(origin_ok("http://localhost:6274", base), "a local inspector");
+        assert!(origin_ok("https://claude.ai", base));
+        assert!(!origin_ok("https://evil.example", base));
+        assert!(!origin_ok("https://claude.ai.evil.example", base));
+        assert!(!origin_ok("https://evil.example", "https://evil.example"), "a rebound Host vouches for nothing");
+        assert!(!origin_ok("null", base));
     }
 }

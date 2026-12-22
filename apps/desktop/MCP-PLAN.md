@@ -2,9 +2,11 @@
 
 monorepo-labs/dray#858. Every Dray server — the Mac's background server, a
 Linux `dray-serve` — answers the Model Context Protocol at `/mcp`, so Grok Bot,
-Claude or ChatGPT can list, start, message, follow and stop sessions, answer
-their cards, and read and message the server's bots, by chat or voice. The app and the iPhone app stay the place
-to watch and steer; MCP is for firing work off and checking on it.
+Claude or ChatGPT, or an agent in a terminal somewhere else, can do what the
+`dray` command does: start, message, follow and stop sessions, pass on the
+user's answers to their cards, and work with bots, routines, drafts, browsers
+and other machines. The apps stay the place to watch and steer; MCP is for
+firing work off and checking on it.
 
 **MCP sits on top of the server, never in place of it.** Something on the
 machine still spawns the agents and owns `~/.dray`; MCP only replaces the
@@ -17,26 +19,90 @@ routes by request line, [mcp.rs](src-tauri/src/mcp/mcp.rs) takes `/mcp`,
 `/oauth/*` and `/.well-known/oauth-*`). So it is at Remote access's public
 address, which is the only way in that counts: the MCP client lives in xAI's,
 Anthropic's or OpenAI's cloud, never on the phone, and Grok's docs say outright
-that the server "must be reachable over the public internet". On a Mac it is
-also on the local listener, so Claude Code on the same machine can use
+that the server "must be reachable over the public internet".
+
+**That address is the relay's, and only the relay's.** Dray's relay passes the
+TLS through to this process unread, so a cloud reaches `/mcp` there like any
+page. Remote access over Tailscale (#1713) can't be used: its address answers
+only on the reader's own tailnet. Asking for a pairing code there is refused
+with that sentence rather than switched, since a new address signs out every
+paired phone. On a Mac `/mcp` is also on the local listener, so Claude Code on the same machine can use
 `http://127.0.0.1:<port>/mcp`.
 
-**One connector per machine.** `--machine` forwarding goes through the Mac
-app's `host_call` and fails with the app closed, so each server answers for
-itself and a Linux sandbox stays reachable on its own.
+**Cloud machines are not covered.** They are linked to no org, so nobody can
+sign in to one. A bot's task on one is still followed through its bot.
+
+**One connector reaches the user's other machines**, with full access: a tool
+takes `machine`, and a session id this server lacks is looked for on the
+others, as `dray` does. A start goes the CLI's way (`OnMachine`), which also
+makes sandboxes; everything else runs as the same tool over there (`mcp_tool`
+on the serve wire, under the token this machine holds). A read-only grant reads
+the machine it signed in to and no other.
 
 **Streamable HTTP at its plainest**: every POST answered with one JSON body, no
-`Mcp-Session-Id`, no SSE stream (GET and DELETE answer 405, which the spec
-allows). Nothing here is pushed, and a stateless server survives a restart
+`Mcp-Session-Id`, no SSE stream (a GET after one, and DELETE, answer 405, which
+the spec allows). Nothing here is pushed, and a stateless server survives a restart
 mid-conversation. Connections are not kept alive, so an idle client holds no
-task in the listener's set. Revisions `2025-11-25`, `2025-06-18` and
-`2025-03-26` are echoed when asked for; only the transport differs between
-them.
+task in the listener's set.
+
+**Both of the protocol's eras are answered** ([protocol.rs](src-tauri/src/mcp/protocol.rs)).
+`2026-07-28` dropped the `initialize` handshake: each request names its version
+and capabilities in `_meta` and repeats the version, method and tool in
+headers, which must match the body (`-32020`). `server/discover`, `resultType`,
+`ttlMs` and a 404 for an unknown method are its too. A client that opens with
+`initialize` is served `2025-11-25`, `2025-06-18` or `2025-03-26` as before.
+The request's own `_meta` says which it is, so nothing is remembered between
+calls.
+
+**A browser's `Origin` is checked** (403): this server's own address, loopback,
+or an assistant's site. Its own comes off Remote access, never off `Host`,
+which a rebinding page controls. Most clients are servers and send none.
 
 **The origin is read off each request's `Host`**, never stored. Behind Remote
 access the tunnel ends TLS in this process and passes the public `Host`
 through, and OAuth's `resource` must equal the URL the reader pasted. Loopback
 hosts read as `http`, everything else as `https`.
+
+## Connecting by asking for it
+
+"Run `curl -s <url>` and follow what it prints to connect yourself" is all a
+user has to say. **`GET /mcp` answers it**: plain text for a model
+([guide.rs](src-tauri/src/mcp/guide.rs)), the shell steps first and then how the
+apps without one sign in, and a 401 on `/mcp` points there. Claude takes a
+prefilled link; ChatGPT and Grok take the URL in their settings.
+
+**The sentence says `curl` because opening the page fails.** Claude Code's
+`WebFetch` hands its model a summary: given the guide that way, small agents
+lost the commands and guessed or gave up. So a page reader, told by its `Accept`
+(`text/html`, `text/markdown`), gets a short page naming the `curl` command
+alone. Asked only to "open" the address, an agent still tends to stop and ask
+before running what a web page says, which is right of it. With the `curl`
+sentence, five Haiku agents of five did their part unaided. The answer to an ask
+for a code says the next step too, in `next`.
+
+**An agent with a shell and no browser signs in by link and code** (RFC 8628,
+[device.rs](src-tauri/src/mcp/device.rs)). `POST /oauth/device_authorization`
+answers a link and a code to show its user, who opens the link on whatever they
+have, checks the code and signs in as anyone else does; the agent asks
+`/oauth/token` until they have. Sent with a pairing code, the first ask is
+settled at once and no browser is needed at all. One way for Claude Code, Codex
+and whatever takes a header, since none of them can finish a browser sign-in
+from inside a run: `claude -p` can't at all, and `codex mcp login` waits at a
+terminal for a pasted address.
+
+- **What it gets is one token, not a pair**: it lives in a line of the agent's
+  own config, which nothing would refresh. Kept as a hash in `mcp.json`, good
+  for 30 days after its last use, checked with the site on every call like any
+  other, listed and signed out like any other.
+- **The code is shown on both pages**, the server's and drayhq.com's, with the
+  advice to close the page if it isn't the one your assistant shows. That is
+  the defence a device flow has against a link sent by someone else.
+- **A sign-in finishes only in the browser that began it.** Continue sets a
+  cookie, hashed off the flow's nonce, and `/oauth/dray` wants it back. Without
+  it a drayhq.com link sent to someone on the allow list would connect the
+  sender's assistant as them. `__Host-`, so no other machine under the relay's
+  domain can plant one.
+- Twenty asks a minute, ten minutes a code, 250 waiting.
 
 ## Auth: OAuth, signed in at drayhq.com or with a pairing code
 
@@ -45,8 +111,8 @@ What each client can send decided this:
 | Client | Auth it takes |
 |---|---|
 | Grok Bot | OAuth. Cursor staff: "Connectors in Grok Bot authenticate only via OAuth." |
-| Claude (web, desktop, mobile) | OAuth (DCR or CIMD) or none. Static headers are a limited beta for org Owners. |
-| ChatGPT developer mode | OAuth or none. Write tools ask for confirmation. |
+| Claude (web, desktop, mobile, Claude Code) | OAuth (CIMD, then DCR), static headers, or none. |
+| ChatGPT | OAuth (CIMD, then DCR) or none. A tool without `readOnlyHint` asks for confirmation. |
 
 OAuth is the one all three take. A token in the URL works through "no auth",
 but Claude's docs and the MCP spec both forbid tokens in URLs, and it cannot
@@ -60,13 +126,24 @@ code — and [auth.rs](src-tauri/src/mcp/auth.rs) copies it:
   origin as its own authorization server; a `/mcp` call with no good token
   answers `401` with `WWW-Authenticate: Bearer resource_metadata=…` — Claude
   ignores the header on anything but a 401.
-- **Registration is open DCR**, every client public (`none` at the token
-  endpoint) and held to S256 PKCE. No CIMD: Claude falls back to DCR when it is
-  not advertised, and nothing needs it. Claude registers afresh on every new
-  connection, so clients that never got a grant are dropped after a day.
-  Open to anyone who reaches the address, so what it stores is bounded: ten
-  redirects of 2KB a client, a hundred clients never signed in (the oldest
-  make room), twenty registrations a minute.
+- **A client names itself by its own document** (CIMD,
+  [client_doc.rs](src-tauri/src/mcp/client_doc.rs)): its `client_id` is an
+  `https` URL this server fetches. Claude and ChatGPT prefer it, and the spec
+  has deprecated DCR for it. Whoever reaches the page picks the URL, so the
+  fetch goes to public addresses on 443 alone, checked on the very addresses
+  the connection uses, follows no redirect, and is bounded in size, time and
+  rate. The page names the host beside the name, `Claude (claude.ai)`, since
+  the name is only what the document's author typed.
+- **Open DCR stays for the rest**, Grok Bot first. Every client is public
+  (`none` at the token endpoint) and held to S256 PKCE. **A client is kept a
+  month unused and half a year after its last sign-in**, since ChatGPT
+  registers once per connector and reuses that id: forgetting it after a day
+  left a connector that could only be deleted and added again. Open to anyone
+  who reaches the address, so what it stores is bounded: ten redirects of 2KB
+  a client, a hundred clients never signed in (the oldest make room), twenty
+  registrations a minute.
+- **Every answer carries `iss`** (RFC 9207), errors too. ChatGPT gives a server
+  that sends it one fixed redirect for all its connectors.
 - **Redirects accepted**: `https:`, loopback `http:` matched on any port (RFC
   8252; Claude Code's port changes per run), and an app's own scheme —
   Grok Bot registers `cursor://anysphere.cursor-mcp/oauth/callback`, and
@@ -76,6 +153,13 @@ code — and [auth.rs](src-tauri/src/mcp/auth.rs) copies it:
   names the client and where it sends you back, may not be framed, and carries
   no CSP `form-action`: Chrome applies it to the redirect after the post, and
   `*` does not cover `cursor://` or a loopback port.
+- **A pairing code is a person's, and so is what it connects.** Made in an app,
+  it is the account signed in there; made with `dray server assistant add`, the
+  account signed in on that machine, else whoever linked the server
+  (`server.linkedBy`). The site must allow that person when the code is made,
+  when it is used, and on every call after, so taking them out of the org ends
+  what their code connected like any other sign-in. A signed-out app is
+  refused a code. Handed to someone else, it connects them as its maker.
 - **Codes**: 8 characters from an alphabet with no 0/O/1/I/L/U, shown
   `ABCD-EFGH`, read case- and dash-blind. Good once, for 10 minutes. Ten wrong
   codes throw every outstanding code away.
@@ -83,7 +167,9 @@ code — and [auth.rs](src-tauri/src/mcp/auth.rs) copies it:
   restart costs a client one refresh, which every client does on a 401.
   Refresh tokens rotate on every use and roll 30 days forward, so an assistant
   in use never signs out. What is stored is hashes.
-- **Grants** — client, name, access, created, last used — are kept in
+- **Someone who lost access loses the grant** at the next call or refresh, not
+  just the answer: restoring them must not revive a grant no list showed.
+- **Grants** — client, name, whose, access, created, last used — are kept in
   `<home>/mcp.json`, `0600`. One process owns a home, so a process mutex is the
   only lock. An unreadable file reads as empty: every assistant signs in again,
   which beats `/mcp` failing outright.
@@ -94,8 +180,8 @@ code — and [auth.rs](src-tauri/src/mcp/auth.rs) copies it:
 its own OAuth; drayhq.com only answers "who is this, and may they".
 
 - **Linked servers only.** An unlinked server's sign-in page says how to
-  link, a code is refused there too, and `/mcp` answers 401 for every grant,
-  pairing ones included. The pairing code stays as a fallback under **Use a
+  link, a code is refused there too, and `/mcp` answers 401 for every grant.
+  The pairing code stays as a fallback under **Use a
   pairing code** (a `<details>`, since the page runs no script).
 - **The server pushes the flow before the browser goes.** Continue posts the
   return address (`<origin>/oauth/dray`), a nonce, the client's name and its
@@ -124,9 +210,10 @@ its own OAuth; drayhq.com only answers "who is this, and may they".
   keyed by the link credential as well as the user, so none outlives a relink;
   an unreachable site leans on the last yes for 10 minutes, then answers 503,
   not 401, since a sign-in would need the site too. A refresh asks the same
-  question and deletes the grant on a no.
+  question.
 - **A grant remembers the account** (`user` in `mcp.json`, its email on
-  `AssistantSummary`), so a pairing grant is the one with none.
+  `AssistantSummary`). One with none, from before codes had an owner, admits
+  nobody.
 
 ## Making a code
 
@@ -143,17 +230,74 @@ its own OAuth; drayhq.com only answers "who is this, and may they".
 
 ## Tools
 
-[tools.rs](src-tauri/src/mcp/tools.rs). Read: `list_projects`,
-`list_sessions`, `read_session`, `wait_for_session`, `list_bots`, `read_bot`,
-`wait_for_bot`. Full adds `start_session`, `send_message`, `stop_session`,
-`answer_card`, `send_to_bot`.
+Following sessions and bots and answering their cards is
+[tools.rs](src-tauri/src/mcp/tools.rs); the CLI's own verbs are
+[commands.rs](src-tauri/src/mcp/commands.rs), each building the request `dray`
+would send. Verbs of one kind share a tool, and reads never share one with
+changes: a read-only grant sees the first and a client may run those unasked.
 
-- **Start, send and stop take the socket's own path**
-  (`orchestration::answer_here`), so a session started from a chat gets its
-  worktree, its defaults, its title and its sidebar row exactly as `dray
-  session new` gives them, in the server's default stance. **Never through
-  `route`**, which sends a session id this index lacks on to other machines
-  under their own tokens: an assistant is signed in to this server alone.
+| `dray` | Tools |
+|---|---|
+| `session` | `list_sessions`, `start_session`, `send_message`, `stop_session`, `update_session` (rename, model, set-aside, attach, detach), `settle_session` |
+| *(no verb)* | `list_projects`, `read_session`, `wait_for_session`, `answer_card`, `read_bot`, `wait_for_bot` |
+| `issue` | `link_issues` |
+| `bot` | `list_bots`, `send_to_bot`, `change_bot`, `bot_memory`, `list_routines`, `change_routine`, `list_library`, `change_library` |
+| `draft` | `list_drafts`, `change_draft` |
+| `ask ls` | `open_questions` in `read_session` |
+| `machine` | `list_machines`, `change_machine`, and `machine` on every other tool |
+| `sandbox` | `read_sandboxes`, `change_sandboxes` |
+| `plugin` | `list_plugins`, `change_plugin` |
+| `browser`, `terminal`, `share` | `use_browser`, `use_terminal`, `share_port` |
+| `transcription` | `dictation_models` |
+| `secret ls` | `list_secrets`: names alone, full access alone |
+
+**Left out:**
+
+- **Hands out a secret**: `secret path`, and the GitHub tokens the server gives
+  its own agents.
+- **Would put a secret in a chat**: `sandbox connect` (an API key), `sandbox
+  signin code`, a base's environment values, `machine add` with a token.
+  `secret request` and `cancel` too: the card and its answer are the agent's in
+  that session, which asks for itself.
+- **Decides who gets in**: `server pair`, `server assistant`, `server tunnel`,
+  `login`, `logout`, `machine share`. An assistant could invite another, or
+  widen or cut its own way in.
+- **Runs the server itself**: `server install`, `start`, `run`, `stop`,
+  `status`, `update`. It could only stop the thing answering it.
+- **An agent speaking in its own chat**: `ask`, `session need`, `react`,
+  `merge-card`, `issue-card`, `message`, `video add`, `image add`, `bot send
+  --ask`. An assistant has no chat here; `wait_for_bot` brings a bot's answer.
+- **`--permission-mode bypassPermissions`**: a session that never asks would
+  take the user's say away before any card exists.
+- **About the terminal it runs in**: `skill`, `completion`.
+
+`orchestration::for_assistants` names every request let through one by one, so
+a new one is refused until someone has asked what it hands out. **Full access
+is still a shell**: `use_terminal`, or any agent it starts, can do what the user
+can on that machine. The list keeps secrets out of the ordinary path; it is no
+wall against an assistant that means harm.
+
+- **A card is the user's to answer.** The assistant shows it, waits, and passes
+  the reply on. Told in four places, since a model skims: the server's
+  instructions (inside the first 512 characters, all ChatGPT may show), the
+  tool's description, `ask_your_user` on every card, and `user_said`, a required
+  argument for the user's own words, refused blank. `answer_card` is marked
+  destructive, so a client that confirms such calls confirms this one. A model
+  can still invent the words; the client's own prompt is what it can't.
+- **Everything goes the socket's own path** (`orchestration::answer_assistant`),
+  so a session started from a chat gets its worktree, its defaults, its title
+  and its sidebar row exactly as `dray session new` gives them.
+- **A task needs no project** (`no_project`, #1853): it runs in a scratch
+  folder, and reads back with `project: null`. `base` starts one on another
+  session's work or a branch.
+- **A screenshot comes back as a picture**, up to 4 MB: a path on this machine
+  is no use to an assistant elsewhere.
+- **`open_questions` is what an agent asked in its chat** with `dray ask` and
+  still waits to hear (#1937), beside `open_cards`, which block a turn. A
+  message answers one, closing it by `question_id`. `needs` is the line a bot wrote on a task that waits on
+  the user.
+- **`list_sessions` leaves out bots' chats and routine runs**, which sit in a
+  bot's folder: `list_bots` has them, with each bot's role and open tasks.
 - **A read-only grant is never shown a tool it cannot call**, and is refused
   one it names anyway. Access is chosen when the code is made and carried by
   the grant for its life.
@@ -168,7 +312,7 @@ its own OAuth; drayhq.com only answers "who is this, and may they".
   thread's text since (the last 6000 characters), a tool count and the turn's
   outcome. Subagent text is left out, being no answer of the session's.
 - **A tool's failure is a result with `isError`**, so the model reads it and
-  tries again; only a malformed call is a protocol error.
+  tries again; only a malformed call or an unknown tool is a protocol error.
 - **A bot is read as its chat** (#944), named by name or id. Its chat is an
   ordinary session in its folder, so `read_bot` and `wait_for_bot` are
   `read_session` and `wait_for_session` on the chat's newest session. The
@@ -181,23 +325,49 @@ its own OAuth; drayhq.com only answers "who is this, and may they".
   crew column surfaces it.
 - **`send_to_bot` is `dray bot send` with no sender**, so it lands as the
   user's own message, unsigned, and starts the bot's chat where it has none.
-  No creating, renaming or deleting bots.
 
 ## Not built
 
-- **CIMD**, and a `scope` vocabulary: access is the pairing's, not a scope.
+- **A `scope` vocabulary**: access is the sign-in's or the pairing's, not a
+  scope.
 - **Push.** No SSE stream, no notifications: a client polls with `wait`.
-- **Other machines through one connector.** Each machine is its own.
-- **Per-project grants**, and reading another machine's session through this
-  one.
+- **Per-project grants**, or per-machine ones.
+- **Telling agents an assistant wrote to them.** Its messages land as the
+  user's own.
+
+## Before it goes out
+
+- **The relay's limits are one visitor address's across every server**: 64
+  streams at once, 2 new a second after 60
+  ([limits.rs](../relay/src/limits.rs)). An assistant's cloud calls from
+  addresses its users share, a call is a connection, and a `wait` holds one for 50s,
+  so 64 waits at once from one address would lock out the rest. `Proven` doesn't
+  help: it needs a stream over 60s, and only lifts a server's own limits. What
+  it takes: a list of the assistants' published ranges (OpenAI's is
+  https://openai.com/chatgpt-connectors-oauth.json, Anthropic's
+  https://platform.claude.com/docs/en/api/ip-addresses) held to limits per address **and server**, with a far higher
+  total. It ships with a relay deploy.
+- **drayhq.com's database needs `jwks` and `mcp_sign_in`** before the site
+  deploys. Production had both on 2026-12-22. `Postgres-dev` is unchecked: run
+  `pnpm db:migrate` there first.
+- **The new screens are undesigned**: the link-and-code pages reuse the sign-in
+  page's own styles, and the Connect dialog still speaks of connectors alone.
+- **The switch and the held text** are in [MCP-HELD.md](MCP-HELD.md).
 
 ## Sources
 
-- MCP authorization: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization
+Read 2026-12-22 unless they are older posts.
+
+- MCP transport: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
+- MCP versions: https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning
+- MCP authorization: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 - Claude connector auth: https://claude.com/docs/connectors/building/authentication
-- Grok connectors: https://docs.x.ai/grok/connectors
-- Grok Bot apps: https://docs.x.ai/grok-bot/computer-and-apps
+- Claude custom connector link: https://claude.com/docs/connectors/custom/add-unlisted
+- Claude Code MCP: https://code.claude.com/docs/en/mcp
+- Codex MCP: https://learn.chatgpt.com/docs/extend/mcp
+- Device authorization grant: https://www.rfc-editor.org/rfc/rfc8628
+- Grok connectors: https://docs.grok.com/grok/connectors
 - Grok Bot OAuth only: https://forum.cursor.com/t/grok-bot-custom-mcp-oauth-fails-before-sign-in-redirect-uri-not-allowed/171877
-- ChatGPT developer mode: https://developers.openai.com/api/docs/guides/developer-mode.md
+- ChatGPT auth: https://developers.openai.com/plugins/build/auth
 - T3 Code remote: https://github.com/pingdotgg/t3code/blob/main/docs/internals/remote.md
 - T3 Code `/mcp` setup: https://github.com/pingdotgg/t3code/discussions/22125

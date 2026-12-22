@@ -708,7 +708,7 @@ name: string, access: Access, created: string,
  */
 lastUsed: string, 
 /**
- * The Dray account it signed in with at drayhq.com; none for a pairing code.
+ * The Dray account it acts for: who signed in, or whose pairing code it used.
  */
 user: string | null, };
 
@@ -2150,7 +2150,11 @@ url: string,
 /**
  * `ABCD-EFGH`.
  */
-code: string, expiresInSecs: number, access: Access, };
+code: string, expiresInSecs: number, access: Access, 
+/**
+ * The account the code is good for. Whoever uses it connects as them.
+ */
+user: string, };
 
 /**
  * A code waiting for approval.
