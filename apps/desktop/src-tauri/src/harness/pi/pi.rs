@@ -401,10 +401,11 @@ pub(crate) async fn attach_as(
 
 /// The model a pi-family `get_state` reports running, under the id the model
 /// lists give it: `provider/id`, since two providers can serve one name.
+/// `None` for the `unknown` placeholder a signed-out pi reports.
 fn running_model(state: &Value) -> Option<ModelId> {
     let provider = state["model"]["provider"].as_str().filter(|p| !p.is_empty())?;
     let id = state["model"]["id"].as_str().filter(|id| !id.is_empty())?;
-    Some(ModelId::new(format!("{provider}/{id}")))
+    Some(ModelId::new(format!("{provider}/{id}"))).filter(|model| !model.is_unset())
 }
 
 /// Records `model` as `session_id`'s where the index names another, and tells
@@ -1051,6 +1052,15 @@ mod tests {
         );
         assert_eq!(running_model(&json!({"model": null})), None);
         assert_eq!(running_model(&json!({"model": {"id": "auto", "provider": ""}})), None);
+    }
+
+    /// A signed-out pi 1.8.0's handshake, as captured.
+    #[test]
+    fn a_signed_out_pi_names_no_running_model() {
+        let state = json!({"model": {
+            "id": "unknown", "name": "unknown", "api": "unknown", "provider": "unknown", "contextWindow": 0,
+        }});
+        assert_eq!(running_model(&state), None);
     }
 
     /// pi closes the reader's own Stop as `error` with a sentence. Inside the

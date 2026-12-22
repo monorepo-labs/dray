@@ -3787,7 +3787,8 @@ impl Session {
             &self.stdin,
             app,
         )
-        .await?;
+        .await
+        .map_err(undelivered_reason)?;
 
         // After the write: a prompt that never reached the child starts
         // nothing, and the command's error is what the frontend acts on.
@@ -4736,6 +4737,17 @@ struct Undelivered;
 impl std::fmt::Display for Undelivered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("couldn't hand the prompt to the agent")
+    }
+}
+
+/// `err` as the agent's own reason, where it refused a send marked
+/// [`Undelivered`]. A command's error shows its outermost message alone, so
+/// the marker hid a signed-out pi's "No API key found" (#2398). An agent that
+/// died gave no reason, and keeps the marker over a bare "Broken pipe".
+fn undelivered_reason(err: anyhow::Error) -> anyhow::Error {
+    match crate::harness::rpc::refusal(&err) {
+        Some(reason) if err.is::<Undelivered>() => anyhow::anyhow!(reason),
+        _ => err,
     }
 }
 
@@ -6187,6 +6199,7 @@ async fn flush_one_per_turn(
             {
                 Ok((text, _)) => texts.push(text),
                 Err(err) => {
+                    let err = undelivered_reason(err);
                     eprintln!("[queued flush err] {err}");
                     report_send_failure(session_id, harness, &err.to_string(), seq, app)
                         .await;
@@ -6265,6 +6278,7 @@ async fn deliver_batch(
         {
             Ok(_) => *delivered += 1,
             Err(err) => {
+                let err = undelivered_reason(err);
                 eprintln!("[queued flush err] {err}");
                 // Drawn, not only logged. The prompt is already on screen and in
                 // the log — `deliver_prompt` writes the user's own event before
@@ -6646,6 +6660,28 @@ mod tests {
         assert!(sent.is::<Undelivered>());
         assert_eq!(format!("{sent:#}"), "couldn't hand the prompt to the agent: broken pipe");
         assert!(!anyhow::anyhow!("attachment unreadable").is::<Undelivered>());
+    }
+
+    /// Only a refusal is the agent's own words: one that died left an io error
+    /// or an unanswered request, and the reader keeps the plain sentence.
+    #[tokio::test]
+    async fn a_failed_send_shows_the_agents_reason_only_where_it_gave_one() {
+        let pending = crate::harness::rpc::Pending::<u8, String>::new();
+        let wait = |rx| pending.wait(&1, rx, Duration::from_secs(30), "prompt", "pi");
+        let shown = |sent: Result<serde_json::Value>| {
+            undelivered_reason(sent.context(Undelivered).unwrap_err()).to_string()
+        };
+
+        let rx = pending.register(1);
+        pending.settle(&1, Err("No API key found".into()));
+        assert_eq!(shown(wait(rx).await), "prompt failed: No API key found");
+
+        let rx = pending.register(1);
+        pending.fail_all();
+        assert_eq!(shown(wait(rx).await), "couldn't hand the prompt to the agent");
+
+        let broken = std::io::Error::from_raw_os_error(32);
+        assert_eq!(shown(Err(broken.into())), "couldn't hand the prompt to the agent");
     }
 
     /// A send holding one session's lock across a respawn — seconds of kill,
