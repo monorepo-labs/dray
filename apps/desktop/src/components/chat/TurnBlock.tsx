@@ -96,7 +96,12 @@ export default memo(function TurnBlock({
   // A running turn is cut the same way, so the stretches before a queued prompt
   // already sit in the shape they will finish in and only the stretch being
   // worked on is live.
-  const segments = collapsible || running ? segmentWork(turn, running ? resultByCallId : undefined) : [];
+  let segments = collapsible || running ? segmentWork(turn, running ? resultByCallId : undefined) : [];
+  // Too short to fold, a turn watched live keeps the rows it ran in: drawn flat
+  // they would all mount again, shutting whatever the reader had opened.
+  const [ranHere] = useState(running);
+  const settled = ranHere && !running && !collapsible && !turn.work.some((i) => !isToolGroup(i) && isQueuedPrompt(i));
+  if (settled) segments = segmentWork(turn);
   // The last message lives in the last segment, so opening that segment is what
   // puts it on screen twice if `finalText` keeps rendering.
   const lastOpen = collapsible && !!openSegments[segments.length - 1];
@@ -151,7 +156,7 @@ export default memo(function TurnBlock({
             const toggle = () => setOpenSegments((prev) => ({ ...prev, [i]: !prev[i] }));
             // Same index as the finished turn's last segment, so a fold the
             // reader opened mid-turn is still open when the turn lands.
-            if (running && i === segments.length - 1) {
+            if ((running || settled) && i === segments.length - 1) {
               return (
                 <LiveWork key={i} items={seg.items} open={open} onToggle={toggle} renderItem={renderItem} />
               );
