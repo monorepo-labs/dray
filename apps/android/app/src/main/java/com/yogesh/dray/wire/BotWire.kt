@@ -1,5 +1,6 @@
 package com.yogesh.dray.wire
 
+import com.yogesh.dray.model.shortIdentifier
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
@@ -79,7 +80,11 @@ data class IssueCardRow(
     val url: String = "",
     val closed: Boolean = false,
     val labels: List<IssueLabel> = emptyList(),
-)
+    /** A tracker plugin's address, `jira:WEB-12`; null on GitHub's and GitLab's, which `number` names. */
+    val identifier: String? = null,
+) {
+    val name: String get() = identifier?.let { shortIdentifier(it) } ?: "#$number"
+}
 
 /** A label in the colour GitHub gave it: six hex digits, no `#`. */
 @Serializable

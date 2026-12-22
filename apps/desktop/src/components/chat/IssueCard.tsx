@@ -8,7 +8,9 @@ import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useTheme } from "@/hooks/useTheme";
-import { trackerOf } from "@/lib/issue";
+import TrackerIcon from "@/components/TrackerIcon";
+import { shortIdentifier, trackerOf } from "@/lib/issue";
+import { trackerName } from "@/lib/trackerPlugins";
 import { openCardIssue, rowRef, type IssueStarts } from "@/lib/issueCard";
 import { invoke } from "@/lib/transport";
 import { cn } from "@/lib/utils";
@@ -41,12 +43,20 @@ export default function IssueCard({ event }: { event: AgentEvent }) {
   // `title` is not drawn: a heading over the list read as noise.
   const { repo, issues } = event.payload;
   const started = chat.starts.get(event.id);
+  // A plugin's card names its tracker where a repository goes.
+  const plugin = issues[0]?.identifier ? repo : null;
   const closedColor = CLOSED_COLOR[resolvedMode === "light" ? "light" : "dark"];
   return (
     <div className={cn("w-full max-w-lg self-start rounded-xl p-1", SURFACE)}>
       <div className="flex items-center gap-1.5 px-2.5 pt-1.5 pb-1 text-xs text-muted-foreground">
-        {trackerOf(`${repo}#1`) === "gitlab" ? <GitLabIcon className="size-3" /> : <GitHubIcon className="size-3" />}
-        <span className="truncate">{repo}</span>
+        {plugin ? (
+          <TrackerIcon tracker={plugin} className="size-3" />
+        ) : trackerOf(`${repo}#1`) === "gitlab" ? (
+          <GitLabIcon className="size-3" />
+        ) : (
+          <GitHubIcon className="size-3" />
+        )}
+        <span className="truncate">{plugin ? trackerName(plugin) : repo}</span>
       </div>
       <ul className="flex flex-col gap-0.5">
         {issues.map((row) => (
@@ -67,6 +77,8 @@ export default function IssueCard({ event }: { event: AgentEvent }) {
   );
 }
 
+const rowName = (row: IssueCardRow) => (row.identifier ? shortIdentifier(row.identifier) : `#${row.number}`);
+
 /// One issue on a fill of its own; the gap between tiles separates them, and
 /// a border in light read worse than the fill. A closed issue's number turns
 /// purple.
@@ -85,8 +97,8 @@ function Tile({
   return (
     <li className="flex items-center gap-1 rounded-lg bg-[color-mix(in_oklab,var(--muted)_55%,transparent)] hover:bg-[var(--fill-soft,var(--muted))]">
       <button type="button" onClick={open} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2.5 py-2 text-left text-ui">
-        <span className="shrink-0 text-muted-foreground tabular-nums" style={{ color }} aria-label={`#${row.number}, ${row.closed ? "closed" : "open"}`}>
-          #{row.number}
+        <span className="shrink-0 text-muted-foreground tabular-nums" style={{ color }} aria-label={`${rowName(row)}, ${row.closed ? "closed" : "open"}`}>
+          {rowName(row)}
         </span>
         <span className={cn("min-w-0 flex-1 truncate", row.closed && "text-muted-foreground")}>{row.title}</span>
         <LabelDots labels={row.labels} />
@@ -148,7 +160,7 @@ function WorkOn({ event, row, started, closed }: { event: AgentEvent; row: Issue
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label={`Work on #${row.number}`}
+          aria-label={`Work on ${rowName(row)}`}
           disabled={sending}
           onClick={() => void start()}
           className={cn("text-muted-foreground hover:text-foreground", error && "text-destructive")}

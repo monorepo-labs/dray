@@ -65,6 +65,8 @@ private val tileFill = Dray.raised.copy(alpha = 0.55f)
 @Composable
 fun IssueCardView(server: String, item: BotItem.Issues, settled: Boolean) {
     val uri = LocalUriHandler.current
+    // A plugin's card names its tracker by id.
+    val plugin = LocalStore.current.issues.integrations[server]?.plugin(item.card.repo)
     val shape = RoundedCornerShape(Dray.Radius.group)
     // One width for every action slot on the card, so the titles end in one column: the play button's, which the ✓ fits.
     val slot = 48.dp
@@ -77,8 +79,8 @@ fun IssueCardView(server: String, item: BotItem.Issues, settled: Boolean) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            GitHubMark(12.dp, Dray.secondary)
-            Text(item.card.repo, style = Dray.Font.footnote.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (item.card.issues.none { it.identifier != null }) GitHubMark(12.dp, Dray.secondary)
+            Text(plugin?.name ?: item.card.repo, style = Dray.Font.footnote.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         for (row in item.card.issues) IssueTile(
             row, slot,
@@ -87,7 +89,7 @@ fun IssueCardView(server: String, item: BotItem.Issues, settled: Boolean) {
             when {
                 row.number in item.started -> Started()
                 row.closed || settled -> {}
-                else -> WorkOn(SessionKey(server, item.sessionId), item.id, row.number)
+                else -> WorkOn(SessionKey(server, item.sessionId), item.id, row)
             }
         }
     }
@@ -105,8 +107,8 @@ private fun IssueTile(row: IssueCardRow, slot: Dp, open: () -> Unit, action: @Co
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "#${row.number}",
-                Modifier.semantics { contentDescription = "#${row.number}, ${if (row.closed) "closed" else "open"}" },
+                row.name,
+                Modifier.semantics { contentDescription = "${row.name}, ${if (row.closed) "closed" else "open"}" },
                 style = Dray.Font.subhead.copy(color = if (row.closed) closedPurple else Dray.secondary),
             )
             Text(
@@ -144,7 +146,7 @@ private fun Started() {
 
 /** The play button: hands the issue to the agent. A failure tints it red and says why in the toast. */
 @Composable
-private fun WorkOn(chat: SessionKey, cardId: String, number: Int) {
+private fun WorkOn(chat: SessionKey, cardId: String, row: IssueCardRow) {
     val store = LocalStore.current
     val scope = rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
@@ -155,9 +157,9 @@ private fun WorkOn(chat: SessionKey, cardId: String, number: Int) {
             failed = false
             scope.launch {
                 // Started takes over from the logged hand-off, which lands before the call answers.
-                store.approveIssue(chat, cardId, number)?.let {
+                store.approveIssue(chat, cardId, row.number)?.let {
                     failed = true
-                    store.lastError = "Couldn't start #$number: $it"
+                    store.lastError = "Couldn't start ${row.name}: $it"
                 }
                 sending = false
             }

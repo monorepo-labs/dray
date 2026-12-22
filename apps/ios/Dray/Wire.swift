@@ -884,6 +884,12 @@ struct IssueCard: Decodable, Hashable {
     let issues: [IssueCardRow]
 }
 
+/// `WEB-12` out of a plugin's address, `jira:WEB-12`; nil for any other tracker's identifier.
+func pluginKey(_ identifier: String) -> String? {
+    guard !identifier.contains("#"), !identifier.contains("/"), let at = identifier.firstIndex(of: ":") else { return nil }
+    return String(identifier[identifier.index(after: at)...])
+}
+
 struct IssueCardRow: Decodable, Hashable, Identifiable {
     let number: Int
     let title: String
@@ -891,7 +897,10 @@ struct IssueCardRow: Decodable, Hashable, Identifiable {
     let closed: Bool
     /// The issues page's `IssueLabel`, apart because Dray Island compiles this file without that one.
     let labels: [Label]
+    /// A tracker plugin's address, `jira:WEB-12`; nil on GitHub's and GitLab's, which `number` names.
+    let identifier: String?
     var id: Int { number }
+    var name: String { identifier.map { pluginKey($0) ?? $0 } ?? "#\(number)" }
 
     struct Label: Decodable, Hashable {
         let name: String

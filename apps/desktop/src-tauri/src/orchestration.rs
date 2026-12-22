@@ -26,7 +26,7 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use dray_proto::{
-    encode_line, AttachSession, CreateDraft, CreateSession, DraftSummary, Envelope, StartDraft, IssueInput, IssueLink, LinkIssues, ListSessions, PluginRequest, Request,
+    encode_line, AttachSession, CreateDraft, CreateSession, DraftSummary, Envelope, StartDraft, IssueInput, IssueLink, LinkIssues, ListSessions, PluginRequest, TrackerRequest, Request,
     Response, SendMessage, SendToBot, SessionSummary, SetAside, MAX_LINE, OLDEST_SPOKEN, PROTOCOL_VERSION,
 };
 use std::path::Path;
@@ -1726,10 +1726,18 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
             job(move || async move { Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await) })
         }
         Request::Plugin(plugin) => job(move || async move {
-            let changes = !matches!(plugin, PluginRequest::List | PluginRequest::Listing { .. });
+            let changes = !matches!(plugin, PluginRequest::List | PluginRequest::Listing { .. } | PluginRequest::Check { .. });
             let answer = crate::byo_boat::sandbox_cli::answer_plugin(plugin).await;
             // The app's own installs refresh themselves; the CLI's land behind it.
             if changes && matches!(answer, Response::Plugin { .. }) {
+                app.emit(crate::byo_boat::PLUGINS_CHANGED, ()).ok();
+            }
+            Ok(answer)
+        }),
+        Request::Tracker(verb) => job(move || async move {
+            let changes = matches!(verb, TrackerRequest::Connect { .. } | TrackerRequest::Disconnect { .. });
+            let answer = issues::cli::answer(verb).await;
+            if changes && matches!(answer, Response::Tracker { .. }) {
                 app.emit(crate::byo_boat::PLUGINS_CHANGED, ()).ok();
             }
             Ok(answer)
@@ -3085,7 +3093,8 @@ async fn link_issues(link: LinkIssues, app: &Sink) -> Result<Response> {
 /// Split out of [`link_issues`] so the loop there can keep hold of a failure
 /// instead of returning through it — the writes before it have already landed.
 async fn apply_issue(link: &LinkIssues, input: &IssueInput) -> Result<Vec<IssueRef>> {
-    let identifier = issues::parse_identifier(&input.identifier)
+    let identifier = issues::address(&input.identifier)
+        .await
         .with_context(|| format!("{} is not an issue identifier", input.identifier))?;
 
     if link.unlink {

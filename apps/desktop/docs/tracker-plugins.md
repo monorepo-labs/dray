@@ -1,0 +1,37 @@
+# Issue tracker plugins
+
+Any issue tracker as a folder with a manifest and a program (#1885, #300): the second kind of plugin, `issues`, beside [sandbox plugins](sandbox-plugins.md). Same envelope, same `dray plugin add`, same marketplace. GitHub, GitLab and Linear stay built in ([issues.md](issues.md)).
+
+**The protocol and how to write one live in the public guide**, [issue-trackers.mdx](../../docs/content/plugins/issue-trackers.mdx), and nowhere else: the copy prompt sends an AI to that page. A rule changed here changes there in the same PR, and `dray plugin check` is where a rule is enforced.
+
+## Dray's side
+
+- **One model.** [plugin.rs](../src-tauri/src/issues/plugin.rs) answers what `linear.rs` and `github.rs` answer (`list`, `get`, `filters`, `update`), in the vocabulary of [issues.rs](../src-tauri/src/issues/issues.rs), so nothing past `IssueTracker`'s dispatch knows a plugin from a built-in. `comment` and `create` are a plugin's alone, reached from the `dray issue` CLI: no screen draws them yet.
+- **An issue is `jira:WEB-12` everywhere**: tracker id, `:`, key. No built-in's spelling fits, GitHub's and GitLab's holding a `#` and Linear's no `:`, so the shape alone routes it. In prose the plugin must also be installed (`parse_address`), since prose is full of `word:word`. A bare `#WEB-12` is Linear's first where Linear is connected, else a connected plugin's holding a project keyed `WEB` (`claiming`).
+- **An older build can't spell a new tracker**, and one that fails to parse in the session index loses the whole index. So `IssueRef` writes a plugin's `tracker` as `"linear"` and reads it back off the identifier's shape, as GitLab's is.
+- **The sign-in is one credential**, `tracker:<id>` in `credentials.json`, a JSON object of the manifest's fields. Who it belongs to and which project keys it holds sit in `trackers.json`, a file of its own since an older build rewriting `settings.json` drops a field it can't spell. No credential reads as not connected, whatever that file says.
+- **Reading the list of plugins runs none of them.** `get_integrations` is read as the app opens, and a slow plugin must not hold up the others.
+
+## Nothing here trusts a plugin
+
+Each call is a process of its own, in its own process group. What bounds it:
+
+| | |
+|---|---|
+| Time | 20s a read, 30s a write, 5s for a tag as a prompt goes out, which then goes out as text. The whole group is killed at the end of it. |
+| Size | 8 MB on stdout, past which it is stopped at once. The last 32 KB of stderr. |
+| At once | Four per plugin, the wait for a turn counted in the deadline. |
+| Paging | Five pages a list, and a cursor seen before ends it. |
+| Rate limits | `rate_limited` quiets that plugin alone until `retryAfter`; Dray answers for it meanwhile. |
+
+A row that doesn't read is dropped and the rest are kept; only a page where nothing reads is an error. A field that doesn't read costs itself. `Reader` notes each with its path, and those notes are what `dray plugin check` prints. Every message has the secret fields' values taken out, HTML becomes Markdown through [markup.rs](../src-tauri/src/issues/markup.rs), which keeps no script and no link but http, https and mailto, and an issue's `url` must be http or https, since the app hands it to the system.
+
+A list read is remembered (`seen`), so a tag picked off it needs no second read as the prompt goes out.
+
+## Tests
+
+[fake_tracker](../src-tauri/src/issues/fake_tracker) is a tracker of 3,000 issues whose `mode` field picks how it misbehaves: slow, a crash, not JSON, endless output, a dropped key, a rate limit, bad rows, the wrong shape, a cursor that never moves. [plugin_tests.rs](../src-tauri/src/issues/plugin_tests.rs) runs it through the seam, one hung beside one well. It installs by hand too: `dray plugin add` the folder, token `fake-token`.
+
+## The marketplace
+
+[PluginMarket](../src/components/settings/PluginMarket.tsx) is mounted for `issues` in Settings › Integrations, on this machine's server alone, since that is the server the issues page reads. **dray-plugins' check still takes `sandbox` alone** (`KINDS` in its `scripts/lib.mjs`), so no tracker can be listed until it learns this kind's manifest rules (`check_tracker` in [plugin.rs](../src-tauri/src/byo_boat/plugin.rs)).

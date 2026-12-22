@@ -1,8 +1,9 @@
-import { invoke } from "@/lib/transport";
+import { invoke, listen } from "@/lib/transport";
 import { useCallback, useEffect, useState } from "react";
 
 import { forgetIssues } from "@/hooks/useIssues";
 import { connectedTrackers } from "@/lib/issueTracker";
+import { setTrackerPlugins, trackersMoved } from "@/lib/trackerPlugins";
 import type { IntegrationsView } from "@/types/events";
 
 /// The connected issue tracker, and the two writes that change it.
@@ -12,22 +13,41 @@ import type { IntegrationsView } from "@/types/events";
 /// composer's placeholder — and a second copy per surface is a second answer to
 /// "are we connected" free to disagree with the first.
 export function useIntegrations(enabled: boolean) {
-  const [integrations, setIntegrations] = useState<IntegrationsView | null>(null);
+  const [integrations, hold] = useState<IntegrationsView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // The plugins go in the module store first, so whatever the state draws can
+  // already ask one its name.
+  const setIntegrations = useCallback((next: IntegrationsView) => {
+    setTrackerPlugins(next.plugins ?? []);
+    hold(next);
+  }, []);
 
   useEffect(() => {
     if (!enabled) return;
 
     let live = true;
-    invoke<IntegrationsView>("get_integrations")
-      .then((next) => live && setIntegrations(next))
-      .catch((e) => console.error("[integrations]", e));
+    const read = () =>
+      invoke<IntegrationsView>("get_integrations")
+        .then((next) => live && setIntegrations(next))
+        .catch((e) => console.error("[integrations]", e));
+    void read();
+    // `dray plugin add` and `dray issue connect` land behind the app.
+    const again = () => {
+      forgetIssues();
+      void read();
+    };
+    const off = listen("plugins_changed", again);
+    const stopMoved = trackersMoved.subscribe(again);
+    off.catch(() => {});
 
     return () => {
       live = false;
+      stopMoved();
+      void off.then((stop) => stop()).catch(() => {});
     };
-  }, [enabled]);
+  }, [enabled, setIntegrations]);
 
   /// Saves a key, or reports why it was refused.
   ///
@@ -83,6 +103,30 @@ export function useIntegrations(enabled: boolean) {
     }
   }, []);
 
+  /// Signs a tracker plugin in with what its fields ask for, or lets go of
+  /// one. Each answers why it failed, or `null`, rather than setting `error`,
+  /// which is Linear's row and pane.
+  const change = useCallback(
+    async (command: string, args: Record<string, unknown>): Promise<string | null> => {
+      setBusy(true);
+      try {
+        setIntegrations(await invoke<IntegrationsView>(command, args));
+        forgetIssues();
+        return null;
+      } catch (e) {
+        return String(e);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [setIntegrations],
+  );
+  const connectPlugin = useCallback(
+    (id: string, fields: Record<string, string>) => change("connect_tracker", { id, fields }),
+    [change],
+  );
+  const disconnectPlugin = useCallback((id: string) => change("disconnect_tracker", { id }), [change]);
+
   const disconnect = useCallback(async () => {
     setBusy(true);
     setError(null);
@@ -109,6 +153,8 @@ export function useIntegrations(enabled: boolean) {
     error,
     connect,
     disconnect,
+    connectPlugin,
+    disconnectPlugin,
     recheckGithub,
   };
 }

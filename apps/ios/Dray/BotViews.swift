@@ -731,12 +731,14 @@ struct IssueCardView: View {
     let started: Set<Int>
     @State private var opened: IssueCardRow?
     @State private var sending: Int?
+    /// A plugin's card names its tracker by id.
+    private var plugin: TrackerPlugin? { IssuesModel.shared.integrations[session.server]?.plugin(card.repo) }
 
     var body: some View {
         // A settled chat has no agent to tell, as a reaction there is refused too.
         let settled = store.items[session].map { $0.archived == true || $0.routineRun != nil } ?? false
         VStack(alignment: .leading, spacing: 2) {
-            Text(card.repo).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary).lineLimit(1)
+            Text(plugin?.name ?? card.repo).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary).lineLimit(1)
                 .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 4)
             ForEach(card.issues) { row in
                 tile(row, canStart: !settled && !row.closed && !started.contains(row.number))
@@ -760,7 +762,7 @@ struct IssueCardView: View {
         HStack(spacing: Theme.Space.xs) {
             Button { opened = row } label: {
                 HStack(spacing: Theme.Space.s) {
-                    Text("#\(String(row.number))")
+                    Text(row.name)
                         .font(Theme.Font.subhead.font.monospacedDigit())
                         .foregroundStyle(row.closed ? Theme.closedIssue : Theme.tertiary)
                     Text(row.title)
@@ -782,7 +784,7 @@ struct IssueCardView: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("#\(row.number), \(row.closed ? "closed" : "open"), \(row.title)")
+            .accessibilityLabel("\(row.name), \(row.closed ? "closed" : "open"), \(row.title)")
             .accessibilityAddTraits(.isButton)
             // One width for the button, Started and nothing, so the rows line up. A ZStack, since
             // an empty Group takes no frame and the labels then slid to the edge.
@@ -830,7 +832,7 @@ struct IssueCardView: View {
 
     /// The row as the issues page's own, whose detail view reads the rest.
     private func issue(_ row: IssueCardRow) -> Issue {
-        Issue(tracker: "github", id: "", identifier: "\(card.repo)#\(row.number)", title: row.title, url: row.url,
+        Issue(tracker: row.identifier == nil ? "github" : card.repo, id: "", identifier: row.identifier ?? "\(card.repo)#\(row.number)", title: row.title, url: row.url,
               state: IssueState(id: "", name: row.closed ? "Closed" : "Open", kind: row.closed ? "completed" : "unstarted",
                                 color: row.closed ? "#a371f7" : "#3fb950"),
               priority: "none", assignee: nil, author: nil,

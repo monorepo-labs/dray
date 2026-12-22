@@ -13,7 +13,8 @@ import { RefreshButton } from "@/components/RightPanel";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { relativeTime } from "@/lib/format";
-import { shortIdentifier } from "@/lib/issue";
+import { shortIdentifier, trackerOf } from "@/lib/issue";
+import { hasPriority } from "@/lib/trackerPlugins";
 import { cn } from "@/lib/utils";
 import type { Components } from "streamdown";
 
@@ -253,7 +254,7 @@ function IssueRow({
             either — a glyph reading "none" on every row of a GitHub-linked
             session would say the work is unprioritized, where the truth is that
             the tracker never asks. */}
-        {issue.tracker === "linear" &&
+        {hasPriority(trackerOf(issue.identifier)) &&
           (detail ? (
             <PriorityMenu issue={target(issue, detail)} priority={detail.priority} />
           ) : (

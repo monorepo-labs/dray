@@ -1,4 +1,4 @@
-//! Issue cards: GitHub or GitLab issues an agent shows the reader with `dray session
+//! Issue cards: issues, GitHub, GitLab or a tracker plugin's, an agent shows the reader with `dray session
 //! issue-card`, one or several. A row opens its issue in the issues view, and
 //! its Work on it hands the issue back to the agent, the way a reader's
 //! reaction reaches it, so it can start.
@@ -24,6 +24,9 @@ pub async fn post(card: dray_proto::IssueCard, app: &Sink) -> Result<Response> {
     let chat = store::get_session_index_item(&card.session_id)
         .await?
         .with_context(|| format!("no session {}", card.session_id))?;
+    if !card.keys.is_empty() {
+        return post_keys(card, chat, app).await;
+    }
     let repo = card_repo(&card.repo, &chat.cwd).await;
     let repo = repo.as_str();
     let tracker = IssueTracker::of(&format!("{repo}#1"));
@@ -55,6 +58,7 @@ pub async fn post(card: dray_proto::IssueCard, app: &Sink) -> Result<Response> {
         let (issue, body) = read.map_err(|e| anyhow::anyhow!("could not read {repo}#{number}: {e}"))?;
         issues.push(IssueCardRow {
             number: *number,
+            identifier: None,
             title: issue.title,
             url: issue.url,
             closed: issue.state.kind == super::IssueStateKind::Completed,
@@ -66,6 +70,42 @@ pub async fn post(card: dray_proto::IssueCard, app: &Sink) -> Result<Response> {
     let said = issues.iter().map(|i| format!("#{} {}", i.number, i.title)).collect();
     let title = card.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     let payload = AgentEventPayload::IssueCard { title, repo: repo.to_string(), issues };
+    manager().post_event(&chat.session_id, chat.harness, payload, app).await?;
+    Ok(Response::IssueCard { issues: said })
+}
+
+/// [`post`] for a tracker plugin's issues, which are named by key.
+async fn post_keys(card: dray_proto::IssueCard, chat: crate::SessionIndexItem, app: &Sink) -> Result<Response> {
+    crate::byo_boat::plugin::ensure_loaded().await;
+    let id = card.repo.trim().to_ascii_lowercase();
+    let Some(tracker) = crate::byo_boat::plugin::find_tracker(&id) else {
+        bail!("no tracker plugin \"{id}\" is installed here; `dray issue trackers` lists them");
+    };
+    let mut keys = card.keys.clone();
+    let mut seen = std::collections::HashSet::new();
+    keys.retain(|k| seen.insert(k.to_ascii_lowercase()));
+    if keys.len() > MAX_ROWS {
+        bail!("a card holds {MAX_ROWS} issues at most; post the most important ones");
+    }
+    let prefix = format!("{}:", tracker.id);
+    let reads = keys.iter().map(|k| super::plugin::get(tracker.id, k.trim_start_matches('#').trim_start_matches(&prefix), None));
+    let mut issues = Vec::with_capacity(keys.len());
+    for (i, read) in futures_util::future::join_all(reads).await.into_iter().enumerate() {
+        let detail = read.map_err(|f| anyhow::anyhow!("could not read {}: {}", keys[i], f.message))?;
+        issues.push(IssueCardRow {
+            number: i as u64 + 1,
+            closed: matches!(detail.issue.state.kind, super::IssueStateKind::Completed | super::IssueStateKind::Canceled),
+            identifier: Some(detail.issue.identifier),
+            title: detail.issue.title,
+            url: detail.issue.url,
+            labels: detail.issue.labels,
+            excerpt: detail.description.as_deref().and_then(excerpt),
+            author: detail.issue.author,
+        });
+    }
+    let said = issues.iter().map(|i| format!("{} {}", i.identifier.as_deref().unwrap_or_default(), i.title)).collect();
+    let title = card.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let payload = AgentEventPayload::IssueCard { title, repo: tracker.id.to_string(), issues };
     manager().post_event(&chat.session_id, chat.harness, payload, app).await?;
     Ok(Response::IssueCard { issues: said })
 }
@@ -153,7 +193,7 @@ pub async fn approve_issue(session_id: String, card_id: String, number: u64, sin
         return Err(anyhow::anyhow!("#{number} is already handed over").into());
     }
     // Sent before it is logged, so a send that fails leaves the row open to retry.
-    crate::orchestration::send_review(session_id.clone(), work_prompt(&repo, row.number, &row.title), sink.clone()).await?;
+    crate::orchestration::send_review(session_id.clone(), work_prompt(&repo, &row), sink.clone()).await?;
     let payload = AgentEventPayload::IssueApproved { card_id, number };
     manager().log_event(&session_id, item.harness, payload, &sink).await?;
     Ok(())
@@ -187,7 +227,14 @@ async fn find_card(session_id: &str, card_id: &str) -> Result<(String, impl Fn(u
 
 /// What the agent is told when the reader hands it an issue. Hidden, like a
 /// reaction's prompt; any surface that hands an issue over says it this way.
-pub fn work_prompt(repo: &str, number: u64, title: &str) -> String {
+pub fn work_prompt(repo: &str, row: &IssueCardRow) -> String {
+    let IssueCardRow { number, title, .. } = row;
+    if let Some(address) = &row.identifier {
+        return format!(
+            "The user asked you to work on {address} \"{title}\". Start on it now, the way your instructions say to work an \
+             issue. Read the issue first: `dray issue view {address}`."
+        );
+    }
     format!(
         "The user asked you to work on #{number} \"{title}\" ({repo}#{number}). \
          Start on it now, the way your instructions say to work an issue. Read the issue first."
@@ -258,7 +305,18 @@ mod tests {
 
     #[test]
     fn the_prompt_names_the_issue_and_says_go() {
-        let told = work_prompt("acme/app", 7, "Fix login");
+        let row = |identifier: Option<&str>| IssueCardRow {
+            number: 7,
+            identifier: identifier.map(str::to_string),
+            title: "Fix login".into(),
+            url: String::new(),
+            closed: false,
+            labels: vec![],
+            excerpt: None,
+            author: None,
+        };
+        assert!(work_prompt("jira", &row(Some("jira:WEB-12"))).contains("work on jira:WEB-12 \"Fix login\""));
+        let told = work_prompt("acme/app", &row(None));
         assert!(told.starts_with("The user asked you to work on #7 \"Fix login\" (acme/app#7)."));
     }
 

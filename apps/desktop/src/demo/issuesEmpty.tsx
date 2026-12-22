@@ -228,6 +228,7 @@ function Demo() {
               setError("Linear rejected that key.");
               return false;
             }}
+            onConnectPlugin={async () => "That key was refused."}
             onRecheckGithub={async () => {
               setConnecting(true);
               await new Promise((done) => setTimeout(done, 600));

@@ -1,7 +1,11 @@
+import type { ReactNode } from "react";
+
 import GitHubIcon from "@/components/GitHubIcon";
 import LinearIcon from "@/components/LinearIcon";
 import Segmented from "@/components/Segmented";
-import { setIssueTracker } from "@/lib/issueTracker";
+import TrackerIcon from "@/components/TrackerIcon";
+import { setIssueTracker, type Connected } from "@/lib/issueTracker";
+import { useTrackerPlugins } from "@/lib/trackerPlugins";
 
 import type { IssueTracker } from "@/types/events";
 
@@ -11,10 +15,10 @@ import type { IssueTracker } from "@/types/events";
 const OPTIONS = [
   { value: "linear", label: "Linear", content: <LinearIcon className="size-3.5" /> },
   { value: "github", label: "GitHub", content: <GitHubIcon className="size-3.5" /> },
-] as const;
+] satisfies { value: IssueTracker; label: string; content: ReactNode }[];
 
-/// Which tracker the issue surfaces are reading — a two-way switch, and the
-/// only control that moves the pick.
+/// Which tracker the issue surfaces are reading, and the only control that
+/// moves the pick: Linear, GitHub, then each plugin installed (#1885).
 ///
 /// One component for both places it is drawn, the issues page's filter row and
 /// the header of the composer's `#` menu, since flipping either has to move
@@ -22,7 +26,7 @@ const OPTIONS = [
 /// module store directly rather than taking a callback: there is no state
 /// behind it, and every surface reading the pick is already subscribed.
 ///
-/// **The issues page draws it whether or not both are connected**, since it is
+/// **The issues page draws it whether or not each is connected**, since it is
 /// the only place in the app that says a second tracker exists — hiding it put
 /// the pitch for one on a screen you reach by having neither. Pressing the
 /// disconnected half there lands on that tracker's connect pane, which is where
@@ -37,15 +41,24 @@ const OPTIONS = [
 /// pair.
 export default function IssueTrackerChips({
   tracker,
+  only,
   className,
 }: {
   tracker: IssueTracker;
+  /// Offers the connected ones alone, where a press has nowhere to connect.
+  only?: Connected;
   className?: string;
 }) {
+  const plugins = useTrackerPlugins();
+  const options = [
+    ...OPTIONS,
+    ...plugins.map((p) => ({ value: p.id, label: p.name, content: <TrackerIcon tracker={p.id} className="size-3.5" /> })),
+  ].filter((o) => !only || only[o.value]);
+
   return (
     <Segmented
       value={tracker}
-      options={OPTIONS}
+      options={options}
       onPick={setIssueTracker}
       label="Tracker"
       className={className}

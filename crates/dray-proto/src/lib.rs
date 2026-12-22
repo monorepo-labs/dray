@@ -10,6 +10,7 @@
 //! connect. No tokio and no tauri, so the CLI links none of either.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub mod login;
@@ -85,8 +86,10 @@ pub mod login;
 /// success. v49 added `get_secret` and moved every secret request onto it
 /// (#1876): a value now comes out of the vault through the server, never a
 /// file, so an older CLI would tell the agent to `cat` a path that is no
-/// longer there.
-pub const PROTOCOL_VERSION: u32 = 49;
+/// longer there. v50 added `dray issue`'s tracker verbs and `dray plugin
+/// check`, for v30's reason, and `keys` on an issue card, which an older
+/// server ignores and refuses the card as naming no issue.
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -187,6 +190,7 @@ impl Request {
             | Request::RunRoutine(_) => 23,
             Request::DetachSession(_) => 25,
             Request::AttachSession(_) => 26,
+            Request::IssueCard(card) if !card.keys.is_empty() => 50,
             Request::IssueCard(_) => 27,
             Request::RequestSecret(_) | Request::GetSecret(_) => 49,
             Request::SecretPath(_) | Request::ListSecrets => 28,
@@ -202,6 +206,7 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Plugin(PluginRequest::Check { .. }) | Request::Tracker(_) => 50,
             Request::Plugin(_) => 47,
             Request::Sandbox(SandboxCall {
                 verb: SandboxRequest::Connect { provider, .. } | SandboxRequest::Disconnect { provider },
@@ -320,6 +325,8 @@ pub enum Request {
     Sandbox(SandboxCall),
     /// `dray plugin`: installs, lists and removes plugins (#2256).
     Plugin(PluginRequest),
+    /// `dray issue`'s verbs that read or write a tracker.
+    Tracker(TrackerRequest),
     /// `dray terminal`: reads and drives the session's terminal (#1988).
     Terminal(TerminalRequest),
 }
@@ -446,8 +453,8 @@ pub fn plugin_source_is_git(source: &str) -> bool {
 }
 
 /// One `dray plugin` verb (#2256). Answered with [`Response::Plugin`], the
-/// server's own JSON for what it touched. Sandbox providers are the only kind
-/// today; the verbs name no kind so later ones ride the same lines.
+/// server's own JSON for what it touched. The verbs name no kind: a sandbox
+/// provider and an issue tracker ride the same lines.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "snake_case")]
 pub enum PluginRequest {
@@ -461,6 +468,75 @@ pub enum PluginRequest {
     /// A marketplace listing (#2257), read fresh: who made it and where it
     /// comes from, which `add` shows before installing it.
     Listing { name: String },
+    /// Runs a tracker plugin against the protocol's rules. `source` is a
+    /// folder, or an installed one's id. With `fields` or a saved sign-in it
+    /// asks the tracker too, and with `write_to` it makes one issue in that
+    /// project, comments on it and closes it.
+    Check {
+        source: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        fields: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        write_to: Option<String>,
+    },
+}
+
+/// One `dray issue` verb that asks a tracker (#1885), answered with
+/// [`Response::Tracker`]. An issue is named as everywhere in Dray:
+/// `jira:WEB-12`, `DRA-53`, `owner/repo#12`. `tracker` may stay out where one
+/// alone is connected.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum TrackerRequest {
+    /// Every tracker here, connected or not, with what each asks for.
+    Trackers,
+    Connect { id: String, fields: BTreeMap<String, String> },
+    Disconnect { id: String },
+    Projects {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracker: Option<String>,
+    },
+    List(IssueList),
+    View { issue: String },
+    Create(IssueCreate),
+    Comment { issue: String, body: String },
+    /// Moves an issue to `status`, by its name, and sets its priority.
+    Update {
+        issue: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<String>,
+    },
+    /// Moves an issue to its tracker's first finished status.
+    Close { issue: String },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IssueList {
+    pub tracker: Option<String>,
+    pub text: Option<String>,
+    /// `assigned`, `created` or `all`.
+    pub scope: Option<String>,
+    pub closed: bool,
+    /// A project by name, key or id; under GitHub, `owner/repo`.
+    pub project: Option<String>,
+    pub label: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IssueCreate {
+    pub tracker: Option<String>,
+    pub title: String,
+    pub body: Option<String>,
+    pub project: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub priority: Option<String>,
+    pub labels: Vec<String>,
 }
 
 /// What `dray sandbox base set` changes; anything `None` stays.
@@ -798,9 +874,13 @@ pub struct SetNeed {
 pub struct IssueCard {
     /// The chat the card goes in: the calling session.
     pub session_id: String,
-    /// `owner/name`.
+    /// `owner/name`, or a tracker plugin's id beside `keys`.
     pub repo: String,
+    #[serde(default)]
     pub numbers: Vec<u64>,
+    /// A tracker plugin's own keys, `WEB-12`, in place of numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
     /// A short heading over the rows, like "Ready for review".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -1820,6 +1900,8 @@ pub enum Response {
     Sandbox { data: serde_json::Value },
     /// What a `dray plugin` verb touched, as the server's own JSON for it.
     Plugin { data: serde_json::Value },
+    /// What a `dray issue` tracker verb read or wrote, as the server's JSON.
+    Tracker { data: serde_json::Value },
     Error { message: String },
 }
 
@@ -2442,6 +2524,12 @@ mod tests {
         assert_eq!(Envelope::new(boat.clone()).v, 41);
         let plugin = Request::Plugin(PluginRequest::Add { source: "/x".into() });
         assert_eq!(Envelope::new(plugin.clone()).v, 47);
+        let check = Request::Plugin(PluginRequest::Check { source: "/x".into(), fields: Default::default(), write_to: None });
+        assert_eq!(Envelope::new(check.clone()).v, 50);
+        let tracker = Request::Tracker(TrackerRequest::Trackers);
+        assert_eq!(encode_line(&Envelope::new(tracker.clone())).unwrap().trim(), r#"{"v":50,"cmd":"tracker","verb":"trackers"}"#);
+        let keyed = Request::IssueCard(IssueCard { keys: vec!["WEB-12".into()], ..Default::default() });
+        assert_eq!(Envelope::new(keyed.clone()).v, 50);
         // A sign-in ask is still a secret ask, so it rides v49 with the rest.
         let sign_in = Request::RequestSecret(RequestSecret { sign_in: Some(Default::default()), ..Default::default() });
         assert_eq!(Envelope::new(sign_in.clone()).v, 49);
@@ -2465,7 +2553,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &sign_in])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &check, &tracker, &keyed, &sign_in])
             .chain(&vaulted)
             .map(Request::version)
             .max();

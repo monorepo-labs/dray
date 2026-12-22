@@ -41,6 +41,7 @@ import ShortcutKeys from "@/components/ShortcutKeys";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import GitHubIcon from "@/components/GitHubIcon";
 import IssueTrackerChips from "@/components/IssueTrackerChips";
+import TrackerConnect from "@/components/TrackerConnect";
 import { hotkeysSuspended, useHotkey } from "@/hooks/useHotkey";
 import { issueErrorText, useIssues } from "@/hooks/useIssues";
 import { GROUPS, groupIssues, shortIdentifier } from "@/lib/issue";
@@ -49,6 +50,7 @@ import {
   subscribeIssueTracker,
   type Connected,
 } from "@/lib/issueTracker";
+import { hasPriority, isPluginTracker, pluginScopes, useTrackerPlugins } from "@/lib/trackerPlugins";
 import { calendarDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type {
@@ -91,7 +93,7 @@ const INSTALL_COMMAND = "brew install gh";
 /// "Created" narrows a list the reader has already narrowed by hand, to the
 /// handful they happened to open themselves, which is a smaller question than
 /// anybody opens this page to ask.
-const SCOPES: Record<IssueTracker, { value: IssueScope; label: string }[]> = {
+const SCOPES: Record<"linear" | "github", { value: IssueScope; label: string }[]> = {
   linear: [
     { value: "assigned", label: "Assigned to me" },
     { value: "created", label: "Created" },
@@ -100,8 +102,6 @@ const SCOPES: Record<IssueTracker, { value: IssueScope; label: string }[]> = {
     { value: "assigned", label: "Assigned to me" },
     { value: "all", label: "All" },
   ],
-  // Never listed: GitLab issues open from a tag or a card alone.
-  gitlab: [],
 };
 
 /// GitHub's chips with no repository picked, where the list is a search of all
@@ -152,6 +152,7 @@ export default function IssuesView({
   onConnect,
   connecting,
   connectError,
+  onConnectPlugin,
   onRecheckGithub,
   picked,
   onPick,
@@ -168,6 +169,7 @@ export default function IssuesView({
   onConnect: (key: string) => Promise<boolean>;
   connecting: boolean;
   connectError: string | null;
+  onConnectPlugin: (id: string, fields: Record<string, string>) => Promise<string | null>;
   /// Re-asks whether `gh` is there and signed in. The GitHub connect pane's one
   /// control, and the only way off that pane short of relaunching the app.
   onRecheckGithub: () => Promise<void>;
@@ -220,7 +222,14 @@ export default function IssuesView({
   /// GitHub with no repository picked: a search across all of them, so each
   /// row names its own.
   const allRepos = tracker === "github" && !query.teamId;
-  const scopes = allRepos ? ALL_REPOS_SCOPES : SCOPES[tracker];
+  const plugin = isPluginTracker(tracker);
+  // Subscribed, since a plugin added while the page is up changes the chips.
+  useTrackerPlugins();
+  const scopes = plugin
+    ? pluginScopes(tracker)
+    : allRepos
+      ? ALL_REPOS_SCOPES
+      : SCOPES[tracker === "github" ? "github" : "linear"];
 
   // **The row the keys act on: the open one, or the one last opened.** Kept
   // after the pane shuts, so ⌘E and Return have something to reopen, and synced
@@ -306,6 +315,9 @@ export default function IssuesView({
           <IssueTrackerChips tracker={tracker} />
         </div>
 
+        {plugin ? (
+          <TrackerConnect key={tracker} tracker={tracker} onConnect={onConnectPlugin} busy={connecting} />
+        ) : (
         <Connect
           tracker={tracker}
           connected={connected}
@@ -314,6 +326,7 @@ export default function IssuesView({
           busy={connecting}
           error={connectError}
         />
+        )}
       </div>
     );
   }
@@ -335,7 +348,7 @@ export default function IssuesView({
             somebody finds that out. */}
         <IssueTrackerChips tracker={tracker} className="mr-1" />
 
-        {scopes.map((scope) => (
+        {scopes.length > 1 && scopes.map((scope) => (
           // Chips rather than a menu, because these are the two questions worth
           // one press: what is mine to do, and what did I ask for. Everything
           // that narrows *within* an answer is behind the control beside them.
@@ -389,7 +402,6 @@ export default function IssuesView({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {tracker === "github" && (
-            <>
               <RepoMenu
                 repo={query.teamId}
                 repos={filters?.teams ?? []}
@@ -403,6 +415,9 @@ export default function IssuesView({
                 placeholder="All repositories"
                 anyLabel="All repositories"
               />
+          )}
+          {tracker !== "linear" && (
+            <>
               <LabelMenu
                 title="Type"
                 anyText="Any type"
@@ -484,7 +499,9 @@ export default function IssuesView({
                     : query.scope === "created"
                       ? "Nothing you filed is open."
                       : query.scope === "all"
-                        ? "No open issues in this repository."
+                        ? plugin
+                          ? "No open issues."
+                          : "No open issues in this repository."
                         : query.scope === "involved"
                           ? "Nothing open involves you."
                           : "Nothing assigned to you."}
@@ -932,7 +949,7 @@ function FilterMenu({
             <DropdownMenuLabel>Project</DropdownMenuLabel>
             <DropdownMenuCheckboxItem
               checked={!query.projectId}
-              onCheckedChange={() => onChange({ projectId: null })}
+              onCheckedChange={() => onChange({ projectId: null, label: null, issueType: null })}
             >
               All projects
             </DropdownMenuCheckboxItem>
@@ -940,7 +957,7 @@ function FilterMenu({
               <DropdownMenuCheckboxItem
                 key={project.id}
                 checked={query.projectId === project.id}
-                onCheckedChange={(on) => onChange({ projectId: on ? project.id : null })}
+                onCheckedChange={(on) => onChange({ projectId: on ? project.id : null, label: null, issueType: null })}
               >
                 {project.name}
               </DropdownMenuCheckboxItem>
@@ -999,7 +1016,7 @@ function IssueRow({
       // the pane, which is what this row is for — Linear is the shortcut.
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey) {
-          void openUrl(issue.url);
+          if (issue.url) void openUrl(issue.url);
           return;
         }
         onPick(issue);
@@ -1031,7 +1048,7 @@ function IssueRow({
           are unprioritized, where the truth is that the tracker has no such
           question — and not a menu, which could only refuse every pick. The
           rows are all the same width without it, so nothing goes ragged. */}
-      {issue.tracker === "linear" && <PriorityMenu issue={issue} priority={issue.priority} />}
+      {hasPriority(issue.tracker) && <PriorityMenu issue={issue} priority={issue.priority} />}
 
       {/* The number alone under GitHub, the slug saying itself over and over
           otherwise — the repository goes by the title when the list spans

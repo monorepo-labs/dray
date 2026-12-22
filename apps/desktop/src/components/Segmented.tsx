@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
-/// A two-way pick drawn as a track with a thumb that slides between its halves.
+/// A pick drawn as a track with a thumb that slides between its segments.
 ///
 /// The app's own segmented control, the shape [IconToggle] and the composer's
 /// agent picker use: `--surface-well` cuts a scrim into the row in both modes, so
@@ -16,14 +16,9 @@ import { cn } from "@/lib/utils";
 /// is one control with a position rather than two lamps. It has to be *one*
 /// node to do that, so it sits under the buttons rather than inside either.
 ///
-/// **Exactly two options, deliberately.** Every caller is two-valued, and it
-/// is two that makes the geometry a constant — half the track, one width of
-/// travel — where an `n` would put a computed width and a computed transform on
-/// every render for a case nothing here has.
-///
-/// **A two-column grid, and `inline-` so it is only as wide as it needs to be.**
-/// Both halves have to be equal for the thumb's one width of travel to land,
-/// and `grid-cols-2` is what says that in one word — a flex row of `flex-1`
+/// **An equal column each, and `inline-` so it is only as wide as it needs to
+/// be.** The columns have to be equal for the thumb's own width of travel to
+/// land, and the grid is what says that in one word — a flex row of `flex-1`
 /// segments splits whatever width it is *given*, which in the `#` menu's header
 /// was the whole menu, and shrink-wrapping that row would have divided the sum
 /// of two unequal labels in half and squeezed the longer one. The columns are
@@ -38,34 +33,39 @@ export default function Segmented<T extends string>({
   className,
 }: {
   value: T;
-  options: readonly [Option<T>, Option<T>];
+  options: readonly Option<T>[];
   onPick: (value: T) => void;
   /// Names the group for a screen reader. The segments are often glyphs, so
   /// there is nothing on screen that does it.
   label: string;
   className?: string;
 }) {
+  const at = options.findIndex((o) => o.value === value);
   return (
     <div
       className={cn(
-        "relative inline-grid shrink-0 grid-cols-2 rounded-full bg-surface-well p-0.5",
+        "relative inline-grid shrink-0 auto-cols-fr grid-flow-col rounded-full bg-surface-well p-0.5",
         className,
       )}
       role="group"
       aria-label={label}
     >
       {/* No gap between the segments, which is what lets this be exact: each is
-          half of what the padding leaves, so travelling its own width lands the
-          thumb on the other one. A gap would put a third number in that sum for
+          an equal share of what the padding leaves, so travelling its own width
+          lands the thumb on the next one. A gap would put a third number in that sum for
           nothing anybody can see behind an opaque thumb. */}
       <span
         aria-hidden
         className={cn(
-          "absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-full",
+          "absolute inset-y-0.5 left-0.5 rounded-full",
           "bg-surface-thumb shadow-(--shadow-button)",
           "transition-transform duration-200 ease-out motion-reduce:transition-none",
-          value === options[1].value && "translate-x-full",
+          at < 0 && "hidden",
         )}
+        style={{
+          width: `calc((100% - 4px) / ${options.length})`,
+          transform: `translateX(${Math.max(at, 0) * 100}%)`,
+        }}
       />
 
       {options.map((option) => (

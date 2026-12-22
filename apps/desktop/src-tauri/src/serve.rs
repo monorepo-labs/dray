@@ -2943,6 +2943,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         github_repo(cwd: String) => ok(issues::github_repo(cwd).await);
         connect_linear(key: String) => issues::connect_linear(key).await;
         disconnect_linear() => issues::disconnect_linear().await;
+        connect_tracker(id: String, fields: issues::plugin::Auth) => issues::connect_tracker(id, fields).await;
+        disconnect_tracker(id: String) => issues::disconnect_tracker(id).await;
         list_issues(query: IssueQuery, limit: usize) => issues::list_issues(query, limit).await;
         get_issue(identifier: String, id: Option<String>) => issues::get_issue(identifier, id).await;
         update_issue(identifier: String, id: String, state_id: Option<String>, priority: Option<IssuePriority>) =>

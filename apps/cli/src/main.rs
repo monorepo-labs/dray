@@ -13,6 +13,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 mod bot;
 mod draft;
 mod github;
+mod issue;
 mod machine;
 mod library;
 mod memory;
@@ -201,8 +202,7 @@ enum SessionCommand {
     /// Post a card in this session's chat for a task's open pull request, so
     /// the user can merge it from the chat.
     MergeCard(SessionArg),
-    /// Post a card in this session's chat showing GitHub issues, one or
-    /// several. The user opens each in Dray, or presses Work on it, which
+    /// Post a card in this session's chat showing issues, one or several. The user opens each in Dray, or presses Work on it, which
     /// tells you to start on that issue.
     IssueCard(IssueCardArgs),
     /// Say in one line what a stalled task needs from the user, for the "Waiting
@@ -236,15 +236,23 @@ struct ReactArgs {
 
 #[derive(Args)]
 struct IssueCardArgs {
-    /// The repository, as owner/name, or a GitLab project as group/subgroup/project.
+    /// The repository, as owner/name, a GitLab project as
+    /// group/subgroup/project, or a tracker plugin's id, like jira.
     repo: String,
-    /// Issue numbers, in the order to list them: 12 15 #18.
-    #[arg(required = true, value_parser = issue_number)]
-    numbers: Vec<u64>,
+    /// Issue numbers, in the order to list them: 12 15 #18. A tracker
+    /// plugin's own keys instead: WEB-12 WEB-15.
+    #[arg(required = true)]
+    issues: Vec<String>,
 }
 
-fn issue_number(said: &str) -> Result<u64, String> {
-    said.trim_start_matches('#').parse().map_err(|_| format!("\"{said}\" is not an issue number"))
+/// A card's issues as numbers of a repository, or as a plugin tracker's keys.
+/// Only a repository's name holds a `/`.
+fn card_issues(repo: &str, issues: Vec<String>) -> Result<(Vec<u64>, Vec<String>), String> {
+    if !repo.contains('/') {
+        return Ok((vec![], issues));
+    }
+    let number = |said: &String| said.trim_start_matches('#').parse().map_err(|_| format!("\"{said}\" is not an issue number"));
+    Ok((issues.iter().map(number).collect::<Result<_, String>>()?, vec![]))
 }
 
 #[derive(Args)]
@@ -426,11 +434,14 @@ enum IssueCommand {
     Link(IssueLinkArgs),
     /// Remove issues from a session. The issues themselves are untouched.
     Unlink(IssueLinkArgs),
+    #[command(flatten)]
+    Tracker(issue::TrackerCommand),
 }
 
 #[derive(Args)]
 struct IssueLinkArgs {
-    /// Issue identifiers, like DRA-53, owner/repo#12 or group/subgroup/project#12.
+    /// Issue identifiers, like DRA-53, owner/repo#12, group/subgroup/project#12
+    /// or jira:WEB-12.
     #[arg(required = true, value_name = "ISSUE")]
     session_and_issues: Vec<String>,
 
@@ -637,6 +648,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Session(command) => session(command),
         Command::Issue(IssueCommand::Link(args)) => link_issues(args, false),
         Command::Issue(IssueCommand::Unlink(args)) => link_issues(args, true),
+        Command::Issue(IssueCommand::Tracker(command)) => issue::run(command),
         Command::Draft(command) => draft::run(command),
         Command::Bot(command) => bot::run(command),
         Command::Secret(command) => secret::run(command),
@@ -984,7 +996,8 @@ fn merge_card(args: SessionArg) -> Result<(), String> {
 
 fn issue_card(args: IssueCardArgs) -> Result<(), String> {
     let session_id = parent_session_id().ok_or("run this from inside a Dray session: the card goes in its chat.")?;
-    let request = Request::IssueCard(IssueCard { session_id, repo: args.repo, numbers: args.numbers, title: None });
+    let (numbers, keys) = card_issues(&args.repo, args.issues)?;
+    let request = Request::IssueCard(IssueCard { session_id, repo: args.repo, numbers, keys, title: None });
     match send(request)? {
         Response::IssueCard { issues } => {
             eprintln!("Posted an issue card:");

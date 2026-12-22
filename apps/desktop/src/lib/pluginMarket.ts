@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { refreshSandboxes } from "@/lib/byoBoat";
+import { trackersMoved } from "@/lib/trackerPlugins";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type { PluginListing, SandboxPlugin } from "@/types/events";
 
@@ -70,12 +71,14 @@ export function usePluginIcon(id: string): string | null {
 /// refuses if the listing moved since.
 export async function installListing(l: PluginListing, server: ServerId): Promise<SandboxPlugin> {
   const added = await invoke<SandboxPlugin>("plugin_add", { source: `${l.name}@${l.commit}` }, server);
+  trackersMoved.emit();
   await refreshSandboxes();
   return added;
 }
 
 export async function removePlugin(id: string, server: ServerId): Promise<void> {
   await invoke("plugin_remove", { id }, server);
+  trackersMoved.emit();
   await refreshSandboxes();
 }
 

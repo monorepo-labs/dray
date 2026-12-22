@@ -5,13 +5,13 @@ sidebar:
   order: 2
 ---
 
-Dray reads issues from Linear and GitHub. You browse them on the Issues page, tag them into a prompt with `#`, and see the ones a session is working on in its right panel. Dray changes two things on an issue — its status and its priority — and nothing else.
+Dray reads issues from Linear, GitHub and any tracker you add as a [plugin](/plugins/issue-trackers), such as Jira or Trello. You browse them on the Issues page, tag them into a prompt with `#`, and see the ones a session is working on in its right panel. Dray changes two things on an issue — its status and its priority — and nothing else.
 
 ## Connect a tracker
 
 Connecting happens on the Issues page, not in Settings. Click **Issues** in the sidebar, under **New task**, or press `⌘I`.
 
-At the top left of the page are two marks, Linear and GitHub. Click the one you want. If it is not connected yet, the page shows how to connect it.
+At the top left of the page are the trackers' marks: Linear, GitHub and any plugin you have added. Click the one you want. If it is not connected yet, the page shows how to connect it.
 
 ### Linear
 
@@ -37,6 +37,16 @@ Dray reads GitHub issues through the `gh` CLI and stores no GitHub credential of
 3. Back on the Issues page, press **Check again**.
 
 If `gh` is still missing or signed out, the page stays as it is. Sign out with `gh auth logout` in your own terminal.
+
+### A tracker plugin
+
+1. Add the plugin: from Settings → Integrations, or with `dray plugin add`.
+2. On the Issues page, pick its mark. The page asks for what the tracker needs, one field each, with a **Get it** link to the page each value is found on.
+3. Press **Connect**. Dray checks the sign-in with the tracker before saving it, and says which value is wrong if it is refused.
+
+The sign-in is saved in `~/.dray/credentials.json` like Linear's key. To remove it, press **Disconnect** in Settings → Integrations.
+
+A plugin's list works as Linear's does: grouped by state, with its projects, types and labels in the filters menu. Priority shows where the tracker has one.
 
 ## The Issues page
 
@@ -131,7 +141,7 @@ A GitHub issue is always named `owner/repo#123`; a bare `#123` is refused, becau
 ## Limits
 
 - Dray changes status and priority only. Comments, assignees, labels and titles are edited in the tracker.
-- The `dray` CLI never changes an issue. It only records links.
+- The [`dray issue` commands](/cli/issues) can also make, comment on and close issues in a tracker plugin.
 - The connection is workspace-wide. There is no mapping from a project to a Linear team.
 - GitHub Projects are not read, and GitHub has no priority.
 - GitHub Enterprise hosts are not supported.

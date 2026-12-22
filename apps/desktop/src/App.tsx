@@ -223,7 +223,8 @@ import { useRecorder } from "@/hooks/useTranscription";
 import { localTurnRunning, useUpdater } from "@/hooks/useUpdater";
 import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
-import { sameIssueRef, setIssueOpener } from "@/lib/issue";
+import { sameIssueRef, setIssueOpener, trackerOf } from "@/lib/issue";
+import { isPluginTracker, trackerPlugin } from "@/lib/trackerPlugins";
 import { setCardIssueOpener } from "@/lib/issueCard";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
@@ -882,10 +883,10 @@ function App() {
   // hook per surface is a second answer to "are we connected" free to disagree
   // with the first.
   const integrations = useIntegrations(true);
-  // Either one is enough to draw the page and open the picker: the two are
+  // Any one is enough to draw the page and open the picker: they are
   // alternatives rather than halves of one connection, and a reader with only
   // `gh` signed in has issues to read.
-  const issuesConnected = integrations.connected.linear || integrations.connected.github;
+  const issuesConnected = Object.values(integrations.connected).some(Boolean);
 
   // Not persisted: settings are opened to change something and closed again, so
   // reopening the app into them would be the app remembering the wrong half of
@@ -3031,6 +3032,8 @@ function App() {
         setIssueRepo(repo);
         setIssueTracker("github");
       }
+      const tracker = trackerOf(issue.identifier);
+      if (isPluginTracker(tracker) && trackerPlugin(tracker)) setIssueTracker(tracker);
       setPickedIssue(issue);
       setPage("issues");
     });
@@ -5353,6 +5356,7 @@ function App() {
           onConnect={integrations.connect}
           connecting={integrations.busy}
           connectError={integrations.error}
+          onConnectPlugin={integrations.connectPlugin}
           onRecheckGithub={integrations.recheckGithub}
         />
         </MountOnce>
@@ -5644,6 +5648,11 @@ function App() {
       cwd={composerCwd && serverOfPath(composerCwd) === LOCAL ? composerCwd : ""}
       onOpenChat={(chat) => goToSession(() => void handleSelectSessionIndexItem(chat.sessionId, chat))}
       onFixBaseApp={startBaseFix}
+      onConnectTracker={(id) => {
+        setIssueTracker(id);
+        closeSettings();
+        setPage("issues");
+      }}
     />
     <SettingsReady onReady={setSettingsReady} />
     </MountOnce>

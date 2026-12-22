@@ -14,7 +14,7 @@ import {
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import AppIcon from "@/components/AppIcon";
-import LinearIcon from "@/components/LinearIcon";
+import TrackerIcon from "@/components/TrackerIcon";
 import rauchgAvatar from "@/assets/avatars/rauchg.jpg";
 import type { PanelSide } from "@/components/RightPanel";
 import ShortcutKeys from "@/components/ShortcutKeys";
@@ -120,6 +120,8 @@ import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptS
 import { startSurveys } from "@/lib/surveys";
 import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
+import { trackerName } from "@/lib/trackerPlugins";
+import { PluginMarket } from "@/components/settings/PluginMarket";
 import BotFace from "./BotFace";
 import { cn } from "@/lib/utils";
 import type {
@@ -127,6 +129,7 @@ import type {
   ExternalApp,
   Project,
   SessionIndexItem,
+  TrackerAccount,
   UpdateChannel,
   UpdateStatus,
 } from "@/types/events";
@@ -187,6 +190,7 @@ export default function SettingsPage({
   updateChannel,
   onUpdateChannelChange,
   cwd,
+  onConnectTracker,
   onOpenChat,
   onFixBaseApp,
 }: {
@@ -236,6 +240,8 @@ export default function SettingsPage({
   /// login terminal opens here, since a CLI resolves its own config against the
   /// directory it is started in.
   cwd: string;
+  /// Leaves Settings for the issues page, on a tracker waiting to be signed in.
+  onConnectTracker: (id: string) => void;
   /// Leaves Settings for a session: Cloud's setup opens the bot it made.
   onOpenChat: (chat: SessionIndexItem) => void;
   /// Fix on a base's failed app: starts the task that mends the base, and opens it.
@@ -304,6 +310,7 @@ export default function SettingsPage({
           <TranscriptionSettings t={transcription} />
         ),
         integrations: (
+          <>
           <Section>
             <OpenFilesRow />
             <BrowserRow />
@@ -311,8 +318,10 @@ export default function SettingsPage({
                 carries no heading of its own — a heading left standing over
                 nothing names a group the reader cannot reach. Connecting
                 happens on the issues page. */}
-            <IssueTrackerRow {...integrations} />
+            <IssueTrackerRows {...integrations} />
           </Section>
+          <PluginMarket kind="issues" onConnect={onConnectTracker} />
+          </>
         ),
         about: (
           <>
@@ -1065,7 +1074,7 @@ function BrowserRow() {
   );
 }
 
-/// The connected issue tracker — and **only** when there is one.
+/// The connected issue trackers — and **only** those with a sign-in Dray holds.
 ///
 /// Connecting happens on the issues page, not here. That page is the surface
 /// with nothing to show without a key, so it is where the field that fixes it
@@ -1073,12 +1082,49 @@ function BrowserRow() {
 /// and a settings row offering to connect something the reader has never seen
 /// is a row they cannot judge. What is left here is what settings are actually
 /// for: seeing what is connected, and taking it back.
-function IssueTrackerRow({
+function IssueTrackerRows({
   integrations,
   busy,
   error,
   disconnect,
+  disconnectPlugin,
 }: ReturnType<typeof useIntegrations>) {
+  const linear = integrations?.linear ?? null;
+  return (
+    <>
+      {linear && (
+        <IssueTrackerRow account={linear} busy={busy} error={error} forgets="the key" onDisconnect={disconnect} />
+      )}
+      {(integrations?.plugins ?? []).map(
+        (p) =>
+          p.account && (
+            <IssueTrackerRow
+              key={p.id}
+              account={p.account}
+              busy={busy}
+              forgets="this sign-in"
+              onDisconnect={() => disconnectPlugin(p.id)}
+            />
+          ),
+      )}
+    </>
+  );
+}
+
+function IssueTrackerRow({
+  account,
+  busy,
+  error,
+  forgets,
+  onDisconnect,
+}: {
+  account: TrackerAccount;
+  busy: boolean;
+  error?: string | null;
+  forgets: string;
+  /// Answers why it failed, where the caller holds no error of its own.
+  onDisconnect: () => Promise<string | null | void>;
+}) {
   const id = useId();
   /// The button arms a confirm that replaces it — the same shape the sidebar's
   /// delete and the PR panel's merge use. Asked for because the key is not
@@ -1086,47 +1132,43 @@ function IssueTrackerRow({
   /// settings page and minting a new one, which is a long way to be sent by a
   /// button pressed on the way to somewhere else.
   const [confirming, setConfirming] = useState(false);
-
-  const account = integrations?.linear ?? null;
-
-  // Nothing connected is nothing to say. The reader is not missing a control:
-  // the Issues page in the sidebar is where this starts.
-  if (!account) return null;
+  const [failed, setFailed] = useState<string | null>(null);
+  const wrong = error ?? failed;
 
   return (
-    <>
-        <SettingRow
-          id={id}
-          // The tracker's own mark on the tile, and its name as the label.
-          icon={<LinearIcon />}
-          label="Linear"
-          description={
-            error ? (
-              <span className="text-destructive">{error}</span>
-            ) : confirming ? (
-              "Dray will forget the key. Sessions keep the issues they are tagged with."
-            ) : (
-              `${account.orgName}, as ${account.userName}`
-            )
-          }
-        >
-          {confirming ? (
-            <CancelOrConfirm
-              verb="Disconnect"
-              busy={busy}
-              onCancel={() => setConfirming(false)}
-              onConfirm={async () => {
-                await disconnect();
-                setConfirming(false);
-              }}
-            />
-          ) : (
-            <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
-              Disconnect
-            </Button>
-          )}
-        </SettingRow>
-    </>
+    <SettingRow
+      id={id}
+      // The tracker's own mark on the tile, and its name as the label.
+      icon={<TrackerIcon tracker={account.tracker} />}
+      label={trackerName(account.tracker)}
+      description={
+        wrong ? (
+          <span className="text-destructive">{wrong}</span>
+        ) : confirming ? (
+          `Dray will forget ${forgets}. Sessions keep the issues they are tagged with.`
+        ) : account.userName ? (
+          `${account.orgName}, as ${account.userName}`
+        ) : (
+          account.orgName
+        )
+      }
+    >
+      {confirming ? (
+        <CancelOrConfirm
+          verb="Disconnect"
+          busy={busy}
+          onCancel={() => setConfirming(false)}
+          onConfirm={async () => {
+            setFailed((await onDisconnect()) ?? null);
+            setConfirming(false);
+          }}
+        />
+      ) : (
+        <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
+          Disconnect
+        </Button>
+      )}
+    </SettingRow>
   );
 }
 

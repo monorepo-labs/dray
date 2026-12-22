@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.Integrations
+import com.yogesh.dray.model.IssueFilters
 import com.yogesh.dray.model.Issue
 import com.yogesh.dray.model.TrackerLabel
 import com.yogesh.dray.model.issueGroups
@@ -93,13 +94,15 @@ private class IssuesPrefs(context: Context) {
     var tracker by mutableStateOf(prefs.getString("issues.tracker", "linear")!!)
     var repo by mutableStateOf(prefs.getString("issues.repo", "").orEmpty())
     var linearScope by mutableStateOf(prefs.getString("issues.linearScope", "assigned")!!)
+    /** A plugin's, whichever is up; one it does not offer falls to its default. */
+    var pluginScope by mutableStateOf(prefs.getString("issues.pluginScope", "assigned")!!)
     var githubScope by mutableStateOf(prefs.getString("issues.githubScope", "assigned")!!)
     /** GitHub's pick with no repository: one search across every repo, so its own pair and default. */
     var allScope by mutableStateOf(prefs.getString("issues.githubAllScope", "involved")!!)
 
     fun save() = prefs.edit().putString("issues.tracker", tracker).putString("issues.repo", repo)
         .putString("issues.linearScope", linearScope).putString("issues.githubScope", githubScope)
-        .putString("issues.githubAllScope", allScope).apply()
+        .putString("issues.githubAllScope", allScope).putString("issues.pluginScope", pluginScope).apply()
 }
 
 /**
@@ -135,19 +138,25 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
     val legacy = server != null && model.legacy[server] == true
     val needsRepo = legacy && github && picks.repo.isEmpty()
     val allRepos = github && picks.repo.isEmpty() && !legacy
+    val integrations = server?.let { model.integrations[it] }
+    // Null while the server's trackers are still being read, or where it no longer has this one.
+    val plugin = integrations?.plugin(picks.tracker)
+    val isPlugin = !github && picks.tracker != "linear"
     val scopePick = when {
+        isPlugin -> plugin?.scopes.orEmpty().let { s -> picks.pluginScope.takeIf { it in s } ?: s.firstOrNull() ?: "assigned" }
         !github -> picks.linearScope
         allRepos -> picks.allScope
         else -> picks.githubScope.takeIf { it != "involved" } ?: "assigned"
     }
-    val integrations = server?.let { model.integrations[it] }
-    val connected = integrations?.let { if (github) it.github != null else it.linear != null }
+    val connected = integrations?.connected(picks.tracker)
     val q = server?.let { IssueQuery(it, picks.tracker, scopePick, github && closed, picks.repo, team, project, label, issueType, text.trim()) }
     val filters = server?.let { model.filters[model.filtersKey(it, picks.tracker, picks.repo)] }
     val list = q?.let { model.lists[it.key] ?: if (it.text.isNotEmpty()) model.lists[it.unsearched.key]?.filter { i -> i.matches(it.text) } else null }
     val error = q?.let { model.errors[it.key] }
 
     LaunchedEffect(live) { live?.let { model.readIntegrations(it) } }
+    // A plugin removed or signed out on the desktop: its pick has nothing to draw.
+    LaunchedEffect(isPlugin, connected) { if (isPlugin && connected == false) { picks.tracker = "linear"; picks.save() } }
     LaunchedEffect(live, picks.tracker, picks.repo, connected) {
         if (live != null && connected == true) model.readFilters(live, picks.tracker, picks.repo)
     }
@@ -166,7 +175,11 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
             if (connected == true) SearchButton(searching) { searching = true }
             // Always there once a server is: the tracker switch lives behind it.
             if (server != null) {
-                val any = if (github) picks.repo.isNotEmpty() && (label != null || issueType != null) else team != null || project != null
+                val any = when {
+                    github -> picks.repo.isNotEmpty() && (label != null || issueType != null)
+                    isPlugin -> project != null || label != null || issueType != null
+                    else -> team != null || project != null
+                }
                 IconButton({ filtering = true }) {
                     Icon(if (any) Icons.Filled.FilterList else Icons.Outlined.FilterList, "Filters", tint = if (any) Dray.text else Dray.secondary)
                 }
@@ -191,10 +204,10 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                 when {
                     server == null && store.live.isEmpty() -> item("no-server") { Note("Connect a server to read its issue trackers.") }
                     server == null -> item("waiting") { Reading("Waiting for a server…") }
-                    connected == false -> item("connect") {
+                    connected == false && !isPlugin -> item("connect") {
                         ConnectTracker(picks.tracker, server!!) { model.connected(server, it) }
                     }
-                    connected == null -> item("no-integrations") {
+                    connected != true -> item("no-integrations") {
                         if (model.integrationsFailed[server!!] == true) Note("Could not read which trackers ${store.name(server)} is connected to. Pull down to try again.")
                         else Reading()
                     }
@@ -204,6 +217,7 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                                 val options = when {
                                     allRepos -> listOf("involved" to "Involves me", "assigned" to "Assigned to me")
                                     github -> listOf("assigned" to "Assigned to me", "all" to "All")
+                                    isPlugin -> plugin?.scopes.orEmpty().map { it to Integrations.scopeTitle(it) }
                                     else -> listOf("assigned" to "Assigned to me", "created" to "Created")
                                 }
                                 ChipRow {
@@ -213,6 +227,7 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                                             when {
                                                 allRepos -> picks.allScope = value
                                                 github -> picks.githubScope = value
+                                                isPlugin -> picks.pluginScope = value
                                                 else -> picks.linearScope = value
                                             }
                                             picks.save()
@@ -226,7 +241,7 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                                 }
                             }
                         }
-                        content(github, needsRepo, allRepos, filters, q!!, list, error, text, closed, scopePick, settledOpen,
+                        content(plugin?.name, github, needsRepo, allRepos, filters, q!!, list, error, text, closed, scopePick, settledOpen,
                             pickRepo = { picks.repo = it; picks.githubScope = "assigned"; picks.save() },
                             toggleSettled = {
                                 settledOpen = !settledOpen
@@ -244,8 +259,12 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
         ModalBottomSheet({ filtering = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Dray.card) {
             PickSheet("Filters", done = { filtering = false }) {
                 PickCard {
-                    val trackers = listOf("github" to "GitHub", "linear" to "Linear")
-                    PickMenu("Tracker", trackers.first { it.first == picks.tracker }.second, trackers, picks.tracker, pick = { picks.tracker = it; picks.save() })
+                    val trackers = (integrations ?: Integrations()).trackers
+                    PickMenu("Tracker", trackers.firstOrNull { it.first == picks.tracker }?.second ?: picks.tracker, trackers, picks.tracker, pick = {
+                        // One tracker's ids and names mean nothing on another.
+                        if (it != picks.tracker) { team = null; project = null; label = null; issueType = null }
+                        picks.tracker = it; picks.save()
+                    })
                     if (connected == true && filters != null) {
                         PickDivider()
                         if (github) {
@@ -259,21 +278,16 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                                     picks.save(); label = null; issueType = null
                                 })
                             }
-                            if (filters.issueTypes.isNotEmpty()) {
-                                PickDivider()
-                                PickMenu("Type", issueType ?: "Any type", listOf<Pair<String?, String>>(null to "Any type") + filters.issueTypes.map { it.name to it.name }, issueType, pick = { issueType = it })
-                            }
-                            if (filters.labels.isNotEmpty()) {
-                                PickDivider()
-                                PickMenu("Label", label ?: "Any label", listOf<Pair<String?, String>>(null to "Any label") + filters.labels.map { it.name to it.name }, label, pick = { label = it })
-                            }
+                            TypeAndLabel(filters, issueType, label, { issueType = it }, { label = it })
+                        } else if (isPlugin) {
+                            if (filters.projects.isNotEmpty()) ProjectMenu(filters, project) { project = it }
+                            TypeAndLabel(filters, issueType, label, { issueType = it }, { label = it })
                         } else {
                             PickMenu("Team", filters.teams.firstOrNull { it.id == team }?.name ?: "All teams",
                                 listOf<Pair<String?, String>>(null to "All teams") + filters.teams.map { it.id to it.name }, team, pick = { team = it })
                             if (filters.projects.isNotEmpty()) {
                                 PickDivider()
-                                PickMenu("Project", filters.projects.firstOrNull { it.id == project }?.name ?: "All projects",
-                                    listOf<Pair<String?, String>>(null to "All projects") + filters.projects.map { it.id to it.name }, project, pick = { project = it })
+                                ProjectMenu(filters, project) { project = it }
                             }
                         }
                     }
@@ -283,13 +297,30 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
     }
 }
 
+@Composable
+private fun ProjectMenu(filters: IssueFilters, project: String?, pick: (String?) -> Unit) =
+    PickMenu("Project", filters.projects.firstOrNull { it.id == project }?.name ?: "All projects",
+        listOf<Pair<String?, String>>(null to "All projects") + filters.projects.map { it.id to it.name }, project, pick = pick)
+
+@Composable
+private fun TypeAndLabel(filters: IssueFilters, type: String?, label: String?, pickType: (String?) -> Unit, pickLabel: (String?) -> Unit) {
+    if (filters.issueTypes.isNotEmpty()) {
+        PickDivider()
+        PickMenu("Type", type ?: "Any type", listOf<Pair<String?, String>>(null to "Any type") + filters.issueTypes.map { it.name to it.name }, type, pick = pickType)
+    }
+    if (filters.labels.isNotEmpty()) {
+        PickDivider()
+        PickMenu("Label", label ?: "Any label", listOf<Pair<String?, String>>(null to "Any label") + filters.labels.map { it.name to it.name }, label, pick = pickLabel)
+    }
+}
+
 private fun LazyListScope.content(
-    github: Boolean, needsRepo: Boolean, allRepos: Boolean, filters: com.yogesh.dray.model.IssueFilters?, q: IssueQuery, list: List<Issue>?,
+    plugin: String?, github: Boolean, needsRepo: Boolean, allRepos: Boolean, filters: IssueFilters?, q: IssueQuery, list: List<Issue>?,
     error: com.yogesh.dray.model.IssueUnavailable?, text: String, closed: Boolean, scope: String, settledOpen: Boolean,
     pickRepo: (String) -> Unit, toggleSettled: () -> Unit, settled: List<Issue>?, open: (Issue) -> Unit,
 ) {
     error?.let { e ->
-        item("error") { Text(inlineMarkdown(e.sentence(q.tracker)), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
+        item("error") { Text(inlineMarkdown(e.sentence(q.tracker, plugin)), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
     }
     if (needsRepo) {
         // An older server reads nothing until a repository is picked: the repositories are the empty state.
@@ -320,7 +351,7 @@ private fun LazyListScope.content(
                 closed -> if (scope == "all") "No closed issues in this repository." else "Nothing closed is assigned to you."
                 scope == "involved" -> "Nothing open involves you."
                 scope == "created" -> "Nothing you filed is open."
-                scope == "all" -> "No open issues in this repository."
+                scope == "all" -> if (github) "No open issues in this repository." else "No open issues."
                 else -> "Nothing assigned to you."
             })
         }
@@ -328,7 +359,7 @@ private fun LazyListScope.content(
         github -> for (i in list) item("i-${i.id}") { IssueRowView(i, scopeAll, showRepo = allRepos) { open(i) } }
         else -> grouped("open", list, scopeAll, open)
     }
-    // Done and Cancelled are Linear's, start closed, and are read only once opened.
+    // Done and Cancelled start closed, and are read only once opened.
     if (!github && list != null) {
         item("settled-toggle") {
             Row(
@@ -378,7 +409,7 @@ private fun IssueRowView(issue: Issue, showAssignee: Boolean, showRepo: Boolean 
                 val foot = Dray.Font.footnote.copy(color = Dray.tertiary)
                 Text(issue.short, style = foot, maxLines = 1)
                 if (showRepo) issue.team?.let { Text(it.substringAfterLast('/'), style = foot, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                if (issue.tracker == "linear" && issue.priority != "none") PriorityGlyph(issue.priority)
+                if (issue.priority != "none") PriorityGlyph(issue.priority)
                 issue.issueType?.let { LabelDot(it) }
                 for (l in issue.labels.take(2)) LabelDot(l)
                 if (issue.pullRequests.isNotEmpty()) Text(issue.pullRequests.joinToString(" ") { "#$it" }.let { "PR $it" }, style = foot, maxLines = 1)

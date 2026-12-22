@@ -464,7 +464,10 @@ pub async fn plugin_add(source: String) -> Result<plugin::SandboxPlugin, String>
 pub async fn plugin_remove(id: String) -> Result<(), String> {
     plugin::ensure_loaded().await;
     let id = id.trim().to_ascii_lowercase();
-    let connected = conns().await.iter().any(|c| c.account.provider.id() == id);
+    let connected = match plugin::find_tracker(&id) {
+        Some(_) => crate::issues::plugin::auth(&id).await.is_some(),
+        None => conns().await.iter().any(|c| c.account.provider.id() == id),
+    };
     plugin::remove(&id, connected).await
 }
 

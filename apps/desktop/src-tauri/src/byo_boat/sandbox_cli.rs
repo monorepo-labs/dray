@@ -12,17 +12,20 @@ use super::sandbox::{Account, Provider};
 use super::{BaseApp, BaseSetup, BoatAccount, BoatBase, EnvSave, SetupSave};
 use crate::cloud_setup::DetectedSetup;
 
-/// Answers one `dray plugin` verb. Every plugin is a sandbox provider today.
+/// Answers one `dray plugin` verb. A tracker's check is [`crate::issues::plugin::check`]'s.
 pub async fn answer_plugin(request: PluginRequest) -> Response {
     super::plugin::ensure_loaded().await;
     let done = match request {
         PluginRequest::Add { source } => super::plugin::add(&source).await.map(|p| data(&p)),
-        PluginRequest::List => Ok(data(&super::sandbox_plugins().await)),
+        PluginRequest::List => Ok(data(&super::plugin::every().into_iter().map(super::plugin::SandboxPlugin::from).collect::<Vec<_>>())),
         PluginRequest::Remove { id } => {
             let id = id.trim().to_ascii_lowercase();
             super::plugin_remove(id.clone()).await.map(|()| json!({ "id": id }))
         }
         PluginRequest::Listing { name } => super::market::listing(&name).await.map(|l| data(&l)),
+        PluginRequest::Check { source, fields, write_to } => {
+            crate::issues::plugin::check::check(&source, fields, write_to.as_deref()).await.map(|r| data(&r))
+        }
     };
     match done {
         Ok(data) => Response::Plugin { data },

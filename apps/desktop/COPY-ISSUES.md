@@ -676,3 +676,44 @@ Nothing. There is no row, no key and no Disconnect: the credential is `gh`'s
 own, so Dray has nothing to forget and nothing it could take back. Signing out
 is `gh auth logout` in the reader's own terminal, and the Accounts tab beside
 this already says who `gh` is signed in as.
+
+---
+
+## A tracker plugin
+
+Every name, field, sentence of help and refusal below in `<angle brackets>` is the
+plugin's own. The rest is Dray's.
+
+**The issues page, before anyone has signed in**
+
+> Connect <Jira>
+> <Site address> · Get it
+> <API token> · Fill in <Site address> first
+> <Field> (optional)
+> Connect / Connecting…
+
+A refusal is the plugin's own sentence, since it alone knows which value is the
+wrong one.
+
+**The issues page, connected**
+
+> No open issues.
+> <Jira> no longer accepts the saved sign-in. Disconnect it in Settings, then connect it again.
+> <Jira> isn't connected.
+> <Jira> took longer than 20 seconds to answer.
+> <Jira> is limiting requests. Try again in <30>s.
+> The <Jira> plugin answered nothing Dray reads: <its last words>
+> The <Jira> plugin answered issues Dray can't read: <what is wrong>. `dray plugin check` says more.
+> The <Jira> plugin didn't start: <why>
+
+**Settings › Integrations**
+
+> <Jira>
+> <Acme>, as <Ada>
+> Disconnect
+> Dray will forget this sign-in. Sessions keep the issues they are tagged with.
+
+**A phone, where nothing can be connected**
+
+> <Jira> refused the saved sign-in. Connect it again on the desktop app.
+> <Jira> is not connected.

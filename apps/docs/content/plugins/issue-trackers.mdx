@@ -1,0 +1,273 @@
+---
+title: Issue tracker plugins
+description: Plug any issue tracker into Dray with a plugin, have your AI write one from this page, check it with dray plugin check, and use its issues everywhere Dray shows issues.
+sidebar:
+  order: 1.5
+---
+
+An issue tracker plugin brings a tracker into Dray that Dray doesn't build in. GitHub, GitLab and Linear are built in. A plugin for any other tracker, such as Jira or Trello, shows wherever they show: the Issues page, the `#` menu in the composer, an issue tag in a prompt, issue cards, a task's Issue tab, the `dray issue` commands and the phone apps.
+
+A plugin is a folder you add to a Dray server. You don't have to write it yourself: this page is written so an AI can write one from it.
+
+## Make one with an AI
+
+<Steps>
+<Step title="Ask for it">
+Give any AI agent that can write and run code, such as a Dray task, this prompt: *Make a Dray issue tracker plugin for Jira and add it to Dray. Follow the guide at https://www.drayhq.com/docs/plugins/issue-trackers.* The AI reads this page and your tracker's API docs, and writes the plugin.
+</Step>
+<Step title="Give it a key to test with">
+It needs a sign-in for your tracker to test against the real API. In a Dray task the agent asks for it with a masked card, so the key never lands in the chat. Point it at a project made for testing.
+</Step>
+<Step title="Let it check itself">
+`dray plugin check` runs the plugin against every rule on this page and says what is wrong. The plugin is done when nothing fails.
+</Step>
+<Step title="Add and connect it">
+`dray plugin add` puts it on your server. Then sign in under Settings → Integrations, on the Issues page, or with `dray issue connect`.
+</Step>
+</Steps>
+
+## Add, check and remove
+
+```bash
+dray plugin check ./my-tracker                          # the folder alone: the manifest and its files
+dray plugin check ./my-tracker --set site=acme.example.com --file token=./token
+                                                        # and every read, against the real tracker
+dray plugin check ./my-tracker --set … --file … --write-to "Test project"
+                                                        # and the writes: makes one issue there, comments, closes it
+dray plugin add ./my-tracker                            # a folder, or a git URL with plugin.json at its root
+dray issue connect mytracker                            # says what it needs and where each value is
+dray issue connect mytracker --set site=acme.example.com --file token=./token
+dray plugin rm mytracker                                # disconnect it first: dray issue disconnect mytracker
+```
+
+`--set` gives a value that isn't secret and `--file` reads one from a file, which is how a secret goes in. `add` copies the folder to `~/.dray/plugins/<id>/` on the server, so edit your own copy and `add` it again to update it.
+
+## The plugin format
+
+A plugin is a folder holding two things:
+
+- **`plugin.json`**, the manifest: who it is, how to run it, what to ask for and what it can do.
+- **A program** that answers one command per run. It reads one JSON request on stdin and prints one JSON answer on stdout. Any language. Prefer one with no packages to install, such as Node.js or Python with their standard library: nothing is installed for a plugin.
+
+### The manifest
+
+```json
+{
+  "protocol": 1,
+  "kind": "issues",
+  "id": "mytracker",
+  "name": "My Tracker",
+  "version": "1.0.0",
+  "run": ["node", "plugin.mjs"],
+  "icon": "icon.svg",
+  "fields": [
+    { "id": "site", "label": "Site address", "placeholder": "acme.example.com", "help": "The address you open the tracker at." },
+    { "id": "token", "label": "API token", "secret": true, "url": "{site}/settings/tokens", "help": "Make one named Dray." }
+  ],
+  "scopes": ["assigned", "created", "all"],
+  "commands": ["filters", "search", "create", "comment", "update", "priority"]
+}
+```
+
+| Field | |
+|---|---|
+| `protocol` | `1`. A manifest naming another is refused. |
+| `kind` | `issues`. |
+| `id` | 2–32 lowercase letters and digits, starting with a letter. No `-`. It begins every issue's address (`mytracker:WEB-12`), so keep it short. Not `github`, `gitlab` or `linear`. |
+| `name` | What the app shows, up to 40 characters. |
+| `version` | The plugin's own version. |
+| `run` | The command line, run in the plugin's folder. A first word with a `/` is a file in the folder (`./plugin`). Otherwise it is looked up on `PATH` (`node`, `python3`). |
+| `icon` | Optional. A square `.svg` or `.png` in the folder, up to 100 KB. It is drawn at about 16 px on light and dark, so give it a colour of its own. |
+| `fields` | What to ask for to sign in, in order. At least one. |
+| `scopes` | Whose issues it can list, out of `assigned`, `created` and `all`. The first is what the page opens on. Name only what the tracker can answer. Left out, it is `assigned` and `all`. |
+| `commands` | The optional commands below that the program answers. Dray calls only these, and hides what a missing one would do. |
+
+### The fields
+
+Ask for everything the tracker needs, as one field each: a site address, an email, a key, a token.
+
+| | |
+|---|---|
+| `id` | The name the program reads it under. Letters, digits and `_`, starting with a lowercase letter. |
+| `label` | What the tracker itself calls it, so people recognise it on the tracker's page. |
+| `secret` | `true` for a token or password. It is typed masked, kept with Dray's other credentials, and never shown again. Leave it off for what isn't secret, so people can see what they typed. |
+| `optional` | `true` where it can be left empty. |
+| `placeholder`, `help` | An example, and one sentence on what it is or which kind to make. |
+| `url` | **The exact page where the value is found**, never a docs page or the site's front page. These are hard to find, so link straight to it. |
+
+A `url` can hold another field's value in braces. `{site}/settings/tokens` opens the reader's own site, `https://` added where they left it off. Elsewhere in the address the value is escaped: `https://example.com/authorize?key={apiKey}` builds a sign-in link from a key already typed. The field named can't be secret, and the link stays off until it is filled in.
+
+### Requests and answers
+
+Dray runs the program once per command, in the plugin's folder, writes one line to stdin and closes it:
+
+```json
+{"protocol": 1, "command": "get", "auth": {"site": "acme.example.com", "token": "…"}, "cache": "/home/me/.dray/plugins/mytracker/.cache", "args": {"key": "WEB-12"}}
+```
+
+`auth` holds the filled-in fields by `id`; an empty optional one is absent. The values travel on stdin alone. The program prints its answer as the **last line of stdout that starts with `{`**, on one line. Anything printed before it is ignored, and stderr is read only when no answer came.
+
+```json
+{"ok": {"login": "Ada"}}
+{"error": {"code": "not_found", "message": "There is no issue WEB-12."}}
+```
+
+| `code` | When |
+|---|---|
+| `bad_key` | The tracker refused the sign-in. Dray asks the reader to connect again. |
+| `no_access` | The sign-in works but isn't allowed to do this. |
+| `not_found` | No such issue, or project. Many trackers answer the same for one you can't see. |
+| `rate_limited` | The tracker said to slow down. Add `"retryAfter": <seconds>` where it says how long: Dray asks nothing until then. |
+| `unreachable` | The tracker couldn't be reached, or is down (a 5xx). |
+| `plan_required` | The reader's plan doesn't include it. |
+| `invalid` | The tracker refused what was sent, such as a required field missing. Say which. |
+| `unsupported` | A command, or a request, it can't do. **Answer this for any command you don't know**, so the plugin keeps working with a newer Dray. |
+
+People see the message after the tracker's name and a colon: `My Tracker: There is no issue WEB-12.` Write a plain sentence or two, in the tracker's words where they say more. Never put a secret in it.
+
+A read has 20 seconds and a write 30, and a program still running then is killed. An answer can be up to 8 MB. The program gets the server's environment, `PATH` included. Up to four runs go at once, so don't rely on being alone. Don't retry a rate limit yourself, and never retry a write whose answer was lost: it would make two.
+
+## Commands
+
+Every plugin answers `whoami`, `list` and `get`. They aren't named in `commands`.
+
+| Command | `args` | Answers `ok` |
+|---|---|---|
+| `whoami` | `{}` | `{"login"?, "org"?}` |
+| `list` | `{"scope", "state", "limit", "project"?, "label"?, "type"?, "cursor"?}` | `{"issues": […], "next"?}` |
+| `get` | `{"key", "id"?}` | One issue, whole |
+| `search` | `list`'s, and `text` | `list`'s |
+| `filters` | `{"project"?}` | `{"projects": […], "labels"?, "types"?}` |
+| `create` | `{"title", "body"?, "html"?, "project"?, "type"?, "priority"?, "labels"?}` | The issue made |
+| `comment` | `{"key", "id"?, "body", "html"}` | `{}` |
+| `update` | `{"key", "id"?, "state"?, "priority"?}` | `{}` |
+
+### whoami
+
+Runs when someone connects. Ask the tracker who the sign-in belongs to, never answer from the fields. `login` is the person's name or handle and `org` the site or workspace. Leave a private email out where there is a name.
+
+**Its error is what people see when connecting fails**, so say which field is wrong and how to fix it. Catch the mix-ups people make: an address with a path on the end, a token of the wrong kind, one value pasted in the other's box. Tolerate what can be tolerated, such as a trailing `/`.
+
+### list
+
+| | |
+|---|---|
+| `scope` | `assigned` to the reader, `created` by them, or `all` they can see. Only one of the manifest's `scopes`, whatever else is filtered. |
+| `state` | `open` or `closed`. Closed is every status whose `kind` is `completed` or `canceled`, and open is every other. Dray hides a row on the wrong side. |
+| `limit` | The most rows to answer. Up to 100 from the app and 200 from `dray issue ls`. |
+| `project` | A project's `id`, as `filters` gave it. |
+| `label`, `type` | A name, as `filters` gave it. |
+| `cursor` | The `next` of the page before. |
+
+Answer the newest first, by when each was made. **Have the tracker do the filtering and the sorting**: never read everything and filter it yourself, since a project can hold many thousands. Where the tracker's pages are smaller than `limit`, answer one page and a `next`; Dray reads up to five. `next` is any text you can start the next page from, left out on the last. Where the tracker pages by a number, that number is your cursor. A page may be empty and still have a `next`, where you filtered out all it held. After five pages Dray shows what it has.
+
+### get
+
+`key` is as people typed it, and they often drop the capitals: match it in any case, and where the tracker tells `aB3` from `Ab3`, try it as typed first. `id` is there when Dray holds the issue's own id, which is the surer of the two. It answers the issue as a row, below, with these added:
+
+| | |
+|---|---|
+| `description` | Its text, or left out. |
+| `format` | `markdown`, the default, or `html`. |
+| `comments` | Oldest first. Where there are more than 200, the newest 200: `{"body", "format"?, "author"?: {"name", "avatar"?}, "created", "url"?}`. |
+| `states` | Every status this issue can be in or move to, its own included, in the tracker's order. Where the workflow limits the moves, only the ones allowed now. A closed issue's hold the ones that reopen it. |
+
+Ask for the issue, its comments and its statuses at the same time where they are separate requests: opening an issue waits on the slowest.
+
+### search
+
+As `list`, for issues matching `text`: words, or a key. The page asks as people type. Use the tracker's own search, newest first where it can sort. The page waits for a pause in the typing before it asks. Without this command Dray filters the titles of what `list` answers.
+
+### filters
+
+`{"projects": [{"id", "name", "key"?, "states"?}], "labels"?: [{"name", "color"?}], "types"?: [{"name", "color"?}]}`. With `project`, the labels and types of that project alone.
+
+`key` is the prefix of the project's issue keys, `WEB` in `WEB-12`, where it has one: it is what lets `#WEB-12` work without the tracker's name. Where labels belong to one project, leave them out until one is picked. `states` are the project's statuses, for the status menu on the list; leave them out where reading them takes a request for each project. A project is whatever issues live in: a board, a list, a database.
+
+### create, comment and update
+
+`body` is Markdown and `html` is the same text as safe HTML. Send whichever the tracker takes. For one with a format of its own, build it from the Markdown: paragraphs, headings, lists, links, bold, italic, code and quotes are enough.
+
+`create`'s `project` is an `id`, and is absent where nobody named one: answer `invalid` if the tracker needs it. `type` and `labels` are names: refuse one the project doesn't have with `invalid`, naming it, unless the tracker makes labels as they are used. Pick a sensible default where a type is needed and none was named. It answers the new issue as a row.
+
+`update`'s `state` is an `id` out of the issue's `states`. Closing an issue is an `update` to a `completed` one, so a tracker that closes with a flag needs a status standing for it, with an `id` you make up. `dray issue close` takes the first `completed` one in `states`, so put the usual one first. `priority` is sent only where `commands` names `priority`. Leave alone whatever isn't given.
+
+## An issue
+
+```json
+{
+  "id": "10412",
+  "key": "WEB-12",
+  "title": "Login loops on Safari",
+  "url": "https://acme.example.com/browse/WEB-12",
+  "state": {"id": "3", "name": "In review", "kind": "started", "color": "#4bce97"},
+  "priority": "high",
+  "assignees": [{"name": "Ada", "avatar": "https://…"}],
+  "author": {"name": "Grace"},
+  "labels": [{"name": "bug", "color": "#e2483d"}],
+  "project": {"id": "10001", "key": "WEB", "name": "Website"},
+  "type": {"name": "Bug"},
+  "created": "2026-01-31T09:00:00Z",
+  "updated": "2026-02-01T10:30:00Z"
+}
+```
+
+| | |
+|---|---|
+| `id` | The tracker's own id. It never changes, even where the key does. The same in `list` and `get`. |
+| `key` | What people call it. Letters, digits, `.`, `_` and `-`, up to 64, a letter or digit at each end. Unique in the tracker. Where the tracker has no short name, use its short link's code or the id. |
+| `title`, `url`, `state` | Always. `url` is the page a person opens. |
+| `state.kind` | `triage`, `backlog`, `unstarted`, `started`, `completed`, `canceled`, or `other`. It picks the icon, the order and which side of open and closed the issue is on. Map it from the tracker's own category. Where it has none, go by the name: know the common ones, and answer `other` for the rest, which counts as open. |
+| `priority` | `urgent`, `high`, `medium`, `low` or `none`. Left out where the tracker has none. |
+| `assignees` | Every one. Dray shows the first. |
+| `project` | `key` is what the row shows where there is one. |
+| `labels`, `type` | By name. `color` is `#rrggbb`: turn a named colour into one. |
+| `created`, `updated` | Like `2026-01-31T09:00:00Z`, with its zone. |
+| `pullRequests` | Optional. Numbers of pull requests linked to it. |
+
+Leave out what isn't known. A row with no `id`, `key` or `state` is dropped and the rest are kept.
+
+## Keep it fast
+
+The page and the `#` menu wait on the plugin, and each run is a new process.
+
+- Ask for no more fields than a row holds. A list needs no descriptions or comments.
+- One request per command where the tracker allows it, and requests that don't need each other at the same time. Never one per row.
+- Keep what rarely changes in the `cache` folder: who the reader is, the projects, the statuses. It is an absolute path only this plugin uses, emptied when someone connects or disconnects. Never answer `whoami` from it: `dray plugin check` tries a made-up secret in the same folder. Write a file under another name and rename it into place, since four runs can go at once. Give everything an age, a few minutes to an hour. A file that doesn't read is a miss, never an error.
+- Never keep a secret there, and never print one.
+- Give each request a timeout under 20 seconds, so your own error is the one people read.
+
+## Check it
+
+```bash
+dray plugin check ./my-tracker --set site=acme.example.com --file token=./token --write-to "Test project"
+```
+
+It prints a line for each thing it tried, with `fail` where a rule is broken, naming the field: `issues[3].created is "yesterday", not a time like 2026-01-31T09:00:00Z`. It checks:
+
+- the manifest, the icon and the program, which `dray plugin add` needs too;
+- `whoami`, and that a made-up secret answers `bad_key` and an unknown command `unsupported`;
+- every scope, open and closed, two pages deep: nothing twice, nothing on the wrong side, no more than `limit`;
+- `search` finds an issue by its title, and `get` answers the same issue by key and by id, and `not_found` for one that isn't there;
+- with `--write-to`, that an issue made comes back whole, takes a comment, and closes. The issue stays in that project: delete it yourself;
+- that nothing took over five seconds and no secret was printed.
+
+`--json` prints the same for a script. A `note` is worth reading and stops nothing.
+
+To see one answer as the program gives it:
+
+```bash
+cd my-tracker
+ask() { python3 -c 'import json,sys; print(json.dumps({"protocol":1,"command":sys.argv[1],"auth":{"site":"acme.example.com","token":open("../token").read().strip()},"cache":"/tmp/my-tracker-cache","args":json.loads(sys.argv[2])}))' "$1" "$2" | node plugin.mjs; }
+ask whoami '{}'
+ask list '{"scope":"all","state":"open","limit":5}'
+```
+
+## What people see
+
+- **Issues page.** The tracker joins the switch at the top, with its projects, labels and types as filters.
+- **Naming one.** An issue is `mytracker:WEB-12` everywhere: `#mytracker:WEB-12` in a prompt, `dray issue view mytracker:WEB-12`, `dray session new --issue mytracker:WEB-12`. A bare `#WEB-12` works where one connected plugin holds a project keyed `WEB`.
+- **From the command line.** `dray issue ls`, `view`, `new`, `comment`, `status` and `close` work on it, for people and their agents.
+- **When it fails.** A slow, broken or signed-out plugin says so in its own list. The other trackers carry on.
+
+A plugin is a program that runs on your server as you do. Add only ones whose code you, or someone you trust, have read.

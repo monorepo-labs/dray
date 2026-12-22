@@ -1541,7 +1541,11 @@ export type InstallError = { "stage": "install", message: string, } | { "stage":
 /**
  * What the settings dialog draws. `None` is a tracker nobody has connected.
  */
-export type IntegrationsView = { linear: TrackerAccount | null, github: TrackerAccount | null, };
+export type IntegrationsView = { linear: TrackerAccount | null, github: TrackerAccount | null, 
+/**
+ * Every tracker plugin installed here, connected or not.
+ */
+plugins: Array<TrackerPlugin>, };
 
 /**
  * One row in a list, and everything a row draws.
@@ -1612,7 +1616,12 @@ dataUrl: string, bytes: number, };
  * closed as a bool, never the issues page's state enum, so the logged line
  * cannot fail a reader whose enum lacks a kind.
  */
-export type IssueCardRow = { number: number, title: string, url: string, closed: boolean, labels: Array<IssueLabel>, 
+export type IssueCardRow = { number: number, 
+/**
+ * The issue's address in a tracker plugin, `jira:WEB-12`, whose `number`
+ * is only its place on the card.
+ */
+identifier?: string, title: string, url: string, closed: boolean, labels: Array<IssueLabel>, 
 /**
  * The description's opening, flattened to one paragraph.
  */
@@ -1782,7 +1791,8 @@ settled: boolean, };
  * identifier's shape. It lands in `index.json` and every log's prompts, and a
  * build from before GitLab fails a variant it cannot spell — the session, or
  * the whole index, with it. Written as GitHub, an older build draws the tag
- * and fails only on opening it.
+ * and fails only on opening it. A plugin's is written as Linear, whose shape
+ * it is closest to, for the same reason.
  */
 export type IssueRef = { tracker: IssueTracker, 
 /**
@@ -1833,7 +1843,7 @@ export type IssueStateKind = "triage" | "backlog" | "unstarted" | "started" | "c
  * Who tracks the issue. On the wire and on disk, which is what kept a session
  * linked to a Linear issue readable when the second variant landed.
  */
-export type IssueTracker = "linear" | "github" | "gitlab";
+export type IssueTracker = "linear" | "github" | "gitlab" | (string & {});
 
 /**
  * Why there is nothing to show.
@@ -2771,7 +2781,7 @@ id: string, provider: Provider, account: BoatAccount, };
 /**
  * What Settings and `dray plugin ls` show of one.
  */
-export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, 
+export type SandboxPlugin = { id: string, name: string, kind: string, keyUrl: string | null, version: string | null, commands: Array<string>, 
 /**
  * The marketplace commit it was installed from, which Settings › Sandboxes
  * compares with the listing's to offer an update.
@@ -3700,6 +3710,45 @@ export type ToolType = "shell" | "file_read" | "file_edit" | "search" | "web" | 
  * The connected account, as the settings row draws it.
  */
 export type TrackerAccount = { tracker: IssueTracker, userId: string, userName: string, orgName: string, };
+
+/**
+ * One thing the reader fills in to connect a tracker.
+ */
+export type TrackerField = { id: string, label: string, 
+/**
+ * Drawn masked and never shown again.
+ */
+secret: boolean, optional: boolean, placeholder: string | null, 
+/**
+ * One sentence on what it is, under the field.
+ */
+help: string | null, 
+/**
+ * The page where the reader finds it. `{id}` stands for another field's
+ * answer, so a page on the reader's own site can be named.
+ */
+url: string | null, };
+
+/**
+ * An installed tracker, as every client draws it.
+ */
+export type TrackerPlugin = { id: string, name: string, 
+/**
+ * A `data:` URL of the plugin's own mark.
+ */
+icon: string | null, 
+/**
+ * The commit it was installed at, where the marketplace listed it.
+ */
+listed: string | null, 
+/**
+ * `None` where it is installed and not connected.
+ */
+account: TrackerAccount | null, fields: Array<TrackerField>, scopes: Array<IssueScope>, 
+/**
+ * What it can do past reading: `create`, `comment`, `update`, `priority`.
+ */
+commands: Array<string>, };
 
 /**
  * What a stop answers with.

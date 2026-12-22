@@ -11,6 +11,7 @@ import {
   trackerOf,
 } from "@/lib/issue";
 import { readIssueRepo, setIssueRepo } from "@/lib/issueTracker";
+import { isPluginTracker, pluginScopes, trackerName } from "@/lib/trackerPlugins";
 
 import type {
   Issue,
@@ -424,6 +425,8 @@ async function send(
 /// nothing. Everything else is already tracker-neutral, and `other` carries the
 /// CLI's or the API's own words either way.
 export function issueErrorText(error: IssueUnavailable, tracker: IssueTracker = "linear"): string {
+  if (isPluginTracker(tracker)) return pluginErrorText(error, trackerName(tracker));
+
   const linear = tracker === "linear";
 
   switch (error.kind) {
@@ -437,6 +440,18 @@ export function issueErrorText(error: IssueUnavailable, tracker: IssueTracker = 
       return linear
         ? "No issue tracker connected."
         : "Not signed in to GitHub. Run `gh auth login`.";
+    default:
+      return error.detail;
+  }
+}
+
+/// A plugin's failure. `offline` carries its own sentence, naming the tracker.
+function pluginErrorText(error: IssueUnavailable, name: string): string {
+  switch (error.kind) {
+    case "unauthorized":
+      return `${name} no longer accepts the saved sign-in. Disconnect it in Settings, then connect it again.`;
+    case "not_connected":
+      return `${name} isn't connected.`;
     default:
       return error.detail;
   }
@@ -464,7 +479,11 @@ const defaultQuery = (tracker: IssueQuery["tracker"]): IssueQuery => {
     text: null,
     // What this person is meant to be working on: theirs in one repository,
     // whatever involves them across all of GitHub.
-    scope: tracker === "github" && !repo ? "involved" : "assigned",
+    scope: isPluginTracker(tracker)
+      ? pluginScopes(tracker)[0].value
+      : tracker === "github" && !repo
+        ? "involved"
+        : "assigned",
     teamId: repo,
     projectId: null,
     label: null,
@@ -640,7 +659,7 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
   const settledQuery = useMemo(() => ({ ...query, settled: true }), [query]);
 
   const open = useIssueList(openQuery, active, generation);
-  // **Linear's alone.** `wantSettled` is sticky for the life of the page, so
+  // **Never GitHub's.** `wantSettled` is sticky for the life of the page, so
   // without the harness check a reader who had ever opened a Done group went on
   // paying a second `gh` spawn behind every GitHub query — for a list GitHub
   // never draws, its finished work being the state switch's other half. One
@@ -648,7 +667,7 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
   // agent in every session spends it too.
   const settled = useIssueList(
     settledQuery,
-    active && wantSettled && tracker === "linear",
+    active && wantSettled && tracker !== "github",
     generation,
   );
 
@@ -660,7 +679,9 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
   /// offers another repo's vocabulary. Held rather than folded into `filters`,
   /// which is null while the read is out and would re-arm this on itself.
   const [filtersRepo, setFiltersRepo] = useState<string | null>(query.teamId);
-  const wantedRepo = tracker === "github" ? query.teamId : null;
+  // A plugin's labels and statuses can be one project's own.
+  const wantedRepo =
+    tracker === "github" ? query.teamId : isPluginTracker(tracker) ? query.projectId : null;
   const staleFilters = filters !== null && filtersRepo !== wantedRepo;
 
   useEffect(() => {

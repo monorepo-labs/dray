@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { cachedIssues, ISSUE_LIST_LIMIT, rememberIssues } from "@/hooks/useIssues";
 import { filterIssues, issueGeneration } from "@/lib/issue";
+import { isPluginTracker, pluginScopes } from "@/lib/trackerPlugins";
 
 import type { Issue, IssueQuery, IssueTracker } from "@/types/events";
 
@@ -42,7 +43,7 @@ const DEBOUNCE_MS = 200;
 const queryFor = (text: string, tracker: IssueTracker, repo: string | null): IssueQuery => ({
   tracker,
   text: text || null,
-  scope: tracker === "github" ? "all" : "assigned",
+  scope: tracker === "github" ? "all" : isPluginTracker(tracker) ? pluginScopes(tracker)[0].value : "assigned",
   teamId: tracker === "github" ? repo : null,
   projectId: null,
   label: null,
@@ -56,11 +57,13 @@ const queryFor = (text: string, tracker: IssueTracker, repo: string | null): Iss
 /// reader unable to tell a repository this app cannot find from one that simply
 /// has no open issues — the first is fixed by switching tracker, the second by
 /// nothing at all.
-function emptyNote(github: boolean, repo: string | null | undefined, query: string): string {
+function emptyNote(github: boolean, mine: boolean, repo: string | null | undefined, query: string): string {
   if (github && repo === null) return "No GitHub repository here.";
   if (query.trim()) return "No issue matches that.";
 
-  return github ? "No open issues in this repository." : "Nothing assigned to you.";
+  if (github) return "No open issues in this repository.";
+
+  return mine ? "Nothing assigned to you." : "No open issues.";
 }
 
 /// `owner/repo` per directory, for the life of the process.
@@ -267,6 +270,6 @@ export function useIssueSearch(
     emptyNote:
       query === null || loading || issues.length > 0
         ? undefined
-        : emptyNote(github, repo, query),
+        : emptyNote(github, queryFor("", tracker, null).scope === "assigned", repo, query),
   };
 }

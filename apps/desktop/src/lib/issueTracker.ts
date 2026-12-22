@@ -1,7 +1,7 @@
 /// Which tracker the issue surfaces are reading, and which repository under
 /// GitHub.
 ///
-/// **One pick for the whole app, never a merged list.** Both trackers can be
+/// **One pick for the whole app, never a merged list.** Several trackers can be
 /// connected at once, and folding their issues into one page would put two
 /// unrelated workspaces under one set of headings — with no ordering that means
 /// anything across them, since a Linear issue carries a priority and a GitHub
@@ -15,6 +15,7 @@
 /// [useTheme]: ../hooks/useTheme.ts
 import { channel } from "@/lib/channel";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
+import { subscribeTrackerPlugins, trackerPlugin, trackerPlugins } from "@/lib/trackerPlugins";
 import type { IntegrationsView, IssueTracker } from "@/types/events";
 
 const TRACKER_KEY = "ade.issueTracker";
@@ -27,26 +28,36 @@ const REPO_KEY = "ade.issueRepo";
 const TRACKERS: IssueTracker[] = ["linear", "github"];
 
 const bumped = channel<void>();
+// A plugin's pick stands only while it is installed, so its list moving is a
+// pick that may have.
+subscribeTrackerPlugins(() => bumped.emit());
 
 /// Which trackers have something behind them. The shape [useIntegrations]
 /// answers with, narrowed to the one question this file asks.
 ///
 /// [useIntegrations]: ../hooks/useIntegrations.ts
 /// GitLab is never a listing pick, so nothing connects it here (#2007).
-export type Connected = { linear: boolean; github: boolean; gitlab?: false };
+/// A plugin's is keyed by its id.
+export type Connected = { linear: boolean; github: boolean } & Record<string, boolean>;
 
 export function connectedTrackers(integrations: IntegrationsView | null): Connected {
-  return { linear: !!integrations?.linear, github: !!integrations?.github };
+  // Absent on a server from before plugins.
+  const plugins = (integrations?.plugins ?? []).map((p) => [p.id, !!p.account]);
+  return { linear: !!integrations?.linear, github: !!integrations?.github, ...Object.fromEntries(plugins) };
 }
 
 /// The stored pick, or Linear where nothing has been stored.
 ///
 /// An unrecognised value reads as Linear rather than being kept: this is local
-/// storage, so it can hold whatever a previous build wrote there.
+/// storage, so it can hold whatever a previous build wrote there. A plugin's
+/// is kept until the installed ones have been read, or a launch would flip to
+/// Linear and back.
 export function readIssueTracker(): IssueTracker {
   const stored = readLocalStorage<IssueTracker>(TRACKER_KEY, "linear");
 
-  return TRACKERS.includes(stored) ? stored : "linear";
+  if (TRACKERS.includes(stored)) return stored;
+  const kept = trackerPlugins() === null ? /^[a-z][a-z0-9]+$/.test(stored) && stored !== "gitlab" : !!trackerPlugin(stored);
+  return kept ? stored : "linear";
 }
 
 export function setIssueTracker(tracker: IssueTracker): void {
@@ -84,7 +95,7 @@ export function effectiveTracker(pick: IssueTracker, connected: Connected): Issu
   if (connected.linear) return "linear";
   if (connected.github) return "github";
 
-  return pick;
+  return Object.keys(connected).find((id) => connected[id]) ?? pick;
 }
 
 /// Whether the chips are worth drawing **in the composer's `#` menu**, which is
@@ -96,7 +107,7 @@ export function effectiveTracker(pick: IssueTracker, connected: Connected): Issu
 /// to send the press, and it is the one surface where somebody finds out the
 /// second tracker exists at all.
 export function canSwitchTracker(connected: Connected): boolean {
-  return connected.linear && connected.github;
+  return Object.values(connected).filter(Boolean).length > 1;
 }
 
 /// What the composer's `#` menu lists: issues, or pull requests.

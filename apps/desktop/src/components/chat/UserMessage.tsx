@@ -23,7 +23,7 @@ import {
 } from "@/lib/highlight";
 import { seededAvatar } from "@/lib/botAvatar";
 import { useBots } from "@/lib/bots";
-import { openIssue, parseIdentifier, sameIssue } from "@/lib/issue";
+import { openIssue, parseIdentifier, sameIssue, tagNames } from "@/lib/issue";
 import { commandBrand } from "@/lib/pluginBrand";
 import { clampLines, stripSenderPrefix } from "@/lib/relay";
 import { useSendProgress } from "@/lib/uploads";
@@ -126,7 +126,7 @@ export default function UserMessage({
   const segments = withPaths(
     withIssueTitles(
       highlightSegments(body, inlineCommands),
-      (identifier) => issues.find((issue) => sameIssue(issue.identifier, identifier))?.title ?? null,
+      (identifier) => issues.find((issue) => tagNames(issue.identifier, identifier))?.title ?? null,
     ),
   );
 

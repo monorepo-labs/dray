@@ -1,9 +1,11 @@
 ---
 title: Issues
-description: Tag a session with the Linear or GitHub issues its work is against using dray issue link, and remove tags with dray issue unlink.
+description: Tag a session with the issues its work is against using dray issue link, and list, read, make, comment on and close issues from the command line with dray issue.
 sidebar:
   order: 6
 ---
+
+`dray issue` does two things: it tags a session with the issues its work is against, and it reads and changes issues in the trackers connected to Dray.
 
 `dray issue link` records that a session's work is against an issue. A tagged session gets an **Issue** tab in its right panel, showing that issue. Agents use it once they know which issue they are working on; you can run it yourself too.
 
@@ -43,6 +45,7 @@ dray issue link DRA-53 DRA-54
 |---|---|---|
 | Linear | Team key and number | `DRA-53` |
 | GitHub | `owner/repo#number` | `monorepo-labs/dray#255` |
+| [A tracker plugin](/plugins/issue-trackers) | `tracker:key` | `jira:WEB-12` |
 
 A bare `#255` is refused. A number alone names no repository, so Dray will not guess one.
 
@@ -54,13 +57,33 @@ dray issue unlink DRA-54
 
 Takes the issue off the session and prints what is left. The issue itself is untouched. It takes the same `--session` flag and forms as `link`.
 
-## What it asks the tracker
+## What a link asks the tracker
 
 Nothing. `dray issue link` writes down what you give it, so it works without a connected tracker and without a network. Without `--title` and `--url`, the tag is the bare identifier and links nowhere.
 
 Two other ways to tag do look the issue up, and need the tracker connected in the app: `--issue` on [`dray session new`](/cli/sessions#start-a-session), and an identifier written into a prompt, like `#DRA-53`. If the lookup fails, the session still runs and the tag stays plain text.
 
+## Read and change issues
+
+```bash
+dray issue trackers                              # what is connected, and what a plugin needs to connect
+dray issue ls                                    # open issues assigned to you, newest first
+dray issue ls "login loop" --tracker jira --scope all --project Website
+dray issue view jira:WEB-12                      # description, comments and the statuses it can move to
+dray issue new "Login loops on Safari" --tracker jira --project Website --body "Steps: …"
+dray issue comment jira:WEB-12 "Fixed in 1.4."
+dray issue status jira:WEB-12 "In review"        # a status by the name view prints
+dray issue status jira:WEB-12 --priority high
+dray issue close jira:WEB-12
+```
+
+`--tracker` names one where several are connected. `--json` on `trackers`, `projects`, `ls` and `view` prints the whole answer.
+
+`ls`, `view`, `status` and `close` work on every connected tracker. `new` and `comment` work on [tracker plugins](/plugins/issue-trackers); for GitHub use `gh`, and for Linear its own tools.
+
+Connect a plugin with `dray issue connect <tracker>`. Run bare, it says what the tracker needs and where each value is found. Values that aren't secret go in `--set name=value` and secrets in `--file name=<path>`, never on the command line. `dray issue disconnect <tracker>` forgets them.
+
 ## Limits
 
-- **`dray` never writes to the tracker.** No status change, no comment, no assignee. Tagging records the link on the session in Dray and nothing else. To move or comment on an issue, use the tracker, or the status and priority menus in the app's issue panel.
+- `dray issue link` never writes to the tracker: tagging records the link on the session in Dray and nothing else.
 - A tag is a copy. If the issue's title changes in the tracker, the tag keeps the old one until you link it again.

@@ -52,9 +52,25 @@ describe("connectedTrackers", () => {
       orgName: "github.com",
     };
 
-    expect(connectedTrackers({ linear: null, github: account })).toEqual({
+    expect(connectedTrackers({ linear: null, github: account, plugins: [] })).toEqual({
       linear: false,
       github: true,
     });
+  });
+
+  it("keys a plugin's by its id, connected only with an account", () => {
+    const plugin = { id: "jira", name: "Jira", icon: null, listed: null, fields: [], scopes: [], commands: [] };
+    const account = { tracker: "jira", userId: "", userName: "Ada", orgName: "acme" };
+    const read = (account_: typeof account | null) =>
+      connectedTrackers({ linear: null, github: null, plugins: [{ ...plugin, account: account_ }] });
+
+    expect(read(account)).toEqual({ linear: false, github: false, jira: true });
+    expect(read(null).jira).toBe(false);
+    expect(effectiveTracker("linear", read(account))).toBe("jira");
+  });
+
+  /// A server from before plugins answers without the list.
+  it("reads an older server's answer", () => {
+    expect(connectedTrackers({ linear: null, github: null } as never)).toEqual({ linear: false, github: false });
   });
 });
