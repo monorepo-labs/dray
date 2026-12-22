@@ -17,6 +17,8 @@ use ts_rs::TS;
 use crate::binpath;
 use crate::git;
 
+mod marks;
+
 /// Where a check ended up, flattened from the two different shapes GitHub
 /// reports one in. Callers branch on this and never on the wire's own strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -238,6 +240,9 @@ fragment pr on PullRequest{
 /// for. Only the tip's, for the panel's reason: a check reported against a
 /// commit that has since been pushed over describes code nobody is waiting on.
 /// The merged half asks for none — its checks are over, and the row says merged.
+///
+/// One repo a query, which the pull requests page asks for. The sidebar's go
+/// out together, in [`marks`]' shape of the same thing.
 ///
 /// The tip's sha and how many checks report on it are there for the merge
 /// card, which must not take a push no check has reached yet for a passing
@@ -858,6 +863,16 @@ pub(crate) fn key_slug(cwd: &str) -> Option<String> {
 /// logged in, no remote, no such repo — and rewording them would only make them
 /// less like what the user sees in their own terminal.
 pub(crate) async fn gh(cwd: &str, args: &[&str]) -> Result<String, String> {
+    let out = gh_output(cwd, args).await?;
+    if !out.status.success() {
+        return Err(git::stderr_or(&out, || "gh exited with an error".to_string()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// [`gh`] however it exited: a GraphQL answer with one error in it exits 1 and
+/// still prints the rest.
+async fn gh_output(cwd: &str, args: &[&str]) -> Result<std::process::Output, String> {
     let bin = binpath::gh().await.ok_or(NO_CLI)?;
 
     // A repo named by slug has no checkout here: `gh pr` is told which one,
@@ -883,7 +898,7 @@ pub(crate) async fn gh(cwd: &str, args: &[&str]) -> Result<String, String> {
         return Err(format!("{cwd} no longer exists."));
     }
 
-    let out = Command::new(bin)
+    Command::new(bin)
         .args(&args)
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -894,13 +909,7 @@ pub(crate) async fn gh(cwd: &str, args: &[&str]) -> Result<String, String> {
         .stdin(Stdio::null())
         .output()
         .await
-        .map_err(|e| format!("could not run gh: {e}"))?;
-
-    if !out.status.success() {
-        return Err(git::stderr_or(&out, || "gh exited with an error".to_string()));
-    }
-
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        .map_err(|e| format!("could not run gh: {e}"))
 }
 
 /// `owner/name` for the repo `cwd` sits in, cached for the process.
@@ -1321,6 +1330,8 @@ struct RawPrMark {
     /// Only asked for on the open half, so absent — not empty — on the merged
     /// one. Same nesting the panel's query walks, so the same structs read it.
     commits: Option<Nodes<RawCommitNode>>,
+    /// The same rollup, where it was asked of the pull request itself.
+    status_check_rollup: Option<RawRollup>,
     /// Asked for on the open half alone, for the same reason `commits` is: a
     /// merged pull request cannot become ready to merge, and `mergeStateStatus`
     /// is the one field here GitHub computes *on being asked* — so putting it
@@ -1374,12 +1385,14 @@ impl RawPrMark {
 ///
 /// The count is `None` where the rollup was not asked for (the merged half) and
 /// zero where the tip carries none.
-fn read_checks(commits: Option<Nodes<RawCommitNode>>) -> (PrChecksState, Option<u32>) {
-    let asked = commits.is_some().then_some(0);
-    let rollup = Nodes::take(commits)
-        .into_iter()
-        .filter_map(|node| node.commit)
-        .find_map(|commit| commit.status_check_rollup);
+fn read_checks(state: PrMarkState, pr: &mut RawPrMark) -> (PrChecksState, Option<u32>) {
+    let asked = (state == PrMarkState::Open).then_some(0);
+    let rollup = pr.status_check_rollup.take().or_else(|| {
+        Nodes::take(pr.commits.take())
+            .into_iter()
+            .filter_map(|node| node.commit)
+            .find_map(|commit| commit.status_check_rollup)
+    });
     let Some(rollup) = rollup else {
         return (PrChecksState::Clear, asked);
     };
@@ -1410,32 +1423,40 @@ pub async fn pr_marks(cwd: String, listing: Option<bool>) -> Result<Vec<PrMark>,
     if let Some(project) = crate::gitlab::project_of(&cwd).await {
         return crate::gitlab::marks(&project, listing.unwrap_or(false)).await.map_err(unavailable);
     }
-    pr_marks_inner(&cwd, listing.unwrap_or(false)).await.map_err(unavailable)
+    match listing.unwrap_or(false) {
+        true => pr_marks_alone(&cwd, true).await.map_err(unavailable),
+        false => marks::read(&cwd).await.map_err(unavailable),
+    }
 }
 
-async fn pr_marks_inner(cwd: &str, listing: bool) -> Result<Vec<PrMark>, String> {
+/// One repo's marks in a request of their own: the pull requests page's read,
+/// and what [`marks`] falls back to.
+async fn pr_marks_alone(cwd: &str, listing: bool) -> Result<Vec<PrMark>, String> {
     let query = QUERY_MARKS.replace("$LISTING", if listing { LISTING } else { "" });
     read_pr_marks(&graphql(cwd, &query, None).await?)
 }
 
 /// Splits parsing off the spawn, like [`read_prs`].
 fn read_pr_marks(out: &str) -> Result<Vec<PrMark>, String> {
-    let (open, merged) = match Response::<MarksRepository>::repository(out)? {
+    Response::<MarksRepository>::repository(out).map(marks_of)
+}
+
+fn marks_of(repo: Option<MarksRepository>) -> Vec<PrMark> {
+    let (open, merged) = match repo {
         Some(r) => (Nodes::take(r.open), Nodes::take(r.merged)),
         None => (Vec::new(), Vec::new()),
     };
 
-    Ok(open
-        .into_iter()
+    open.into_iter()
         .map(|pr| (PrMarkState::Open, pr))
         .chain(merged.into_iter().map(|pr| (PrMarkState::Merged, pr)))
         .map(|(state, pr)| mark_of(state, pr))
-        .collect())
+        .collect()
 }
 
 fn mark_of(state: PrMarkState, mut pr: RawPrMark) -> PrMark {
     let listing = pr.listing();
-    let (checks_state, check_count) = read_checks(pr.commits);
+    let (checks_state, check_count) = read_checks(state, &mut pr);
     PrMark {
         number: pr.number,
         url: pr.url,

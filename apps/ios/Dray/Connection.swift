@@ -155,7 +155,8 @@ final class Connection {
 
     private func run(_ t: URLSessionWebSocketTask, _ gen: Int) async {
         do {
-            var fields: [String: JSON] = ["v": JSON(serveProtocol), "token": .string(token)]
+            // `deltas`: no app compiling this file draws a reply's streamed words.
+            var fields: [String: JSON] = ["v": JSON(serveProtocol), "token": .string(token), "deltas": .bool(false)]
             if let kind = client ?? Self.kind { fields["client"] = .string(kind) }
             if let via { fields["via"] = .string(via) }
             let hello = try JSONEncoder().encode(fields)

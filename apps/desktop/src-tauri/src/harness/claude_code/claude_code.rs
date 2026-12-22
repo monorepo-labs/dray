@@ -71,6 +71,9 @@ pub async fn init(
     // closing snapshot must describe the worktree the CLI moves into.
     session_cwd: &str,
     worktree_name: Option<&str>,
+    // The fetch of the commit `-w` starts from, still running: the child makes
+    // its tree meanwhile, and is started over where the commit moved.
+    start: Option<crate::git::Start>,
     is_new_session: bool,
     // The session to fork from, on the one spawn that carries out a fork. See
     // [`SessionIndexItem::fork_from`](crate::store::SessionIndexItem::fork_from).
@@ -113,16 +116,88 @@ pub async fn init(
         command.args(["-w", name]);
     }
 
-    let mut child = command
+    command
         .current_dir(cwd)
         // How the CLI knows which session is calling it, which is what links a
         // spawned session to its parent and what the depth cap reads.
-        .env("DRAY_SESSION_ID", session_id)
-        .spawn()
-        .context("couldn't start claude")?;
+        .env("DRAY_SESSION_ID", session_id);
+    let mut child = command.spawn().context("couldn't start claude")?;
+    #[cfg(unix)]
+    if let (Some(start), Some(name)) = (start, worktree_name) {
+        if start.moved().await.is_some() {
+            if let Err(e) = undo_start(child, cwd, session_cwd, name).await {
+                eprintln!("[worktree] couldn't take away {session_cwd} to make it again: {e:#}");
+            }
+            child = command.spawn().context("couldn't start claude")?;
+        }
+    }
+    #[cfg(not(unix))]
+    drop(start);
     let (stdin, stdout) = take_pipes(&mut child)?;
     let launched = Launched { model: model.id.clone(), effort, permission_mode, fast, suggests };
     attach(child, stdin, stdout, session_id, session_cwd, launched, app).await
+}
+
+/// Whether `-w` in `cwd` may hand making the tree to a `WorktreeCreate` hook:
+/// the reader's, the repo's, a company policy's or a plugin's, on or off.
+pub(crate) async fn hooks_worktree(cwd: &str) -> bool {
+    let cwd = std::path::PathBuf::from(cwd);
+    let config = crate::accounts::claude_settings_path().and_then(|file| Some(file.parent()?.to_path_buf()));
+    tokio::task::spawn_blocking(move || {
+        hook_files(&cwd, config.as_deref())
+            .iter()
+            .filter_map(|file| std::fs::read(file).ok())
+            .any(|text| memchr::memmem::find(&text, b"WorktreeCreate").is_some())
+    })
+    .await
+    .unwrap_or(true)
+}
+
+/// Every file Claude Code may read a hook from, `config` being its own folder.
+fn hook_files(cwd: &std::path::Path, config: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let within = |dir: std::path::PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|file| file.path());
+    let mut files = vec![
+        cwd.join(".claude/settings.json"),
+        cwd.join(".claude/settings.local.json"),
+        "/Library/Managed Preferences/com.anthropic.claudecode.plist".into(),
+    ];
+    for policy in ["/etc/claude-code", "/Library/Application Support/ClaudeCode"].map(std::path::Path::new) {
+        files.push(policy.join("managed-settings.json"));
+        files.extend(within(policy.join("managed-settings.d")));
+    }
+    let Some(config) = config else { return files };
+    files.extend(["settings.json", "remote-settings.json"].map(|name| config.join(name)));
+    let installed = std::fs::read(config.join("plugins/installed_plugins.json")).ok();
+    let installed = installed.and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).unwrap_or_default();
+    let installs = installed["plugins"].as_object().into_iter().flat_map(|plugins| plugins.values());
+    for install in installs.filter_map(|installs| installs.as_array()).flatten() {
+        if let Some(plugin) = install["installPath"].as_str().map(std::path::Path::new) {
+            files.push(plugin.join(".claude-plugin/plugin.json"));
+            files.extend(within(plugin.join("hooks")));
+        }
+    }
+    files
+}
+
+/// Ends a child no prompt has reached and takes away the tree it was making.
+/// Stopped first, so it starts no more `git`, and the one it is running is let
+/// finish: killed part way, it leaves locks the next start trips on.
+#[cfg(unix)]
+async fn undo_start(mut child: tokio::process::Child, cwd: &str, tree: &str, name: &str) -> Result<()> {
+    if let Some(pid) = child.id() {
+        // SAFETY: signals a child this still owns, so the pid is its own.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) };
+        for _ in 0..200 {
+            let busy = tokio::task::spawn_blocking(move || crate::local_servers::runs_git(pid)).await;
+            if !busy.unwrap_or(false) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    child.kill().await.ok();
+    crate::git::remove_worktree(cwd, tree, Some(&crate::git::worktree_branch(name))).await?;
+    Ok(())
 }
 
 /// The prompt appended to the CLI's own for `session_id`.
@@ -585,7 +660,7 @@ async fn react(ingest: &crate::session::Ingest<'_>, seq: &AtomicU64, said: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::{is_notice_only_result, APPEND_SYSTEM_PROMPT};
+    use super::{hook_files, hooks_worktree, is_notice_only_result, APPEND_SYSTEM_PROMPT};
     use crate::harness::claude_code::{mapper::Mapper, parser};
     use crate::session::StatusTracker;
     use crate::store::SessionStatus;
@@ -613,6 +688,30 @@ mod tests {
     /// `/compact` sent to a resumed session whose last child left a background
     /// task behind: the stranded notice's model-less turn must not close the
     /// prompt's, or the compaction runs behind a turn that already reads done.
+    /// Started on beside the fetch, such a repo's hook could run twice, so it
+    /// is found wherever Claude Code reads one from.
+    #[tokio::test]
+    async fn a_worktree_hook_is_found_in_settings_and_plugins() {
+        let dir = std::env::temp_dir().join(format!("dray-hooks-{}", uuid::Uuid::now_v7()));
+        let (repo, config, plugin) = (dir.join("repo"), dir.join("config"), dir.join("plugin"));
+        for made in [repo.join(".claude"), config.join("plugins"), plugin.join("hooks")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let local = repo.join(".claude/settings.local.json");
+        std::fs::write(&local, r#"{"hooks":{"SessionStart":[]}}"#).unwrap();
+        assert!(!hooks_worktree(repo.to_str().unwrap()).await);
+        std::fs::write(&local, r#"{"hooks":{"WorktreeCreate":[]}}"#).unwrap();
+        assert!(hooks_worktree(repo.to_str().unwrap()).await);
+
+        let hooks = plugin.join("hooks/hooks.json");
+        std::fs::write(&hooks, "{}").unwrap();
+        assert!(!hook_files(&repo, Some(&config)).contains(&hooks));
+        let installed = serde_json::json!({ "version": 2, "plugins": { "p@mk": [{ "scope": "user", "installPath": plugin }] } });
+        std::fs::write(config.join("plugins/installed_plugins.json"), installed.to_string()).unwrap();
+        assert!(hook_files(&repo, Some(&config)).contains(&hooks));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_stranded_task_notice_does_not_end_the_prompt_turn() {
         let mut tracker = StatusTracker::default();
