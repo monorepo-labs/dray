@@ -1346,6 +1346,8 @@ const handleSendMsg = async (
       device: DEVICE,
       sentAt: localNow(),
       ...(replyTo ? { replyTo } : {}),
+      // `handleNewBotSession` drew it, so these picks are the reader's own.
+      firstPickShown: true,
       ...(isNewSession && fromDraft ? { fromDraft } : {}),
     });
     if (heldAtSend) {
@@ -1628,13 +1630,28 @@ const heldCard = (sessionId: string, requestId: string) => ({
 // would either be a lie or an unasked-for checkout.
 /// The empty composer pointed at a bot's folder, for a bot with no chat yet.
 /// Not `handleSelectProject`: that remembers the pick, and a bot is no project.
-const handleNewBotSession = (path: string) => {
+const handleNewBotSession = (bot: Bot) => {
   handleNewSession();
-  setProjectPath(path);
+  setProjectPath(bot.path);
+  newBotPick.current = bot.firstPick;
+  // One made by `dray bot new` with a pick opens on it, off fast mode as the
+  // server starts it.
+  if (bot.firstPick) {
+    const { harness, model, effort } = bot.firstPick;
+    restoreSessionControls({
+      sessionId: bot.id,
+      harness,
+      model,
+      effort,
+      permissionMode: prefs.permissionMode,
+      fast: false,
+    });
+  }
 };
 
 const handleNewSession = () => {
   selectionRequestRef.current = null;
+  newBotPick.current = undefined;
   setSelectedSessionId(null);
   // A bot opened before its first chat aimed the composer at its folder, and a
   // new task left there would be that bot's chat again. Judged as "not a
@@ -2521,7 +2538,7 @@ useEffect(() => {
       const task = open
         ? (sessionIndexItemsRef.current.find((i) => i.sessionId === open) ??
           sessionsRef.current.find((s) => s.sessionId === open))
-        : undefined;
+        : newBotPick.current;
       const started = task?.harness === harness ? task.model : null;
       setModelId((current) =>
         harness === "fx" && server === LOCAL
@@ -3130,6 +3147,9 @@ const selectionRequestRef = useRef<string | null>(selectedSessionId);
 // tracks the live one so "already being viewed" is judged against reality.
 const selectedSessionIdRef = useRef(selectedSessionId);
 selectedSessionIdRef.current = selectedSessionId;
+// The pick a bot with no chat yet opened on. It may name a model its agent
+// doesn't list, which the list landing must not replace.
+const newBotPick = useRef<Bot["firstPick"]>(undefined);
 useEffect(() => setShownChats([selectedSessionId, ...onScreenRef.current]), [selectedSessionId]);
 
 // Same reason as the selection ref above: the status listener is registered

@@ -68,6 +68,26 @@ pub struct Bot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub auto_merge: Option<bool>,
+    /// What `dray bot new` was told to run its first chat on, kept until there
+    /// is one: from then on the chat's own index entry says (#2358).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "first_pick_or_none")]
+    #[ts(optional)]
+    pub first_pick: Option<FirstPick>,
+}
+
+/// The agent, model and effort a bot's first chat starts on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+pub struct FirstPick {
+    pub harness: Harness,
+    pub model: ModelId,
+    #[serde(default)]
+    pub effort: Option<Effort>,
+}
+
+/// A pick this build cannot read is no pick, never a bot list that won't load.
+fn first_pick_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<FirstPick>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
 /// A bot's face: which shape and which colour, by name. `hue` is the colour as
@@ -327,7 +347,7 @@ async fn ensure_dray_bot() -> Result<()> {
         // nub before that). What is stored as the welcome only marks the bot
         // as one: `greeting` rebuilds the words on every read.
         let avatar = BotAvatar { shape: "round".into(), hue: 250.0, colour: Some("white".into()) };
-        make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None))).await?;
+        make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None)), None).await?;
     }
     tokio::fs::create_dir_all(bots_dir().await?).await?;
     write_atomic(&marker, "").await?;
@@ -434,6 +454,25 @@ pub async fn mark_new_chat(session_id: &str, cwd: &str, harness: Harness) {
     }
     let text = handover_prompt(&earlier, harness).await;
     restore_handover(session_id, text);
+}
+
+/// Forgets the first pick of the bot at `cwd`, whose first chat `session_id`
+/// is now on the index and holds it. Kept until then, so a send refused before
+/// that leaves it for the next one.
+pub async fn spend_first_pick(session_id: &str, cwd: &str, sink: &Sink) -> Result<()> {
+    let held = opens_chat(session_id) && bot_at(cwd).await.is_some_and(|b| b.first_pick.is_some());
+    if !held {
+        return Ok(());
+    }
+    {
+        let _guard = BOTS_LOCK.lock().await;
+        let mut bots = read_list().await?;
+        let Some(bot) = bots.iter_mut().find(|b| same_dir(&b.path, cwd)) else { return Ok(()) };
+        bot.first_pick = None;
+        save_list(&bots).await?;
+    }
+    sink.emit(BOTS_CHANGED, ()).ok();
+    Ok(())
 }
 
 /// Whether new session `session_id` in a bot's folder is the chat itself. A
@@ -1433,6 +1472,11 @@ fn head_and_newest_within(entries: &[String], head: usize, cap: usize) -> (Vec<S
 /// bot is told its job in its first message and writes it down itself.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn create_bot(name: String, avatar: Option<BotAvatar>) -> Result<Bot, Fail> {
+    create_bot_on(name, avatar, None).await
+}
+
+/// [`create_bot`], keeping `first_pick` for the bot's first chat.
+pub async fn create_bot_on(name: String, avatar: Option<BotAvatar>, first_pick: Option<FirstPick>) -> Result<Bot, Fail> {
     // Dray Bot first, so a new bot taking its name is refused here rather
     // than Dray Bot being made beside it on the next read.
     if let Err(e) = ensure_dray_bot().await {
@@ -1440,7 +1484,7 @@ pub async fn create_bot(name: String, avatar: Option<BotAvatar>) -> Result<Bot, 
     }
     let _guard = BOTS_LOCK.lock().await;
     name_free(&read_list().await?, &name, None)?;
-    make_bot(name, avatar, None).await
+    make_bot(name, avatar, None, first_pick).await
 }
 
 /// Told to the app whenever the list changes from outside it: `dray bot`.
@@ -1827,7 +1871,12 @@ async fn roster_note(session_id: &str, cwd: &str) -> Option<String> {
 }
 
 /// The folder, both files and the list entry. Takes no lock: callers hold it.
-async fn make_bot(name: String, avatar: Option<BotAvatar>, welcome: Option<String>) -> Result<Bot, Fail> {
+async fn make_bot(
+    name: String,
+    avatar: Option<BotAvatar>,
+    welcome: Option<String>,
+    first_pick: Option<FirstPick>,
+) -> Result<Bot, Fail> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err(anyhow::anyhow!("a bot needs a name").into());
@@ -1851,6 +1900,7 @@ async fn make_bot(name: String, avatar: Option<BotAvatar>, welcome: Option<Strin
         greeting: Vec::new(),
         order: None,
         auto_merge: None,
+        first_pick,
     };
     let mut bots = read_list().await?;
     bots.push(bot.clone());
@@ -2714,7 +2764,7 @@ mod tests {
     use super::*;
 
     fn bot() -> Bot {
-        Bot { id: "b".into(), name: "Ops".into(), path: "/h/bots/b".into(), created: String::new(), avatar: None, welcome: None, greeting: Vec::new(), order: None, auto_merge: None }
+        Bot { id: "b".into(), name: "Ops".into(), path: "/h/bots/b".into(), created: String::new(), avatar: None, welcome: None, greeting: Vec::new(), order: None, auto_merge: None, first_pick: None }
     }
 
     /// The real file passes over a log in memory, at chunk sizes that cut
@@ -2861,6 +2911,20 @@ mod tests {
             assert!(block.contains("start it with `--no-project` or `--no-worktree`"), "{harness:?}");
         }
         assert!(!claude.contains("{long_work}"));
+    }
+
+    #[test]
+    fn a_first_pick_survives_the_list_and_an_unreadable_one_costs_only_itself() {
+        let pick = FirstPick { harness: Harness::ClaudeCode, model: ModelId::new("haiku"), effort: Some(Effort::Low) };
+        let saved = serde_json::to_value(Bot { first_pick: Some(pick.clone()), ..bot() }).unwrap();
+        assert_eq!(saved["firstPick"], serde_json::json!({"harness": "claude_code", "model": "haiku", "effort": "low"}));
+        assert_eq!(serde_json::from_value::<Bot>(saved.clone()).unwrap().first_pick, Some(pick));
+
+        let mut newer = saved;
+        newer["firstPick"]["effort"] = "beyond".into();
+        let read: Bot = serde_json::from_value(newer).unwrap();
+        assert_eq!((read.name.as_str(), read.first_pick), ("Ops", None));
+        assert!(serde_json::to_value(bot()).unwrap().get("firstPick").is_none());
     }
 
     fn named_bot(id: &str, name: &str) -> Bot {
