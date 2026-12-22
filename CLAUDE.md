@@ -379,6 +379,8 @@ Several things are deliberately unfinished — don't mistake them for bugs.
 
 Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read the file before touching that area** — the rules there are as binding as these, and most record a failure that is silent.
 
+`DRA-n` ids in these files are history, from the tracker GitHub issues replaced. Nothing opens them.
+
 - [fast-mode.md](apps/desktop/docs/fast-mode.md) — Fast mode per harness, the picker row, refusal notices.
 - [git-and-models.md](apps/desktop/docs/git-and-models.md) — git/gh shelling, `-w` fork point, model lists per harness, effort ladder and its persistence.
 - [pull-requests.md](apps/desktop/docs/pull-requests.md) — PR panel, `gh` GraphQL, readiness, polling, sidebar marks, prSync.

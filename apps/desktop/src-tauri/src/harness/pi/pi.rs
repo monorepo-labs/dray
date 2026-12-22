@@ -529,23 +529,27 @@ fn as_stopped(payload: &mut AgentEventPayload) {
 
 /// Writes one prompt.
 ///
-/// pi answers `success: true` the moment it *accepts* one, and its docs say
+/// pi answers `success: true` the moment it *accepts* one, which an extension's
+/// own question can hold up for as long as the reader takes. Its docs say
 /// failures after acceptance arrive through the event stream rather than as a
 /// second response. So awaiting this proves the prompt was taken and nothing
 /// else — still worth awaiting, because a refusal then reaches the caller as an
-/// error instead of as a prompt that vanished.
+/// error instead of as a prompt that vanished. Awaited here only until a
+/// question is up: the caller holds the session's lock, and Stop, settle and
+/// delete all want it while the reader makes up their mind.
 ///
-/// Answers whether a run follows. `false` is pi's `disposition: "handled"`: an
+/// `runs` says whether a run follows. `false` is pi's `disposition: "handled"`: an
 /// extension command or `input` handler consumed the prompt (`/mcp`, measured
 /// on 1.4.0), so no `agent_start` and no `agent_settled` will ever arrive and
 /// the caller has to close the turn itself. An answer with no disposition is a
 /// pi from before 0.99, where every accepted prompt started a run.
 pub async fn send_prompt(
+    session_id: &str,
     client: &PiClient,
     text: &str,
     delivery: Delivery,
     images: &[crate::attachments::PreparedImage],
-) -> Result<bool> {
+) -> Result<Accepted> {
     // The refusal window closes here, on the way out, and not on the inbound
     // `agent_start` it used to. Two reasons, and the first is the damaging one:
     // a new run's own preflight can ask before `agent_start` is ever published —
@@ -561,12 +565,32 @@ pub async fn send_prompt(
         client.end_stop();
     }
 
-    let answer = client
-        .request("prompt", prompt_request(text, delivery, images))
-        .await?;
-    // omp says the same as `agentInvoked: false`, for a built-in command that
-    // finished on the spot.
-    Ok(answer["disposition"] != "handled" && answer["agentInvoked"] != false)
+    let asking = |id: &str| desk::find(id).is_some_and(|desk| desk.asking());
+    let request = prompt_request(text, delivery, images);
+    let (client, id) = (client.clone(), session_id.to_string());
+    let mut runs = tokio::spawn(async move {
+        let answer = client.request_while("prompt", request, rpc::REQUEST_TIMEOUT, || asking(&id)).await?;
+        // omp says the same as `agentInvoked: false`, for a built-in command
+        // that finished on the spot.
+        Ok(answer["disposition"] != "handled" && answer["agentInvoked"] != false)
+    });
+    loop {
+        match tokio::time::timeout(ASKING_POLL, &mut runs).await {
+            Ok(runs) => return Ok(Accepted::Now { runs: runs?? }),
+            Err(_) if asking(session_id) => return Ok(Accepted::Held(runs)),
+            Err(_) => {}
+        }
+    }
+}
+
+/// How often an unanswered prompt is checked for a question holding it up.
+const ASKING_POLL: Duration = Duration::from_millis(100);
+
+/// What became of a prompt handed to pi. See [`send_prompt`].
+pub enum Accepted {
+    Now { runs: bool },
+    /// An extension is asking the reader first. Ends with whether a run follows.
+    Held(tokio::task::JoinHandle<Result<bool>>),
 }
 
 /// Compacts the conversation. pi answers once the summary is written and
