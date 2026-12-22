@@ -138,6 +138,19 @@ pub async fn init(
     attach(child, stdin, stdout, session_id, session_cwd, launched, app).await
 }
 
+/// Whether `-w` in `cwd` hands making the tree to a `WorktreeCreate` hook in
+/// the reader's Claude settings or the repo's.
+pub(crate) async fn hooks_worktree(cwd: &str) -> bool {
+    let repo = std::path::Path::new(cwd).join(".claude");
+    let own = [repo.join("settings.json"), repo.join("settings.local.json")];
+    for file in crate::accounts::claude_settings_path().into_iter().chain(own) {
+        if tokio::fs::read_to_string(file).await.is_ok_and(|text| text.contains("\"WorktreeCreate\"")) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Ends a child no prompt has reached and takes away the tree it was making.
 /// Stopped first, so it starts no more `git`, and the one it is running is let
 /// finish: killed part way, it leaves locks the next start trips on.
@@ -619,7 +632,7 @@ async fn react(ingest: &crate::session::Ingest<'_>, seq: &AtomicU64, said: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::{is_notice_only_result, APPEND_SYSTEM_PROMPT};
+    use super::{hooks_worktree, is_notice_only_result, APPEND_SYSTEM_PROMPT};
     use crate::harness::claude_code::{mapper::Mapper, parser};
     use crate::session::StatusTracker;
     use crate::store::SessionStatus;
@@ -647,6 +660,20 @@ mod tests {
     /// `/compact` sent to a resumed session whose last child left a background
     /// task behind: the stranded notice's model-less turn must not close the
     /// prompt's, or the compaction runs behind a turn that already reads done.
+    /// A repo whose own settings make the tree is started on once, after the
+    /// fetch, since a second start would run its hook again.
+    #[tokio::test]
+    async fn a_worktree_hook_is_read_from_the_repos_settings() {
+        let dir = std::env::temp_dir().join(format!("dray-hooks-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        let file = dir.join(".claude/settings.local.json");
+        std::fs::write(&file, r#"{"hooks":{"SessionStart":[]}}"#).unwrap();
+        assert!(!hooks_worktree(dir.to_str().unwrap()).await);
+        std::fs::write(&file, r#"{"hooks":{"WorktreeCreate":[]}}"#).unwrap();
+        assert!(hooks_worktree(dir.to_str().unwrap()).await);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_stranded_task_notice_does_not_end_the_prompt_turn() {
         let mut tracker = StatusTracker::default();

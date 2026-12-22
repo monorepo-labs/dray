@@ -528,12 +528,19 @@ const JUST_FETCHED: Duration = Duration::from_secs(120);
 /// has it now. With it comes the fetch itself where the tree can be made while
 /// it runs, to be moved should the fetch find a newer commit.
 async fn default_start(cwd: &str, harness: Harness) -> (Option<String>, Option<git::Start>) {
+    // A newer commit makes the tree over, and a hook of the reader's must not
+    // run for a tree that is then thrown away.
     let beside = !crate::cloud_machine::is_task_machine().await
         && match harness.caps().creates_own_worktree {
             // `-w` takes the ref as it stands and no commit, so a newer one
             // costs that child: only where a fetch moments ago, made while the
-            // reader typed, leaves that unlikely.
-            true => cfg!(unix) && git::fetched_within(cwd, JUST_FETCHED),
+            // reader typed, leaves that unlikely. Claude Code runs its own git
+            // with `core.hooksPath=/dev/null`, so git's hooks never see its tree.
+            true => {
+                cfg!(unix)
+                    && git::fetched_within(cwd, JUST_FETCHED)
+                    && !crate::harness::claude_code::hooks_worktree(cwd).await
+            }
             false => !git::hooks_checkout(cwd).await,
         };
     if beside {
