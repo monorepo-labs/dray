@@ -301,6 +301,9 @@ async fn send_msg(
     sent_at: Option<String>,
     // The message or open question this replies to, from the composer's quote.
     reply_to: Option<events::ReplyRef>,
+    // A new session started from a saved draft, which stays on the list if the
+    // start fails.
+    from_draft: Option<bool>,
     sink: Sink,
 ) -> Result<SendOutcome, Fail> {
     // The tolerant `Deserialize` reads a name this build doesn't know as
@@ -391,7 +394,17 @@ async fn send_msg(
             None,
             &sink,
         );
-    let outcome = analytics::CLIENT.scope(client, sending).await?;
+    let outcome = match analytics::CLIENT.scope(client, sending).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            // No `session_deleted`: the app reads the row's absence off this
+            // error, and may retry under the same id.
+            if is_new_session && from_draft == Some(true) {
+                manager().undo_start(session_id).await;
+            }
+            return Err(e.into());
+        }
+    };
     if !analytics::client_counts() {
         analytics::message_sent(session_id.to_string());
     }
