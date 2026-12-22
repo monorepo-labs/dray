@@ -138,17 +138,45 @@ pub async fn init(
     attach(child, stdin, stdout, session_id, session_cwd, launched, app).await
 }
 
-/// Whether `-w` in `cwd` hands making the tree to a `WorktreeCreate` hook in
-/// the reader's Claude settings or the repo's.
+/// Whether `-w` in `cwd` may hand making the tree to a `WorktreeCreate` hook:
+/// the reader's, the repo's, a company policy's or a plugin's, on or off.
 pub(crate) async fn hooks_worktree(cwd: &str) -> bool {
-    let repo = std::path::Path::new(cwd).join(".claude");
-    let own = [repo.join("settings.json"), repo.join("settings.local.json")];
-    for file in crate::accounts::claude_settings_path().into_iter().chain(own) {
-        if tokio::fs::read_to_string(file).await.is_ok_and(|text| text.contains("\"WorktreeCreate\"")) {
-            return true;
+    let cwd = std::path::PathBuf::from(cwd);
+    let config = crate::accounts::claude_settings_path().and_then(|file| Some(file.parent()?.to_path_buf()));
+    tokio::task::spawn_blocking(move || {
+        hook_files(&cwd, config.as_deref())
+            .iter()
+            .filter_map(|file| std::fs::read(file).ok())
+            .any(|text| memchr::memmem::find(&text, b"WorktreeCreate").is_some())
+    })
+    .await
+    .unwrap_or(true)
+}
+
+/// Every file Claude Code may read a hook from, `config` being its own folder.
+fn hook_files(cwd: &std::path::Path, config: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let within = |dir: std::path::PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|file| file.path());
+    let mut files = vec![
+        cwd.join(".claude/settings.json"),
+        cwd.join(".claude/settings.local.json"),
+        "/Library/Managed Preferences/com.anthropic.claudecode.plist".into(),
+    ];
+    for policy in ["/etc/claude-code", "/Library/Application Support/ClaudeCode"].map(std::path::Path::new) {
+        files.push(policy.join("managed-settings.json"));
+        files.extend(within(policy.join("managed-settings.d")));
+    }
+    let Some(config) = config else { return files };
+    files.extend(["settings.json", "remote-settings.json"].map(|name| config.join(name)));
+    let installed = std::fs::read(config.join("plugins/installed_plugins.json")).ok();
+    let installed = installed.and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).unwrap_or_default();
+    let installs = installed["plugins"].as_object().into_iter().flat_map(|plugins| plugins.values());
+    for install in installs.filter_map(|installs| installs.as_array()).flatten() {
+        if let Some(plugin) = install["installPath"].as_str().map(std::path::Path::new) {
+            files.push(plugin.join(".claude-plugin/plugin.json"));
+            files.extend(within(plugin.join("hooks")));
         }
     }
-    false
+    files
 }
 
 /// Ends a child no prompt has reached and takes away the tree it was making.
@@ -632,7 +660,7 @@ async fn react(ingest: &crate::session::Ingest<'_>, seq: &AtomicU64, said: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::{hooks_worktree, is_notice_only_result, APPEND_SYSTEM_PROMPT};
+    use super::{hook_files, hooks_worktree, is_notice_only_result, APPEND_SYSTEM_PROMPT};
     use crate::harness::claude_code::{mapper::Mapper, parser};
     use crate::session::StatusTracker;
     use crate::store::SessionStatus;
@@ -660,17 +688,27 @@ mod tests {
     /// `/compact` sent to a resumed session whose last child left a background
     /// task behind: the stranded notice's model-less turn must not close the
     /// prompt's, or the compaction runs behind a turn that already reads done.
-    /// A repo whose own settings make the tree is started on once, after the
-    /// fetch, since a second start would run its hook again.
+    /// Started on beside the fetch, such a repo's hook could run twice, so it
+    /// is found wherever Claude Code reads one from.
     #[tokio::test]
-    async fn a_worktree_hook_is_read_from_the_repos_settings() {
+    async fn a_worktree_hook_is_found_in_settings_and_plugins() {
         let dir = std::env::temp_dir().join(format!("dray-hooks-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(dir.join(".claude")).unwrap();
-        let file = dir.join(".claude/settings.local.json");
-        std::fs::write(&file, r#"{"hooks":{"SessionStart":[]}}"#).unwrap();
-        assert!(!hooks_worktree(dir.to_str().unwrap()).await);
-        std::fs::write(&file, r#"{"hooks":{"WorktreeCreate":[]}}"#).unwrap();
-        assert!(hooks_worktree(dir.to_str().unwrap()).await);
+        let (repo, config, plugin) = (dir.join("repo"), dir.join("config"), dir.join("plugin"));
+        for made in [repo.join(".claude"), config.join("plugins"), plugin.join("hooks")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let local = repo.join(".claude/settings.local.json");
+        std::fs::write(&local, r#"{"hooks":{"SessionStart":[]}}"#).unwrap();
+        assert!(!hooks_worktree(repo.to_str().unwrap()).await);
+        std::fs::write(&local, r#"{"hooks":{"WorktreeCreate":[]}}"#).unwrap();
+        assert!(hooks_worktree(repo.to_str().unwrap()).await);
+
+        let hooks = plugin.join("hooks/hooks.json");
+        std::fs::write(&hooks, "{}").unwrap();
+        assert!(!hook_files(&repo, Some(&config)).contains(&hooks));
+        let installed = serde_json::json!({ "version": 2, "plugins": { "p@mk": [{ "scope": "user", "installPath": plugin }] } });
+        std::fs::write(config.join("plugins/installed_plugins.json"), installed.to_string()).unwrap();
+        assert!(hook_files(&repo, Some(&config)).contains(&hooks));
         std::fs::remove_dir_all(&dir).ok();
     }
 
