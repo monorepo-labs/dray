@@ -55,6 +55,19 @@ pub struct NewBot {
     /// purple, pink, grey, or a hue in degrees. White without it.
     #[arg(long, alias = "color")]
     colour: Option<String>,
+    /// Which agent its first chat runs on: claude_code, codex, pi, omp, fx,
+    /// grok, opencode or antigravity. With no --harness, --model or --effort
+    /// the first message's sender decides; with one, the others come from the
+    /// calling session.
+    #[arg(long)]
+    harness: Option<String>,
+    /// The model its first chat runs on: an alias the harness knows, like opus
+    /// or haiku on claude_code.
+    #[arg(long)]
+    model: Option<String>,
+    /// Reasoning effort for its first chat: low, medium, high, xhigh, max or ultra.
+    #[arg(long)]
+    effort: Option<String>,
 }
 
 #[derive(Args)]
@@ -106,7 +119,18 @@ pub fn run(command: BotCommand) -> Result<(), String> {
             // picks a colour at random.
             let (colour, hue) = colour(args.colour.as_deref().unwrap_or("white"))?;
             let hue = Some(hue);
-            let request = Request::CreateBot(CreateBot { name: args.name, shape: args.shape, hue, colour });
+            let mut create = CreateBot {
+                name: args.name,
+                shape: args.shape,
+                hue,
+                colour,
+                harness: args.harness,
+                model: args.model,
+                effort: args.effort,
+                parent_session_id: None,
+            };
+            create.parent_session_id = parent_session_id().filter(|_| create.picks());
+            let request = Request::CreateBot(create);
             let bot = answered(send(request)?)?;
             println!("{}", bot.id);
             // A bot made on Cloud lives on a machine of its own, named for it.

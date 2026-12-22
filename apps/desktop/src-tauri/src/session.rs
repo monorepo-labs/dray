@@ -1928,6 +1928,9 @@ impl SessionManager {
                 return Err(e);
             }
             drop(in_place_lock);
+            if let Err(e) = crate::bots::spend_first_pick(session_id, cwd, app).await {
+                eprintln!("[bot first pick] {e:#}");
+            }
 
             // Reported here rather than at the top of this block, where the
             // harness is already known: everything between the two can still

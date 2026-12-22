@@ -1506,7 +1506,7 @@ function App() {
       chat && (statusBySession[chat.sessionId] ?? chat.status) === "completed" ? chat.sessionId : null,
     );
     goToSession(() =>
-      chat ? void handleSelectSessionIndexItem(chat.sessionId) : handleNewBotSession(bot.path),
+      chat ? void handleSelectSessionIndexItem(chat.sessionId) : handleNewBotSession(bot),
     );
   };
   const [openedUnread, setOpenedUnread] = useState<string | null>(null);

@@ -12,7 +12,8 @@ A bot is named by its name, in any case, or by its id. Two bots cannot share a n
 ## Make a bot
 
 ```bash
-dray bot new "Ops" --shape sun --colour teal
+dray bot new "Ops" --shape cloud --colour teal
+dray bot new "Ops" --harness claude_code --model haiku --effort low
 ```
 
 Prints the new bot's id, then a line saying how to start its chat. It shows in the sidebar at once.
@@ -21,8 +22,15 @@ Prints the new bot's id, then a line saying how to start its chat. It shows in t
 |---|---|
 | `--shape <shape>` | Its face: `round`, `organic`, `boxy`, `capsule`, `nub`, `cloud`, `hexagon`, `sun` or `triangle`. Random without it. |
 | `--colour <colour>` | `red`, `orange`, `amber`, `green`, `teal`, `blue`, `purple`, `pink`, or a hue in degrees. `--color` works too. White without it. |
+| `--harness <name>` | Which agent its first chat runs on, by the names [`dray session new`](/cli/sessions) takes: `claude_code`, `codex`, `pi`, `omp`, `fx`, `grok`, `opencode`, `antigravity`, or `acp:<id>`. It must be installed on the bot's machine. |
+| `--model <alias>` | The model its first chat runs on: `opus`, `sonnet`, `fable` or `haiku` on Claude Code. |
+| `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. A level the model lacks is refused, naming the ones it has. |
 
-A bot made here has no chat until its first message, and does not greet you: whoever made it is about to tell it its job. Its chat starts on the agent of the session that sends that message, or on Claude Code when you send it from your own terminal.
+A bot made here has no chat until its first message, and does not greet you: whoever made it is about to tell it its job.
+
+With `--harness`, `--model` or `--effort`, its first chat starts on that pick, whoever sends the message and from whichever app. Name one and the others come from the session running the command, or the agent's own defaults from your terminal. In the Dray app the composer opens on the pick, and you can still change it there before you send. Once the chat exists, switch it with [`dray session model`](/cli/sessions).
+
+With none of the three, its chat starts on the agent of the session that sends that message, or on Claude Code when you send it from your own terminal.
 
 ## List bots
 

@@ -86,7 +86,10 @@ pub async fn write(dir: &Path, on: bool) -> Result<()> {
 pub async fn harness_of(bot: &super::Bot) -> Option<Harness> {
     match super::chat_of(bot).await {
         Some(chat) => Some(chat.harness),
-        None => super::last_session_of(bot).await.map(|s| s.harness),
+        None => match super::last_session_of(bot).await {
+            Some(last) => Some(last.harness),
+            None => bot.first_pick.as_ref().map(|p| p.harness),
+        },
     }
 }
 

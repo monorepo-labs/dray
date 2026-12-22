@@ -301,6 +301,10 @@ async fn send_msg(
     sent_at: Option<String>,
     // The message or open question this replies to, from the composer's quote.
     reply_to: Option<events::ReplyRef>,
+    // The client's composer opened a bot on its `firstPick`, so what it sends
+    // is the reader's own. Absent from a phone or an older app, which send
+    // their defaults with the bot's pick never shown.
+    first_pick_shown: Option<bool>,
     sink: Sink,
 ) -> Result<SendOutcome, Fail> {
     // The tolerant `Deserialize` reads a name this build doesn't know as
@@ -328,6 +332,15 @@ async fn send_msg(
     if !analytics::client_counts() {
         analytics::active_day_from(client);
     }
+
+    let kept = match is_new_session && first_pick_shown != Some(true) {
+        true => bots::bot_at(cwd).await.and_then(|b| b.first_pick),
+        false => None,
+    };
+    let (harness, model, effort, permission_mode, fast) = match kept {
+        Some(p) => (p.harness, p.model, p.effort, orchestration::stance_on(p.harness, permission_mode), false),
+        None => (harness, model, effort, permission_mode, fast),
+    };
 
     // A draft keeps its base as written, a session id among the spellings, so
     // it is resolved here the way `dray draft start` resolves it. The worktree

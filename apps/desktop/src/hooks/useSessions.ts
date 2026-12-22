@@ -1341,6 +1341,8 @@ const handleSendMsg = async (
       device: DEVICE,
       sentAt: localNow(),
       ...(replyTo ? { replyTo } : {}),
+      // `handleNewBotSession` drew it, so these picks are the reader's own.
+      firstPickShown: true,
     });
     if (heldAtSend) {
       void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));
@@ -1617,9 +1619,22 @@ const heldCard = (sessionId: string, requestId: string) => ({
 // would either be a lie or an unasked-for checkout.
 /// The empty composer pointed at a bot's folder, for a bot with no chat yet.
 /// Not `handleSelectProject`: that remembers the pick, and a bot is no project.
-const handleNewBotSession = (path: string) => {
+const handleNewBotSession = (bot: Bot) => {
   handleNewSession();
-  setProjectPath(path);
+  setProjectPath(bot.path);
+  // One made by `dray bot new` with a pick opens on it, off fast mode as the
+  // server starts it.
+  if (bot.firstPick) {
+    const { harness, model, effort } = bot.firstPick;
+    restoreSessionControls({
+      sessionId: bot.id,
+      harness,
+      model,
+      effort,
+      permissionMode: prefs.permissionMode,
+      fast: false,
+    });
+  }
 };
 
 const handleNewSession = () => {
