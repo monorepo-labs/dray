@@ -170,6 +170,7 @@ pub mod title;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 #[path = "transcription/transcription.rs"]
 pub mod transcription;
+mod untracked;
 #[cfg(feature = "desktop")]
 pub mod updater;
 
