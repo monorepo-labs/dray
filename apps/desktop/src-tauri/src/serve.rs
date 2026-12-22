@@ -2207,6 +2207,14 @@ async fn connection(
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
                 "island_links" => island_links(island).await.into_reply(),
+                "watch_docs" => {
+                    let answer = watch_docs(connection, args, sink).await;
+                    // Armed after the client left, so nothing else drops it.
+                    if replies.is_closed() {
+                        crate::docs::unwatch_client(connection);
+                    }
+                    answer
+                }
                 _ => dispatch(&call.cmd, args, sink).await,
             };
             if island && answer.is_ok() {
@@ -2232,6 +2240,7 @@ async fn connection(
     }
 
     crate::push::connection_closed(connection);
+    tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection));
     // Dropping its waiters answers every call still out on it.
     let left = host_list().leave(connection);
     if left != Left::Unseen {
@@ -2268,6 +2277,23 @@ fn viewing(connection: u64, args: Value) -> Answer {
         serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_viewing: {e}")))?;
     crate::push::set_viewing(connection, sessions);
     Ok(Json::from(Value::Null))
+}
+
+/// `watch_docs {scope, paths}`: the files this client has open, watched until
+/// it names others or leaves. Off the runtime's workers, since replacing a
+/// watcher joins its thread.
+async fn watch_docs(connection: u64, args: Value, sink: Sink) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        scope: String,
+        paths: Vec<String>,
+    }
+    let Args { scope, paths } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to watch_docs: {e}")))?;
+    tokio::task::spawn_blocking(move || crate::docs::watch_docs(sink, connection, scope, paths))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .into_reply()
 }
 
 /// `set_present {present}`: whether this client's reader used their computer
@@ -2913,14 +2939,6 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
-        watch_docs(scope: String, paths: Vec<String>) => {
-            let sink = sink.clone();
-            // Synchronous and it joins a watcher thread on replace, so off
-            // the runtime's workers — the desktop's `(async)` for the same reason.
-            tokio::task::spawn_blocking(move || crate::docs::watch_docs(sink, scope, paths))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-        };
 
         // GitHub and issues.
         prs_for_branch(cwd: String, branch: String) => github::prs_for_branch(cwd, branch).await;
