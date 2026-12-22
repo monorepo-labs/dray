@@ -529,7 +529,8 @@ fn as_stopped(payload: &mut AgentEventPayload) {
 
 /// Writes one prompt.
 ///
-/// pi answers `success: true` the moment it *accepts* one, and its docs say
+/// pi answers `success: true` the moment it *accepts* one, which an extension's
+/// own question can hold up for as long as the reader takes. Its docs say
 /// failures after acceptance arrive through the event stream rather than as a
 /// second response. So awaiting this proves the prompt was taken and nothing
 /// else — still worth awaiting, because a refusal then reaches the caller as an
@@ -541,6 +542,7 @@ fn as_stopped(payload: &mut AgentEventPayload) {
 /// the caller has to close the turn itself. An answer with no disposition is a
 /// pi from before 0.99, where every accepted prompt started a run.
 pub async fn send_prompt(
+    session_id: &str,
     client: &PiClient,
     text: &str,
     delivery: Delivery,
@@ -562,7 +564,9 @@ pub async fn send_prompt(
     }
 
     let answer = client
-        .request("prompt", prompt_request(text, delivery, images))
+        .request_while("prompt", prompt_request(text, delivery, images), rpc::REQUEST_TIMEOUT, || {
+            desk::find(session_id).is_some_and(|desk| desk.asking())
+        })
         .await?;
     // omp says the same as `agentInvoked: false`, for a built-in command that
     // finished on the spot.

@@ -4881,7 +4881,7 @@ async fn deliver_prompt(
     // write is the send rather than a line the child picks up on its own
     // schedule.
     if let Transport::Pi(client) = transport {
-        let runs = crate::harness::pi::send_prompt(client, &given, delivery, &prepared.images)
+        let runs = crate::harness::pi::send_prompt(session_id, client, &given, delivery, &prepared.images)
             .await
             .context(Undelivered)?;
         handover.sent();
