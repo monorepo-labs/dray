@@ -37,10 +37,10 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
   /// script started, and the progress and log a test scripts for it.
   const machine = { files: {}, launched: 0, progress: "", log: "", removed: 0 };
 
-  async function call(method, path, { token = APP_TOKEN, body, ip } = {}) {
+  async function call(method, path, { token = APP_TOKEN, body, ip, now } = {}) {
     const res = await fetch(app.base + path, {
       method,
-      headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(ip && { "X-Forwarded-For": ip }), "Content-Type": "application/json" },
+      headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(ip && { "X-Forwarded-For": ip }), ...(now && { "X-Test-Now": now }), "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();
@@ -151,9 +151,10 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal((await call("GET", "/api/app/cloud", { token: "dra_nobody" })).status, 401);
   });
 
-  // The row's own price is stale on purpose: the tier table wins.
+  // The row's own price is stale on purpose: the tier table wins. Read inside
+  // the seeded period: past its end, a read moves the plan to a new one.
   test("the account names each org's plan, credits, this period's usage and GitHub owners", async () => {
-    const res = await call("GET", "/api/app/cloud");
+    const res = await call("GET", "/api/app/cloud", { now: "2026-12-01T12:00:00Z" });
     assert.equal(res.status, 200, res.text);
     const [org, other] = res.json.orgs;
     assert.equal(org.id, ORG);
