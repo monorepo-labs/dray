@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{bail, Context, Result};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::{fs, io::AsyncWriteExt, process::Command};
 use ts_rs::TS;
@@ -2095,16 +2096,26 @@ pub async fn repo_checkouts(
     paths: Vec<String>,
     repos: Vec<String>,
 ) -> Result<std::collections::HashMap<String, String>, crate::Fail> {
+    let remotes: Vec<_> = futures_util::stream::iter(paths.clone())
+        .map(|path| async move { git(&path, &["remote", "-v"]).await })
+        .buffered(REMOTE_READS)
+        .collect()
+        .await;
     let mut found = std::collections::HashMap::new();
-    for path in paths {
+    for (path, remotes) in paths.iter().zip(&remotes) {
+        let Some(remotes) = remotes else { continue };
+        let remotes = parse_remotes(remotes);
         for repo in &repos {
-            if !found.contains_key(repo) && remote_for(&path, repo).await.is_some() {
+            if !found.contains_key(repo) && remote_in(&remotes, repo).is_some() {
                 found.insert(repo.clone(), path.clone());
             }
         }
     }
     Ok(found)
 }
+
+/// How many checkouts [`repo_checkouts`] asks git about at once.
+const REMOTE_READS: usize = 8;
 
 /// Where a new session's worktree starts.
 #[derive(Debug, Clone)]
@@ -2308,23 +2319,31 @@ const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// hung remote taking all of that reads as a failed send whose task starts.
 const DEFAULT_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The remote whose URL names `repo` (`host/owner/name`), else one naming
-/// `owner/name` on any host.
+/// The remote of the checkout at `cwd` that [`remote_in`] picks for `repo`.
 pub(crate) async fn remote_for(cwd: &str, repo: &str) -> Option<String> {
     let out = git(cwd, &["remote", "-v"]).await?;
-    let remotes: Vec<(&str, String)> = out
-        .lines()
+    remote_in(&parse_remotes(&out), repo).map(str::to_string)
+}
+
+/// `git remote -v` as each remote's name and its URL's [`repo_key`].
+fn parse_remotes(out: &str) -> Vec<(&str, String)> {
+    out.lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             Some((fields.next()?, repo_key(fields.next()?)))
         })
-        .collect();
+        .collect()
+}
+
+/// The remote whose URL names `repo` (`host/owner/name`), else one naming
+/// `owner/name` on any host.
+fn remote_in<'a>(remotes: &[(&'a str, String)], repo: &str) -> Option<&'a str> {
     let tail = repo.split_once('/').map_or(repo, |(_, tail)| tail);
     remotes
         .iter()
         .find(|(_, key)| key == repo)
         .or_else(|| remotes.iter().find(|(_, key)| key.ends_with(&format!("/{tail}"))))
-        .map(|(name, _)| name.to_string())
+        .map(|(name, _)| *name)
 }
 
 /// Deletes a worktree directory and the branch it was checked out on.
@@ -3695,6 +3714,34 @@ pub(crate) mod tests {
             out.push(handle.await.unwrap());
         }
         out
+    }
+
+    /// The first checkout naming a repo wins, an exact host before a mere
+    /// `owner/name`, and one git can't read is passed over.
+    #[tokio::test]
+    async fn repo_checkouts_takes_the_first_checkout_naming_each_repo() {
+        let (one, two, three) = (scratch_repo().await, scratch_repo().await, scratch_repo().await);
+        let remotes = [
+            (&one, "origin", "git@github.com:me/fork.git"),
+            (&one, "upstream", "https://github.com/acme/app.git"),
+            (&two, "origin", "https://github.com/acme/app"),
+            (&three, "origin", "git@github-work:Acme/Site.git"),
+        ];
+        for (dir, name, url) in remotes {
+            run(dir.to_str().unwrap(), &["remote", "add", name, url]).await.unwrap();
+        }
+        let at = |dir: &PathBuf| dir.to_str().unwrap().to_string();
+        let paths = vec!["/nowhere/at/all".to_string(), at(&one), at(&two), at(&three)];
+        let repos = ["github.com/acme/app", "github.com/acme/site", "github.com/me/fork", "github.com/acme/none"];
+
+        let found = repo_checkouts(paths, repos.map(str::to_string).to_vec()).await.unwrap_or_default();
+        assert_eq!(found.get("github.com/acme/app"), Some(&at(&one)));
+        assert_eq!(found.get("github.com/acme/site"), Some(&at(&three)));
+        assert_eq!(found.get("github.com/me/fork"), Some(&at(&one)));
+        assert_eq!(found.len(), 3);
+        for dir in [one, two, three] {
+            fs::remove_dir_all(&dir).await.ok();
+        }
     }
 
     #[tokio::test]
