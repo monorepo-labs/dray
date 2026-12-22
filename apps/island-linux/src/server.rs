@@ -220,7 +220,9 @@ fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller
     let (mut socket, _) = tungstenite::client(url.as_str(), stream).map_err(|_| Gone::Unreachable)?;
     // `client` is what the server counts the island's use by, and is what
     // `island_links` answers to.
-    let hello = json!({ "v": PROTOCOL, "token": token, "client": "island" });
+    // `deltas` turns the text agents stream away; a server too old to know it
+    // sends it still, and `read` drops it.
+    let hello = json!({ "v": PROTOCOL, "token": token, "client": "island", "deltas": false });
     socket.send(Message::text(hello.to_string())).map_err(|_| Gone::Unreachable)?;
     let welcome = next_json(&mut socket).ok_or(Gone::Unreachable)?;
     if let Some(err) = welcome.get("err").and_then(Value::as_str) {
@@ -243,9 +245,9 @@ fn talk(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller, s
         return;
     }
     loop {
-        // Every pass, not only after a quiet read: a session streaming
-        // deltas never lets the socket go quiet, and an answer held back
-        // would leave its agent blocked.
+        // Every pass, not only after a quiet read: a server streaming at us
+        // never lets the socket go quiet, and an answer held back would
+        // leave its agent blocked.
         if !send_waiting(socket, &mut calls, asks) {
             break;
         }
