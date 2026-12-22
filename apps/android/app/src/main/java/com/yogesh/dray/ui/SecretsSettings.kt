@@ -301,9 +301,10 @@ private fun SecretSheet(server: String, secret: SecretSummary?, saved: List<Secr
             val ready = nameOk && value.isNotBlank() && !busy && problem == null
             Text(
                 if (busy) "Saving…" else if (replacing) "Replace" else "Save",
-                Modifier.fillMaxWidth().height(50.dp).clip(CircleShape).background(Dray.primary).alpha(if (ready) 1f else 0.45f)
+                Modifier.fillMaxWidth().height(50.dp).clip(CircleShape).background(Dray.primary)
                     .clickable(enabled = ready, onClick = ::submit).padding(vertical = 14.dp),
-                style = Dray.Font.headline.copy(color = Dray.onPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                // Dimmed in its colour, not by an alpha layer: one dropped as Save turned ready took the fill with it.
+                style = Dray.Font.headline.copy(color = Dray.onPrimary.copy(alpha = if (ready) 1f else 0.45f), textAlign = androidx.compose.ui.text.style.TextAlign.Center),
             )
         }
     }

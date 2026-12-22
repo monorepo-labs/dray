@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -228,7 +229,7 @@ fun VaultUnlockCard(key: SessionKey, request: VaultUnlockRequest, modifier: Modi
                     if (store.vaults[key.server]?.unset == true) "Set vault passphrase" else "Unlock vault",
                     Modifier.weight(1f), style = Dray.Font.subhead.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                Text(store.name(key.server), Modifier.weight(1f, fill = false), style = Dray.Font.subhead.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(store.name(key.server), Modifier.widthIn(max = 160.dp), style = Dray.Font.subhead.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (request.names.isNotEmpty()) Text(request.names.joinToString(", "), style = Dray.Font.subhead.copy(color = Dray.secondary))
         }
