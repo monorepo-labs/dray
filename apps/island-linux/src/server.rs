@@ -6,12 +6,14 @@
 use crate::asks::Ask;
 use crate::bots::Bot;
 use futures::channel::oneshot;
+use polling::{Event, Events, Poller};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use tungstenite::{Message, WebSocket};
@@ -138,25 +140,33 @@ fn address() -> Option<(String, String)> {
 /// Hands calls to the connection thread.
 pub struct Server {
     asks: Sender<Outbound>,
+    /// Wakes the thread off the socket it waits on, so a call goes out at once.
+    bell: Arc<Poller>,
 }
 
 impl Server {
+    fn ask(&self, ask: Outbound) {
+        let _ = self.asks.send(ask);
+        // After the send. Rung before the thread waits, it still ends that wait.
+        let _ = self.bell.notify();
+    }
+
     /// The index changes without telling other clients — the sidebar's own
     /// settle and delete emit nothing — so the panel asks again on each open.
     pub fn relist(&self) {
-        let _ = self.asks.send(Outbound::List);
+        self.ask(Outbound::List);
     }
 
     /// Reads the bots again, which name and draw their chats.
     pub fn list_bots(&self) {
-        let _ = self.asks.send(Outbound::Bots);
+        self.ask(Outbound::Bots);
     }
 
     /// One command, answered once the server replies. With no connection up
     /// it answers at once, so a click never waits on a socket that is down.
     pub fn call(&self, cmd: &str, args: Value) -> oneshot::Receiver<Reply> {
         let (tx, rx) = oneshot::channel();
-        let _ = self.asks.send(Outbound::Call(cmd.to_string(), args, tx));
+        self.ask(Outbound::Call(cmd.to_string(), args, tx));
         rx
     }
 }
@@ -165,6 +175,8 @@ impl Server {
 /// calling `on_update` from that thread.
 pub fn run(on_update: impl Fn(Update) + Send + 'static) -> Server {
     let (sender, asks) = std::sync::mpsc::channel();
+    let bell = Arc::new(Poller::new().expect("a poller"));
+    let waiter = bell.clone();
     std::thread::Builder::new()
         .name("island-server".into())
         .spawn(move || {
@@ -176,7 +188,7 @@ pub fn run(on_update: impl Fn(Update) + Send + 'static) -> Server {
                         let _ = reply.send(Err("Dray's server isn't reachable.".into()));
                     }
                 }
-                let wait = match connect(&on_update, &asks) {
+                let wait = match connect(&on_update, &asks, &waiter) {
                     Ok(()) => Duration::from_secs(1),
                     Err(Gone::Refused(why)) => {
                         on_update(Update::Refused(why));
@@ -193,7 +205,7 @@ pub fn run(on_update: impl Fn(Update) + Send + 'static) -> Server {
             }
         })
         .expect("server thread");
-    Server { asks: sender }
+    Server { asks: sender, bell }
 }
 
 enum Gone {
@@ -201,11 +213,8 @@ enum Gone {
     Refused(String),
 }
 
-/// How often a quiet socket checks for calls to send.
-const POLL: Duration = Duration::from_millis(200);
-
 /// One connection, from hello to the socket dropping.
-fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>) -> Result<(), Gone> {
+fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller) -> Result<(), Gone> {
     let (url, token) = address().ok_or(Gone::Unreachable)?;
     let stream = TcpStream::connect(url.trim_start_matches("ws://")).map_err(|_| Gone::Unreachable)?;
     let (mut socket, _) = tungstenite::client(url.as_str(), stream).map_err(|_| Gone::Unreachable)?;
@@ -217,19 +226,30 @@ fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>) -> Result<(),
     if let Some(err) = welcome.get("err").and_then(Value::as_str) {
         return Err(Gone::Refused(err.to_string()));
     }
-    // Only after the handshake: a timeout mid-handshake fails it.
-    socket.get_ref().set_read_timeout(Some(POLL)).map_err(|_| Gone::Unreachable)?;
+    // Only after the handshake, which a read that would block fails.
+    socket.get_ref().set_nonblocking(true).map_err(|_| Gone::Unreachable)?;
+    // SAFETY: deleted below, before the socket goes.
+    unsafe { bell.add(socket.get_ref(), Event::none(0)) }.map_err(|_| Gone::Unreachable)?;
+    talk(on_update, asks, bell, &mut socket);
+    let _ = bell.delete(socket.get_ref());
+    Ok(())
+}
+
+/// Answers and asks over one connection, until its socket drops.
+fn talk(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller, socket: &mut WebSocket<TcpStream>) {
+    let mut events = Events::new();
     let mut calls = Calls::default();
-    if !calls.send(&mut socket, Outbound::List) || !calls.send(&mut socket, Outbound::Bots) {
-        return Ok(());
+    if !calls.send(socket, Outbound::List) || !calls.send(socket, Outbound::Bots) {
+        return;
     }
-    let result = loop {
-        // Every pass, not only after a quiet read: a session streaming
-        // deltas never lets the socket go quiet, and an answer held back
-        // would leave its agent blocked.
-        if !send_waiting(&mut socket, &mut calls, asks) {
-            break Ok(());
+    loop {
+        // Every pass, not only after a quiet read: a server streaming at us
+        // never lets the socket go quiet, and an answer held back would
+        // leave its agent blocked.
+        if !send_waiting(socket, &mut calls, asks) {
+            break;
         }
+        let Some(all_out) = written(socket.flush()) else { break };
         match socket.read() {
             Ok(Message::Text(text)) => {
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
@@ -241,19 +261,35 @@ fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>) -> Result<(),
                     on_update(update);
                 }
             }
-            Ok(Message::Close(_)) => break Ok(()),
+            Ok(Message::Close(_)) => break,
             Ok(_) => {}
-            // tungstenite keeps a half-read frame buffered, so a timeout
-            // mid-frame resumes where it left off; the next pass sends.
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(_) => break Ok(()),
+            // Nothing left to read: wait for the server or a call, whichever
+            // comes first, or for room to finish a write. tungstenite keeps a
+            // half-read frame buffered, so one cut here resumes where it left off.
+            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {
+                events.clear();
+                let waited = bell.modify(socket.get_ref(), Event::new(0, true, !all_out)).and_then(|_| bell.wait(&mut events, None));
+                if waited.is_err_and(|e| e.kind() != ErrorKind::Interrupted) {
+                    break;
+                }
+            }
+            Err(_) => break,
         }
-    };
+    }
     // Whatever was waiting on this socket learns it went.
     for (_, reply) in calls.waiting.drain() {
         let _ = reply.send(Err("The connection to Dray's server dropped.".into()));
     }
-    result
+}
+
+/// Whether a write is all out, or `None` once the socket has gone. One a full
+/// socket cut short is held by tungstenite, and the next flush carries on.
+fn written(result: tungstenite::Result<()>) -> Option<bool> {
+    match result {
+        Ok(()) => Some(true),
+        Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// Sends whatever the island has asked for since the last pass; `false`
@@ -300,7 +336,7 @@ impl Calls {
                 json!({ "id": id, "cmd": cmd, "args": args })
             }
         };
-        socket.send(Message::text(frame.to_string())).is_ok()
+        written(socket.write(Message::text(frame.to_string()))).is_some()
     }
 
     fn answer(&mut self, id: u64, mut frame: Value) -> Option<Update> {
@@ -403,5 +439,60 @@ fn agent_event(event: &Value) -> Option<Update> {
             };
             Some(Update::Turn { session_id, turn })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// Calls while the socket is quiet, against a server that answers `reply` to each.
+    fn rounds(args: Value, reply: Value, slow: Duration) -> Vec<Duration> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let answer = reply.clone();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            while let Ok(Message::Text(text)) = socket.read() {
+                std::thread::sleep(slow);
+                let id = serde_json::from_str::<Value>(&text).unwrap()["id"].clone();
+                let _ = socket.send(Message::text(json!({ "id": id, "ok": answer }).to_string()));
+            }
+        });
+        let (asks, waiting) = std::sync::mpsc::channel();
+        let bell = Arc::new(Poller::new().unwrap());
+        let server = Server { asks, bell: bell.clone() };
+        std::thread::spawn(move || {
+            let (mut socket, _) = tungstenite::client(format!("ws://{address}"), TcpStream::connect(address).unwrap()).unwrap();
+            socket.get_ref().set_nonblocking(true).unwrap();
+            // SAFETY: deleted below, before the socket goes.
+            unsafe { bell.add(socket.get_ref(), Event::none(0)) }.unwrap();
+            talk(&|_| {}, &waiting, &bell, &mut socket);
+            let _ = bell.delete(socket.get_ref());
+        });
+        let took = (0..5).map(|_| {
+            std::thread::sleep(Duration::from_millis(60));
+            let since = Instant::now();
+            let answer = futures::executor::block_on(server.call("ping", args.clone())).unwrap().unwrap();
+            assert_eq!(answer, reply);
+            since.elapsed()
+        });
+        took.collect()
+    }
+
+    #[test]
+    fn a_call_on_a_quiet_socket_goes_at_once() {
+        let mut took = rounds(json!({}), json!("pong"), Duration::ZERO);
+        took.sort();
+        // The median, since a busy machine may stall one. The old wait was up to 200ms.
+        assert!(took[2] < Duration::from_millis(50), "{took:?}");
+    }
+
+    #[test]
+    fn frames_too_big_for_one_read_or_write_arrive_whole() {
+        let big = json!("x".repeat(6 << 20));
+        rounds(json!({ "text": big }), big, Duration::from_millis(20));
     }
 }
