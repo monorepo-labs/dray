@@ -245,9 +245,11 @@ async fn git_count(cwd: &str, args: &[&str]) -> Option<u32> {
     git(cwd, args).await?.trim().parse().ok()
 }
 
-/// Uncommitted paths, and zero where git cannot say.
+/// Uncommitted paths, and zero where git cannot say. Our own worktrees are no
+/// change, as in [`is_clean`]: neither `claude -w` nor Dray writes an ignore
+/// rule for them, so a repo without one read one file dirty for good.
 async fn dirty_count(cwd: &str) -> u32 {
-    git(cwd, &["status", "--porcelain"]).await.map_or(0, |s| count_changes(&s))
+    git(cwd, &["status", "--porcelain", "--", ":/", ":(exclude,top).claude/worktrees"]).await.map_or(0, |s| count_changes(&s))
 }
 
 /// Local branches, the current one, and whether the tree is dirty.
@@ -3444,6 +3446,8 @@ pub(crate) mod tests {
         assert!(is_clean(at).await, "ignored output is no change");
         create_worktree(at, "other-task", "HEAD").await.unwrap();
         assert!(is_clean(at).await, "another task's worktree is no change");
+        assert_eq!(dirty_count(at).await, 0, "nor an uncommitted file");
+        assert_eq!(dirty_count(dir.join("node_modules").to_str().unwrap()).await, 0);
 
         branch_in_place(at, "worktree-calm-owl", "HEAD~1").await.unwrap();
         assert_eq!(head_branch(at).await.as_deref(), Some("worktree-calm-owl"));
@@ -3456,6 +3460,8 @@ pub(crate) mod tests {
 
         fs::write(dir.join("keep.txt"), "edited\n").await.unwrap();
         assert!(!is_clean(at).await);
+        assert_eq!(dirty_count(at).await, 1);
+        assert_eq!(dirty_count(dir.join("node_modules").to_str().unwrap()).await, 1, "a subfolder counts the whole repo");
         assert!(!is_clean(dir.join("nowhere").to_str().unwrap()).await, "a failed read is not clean");
         fs::remove_dir_all(&dir).await.ok();
     }

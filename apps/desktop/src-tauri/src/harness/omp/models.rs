@@ -35,6 +35,9 @@ pub async fn find(id: &ModelId) -> Option<Model> {
     if id.is_unset() {
         return None;
     }
+    if let Some(known) = CACHE.known("", id) {
+        return Some(known);
+    }
     list().await.into_iter().find(|m| &m.id == id)
 }
 

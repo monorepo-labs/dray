@@ -148,7 +148,27 @@ impl<K: Eq + Hash, E: Display + std::fmt::Debug + Send + Sync + 'static> Pending
         what: &str,
         who: &str,
     ) -> Result<Value> {
-        match tokio::time::timeout(timeout, rx).await {
+        self.wait_while(id, rx, timeout, what, who, || false).await
+    }
+
+    /// [`Self::wait`], starting `timeout` over where `held` says the child is
+    /// waiting on the reader rather than silent.
+    pub async fn wait_while(
+        &self,
+        id: &K,
+        mut rx: oneshot::Receiver<Result<Value, E>>,
+        timeout: Duration,
+        what: &str,
+        who: &str,
+        held: impl Fn() -> bool,
+    ) -> Result<Value> {
+        let answer = loop {
+            match tokio::time::timeout(timeout, &mut rx).await {
+                Err(_) if held() => continue,
+                answer => break answer,
+            }
+        };
+        match answer {
             Ok(Ok(Ok(value))) => Ok(value),
             Ok(Ok(Err(error))) => Err(Refused { text: format!("{what} failed: {error}"), error }.into()),
             // The sender was dropped without answering: the read loop reached
