@@ -1894,17 +1894,17 @@ impl SessionManager {
             };
             item.claude_id = spare.as_ref().and_then(|s| s.claude_id());
 
-            // The one failure that has to undo the tree, and the row that just
-            // failed to be written is exactly why: removal is offered from a
-            // session's own row, so an orphan here is one nothing in the app can
-            // ever reach and `git worktree remove` by hand is the only recovery.
-            // The spawn below is deliberately *not* covered — by then the row
             // Held from before the row exists until the child is in the slot: a
             // send arriving off that row would find the slot empty and start a
             // second child on the same id.
             let slot = self.slot(session_id).await;
             let mut slot_guard = slot.lock().await;
 
+            // The one failure that has to undo the tree, and the row that just
+            // failed to be written is exactly why: removal is offered from a
+            // session's own row, so an orphan here is one nothing in the app can
+            // ever reach and `git worktree remove` by hand is the only recovery.
+            // The spawn below is deliberately *not* covered — by then the row
             // exists, and deleting the session already takes the tree with it.
             //
             // Only a tree Dray made. A `-w` one does not exist yet, and the
