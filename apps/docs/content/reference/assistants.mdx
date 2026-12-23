@@ -5,22 +5,26 @@ sidebar:
   order: 2
 ---
 
-Connect Claude, ChatGPT, Grok or a coding agent to Dray's MCP server. Then ask it to start a task, check on one or answer an agent, from your phone or by voice.
+Add this address to your assistant:
 
 ```
 https://mcp.drayhq.com/mcp
 ```
 
-This one address reaches all your servers: your Mac, or a Linux machine you rent. Each needs Dray 0.52.0 or later, or `dray` 0.36.0 or later without the app.
+This one address reaches all your servers: your Mac, or a Linux machine you rent. Each needs Dray 0.52.0 or later, or `dray` 0.36.0 or later without the app. An older one shows as offline.
 
 ## Connect
 
 <Steps>
   <Step title="Add the address">
     - **Claude**: [open this form](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Dray&connectorUrl=https%3A%2F%2Fmcp.drayhq.com%2Fmcp), then press **Add** and **Connect**. If it doesn't open, go to Plugins → **Add** → **Add custom connector**.
+
     - **ChatGPT**: Plugins → **+** → **Add custom MCP server**.
+
     - **Grok**: grok.com/connectors → **New Connector** → **Custom**.
+
     - **Grok Bot**: ask it to add the address as a remote MCP server.
+
     - **Claude Code, Codex and other agents**: [let the agent connect itself](#ask-an-agent-to-connect-itself).
   </Step>
   <Step title="Sign in">
@@ -38,7 +42,8 @@ Is a server missing? See [Add a server for your assistants](/reference/missing-s
 Tell any agent with a shell:
 
 ```
-Run `curl -s https://mcp.drayhq.com/mcp` and follow what it prints to connect yourself.
+Run `curl -s https://mcp.drayhq.com/mcp` and
+follow what it prints to connect yourself.
 ```
 
 It gives you a link and a code. Open the link, check that the codes match and press **Allow**. The tools are there from the agent's next session.
@@ -54,7 +59,7 @@ Close any page that shows a code you didn't ask for. Someone else is trying to c
 
 A new session runs Claude Code on its default model, in its own worktree, with permissions on **Auto**, unless you ask for something else.
 
-None of its tools shows a saved secret, only its name. None picks **Bypass permissions** for a session, connects another assistant, or changes a server's own address or link.
+Its tools never show a saved secret, only the name. They can't pick **Bypass permissions** for a session or connect another assistant.
 
 ## Permission requests
 
