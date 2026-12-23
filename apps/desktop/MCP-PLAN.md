@@ -13,12 +13,11 @@ client.
 
 ## One address for everyone
 
-**Approved 2026-12-23. Steps 1 and 2 of the [order](#order) are built**, on one
-machine: sign-in and the screens on the site ([assistants.ts](../web/src/lib/assistants.ts)),
+**Approved 2026-12-23. Built**: sign-in and the screens on the site ([assistants.ts](../web/src/lib/assistants.ts)),
 the service ([apps/mcp](../mcp/README.md)), a server's line to it
 ([link.rs](src-tauri/src/mcp/link.rs)) and the app's list of assistants
 ([AssistantsSettings.tsx](src/components/settings/AssistantsSettings.tsx)).
-Nothing is deployed and no real database has the tables.
+What is live, and what isn't yet, is under [Going live](#going-live).
 
 Everyone connects to `https://mcp.drayhq.com/mcp` and signs in to their Dray
 account. That one connection reaches any of their servers, or only the ones
@@ -280,7 +279,7 @@ the site is told the address. Prices read 2026-12-23.
 | 7 | **The privacy text and the two docs pages**, as a small PR. Live before step 8, since the connect pages don't say that the service can read what passes. | Nothing | Reverting it, only after step 8 is undone |
 | 8 | **The site, switched on**: `MCP_ORIGIN=https://mcp.drayhq.com` in Vercel's Production settings beside the secret, and a redeploy, which must build again: the pages read it then. The Servers page's Access lists appear with it. From here anyone can sign an assistant in, but no released server answers one. | Nothing | Unsetting `MCP_ORIGIN` and redeploying. Every call is refused within a minute. **This is the off switch for all of it**; [the quick way](#undoing-it-in-one-step) is a rollback |
 | 9 | **Real Claude, ChatGPT and Grok**, against a dev build's server. | Their own plans | Signing them out |
-| 10 | **The releases**: a small PR flips `REMOTE_MCP` in both places and adds the changelog entry. Beta first, then stable; the CLI, which carries `dray-serve`, then the app. | Nothing | A release with it off. An installed one can't be called back, so step 8's switch is the quick way |
+| 10 | **The releases**: a small PR turns `REMOTE_MCP` on in both places and adds the changelog entry. The docs name the release it ships in, 0.52.0 and `dray` 0.36.0, on *MCP Servers* and under *Other connections Dray makes* on Privacy: if another goes out first, move both. Beta first, then stable; the CLI, which carries `dray-serve`, then the app. | Nothing | A release with it off. An installed one can't be called back, so step 8's switch is the quick way |
 
 ### Switching it on, and what to check
 
@@ -538,7 +537,8 @@ wall against an assistant that means harm.
 ## Before it goes out
 
 - Everything under [Going live](#going-live), in that order.
-- **The switch** is in [MCP-HELD.md](MCP-HELD.md).
+- **The switch** is `REMOTE_MCP`, in [dray-proto](../../crates/dray-proto/src/lib.rs)
+  and [assistants.ts](src/lib/assistants.ts), on or off in both together.
 
 ## Sources
 
