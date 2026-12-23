@@ -8,7 +8,7 @@ import MediaRow from "@/components/chat/MediaRow";
 import SubagentRow from "@/components/chat/SubagentRow";
 import ToolGroupRow from "@/components/chat/ToolGroupRow";
 import UserMessage from "@/components/chat/UserMessage";
-import { cutChunks, type Chunk } from "@/lib/liveChunks";
+import { cutChunks, newCut, type Chunk } from "@/lib/liveChunks";
 import { drawsSameItem, drawsSameTurn, GROUP_MIN, isQueuedPrompt, isToolGroup, rendersRow, segmentMedia, segmentWork, type RowMaps, type SubagentRun, type Turn, type TurnSegment, type WorkItem } from "@/lib/transcript";
 import type { FileEdit, ToolResult } from "@/types/events";
 import { cn } from "@/lib/utils";
@@ -345,8 +345,8 @@ function LiveWork({
   const keys = rows.map(rowKey);
   const hidden = rows.slice(0, Math.max(0, rows.length - LIVE_ROWS));
   const [view, setView] = useState<LiveView>(() => ({ offset: 0, parked: { next: keys[hidden.length], top: 0 } }));
-  const [given] = useState(() => new Map<string, number>());
-  const chunks = cutChunks(given, keys, hidden.length);
+  const [cut] = useState(newCut);
+  const chunks = cutChunks(cut, keys, hidden.length);
 
   const windowed = !open && hidden.length > 0;
   const next = keys.findIndex((key) => key === view.parked.next);
