@@ -66,7 +66,7 @@ export function AssistantApprove(props: Props) {
             <p aria-hidden className={`px-6 pb-3 ${SMALL}`}>
               Servers it can use
             </p>
-            <ServerAccess servers={servers} value={access} onChange={setAccess} />
+            <ServerAccess servers={servers} value={access} onChange={setAccess} startsEmpty />
           </div>
           <div className="grid grid-cols-2 gap-[2px]">
             <button type="button" disabled={busy} className={GRAY} onClick={() => answer(false)}>

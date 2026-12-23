@@ -1722,10 +1722,93 @@ function OmpLogo() {
   );
 }
 
+/// Jira's and Trello's current marks, their one-colour cuts from Atlassian's
+/// own `@atlaskit/logo` (Apache 2.0): the glyph is a hole in the tile, so it
+/// takes whatever is behind it.
+function AtlassianMark({ of, className }: { of: "jira" | "trello"; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden className={cn("shrink-0", className)}>
+      <path
+        d={
+          of === "jira"
+            ? "M18 0a6 6 0 0 1 6 6v12a6 6 0 0 1-6 6H6a6 6 0 0 1-6-6V6a6 6 0 0 1 6-6zM4.321 12.434c0 1.782 1.425 3 3.412 3h1.319v1.326c0 2 1.188 3.433 2.959 3.433v-7.129c0-.369-.238-.63-.605-.63zm3.5-3.52c0 1.781 1.425 2.977 3.412 2.977h1.318v1.326c0 2 1.21 3.433 2.98 3.433V9.521c0-.369-.259-.608-.626-.608zm3.52-3.544c0 1.782 1.426 3 3.413 3h1.317v1.304c0 2 1.188 3.433 2.96 3.433V5.98c0-.348-.238-.609-.605-.609z"
+            : "M18 0a6 6 0 0 1 6 6v12a6 6 0 0 1-6 6H6a6 6 0 0 1-6-6V6a6 6 0 0 1 6-6zM5.379 4.43a.95.95 0 0 0-.948.949v11.907c0 .523.424.948.948.948H9.39a.95.95 0 0 0 .947-.948V5.38a.95.95 0 0 0-.947-.948zm9.23 0a.95.95 0 0 0-.947.949v6.44c0 .523.423.948.947.949h4.012a.95.95 0 0 0 .948-.949V5.38a.95.95 0 0 0-.948-.948z"
+        }
+      />
+    </svg>
+  );
+}
+
+/// Atlassian's blue, off Jira's tile.
+const ATLASSIAN = "#1868DB";
+
+/// Grok Bot's app icon, as X Corp's own Google Play listing has it: the app's
+/// face, not the Grok model's mark.
+function GrokBotIcon({ className }: { className?: string }) {
+  return <img src="/demo/whats-new/grok-bot.png" alt="" className={cn("rounded-[22%]", className)} />;
+}
+
+/// MCP: three assistants side by side on the one blue address they all
+/// connect to.
+function McpAddress() {
+  const { card, ink } = INK;
+  const assistants: [string, ReactNode][] = [
+    ["Claude", <Mark harness="claude_code" className="size-7" />],
+    ["ChatGPT", <Mark harness="codex" className="size-7" />],
+    ["Grok Bot", <GrokBotIcon className="size-7" />],
+  ];
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", PAD_BOX)}>
+      <div className="grid flex-1 grid-cols-3 gap-[2px]">
+        {assistants.map(([name, icon]) => (
+          <span key={name} className={cn("flex flex-col justify-between p-3", card, ink)}>
+            {icon}
+            <span className="text-[22px] leading-6 whitespace-nowrap" style={HEAD}>
+              {name}
+            </span>
+          </span>
+        ))}
+      </div>
+      <span className="flex h-[76px] items-center justify-center text-white" style={BLUE_FILL}>
+        <span className="text-[34px] leading-10" style={HEAD}>
+          mcp.drayhq.com/mcp
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/// Issue trackers: Jira and Trello, and an open slot for any other.
+function Trackers() {
+  const name = (text: string) => (
+    <span className="text-[34px] leading-9" style={HEAD}>
+      {text}
+    </span>
+  );
+  return (
+    <div aria-hidden className={cn("grid grid-cols-3 gap-[2px]", PAD_BOX)}>
+      {(["jira", "trello"] as const).map((of) => (
+        <span key={of} className="flex flex-col justify-between p-3 text-white" style={{ background: ATLASSIAN }}>
+          <AtlassianMark of={of} className="size-11" />
+          {name(of === "jira" ? "Jira" : "Trello")}
+        </span>
+      ))}
+      <span className={cn("flex flex-col justify-between p-3 outline-1 -outline-offset-1 outline-dashed outline-[#A1A1AA]", INK.ink)}>
+        <svg viewBox="0 0 44 44" className="size-11">
+          <path d="M22 0v44M0 22h44" stroke="currentColor" strokeWidth="3" />
+        </svg>
+        {name("Any")}
+      </span>
+    </div>
+  );
+}
+
 const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
+  { title: "MCP", takes: { "mcp-address": { name: "Claude, ChatGPT and Grok Bot on the one address", Art: McpAddress, pad: true } } },
+  { title: "Issue trackers", takes: { trackers: { name: "Jira, Trello and a slot for any other", Art: Trackers, pad: true } } },
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
   { title: "The vault", takes: { "vault-key": { name: "One key, its value hidden as dots, a blue lock", Art: VaultKey, pad: true } } },
   { title: "omp built in", takes: { "omp-logo": { name: "omp's brand mark alone, from omp.sh", Art: OmpLogo, pad: true } } },

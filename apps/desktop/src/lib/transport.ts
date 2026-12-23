@@ -215,6 +215,7 @@ export const APP_COMMANDS = new Set([
   "set_server_on",
   "network_offline",
   "network_hint",
+  "draws_in_software",
   "rename_server",
   "set_server_address",
   "trust_host_key",

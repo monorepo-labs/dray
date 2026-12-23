@@ -94,11 +94,10 @@ pub mod login;
 /// issue.
 pub const PROTOCOL_VERSION: u32 = 51;
 
-/// Remote MCP (#863), held out of release builds until Dray accounts (#874)
-/// land (#900). Gates a server's line to the MCP service and the `mcp_*`
-/// commands; `REMOTE_MCP` in assistants.ts is its UI twin. MCP-HELD.md says
-/// what else comes back with it.
-pub const REMOTE_MCP: bool = cfg!(debug_assertions);
+/// Remote MCP (#863). Gates a server's line to the MCP service and the `mcp_*`
+/// commands; `REMOTE_MCP` in assistants.ts is its UI twin. Off again in both
+/// is how a release goes out without it.
+pub const REMOTE_MCP: bool = true;
 
 /// The oldest envelope the app still answers. Rises only when a shape is
 /// *renamed*, never for an addition: v4 renamed `LinkIssues.identifiers` to
