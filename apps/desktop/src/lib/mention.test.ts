@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { findPromptPaths, isRelativePath } from "./filePath";
 import { highlightSegments, splitMention, withLineBreaks, withPaths } from "./highlight";
-import { applyMention, mentionSpan } from "./mention";
+import { applyMention, mentionOf, mentionPath, mentionSpan } from "./mention";
 
 /// Written against caret positions rather than "the text looks right", because
 /// the caret is the whole input to these — the same string opens the picker or
@@ -686,5 +686,43 @@ describe("scheme-less hosts", () => {
     expect(isRelativePath("apps/desktop/src/lib/highlight.ts")).toBe(true);
     expect(isRelativePath(".github/workflows/ci.yml")).toBe(true);
     expect(isRelativePath("src/lib/filePath.ts")).toBe(true);
+  });
+});
+
+describe("a path that needs quoting", () => {
+  const names = ["my file.ts", "Shot 1.54.58\u202fPM.png", 'he said "x" now.md', 'q".md', "at @home [x] (1).txt", "файл", "end)"];
+
+  it("round-trips through a mention, chipped whole", () => {
+    for (const name of names) {
+      const path = `docs/${name}`;
+      const text = `see ${mentionOf(path)} now`;
+      expect(highlightSegments(text)).toEqual([
+        { kind: "text", text: "see " },
+        { kind: "mention", text: mentionOf(path) },
+        { kind: "text", text: " now" },
+      ]);
+      expect(mentionPath(mentionOf(path))).toBe(path);
+      expect(splitMention(mentionOf(path))).toEqual({ dir: "@docs/", name });
+    }
+  });
+
+  it("leaves an ordinary path bare", () => {
+    expect(mentionOf("src/app/[id]/a@b.ts")).toBe("@src/app/[id]/a@b.ts");
+  });
+
+  it("searches on the words typed inside an open quote", () => {
+    expect(mentionSpan('see @"my fi', 11)).toEqual({ start: 4, end: 11, query: "my fi" });
+  });
+
+  it("edits a placed one whole, and lets go of it after", () => {
+    const text = '@"my file.ts" and more';
+    expect(mentionSpan(text, 6)).toEqual({ start: 0, end: 13, query: "my file.ts" });
+    expect(mentionSpan(text, 17)).toBeNull();
+    expect(applyMention(text, mentionSpan(text, 6)!, "b.ts").text).toBe("@b.ts and more");
+  });
+
+  it("leaves a quote that opens no mention alone", () => {
+    expect(mentionSpan('me@"x y', 7)).toBeNull();
+    expect(highlightSegments('say "@" twice').every((s) => s.kind === "text")).toBe(true);
   });
 });

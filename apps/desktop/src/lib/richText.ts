@@ -22,6 +22,7 @@
 import { fileIconSrc } from "@/lib/fileIcon";
 import { issueFace, splitMention, withIssueTitles } from "@/lib/highlight";
 import type { Segment } from "@/lib/highlight";
+import { mentionPath } from "@/lib/mention";
 import { placedIssueTitle } from "@/lib/issue";
 
 /// Where a chip keeps the run it stands for. Read back verbatim, so this is the
@@ -137,7 +138,7 @@ export function placeSegments(segments: Segment[], caret: number | null): Placed
       segment,
       start,
       label,
-      icon: label !== null && segment.kind === "mention" ? fileIconSrc(segment.text.slice(1)) : null,
+      icon: label !== null && segment.kind === "mention" ? fileIconSrc(mentionPath(segment.text)) : null,
     });
 
     start = end;
