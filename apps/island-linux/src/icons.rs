@@ -20,6 +20,12 @@ pub enum Icon {
     Camera,
     /// `magnifyingglass`, the switcher's search.
     Search,
+    /// `arrow.down`, bold: back to the newest turn.
+    Down,
+    /// `exclamationmark.circle.fill`, a failed turn.
+    Failed,
+    /// `photo`, a picture that could not be read.
+    Photo,
 }
 
 impl Icon {
@@ -38,6 +44,14 @@ impl Icon {
                 stroke(1.6)
             ),
             Icon::Search => format!(r#"<g {}><circle cx="10.25" cy="10.25" r="6.5"/><path d="M15 15l5.25 5.25"/></g>"#, stroke(2.2)),
+            Icon::Down => format!(r#"<path {} d="M12 3.5v16.5M4.75 12.75 12 20l7.25-7.25"/>"#, stroke(3.2)),
+            Icon::Failed => format!(
+                r#"<mask id="m"><rect width="24" height="24" fill="white"/><path fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" d="M12 6.25v7"/><circle cx="12" cy="17.25" r="1.5" fill="black"/></mask><circle cx="12" cy="12" r="11" fill="{c}" mask="url(#m)"/>"#
+            ),
+            Icon::Photo => format!(
+                r#"<g {}><rect x="2" y="4" width="20" height="16" rx="2.5"/><circle cx="7.5" cy="9" r="1.6"/><path d="M2.5 17.5l5-4.5 3.25 2.75L16 10.5l5.5 5"/></g>"#,
+                stroke(1.6)
+            ),
         }
     }
 }
@@ -119,7 +133,7 @@ mod tests {
     #[test]
     fn every_icon_is_an_svg_usvg_reads() {
         let options = usvg::Options::default();
-        for icon in [Icon::Return, Icon::UpDown, Icon::Send, Icon::Camera, Icon::Search] {
+        for icon in [Icon::Return, Icon::UpDown, Icon::Send, Icon::Camera, Icon::Search, Icon::Down, Icon::Failed, Icon::Photo] {
             let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">{}</svg>"#, icon.body("#ffffff"));
             assert!(usvg::Tree::from_str(&svg, &options).is_ok(), "{icon:?}");
         }

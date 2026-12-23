@@ -154,6 +154,9 @@ fn settings_view(file: &serde_json::Map<String, serde_json::Value>) -> std::coll
     if let Some(m) = field("mode") {
         out.insert("island.mode".into(), m);
     }
+    if let Some(t) = field("transcript") {
+        out.insert("island.transcript".into(), t);
+    }
     for (name, setting) in LABS {
         if let Some(v) = field(name) {
             out.insert(setting.into(), v);
@@ -189,6 +192,7 @@ fn file_field<'a>(name: &str, value: &'a str) -> Option<(&'static str, &'a str)>
         ("island.placement", "notch") => Some(("placement", "top")),
         ("island.placement", "bottom") => Some(("placement", "bottom")),
         ("island.mode", "expanded" | "compact") => Some(("mode", value)),
+        ("island.transcript", "shown" | "hidden") => Some(("transcript", value)),
         (name, _) => LABS.iter().find(|(_, setting)| *setting == name).map(|(field, _)| (*field, value)),
     }
 }
@@ -242,7 +246,8 @@ mod tests {
         assert_eq!(file_field("island.phononVoice", "elodie-rose"), Some(("phononVoice", "elodie-rose")));
         // The Mac's alone: the Linux island has no such pick.
         assert_eq!(file_field("island.tap", "double"), None);
-        assert_eq!(file_field("island.transcript", "hidden"), None);
+        assert_eq!(file_field("island.transcript", "hidden"), Some(("transcript", "hidden")));
+        assert_eq!(file_field("island.transcript", "sideways"), None);
         let file = serde_json::json!({ "placement": "top", "mode": "compact", "key": "option", "bubbles": "on" });
         let view = settings_view(file.as_object().unwrap());
         assert_eq!(view.get("island.placement").map(String::as_str), Some("notch"));
