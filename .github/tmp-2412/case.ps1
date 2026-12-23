@@ -63,6 +63,11 @@ switch ($Case) {
     New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell' | Out-Null
     Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell' EnableScripts 0 -Type DWord
   }
+  'user-msi' {
+    # A Windows PC lets a standard user install for themselves; Server doesn't.
+    New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' | Out-Null
+    Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' DisableMSI 0 -Type DWord
+  }
   'locked-down' { [Environment]::SetEnvironmentVariable('__PSLockdownPolicy', '4', 'Machine') }
   'disk-full' {
     $free = (Get-PSDrive C).Free
