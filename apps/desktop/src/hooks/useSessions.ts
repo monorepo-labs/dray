@@ -3586,6 +3586,7 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
   const kept = isCloud(server) && !serverConnected(server) ? keptCloudTranscript(server, sessionId) : null;
   const abort = new AbortController();
   const entry: TailRead = { read: Promise.resolve(false), abort, hovers: hover ? 1 : 0, kept: !hover, started: Date.now() };
+  const title = heardTitles.get(sessionId);
   entry.read = Promise.resolve(kept)
     .then(
       (copy) =>
@@ -3610,7 +3611,7 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
       // neighbour prefetch is not, so it is the first thing out once it stops
       // being a neighbour.
       if (touch) lastViewedRef.current.set(sessionId, Date.now());
-      upsertSession(snapshot);
+      upsertSession(retitled(snapshot, title, heardTitles.get(sessionId)));
       evictSessionsRef.current();
       return true;
     })
