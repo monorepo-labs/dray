@@ -18,6 +18,8 @@ struct Site_ {
     /// The status and body for any token.
     session: Mutex<(u16, Value)>,
     asked: std::sync::atomic::AtomicU32,
+    /// Holds the next answer back once it is made.
+    late: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 async fn site() -> (String, Arc<Site_>) {
@@ -25,6 +27,7 @@ async fn site() -> (String, Arc<Site_>) {
         signer: Signer::new(),
         session: Mutex::new((200, json!({ "access": "full", "servers": [{ "id": "s1", "name": "Mac", "org": "Home", "seenAt": null, "permit": "p" }], "permitFor": 60 }))),
         asked: Default::default(),
+        late: Default::default(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -42,6 +45,10 @@ async fn site() -> (String, Arc<Site_>) {
                             assert_eq!(req.headers()["authorization"], "Bearer secret");
                             shared.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let (status, body) = shared.session.lock().unwrap().clone();
+                            let late = shared.late.lock().unwrap().take();
+                            if let Some(late) = late {
+                                late.notified().await;
+                            }
                             json_reply(StatusCode::from_u16(status).unwrap(), &body)
                         }
                         _ => reply(StatusCode::NOT_FOUND, "", ""),
@@ -123,6 +130,28 @@ async fn a_call_crosses_from_the_assistant_to_the_server_and_back() {
     assert_eq!(content["text"].as_str().map(str::len), Some(2 << 20));
     assert!(service.lines.online("s1"));
     server.abort();
+}
+
+/// Two calls at once, a sign-out between them, and the first answered last.
+#[tokio::test]
+async fn a_late_yes_never_undoes_a_no() {
+    let (base, state) = site().await;
+    let (at, _) = service(&base).await;
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let late = Arc::new(tokio::sync::Notify::new());
+    *state.late.lock().unwrap() = Some(late.clone());
+    let first = tokio::spawn({
+        let (at, list) = (at.clone(), list.clone());
+        async move { post(&at, Some("dma_a"), None, list).await.status() }
+    });
+    while state.late.lock().unwrap().is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    *state.session.lock().unwrap() = (401, json!({}));
+    assert_eq!(post(&at, Some("dma_a"), None, list.clone()).await.status(), 401);
+    late.notify_one();
+    first.await.unwrap();
+    assert_eq!(post(&at, Some("dma_a"), None, list).await.status(), 401);
 }
 
 #[tokio::test]

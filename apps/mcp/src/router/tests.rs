@@ -282,6 +282,25 @@ async fn a_call_nobody_answers_ends_before_the_client_gives_up() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_server_slow_to_look_is_never_called_offline() {
+    let world = World::new();
+    server(&world.lines, "s1", mac).await;
+    // Alive, and still looking.
+    let (ours, mut theirs) = pipe();
+    let lines = world.lines.clone();
+    tokio::spawn(async move { lines.hold("s2".into(), i64::MAX, ours, |_| async { None }).await });
+    assert!(world.lines.wait_for("s2", Duration::from_secs(1)).await);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let _ = theirs.send(Message::Ping(Default::default())).await;
+        }
+    });
+    let why = call(&world.of(&TWO, "full"), "send_message", json!({ "session_id": "b1", "message": "x" })).await.unwrap_err();
+    assert_eq!(why, "No server that answered has session b1. Box did not answer in time. Nothing was sent.");
+}
+
+#[tokio::test(start_paused = true)]
 async fn read_only_sees_and_calls_no_change() {
     let world = World::new();
     server(&world.lines, "s1", mac).await;

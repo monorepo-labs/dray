@@ -203,6 +203,7 @@ export async function answerQuery(query: string, allow: boolean, { readOnly, ser
     .filter((s) => !(readOnly && s === FULL))
     .join(" ");
   const session = await auth.api.getSession({ headers });
+  if (allow && session) await openConnection(session.user.id, asked.get("client_id") ?? "");
   const { url } = await auth.api.oauth2Consent({ headers, body: { accept: allow, scope, oauth_query: query } });
   if (allow && session) {
     const id = await connectionOf(session.user.id, asked.get("client_id") ?? "");
@@ -211,10 +212,25 @@ export async function answerQuery(query: string, allow: boolean, { readOnly, ser
   return url;
 }
 
-/// The connection `userId` already has with a client, if any.
+/// Makes the connection the plugin is about to look for, reaching nothing yet.
+/// Left to itself, two allows at once each find none and add one. The id is
+/// the pair itself, so only one of two inserts lands.
+async function openConnection(userId: string, clientId: string) {
+  await pool.query(
+    `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
+     select $1, c."clientId", $2, '[]', now(), now() from "oauthClient" c
+      where c."clientId" = $3
+        and not exists (select 1 from "oauthConsent" k where k."clientId" = $3 and k."userId" = $2)
+     on conflict (id) do nothing`,
+    [hashSecret(`${userId} ${clientId}`), userId, clientId],
+  );
+}
+
+/// The connection `userId` already has with a client, if any. One
+/// [`openConnection`] made for an allow that then failed is none yet.
 async function connectionOf(userId: string, clientId: string): Promise<string | null> {
   const { rows } = await pool.query<{ id: string }>(
-    `select id from "oauthConsent" where "userId" = $1 and "clientId" = $2`,
+    `select id from "oauthConsent" where "userId" = $1 and "clientId" = $2 and scopes <> '[]'`,
     [userId, clientId],
   );
   return rows[0]?.id ?? null;
@@ -262,7 +278,10 @@ export async function pickServers(userId: string, connectionId: string, servers:
      )
      insert into connection_server (id, "connectionId", "serverId")
      select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
-      where $4 or not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x)`,
+       -- Held, so one unlinked meanwhile is left out rather than failing the rest.
+       left join lateral (select id from server where id = x for key share) s on true
+      where $4 or (s.id is not null
+        and not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x))`,
     [connectionId, reachable, keep, any],
   );
   return true;
@@ -318,11 +337,15 @@ export async function answerCode(
   return true;
 }
 
-/// A client as the allow page shows it.
+/// A client as the allow page shows it. Marked as just seen, or [`sweep`]
+/// could take an old one away while its page is open. Not one that is a web
+/// address: there the date is when the plugin last checked that address.
 export async function clientNamed(clientId: string): Promise<{ name: string } | null> {
-  const { rows } = await pool.query<{ name: string | null }>(`select name from "oauthClient" where "clientId" = $1`, [
-    clientId,
-  ]);
+  const { rows } = await pool.query<{ name: string | null }>(
+    `update "oauthClient" set "updatedAt" = case when "clientDiscoveryId" is null then now() else "updatedAt" end
+      where "clientId" = $1 returning name`,
+    [clientId],
+  );
   return rows[0] ? { name: rows[0].name?.trim().slice(0, 80) || "An assistant" } : null;
 }
 
@@ -396,7 +419,7 @@ async function sweep() {
         and not exists (select 1 from "oauthAccessToken" t where t."clientId" = k."clientId" and t."userId" = k."userId")`,
   );
   await pool.query(
-    `delete from "oauthClient" c where c."createdAt" < now() - interval '1 day'
+    `delete from "oauthClient" c where greatest(c."createdAt", c."updatedAt") < now() - interval '1 day'
         and not exists (select 1 from "oauthConsent" k where k."clientId" = c."clientId")`,
   );
 }

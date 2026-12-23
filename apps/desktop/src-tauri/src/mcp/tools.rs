@@ -399,10 +399,17 @@ async fn wait_on(session_id: &str, seconds: Option<u64>, bot: Option<&Bot>) -> R
     }
 }
 
+/// Whether a wait is to be asked again. The card that ended it may be answered
+/// by someone else before the read that follows, which then finds a turn under
+/// way and nothing to decide.
+fn still_working(timed_out: bool, answer: &Value) -> bool {
+    timed_out || (answer["status"] == "in_progress" && answer["open_cards"].as_array().is_some_and(Vec::is_empty))
+}
+
 async fn wait_for_session(session_id: &str, seconds: Option<u64>) -> Result<Value, String> {
     let timed_out = wait_on(session_id, seconds, None).await?;
     let mut answer = read_session(session_id).await?;
-    answer["timed_out"] = json!(timed_out);
+    answer["timed_out"] = json!(still_working(timed_out, &answer));
     Ok(answer)
 }
 
@@ -493,7 +500,7 @@ async fn wait_for_bot(bot: &Bot, seconds: Option<u64>) -> Result<Value, String> 
         None => false,
     };
     let mut answer = read_bot(bot).await?;
-    answer["timed_out"] = json!(timed_out);
+    answer["timed_out"] = json!(still_working(timed_out, &answer));
     Ok(answer)
 }
 
