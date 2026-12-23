@@ -8,7 +8,7 @@
 /// over a milky haze. The tile holds how bright every spot is and when it froze,
 /// so melting and freezing are one comparison in the shader.
 
-import type { Box } from "./snowfall";
+import type { Box } from "./fit";
 
 type Point = { x: number; y: number };
 /// What the ice keeps clear of, and from how far off it starts to thin.
@@ -185,19 +185,18 @@ void main(){
 
 /// Redrawn past the warmth's own edge, for the shader reads between cells.
 const EDGE = CELL * 2;
-/// Where the corner's ice can lie at its furthest, in CSS px.
+/// The corner the ice keeps to, which is all of the page this draws on, in CSS px.
 export const CORNER = { x: 340, y: 260 };
+const COLS = Math.ceil(CORNER.x / CELL);
+const ROWS = Math.ceil(CORNER.y / CELL);
 
 export class Rime {
   private gl: WebGLRenderingContext | null;
   private u: Record<string, WebGLUniformLocation | null> = {};
   private warmTex: WebGLTexture | null = null;
-  private area = { w: 0, h: 0 };
   private keep = "";
-  private warm = new Float32Array(0);
-  private bytes = new Uint8Array(0);
-  private cols = 0;
-  private rows = 0;
+  private warm = new Float32Array(COLS * ROWS);
+  private bytes = new Uint8Array(COLS * ROWS);
   /// The cells that hold any warmth, as left, top, right and bottom, or null.
   private spot: number[] | null = null;
   private thawing = false;
@@ -215,6 +214,12 @@ export class Rime {
     /// 0 to have it freeze over now, 1 for ice already there.
     private grown: number,
   ) {
+    // Its grain is finer than a 1× screen, so it is drawn at 2× there too.
+    const scale = Math.max(2, window.devicePixelRatio || 1);
+    canvas.width = CORNER.x * scale;
+    canvas.height = CORNER.y * scale;
+    canvas.style.width = `${CORNER.x}px`;
+    canvas.style.height = `${CORNER.y}px`;
     const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true });
     this.gl = gl;
     // No WebGL on this machine: a still stands in.
@@ -239,6 +244,7 @@ export class Rime {
     this.warmTex = this.texture(1, gl.CLAMP_TO_EDGE);
     gl.uniform1i(this.u.ice, 0);
     gl.uniform1i(this.u.warm, 1);
+    gl.uniform2f(this.u.size, CORNER.x, CORNER.y);
   }
 
   /// Hands the GPU's memory back now: a browser keeps only a few contexts.
@@ -258,25 +264,9 @@ export class Rime {
     return t;
   }
 
-  resize(w: number, h: number, scale: number) {
-    if (w === this.area.w && h === this.area.h) return;
-    this.area = { w, h };
-    this.canvas.width = Math.round(w * scale);
-    this.canvas.height = Math.round(h * scale);
-    this.canvas.style.width = `${w}px`;
-    this.canvas.style.height = `${h}px`;
-    this.cols = Math.ceil(w / CELL);
-    this.rows = Math.ceil(h / CELL);
-    this.warm = new Float32Array(this.cols * this.rows);
-    this.bytes = new Uint8Array(this.cols * this.rows);
-    this.spot = null;
-    this.stale = true;
-    this.gl?.viewport(0, 0, this.canvas.width, this.canvas.height);
-    this.gl?.uniform2f(this.u.size, w, h);
-  }
-
-  /// At most two: the composer and the snowflake.
-  keepClear(keep: Keep[]) {
+  /// At most two, the composer and the snowflake, on a page `h` tall.
+  keepClear(on: Keep[], h: number) {
+    const keep = on.map((k) => ({ ...k, y: k.y - h + CORNER.y }));
     const said = keep.map((k) => [k.x, k.y, k.w, k.h].map(Math.round)).join("|");
     if (said === this.keep) return;
     this.keep = said;
@@ -286,7 +276,7 @@ export class Rime {
     this.gl?.uniform1fv(this.u.gap, two.map((k) => k.near));
   }
 
-  /// The cursor over the page, in its CSS px, or null once it has left.
+  /// The cursor over the corner, in CSS px, or null once it has left.
   point(at: Point | null) {
     this.at = at;
     if (!at) this.was = null;
@@ -311,16 +301,8 @@ export class Rime {
     this.stale = true;
   }
 
-  /// Draws the ice at rest. WebKit keeps a WebGL canvas for no longer than the
-  /// task that drew it, so one to be copied is drawn first.
-  drawCorner() {
-    const { h } = this.area;
-    if (h) this.draw(this.gl ? [0, h - CORNER.y, CORNER.x, h] : null);
-  }
-
   /// Runs `dt` seconds on and draws, or does nothing where nothing moved.
   step(dt: number) {
-    if (!this.cols) return;
     const before = this.spot;
     const grown = this.grown;
     if (this.thawing) this.grown = Math.max(0, grown - dt / 0.9);
@@ -345,8 +327,6 @@ export class Rime {
     }
 
     if (this.stale) return this.draw(null);
-    // The corner answers to the cursor's light and to growing; the rest of the
-    // page holds ice only where it is warm.
     const corner = this.grown !== grown || this.light.on !== lit || warms;
     const box = [1e9, 1e9, -1e9, -1e9];
     const take = (l: number, t: number, r: number, b: number) => {
@@ -357,16 +337,8 @@ export class Rime {
     };
     for (const s of [before, this.spot])
       if (s) take(s[0] * CELL - EDGE, s[1] * CELL - EDGE, (s[2] + 1) * CELL + EDGE, (s[3] + 1) * CELL + EDGE);
-    if (corner) this.near(take);
+    if (corner) take(0, 0, CORNER.x, CORNER.y);
     if (box[2] > box[0]) this.draw(box);
-  }
-
-  /// The corner, where the cursor's light reaches it or it is growing.
-  private near(take: (l: number, t: number, r: number, b: number) => void) {
-    const { h } = this.area;
-    const far = Math.hypot(Math.max(0, this.light.x - CORNER.x), Math.max(0, h - CORNER.y - this.light.y));
-    if (this.grown === 1 && far > 400) return;
-    take(0, h - CORNER.y, CORNER.x, h);
   }
 
   private cool(dt: number) {
@@ -375,7 +347,7 @@ export class Rime {
     let next: number[] | null = null;
     for (let j = s[1]; j <= s[3]; j++)
       for (let i = s[0]; i <= s[2]; i++) {
-        const k = j * this.cols + i;
+        const k = j * COLS + i;
         if (this.warm[k] <= 0) continue;
         this.warm[k] = Math.max(0, this.warm[k] - dt / COOL);
         if (this.warm[k] > 0) next = widen(next, i, j);
@@ -385,11 +357,11 @@ export class Rime {
 
   private melt(x: number, y: number, heat: number) {
     const R = 46;
-    for (let j = Math.max(0, Math.floor((y - R) / CELL)); j <= Math.min(this.rows - 1, Math.ceil((y + R) / CELL)); j++)
-      for (let i = Math.max(0, Math.floor((x - R) / CELL)); i <= Math.min(this.cols - 1, Math.ceil((x + R) / CELL)); i++) {
+    for (let j = Math.max(0, Math.floor((y - R) / CELL)); j <= Math.min(ROWS - 1, Math.ceil((y + R) / CELL)); j++)
+      for (let i = Math.max(0, Math.floor((x - R) / CELL)); i <= Math.min(COLS - 1, Math.ceil((x + R) / CELL)); i++) {
         const d = Math.hypot((i + 0.5) * CELL - x, (j + 0.5) * CELL - y) / R;
         if (d >= 1) continue;
-        const k = j * this.cols + i;
+        const k = j * COLS + i;
         const most = (1 - d * d) ** 1.4;
         // Up to what this distance can reach, so standing still never spreads.
         if (this.warm[k] < most) this.warm[k] = Math.min(most, this.warm[k] + heat * (1 - d * d));
@@ -398,7 +370,9 @@ export class Rime {
   }
 
   /// `box` is the part to redraw, as left, top, right and bottom, or all of it.
-  private draw(box: number[] | null) {
+  /// WebKit keeps a WebGL canvas for no longer than the task that drew it, so one
+  /// to be copied is drawn first.
+  draw(box: number[] | null) {
     this.stale = false;
     const gl = this.gl;
     if (!gl) {
@@ -409,14 +383,14 @@ export class Rime {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.warmTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, this.cols, this.rows, 0, gl.ALPHA, gl.UNSIGNED_BYTE, this.bytes);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.ALPHA, COLS, ROWS, 0, gl.ALPHA, gl.UNSIGNED_BYTE, this.bytes);
     gl.uniform1f(this.u.grown, this.grown);
     gl.uniform2f(this.u.cursor, this.light.x, this.light.y);
     gl.uniform1f(this.u.near, this.light.on);
     gl.uniform1f(this.u.dark, this.night ? 1 : 0);
     if (box) {
       const { width, height } = this.canvas;
-      const k = width / this.area.w;
+      const k = width / CORNER.x;
       const [l, t] = [Math.max(0, Math.floor(box[0] * k)), Math.max(0, Math.floor(box[1] * k))];
       const [r, b] = [Math.min(width, Math.ceil(box[2] * k)), Math.min(height, Math.ceil(box[3] * k))];
       gl.enable(gl.SCISSOR_TEST);
@@ -430,7 +404,7 @@ export class Rime {
   /// The corner alone, as the shader has it at rest.
   private drawStill() {
     const c = this.canvas.getContext("2d")!;
-    const k = this.canvas.width / this.area.w;
+    const k = this.canvas.width / CORNER.x;
     const [W, H] = [Math.ceil(REACH.x * 1.4 * k), Math.ceil(REACH.y * 1.4 * k)];
     const img = c.createImageData(W, H);
     const n = TILE * FINE;
@@ -439,10 +413,10 @@ export class Rime {
     for (let j = 0; j < H; j++)
       for (let i = 0; i < W; i++) {
         const x = (i + 0.5) / k;
-        const y = this.area.h - (H - j - 0.5) / k;
+        const y = CORNER.y - (H - j - 0.5) / k;
         const t = ((Math.floor(y * FINE) % n) * n + (Math.floor(x * FINE) % n)) * 4;
         const [bright, born] = [this.ice[t] / 255, this.ice[t + 1] / 255];
-        const cover = 1 - (x / REACH.x) ** 0.56 - ((this.area.h - y) / REACH.y) ** 0.56 + (noise(x / 19, y / 19) - 0.5) * 0.34;
+        const cover = 1 - (x / REACH.x) ** 0.56 - ((CORNER.y - y) / REACH.y) ** 0.56 + (noise(x / 19, y / 19) - 0.5) * 0.34;
         const d = smooth(0, 0.16, cover * 1.5 - born * 0.62) * smooth(-0.05, 0.6, cover);
         const mist = smooth(-0.1, 1, cover) ** 1.4 * (0.75 + 0.5 * hash(i, j, 6));
         const p = (j * W + i) * 4;

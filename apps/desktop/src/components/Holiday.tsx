@@ -4,7 +4,7 @@ import { useHolidayMode } from "@/hooks/useHoliday";
 
 // The only way in: each part's code, and the pictures it names, are fetched on
 // its first render. `App` renders none of these outside the holiday days.
-const Scene = lazy(() => import("@/components/holiday/HolidayScene"));
+const Scene = lazy(() => import("@/components/holiday/HolidayAlive"));
 const Logo = lazy(() => import("@/components/holiday/HolidayLogo"));
 const Toggle = lazy(() => import("@/components/holiday/HolidayToggle"));
 

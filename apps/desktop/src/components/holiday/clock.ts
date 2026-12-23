@@ -12,11 +12,6 @@ if (IS_LINUX)
     coverMoved.emit();
   }).catch(() => {});
 
-/// Seconds of a full snowfall each time the page opens, and when the last flake
-/// is down. Nothing is drawn past it but the frost, for a cursor playing with it.
-export const FALL = 20;
-export const REST = 30;
-
 export type Clock = {
   /// Has it tick again, where `tick` had put it to sleep.
   wake: () => void;
@@ -36,16 +31,20 @@ export function whileSeen(el: Element, rate: () => number, tick: (dt: number, ba
 
   const running = () => timer !== 0 || raf !== 0;
   const draw = (now: number) => {
-    raf = 0;
     const fps = rate();
+    // A 120 Hz display is drawn every other frame.
+    if (last && now - last < 1000 / fps - 4) return void (raf = requestAnimationFrame(draw));
+    raf = 0;
     const dt = last ? Math.min(Math.max(0.25, 2 / fps), (now - last) / 1000) : 1 / fps;
     const back = !last;
     last = now;
     if (tick(dt, back)) wait();
     else last = 0;
   };
-  // Asked for a little early, so the frame lands on the display's own beat.
+  // Asked for a little early, so the frame lands on the display's own beat. With
+  // every beat wanted, a timer could only miss one.
   const wait = () => {
+    if (rate() >= 60) return void (raf = requestAnimationFrame(draw));
     timer = window.setTimeout(() => {
       timer = 0;
       raf = requestAnimationFrame(draw);

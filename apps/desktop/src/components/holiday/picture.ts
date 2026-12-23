@@ -1,9 +1,23 @@
 import { flatContext } from "./flat";
-import { type Box, fit, HIGH, SEAM, WIDE } from "./snowfall";
+import { type Box, fit, HIGH, SEAM, WIDE } from "./fit";
+
+const pictures = new Map<string, Promise<HTMLImageElement>>();
+
+/// The picture at `src`, fetched once a run. A failed fetch is tried again.
+export function load(src: string): Promise<HTMLImageElement> {
+  let got = pictures.get(src);
+  if (!got) {
+    const img = new Image();
+    img.src = src;
+    got = img.decode().then(() => img);
+    pictures.set(src, got);
+    got.catch(() => pictures.delete(src));
+  }
+  return got;
+}
 
 /// Draws the picture's two halves at the foot of a page `w` CSS px wide, the
-/// right one fading in over the left where they meet. Drawn flat, once a size:
-/// a live mask over the whole foot would be paid for on every frame of snow.
+/// right one fading in over the left where they meet.
 function flatten(canvas: HTMLCanvasElement, img: HTMLImageElement, w: number, scale: number) {
   const { k, x: seam } = fit(w);
   const high = Math.round(HIGH * k * scale);
@@ -35,7 +49,7 @@ function flatten(canvas: HTMLCanvasElement, img: HTMLImageElement, w: number, sc
 const SOFT = 30;
 
 /// The picture at the foot of the page. Where a tall draft comes down over it,
-/// it fades behind the words as the snow does.
+/// it fades behind the words as the flakes do.
 export class Picture {
   /// The whole of it, to fade afresh each time the words move.
   readonly flat = document.createElement("canvas");
@@ -51,19 +65,18 @@ export class Picture {
   }
 
   /// `words` is in the page's own CSS px, and the page is `w` × `h`.
-  draw(words: Box | null, w: number, h: number) {
-    if (!this.flat.width || !w) return;
+  draw(words: Box | null, w: number, h: number): HTMLCanvasElement {
     const { width, height } = this.canvas;
     const scale = width / w;
     const top = h - height / scale;
     const over = words && words.y + words.h + SOFT * 2 > top ? words : null;
     const said = over ? [over.x, over.y - top, over.w, over.h].map(Math.round).join() : "whole";
-    if (said === this.drawn) return;
+    if (said === this.drawn) return this.canvas;
     this.drawn = said;
     const ctx = flatContext(this.canvas);
     ctx.globalCompositeOperation = "copy";
     ctx.drawImage(this.flat, 0, 0);
-    if (!over) return;
+    if (!over) return this.canvas;
     ctx.globalCompositeOperation = "destination-out";
     // The shadow of a box drawn out of sight: the one soft edge every WebKit draws.
     ctx.shadowColor = "rgb(0 0 0 / 0.84)";
@@ -72,5 +85,6 @@ export class Picture {
     const [x, y] = [(over.x - SOFT) * scale, (over.y - top - SOFT) * scale];
     ctx.fillRect(x - width * 2, y, (over.w + SOFT * 2) * scale, (over.h + SOFT * 2) * scale);
     ctx.shadowColor = "transparent";
+    return this.canvas;
   }
 }

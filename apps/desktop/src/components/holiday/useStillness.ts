@@ -20,15 +20,15 @@ const moves = import.meta.env.DEV ? forced() : null;
 
 /// Whether this machine draws with no GPU: every frame of anything then
 /// repaints the window on the CPU, some 15% of a core for each frame a second.
-/// Still until Linux has answered. A Mac always has one, so it is never asked.
-let software = moves === null ? !IS_MAC : !moves;
+/// Null until the machine has answered. A Mac always has one, so it is never asked.
+let software = moves !== null ? !moves : IS_MAC ? false : null;
 
 async function ask(): Promise<boolean> {
   // WebKit names no renderer, so the machine is asked.
   if (IS_LINUX) return invoke<boolean>("draws_in_software");
   return !document.createElement("canvas").getContext("webgl", { failIfMajorPerformanceCaveat: true });
 }
-if (software && moves === null)
+if (software === null)
   void ask()
     .catch(() => false)
     .then((is) => {
@@ -37,7 +37,7 @@ if (software && moves === null)
     });
 
 /// Whether the scene holds still: the reader asked for less motion, or the
-/// machine would pay too much for it.
-export function useStillness(): boolean {
-  return useSyncExternalStore(changed.subscribe, () => software || reduced.matches);
+/// machine would pay too much for it. Null while that is not known yet.
+export function useStillness(): boolean | null {
+  return useSyncExternalStore(changed.subscribe, () => reduced.matches || software);
 }
