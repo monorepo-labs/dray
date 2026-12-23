@@ -5,9 +5,6 @@ mod bridge;
 mod guard;
 mod issuer;
 mod limits;
-mod log;
-mod own;
-mod plain;
 mod sni;
 mod visitor;
 
@@ -15,9 +12,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dray_certs::{log, Acme, Challenges};
 use tokio::net::TcpListener;
 
-use crate::issuer::{CaSettings, Challenges, Issuer, Issuing};
+use crate::issuer::{Issuer, Issuing};
 
 pub struct Relay {
     /// The relay's own name, `relay.drayhq.com`; servers are `<id>.` this.
@@ -30,7 +28,9 @@ pub struct Relay {
     pub limits: Arc<limits::Limits>,
     pub registry: bridge::Registry,
     pub issuing: Issuing,
-    pub own: visitor::Own,
+    /// The relay's own TLS, for its zone name: what a bridge and the health
+    /// check reach it on.
+    pub own: dray_certs::Slot,
     /// Set on SIGTERM: a server told to reconnect must not reattach here.
     pub draining: std::sync::atomic::AtomicBool,
 }
@@ -80,31 +80,6 @@ fn port(name: &str, default: u16) -> u16 {
     env(name).and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-/// The CAs to ask, in order: ZeroSSL where its EAB keys are given, then
-/// Let's Encrypt unless turned off. `ACME_*_DIRECTORY` and `ACME_ROOT_CERT`
-/// point both at a test CA.
-fn cas() -> Vec<CaSettings> {
-    let root_cert = env("ACME_ROOT_CERT");
-    let mut cas = Vec::new();
-    if let (Some(kid), Some(hmac)) = (env("ZEROSSL_EAB_KID"), env("ZEROSSL_EAB_HMAC_KEY")) {
-        cas.push(CaSettings {
-            name: "zerossl".into(),
-            directory: env("ACME_ZEROSSL_DIRECTORY").unwrap_or_else(|| instant_acme::ZeroSsl::Production.url().into()),
-            eab: Some((kid, hmac)),
-            root_cert: root_cert.clone(),
-        });
-    }
-    if env("RELAY_NO_LETSENCRYPT").as_deref() != Some("1") {
-        cas.push(CaSettings {
-            name: "letsencrypt".into(),
-            directory: env("ACME_LETSENCRYPT_DIRECTORY").unwrap_or_else(|| instant_acme::LetsEncrypt::Production.url().into()),
-            eab: None,
-            root_cert,
-        });
-    }
-    cas
-}
-
 #[tokio::main]
 async fn main() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -127,7 +102,8 @@ async fn main() {
         let days = env("RELAY_DEV_DAYS").and_then(|d| d.parse().ok()).unwrap_or(90);
         Issuer::Dev(issuer::Dev::open(dir.into(), days).unwrap_or_else(|e| fail(&e)))
     } else {
-        Issuer::Acme(issuer::Acme::open(cas(), &state, env("ACME_EMAIL"), challenges.clone()).await)
+        let cas = dray_certs::cas(env("RELAY_NO_LETSENCRYPT").as_deref() != Some("1"));
+        Issuer::Acme(Acme::new(cas, &state, env("ACME_EMAIL"), challenges.clone()))
     };
 
     let relay = Arc::new(Relay {
@@ -155,8 +131,23 @@ async fn main() {
         closed = relay.keys.closed,
     );
     tokio::spawn(visitor::listen(relay.clone(), https));
-    tokio::spawn(plain::listen(relay.clone(), http, challenges));
-    tokio::spawn(own::keep(relay.clone(), state));
+    tokio::spawn(dray_certs::listen(http, challenges, {
+        let zone = relay.zone.clone();
+        move |asked: Option<&str>| match asked {
+            Some(host) if host == zone || dray_relay::server_of(host, &zone).is_some() => host.to_string(),
+            _ => zone.clone(),
+        }
+    }));
+    tokio::spawn({
+        let relay = relay.clone();
+        async move {
+            let issue = |csr: dray_certs::CertificateSigningRequest| {
+                let relay = relay.clone();
+                async move { relay.issuing.issue_own(&relay.zone, &csr.pem().map_err(|e| format!("CSR: {e}"))?).await }
+            };
+            dray_certs::keep(&relay.zone, &state, "relay", &relay.own, issue).await;
+        }
+    });
 
     shutdown_signal().await;
     // Every server reconnects at once, onto whichever relay replaces this one.

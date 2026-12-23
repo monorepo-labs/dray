@@ -85,6 +85,7 @@ apps/relay/         the blind relay behind Remote access and share links, in pla
 apps/mcp/           `mcp.drayhq.com`, the one address assistants connect to: own crate, not deployed — read apps/mcp/README.md
 crates/dray-proto/  the CLI's socket protocol, compiled into the CLI and the app
 crates/dray-relay/  the relay's wire and stream pump, compiled into the relay and dray-serve
+crates/dray-certs/  a service's own certificate over ACME, compiled into the relay and the MCP service
 crates/dray-mcp/    the MCP tools and the line between that service and a server, compiled into both
 charts/             standalone benchmark chart pages, built by nothing
 ```

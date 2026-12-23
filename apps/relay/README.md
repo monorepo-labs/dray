@@ -274,6 +274,10 @@ not share a name. A region is its own host and zone
 (`<id>.eu.relay.drayhq.com`), the server choosing one by URL; nothing in the
 wire changes.
 
+The relay's own certificate and its ACME orders are
+[crates/dray-certs](../../crates/dray-certs/src/lib.rs), shared with the MCP
+service: a change there is a change to both.
+
 Test-only settings: `RELAY_DEV_CA` (a local CA in place of ACME),
 `HTTPS_PORT`/`HTTP_PORT`, `RELAY_PUBLIC_PORT`, `RELAY_STATE_DIR`,
 `RELAY_INSTANCE`, `ACME_ZEROSSL_DIRECTORY`, `ACME_LETSENCRYPT_DIRECTORY`,
