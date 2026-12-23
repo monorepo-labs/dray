@@ -29,7 +29,7 @@
       "value": "yes",
       "label": null,
       "detail": "One address, https://mcp.drayhq.com, reaches every server you choose: start tasks, check on them, pass on answers.",
-      "source": "https://www.drayhq.com/docs/reference/assistants",
+      "source": "https://www.drayhq.com/docs/reference/dray-mcp",
       "note": null
     },
     "parallel_worktrees": {
@@ -157,7 +157,7 @@
     "https://www.drayhq.com/docs/cli/orchestration",
     "https://www.drayhq.com/docs/cli/browser",
     "https://github.com/monorepo-labs/dray",
-    "https://www.drayhq.com/docs/reference/assistants",
+    "https://www.drayhq.com/docs/reference/dray-mcp",
     "https://www.drayhq.com/docs/plugins/sandboxes"
   ]
 }
