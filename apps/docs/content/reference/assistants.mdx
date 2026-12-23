@@ -15,6 +15,8 @@ Add Dray to every coding agent on your computer:
 npx add-mcp https://mcp.drayhq.com --name dray -g
 ```
 
+If it ticks Claude Desktop, untick it, or nothing is added. Set that one up under [Claude](#claude).
+
 Then [sign in](#sign-in) from each one, or set up a single app below.
 
 ## What is Dray MCP?
@@ -56,7 +58,7 @@ The tools never show a saved secret, only its name. They can't pick **Bypass per
 - [VS Code](#vs-code)
 - [OpenCode](#opencode)
 
-Quick setup also covers other agents, such as fx, Antigravity and Gemini CLI.
+Quick setup also covers other agents, such as fx, Antigravity and Gemini CLI. To sign in, run `/mcp login dray` in fx, `/mcp` in Antigravity CLI or `/mcp auth dray` in Gemini CLI.
 
 ## Set up your app
 
@@ -68,10 +70,9 @@ claude mcp add --transport http --scope user dray https://mcp.drayhq.com
 
 # Start Claude Code
 claude
-
-# Sign in: pick dray
-/mcp
 ```
+
+Then type `/mcp` in Claude Code and pick dray to sign in.
 
 ### Claude
 
@@ -162,17 +163,17 @@ Close any page that shows a code you didn't ask for. Someone else is trying to c
 A Dray page opens the first time. Sign in, then choose:
 
 - **Any of my servers**: every server you have, the ones you add later included.
-- **Only selected servers**: just the ones you tick. Use it to keep work and home apart.
+- **Only selected servers**: just the ones you tick, at least one. Use it to keep work and home apart.
 - **Read only**: it can look but change nothing.
 
 Is a server missing? See [Add a server for your assistants](/reference/missing-server).
 
-To change this later or sign an assistant out, go to your account page at drayhq.com, or Settings → Servers in the Dray app.
+To change this later or sign an assistant out, go to your account page at drayhq.com, or Settings → Servers in the Dray app. Switching to **Only selected servers** there starts with every server ticked, so untick the ones to leave out.
 
 ## Security
 
 - With full access, an assistant can run commands on your servers, and on machines they connect to.
-- When an agent needs permission, your assistant shows you the request and passes on your answer. Keep its confirmation on for the tool **Pass on the user's answer to a card**, so it can't answer without you.
+- When an agent needs permission, your assistant shows you the request the next time it checks, and passes on your answer. Keep its confirmation on for the tool **Pass on the user's answer to a card**, so it can't answer without you.
 - What your assistant sends and gets back passes through mcp.drayhq.com. Dray can read it there but stores none of it. See [Privacy](/reference/privacy#assistants).
 
 ## Limits
