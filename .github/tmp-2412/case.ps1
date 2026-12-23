@@ -101,6 +101,10 @@ foreach ($s in $Steps -split ',') {
 '@
 Set-Content "$root\run.ps1" $run -Encoding UTF8
 
+if ($Case -eq 'fresh') {
+  $env:Path = $path
+  & $Exe agent_updates::tests install_error tool_install::tests download::tests 2>&1 | Select-Object -Last 45 | ForEach-Object { "UNIT $_" }
+}
 if ($Case -like 'user*') {
   $pw = ConvertTo-SecureString 'Dr4y!Onboard-2412' -AsPlainText -Force
   New-LocalUser 'Jo Smith' -Password $pw -PasswordNeverExpires | Out-Null
