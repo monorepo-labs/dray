@@ -1,4 +1,5 @@
-//! The two doors: assistants post to `/mcp`, and servers dial `/v1/server`.
+//! The two doors: assistants post to the root, or to `/mcp`, and servers dial
+//! `/v1/server`.
 
 use std::{
     collections::HashMap,
@@ -163,6 +164,20 @@ where
 
 type Answer = Response<Full<Bytes>>;
 
+/// Where a sign-in's details are read (RFC 9728), with the address's own path after it.
+const RESOURCE: &str = "/.well-known/oauth-protected-resource";
+
+/// The addresses an assistant may be given, each as what follows the origin.
+/// Clients compare the one they were given with the one named back, so each
+/// names itself. `/mcp` came first and people are connected through it.
+fn address(path: &str) -> Option<&'static str> {
+    match path {
+        "/" => Some(""),
+        "/mcp" => Some("/mcp"),
+        _ => None,
+    }
+}
+
 fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Answer {
     let mut answer = Response::new(Full::new(body.into()));
     *answer.status_mut() = status;
@@ -189,24 +204,13 @@ async fn handle(req: Request<Incoming>, from: IpAddr, service: Arc<Service>) -> 
         .and_then(|h| h.split_once(' '))
         .filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"))
         .map(|(_, token)| token.trim().to_string());
+    if let Some(address) = address(req.uri().path()) {
+        return assistant(req, address, bearer, from, &service).await;
+    }
     match (req.method(), req.uri().path()) {
-        (&Method::POST, "/mcp") => call(req, bearer, from, &service).await,
-        // Someone holding the address and wanting in, not a client after a stream.
-        (&Method::GET, "/mcp") if bearer.is_none() && !accepts(&req, "text/event-stream") => {
-            // A browser, or an assistant's page reader, asks for these where
-            // `curl` takes anything.
-            let pages = accepts(&req, "text/html") || accepts(&req, "text/markdown");
-            let text = if pages { guide::pointer } else { guide::text };
-            reply(StatusCode::OK, "text/plain; charset=utf-8", text(&service.origin, &service.site.base))
-        }
-        // No server-sent stream and no sessions to end: both are optional.
-        (_, "/mcp") => {
-            let mut answer = reply(StatusCode::METHOD_NOT_ALLOWED, "", "");
-            answer.headers_mut().insert(header::ALLOW, header::HeaderValue::from_static("POST"));
-            answer
-        }
-        (&Method::GET, "/.well-known/oauth-protected-resource" | "/.well-known/oauth-protected-resource/mcp") => {
-            json_reply(StatusCode::OK, &resource(&service.origin, &service.site.base))
+        (&Method::GET, RESOURCE) => json_reply(StatusCode::OK, &resource(&service.origin, &service.site.base)),
+        (&Method::GET, path) if path.strip_prefix(RESOURCE) == Some("/mcp") => {
+            json_reply(StatusCode::OK, &resource(&format!("{}/mcp", service.origin), &service.site.base))
         }
         (&Method::GET, wire::PATH) => dial(req, bearer, service).await,
         (&Method::GET, "/health") => reply(StatusCode::OK, "text/plain", "ok"),
@@ -214,14 +218,35 @@ async fn handle(req: Request<Incoming>, from: IpAddr, service: Arc<Service>) -> 
     }
 }
 
+async fn assistant(req: Request<Incoming>, address: &str, bearer: Option<String>, from: IpAddr, service: &Service) -> Answer {
+    match *req.method() {
+        Method::POST => call(req, address, bearer, from, service).await,
+        // Someone holding the address and wanting in, not a client after a stream.
+        Method::GET if bearer.is_none() && !accepts(&req, "text/event-stream") => {
+            // A browser, or an assistant's page reader, asks for these where
+            // `curl` takes anything.
+            let pages = accepts(&req, "text/html") || accepts(&req, "text/markdown");
+            let text = if pages { guide::pointer } else { guide::text };
+            let url = format!("{}{address}", service.origin);
+            reply(StatusCode::OK, "text/plain; charset=utf-8", text(&url, &service.site.base))
+        }
+        // No server-sent stream and no sessions to end: both are optional.
+        _ => {
+            let mut answer = reply(StatusCode::METHOD_NOT_ALLOWED, "", "");
+            answer.headers_mut().insert(header::ALLOW, header::HeaderValue::from_static("POST"));
+            answer
+        }
+    }
+}
+
 fn accepts(req: &Request<Incoming>, kind: &str) -> bool {
     req.headers().get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains(kind))
 }
 
-/// Who signs people in here (RFC 9728).
-fn resource(origin: &str, site: &str) -> Value {
+/// Who signs people in at `url` (RFC 9728).
+fn resource(url: &str, site: &str) -> Value {
     json!({
-        "resource": format!("{origin}/mcp"),
+        "resource": url,
         "resource_name": "Dray",
         "authorization_servers": [format!("{site}/api/auth")],
         "scopes_supported": ["dray:read", "dray:full"],
@@ -229,13 +254,13 @@ fn resource(origin: &str, site: &str) -> Value {
     })
 }
 
-async fn call(req: Request<Incoming>, bearer: Option<String>, from: IpAddr, service: &Service) -> Answer {
+async fn call(req: Request<Incoming>, address: &str, bearer: Option<String>, from: IpAddr, service: &Service) -> Answer {
     // Against a page rebinding its name here; the token is what lets a call in.
     let welcome = req.headers().get(header::ORIGIN).is_none_or(|o| o.to_str().is_ok_and(|o| origin_ok(o, &service.origin)));
     if !welcome {
         return refusal(StatusCode::FORBIDDEN, -32600, "origin not allowed");
     }
-    let Some(token) = bearer else { return unauthorized(service) };
+    let Some(token) = bearer else { return unauthorized(service, address) };
     if service.guessing(from) {
         service.health.count("too_many_bad_tokens");
         return refusal(StatusCode::TOO_MANY_REQUESTS, -32000, "Too many sign-ins that don't work. Wait a minute.");
@@ -244,7 +269,7 @@ async fn call(req: Request<Incoming>, bearer: Option<String>, from: IpAddr, serv
         Ok(session) => session,
         Err(No::Token) => {
             service.guessed(from);
-            return unauthorized(service);
+            return unauthorized(service, address);
         }
         // Not a 401: that would send the assistant to sign in again, and a
         // sign-in needs the site too.
@@ -284,11 +309,11 @@ fn origin_ok(origin: &str, own: &str) -> bool {
 
 /// No good token. The pointer is what starts a sign-in: Claude ignores it on
 /// anything but a 401.
-fn unauthorized(service: &Service) -> Answer {
+fn unauthorized(service: &Service, address: &str) -> Answer {
     let origin = &service.origin;
-    let how = format!("Not signed in. GET {origin}/mcp says how to connect, in plain text.");
+    let how = format!("Not signed in. GET {origin}{address} says how to connect, in plain text.");
     let mut answer = json_reply(StatusCode::UNAUTHORIZED, &json!({ "error": "invalid_token", "error_description": how }));
-    let challenge = format!("Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource/mcp\", scope=\"dray:read dray:full\"");
+    let challenge = format!("Bearer resource_metadata=\"{origin}{RESOURCE}{address}\", scope=\"dray:read dray:full\"");
     if let Ok(challenge) = challenge.parse() {
         answer.headers_mut().insert(header::WWW_AUTHENTICATE, challenge);
     }

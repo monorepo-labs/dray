@@ -11,7 +11,7 @@ export async function GET(req: Request) {
   if (!user) return Response.json({ error: "invalid_token" }, { status: 401 });
   const [assistants, servers] = await Promise.all([assistantsOf(user.id), serversFor(user.id)]);
   return Response.json({
-    url: `${MCP_ORIGIN}/mcp`,
+    url: MCP_ORIGIN,
     assistants,
     servers: servers.map(({ id, name, org }) => ({ id, name, org })),
   });
