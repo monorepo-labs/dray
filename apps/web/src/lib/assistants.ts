@@ -1,0 +1,366 @@
+import { timingSafeEqual } from "node:crypto";
+
+import { auth } from "./auth";
+import { pool } from "./db";
+import { hashSecret, SERVER_LINK_LIVE } from "./link";
+import { ASSISTANT_IDLE_DAYS, FULL, MCP_ORIGIN, MCP_RESOURCE, READ } from "./mcp-oauth";
+
+/// How long a server may reach the service on one ticket, and how long the
+/// service may pass a person's calls to one server on one permit. The permit's
+/// life is the longest someone dropped from an org keeps a way in.
+export const TICKET_LIFE_SECS = 10 * 60;
+export const PERMIT_LIFE_SECS = 60;
+
+const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+/// Codes one address may ask for in ten minutes.
+export const CODES_PER_CALLER = 20;
+
+/// A JWT the service or a server checks against `/api/auth/jwks`. `use` keeps
+/// the two kinds apart, so neither passes for the other.
+async function sign(use: "mcp-link" | "mcp-permit", life: number, claims: Record<string, unknown>) {
+  const now = Math.floor(Date.now() / 1000);
+  const { token } = await auth.api.signJWT({ body: { payload: { use, iat: now, exp: now + life, ...claims } } });
+  return token;
+}
+
+/// What a linked server shows the service to hold its line open.
+export async function serverTicket(serverId: string) {
+  return {
+    url: MCP_ORIGIN,
+    ticket: await sign("mcp-link", TICKET_LIFE_SECS, { sub: serverId, aud: MCP_ORIGIN }),
+    expiresIn: TICKET_LIFE_SECS,
+  };
+}
+
+/// Whether `presented` is the secret this site shares with the service.
+export function isService(presented: string | null): boolean {
+  const secret = process.env.MCP_SERVICE_SECRET;
+  if (!secret || !presented) return false;
+  return timingSafeEqual(Buffer.from(hashSecret(secret)), Buffer.from(hashSecret(presented)));
+}
+
+export type Reachable = { id: string; name: string; org: string; seenAt: Date };
+
+/// The servers `userId` may use from an assistant: on the allow list, and
+/// still a member of its org. Leaving an org leaves the allow-list row behind
+/// on purpose, so the membership join is what makes it count. Given a
+/// connection, only the ones picked for it.
+export async function serversFor(userId: string, connectionId: string | null = null): Promise<Reachable[]> {
+  const { rows } = await pool.query<Reachable>(
+    `select s.id, s.name, o.name as org, s."lastUsedAt" as "seenAt"
+       from server_access a
+       join server s on s.id = a."serverId"
+       join organization o on o.id = s."organizationId"
+      where a."userId" = $1 and s."tokenHash" is not null and ${SERVER_LINK_LIVE}
+        and exists (select 1 from member m where m."organizationId" = s."organizationId" and m."userId" = $1)
+        and ($2::text is null or exists (select 1 from connection_server p where p."connectionId" = $2 and p."serverId" = s.id))
+      order by s.name, s.id`,
+    [userId, connectionId],
+  );
+  return rows;
+}
+
+/// Who an assistant's token belongs to, what it may do, and a permit for each
+/// server it reaches; null for a token that is spent, signed out or not ours.
+/// The consent row is the sign-in itself, so a token outliving it is no use.
+/// Marks the sign-in used, at most once an hour.
+export async function assistantSession(token: string) {
+  const { rows } = await pool.query<{
+    tokenId: string;
+    consentId: string;
+    userId: string;
+    name: string;
+    email: string;
+    client: string | null;
+    scopes: unknown;
+    allowed: unknown;
+    resources: unknown;
+    refreshId: string | null;
+    stale: boolean;
+  }>(
+    `select t.id as "tokenId", k.id as "consentId", u.id as "userId", u.name, u.email, c.name as client,
+            t.scopes, k.scopes as allowed, t.resources, t."refreshId",
+            k."updatedAt" < now() - interval '1 hour' as stale
+       from "oauthAccessToken" t
+       join "oauthConsent" k on k."clientId" = t."clientId" and k."userId" = t."userId"
+       join "oauthClient" c on c."clientId" = t."clientId"
+       join "user" u on u.id = t."userId"
+      where t.token = $1 and t.revoked is null and t."expiresAt" > now() and c.disabled is not true`,
+    [storedToken(token)],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const resources = list(row.resources);
+  if (resources.length && !resources.includes(MCP_RESOURCE)) return null;
+  // Both must say Full: the last yes on the allow page is the one shown on
+  // the account page, and an older token must not outrank it.
+  const may = (scope: string) => list(row.scopes).includes(scope) && list(row.allowed).includes(scope);
+  const access = may(FULL) ? "full" : may(READ) ? "read" : null;
+  if (!access) return null;
+  if (Math.random() < 0.01) await sweep();
+  if (row.stale) {
+    await pool.query(`update "oauthConsent" set "updatedAt" = now() where id = $1`, [row.consentId]);
+    // One given by link and code has no refresh token; using it is what
+    // keeps it.
+    if (!row.refreshId)
+      await pool.query(
+        `update "oauthAccessToken" set "expiresAt" = now() + make_interval(days => $2) where id = $1`,
+        [row.tokenId, ASSISTANT_IDLE_DAYS],
+      );
+  }
+  const servers = await Promise.all(
+    (await serversFor(row.userId, row.consentId)).map(async (s) => ({
+      ...s,
+      permit: await sign("mcp-permit", PERMIT_LIFE_SECS, {
+        sub: row.userId,
+        aud: s.id,
+        access,
+        name: row.name,
+        email: row.email,
+      }),
+    })),
+  );
+  return {
+    person: { id: row.userId, name: row.name, email: row.email },
+    client: row.client ?? "An assistant",
+    access,
+    servers,
+    permitFor: PERMIT_LIFE_SECS,
+  };
+}
+
+/// As the sign-in plugin keeps a token: its prefix off, hashed.
+function storedToken(token: string): string {
+  return Buffer.from(hashSecret(token.replace(/^dma_/, "")), "hex").toString("base64url");
+}
+
+/// A list column, which the plugin's adapter writes as JSON text.
+function list(value: unknown): string[] {
+  const parsed = typeof value === "string" ? JSON.parse(value) : value;
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+/// Starts a sign-in by link and code for an agent with no browser. Each gets
+/// a client of its own, so two agents of one person are two rows and signing
+/// one out leaves the other.
+export async function startCode(name: string) {
+  await sweep();
+  const client = await auth.api.registerOAuthClient({
+    body: {
+      client_name: name,
+      token_endpoint_auth_method: "none",
+      application_type: "native",
+      grant_types: [DEVICE_GRANT],
+    },
+  });
+  const code = await auth.api.deviceCode({
+    body: { client_id: client.client_id, scope: `${READ} ${FULL}`, resource: MCP_RESOURCE },
+  });
+  return { ...code, device_code: `${client.client_id}.${code.device_code}` };
+}
+
+/// Trades an approved code for one token that lasts while it is used: it sits
+/// in a line of the agent's own config, which nothing would refresh.
+export async function claimCode(packed: string) {
+  const dot = packed.indexOf(".");
+  const token = (await auth.api.oauth2Token({
+    body: { grant_type: DEVICE_GRANT, client_id: packed.slice(0, dot), device_code: packed.slice(dot + 1) },
+  })) as { access_token: string; scope?: string };
+  // Off the browser session it was approved in, whose sign-out revokes
+  // every token that names it.
+  await pool.query(
+    `update "oauthAccessToken" set "sessionId" = null, "expiresAt" = now() + make_interval(days => $2) where token = $1`,
+    [storedToken(token.access_token), ASSISTANT_IDLE_DAYS],
+  );
+  return {
+    access_token: token.access_token,
+    token_type: "Bearer",
+    expires_in: ASSISTANT_IDLE_DAYS * 86400,
+    scope: token.scope,
+  };
+}
+
+/// What a person chose on the allow page.
+export type Picked = { readOnly: boolean; servers: string[] };
+
+/// Answers a browser sign-in for the signed-in reader, and says where the
+/// browser goes next. `query` is the page's own, signed by the plugin, which
+/// checks it here. The picks are written before the assistant gets its code.
+export async function answerQuery(query: string, allow: boolean, { readOnly, servers }: Picked, headers: Headers) {
+  const asked = new URLSearchParams(query);
+  const scope = (asked.get("scope") ?? "")
+    .split(" ")
+    .filter((s) => !(readOnly && s === FULL))
+    .join(" ");
+  const session = await auth.api.getSession({ headers });
+  const { url } = await auth.api.oauth2Consent({ headers, body: { accept: allow, scope, oauth_query: query } });
+  if (allow && session) {
+    const id = await connectionOf(session.user.id, asked.get("client_id") ?? "");
+    if (id) await pickServers(session.user.id, id, servers);
+  }
+  return url;
+}
+
+/// The connection `userId` already has with a client, if any.
+async function connectionOf(userId: string, clientId: string): Promise<string | null> {
+  const { rows } = await pool.query<{ id: string }>(
+    `select id from "oauthConsent" where "userId" = $1 and "clientId" = $2`,
+    [userId, clientId],
+  );
+  return rows[0]?.id ?? null;
+}
+
+/// The servers the allow page offers, and which start picked: all of them, or
+/// on a reconnect the ones picked before.
+export async function offeredServers(userId: string, clientId: string | null = null) {
+  const connection = clientId && (await connectionOf(userId, clientId));
+  const all = await serversFor(userId);
+  const before = connection ? new Set((await serversFor(userId, connection)).map((s) => s.id)) : null;
+  return all.map(({ id, name, org }) => ({ id, name, org, picked: !before?.size || before.has(id) }));
+}
+
+/// Makes `picked` the servers one of `userId`'s connections reaches, and says
+/// whether the connection is theirs. Bites on its next call. Only servers they
+/// can reach now are touched: a pick behind an org they were dropped from
+/// comes back with them.
+export async function pickServers(userId: string, connectionId: string, picked: string[]): Promise<boolean> {
+  const mine = await pool.query(`select 1 from "oauthConsent" where id = $1 and "userId" = $2`, [connectionId, userId]);
+  if (!mine.rowCount) return false;
+  const reachable = (await serversFor(userId)).map((s) => s.id);
+  const keep = reachable.filter((id) => picked.includes(id));
+  await pool.query(
+    `with dropped as (
+       delete from connection_server where "connectionId" = $1 and "serverId" = any($2) and "serverId" <> all($3)
+     )
+     insert into connection_server (id, "connectionId", "serverId")
+     select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
+     on conflict ("connectionId", "serverId") do nothing`,
+    [connectionId, reachable, keep],
+  );
+  return true;
+}
+
+/// What someone who opened a code's link is asked to allow, and null for a
+/// code that is wrong, late, answered, or already opened by someone else.
+export async function openCode(userCode: string, headers: Headers) {
+  const seen = await auth.api.deviceVerify({ headers, query: { user_code: userCode } }).catch(() => null);
+  const clientId = seen && "client_id" in seen ? seen.client_id : null;
+  if (!seen || seen.status !== "pending" || !clientId) return null;
+  const client = await clientNamed(clientId);
+  return client && { code: seen.user_code, client: client.name };
+}
+
+/// Answers a code for the signed-in reader. The consent row is written here:
+/// the plugin keeps one only for a sign-in that came through a browser, and
+/// it is what the account page lists and signs out.
+export async function answerCode(
+  userCode: string,
+  allow: boolean,
+  { readOnly, servers }: Picked,
+  headers: Headers,
+) {
+  const session = await auth.api.getSession({ headers });
+  if (!session || !(await openCode(userCode, headers))) return false;
+  if (!allow) {
+    await auth.api.deviceDeny({ headers, body: { userCode } });
+    return true;
+  }
+  const scopes = readOnly ? [READ] : [READ, FULL];
+  const { rows } = await pool.query<{ clientId: string }>(
+    `update "deviceCode" set scope = $3
+      where "userCode" = $1 and "userId" = $2 and status = 'pending' returning "oauthClientId" as "clientId"`,
+    [userCode, session.user.id, scopes.join(" ")],
+  );
+  if (!rows[0]) return false;
+  const id = crypto.randomUUID();
+  await pool.query(
+    `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
+     values ($1, $2, $3, $4, now(), now())`,
+    [id, rows[0].clientId, session.user.id, JSON.stringify(scopes)],
+  );
+  await pickServers(session.user.id, id, servers);
+  await auth.api.deviceApprove({ headers, body: { userCode } });
+  return true;
+}
+
+/// A client as the allow page shows it.
+export async function clientNamed(clientId: string): Promise<{ name: string } | null> {
+  const { rows } = await pool.query<{ name: string | null }>(`select name from "oauthClient" where "clientId" = $1`, [
+    clientId,
+  ]);
+  return rows[0] ? { name: rows[0].name?.trim().slice(0, 80) || "An assistant" } : null;
+}
+
+/// The assistants signed in as `userId`, last used first, each with the
+/// servers picked for it. Only this is kept of any of them: nothing says what one asked or which server it reached.
+export async function assistantsOf(userId: string) {
+  const { rows } = await pool.query<{
+    id: string;
+    name: string | null;
+    allowed: unknown;
+    servers: string[];
+    connectedAt: Date;
+    usedAt: Date;
+  }>(
+    `select k.id, c.name, k.scopes as allowed, k."createdAt" as "connectedAt", k."updatedAt" as "usedAt",
+            array(select p."serverId" from connection_server p where p."connectionId" = k.id) as servers
+       from "oauthConsent" k join "oauthClient" c on c."clientId" = k."clientId"
+      where k."userId" = $1
+        and (exists (select 1 from "oauthRefreshToken" r
+                      where r."clientId" = k."clientId" and r."userId" = $1 and r.revoked is null and r."expiresAt" > now())
+          or exists (select 1 from "oauthAccessToken" t
+                      where t."clientId" = k."clientId" and t."userId" = $1 and t.revoked is null and t."expiresAt" > now()))
+      order by k."updatedAt" desc`,
+    [userId],
+  );
+  return rows.map(({ allowed, name, ...row }) => ({
+    ...row,
+    name: name?.trim().slice(0, 80) || "An assistant",
+    access: list(allowed).includes(FULL) ? ("full" as const) : ("read" as const),
+  }));
+}
+
+/// Signs one of `userId`'s assistants out: the consent goes with every token
+/// under it, so its next call is refused.
+export async function signOutAssistant(userId: string, id: string): Promise<boolean> {
+  const db = await pool.connect();
+  try {
+    await db.query("begin");
+    const { rows } = await db.query<{ clientId: string }>(
+      `delete from "oauthConsent" where id = $1 and "userId" = $2 returning "clientId"`,
+      [id, userId],
+    );
+    if (rows[0]) {
+      const whose = [rows[0].clientId, userId];
+      await db.query(`delete from "oauthAccessToken" where "clientId" = $1 and "userId" = $2`, whose);
+      await db.query(`delete from "oauthRefreshToken" where "clientId" = $1 and "userId" = $2`, whose);
+    }
+    await db.query("commit");
+    return rows.length > 0;
+  } catch (e) {
+    await db.query("rollback");
+    throw e;
+  } finally {
+    db.release();
+  }
+}
+
+/// Clears what is spent: lapsed tokens, sign-ins nobody finished, and the
+/// clients registered for them. A trail of old tokens would say when each
+/// assistant was used, which is not kept.
+async function sweep() {
+  await pool.query(`delete from "oauthAccessToken" where "expiresAt" < now()`);
+  await pool.query(
+    `delete from "oauthRefreshToken" where "expiresAt" < now() or revoked < now() - interval '1 day'`,
+  );
+  await pool.query(`delete from "deviceCode" where "expiresAt" < now()`);
+  await pool.query(
+    `delete from "oauthConsent" k where k."updatedAt" < now() - interval '1 day'
+        and not exists (select 1 from "oauthRefreshToken" r where r."clientId" = k."clientId" and r."userId" = k."userId")
+        and not exists (select 1 from "oauthAccessToken" t where t."clientId" = k."clientId" and t."userId" = k."userId")`,
+  );
+  await pool.query(
+    `delete from "oauthClient" c where c."createdAt" < now() - interval '1 day'
+        and not exists (select 1 from "oauthConsent" k where k."clientId" = c."clientId")`,
+  );
+}

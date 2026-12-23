@@ -1,0 +1,379 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
+import { get } from "node:http";
+import { registerHooks } from "node:module";
+import { after, before, describe, test } from "node:test";
+import pg from "pg";
+import { nextDev } from "./next-dev.mjs";
+
+/// drayhq.com as the sign-in server for the one MCP address (#874), under a
+/// real `next dev`: registering, the browser sign-in, link and code, and what
+/// the service is told about a token. Needs a scratch Postgres it may migrate
+/// and write to: `TEST_DATABASE_URL=postgres://… pnpm test`.
+
+const DB = process.env.TEST_DATABASE_URL;
+const MCP = "https://mcp.example.com";
+const AUTH_SECRET = "auth-secret-auth-secret-auth-secret";
+const SERVICE_SECRET = "service-secret-service-secret";
+const DAY = 86400;
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+const form = (o) => new URLSearchParams(o);
+
+describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres" }, () => {
+  const tag = randomBytes(4).toString("hex");
+  const USER = `ma-${tag}`;
+  const OTHER = `mb-${tag}`;
+  const HOME = `home-${tag}`;
+  const WORK = `work-${tag}`;
+  const LINK = `drs_${tag}-mac`;
+  const APP = `dra_${tag}`;
+  let app, db, lib;
+
+  /// The browser going to `path`. Not `fetch`, which marks itself as a
+  /// script's request and is answered with JSON in place of a redirect.
+  const visit = (path, cookie = USER) =>
+    new Promise((done, fail) => {
+      const headers = { accept: "text/html", ...(cookie && { cookie: cookieOf(cookie) }) };
+      get(new URL(path, app.base), { headers }, (res) => {
+        let text = "";
+        res.on("data", (d) => (text += d)).on("end", () => done({ status: res.statusCode, to: res.headers.location ?? "", text }));
+      }).on("error", fail);
+    });
+  /// What the allow page's action hands on: the reader's own headers.
+  const as = (id) => new Headers({ cookie: cookieOf(id), origin: app.base });
+  /// A page's own call back to the site.
+  const say = (path, body, cookie = USER) =>
+    post(path, body, { cookie: cookieOf(cookie), origin: app.base, accept: "application/json" });
+  const cookieOf = (id) => {
+    const token = `session-${id}`;
+    const sig = createHmac("sha256", AUTH_SECRET).update(token).digest("base64");
+    return `better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
+  };
+  const post = async (path, body, headers = {}) => {
+    const json = !(body instanceof URLSearchParams);
+    const res = await fetch(app.base + path, {
+      method: "POST",
+      headers: { ...(json && { "content-type": "application/json" }), ...headers },
+      body: json ? JSON.stringify(body) : body,
+    });
+    const text = await res.text();
+    return { status: res.status, body: text.startsWith("{") ? JSON.parse(text) : text };
+  };
+  const ask = (token) => post("/api/mcp/session", { token }, { authorization: `Bearer ${SERVICE_SECRET}` });
+  const register = (extra) => post("/api/auth/oauth2/register", { client_name: "Grok", token_endpoint_auth_method: "none", ...extra });
+
+  /// A whole browser sign-in, as an assistant and its reader's browser do it.
+  async function signIn({ clientId, redirect, scope, readOnly = false, servers = [HOME, WORK], cookie = USER }) {
+    const verifier = randomBytes(32).toString("base64url");
+    const asked = form({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirect,
+      state: "st",
+      resource: `${MCP}/mcp`,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+      ...(scope && { scope }),
+    });
+    const { to: page } = await visit(`/api/auth/oauth2/authorize?${asked}`, cookie);
+    assert.match(page, /\/connect\?/, "the reader is always asked");
+    const { text: shown } = await visit(page, cookie);
+    const query = new URL(page, app.base).search.slice(1);
+    const back = new URL(await lib.answerQuery(query, true, { readOnly, servers }, as(cookie)));
+    const token = await post(
+      "/api/auth/oauth2/token",
+      form({
+        grant_type: "authorization_code",
+        code: back.searchParams.get("code"),
+        redirect_uri: redirect,
+        client_id: clientId,
+        code_verifier: verifier,
+        resource: `${MCP}/mcp`,
+      }),
+    );
+    return { back, shown, ...token };
+  }
+  const refresh = (clientId, token) =>
+    post("/api/auth/oauth2/token", form({ grant_type: "refresh_token", client_id: clientId, refresh_token: token }));
+
+  /// A link and code, approved as the page's action does.
+  async function byCode(name, { readOnly = false, servers = [HOME, WORK] } = {}) {
+    const start = await post("/api/mcp/device", form({ client_name: name }));
+    assert.equal(start.status, 200, JSON.stringify(start.body));
+    const waiting = await post("/api/mcp/device/token", form({ device_code: start.body.device_code }));
+    assert.equal(waiting.body.error, "authorization_pending");
+    assert.match((await visit(start.body.verification_uri_complete)).text, new RegExp(name));
+    assert.equal(await lib.answerCode(start.body.user_code, true, { readOnly, servers }, as(USER)), true);
+    await db.query(`update "deviceCode" set "lastPolledAt" = null where "userCode" = $1`, [start.body.user_code]);
+    return post("/api/mcp/device/token", form({ device_code: start.body.device_code }));
+  }
+
+  before(async () => {
+    const env = { DATABASE_URL: DB, BETTER_AUTH_SECRET: AUTH_SECRET, MCP_ORIGIN: MCP, MCP_SERVICE_SECRET: SERVICE_SECRET };
+    const migrate = spawnSync("node_modules/.bin/auth", ["migrate", "--config", "src/lib/auth.ts", "-y"], {
+      cwd: new URL("..", import.meta.url),
+      env: { ...process.env, ...env },
+      encoding: "utf8",
+    });
+    assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr);
+    db = new pg.Client({ connectionString: DB });
+    await db.connect();
+    await db.query(`delete from push_rate`);
+    for (const id of [USER, OTHER]) {
+      await db.query(
+        `insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, 'Sam', $2, true, now(), now())`,
+        [id, `${id}@example.com`],
+      );
+      await db.query(
+        `insert into session (id, token, "userId", "expiresAt", "createdAt", "updatedAt") values ($1, $1, $2, now() + interval '7 days', now(), now())`,
+        [`session-${id}`, id],
+      );
+      for (const org of id === USER ? [HOME, WORK] : []) {
+        await db.query(`insert into organization (id, name, slug, "createdAt") values ($1, $1, $1, now())`, [org]);
+        await db.query(`insert into member (id, "organizationId", "userId", role, "createdAt") values ($1, $1, $2, 'owner', now())`, [org, id]);
+        await db.query(
+          `insert into server (id, "organizationId", name, "linkedBy", "linkedAt", "tokenHash", "lastUsedAt") values ($1, $1, $2, $3, now(), $4, now())`,
+          [org, org === HOME ? "Mac" : "Box", id, hash(org === HOME ? LINK : `drs_${org}`)],
+        );
+        await db.query(`insert into server_access (id, "serverId", "userId") values ($1, $1, $2)`, [org, id]);
+      }
+    }
+    await db.query(`insert into app_session (id, "userId", "tokenHash", name, app, "createdAt") values ($1, $2, $3, 'Mac', 'desktop', now())`, [
+      APP,
+      USER,
+      hash(APP),
+    ]);
+    app = await nextDev("/api/mcp/ticket", (base) => ({ ...env, BETTER_AUTH_URL: base }));
+    // The allow page answers through a server action, which has no address to
+    // post to, so what it calls is called here. Next resolves its imports
+    // without an extension; Node wants one.
+    Object.assign(process.env, env, { BETTER_AUTH_URL: app.base });
+    registerHooks({
+      resolve: (what, ctx, next) => next(/^\.\.?\/[^.]+$/.test(what) && ctx.parentURL?.includes("/src/lib/") ? `${what}.ts` : what, ctx),
+    });
+    lib = await import("../src/lib/assistants.ts");
+  });
+
+  after(async () => {
+    await app?.stop();
+    await db?.query(`delete from organization where id = any($1)`, [[HOME, WORK]]);
+    await db?.query(`delete from "user" where id = any($1)`, [[USER, OTHER]]);
+    await db?.end();
+    if (lib) await (await import("../src/lib/db.ts")).pool.end();
+  });
+
+  test("says how to sign in, at the issuer's own address", async () => {
+    const meta = await (await fetch(`${app.base}/.well-known/oauth-authorization-server/api/auth`)).json();
+    assert.equal(meta.issuer, `${app.base}/api/auth`);
+    assert.equal(meta.registration_endpoint, `${app.base}/api/auth/oauth2/register`);
+    assert.deepEqual(meta.code_challenge_methods_supported, ["S256"]);
+    assert.equal(meta.client_id_metadata_document_supported, true);
+    assert.equal(meta.authorization_response_iss_parameter_supported, true);
+    assert.ok(meta.grant_types_supported.includes("refresh_token"));
+    assert.ok(!meta.grant_types_supported.includes("client_credentials"));
+  });
+
+  test("takes Grok's cursor:// return address", async () => {
+    const redirect = "cursor://anysphere.cursor-mcp/oauth/callback";
+    const client = await register({ redirect_uris: [redirect] });
+    assert.equal(client.status, 201, JSON.stringify(client.body));
+    const got = await signIn({ clientId: client.body.client_id, redirect });
+    assert.equal(`${got.back.protocol}//${got.back.host}${got.back.pathname}`, redirect);
+    assert.equal(got.back.searchParams.get("state"), "st");
+    assert.equal(got.back.searchParams.get("iss"), `${app.base}/api/auth`);
+    assert.match(got.shown, /cursor:\/\/anysphere\.cursor-mcp/);
+    assert.equal(got.status, 200, JSON.stringify(got.body));
+    assert.match(got.body.access_token, /^dma_/);
+    assert.ok(got.body.refresh_token, "stays signed in without asking for offline_access");
+  });
+
+  test("takes a loopback return on whatever port the agent got", async () => {
+    const client = await register({ client_name: "Codex", redirect_uris: ["http://127.0.0.1:1455/callback"] });
+    const got = await signIn({ clientId: client.body.client_id, redirect: "http://127.0.0.1:60123/callback" });
+    assert.equal(got.back.port, "60123");
+    assert.equal(got.status, 200, JSON.stringify(got.body));
+    // Any port, but no other path and no other host.
+    for (const redirect of ["http://127.0.0.1:1455/other", "https://evil.example/callback"]) {
+      const asked = form({ response_type: "code", client_id: client.body.client_id, redirect_uri: redirect, code_challenge: "x".repeat(43), code_challenge_method: "S256" });
+      const { to } = await visit(`/api/auth/oauth2/authorize?${asked}`);
+      assert.ok(!to.startsWith(redirect) && !to.includes("/connect?"), to);
+    }
+  });
+
+  test("gives an agent that can't refresh one token that lasts while used", async () => {
+    const got = await byCode("Shell agent");
+    assert.equal(got.status, 200, JSON.stringify(got.body));
+    assert.equal(got.body.refresh_token, undefined);
+    assert.equal(got.body.expires_in, 30 * DAY);
+    const life = async () =>
+      (await db.query(`select extract(epoch from "expiresAt" - now())::int as left, "sessionId" from "oauthAccessToken" where "clientId" = (select "clientId" from "oauthClient" where name = 'Shell agent' order by "createdAt" desc limit 1)`)).rows[0];
+    assert.ok((await life()).left > 29 * DAY);
+    assert.equal((await life()).sessionId, null, "signing out of the site must not end it");
+    // Twenty days unused, then used: thirty more.
+    await db.query(`update "oauthAccessToken" set "expiresAt" = now() + interval '10 days' where "refreshId" is null`);
+    await db.query(`update "oauthConsent" set "updatedAt" = now() - interval '20 days' where "userId" = $1`, [USER]);
+    assert.equal((await ask(got.body.access_token)).status, 200);
+    assert.ok((await life()).left > 29 * DAY);
+  });
+
+  test("tells the service who, what and where, with a permit per server", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const { body } = await signIn({ clientId: client.body.client_id, redirect: "https://grok.example/cb" });
+    const { status, body: said } = await ask(body.access_token);
+    assert.equal(status, 200);
+    assert.equal(said.person.id, USER);
+    assert.equal(said.access, "full");
+    assert.deepEqual(said.servers.map((s) => s.name), ["Box", "Mac"]);
+    const [head, claims, sig] = said.servers[1].permit.split(".");
+    const { keys } = await (await fetch(`${app.base}/api/auth/jwks`)).json();
+    const kid = JSON.parse(Buffer.from(head, "base64url")).kid;
+    const key = createPublicKey({ key: keys.find((k) => k.kid === kid), format: "jwk" });
+    assert.ok(verify(null, Buffer.from(`${head}.${claims}`), key, Buffer.from(sig, "base64url")));
+    const permit = JSON.parse(Buffer.from(claims, "base64url"));
+    assert.equal(permit.use, "mcp-permit");
+    assert.equal(permit.aud, HOME);
+    assert.equal(permit.sub, USER);
+    assert.equal(permit.access, "full");
+    assert.equal(permit.iss, app.base);
+    assert.equal(permit.exp - permit.iat, 60);
+
+    assert.equal((await post("/api/mcp/session", { token: body.access_token })).status, 403);
+    assert.equal((await post("/api/mcp/session", { token: body.access_token }, { authorization: "Bearer nope" })).status, 403);
+    assert.equal((await ask("dma_nope")).status, 401);
+  });
+
+  test("Read only holds, whatever the assistant asks for later", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const id = client.body.client_id;
+    const { body } = await signIn({ clientId: id, redirect: "https://grok.example/cb", readOnly: true });
+    assert.equal((await ask(body.access_token)).body.access, "read");
+    const next = await refresh(id, body.refresh_token);
+    assert.equal(next.status, 200, JSON.stringify(next.body));
+    assert.equal((await ask(next.body.access_token)).body.access, "read");
+    // Full once, narrowed on a later sign-in: the older token follows.
+    const full = await signIn({ clientId: id, redirect: "https://grok.example/cb" });
+    assert.equal((await ask(full.body.access_token)).body.access, "full");
+    await signIn({ clientId: id, redirect: "https://grok.example/cb", readOnly: true });
+    assert.equal((await ask(full.body.access_token)).body.access, "read");
+  });
+
+  test("a lost refresh answer can be asked for again", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const { body } = await signIn({ clientId: client.body.client_id, redirect: "https://grok.example/cb" });
+    const first = await refresh(client.body.client_id, body.refresh_token);
+    const again = await refresh(client.body.client_id, body.refresh_token);
+    assert.equal(again.body.refresh_token, first.body.refresh_token);
+  });
+
+  test("signing out of the site leaves an assistant signed in", async () => {
+    await db.query(
+      `insert into session (id, token, "userId", "expiresAt", "createdAt", "updatedAt") values ($1, $2, $3, now() + interval '7 days', now(), now())`,
+      [`session-${tag}-x`, `session-${tag}-x`, USER],
+    );
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const { body } = await signIn({ clientId: client.body.client_id, redirect: "https://grok.example/cb", cookie: `${tag}-x` });
+    assert.equal((await say("/api/auth/sign-out", {}, `${tag}-x`)).status, 200);
+    const next = await refresh(client.body.client_id, body.refresh_token);
+    assert.equal(next.status, 200, JSON.stringify(next.body));
+    assert.equal((await ask(next.body.access_token)).status, 200);
+  });
+
+  test("a person off the list or out of the org loses that server at once", async () => {
+    const { body } = await byCode("Dropped agent");
+    const names = async () => (await ask(body.access_token)).body.servers.map((s) => s.name);
+    await db.query(`delete from member where "organizationId" = $1`, [WORK]);
+    assert.deepEqual(await names(), ["Mac"]);
+    await db.query(`insert into member (id, "organizationId", "userId", role, "createdAt") values ($1, $1, $2, 'owner', now())`, [WORK, USER]);
+    assert.deepEqual(await names(), ["Box", "Mac"]);
+    await db.query(`delete from server_access where "serverId" = $1`, [HOME]);
+    assert.deepEqual(await names(), ["Box"]);
+    await db.query(`insert into server_access (id, "serverId", "userId") values ($1, $1, $2)`, [HOME, USER]);
+  });
+
+  test("a connection reaches the servers picked for it and no others", async () => {
+    const { body } = await byCode("Picky agent", { servers: [HOME, "someone-elses"] });
+    const names = async () => (await ask(body.access_token)).body.servers.map((s) => s.name);
+    assert.deepEqual(await names(), ["Mac"]);
+    const app_ = { authorization: `Bearer ${APP}`, "content-type": "application/json" };
+    const { assistants } = await (await fetch(`${app.base}/api/mcp/assistants`, { headers: app_ })).json();
+    const mine = assistants.find((a) => a.name === "Picky agent");
+    assert.deepEqual(mine.servers, [HOME]);
+    const pick = (servers, headers = app_) =>
+      fetch(`${app.base}/api/mcp/assistants/${mine.id}`, { method: "PATCH", headers, body: JSON.stringify({ servers }) });
+    // Changed without connecting again, on the very next call.
+    assert.equal((await pick([WORK])).status, 204);
+    assert.deepEqual(await names(), ["Box"]);
+    assert.equal((await pick([])).status, 204);
+    assert.deepEqual(await names(), []);
+    assert.equal((await pick([HOME, WORK])).status, 204);
+    assert.deepEqual(await names(), ["Box", "Mac"]);
+    assert.equal((await pick("all")).status, 400);
+    assert.equal((await pick([HOME], { ...app_, authorization: "Bearer dra_nope" })).status, 401);
+    assert.equal(await lib.pickServers(OTHER, mine.id, []), false, "somebody else's connection");
+    // A pick outlives an org the person is out of for now, and is no way in.
+    await db.query(`delete from member where "organizationId" = $1`, [WORK]);
+    assert.equal((await pick([HOME])).status, 204);
+    assert.deepEqual(await names(), ["Mac"]);
+    await db.query(`insert into member (id, "organizationId", "userId", role, "createdAt") values ($1, $1, $2, 'owner', now())`, [WORK, USER]);
+    assert.deepEqual(await names(), ["Box", "Mac"]);
+  });
+
+  test("a consent posted past the allow page reaches nothing", async () => {
+    const { body } = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const asked = form({ response_type: "code", client_id: body.client_id, redirect_uri: "https://grok.example/cb", code_challenge: "x".repeat(43), code_challenge_method: "S256" });
+    const { to } = await visit(`/api/auth/oauth2/authorize?${asked}`);
+    const said = await say("/api/auth/oauth2/consent", { accept: true, oauth_query: new URL(to, app.base).search.slice(1) });
+    assert.match(said.body.url, /code=/);
+    const { rows } = await db.query(`select id from "oauthConsent" where "clientId" = $1`, [body.client_id]);
+    assert.deepEqual(await lib.serversFor(USER, rows[0].id), []);
+  });
+
+  test("the app lists the assistants, and signing one out ends it", async () => {
+    const { body } = await byCode("Listed agent", { readOnly: true });
+    const list = async () =>
+      (await (await fetch(`${app.base}/api/mcp/assistants`, { headers: { authorization: `Bearer ${APP}` } })).json());
+    const said = await list();
+    assert.equal(said.url, `${MCP}/mcp`);
+    assert.deepEqual(said.servers, [
+      { id: WORK, name: "Box", org: WORK },
+      { id: HOME, name: "Mac", org: HOME },
+    ]);
+    const mine = said.assistants.find((a) => a.name === "Listed agent");
+    assert.equal(mine.access, "read");
+    assert.deepEqual(Object.keys(mine).sort(), ["access", "connectedAt", "id", "name", "servers", "usedAt"]);
+    const drop = (token) => fetch(`${app.base}/api/mcp/assistants/${mine.id}`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } });
+    assert.equal((await drop("dra_nope")).status, 401);
+    assert.equal((await ask(body.access_token)).status, 200);
+    assert.equal((await drop(APP)).status, 204);
+    assert.equal((await ask(body.access_token)).status, 401);
+    assert.ok(!(await list()).assistants.some((a) => a.id === mine.id));
+  });
+
+  test("a code can only be answered by the account that opened it", async () => {
+    const { body } = await post("/api/mcp/device", form({ client_name: "Borrowed" }));
+    assert.match((await visit(body.verification_uri_complete)).text, /Borrowed/);
+    assert.match((await visit(body.verification_uri_complete, OTHER)).text, /has expired/);
+  });
+
+  test("signed out, the request survives the trip through sign-in", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const asked = form({ response_type: "code", client_id: client.body.client_id, redirect_uri: "https://grok.example/cb", state: "keep", code_challenge: "x".repeat(43), code_challenge_method: "S256" });
+    const first = await visit(`/api/auth/oauth2/authorize?${asked}`, null);
+    const to = new URL((await visit(first.to, null)).to);
+    assert.equal(to.pathname, "/login");
+    const next = to.searchParams.get("next");
+    assert.match(next, /^\/api\/auth\/oauth2\/authorize\?/);
+    assert.ok(!/[?&](sig|ba_\w+)=/.test(next));
+    assert.match((await visit(next)).to, /\/connect\?.*state=keep/);
+  });
+
+  test("a linked server gets a ticket, an unlinked one doesn't", async () => {
+    const got = await post("/api/mcp/ticket", {}, { authorization: `Bearer ${LINK}` });
+    assert.equal(got.status, 200);
+    assert.equal(got.body.url, MCP);
+    const claims = JSON.parse(Buffer.from(got.body.ticket.split(".")[1], "base64url"));
+    assert.deepEqual([claims.use, claims.sub, claims.aud, claims.exp - claims.iat], ["mcp-link", HOME, MCP, 600]);
+    assert.equal((await post("/api/mcp/ticket", {}, { authorization: "Bearer drs_nope" })).status, 401);
+  });
+});

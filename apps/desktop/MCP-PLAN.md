@@ -14,9 +14,9 @@ client.
 
 ## One address for everyone
 
-**Decided 2026-12-23, not built.** Everyone connects to
+**Decided and approved 2026-12-23.** Everyone connects to
 `https://mcp.drayhq.com/mcp` and signs in to their Dray account. That one
-connection reaches every server they may use. It replaces an address per
+connection reaches the servers they pick, any they may use. It replaces an address per
 server, which is what the rest of this file, from *Where it is reached* on,
 describes and what the branch holds today. The screens are being redrawn in
 Mirror and are not covered here.
@@ -44,16 +44,27 @@ things:
 - Holds the links the servers dial in on.
 
 It runs no agents, has no database and keeps nothing on disk but its
-certificate and its log.
+certificate.
 
 **Sign-in is drayhq.com's**, which already has the accounts. The service only
 names it as its sign-in server, which the MCP spec allows on another address.
-Better Auth's `@better-auth/oauth-provider` covers what assistants need on
-paper: client documents, open registration, link and code, refresh rotation,
-`iss`. Three things to prove before leaning on it: Grok's `cursor://` return
-address, a loopback return on any port, and one long-lived token for an agent
-that can't refresh. Whatever it can't do is ported from
-[auth.rs](src-tauri/src/mcp/auth.rs).
+Better Auth does the work: `@better-auth/oauth-provider`, `@better-auth/cimd`
+for client documents, and its device flow for link and code
+([mcp-oauth.ts](../web/src/lib/mcp-oauth.ts),
+[assistants.ts](../web/src/lib/assistants.ts)). The three things to prove first
+all hold, each with a test ([assistants.test.mjs](../web/test/assistants.test.mjs)):
+
+- Grok's `cursor://` return address registers and gets its code back, through
+  the plugin's `infer` setting.
+- A loopback return works on any port, and only on the path that was
+  registered.
+- An agent that can't refresh gets one token, good for 30 days after its last
+  use. No table of its own: it is an ordinary access token whose end moves as
+  it is used, taken off the browser session it was allowed in.
+
+Tokens are rows on drayhq.com, never signed ones that outlive a sign-out.
+Every sign-in is asked, even for an assistant allowed before: any program can
+claim a public client's id.
 
 **Why not Vercel, beside the site.** Vercel takes WebSockets now, but closes
 each at the function's time limit, minutes, and two links can land on two
@@ -90,9 +101,9 @@ connection beside the relay's.
 Remote access on, drayhq.com to learn every address, and higher relay limits,
 since every call would come from one place.
 
-**Every linked server joins by itself**, new ones too, with a switch on each
-machine to stay out. The switch lives on the machine, so nothing on our side
-can turn it back on.
+**Every linked server holds a line by itself**, with nothing to turn on. What
+it may be used for is the connection's list and the server's own Access list,
+below. There is no switch per machine.
 
 **Naming one.** Each server's name is the `machine` argument the tools already
 take, and every answer says which server it came from. A session id finds its
@@ -107,11 +118,18 @@ are linked to no org and are left out of the first version.
 
 ### 3. Access, and how it ends
 
-- **An assistant's sign-in belongs to a person**, Full or Read only, across all
-  their servers.
-- **Which servers is never stored on it.** drayhq.com works it out per call from
-  what is already there: the server's allow list, joined to membership of its
-  org.
+- **An assistant's connection belongs to a person**, with full access unless
+  they pick Read only while signing in.
+- **Each connection has its own servers.** They are picked on the allow page,
+  all of them to begin with, and changed later in the app's Settings or on the
+  account page without connecting again.
+- **The list is stored on drayhq.com**, in a table of its own,
+  `connection_server`: one row for each server picked, pointing at the
+  connection (its `oauthConsent` row) and the server. Signing the assistant out
+  or unlinking the server deletes the rows with it.
+- **Three things must all hold, checked again on every call**: the server is on
+  the connection's list, the person is on the server's Access list, and they are
+  still in its org. A pick alone is no way in.
 - **The yes is signed.** For each server drayhq.com gives the service a permit
   naming the person, the server and the access, good for 60s. The server checks
   the signature itself and refuses a call without one. The service can't write
@@ -120,8 +138,9 @@ are linked to no org and are left out of the first version.
 | What happens | Effect |
 |---|---|
 | Dropped from an org | That org's servers disappear from their assistants within 10s, 60s at the very worst. Other orgs' servers carry on. |
-| Taken off one server's list | The same, for that server. |
-| Server unlinked, or its switch turned off | Gone for everybody. |
+| Taken off one server's Access list | The same, for that server. |
+| Server taken off the connection's list | The same, for that one assistant. |
+| Server unlinked | Gone for everybody. |
 | Assistant signed out on the account page | It reaches nothing from then on. |
 | Account deleted | All of its assistants are signed out. |
 
@@ -131,9 +150,14 @@ A session an assistant already started keeps running: it is the server's work.
 servers back to the assistants they still have connected. Today they would sign
 in again. The sign-in is the account's now, not the server's.
 
-**One connection also spans orgs**, so a work server and a home one sit in the
-same chat, and an assistant can carry text between them. An org that doesn't
-want that turns the switch off on its servers.
+**Not decided: a server linked later.** Whether it joins the connections a
+person already has is an open question. Until it is answered a new server is on
+no list, so an assistant reaches it only once somebody picks it. Either answer
+fits the table: joining by itself is rows added when the server is linked.
+
+**One connection can span orgs**, so a work server and a home one sit in the
+same chat, and an assistant can carry text between them. Picking only one org's
+servers keeps them apart, and an org can take people off a server's Access list.
 
 ### 4. What the service can see
 
@@ -152,9 +176,14 @@ What limits it:
 
 - **No assistant connected means no way in.** Permits are only given for a live
   sign-in, so for everyone else the service holds a link it can't use.
-- **Nothing that passes is stored.** The log has the time, person, server, tool
-  name, how long it took and whether it worked, for 14 days. Never what was
-  asked or answered.
+- **Nothing from MCP is stored.** Not what was asked or answered, and not who
+  called which server or tool either. All that is kept is the sign-in itself:
+  the assistant, whose it is, its access, its servers, when it was connected and
+  last used, which the account page needs to list it and sign it out. "Last
+  used" is one time, moved at most once an hour, and spent tokens are cleared,
+  so no trail of use builds up.
+- **Health is a count of errors by kind**, with no person, server or tool in
+  it.
 - Tokens are held in memory for seconds and never logged.
 - Signing keys stay with drayhq.com, so taking over the box doesn't give the
   power to make permits.
@@ -164,11 +193,13 @@ relay, which still reads nothing.** drayhq.com learns which assistant a person
 connected and when it was used, not what was said.
 
 The assistant's maker reads all of this already. What is new is that we could
-too, so the privacy page and the connect page must say so before it goes out.
+too. The allow page and the privacy page each say it in one plain line: what
+passes through, and that none of it is stored.
 
 ### 5. When a server is offline
 
-- **It stays listed**, marked offline with when it was last seen.
+- **No screen says whether a server is online.** The tools do, when a call
+  can't reach one: `list_machines` and the answer to the call itself.
 - **A call to it waits 10s**, enough for a restart, then says "Mac Studio is
   offline, last seen 2 hours ago. Nothing was sent."
 - **Nothing is queued.** A message that lands hours later, unseen, is worse
@@ -204,17 +235,19 @@ Each of these waits for a yes.
 - **Tables** on drayhq.com, from the sign-in plugin: `oauthClient`,
   `oauthResource`, `oauthClientResource`, `oauthRefreshToken`,
   `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, and one for link
-  codes. Perhaps one more for long-lived tokens. The exact migration is shown
-  before it runs, dev first. `server`, `server_access` and `member` don't
-  change. `mcp_sign_in`, already in production, is left unused, and dropping it
-  is a question for later.
-- **Packages**: `@better-auth/oauth-provider`, and Better Auth from 1.7.27 to at
-  least 1.7.31, which it asks for.
+  codes, `deviceCode`. And one of ours, `connection_server`, the servers picked
+  for each connection. The exact migration is shown before it runs, dev first.
+- `mcp_sign_in`, already in production, is left unused, and dropping it is a
+  question for later. `server`, `server_access` and `member` don't change.
+- **Packages**: `@better-auth/oauth-provider` and `@better-auth/cimd`, and Better
+  Auth from 1.7.27 to at least 1.7.31, which they ask for.
 - **Keys**: permits and tickets are signed with the key drayhq.com already has
   (`jwks`). One new secret, `MCP_SERVICE_SECRET`, on both the site and the box,
   so only the service can ask for permits.
-- **Settings**: `MCP_ORIGIN` on the site, `DRAY_MCP_URL` to point a dev server
-  at a local service, and the on/off switch in each machine's `settings.json`.
+- **Settings**: `MCP_ORIGIN` on the site, `https://mcp.drayhq.com`. Without it
+  the site is no sign-in server at all and none of the tables are made, so
+  merging this changes nothing; the migration is run with it set. A server
+  learns the address with its ticket, so it needs no setting of its own.
 - **A box and a DNS record** for `mcp.drayhq.com`, with its own certificate.
 - **Text**: the privacy page, the Remote access page and the held assistants
   page.

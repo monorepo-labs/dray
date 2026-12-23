@@ -8,6 +8,7 @@ import { organization } from "better-auth/plugins/organization";
 
 import { pool } from "./db";
 import { sendMail } from "./mail";
+import { mcpPlugins, prepareMcpRequest } from "./mcp-oauth";
 import { drayTables } from "./schema";
 import { slugify, slugProblem, usernameFrom, usernameProblem } from "./slug";
 
@@ -94,9 +95,11 @@ export const auth = betterAuth({
       },
     }),
   },
-  // The page trims the name too; this holds for a sign-up posted straight here.
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      const prepared = prepareMcpRequest(ctx);
+      if (prepared) return { context: { ...ctx, ...prepared } };
+      // The page trims the name too; this holds for a sign-up posted straight here.
       if (ctx.path !== "/sign-up/email") return;
       const name = typeof ctx.body?.name === "string" ? ctx.body.name.trim() : "";
       if (!name) throw new APIError("BAD_REQUEST", { message: "Enter your name" });
@@ -139,6 +142,7 @@ export const auth = betterAuth({
     // with BETTER_AUTH_SECRET. The session-JWT header is off: nothing here
     // reads it, and every `getSession` would sign one.
     jwt({ jwks: { keyPairConfig: { alg: "EdDSA", crv: "Ed25519" } }, disableSettingJwtHeader: true }),
+    ...mcpPlugins(),
     lastMethod,
     nextCookies(),
   ],
