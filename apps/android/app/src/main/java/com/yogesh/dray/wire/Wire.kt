@@ -284,7 +284,25 @@ data class SecretTask(
     val machine: String = "",
     val machineId: String? = null,
     val requestId: String? = null,
+    /** The card's saved names are the task's machine's, looked in before the bot's: Use saved reads there. */
+    val savedThere: Boolean = false,
+    /** That machine's vault is locked behind its passphrase, so reading a saved one there sends it. */
+    val locked: Boolean = false,
 )
+
+/** `vault.rs`'s `VaultStatus`: whether a server's saved secrets read now, and what keeps their key. */
+@Serializable
+data class VaultStatus(val keeper: String = "", val state: String = "") {
+    val locked: Boolean get() = state == "locked"
+    /** A passphrase vault with none set yet: the first save sets one. */
+    val unset: Boolean get() = state == "no_passphrase"
+    /** False on a vault the OS keystore keeps, which unlocks by asking it again. */
+    val takesPassphrase: Boolean get() = keeper == "passphrase"
+}
+
+/** An agent's ask held behind a locked vault. Closed by a `secret_answered` with this id and outcome `unlocked`. */
+@Serializable
+data class VaultUnlockRequest(val requestId: String, val names: List<String> = emptyList())
 
 /**
  * `dray secret request`'s card. `bot` marks the task's own line for an ask its bot's chat on another
@@ -311,7 +329,7 @@ data class SecretRequest(
 @Serializable
 data class SignIn(val service: String, val code: String? = null, val paste: Boolean = false)
 
-/** How a secret card closed, never the value. `replaced` and `withdrawn` draw nothing: the newer card is the row, or the agent took it back. */
+/** How a secret card closed, never the value. `replaced`, `withdrawn` and `unlocked` draw nothing: the newer card is the row, the agent took it back, or the vault opened. */
 @Serializable
 data class SecretAnswer(
     val requestId: String,
@@ -351,6 +369,7 @@ sealed interface Payload {
     data class PermissionDecided(val requestId: String) : Payload
     data class SecretRequested(val request: SecretRequest) : Payload
     data class SecretAnswered(val answer: SecretAnswer) : Payload
+    data class VaultUnlockRequested(val request: VaultUnlockRequest) : Payload
     data class BackgroundTasks(val tasks: List<BackgroundTask>) : Payload
     /** A subagent or backgrounded shell's lifecycle; which run is on the event's `subagent`. */
     data class SubagentStarted(val agentId: String, val label: String?, val description: String?) : Payload
@@ -381,6 +400,7 @@ sealed interface Payload {
             is PermissionRequested -> request.requestId
             is QuestionsAsked -> request.requestId
             is SecretRequested -> request.requestId
+            is VaultUnlockRequested -> request.requestId
             else -> null
         }
 
@@ -427,6 +447,7 @@ sealed interface Payload {
             "permission_decided" -> PermissionDecided(o["requestId"].str ?: return null)
             "secret_requested" -> SecretRequested(wireJson.decodeFromJsonElement(SecretRequest.serializer(), o))
             "secret_answered" -> SecretAnswered(wireJson.decodeFromJsonElement(SecretAnswer.serializer(), o))
+            "vault_unlock_requested" -> VaultUnlockRequested(wireJson.decodeFromJsonElement(VaultUnlockRequest.serializer(), o))
             "background_tasks_changed" -> BackgroundTasks(decodeList(o["tasks"]))
             "subagent_started" -> SubagentStarted(o["agentId"].str ?: "", o["label"].str, o["description"].str)
             "subagent_progress" -> SubagentProgress(o["agentId"].str ?: "", o["description"].str)

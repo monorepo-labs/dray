@@ -280,6 +280,7 @@ private fun ServerCard(server: Server, onClick: () -> Unit) {
     val store = LocalStore.current
     val connected = store.serverState[server.id] == ConnState.Connected
     val update = connected && Releases.newer(store.connection(server.id)?.welcome) != null
+    val locked = connected && store.vaults[server.id]?.locked == true
     // Its host, or the paired server a relayed one is reached through.
     val place = server.via?.let { "via ${store.name(it.parent)}" } ?: socketUrl(server.url)?.let { Uri.parse(it).host } ?: server.url
     CardRow(onClick) {
@@ -291,7 +292,9 @@ private fun ServerCard(server: Server, onClick: () -> Unit) {
                 Text(
                     buildAnnotatedString {
                         withStyle(SpanStyle(color = Dray.secondary)) { append("${store.stateLabel(server.id)} · ") }
-                        withStyle(SpanStyle(color = if (update) Dray.accent else Dray.tertiary)) { append(if (update) "Update available" else place) }
+                        withStyle(SpanStyle(color = if (locked || update) Dray.accent else Dray.tertiary)) {
+                            append(if (locked) "Vault locked" else if (update) "Update available" else place)
+                        }
                     },
                     style = Dray.Font.footnote, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -471,6 +474,7 @@ private fun ServerDetail(id: String, back: () -> Unit) {
                 GroupLabel("Reached through ${store.name(server.via.parent)}, which shares it. It goes when ${store.name(server.via.parent)} stops sharing.")
             }
             StatusCard(id) { scanning = true }
+            VaultLockedCard(id, Dray.card)
             return@SettingsPage
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -481,6 +485,7 @@ private fun ServerDetail(id: String, back: () -> Unit) {
                        else "Its tasks are hidden until you turn it back on. They keep running on ${server.name}.")
         }
         StatusCard(id) { scanning = true }
+        VaultLockedCard(id, Dray.card)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RowGroup(Dray.card, Dray.Radius.group) {
                 FieldRow("Name", name, server.name, done = ::rename) { name = it }

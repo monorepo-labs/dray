@@ -3,6 +3,8 @@ package com.yogesh.dray.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +39,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -57,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.net.ConnState
+import com.yogesh.dray.model.passphraseProblem
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.parseDate
@@ -88,6 +94,8 @@ fun SecretsSettings(back: () -> Unit) {
     var deleting by remember { mutableStateOf<SecretSummary?>(null) }
     var picking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // Names still list; nothing can be saved, read or changed until it is unlocked.
+    val locked = server != null && store.vaults[server]?.locked == true
 
     LaunchedEffect(server, store.secretsRevision[server ?: ""]) {
         val s = server ?: return@LaunchedEffect
@@ -117,7 +125,7 @@ fun SecretsSettings(back: () -> Unit) {
                         )
                     }
                 }
-                if (server != null) {
+                if (server != null && !locked) {
                     RowDivider()
                     SettingsRow("Add secret", icon = { Icon(Icons.Filled.Add, null, Modifier.size(20.dp), tint = Dray.secondary) }, trailing = false) {
                         target = null
@@ -129,6 +137,8 @@ fun SecretsSettings(back: () -> Unit) {
         }
 
         if (server != null) {
+            // Its own per machine, so a passphrase typed for one is never sent to another.
+            key(server) { VaultLockedCard(server, Dray.raised) }
             val list = secrets
             when {
                 error != null -> Text(sentence(error!!), Modifier.padding(horizontal = 12.dp), style = Dray.Font.subhead.copy(color = Dray.destructive))
@@ -138,7 +148,7 @@ fun SecretsSettings(back: () -> Unit) {
                     list.forEachIndexed { i, s ->
                         if (i > 0) RowDivider()
                         SecretRow(
-                            s,
+                            s, locked,
                             setAuto = { on -> act { store.call(server, "set_secret_always", jsonOf("name" to s.name, "on" to on)) } },
                             replace = { target = s; editing = true },
                             delete = { deleting = s },
@@ -169,10 +179,10 @@ fun SecretsSettings(back: () -> Unit) {
 
 /** A saved name, when it was saved, Auto, and ⋯ for Replace and Delete. */
 @Composable
-private fun SecretRow(secret: SecretSummary, setAuto: (Boolean) -> Unit, replace: () -> Unit, delete: () -> Unit) {
+private fun SecretRow(secret: SecretSummary, locked: Boolean, setAuto: (Boolean) -> Unit, replace: () -> Unit, delete: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 16.dp, end = 4.dp),
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).alpha(if (locked) 0.45f else 1f).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -180,6 +190,7 @@ private fun SecretRow(secret: SecretSummary, setAuto: (Boolean) -> Unit, replace
             Text(secret.name, style = Dray.Font.body.copy(fontFamily = FontFamily.Monospace), maxLines = 1, overflow = TextOverflow.Ellipsis)
             savedOn(secret.modified)?.let { Text("Saved $it", style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1) }
         }
+        if (locked) return@Row
         Text("Auto", style = Dray.Font.subhead.copy(color = Dray.secondary))
         PickSwitch(secret.always, set = setAuto)
         Box {
@@ -211,17 +222,22 @@ private fun SecretSheet(server: String, secret: SecretSummary?, saved: List<Secr
     val nameOk = NAME.matches(name)
     // Adding under a saved name overwrites it, which the reader should know.
     val existing = saved.firstOrNull { it.name == name }
+    // A passphrase vault's first save sets its passphrase.
+    val unset = store.vaults[server]?.unset == true
+    var passphrase by remember { mutableStateOf("") }
+    var repeat by remember { mutableStateOf("") }
+    val problem = if (unset) passphraseProblem(passphrase, repeat) else null
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
     fun submit() {
         val v = value.trim()
-        if (!nameOk || v.isEmpty() || busy) return
+        if (!nameOk || v.isEmpty() || busy || problem != null) return
         busy = true
         error = null
         scope.launch {
             try {
-                store.call(server, "save_secret", jsonOf("name" to name, "value" to v))
+                store.call(server, "save_secret", jsonOf("name" to name, "value" to v, "passphrase" to passphrase.takeIf { unset }))
                 value = ""
                 if (auto != (existing?.always == true)) store.call(server, "set_secret_always", jsonOf("name" to name, "on" to auto))
                 close()
@@ -233,7 +249,7 @@ private fun SecretSheet(server: String, secret: SecretSummary?, saved: List<Secr
     }
 
     ModalBottomSheet({ if (!busy) close() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Dray.card) {
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding().imePadding(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(if (replacing) "Replace secret" else "Add secret", style = Dray.Font.headline)
                 Text("Saved on ${store.name(server)}. Its value can't be read back.", style = Dray.Font.subhead.copy(color = Dray.secondary))
@@ -268,13 +284,27 @@ private fun SecretSheet(server: String, secret: SecretSummary?, saved: List<Secr
                     PickSwitch(auto, enabled = !busy) { auto = it }
                 }
             }
+            if (unset) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                GroupLabel("Vault passphrase")
+                RowGroup {
+                    SheetField("New") {
+                        SheetInput(passphrase, { passphrase = it }, "New passphrase", Modifier.semantics { contentDescription = "New vault passphrase" }, masked = true, enabled = !busy, done = ::submit)
+                    }
+                    RowDivider()
+                    SheetField("Repeat") {
+                        SheetInput(repeat, { repeat = it }, "Repeat passphrase", Modifier.semantics { contentDescription = "Repeat passphrase" }, masked = true, enabled = !busy, done = ::submit)
+                    }
+                }
+                if (repeat.isNotEmpty() && problem != null) GroupLabel(problem)
+            }
             error?.let { Text(sentence(it), Modifier.padding(horizontal = 4.dp), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
-            val ready = nameOk && value.isNotBlank() && !busy
+            val ready = nameOk && value.isNotBlank() && !busy && problem == null
             Text(
                 if (busy) "Saving…" else if (replacing) "Replace" else "Save",
-                Modifier.fillMaxWidth().height(50.dp).clip(CircleShape).background(Dray.primary).alpha(if (ready) 1f else 0.45f)
+                Modifier.fillMaxWidth().height(50.dp).clip(CircleShape).background(Dray.primary)
                     .clickable(enabled = ready, onClick = ::submit).padding(vertical = 14.dp),
-                style = Dray.Font.headline.copy(color = Dray.onPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                // Dimmed in its colour, not by an alpha layer: one dropped as Save turned ready took the fill with it.
+                style = Dray.Font.headline.copy(color = Dray.onPrimary.copy(alpha = if (ready) 1f else 0.45f), textAlign = androidx.compose.ui.text.style.TextAlign.Center),
             )
         }
     }

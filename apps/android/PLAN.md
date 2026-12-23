@@ -171,6 +171,8 @@ reads and drives it over the same WebSocket the desktop and iOS use
   together as one card (`SecretGroupCard`, answered through
   `answer_secret_requests`); its closed lines in
   both chats; Settings › Vault (`SecretsSettings.kt`), one machine at a time.
+  A passphrase vault's fields and the Unlock vault card are `VaultUnlock.kt`
+  (#2284).
   A value lives in plain `remember`, never saved state, and is cleared once sent.
 - **A bot's Library** (#1747, the desktop's #1741): a section of its Tasks
   sheet (`BotLibrary.kt`), `list_library` read again on `library_changed`.

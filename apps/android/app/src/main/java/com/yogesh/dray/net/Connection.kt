@@ -355,6 +355,23 @@ fun socketUrl(text: String): String? {
     return if (httpOf(url).toHttpUrlOrNull()?.host.isNullOrEmpty()) null else url
 }
 
+/**
+ * Whether `url` carries a call in plain text across a network: `ws://` to a host that is neither
+ * this phone nor a Tailscale peer, whose link is encrypted. `servers.rs`'s `in_the_clear`.
+ */
+fun inTheClear(url: String): Boolean {
+    val socket = socketUrl(url) ?: return true
+    if (!socket.startsWith("ws://")) return false
+    val host = httpOf(socket).toHttpUrlOrNull()?.host ?: return true
+    if (host == "localhost" || host.endsWith(".ts.net")) return false
+    if (':' in host) return !(host == "::1" || host.startsWith("fd7a:115c:a1e0:"))
+    val ip = host.split('.').map { it.toIntOrNull() ?: return true }
+    return !(ip.size == 4 && (ip[0] == 127 || (ip[0] == 100 && ip[1] in 64..127)))
+}
+
+/** Whether sending `passphrase` to `url` shows it to the network. An empty one only asks a keystore again, so it goes. */
+fun exposesPassphrase(url: String, passphrase: String?): Boolean = !passphrase.isNullOrEmpty() && inTheClear(url)
+
 /** `ws` → `http`, `wss` → `https`, trailing slash dropped. */
 fun httpOf(socket: String): String = when {
     socket.startsWith("wss://") -> "https://" + socket.removePrefix("wss://")

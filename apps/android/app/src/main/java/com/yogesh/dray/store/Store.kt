@@ -23,6 +23,7 @@ import com.yogesh.dray.model.stageRuns
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.net.Connection
 import com.yogesh.dray.net.http
+import com.yogesh.dray.net.exposesPassphrase
 import com.yogesh.dray.net.Network
 import com.yogesh.dray.net.connectionFailure
 import com.yogesh.dray.net.socketUrl
@@ -45,12 +46,14 @@ import com.yogesh.dray.wire.Sharing
 import com.yogesh.dray.wire.Snapshot
 import com.yogesh.dray.wire.StatusEvent
 import com.yogesh.dray.wire.TitleEvent
+import com.yogesh.dray.wire.VaultStatus
 import com.yogesh.dray.wire.WakeRoute
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.get
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.sentFrom
+import com.yogesh.dray.wire.str
 import com.yogesh.dray.wire.wireJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -416,6 +419,7 @@ class Store(private val context: Context) {
         }
         connections.remove(id)?.stop()
         serverState.remove(id)
+        vaults.remove(id)
         items = items.filterKeys { it.server != id }
         asks.keys.filter { it.server == id }.forEach { asks.remove(it) }
         marks.keys.filter { it.server == id }.forEach { marks.remove(it) }
@@ -494,6 +498,9 @@ class Store(private val context: Context) {
     /** A command on one server, for a screen reading what the store does not hold. */
     suspend fun call(server: String, cmd: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 60_000): JsonElement {
         val c = connections[server] ?: throw DrayError("Not connected")
+        if (exposesPassphrase(c.url, args["passphrase"].str)) throw DrayError(
+            "${name(server)} is reached over an unencrypted address, so its vault passphrase can't be sent. Connect over Tailscale or Remote access.",
+        )
         return c.call(cmd, args, timeoutMs).ok
     }
 
@@ -849,6 +856,8 @@ class Store(private val context: Context) {
     var draftsRevision by mutableIntStateOf(0)
     /** Per server, moves on each `secrets_changed`. */
     val secretsRevision = mutableStateMapOf<String, Int>()
+    /** Each server's vault as it last said. Absent from one too old to have a vault. */
+    val vaults = mutableStateMapOf<String, VaultStatus>()
     /** Per server, moves on each `boat_bases_changed`: a build started or moved on, from any client or an auto rebuild. */
     val basesRevision = mutableStateMapOf<String, Int>()
 
@@ -1185,25 +1194,36 @@ class Store(private val context: Context) {
 
     /**
      * Answers `dray secret request`: a pasted `value`, the saved one named `from`, or neither to
-     * decline. The value goes to the session's own server and nowhere else on the phone.
+     * decline. The value goes to the session's own server and nowhere else on the phone. `passphrase`
+     * sets the vault's on its first save, or opens a locked one for this answer.
      */
     suspend fun answerSecret(
         key: SessionKey, requestId: String, value: String?, keep: Boolean, useSaved: Boolean, always: Boolean, from: String?,
+        passphrase: String? = null,
     ) {
         val args = jsonOf(
             "sessionId" to key.id, "requestId" to requestId, "value" to value, "keep" to keep,
             "useSaved" to useSaved, "always" to always, "from" to from,
+            "passphrase" to passphrase,
         )
         answerSecretCard(key, "answer_secret_request", args, listOf(requestId), declined = value == null && !useSaved)
         retire(key, requestId)
     }
 
     /** Answers a grouped secret card whole, one `secretReply` per field, so the agent gets one prompt. */
-    suspend fun answerSecrets(key: SessionKey, answers: List<Map<String, Any>>) {
+    suspend fun answerSecrets(key: SessionKey, answers: List<Map<String, Any>>, passphrase: String? = null) {
         val ids = answers.map { it["requestId"] as String }
-        val args = jsonOf("sessionId" to key.id, "answers" to answers)
+        val args = jsonOf("sessionId" to key.id, "answers" to answers, "passphrase" to passphrase)
         answerSecretCard(key, "answer_secret_requests", args, ids, declined = answers.all { it.size == 1 })
         ids.forEach { retire(key, it) }
+    }
+
+    /**
+     * Unlocks `server`'s vault, or sets its passphrase where it has none; empty asks a keystore again.
+     * Every Unlock vault card on it closes and the asks behind them go ahead.
+     */
+    suspend fun unlockVault(server: String, passphrase: String) {
+        decodeOrNull<VaultStatus>(call(server, "unlock_vault", jsonOf("passphrase" to passphrase)))?.let { vaults[server] = it }
     }
 
     private val heldAnswers = HeldAnswers()
@@ -1258,6 +1278,8 @@ class Store(private val context: Context) {
             "agent_event" -> AgentEvent.decode(payload)?.let { apply(SessionKey(server, it.sessionId), it) }
             "live_state" -> {
                 val live = payload ?: return
+                val vault = decodeOrNull<VaultStatus>(live["vault"])
+                if (vault != null) vaults[server] = vault else vaults.remove(server)
                 // Replaces what is held: a card answered while the socket was down goes.
                 asks.keys.filter { it.server == server }.forEach { asks.remove(it) }
                 tasks.keys.filter { it.server == server }.forEach { tasks.remove(it) }
@@ -1312,6 +1334,7 @@ class Store(private val context: Context) {
             "drafts_changed" -> draftsRevision++
             // Saved secrets moved on that server, from any client or a card: Settings › Secrets reads again.
             "secrets_changed" -> secretsRevision[server] = (secretsRevision[server] ?: 0) + 1
+            "vault_changed" -> decodeOrNull<VaultStatus>(payload)?.let { vaults[server] = it }
             "boat_bases_changed" -> basesRevision[server] = (basesRevision[server] ?: 0) + 1
             "clone_progress" -> decodeOrNull<com.yogesh.dray.model.CloneProgress>(payload)?.let { p ->
                 cloneProgress[server] = cloneProgress[server].orEmpty() + (p.slug to p.line)
@@ -1342,7 +1365,7 @@ class Store(private val context: Context) {
     private fun apply(key: SessionKey, e: AgentEvent) {
         notice(key)
         when (val p = e.payload) {
-            is Payload.PermissionRequested, is Payload.QuestionsAsked ->
+            is Payload.PermissionRequested, is Payload.QuestionsAsked, is Payload.VaultUnlockRequested ->
                 if (asks[key].orEmpty().none { it.payload.askId == p.askId }) asks[key] = asks[key].orEmpty() + e
             is Payload.PermissionDecided -> retire(key, p.requestId)
             // A task's ask of its bot on another machine is that chat's card, never this one's.
@@ -1376,11 +1399,11 @@ class Store(private val context: Context) {
 
     /**
      * Drops a session's cards once nothing could answer them: no turn running and no task left — the
-     * server's own rule. A secret card stays: its answer goes to a file and a fresh prompt, not the child.
+     * server's own rule. Secret and Unlock vault cards stay: neither is answered to the child.
      */
     private fun strand(key: SessionKey) {
         if (items[key]?.busy == true || !tasks[key].isNullOrEmpty()) return
-        val kept = asks[key].orEmpty().filter { it.payload is Payload.SecretRequested }
+        val kept = asks[key].orEmpty().filter { it.payload is Payload.SecretRequested || it.payload is Payload.VaultUnlockRequested }
         if (kept.isEmpty()) asks.remove(key) else asks[key] = kept
     }
 
