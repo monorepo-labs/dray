@@ -50,6 +50,13 @@ const PARENT_DOWN: &str = "Its server is not connected.";
 const PING: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(15) };
 const SILENCE: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(45) };
 
+/// How long a connection has to be heard from once the network has moved under
+/// it. The same wait as the relay bridge's probe and the phones'.
+const PROBE: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(5) };
+/// [`PROBE`] where only the pong can answer, and it may be waiting behind
+/// everything else a machine on a slow uplink is sending.
+const PROBE_BLIND: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(15) };
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "snake_case")]
@@ -2063,6 +2070,9 @@ async fn tunnel_gone(url: &str) -> bool {
 }
 
 async fn serve(id: &str, ws: Socket) {
+    let mut back = crate::network::back();
+    let line = ws.get_ref().get_ref().line();
+    let poke = std::sync::Arc::new(tokio::sync::Notify::new());
     let (mut write, mut read) = ws.split();
     let (outgoing, mut frames) = mpsc::unbounded_channel::<String>();
     {
@@ -2089,6 +2099,7 @@ async fn serve(id: &str, ws: Socket) {
         tokio::spawn(collect_held(id.to_string(), outgoing.downgrade()));
     }
     drop(outgoing);
+    let poked = poke.clone();
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING);
         loop {
@@ -2098,6 +2109,7 @@ async fn serve(id: &str, ws: Socket) {
                     None => break,
                 },
                 _ = ping.tick(), if remote => Message::Ping(Default::default()),
+                _ = poked.notified() => Message::Ping(Default::default()),
             };
             if write.send(message).await.is_err() {
                 break;
@@ -2105,8 +2117,40 @@ async fn serve(id: &str, ws: Socket) {
         }
         write.close().await.ok();
     });
-    let silence = if remote { SILENCE } else { Duration::MAX };
-    while let Ok(Some(Ok(message))) = tokio::time::timeout(silence, read.next()).await {
+    let mut heard = tokio::time::Instant::now();
+    // When to have heard from it by, and what had been when it was asked.
+    let mut probe: Option<(tokio::time::Instant, u64)> = None;
+    loop {
+        let message = tokio::select! {
+            message = read.next() => match message {
+                Some(Ok(message)) => message,
+                _ => break,
+            },
+            _ = tokio::time::sleep_until(heard + SILENCE), if remote => break,
+            // The network moved, or the machine woke, and the connection may
+            // have died of it without a word. A healthy one only gets a ping.
+            Ok(()) = back.changed(), if remote => {
+                if line.severed() {
+                    break;
+                }
+                // One still unanswered keeps its deadline, or a network moving
+                // every few seconds would put it off for good.
+                let so_far = line.heard();
+                if probe.is_none_or(|(_, before)| before != so_far) {
+                    let wait = if line.sees_acks() { PROBE } else { PROBE_BLIND };
+                    probe = Some((tokio::time::Instant::now() + wait, so_far));
+                }
+                poke.notify_one();
+                continue;
+            }
+            _ = crate::relay::sleep_until_some(probe.map(|(until, _)| until)) => {
+                if probe.take().is_some_and(|(_, before)| line.heard() == before) {
+                    break;
+                }
+                continue;
+            }
+        };
+        heard = tokio::time::Instant::now();
         if matches!(message, Message::Close(_)) {
             break;
         }
@@ -4084,6 +4128,59 @@ mod tests {
     async fn drops_a_server_gone_silent() {
         assert!(served_for("silent", false).await.is_some(), "a silent server is dropped");
         assert!(served_for("alive", true).await.is_none(), "a server answering pings is kept");
+    }
+
+    /// How long [`serve`] holds a connection to `url` with the network moving
+    /// under it every 50ms, looking no further than `long`.
+    async fn held_through_moves(id: &str, url: &str, long: Duration) -> Duration {
+        let saved = Saved { id: id.into(), name: id.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
+        conns().push(Conn::new(saved));
+        let (ws, _) = admit(url, "t").await.unwrap();
+        let since = tokio::time::Instant::now();
+        let moving = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                crate::network::came_back();
+            }
+        };
+        tokio::select! {
+            _ = serve(id, ws) => {}
+            _ = moving => {}
+            _ = tokio::time::sleep(long) => {}
+        }
+        conns().retain(|c| c.saved.id != id);
+        since.elapsed()
+    }
+
+    #[tokio::test]
+    async fn a_moved_network_drops_a_dead_connection_at_once_and_no_other() {
+        let dead = held_through_moves("moved-dead", &fake_server(false).await, SILENCE).await;
+        assert!(dead < SILENCE, "found by the probe, not the silence: {dead:?}");
+        let long = SILENCE * 2;
+        assert!(held_through_moves("moved-alive", &fake_server(true).await, long).await >= long, "a healthy one is kept");
+    }
+
+    /// A long reply on a slow link is one frame, the pong queued behind it.
+    #[tokio::test]
+    async fn a_moved_network_keeps_a_connection_mid_frame() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.next().await;
+            ws.send(Message::text(json!({ "v": PROTOCOL }).to_string())).await.unwrap();
+            // A text frame of 10,000 bytes, never finished.
+            let tcp = ws.get_mut();
+            tcp.write_all(&[0x81, 126, 0x27, 0x10]).await.unwrap();
+            while tcp.write_all(b" ").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let long = PROBE_BLIND * 5 / 2;
+        assert!(long < SILENCE);
+        assert!(held_through_moves("moved-slow", &url, long).await >= long);
     }
 
     #[test]
