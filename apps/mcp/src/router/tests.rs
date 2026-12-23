@@ -129,6 +129,7 @@ fn holds(ask: &Ask, id: &str, session: &str, project: &str) -> Reply {
                 "list_machines" if id == "s2" => Reply::Ok(json!({ "servers": [{ "name": "vps", "on": true }, { "name": "Mac", "on": true }] })),
                 "list_machines" => Reply::Ok(json!({ "servers": [] })),
                 "list_drafts" => Reply::UnknownTool,
+                "list_plugins" => Reply::Ok(json!({ "data": { "name": args["name"], "installed": id == "s1" } })),
                 "stop_session" => Reply::Failed("no turn is running".into()),
                 "start_session" => Reply::Ok(json!({ "machine": null, "got": args })),
                 _ => Reply::Ok(json!({ "tool": tool, "got": args })),
@@ -206,6 +207,10 @@ async fn a_list_joins_every_server_newest_first() {
     assert_eq!(call(&at, "list_sessions", json!({ "limit": 1 })).await.unwrap()["sessions"].as_array().unwrap().len(), 1);
     // A project one server has is asked of that one alone.
     assert_eq!(call(&at, "list_sessions", json!({ "project": "api" })).await.unwrap()["machine"], "Box");
+    // One thing looked up by name, as every server has it.
+    let plugin = call(&at, "list_plugins", json!({ "name": "cubicle" })).await.unwrap();
+    let found: Vec<_> = plugin["data"].as_array().unwrap().iter().map(|p| (p["machine"].as_str().unwrap(), p["installed"] == true)).collect();
+    assert_eq!(found, [("Mac", true), ("Box", false)]);
     let old = call(&at, "list_drafts", json!({})).await.unwrap_err();
     assert!(old.contains("Dray on Mac is too old for list_drafts. Update it there."), "{old}");
 }

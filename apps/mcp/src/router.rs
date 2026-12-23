@@ -314,7 +314,12 @@ impl Everywhere<'_> {
                 }
             };
             for (key, value) in fields {
-                let Value::Array(rows) = value else { continue };
+                // One named thing, as `list_plugins` with a name, is a row too.
+                let rows = match value {
+                    Value::Array(rows) => rows,
+                    Value::Object(_) => vec![value],
+                    _ => continue,
+                };
                 let all = joined.entry(key).or_insert_with(|| json!([]));
                 let Some(all) = all.as_array_mut() else { continue };
                 all.extend(rows.into_iter().map(|mut row| {

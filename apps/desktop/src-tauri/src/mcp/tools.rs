@@ -151,37 +151,55 @@ fn named<'a>(projects: impl Iterator<Item = (&'a str, &'a str)> + Clone, asked: 
         .or_else(|| by(&|_, path| folder(path) == Some(asked.to_lowercase())))
 }
 
-/// [`named`] on another machine, off the list it answers itself: what an
-/// assistant read there is a name this machine may not have. None for a
-/// sandbox provider, which has no projects until it starts one.
-async fn named_there(machine: &str, asked: &str) -> Option<String> {
+/// Another machine's projects by name and path, as it answers them itself:
+/// what an assistant read there is a name this machine may not have. None for
+/// a sandbox provider, which has no projects until it starts one.
+async fn projects_there(machine: &str) -> Option<Result<Vec<(String, String)>, String>> {
     let saved = crate::machines::on(machine).await.ok()?;
-    let listed = crate::machines::call(&saved, "mcp_tool", json!({ "name": "list_projects", "args": {} })).await.ok()?;
-    let theirs = listed["projects"].as_array()?.iter().filter_map(|p| Some((p["name"].as_str()?, p["path"].as_str()?)));
-    named(theirs, asked).map(str::to_string)
+    let listed = crate::machines::call(&saved, "mcp_tool", json!({ "name": "list_projects", "args": {} })).await;
+    Some(listed.map(|listed| {
+        let rows = listed["projects"].as_array().into_iter().flatten();
+        rows.filter_map(|p| Some((p["name"].as_str()?.into(), p["path"].as_str()?.into()))).collect()
+    }))
+}
+
+/// The project a call means by naming none: the only one `place` has.
+fn only_project<'a>(projects: &[(&str, &'a str)], place: &str) -> Result<&'a str, String> {
+    match projects {
+        [(_, path)] => Ok(path),
+        [] => Err(format!("No projects on {place} yet. Add one in Dray first, or pass no_project for work that needs no repository.")),
+        _ => Err(format!(
+            "Which project on {place}? One of: {}. Or pass no_project for work that needs no repository.",
+            projects.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// The project of another machine a task there runs in. None is one that
+/// machine doesn't list, which may still be a repository both have.
+fn project_there(machine: &str, theirs: Result<Vec<(String, String)>, String>, asked: Option<&str>) -> Result<Option<String>, String> {
+    let theirs = match (theirs, asked) {
+        (Ok(theirs), _) => theirs,
+        (Err(_), Some(_)) => return Ok(None),
+        (Err(why), None) => return Err(format!("Say which project: {machine} couldn't be asked for its own ({why}).")),
+    };
+    let theirs: Vec<(&str, &str)> = theirs.iter().map(|(name, path)| (name.as_str(), path.as_str())).collect();
+    match asked {
+        Some(asked) => Ok(named(theirs.into_iter(), asked).map(str::to_string)),
+        None => only_project(&theirs, machine).map(|path| Some(path.to_string())),
+    }
 }
 
 /// A project named by path, by name, or by its folder's name.
 pub(super) async fn resolve_project(asked: Option<&str>) -> Result<String, String> {
     let projects = projects().await?;
+    let projects: Vec<(&str, &str)> = projects.iter().map(|p| (p.name.as_str(), p.path.as_str())).collect();
     let Some(asked) = asked.map(str::trim).filter(|a| !a.is_empty()) else {
-        return match projects.as_slice() {
-            [only] => Ok(only.path.clone()),
-            [] => Err("No projects on this machine yet. Add one in Dray first, or pass no_project for work that needs no repository.".into()),
-            _ => Err(format!(
-                "Which project? One of: {}. Or pass no_project for work that needs no repository.",
-                projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
-            )),
-        };
+        return only_project(&projects, "this machine").map(str::to_string);
     };
-    named(projects.iter().map(|p| (p.name.as_str(), p.path.as_str())), asked)
-        .map(str::to_string)
-        .ok_or_else(|| {
-            format!(
-                "No project {asked}. One of: {}",
-                projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
-            )
-        })
+    named(projects.iter().copied(), asked).map(str::to_string).ok_or_else(|| {
+        format!("No project {asked}. One of: {}", projects.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
+    })
 }
 
 fn waiting(asks: &[Value], session_id: &str) -> bool {
@@ -514,9 +532,12 @@ async fn start_session(args: &Value, machine: Option<String>, sink: &Sink) -> Re
         true => None,
         false => {
             let asked = given(args, "project");
-            let there = match (&machine, &asked) {
-                (Some(machine), Some(asked)) => named_there(machine, asked).await,
-                _ => None,
+            let there = match &machine {
+                Some(machine) => match projects_there(machine).await {
+                    Some(theirs) => project_there(machine, theirs, asked.as_deref())?,
+                    None => None,
+                },
+                None => None,
             };
             match (there, resolve_project(asked.as_deref()).await, asked) {
                 (Some(path), ..) => Some(path),
@@ -639,6 +660,19 @@ mod tests {
         assert_eq!(find("app"), Some("/a/one"), "a name beats a folder's");
         assert_eq!(find("one"), Some("/a/one"));
         assert_eq!(find("two"), None);
+    }
+
+    #[test]
+    fn a_task_on_another_machine_takes_that_machines_project() {
+        let one = || Ok(vec![("App".to_string(), "/srv/app".to_string())]);
+        assert_eq!(project_there("vps", one(), None), Ok(Some("/srv/app".into())));
+        assert_eq!(project_there("vps", one(), Some("app")), Ok(Some("/srv/app".into())));
+        assert_eq!(project_there("vps", one(), Some("mine")), Ok(None));
+        let two = Ok(vec![("App".into(), "/a".into()), ("Api".into(), "/b".into())]);
+        assert!(project_there("vps", two, None).unwrap_err().contains("Which project on vps? One of: App, Api."));
+        // Never this machine's own in its place.
+        assert!(project_there("vps", Err("offline".into()), None).unwrap_err().contains("Say which project"));
+        assert_eq!(project_there("vps", Err("offline".into()), Some("app")), Ok(None));
     }
 
     #[tokio::test]

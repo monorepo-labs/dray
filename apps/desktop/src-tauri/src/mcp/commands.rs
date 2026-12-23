@@ -250,6 +250,15 @@ fn terminal(args: &Value) -> Result<TerminalAction, String> {
 
 fn browser_action(args: &Value) -> Result<BrowserAction, String> {
     let mut fields = action_fields(args);
+    // Blank on purpose here: it empties the field, or picks the empty option.
+    let typed = match args["action"].as_str() {
+        Some("fill" | "type") => "text",
+        Some("select") => "value",
+        _ => "",
+    };
+    if let Some(text) = args[typed].as_str() {
+        fields.insert(typed.into(), json!(text));
+    }
     let target = fields.remove("target");
     let find = fields.remove("find");
     if let Some(at) = find.or(target.map(|t| json!({ "by": "target", "target": t }))) {
@@ -394,6 +403,17 @@ mod tests {
         let why = browser_action(&json!({ "action": "click" })).unwrap_err();
         assert!(why.contains("`target`"), "{why}");
         assert!(browser_action(&json!({ "action": "click", "find": { "by": "text", "text": "Save" } })).is_ok());
+    }
+
+    #[test]
+    fn a_blank_text_empties_a_field_and_a_blank_elsewhere_is_left_out() {
+        let act = |args| browser_action(&args);
+        let filled = act(json!({ "action": "fill", "target": "@e1", "text": "" }));
+        assert!(matches!(filled, Ok(BrowserAction::Fill { text, .. }) if text.is_empty()));
+        assert!(matches!(act(json!({ "action": "type", "target": "@e1", "text": " " })), Ok(BrowserAction::Type { text, .. }) if text == " "));
+        assert!(matches!(act(json!({ "action": "select", "target": "@e1", "value": "" })), Ok(BrowserAction::Select { value, .. }) if value.is_empty()));
+        assert!(act(json!({ "action": "fill", "target": "@e1" })).is_err());
+        assert!(matches!(act(json!({ "action": "wait", "text": "", "ms": 5 })), Ok(BrowserAction::Wait { text: None, .. })));
     }
 
     #[test]
