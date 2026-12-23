@@ -10,6 +10,7 @@ import "./App.css";
 import Chat from "@/components/Chat";
 import ChatInput from "@/components/ChatInput";
 import DiffWorkerPool from "@/components/DiffWorkerPool";
+import { HolidayBackdrop, HolidayFoot, HolidayWordmark } from "@/components/Holiday";
 import NoticeStack from "@/components/NoticeStack";
 import BreakOverlay from "@/components/BreakOverlay";
 import { useBreakDue } from "@/lib/breaks";
@@ -59,6 +60,7 @@ import { openLink, setLinkOpener } from "@/lib/openLink";
 import { repoChanged } from "@/lib/prSync";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useChanges } from "@/hooks/useChanges";
+import { useHolidayDays } from "@/hooks/useHoliday";
 import { setTranscriptPrefetch } from "@/hooks/useHoverPrefetch";
 import { keptPrMark, knownRepo, knownSlug, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
 import { usePrReady } from "@/hooks/usePrReady";
@@ -4011,6 +4013,7 @@ function App() {
   // The New task page carries a row of its own: the page, then terminals at
   // a machine's home folder (#1988). One lit puts the composer away.
   const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
+  const holidayDays = useHolidayDays(newTaskPage);
   const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
   const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
   // Its browser too: the pages the coming task will hold (`newTaskBrowser.ts`).
@@ -4560,6 +4563,8 @@ function App() {
       centered={newTaskPage && !newTaskViewLit}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen ? !!pickedIssue : pullsOpen ? !!pickedRow : !!shownSession && panelShown}
+      backdrop={holidayDays && <HolidayBackdrop />}
+      foot={holidayDays && <HolidayFoot />}
       overlay={singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}
       beside={<SplitPanes sessionId={pageOpen ? null : (rowSession?.sessionId ?? null)} body={splitBody} />}
       mainCard={
@@ -5174,6 +5179,7 @@ function App() {
           busy={busy}
           sessionId={composerKey}
           isNewTask={!shownSession && !welcomeBot}
+          onWordmark={holidayDays && <HolidayWordmark />}
           target={composerTarget}
           issuesConnected={issuesConnected}
           issueTrackers={integrations.connected}

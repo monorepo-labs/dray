@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, Snowflake, SquareCheck, Star, Trash2 } from "lucide-react";
 
 import {
   AlertDialog,
@@ -72,6 +72,7 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { setHolidayMode, useHolidayDays, useHolidayMode } from "@/hooks/useHoliday";
 import type { Integrations } from "@/hooks/useIntegrations";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { chordFor, useShortcutOverrides } from "@/hooks/useShortcuts";
@@ -254,6 +255,7 @@ export default function SettingsPage({
             <Section>
               <ModeRow />
               <ZoomRow />
+              <HolidayRow />
             </Section>
             <Section>
               <AutoHideRow
@@ -387,6 +389,19 @@ function ZoomRow() {
           </span>
         ))}
       </span>
+    </SettingRow>
+  );
+}
+
+/// The new task page's Christmas scene, on the holiday days and gone after.
+function HolidayRow() {
+  const id = useId();
+  const days = useHolidayDays();
+  const on = useHolidayMode();
+  if (!days) return null;
+  return (
+    <SettingRow id={id} icon={<Snowflake />} label="Holiday mode">
+      <Switch id={id} checked={on} onCheckedChange={setHolidayMode} />
     </SettingRow>
   );
 }
