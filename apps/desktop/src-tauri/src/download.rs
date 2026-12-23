@@ -73,10 +73,22 @@ pub async fn download_verified(
     part: &Path,
     size: u64,
     sha256: &str,
+    cancelled: impl FnMut() -> bool,
+    on_progress: impl FnMut(u64),
+) -> Result<()> {
+    download_within(STALL, url, part, size, sha256, cancelled, on_progress).await
+}
+
+async fn download_within(
+    stall: Duration,
+    url: &str,
+    part: &Path,
+    size: u64,
+    sha256: &str,
     mut cancelled: impl FnMut() -> bool,
     mut on_progress: impl FnMut(u64),
 ) -> Result<()> {
-    let mut response = tokio::time::timeout(STALL, crate::http().get(url).send())
+    let mut response = tokio::time::timeout(stall, crate::http().get(url).send())
         .await
         .map_err(|_| Stalled)?
         .context("could not reach the download server")?;
@@ -94,7 +106,7 @@ pub async fn download_verified(
     let mut last_emit = 0u64;
 
     while let Some(chunk) =
-        tokio::time::timeout(STALL, response.chunk()).await.map_err(|_| Stalled)?.context("the download was interrupted")?
+        tokio::time::timeout(stall, response.chunk()).await.map_err(|_| Stalled)?.context("the download was interrupted")?
     {
         if cancelled() {
             return Err(Cancelled.into());
@@ -148,5 +160,36 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         assert_eq!(digest.len(), 64);
+    }
+
+    /// A server that goes quiet part way ends the download as stalled; one
+    /// that is only slow is left alone past the same wait.
+    #[tokio::test]
+    async fn a_quiet_server_stalls_and_a_slow_one_does_not() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut asked = [0u8; 1024];
+                    let n = socket.read(&mut asked).await.unwrap_or(0);
+                    let slow = String::from_utf8_lossy(&asked[..n]).contains("/slow");
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n").await;
+                    for _ in 0..if slow { 6 } else { 2 } {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        let _ = socket.write_all(b"x").await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+        let part = std::env::temp_dir().join(format!("dray-stall-{}", uuid::Uuid::new_v4()));
+        let stall = Duration::from_secs(1);
+        let sum = hex(&Sha256::digest(b"xxxxxx"));
+        let quiet = download_within(stall, &url, &part, 6, &sum, || false, |_| {}).await.unwrap_err();
+        assert!(quiet.is::<Stalled>(), "{quiet:#}");
+        download_within(stall, &format!("{url}slow"), &part, 6, &sum, || false, |_| {}).await.unwrap();
+        let _ = std::fs::remove_file(&part);
     }
 }

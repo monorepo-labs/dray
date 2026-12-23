@@ -87,6 +87,7 @@ impl ErrorKind {
             Self::Refused => "the download server refused the request. It may not serve your network or region",
             Self::ConnectionLost => "the connection dropped during the download",
             Self::TimedOut => "the download server took too long to answer",
+            Self::Stalled => "the download stopped partway. Check your connection and try again",
             Self::Checksum => "the download arrived damaged",
             Self::DiskFull => "the disk is full",
             Self::AccessDenied => "access to a file or folder was denied",
@@ -95,8 +96,7 @@ impl ErrorKind {
             Self::Antivirus => "antivirus software blocked the installer",
             Self::BlockedByPolicy => "Windows blocks install scripts on this PC",
             Self::PackageList => "winget couldn't read its package list",
-            Self::Stalled
-            | Self::Cancelled
+            Self::Cancelled
             | Self::MissingCommand
             | Self::Unsupported
             | Self::NoInstaller
