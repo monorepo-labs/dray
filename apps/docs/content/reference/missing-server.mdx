@@ -1,0 +1,57 @@
+---
+title: Add a server for your assistants
+description: Which computers show up when you connect Claude, ChatGPT, Grok or Codex to Dray, how to add your first one or another, and what to do when one is missing.
+sidebar:
+  order: 3
+---
+
+When you connect an assistant to Dray, it can work on your **servers**: the computers Dray runs on, such as your Mac or a Linux machine you rent. This page is for when the list is empty, or the one you want isn't in it.
+
+## Which servers show
+
+A server shows when both of these are true:
+
+- **It is linked to an organization you are in.** Linking tells your Dray account that a computer is yours. You got an organization of your own when you signed up, so you have one even if you work alone.
+- **You are ticked under its Access.** On drayhq.com, each server has a list of the people who may use it from an assistant. Whoever links a server is ticked from the start, and nobody else is.
+
+A server that is switched off or asleep still shows, and so does one whose Dray is [too old to answer](/reference/assistants). Your assistant tells you when it can't reach one.
+
+## Add your first server
+
+**On a Mac:** [install Dray](/get-started/install), open it and sign in. That links the Mac, with nothing else to do. If you already use Dray there signed in, it is already linked, unless you unlinked it. If you skipped signing in, sign in from the top of Settings.
+
+**On a Linux machine:** [set up Dray on it](/server), then link it as below.
+
+## Link another one
+
+On the computer you want to add, open a terminal and run:
+
+```bash
+dray login
+```
+
+It shows a web address and a code. Open the address on any device, sign in to the account you use for your assistant, check that the code matches, pick the organization and approve. The code works for 10 minutes.
+
+If you reach that server from the Dray app, you can do it there instead: in Settings → Servers, press **⋯** beside it, choose **Move to** and pick the organization, then approve it in the browser.
+
+Only an organization's owners and admins can link a server to it. In your own organization, that is you.
+
+## Someone else's server
+
+You can't invite people to an organization yet, so for now you reach the servers in your own.
+
+## Then go back to your assistant
+
+If you were in the middle of connecting, reload the page and the server is there. If the page says the sign-in or the code has expired, start again from your assistant.
+
+If your assistant is already connected with **Any of my servers**, it can use the new one straight away. With **Only selected servers**, add it yourself: open your account page on drayhq.com, or Settings → Servers in the Dray app, find the assistant and tick the server. You don't need to connect again.
+
+## Still missing?
+
+- **You may be signed in to another account.** Your account page at drayhq.com shows which one you are using in that browser. The server has to be linked to an organization that account is in.
+- **The link may have expired.** A server that was off for 90 days has to be linked again with `dray login`.
+- **It may be linked to another organization.** A server belongs to one at a time. Running `dray login` again and picking another organization moves it.
+
+## Limits
+
+- Dray Cloud machines can't be used by an assistant yet.

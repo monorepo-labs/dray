@@ -15,58 +15,18 @@ Two lines, flipped together:
 
 Set both to `true`, or delete them and the conditions they guard.
 
-## Text to put back
+## What is already out
 
-The privacy text goes live before the switch, never after it: the connect
-pages don't say what passes through Dray's service, so this page is the only
-place that does.
-
-**Privacy page**, `apps/docs/content/reference/privacy.mdx`. Move its date.
-
-The first line under "In short" becomes:
-
-```md
-- Your prompts, code, transcripts and files stay on your own machines. The one exception is an [assistant you connect](#assistants), such as Claude or ChatGPT: what it sends and gets back passes through our service, which stores none of it.
-```
-
-A section after "Your Dray account":
-
-```md
-## Assistants
-
-You can connect an AI assistant, such as Claude, ChatGPT or Grok, to your servers. This is off until you connect one.
-
-What a connected assistant sends and gets back passes through Dray's service at mcp.drayhq.com. **That service can read it**: your requests, agents' replies, file names, the commands an agent asks to run, terminal output and screenshots. It has to read a request to know which of your servers it is for.
-
-**It stores none of it.** Not what was asked or answered, and not which server or tool was used. It counts its own errors by kind, with nothing about you in the count.
-
-Your account keeps the connection itself, until you sign the assistant out: its name, what it may do, which servers you chose, when you connected it, and when it was last used, to the hour. Sign it out on your account page.
-
-The assistant's maker also sees everything you say to it and everything it reads, under its own privacy policy.
-
-The Dray apps, your phone and share links don't go through this service. They use [Dray's relay](#other-connections-dray-makes), which can't read what passes.
-```
-
-A row in the table under "Your Dray account":
-
-```md
-| The assistants you connected: each one's name, access, servers, and when it was connected and last used (to the hour) | So you can see them, change them and sign them out. See [Assistants](#assistants). |
-```
-
-A bullet under "Other connections Dray makes":
-
-```md
-- **Dray's service for assistants** (`mcp.drayhq.com`), from every server linked to your account, whether or not you use an assistant. Without one connected, nothing but a heartbeat passes. See [Assistants](#assistants).
-```
-
-**Docs pages.** Move `apps/docs/held/reference/assistants.mdx`, the *MCP
-Servers* page, and `missing-server.mdx` to `apps/docs/content/reference/`. They take sidebar
-orders 2 and 3; give `remote-access.mdx` and the pages after it the next ones
-up. The allow page and the no servers page link to
-`/docs/reference/missing-server`, and so does the service.
+The privacy text and the two docs pages, *MCP Servers* and *Add a server for your
+assistants*, went live before the site's switch, since the connect pages don't
+say what passes through Dray's service.
 
 **The app links to both pages**: Copy prompt to
 `/docs/reference/assistants#ask-an-agent-to-connect-itself`, and "Don't see a
 server?" to `/docs/reference/missing-server`.
+
+**The docs name the release this ships in**, 0.52.0 and `dray` 0.36.0, on *MCP
+Servers* and under *Other connections Dray makes* on Privacy. If another
+release goes out first, move both.
 
 **Changelog.** No entry was written. Add one under the release that ships it.

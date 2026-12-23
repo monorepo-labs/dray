@@ -7,13 +7,15 @@ sidebar:
 
 Dray has an MCP server of its own. MCP is the protocol AI assistants use to reach other apps. Connect Claude, ChatGPT, Grok, or an agent like Claude Code or Codex on another machine to it, and you can ask it to start a task, check how it is going, pass on your answers and stop it, from your phone or by voice.
 
+**Needs Dray 0.52.0 or later** on each server, or `dray` 0.36.0 or later on a machine without the app. An older one shows in your list but always reads as offline.
+
 There is one address for everything:
 
 ```
 https://mcp.drayhq.com/mcp
 ```
 
-You sign in with your Dray account, and that one connection reaches your servers: your Mac, a Linux machine, one a teammate shares with you.
+You sign in with your Dray account, and that one connection reaches your servers: your Mac, or a Linux machine you rent.
 
 ## Connect one
 
@@ -22,10 +24,10 @@ You sign in with your Dray account, and that one connection reaches your servers
     In the assistant, add a custom connector and paste the address. In Claude, open the connectors directory → **Add** → **Add custom connector**. In ChatGPT, open Plugins → **+** → **Add custom MCP server**. In Grok, open grok.com/connectors → **New Connector** → **Custom**; in Grok Bot, ask it to add the remote MCP server with the address.
   </Step>
   <Step title="Sign in">
-    The assistant opens a Dray page. Sign in to your Dray account.
+    The assistant opens a Dray page. Sign in to your Dray account if you aren't already.
   </Step>
   <Step title="Choose the servers and allow it">
-    Leave **Any of my servers** on, or pick **Only selected servers** and tick them. Tick **Read only** if the assistant should look and change nothing. Then press **Allow**.
+    Leave **Any of my servers** on, or pick **Only selected servers** and tick them. Tick **Read only** if the assistant should look and change nothing. Then press **Allow**, or **Allow read only**.
   </Step>
 </Steps>
 
@@ -40,11 +42,13 @@ If a page shows a code you didn't ask for, close it: someone else is trying to c
 ## Which servers it reaches
 
 - **Any of my servers**: every server you may use, now and later. One you link next month is included.
-- **Only selected servers**: the ones you ticked, and no others until you tick them.
+- **Only selected servers**: the ones you ticked, and no other server of yours until you tick it.
 
-Change this any time on your account page at drayhq.com or in the Dray app's Settings, without connecting again.
+With full access, an assistant can also use a machine that one of these servers connects to, unless that machine is linked to an organization itself. Then it is a server of its own in this list.
 
-A connection is yours, so it covers every organization you are in. An assistant that reaches both a work server and a home one can carry text between them. Pick **Only selected servers** to keep them apart.
+Change this any time on your account page at drayhq.com or in the Dray app under Settings → Servers, without connecting again.
+
+A connection is yours, so it covers every organization you are in. An assistant with full access to both a work server and a home one can carry text between them. Pick **Only selected servers** to keep them apart.
 
 Your assistant names the server it is using. If you have several and it isn't clear which one you mean, it asks.
 
@@ -52,24 +56,24 @@ Your assistant names the server it is using. If you have several and it isn't cl
 
 Nearly everything the `dray` command does:
 
-- **Sessions**: list, read, start, message, wait for, rename, settle and stop them, and switch their model.
-- **Bots**: list, read, message, create and rename them, with their routines, library and memory.
-- **Drafts, issues, machines, sandboxes and plugins**: list and change them.
+- **Sessions**: list, read, start, message, wait for, rename, settle and stop them, switch their model, and link issues to them.
+- **Bots**: list, read, message, create, rename and delete them, read their memory, and change their routines and library.
+- **Drafts, machines, sandboxes, plugins and dictation models**: list and change them.
 - **A session's browser and terminal**: use them, and share a dev server.
 
-It can't read your saved secrets, make a session that never asks you, connect another assistant, or change a server's own address or link. Keys and passwords go in the Dray app, never in the chat.
+None of its tools shows a saved secret, only its name. None picks **Bypass permissions** for a session, connects another assistant, or changes a server's own address or link. Keys and passwords go in the Dray app, never in the chat.
 
-A session started this way shows in your sidebar like any other. It uses the same defaults as a new task: agent, model and permission mode.
+A session started this way shows in your sidebar like any other. Unless you ask for something else, it runs Claude Code on its default model, in a worktree of its own, with permissions on **Auto**.
 
-When an agent stops to ask for permission, the assistant sees the card the next time it checks, shows it to you, and passes on your answer: allow or decline. It is told never to answer for you. Keep your assistant's own confirmation on for **Pass on the user's answer to a card**, and it can't act without you.
+When an agent stops to ask for permission, the assistant sees the card the next time it checks, shows it to you, and passes on your answer. It is told never to answer for you. Keep your assistant's own confirmation on for the tool **Pass on the user's answer to a card**, and it can't use it without you.
 
 ## See and sign out assistants
 
-Your account page at drayhq.com lists your assistants, with when each was connected and last used. **Sign out** cuts one off at once.
+Your account page at drayhq.com lists your assistants, with when each was last used. So does the Dray app, under Settings → Servers. **Sign out** cuts one off within seconds.
 
 ## What Dray can see
 
-What an assistant sends and gets back passes through Dray's service at mcp.drayhq.com, which can read it and stores none of it. The app, your phone and share links don't go that way. See [Privacy](/reference/privacy#assistants).
+What an assistant sends and gets back passes through Dray's service at mcp.drayhq.com, which can read it and stores none of it. The Dray apps, your phone and share links don't go that way. See [Privacy](/reference/privacy#assistants).
 
 ## Limits
 
