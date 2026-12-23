@@ -113,6 +113,11 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
         link: { label: "Set up a server", href: "/docs/server" },
       },
       {
+        q: "Does Dray have MCP?",
+        a: "Yes. Add https://mcp.drayhq.com/mcp to Claude, ChatGPT, Grok or any agent that takes MCP servers, then sign in and pick which of your machines it can use. From there it can start tasks, check on them and pass on your answers.",
+        link: { label: "Set up MCP", href: "/docs/reference/assistants" },
+      },
+      {
         q: "Why doesn't my phone show some of my bot's tasks?",
         a: "Your phone sees the servers it's connected to, plus one step beyond. Say your phone connects to your Mac, and your Mac connects to the server your bot runs on. You'll see the bot, but tasks it runs on other machines, like a Boat sandbox, are one step too far. To see them, connect your phone to the bot's server directly. On that server, run dray server tunnel on, then dray server pair, and scan the code from Add server in the Dray app.",
         link: { label: "Pair your phone", href: "/docs/reference/remote-access#pair-your-iphone" },
