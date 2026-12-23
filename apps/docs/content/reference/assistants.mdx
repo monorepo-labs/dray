@@ -52,7 +52,7 @@ The tools never show a saved secret, only its name. They can't pick **Bypass per
 - [ChatGPT](#chatgpt)
 - [Codex](#codex)
 - [Grok](#grok)
-- [Grok Build](#grok-build)
+- [Grok Build (formerly Cursor)](#grok-build-formerly-cursor)
 - [VS Code](#vs-code)
 - [OpenCode](#opencode)
 
@@ -88,6 +88,7 @@ If the link doesn't open the form:
 1. Open **Plugins**, press **+** and pick **Add custom MCP server**.
 2. Enter the name `Dray` and the URL `https://mcp.drayhq.com`.
 3. Pick **OAuth** and create it.
+4. In [your personal plugins](https://chatgpt.com/plugins?view=personal), open Dray and press **+** to install it.
 
 ### Codex
 
@@ -95,7 +96,7 @@ If the link doesn't open the form:
 codex mcp add dray --url https://mcp.drayhq.com
 ```
 
-Your browser opens to sign in.
+Your browser opens to sign in. If you used Quick setup, run `codex mcp login dray` to sign in.
 
 ### Grok
 
@@ -104,9 +105,9 @@ Your browser opens to sign in.
 
 In Grok Bot, ask it to add the address as a remote MCP server, then press **Connect** on its card.
 
-### Grok Build
+### Grok Build (formerly Cursor)
 
-[Add to Grok Build](cursor://anysphere.cursor-deeplink/mcp/install?name=dray&config=eyJ1cmwiOiJodHRwczovL21jcC5kcmF5aHEuY29tIn0%3D), the app once called Cursor, or put this in `~/.cursor/mcp.json`:
+[Add to Grok Build](cursor://anysphere.cursor-deeplink/mcp/install?name=dray&config=eyJ1cmwiOiJodHRwczovL21jcC5kcmF5aHEuY29tIn0%3D), or put this in `~/.cursor/mcp.json`:
 
 ```json
 {
