@@ -106,6 +106,8 @@ Asking again for a name whose card is still open in that session closes the old 
 
 A bot's task on another machine takes back its ask the same way, on its own server. The bot's server learns of it at its next collect (`withdraw_relayed`, every 10s): a card it relayed from that machine whose ask the answer no longer lists is closed as `withdrawn` too. The answer lists every open ask under the tasks it was asked about, and a card the reader answers from here closes under the lock its answer is sent under, so by the time the check holds that lock, a card still open with its ask missing is one the task took back.
 
+The other way round, a collect that read an ask before its answer landed, then waited out that answer on the lock, finds no card and would post it again (#2415). So each relayed card answered here is noted with the time (`ANSWERED`), and a collect skips an ask answered since its read began. By the ask's id, never its name: the same name asked again is a new ask and draws its card.
+
 ## A card whose own server is down
 
 A card drawn in the chat of a session whose server can't be reached (a task's own chat, a permission or question card included) answers the same way in every client: the card closes there at once and the answer is held in memory, sent once that server's socket is back and dropped whatever it answers, since a child that died with its machine has nobody left to tell ([heldAnswers.ts](../src/lib/heldAnswers.ts), `HeldAnswers` on Android, `heldAnswers` in iOS's `Store`). A reconnect's `live_state` leaves a held card out until its answer lands. A secret value is never held: it wakes a stopped sandbox the client can wake first, and fails otherwise.
