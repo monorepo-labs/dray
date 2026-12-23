@@ -59,8 +59,16 @@ passes never reaches the disk that way either.
 
 **Taking it off**: `sudo systemctl disable --now dray-mcp`.
 
-Nothing here caps the connections from one address: 8,192 in all, servers'
-lines included, and an idle caller is hung up on after 10 seconds.
+Nothing here caps the connections from one address. In all it holds 40,000
+servers' lines, past which a new server is told to try again, and 8,192 other
+connections. An idle caller is hung up on after 10 seconds.
+
+**What the box takes** (2 vCPU, 4 GB, loaded from one address 90 ms away,
+2026-12-23): 20,000 lines held with none lost, at about 17 KB each, and calls
+no slower for them. Calls level off near 2,300 a second. Up to 200 at once are
+as quick as one; at 500, 95 in 100 are back within 0.3 s; at 1,500 within 2 s;
+at 3,000 within 9 s. It slows rather than fails: 5 calls were lost of 23,000 at
+6,000 at once.
 
 ## On one machine
 
