@@ -66,6 +66,8 @@ sealed interface Route {
     data class Pull(val target: PullTarget) : Route
     data object Issues : Route
     data class Issue(val server: String, val id: String, val identifier: String) : Route
+    data class NewIssue(val server: String, val place: String? = null) : Route
+    data object Trackers : Route
 
     /** A route as strings, for the saved state a rotation restores the stack from. */
     fun save(): kotlin.collections.List<String> = when (this) {
@@ -83,6 +85,8 @@ sealed interface Route {
         is Pull -> with(target) { listOf("pull", server, key, repo, number.toString(), url, branch) }
         Issues -> listOf("issues")
         is Issue -> listOf("issue", server, id, identifier)
+        is NewIssue -> listOf("new-issue", server, place.orEmpty())
+        Trackers -> listOf("trackers")
     }
 
     companion object {
@@ -100,6 +104,8 @@ sealed interface Route {
             "pull" -> Pull(PullTarget(s[1], s[2], s[3], s[4].toInt(), s[5], s[6]))
             "issues" -> Issues
             "issue" -> Issue(s[1], s[2], s[3])
+            "new-issue" -> NewIssue(s[1], s[2].ifEmpty { null })
+            "trackers" -> Trackers
             else -> null
         }
 
@@ -252,7 +258,15 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
                     push(Route.Pull(PullTarget(row.server, row.key, row.repoName, row.mark.number, row.id, row.mark.headRefName)))
                 }
                 is Route.Pull -> PullDetailScreen(route.target, ::pop) { push(Route.Session(it)) }
-                Route.Issues -> IssuesScreen(::pop) { server, issue -> push(Route.Issue(server, issue.id, issue.identifier)) }
+                Route.Issues -> IssuesScreen(::pop, addTracker = { push(Route.Trackers) }, newIssue = { server, place -> push(Route.NewIssue(server, place)) }) { server, issue ->
+                    push(Route.Issue(server, issue.id, issue.identifier))
+                }
+                // One added from the Issues page is what it shows next.
+                Route.Trackers -> TrackerSettings(::pop) { store.issues.picks.pickTracker(it); pop() }
+                is Route.NewIssue -> NewIssueScreen(route.server, route.place, ::pop) { made ->
+                    stack.removeAt(stack.lastIndex)
+                    push(Route.Issue(route.server, made.id, made.identifier))
+                }
                 is Route.Issue -> IssueDetailScreen(route.server, route.id, route.identifier, ::pop) { push(Route.Session(it)) }
             } }
         }

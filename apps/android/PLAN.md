@@ -154,6 +154,15 @@ reads and drives it over the same WebSocket the desktop and iOS use
   phone; the issues one asks the tracker. GitHub with no repository picked is
   one search for what involves the reader across every repo (#2048); a server
   from before it refuses that read, and the page falls back to picking a repo.
+  **Any tracker #2395 takes** (#2442, `model/Trackers.kt`, `ui/Trackers.kt`):
+  the page's title is the tracker on it and the switch to another; with none
+  on it the page is the trackers to add, which Settings › Integrations lists
+  under the ones on it. One sheet signs in to any of them, off the fields the
+  server names, their values in plain `remember` alone. New issue
+  (`ui/NewIssue.kt`) keeps its draft for the app's life. A server from before
+  #2395 answers `get_integrations` with no `on`, which hides GitLab, plugins,
+  New issue and taking GitHub off. Not here yet: commenting on an issue, and
+  a list past its first hundred.
   A PR's page reads it through
   `prs_for_branch` and its description, labels and reviewers through
   `pr_detail` (#1511), and reuses the PR sheet's readiness, checks and

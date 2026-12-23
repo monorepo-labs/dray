@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
@@ -116,6 +117,7 @@ private sealed interface Page {
     data class Server(val id: String) : Page
     data object Secrets : Page
     data object Sandboxes : Page
+    data object Integrations : Page
 }
 
 /**
@@ -138,6 +140,7 @@ fun SettingsScreen(focus: String?, back: () -> Unit, dictation: () -> Unit = {},
                 OpenBotRow()
                 SettingsRow("Vault", icon = { Icon(Icons.Outlined.Key, null, Modifier.size(20.dp), tint = Dray.secondary) }) { pages.add(Page.Secrets) }
                 SettingsRow("Sandboxes", icon = { Icon(Icons.Outlined.Cloud, null, Modifier.size(20.dp), tint = Dray.secondary) }) { pages.add(Page.Sandboxes) }
+                SettingsRow("Integrations", icon = { Icon(Icons.Outlined.Extension, null, Modifier.size(20.dp), tint = Dray.secondary) }) { pages.add(Page.Integrations) }
             }
             BotAutoMerge()
             About()
@@ -148,6 +151,7 @@ fun SettingsScreen(focus: String?, back: () -> Unit, dictation: () -> Unit = {},
         is Page.Server -> ServerDetail(page.id, ::pop)
         Page.Secrets -> SecretsSettings(::pop)
         Page.Sandboxes -> SandboxesSettings(::pop)
+        Page.Integrations -> TrackerSettings(::pop)
     }
 }
 

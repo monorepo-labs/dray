@@ -105,7 +105,7 @@ fun IssueDetailScreen(server: String, id: String, identifier: String, back: () -
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            failure = IssueUnavailable.from(e).sentence(shown?.tracker ?: "github", trackers?.plugin(shown?.tracker.orEmpty())?.name)
+            failure = IssueUnavailable.from(e).let { why -> (shown?.tracker ?: "github").let { why.sentence(it, trackers?.name(it) ?: it) } }
         }
     }
 
@@ -159,7 +159,7 @@ fun IssueDetailScreen(server: String, id: String, identifier: String, back: () -
                             Text(shown.title, style = Dray.Font.title)
                             Row(horizontalArrangement = Arrangement.spacedBy(Dray.Space.s), verticalAlignment = Alignment.CenterVertically) {
                                 StatusMenu(shown, detail) { update(it, null) }
-                                if (shown.tracker == "linear" || trackers?.priority(shown.tracker) == true) PriorityMenu(shown) { update(null, it) }
+                                if (trackers?.priority(shown.tracker) ?: (shown.tracker == "linear")) PriorityMenu(shown) { update(null, it) }
                                 if (saving) CircularProgressIndicator(Modifier.size(16.dp), color = Dray.tertiary, strokeWidth = 2.dp)
                             }
                         }
