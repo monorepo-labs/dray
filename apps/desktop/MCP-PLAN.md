@@ -238,7 +238,8 @@ Each of these waits for a yes.
   `oauthResource`, `oauthClientResource`, `oauthRefreshToken`,
   `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, and one for link
   codes, `deviceCode`. And one of ours, `connection_server`, the servers
-  each connection reaches. The exact migration is shown before it runs, dev first.
+  each connection reaches. The exact SQL is
+  [2026-12-23-mcp.sql](../web/migrations/2026-12-23-mcp.sql), dev first.
 - `mcp_sign_in`, already in production, is left unused, and dropping it is a
   question for later. `server`, `server_access` and `member` don't change.
 - **Packages**: `@better-auth/oauth-provider` and `@better-auth/cimd`, and Better
@@ -261,16 +262,37 @@ Each of these waits for a yes.
 2. The server's link and permit check, and the service, all on one machine.
    Tested with Claude Code and Codex, two servers, one going offline, and
    someone dropped from an org mid-call.
-3. Going out, in this order, each with a yes:
-   1. The tables, on dev and then on production.
-   2. The box, its certificate and the DNS record.
-   3. **The privacy page's text.** The connect pages don't say that Dray's
-      service can read what passes, so nobody may connect before this is live.
-   4. The two docs pages, which the connect pages link to.
-   5. The site's deploy, with `MCP_ORIGIN` and `MCP_SERVICE_SECRET` set. From
-      here a sign-in works.
-4. Real Claude, ChatGPT and Grok, which only reach a public address, against a
-   dev build's server. Then `REMOTE_MCP`, and a release.
+3. [Going live](#going-live), a yes for each step.
+
+### Going live
+
+In this order. Every step up to 8 can be done days ahead: nothing is on until
+the site is told the address. Prices read 2026-12-23.
+
+| | What | Costs | Undone by |
+|---|---|---|---|
+| 1 | **Build what the box needs**: the service's own certificate, as the relay gets its own, a health address, a systemd unit and an install script. No yes needed, it is code. Until then the service speaks plain HTTP only. | Nothing | Reverting it |
+| 2 | **Merge #888.** The site and docs deploy with it switched off. The site moves to Better Auth 1.7.31. | Nothing | Reverting the merge |
+| 3 | **The tables**, on `Postgres-dev`, then production: [2026-12-23-mcp.sql](../web/migrations/2026-12-23-mcp.sql). Nine new, none altered: `oauthClient`, `oauthResource`, `oauthClientResource`, `oauthRefreshToken`, `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, `deviceCode`, `connection_server`. Dev hasn't been looked at, so check it has `jwks` and `mcp_sign_in` first. | Nothing; a few rows for each assistant | The `drop table` in that file, after step 8 is undone. Every assistant is signed out, nothing else is lost |
+| 4 | **The box**: an OVH VPS-1 of its own, 2 vCores, 4 GB, 40 GB, by the relay's in Warsaw. The relay runs on that size; a held line is put at about 100 KB, as there, and the service stops at 8,192 connections. | From $4.54 a month | Cancelling it. Nothing on it needs keeping |
+| 5 | **The DNS record**: `mcp.drayhq.com`, an A record to the box, in Cloudflare, DNS only. Proxied, Cloudflare could read what passes. TTL 300. | Nothing | Deleting it, gone within 5 minutes |
+| 6 | **The secret**, `MCP_SERVICE_SECRET`: 32 random bytes made on the box, kept in a root-only file there and in Vercel's Production settings. Then the service is installed and started. | Nothing | Changing it in both places. Without it the service is given no permits |
+| 7 | **The privacy text and the two docs pages**, from [MCP-HELD.md](MCP-HELD.md), as a small PR. Live before step 8, since the connect pages don't say that the service can read what passes. | Nothing | Reverting it, only after step 8 is undone |
+| 8 | **The site, switched on**: `MCP_ORIGIN=https://mcp.drayhq.com` in Vercel's Production settings beside the secret, and a redeploy. From here anyone can sign an assistant in, but no released server answers one. | Nothing | Unsetting `MCP_ORIGIN` and redeploying. Every call is refused within a minute. **This is the off switch for all of it** |
+| 9 | **Real Claude, ChatGPT and Grok**, against a dev build's server. | Their own plans | Signing them out |
+| 10 | **The releases**: a small PR flips `REMOTE_MCP` in both places and adds the changelog entry. Beta first, then stable; the CLI, which carries `dray-serve`, then the app. | Nothing | A release with it off. An installed one can't be called back, so step 8's switch is the quick way |
+
+**Versions, site → service → servers → app.** Each is safe beside an older one
+of the next:
+
+- The site without `MCP_ORIGIN` answers 404, so a newer server just asks again
+  within the hour. That is also how long a server already running can take to
+  join after step 8; restarting it joins at once.
+- A server from before this never dials. It shows on the allow page, and a call
+  to it says it is offline.
+- The app reads its list through its own server, which ships inside it, so
+  those two can't be apart.
+- Later, a new tool goes to the service first. A server too old for it says so.
 
 ## The protocol
 
@@ -435,7 +457,7 @@ wall against an assistant that means harm.
 
 ## Before it goes out
 
-- Everything under [What it needs](#7-what-it-needs), in the [order](#order) above.
+- Everything under [Going live](#going-live), in that order.
 - **The switch and the held text** are in [MCP-HELD.md](MCP-HELD.md).
 
 ## Sources

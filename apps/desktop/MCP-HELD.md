@@ -2,7 +2,7 @@
 
 Remote MCP ([MCP-PLAN.md](MCP-PLAN.md), #863) is off in release builds until
 its one address, `mcp.drayhq.com`, is up. Dev builds keep all of it. This is
-the list to undo; the order it goes out in is the plan's *Order*.
+the list to undo; the order it goes out in is the plan's *Going live*.
 
 ## The switch
 
