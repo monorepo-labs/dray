@@ -238,9 +238,9 @@ export async function answerQuery(query: string, allow: boolean, { readOnly, ser
 
 /// Drops tokens no connection stands behind, before a new one does: a refresh
 /// in flight at a sign-out writes its token after the sign-out's delete.
-async function dropLeftovers(userId: string, clientId: string) {
+async function dropLeftovers(userId: string, clientId: string, db: Pick<PoolClient, "query"> = pool) {
   for (const table of ["oauthAccessToken", "oauthRefreshToken"])
-    await pool.query(
+    await db.query(
       `delete from "${table}" where "userId" = $1 and "clientId" = $2
           and not exists (select 1 from "oauthConsent" where "userId" = $1 and "clientId" = $2)`,
       [userId, clientId],
@@ -354,12 +354,21 @@ export async function answerCode(
       [userCode, session.user.id, scopes.join(" ")],
     );
     if (!rows[0]) return false;
-    const id = crypto.randomUUID();
-    await db.query(
-      `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
-       values ($1, $2, $3, $4, now(), now())`,
-      [id, rows[0].clientId, session.user.id, JSON.stringify(scopes)],
+    const whose = [rows[0].clientId, session.user.id, JSON.stringify(scopes)];
+    // Locked, or two codes of one client allowed at once are two connections.
+    await db.query(`select 1 from "oauthClient" where "clientId" = $1 for update`, [rows[0].clientId]);
+    await dropLeftovers(session.user.id, rows[0].clientId, db);
+    const before = await db.query<{ id: string }>(
+      `update "oauthConsent" set scopes = $3, "updatedAt" = now() where "clientId" = $1 and "userId" = $2 returning id`,
+      whose,
     );
+    const id = before.rows[0]?.id ?? crypto.randomUUID();
+    if (!before.rows[0])
+      await db.query(
+        `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
+         values ($4, $1, $2, $3, now(), now())`,
+        [...whose, id],
+      );
     await writePick(db, id, reachable, servers);
     return true;
   });

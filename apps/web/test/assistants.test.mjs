@@ -419,6 +419,25 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     }
   });
 
+  test("two codes of one assistant are one connection, with the last one's servers", async () => {
+    const first = (await post("/api/mcp/device", form({ client_name: "Again agent" }))).body;
+    const { rows } = await db.query(`select "clientId" from "oauthClient" where name = 'Again agent'`);
+    const { auth } = await import("../src/lib/auth.ts");
+    const codes = [first.user_code];
+    for (let n = 0; n < 2; n++) {
+      const code = await auth.api.deviceCode({ body: { client_id: rows[0].clientId, scope: "dray:read dray:full" } });
+      codes.push(code.user_code);
+    }
+    const allow = (code, servers) => lib.answerCode(code, true, { readOnly: false, servers }, as(USER));
+    assert.deepEqual(await Promise.all(codes.slice(0, 2).map((code) => allow(code, "any"))), [true, true]);
+    assert.equal(await allow(codes[2], [HOME]), true);
+    const held = await db.query(
+      `select p."serverId" as id from "oauthConsent" k left join connection_server p on p."connectionId" = k.id where k."clientId" = $1`,
+      [rows[0].clientId],
+    );
+    assert.deepEqual(held.rows.map((r) => r.id), [HOME]);
+  });
+
   test("signing out of the site leaves an assistant signed in", async () => {
     await db.query(
       `insert into session (id, token, "userId", "expiresAt", "createdAt", "updatedAt") values ($1, $2, $3, now() + interval '7 days', now(), now())`,
