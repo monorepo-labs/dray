@@ -107,7 +107,10 @@ async fn serve(inner: Arc<Mutex<Inner>>, stream: tokio::net::TcpStream) -> Resul
                     };
                     json!({ "id": id, "ok": rows })
                 }
-                "machine_idle" => json!({ "id": id, "ok": { "idle": !s.busy, "idleSeconds": if s.busy { 0 } else { s.idle_seconds } } }),
+                "machine_idle" => {
+                    let busy = if s.busy { vec![json!({ "kind": "turn", "sessionId": "s0", "waiting": false })] } else { vec![] };
+                    json!({ "id": id, "ok": { "idle": !s.busy, "idleSeconds": if s.busy { 0 } else { s.idle_seconds }, "busy": busy } })
+                }
                 _ => json!({ "id": id, "err": format!("unknown command {cmd}") }),
             }
         };

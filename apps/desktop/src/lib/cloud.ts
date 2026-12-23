@@ -202,7 +202,7 @@ export async function placeTask(
   try {
     server = await io.start(slug);
   } catch (e) {
-    throw new CloudError(`Couldn't start a ${noun}: ${reason(e)}`);
+    throw new CloudError(`Couldn't start the ${noun}: ${reason(e)}`);
   }
   onStep("cloning");
   try {

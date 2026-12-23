@@ -1,0 +1,17 @@
+# What Android compiles as the app installs or updates, so its first runs are as fast as the later
+# ones (#2411). AGP packs it into the release and Play hands it to the phone. Compose and AndroidX
+# ship rules of their own; these are the parts that don't. Whole packages, so no new code is left out.
+HSPLcom/yogesh/dray/**->**(**)**
+Lcom/yogesh/dray/**;
+HSPLcom/yogesharc/thinkingorbs/**->**(**)**
+Lcom/yogesharc/thinkingorbs/**;
+HSPLkotlin/**->**(**)**
+Lkotlin/**;
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
+HSPLkotlinx/serialization/**->**(**)**
+Lkotlinx/serialization/**;
+HSPLokhttp3/**->**(**)**
+Lokhttp3/**;
+HSPLokio/**->**(**)**
+Lokio/**;

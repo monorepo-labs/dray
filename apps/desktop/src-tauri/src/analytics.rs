@@ -40,6 +40,7 @@ use ts_rs::TS;
 
 use crate::dray_account::SignInMethod;
 use crate::harness::Harness;
+use crate::install_error::{ErrorKind, InstallStep};
 use crate::settings;
 use crate::store::SessionIndexItem;
 
@@ -334,7 +335,7 @@ pub fn track_sign_in_gate(step: GateStep, reason: GateReason) {
 
 /// A step of onboarding (#1421, #2154): its three pages, and the four things
 /// its setup page does.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum OnboardingStep {
     Welcome,
@@ -417,11 +418,20 @@ pub struct OnboardingDetail {
 /// the pages and what the reader pressed; `os` rides every event already.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn track_onboarding(step: OnboardingStep, outcome: OnboardingOutcome, detail: Option<OnboardingDetail>) {
-    let (event, props) = onboarding_event(step, outcome, detail.unwrap_or_default());
+    let detail = detail.unwrap_or_default();
+    let install = crate::install_error::latest(step, detail.harness);
+    let (event, props) = onboarding_event(step, outcome, detail, install);
     track(event, props);
 }
 
-fn onboarding_event(step: OnboardingStep, outcome: OnboardingOutcome, detail: OnboardingDetail) -> (&'static str, Value) {
+/// `install` is what this server knows of a failed install that the webview
+/// does not: which step it stopped at, and the kind of error.
+fn onboarding_event(
+    step: OnboardingStep,
+    outcome: OnboardingOutcome,
+    detail: OnboardingDetail,
+    install: Option<(InstallStep, ErrorKind)>,
+) -> (&'static str, Value) {
     let event = match outcome {
         OnboardingOutcome::Shown => "onboarding_step_shown",
         OnboardingOutcome::Done => "onboarding_step_done",
@@ -436,6 +446,10 @@ fn onboarding_event(step: OnboardingStep, outcome: OnboardingOutcome, detail: On
     }
     if let OnboardingOutcome::Failed = outcome {
         props.insert("reason".into(), json!(detail.reason.unwrap_or(OnboardingFailure::Error)));
+        if let Some((step, kind)) = install {
+            props.insert("failed_step".into(), json!(step));
+            props.insert("error_kind".into(), json!(kind));
+        }
     }
     if let Some(n) = detail.agents_installed {
         props.insert("agents_installed".into(), n.into());
@@ -706,6 +720,10 @@ pub enum SandboxFailure {
     TimedOut,
     /// A command on the sandbox exited non-zero.
     CommandFailed,
+    /// GitHub wouldn't show the repo to the login there, or to none.
+    RepoAccess,
+    /// The repo didn't fit on the sandbox's disk.
+    DiskFull,
     /// The provider's plan doesn't start that size.
     PlanRefused,
     /// The base's snapshot was dropped for age.
@@ -1860,12 +1878,13 @@ mod tests {
     #[test]
     fn an_onboarding_step_carries_only_its_closed_details() {
         let detail = |json: Value| serde_json::from_value::<OnboardingDetail>(json).unwrap();
+        let event = |step, outcome, detail| onboarding_event(step, outcome, detail, None);
         assert_eq!(
-            onboarding_event(OnboardingStep::Welcome, OnboardingOutcome::Shown, OnboardingDetail::default()),
+            event(OnboardingStep::Welcome, OnboardingOutcome::Shown, OnboardingDetail::default()),
             ("onboarding_step_shown", json!({ "step": "welcome" }))
         );
         assert_eq!(
-            onboarding_event(
+            event(
                 OnboardingStep::Setup,
                 OnboardingOutcome::Shown,
                 detail(json!({ "agentsInstalled": 2, "agentsSignedIn": 0, "gh": "missing" }))
@@ -1873,7 +1892,7 @@ mod tests {
             ("onboarding_step_shown", json!({ "step": "setup", "agents_installed": 2, "agents_signed_in": 0, "gh": "missing" }))
         );
         assert_eq!(
-            onboarding_event(
+            event(
                 OnboardingStep::AgentInstall,
                 OnboardingOutcome::Failed,
                 detail(json!({ "harness": "opencode", "reason": "timed_out" }))
@@ -1881,23 +1900,37 @@ mod tests {
             ("onboarding_step_failed", json!({ "step": "agent_install", "harness": "opencode", "reason": "timed_out" }))
         );
         assert_eq!(
-            onboarding_event(OnboardingStep::GithubSignIn, OnboardingOutcome::Failed, OnboardingDetail::default()),
+            event(OnboardingStep::GithubSignIn, OnboardingOutcome::Failed, OnboardingDetail::default()),
             ("onboarding_step_failed", json!({ "step": "github_sign_in", "reason": "error" }))
         );
         // A reason on a step that did not fail says nothing, so it is dropped.
         assert_eq!(
-            onboarding_event(OnboardingStep::GithubInstall, OnboardingOutcome::Done, detail(json!({ "reason": "cancelled" }))),
+            event(OnboardingStep::GithubInstall, OnboardingOutcome::Done, detail(json!({ "reason": "cancelled" }))),
             ("onboarding_step_done", json!({ "step": "github_install" }))
         );
         assert!(serde_json::from_value::<OnboardingDetail>(json!({ "reason": "a sentence" })).is_err());
         // An older webview's error text is read past, never sent.
         assert_eq!(
-            onboarding_event(
+            event(
                 OnboardingStep::AgentInstall,
                 OnboardingOutcome::Failed,
                 detail(json!({ "harness": "codex", "reason": "stalled", "error": "/home/asha/.codex stalled" }))
             ),
             ("onboarding_step_failed", json!({ "step": "agent_install", "harness": "codex", "reason": "stalled" }))
+        );
+        // What the server knows of a failed install rides beside the reason,
+        // and only on a failure.
+        let known = Some((InstallStep::DownloadInstaller, ErrorKind::DiskFull));
+        assert_eq!(
+            onboarding_event(OnboardingStep::GithubInstall, OnboardingOutcome::Failed, OnboardingDetail::default(), known),
+            (
+                "onboarding_step_failed",
+                json!({ "step": "github_install", "reason": "error", "failed_step": "download_installer", "error_kind": "disk_full" })
+            )
+        );
+        assert_eq!(
+            onboarding_event(OnboardingStep::GithubInstall, OnboardingOutcome::Shown, OnboardingDetail::default(), known),
+            ("onboarding_step_shown", json!({ "step": "github_install" }))
         );
     }
 

@@ -1,7 +1,7 @@
 [package]
 name = "dray"
 version = "0.51.3"
-description = "A Tauri App"
+description = "A desktop app for coding agents"
 edition = "2021"
 license = "Apache-2.0"
 # Two binaries once the helper exists; `tauri dev` runs `cargo run` bare.
@@ -42,7 +42,7 @@ tokio = { version = "1", features = ["full"] }
 # minted. See analytics.rs.
 uuid = { version = "1.29", features = ["v4", "v7"] }
 # Generates the TS mirror of the event model; `cargo test` writes ../src/types/.
-ts-rs = { version = "12", features = ["serde-json-impl"] }
+ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
 # `kill(pid, 0)`: whether the process named in a worktree lock is still alive,
 # which is what separates a lock Dray may clear from one it must not.
 libc = "0.2"

@@ -43,6 +43,10 @@ pub const PORT: u16 = 7317;
 /// How long a provider keeps a machine up unasked, where it takes one:
 /// [`super::watch`] moves it on while the machine is busy.
 pub const AWAKE_TTL: u64 = 1800;
+/// How long a machine is kept up while a turn runs on it. A sandbox can't move
+/// its own timer, so this is what a turn gets with no server left to move it,
+/// and the most one that finishes meanwhile is billed for nothing.
+pub const WORK_TTL: u64 = 3 * 60 * 60;
 pub const QUICK: Duration = Duration::from_secs(30);
 /// A provider's refusal code where it can't change a sandbox's size.
 pub const NO_RESIZE: &str = "resize_unsupported";
@@ -686,6 +690,15 @@ impl Conn {
         each!(self, keep_awake(id))
     }
 
+    /// Keeps a machine up while a turn runs on it, for [`WORK_TTL`] where the
+    /// provider's timer goes that far: E2B's smallest plan stops at an hour.
+    pub async fn hold_awake(&self, id: &str) -> Result<(), Refusal> {
+        match self.account.provider {
+            Provider::Boat => super::boat_api::hold_awake(&self.key, id).await,
+            _ => self.keep_awake(id).await,
+        }
+    }
+
     /// Writes `text` to `path` under the sandbox user's home, owner-only.
     pub async fn put_file(&self, id: &str, path: &str, text: &str) -> Result<(), String> {
         let ran = each!(self, put_file(id, path, text));
@@ -698,7 +711,8 @@ impl Conn {
 
     /// Waits for a sandbox to run, up to `within`.
     pub async fn wait_running(&self, id: &str, within: Duration) -> Result<(), String> {
-        let deadline = tokio::time::Instant::now() + within;
+        let started = tokio::time::Instant::now();
+        let deadline = started + within;
         loop {
             let sandbox = self.get(id).await?;
             if sandbox.running() {
@@ -710,8 +724,19 @@ impl Conn {
             if tokio::time::Instant::now() > deadline {
                 return Err(format!("{id} didn't start in time."));
             }
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(look_again(started)).await;
         }
+    }
+}
+
+/// How long to leave a machine waited on since `started` before looking again.
+/// Most are up within seconds and a task waits on every one of them, so the
+/// first looks come close together.
+pub fn look_again(started: tokio::time::Instant) -> Duration {
+    match started.elapsed().as_secs() {
+        0..10 => Duration::from_millis(500),
+        10..30 => Duration::from_secs(1),
+        _ => Duration::from_secs(3),
     }
 }
 

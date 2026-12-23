@@ -66,9 +66,10 @@ const PREPARE_SH: &str = include_str!("prepare.sh");
 const RELAY_PY: &str = include_str!("relay.py");
 /// Dray's machine image, made on a provider that shares none of its own.
 const CLOUD_IMAGE_SH: &str = include_str!("../../../scripts/cloud-image.sh");
-/// Clones `DRAY_REPO` to `~/dray/<name>`, where `clone_github_repo` attaches it.
-const CLONE_SH: &str = r#"n=${DRAY_REPO#*/}; mkdir -p "$HOME/dray" && cd "$HOME/dray" || exit 1
-[ -d "$n/.git" ] || gh repo clone "$DRAY_REPO" "$n" 2>/dev/null || git clone -q "https://github.com/$DRAY_REPO.git" "$n""#;
+/// Clones a repo to `~/dray/<name>`, where `clone_github_repo` attaches it.
+const CLONE_SH: &str = include_str!("clone.sh");
+/// Sourced ahead of anything that needs GitHub's sign-in off the disk alone.
+const GH_FILE_SH: &str = include_str!("gh_file.sh");
 /// Starts the machine's server again onto files just written: systemd's unit
 /// where the image has systemd, else the image's own start-up helper. The
 /// old process is ended by name: with no serve-port `dray server stop`
@@ -856,7 +857,7 @@ async fn prepare_image(c: &Conn) -> Result<(), String> {
             return Err("Couldn't ready Dray's image to save.".into());
         }
         c.delete_snapshot(IMAGE_NAME).await?;
-        c.save_snapshot(&id, IMAGE_NAME).await?;
+        ask_to_save(c, &id, IMAGE_NAME).await?;
         saved_snapshot(c, IMAGE_NAME).await
     }
     .await;
@@ -959,7 +960,7 @@ struct Agent {
 const AGENTS: [Agent; 9] = [
     Agent { id: "claude", label: "Claude", bin: "claude", harness: Some(Harness::ClaudeCode), paste: true, login: "claude setup-token" },
     Agent { id: "codex", label: "Codex", bin: "codex", harness: Some(Harness::Codex), paste: false, login: "codex login --device-auth" },
-    Agent { id: "gh", label: "GitHub", bin: "gh", harness: None, paste: false, login: "gh auth login -h github.com -p https -w -s workflow" },
+    Agent { id: "gh", label: "GitHub", bin: "gh", harness: None, paste: false, login: "gh auth login -h github.com -p https --insecure-storage -w -s workflow" },
     Agent { id: "grok", label: "Grok", bin: "grok", harness: Some(Harness::Grok), paste: false, login: "grok login --device-auth" },
     Agent { id: "fx", label: "fx", bin: "fx", harness: Some(Harness::Fx), paste: false, login: "fx login vercel" },
     Agent { id: "pi", label: "pi", bin: "pi", harness: Some(Harness::Pi), paste: false, login: "pi auth login openai-codex" },
@@ -1666,7 +1667,7 @@ async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
             }
             c.wait_running(&home, START).await?;
             let files = login_files(&read_home(p).await);
-            let ran = exec(c, &home, LOGINS_OUT_SH, json!({ "DRAY_FILES": files, "DRAY_SEAL": key }), 60).await?;
+            let ran = exec(c, &home, &format!("{GH_FILE_SH}\n{LOGINS_OUT_SH}"), json!({ "DRAY_FILES": files, "DRAY_SEAL": key }), 120).await?;
             let sealed = ran.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
             // Never the output itself in an error: it is the logins.
             if ran.exit != 0 || sealed.is_empty() {
@@ -1929,7 +1930,8 @@ pub async fn boat_home_connect(provider: Option<String>) -> Result<String, Strin
         seed(&c, &id, &token, false).await?;
         let row = machines::add_unfinished_byo(&mark, p.provider.id(), &token).await?;
         let saved = Saved { url: machines::normalize(&url)?, off: false, ..row.clone() };
-        let deadline = tokio::time::Instant::now() + START;
+        let started = tokio::time::Instant::now();
+        let deadline = started + START;
         loop {
             match ask(saved.clone()).await {
                 Ok(_) => break,
@@ -1937,7 +1939,7 @@ pub async fn boat_home_connect(provider: Option<String>) -> Result<String, Strin
                     let _ = machines::remove(&row.id).await;
                     return Err(format!("The sign-ins sandbox started, but Dray never answered on it. Last try: {e}"));
                 }
-                Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+                Err(_) => tokio::time::sleep(sandbox::look_again(started)).await,
             }
         }
         machines::finish_byo(&row.id, &url).await.map(|s| s.id)
@@ -2060,7 +2062,7 @@ pub async fn boat_github_repos(provider: Option<String>) -> Result<Vec<crate::pr
         home_up(&c, &|_: &str| {}).await?
     };
     let list = "gh api --paginate 'user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member' --jq '.[] | {slug: .full_name, description}'";
-    let ran = exec(&c, &id, list, json!({}), 120).await;
+    let ran = exec(&c, &id, &format!("{GH_FILE_SH}\n{list}"), json!({}), 120).await;
     rest_home(&c, &id).await;
     let ran = ran?;
     if ran.exit != 0 {
@@ -3216,14 +3218,17 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
 
     early(1, StepState::Running, None).await?;
     phase(SandboxPhase::Clone);
-    // No branch named is the repo's default, which a fresh clone is on.
-    let clone = format!(
-        "{CLONE_SH}\ncd \"$HOME/dray/$n\" && git fetch -q origin && if [ -n \"$DRAY_BRANCH\" ]; then git checkout -q \"$DRAY_BRANCH\" && git pull -q --ff-only origin \"$DRAY_BRANCH\"; else git pull -q --ff-only; fi"
-    );
-    let ran = exec(c, &id, &clone, json!({ "DRAY_REPO": repo, "DRAY_BRANCH": setup.branch.trim() }), 300).await?;
-    if ran.exit != 0 {
-        because(SandboxFailure::CommandFailed);
-        return Err(format!("Couldn't clone {repo}. Sign in to GitHub for a private repo."));
+    if from != "None" {
+        // A sign-in from before login.sh kept it off the keyring.
+        exec(c, &id, GH_FILE_SH, json!({}), 120).await?;
+    }
+    if let Err(CloneFailure { why, output }) = clone_onto(c, &id, repo, setup.branch.trim(), 30 * 60).await? {
+        because(why.reason());
+        let who = read_home(p).await.signed_in.github.and_then(|s| s.who);
+        let error = why.on_a_base(repo, who.as_deref());
+        let log = kept_log(p, repo, "clone", &output).await;
+        fail_step(p, repo, lead + 1, &StepFailure { error: error.clone(), log, oom: false, reason: why.reason() }).await?;
+        return Err(error);
     }
     early(1, StepState::Done, None).await?;
 
@@ -3600,14 +3605,15 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> 
     // Unread, the next daily check reads them itself.
     let on = agents::read(c, id).await.ok();
     refresh_helper(c, id).await?;
-    let sealed = exec(c, id, SEAL_SH, json!({}), 120).await?;
+    // Long enough to flush a large project's disk, as the image's own seal gets.
+    let sealed = exec(c, id, SEAL_SH, json!({}), 300).await?;
     if !sealed.stdout.contains("sealed") {
         return Err("Couldn't ready the base to save.".into());
     }
     let mut snapshot = None;
     if c.keeps_snapshots().await {
         let name = p.snapshot_name(repo, &snapshot_tag());
-        if c.save_snapshot(id, &name).await? {
+        if ask_to_save(c, id, &name).await.inspect_err(|e| because(refusal_reason(e)))? {
             if let Err(e) = saved_snapshot(c, &name).await {
                 let _ = c.delete_snapshot(&name).await;
                 return Err(e);
@@ -3618,7 +3624,9 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> 
     let old_kept = base.kept.clone();
     awake.end().await;
     match &snapshot {
-        Some(_) => c.delete(id).await?,
+        // The base is saved: a provider slow to let go of the sandbox is no
+        // reason to lose it.
+        Some(_) => delete_soon(c, id).await,
         None => c.stop(id).await?,
     }
     if let Some(old) = old_kept.filter(|old| old != id) {
@@ -3684,6 +3692,37 @@ async fn drop_snapshot(c: &Conn, repo: &str, name: &str) -> Result<(), String> {
     c.delete_snapshot(name).await.map_err(String::from)
 }
 
+/// How often a save left unanswered is looked for, and how many times.
+const SAVE_LOOK: (Duration, usize) = (Duration::from_secs(5), 24);
+
+/// Asks for sandbox `id` to be saved as `name`. An ask that got no answer may
+/// have been taken all the same, a large disk outlasting the wait, so the
+/// snapshot is looked for before it is asked for again: a build once failed
+/// here with its base saved, and left it on the reader's bill (#2413). `name`
+/// is this save's alone, so one found under it is this one.
+async fn ask_to_save(c: &Conn, id: &str, name: &str) -> Result<bool, Refusal> {
+    let mut asked = 0;
+    loop {
+        asked += 1;
+        let e = match c.save_snapshot(id, name).await {
+            Err(e) if e.unreached => e,
+            answered => return answered,
+        };
+        eprintln!("[byo {}] saving {name} got no answer, looking for it: {e}", c.account.id());
+        for _ in 0..SAVE_LOOK.1 {
+            tokio::time::sleep(SAVE_LOOK.0).await;
+            if c.snapshot_state(name).await.is_ok_and(|s| s != Snap::Missing) {
+                return Ok(true);
+            }
+        }
+        if asked == 3 {
+            // One that lands after this belongs to no base.
+            let _ = c.delete_snapshot(name).await;
+            return Err(e);
+        }
+    }
+}
+
 /// Waits for the provider to finish saving snapshot `name`, up to 20 minutes.
 async fn saved_snapshot(c: &Conn, name: &str) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20 * 60);
@@ -3743,18 +3782,11 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
             _ => {}
         }
     };
-    let read = format!("tail -c {LOG_MAX} \"$HOME/.cache/dray-base/{step}.log\" 2>/dev/null");
-    let mut output = exec(c, id, &read, json!({}), 60).await.map(|r| r.stdout).unwrap_or_default();
+    let mut output = step_output(c, id, step).await;
     for value in env.values().filter(|v| v.len() >= 4) {
         output = output.replace(value, "••••");
     }
-    let log = match keep_log(p, repo, step, &output).await {
-        Ok(()) => Some(step.to_string()),
-        Err(e) => {
-            eprintln!("[byo {}] keeping {repo}'s {step} log: {e}", p.id());
-            None
-        }
-    };
+    let log = kept_log(p, repo, step, &output).await;
     let said = error_lines(&output);
     let error = match (timed_out, said.is_empty()) {
         (true, true) => "Took over 30 minutes.".to_string(),
@@ -3768,6 +3800,122 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
         _ => SandboxFailure::CommandFailed,
     };
     Err(StepFailure { error, log, oom, reason })
+}
+
+/// The end of a step's output on the sandbox, empty where it can't be read.
+async fn step_output(c: &Conn, id: &str, step: &str) -> String {
+    let read = format!("tail -c {LOG_MAX} \"$HOME/.cache/dray-base/{step}.log\" 2>/dev/null");
+    exec(c, id, &read, json!({}), 60).await.map(|r| r.stdout).unwrap_or_default()
+}
+
+/// Keeps a failed step's output, and answers the key it is read back by.
+async fn kept_log(p: Account, repo: &str, step: &str, output: &str) -> Option<String> {
+    match keep_log(p, repo, step, output).await {
+        Ok(()) => Some(step.to_string()),
+        Err(e) => {
+            eprintln!("[byo {}] keeping {repo}'s {step} log: {e}", p.id());
+            None
+        }
+    }
+}
+
+/// Clones `repo` onto sandbox `id`, or brings a base's clone up to date, on
+/// `branch` or its default, and waits up to `within` seconds. Detached, since
+/// a large repo outlasts the longest command a provider waits on. The outer
+/// error is the provider's.
+async fn clone_onto(c: &Conn, id: &str, repo: &str, branch: &str, within: u64) -> Result<Result<(), CloneFailure>, String> {
+    c.put_file(id, ".cache/dray-base/clone.sh", CLONE_SH).await?;
+    let env = json!({ "DRAY_REPO": repo, "DRAY_BRANCH": branch });
+    exec_detached(c, id, &format!("bash -l $HOME/.cache/dray-base/clone.sh {within}"), env).await?;
+    let started = tokio::time::Instant::now();
+    let late = loop {
+        tokio::time::sleep(sandbox::look_again(started)).await;
+        let read = "cat \"$HOME/.cache/dray-base/clone.status\" 2>/dev/null || echo running";
+        match exec(c, id, read, json!({}), 30).await?.stdout.trim() {
+            "done" => return Ok(Ok(())),
+            "failed" => break false,
+            "late" => break true,
+            // The script ends itself; this is for one that died with its machine.
+            _ if started.elapsed().as_secs() > within + 60 => break true,
+            _ => {}
+        }
+    };
+    let output = step_output(c, id, "clone").await;
+    let why = if late { CloneRefusal::Late(within / 60) } else { CloneRefusal::read(&output, branch) };
+    Ok(Err(CloneFailure { why, output }))
+}
+
+struct CloneFailure {
+    why: CloneRefusal,
+    output: String,
+}
+
+/// Why a clone failed, read off what git and gh said.
+#[derive(Debug, PartialEq)]
+enum CloneRefusal {
+    /// GitHub won't show the repo to whoever asked, `signed_in` or nobody. It
+    /// answers a private repo and one that doesn't exist the same way.
+    Unreadable { signed_in: bool },
+    /// The org wants its single sign-on done for this login.
+    Sso,
+    /// GitHub no longer takes the login.
+    DeadLogin,
+    NoBranch(String),
+    DiskFull,
+    Late(u64),
+    Other(String),
+}
+
+impl CloneRefusal {
+    fn read(output: &str, branch: &str) -> CloneRefusal {
+        let said = output.to_ascii_lowercase();
+        let signed_in = !said.contains("dray: no github sign-in here");
+        if said.contains("no space left on device") {
+            CloneRefusal::DiskFull
+        } else if said.contains("dray: no branch ") {
+            CloneRefusal::NoBranch(branch.to_string())
+        } else if said.contains("saml") {
+            CloneRefusal::Sso
+        } else if crate::github::dead_login(&said) {
+            CloneRefusal::DeadLogin
+        } else if crate::github::unreadable(&said) {
+            CloneRefusal::Unreadable { signed_in }
+        } else {
+            CloneRefusal::Other(error_lines(output))
+        }
+    }
+
+    fn reason(&self) -> SandboxFailure {
+        match self {
+            CloneRefusal::Unreadable { .. } | CloneRefusal::Sso | CloneRefusal::DeadLogin => SandboxFailure::RepoAccess,
+            CloneRefusal::Late(_) => SandboxFailure::TimedOut,
+            CloneRefusal::DiskFull => SandboxFailure::DiskFull,
+            CloneRefusal::NoBranch(_) | CloneRefusal::Other(_) => SandboxFailure::CommandFailed,
+        }
+    }
+
+    /// The sentence for a base's build. `who` is the GitHub account signed in
+    /// there, where its CLI said.
+    fn on_a_base(&self, repo: &str, who: Option<&str>) -> String {
+        const AGAIN: &str = "Sign in to GitHub again in Settings › Sandboxes.";
+        let owner = repo.split('/').next().unwrap_or(repo);
+        match self {
+            CloneRefusal::Unreadable { signed_in: true } => {
+                let account = who.map_or("The GitHub account signed in here".to_string(), |who| format!("GitHub account {who}"));
+                format!("{account} can't read {repo}. Give it access on GitHub, or sign in to one that has it in Settings › Sandboxes.")
+            }
+            CloneRefusal::Unreadable { signed_in: false } => {
+                format!("{repo} is private or doesn't exist, and this sandbox has no GitHub sign-in. {AGAIN}")
+            }
+            CloneRefusal::Sso => format!("{owner} needs single sign-on before its repos can be read. {AGAIN}"),
+            CloneRefusal::DeadLogin => format!("GitHub no longer accepts this sign-in. {AGAIN}"),
+            CloneRefusal::NoBranch(branch) => format!("{repo} has no branch {branch}."),
+            CloneRefusal::DiskFull => format!("{repo} doesn't fit on the sandbox's disk."),
+            CloneRefusal::Late(minutes) => format!("Cloning {repo} took over {minutes} minutes."),
+            CloneRefusal::Other(said) if said.is_empty() => format!("Couldn't clone {repo}."),
+            CloneRefusal::Other(said) => format!("Couldn't clone {repo}.\n{said}"),
+        }
+    }
 }
 
 impl From<String> for StepFailure {
@@ -4072,6 +4220,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
     // The refusal's code says more than its sentence, so a finish failing
     // carries its reason out beside it.
     let mut refusal = None;
+    let mut told = false;
     let started = async {
         if let Err(e) = c.finish(begun).await {
             refusal = Some(refusal_reason(&e));
@@ -4094,15 +4243,22 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
         // A base holds the clone already. A bare machine has no GitHub login,
         // and a released server clones through `gh` alone, which refuses
         // without one, so a public repo is cloned here over plain git; the
-        // caller's clone then attaches it, or says why a private one failed.
-        // Not the start's failure: a private repo's clone is the caller's to
-        // explain. Counted all the same, a private repo with no GitHub login
-        // included, since nothing here tells it from a public one failing.
+        // caller's clone then attaches it. One GitHub won't show fails the
+        // start here: the caller's would fail the same, in git's own words.
+        // Any other failure is left for the caller's clone to try again.
         if bare {
-            match exec(&c, &id, CLONE_SH, json!({ "DRAY_REPO": repo }), 300).await {
-                Ok(ran) if ran.exit != 0 => failed(SandboxPhase::Clone, SandboxFailure::CommandFailed),
+            match clone_onto(&c, &id, &repo, "", 300).await {
+                Ok(Err(e)) => {
+                    failed(SandboxPhase::Clone, e.why.reason());
+                    if matches!(e.why, CloneRefusal::Unreadable { .. }) {
+                        told = true;
+                        return Err(format!(
+                            "{repo} is private or doesn't exist, and only a base carries your GitHub sign-in to a task. Build its base in Settings › Sandboxes, then try again."
+                        ));
+                    }
+                }
                 Err(e) => failed(SandboxPhase::Clone, reason_of(&e)),
-                Ok(_) => {}
+                Ok(Ok(())) => {}
             }
         }
         // Asked at its address before the row gets it, so a start cut off
@@ -4117,7 +4273,9 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
             Ok(id)
         }
         Err(e) => {
-            failed(SandboxPhase::Start, refusal.unwrap_or_else(|| reason_of(&e)));
+            if !told {
+                failed(SandboxPhase::Start, refusal.unwrap_or_else(|| reason_of(&e)));
+            }
             drop(_starting);
             abandon(&c, &row).await;
             Err(e)
@@ -4418,7 +4576,8 @@ async fn drop_cut_off_agents(c: &Conn) {
 /// writing the files. Waiting never cures that, so the token is written
 /// again and the server restarted onto it.
 async fn answers(c: &Conn, sandbox: &str, saved: &Saved, token: &str) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + START;
+    let started = tokio::time::Instant::now();
+    let deadline = started + START;
     let ask = || machines::call(saved, "list_session_index_items", json!({ "archived": false }));
     let mut reseated = None;
     loop {
@@ -4444,7 +4603,7 @@ async fn answers(c: &Conn, sandbox: &str, saved: &Saved, token: &str) -> Result<
                     Err(_) => {}
                 }
             }
-            Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+            Err(_) => tokio::time::sleep(sandbox::look_again(started)).await,
         }
     }
 }
@@ -4576,12 +4735,27 @@ pub async fn resume(mark: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A machine's idle seconds as `tend` acts on them: busy while a wake here
-/// still brings it back, whatever its server says. A `tend` tick inside the
-/// wake reads the report from before the stop where memory was kept, stops
-/// it again, and leaves the wake polling to its six-minute limit.
-fn unless_waking(sandbox: &str, idle: Option<u64>) -> Option<u64> {
-    idle.filter(|_| !holds(&WAKES, sandbox))
+/// How busy a machine is, as [`tend`] acts on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Load {
+    /// A turn or a subagent runs, which a stop would cut off.
+    Working,
+    /// Up for something else: a card waiting on the reader, a dev server, a
+    /// terminal. Nothing worth the longer hold.
+    Held,
+    /// Nothing runs, for this many seconds.
+    Idle(u64),
+}
+
+/// A machine's load as `tend` acts on it: held while a wake here still brings
+/// it back, whatever its server says. A `tend` tick inside the wake reads the
+/// report from before the stop where memory was kept, stops it again, and
+/// leaves the wake polling to its six-minute limit.
+fn unless_waking(sandbox: &str, load: Load) -> Load {
+    match load {
+        Load::Idle(_) if holds(&WAKES, sandbox) => Load::Held,
+        load => load,
+    }
 }
 
 /// Deletes a task machine's sandbox by its `byo` mark, for the app dropping
@@ -4627,26 +4801,31 @@ pub async fn boat_drop(id: String) -> Result<(), String> {
 /// What [`watch`] does to one machine, read off its idle report and sessions.
 #[derive(Debug, PartialEq)]
 enum Step {
+    /// A turn runs: the provider's own stop moved hours out, so it outlasts
+    /// this server losing the machine or going down itself.
+    Hold,
     /// Busy: the provider's own idle stop moved on.
     KeepAwake,
+    /// Quiet, not yet for long: the long hold a turn left is taken back.
+    Rest,
     Stop,
     /// Every session it held is settled.
     Delete,
-    Nothing,
 }
 
-/// `live` and `settled` count its sessions; `idle_seconds` is `None` while busy.
-/// One that never got a task — its placement failed or was cut off — holds
-/// nothing to keep, so it goes at the idle mark rather than stopping for good.
-fn step(idle_seconds: Option<u64>, live: usize, settled: usize) -> Step {
-    let idle_out = idle_seconds.is_some_and(|s| s >= IDLE_STOP);
+/// `live` and `settled` count its sessions. One that never got a task — its
+/// placement failed or was cut off — holds nothing to keep, so it goes at the
+/// idle mark rather than stopping for good.
+fn step(load: Load, live: usize, settled: usize) -> Step {
+    let idle_out = matches!(load, Load::Idle(s) if s >= IDLE_STOP);
     if live == 0 && (settled > 0 || idle_out) {
         return Step::Delete;
     }
-    match idle_seconds {
-        None => Step::KeepAwake,
-        Some(s) if s >= IDLE_STOP => Step::Stop,
-        Some(_) => Step::Nothing,
+    match load {
+        Load::Working => Step::Hold,
+        Load::Held => Step::KeepAwake,
+        Load::Idle(_) if idle_out => Step::Stop,
+        Load::Idle(_) => Step::Rest,
     }
 }
 
@@ -4669,20 +4848,72 @@ fn forget_quiet(sandbox: &str) {
     quiet().retain(|(s, _)| s != sandbox);
 }
 
-/// Seconds idle, or `None` while busy. The machine's own report where its
-/// server has one; a released server has none yet, so it is read off the
-/// sessions there — a turn running is busy — and timed here.
-async fn idle_seconds(saved: &Saved, sandbox: &str, live: &[Value]) -> Option<u64> {
-    if let Ok(report) = machines::call(saved, "machine_idle", Value::Null).await {
-        let idle = report.get("idle").and_then(Value::as_bool).unwrap_or(false);
-        let seconds = report.get("idleSeconds").and_then(Value::as_u64).unwrap_or(0);
-        return unless_waking(sandbox, idle.then_some(seconds));
+/// A machine's load off its own idle report. A turn held by a card waits on
+/// the reader, and a shell left behind by a finished turn is mostly a dev
+/// server, so neither counts as work.
+fn load_of(report: &Value) -> Load {
+    if report.get("idle").and_then(Value::as_bool) == Some(true) {
+        return Load::Idle(report.get("idleSeconds").and_then(Value::as_u64).unwrap_or(0));
     }
-    let busy = live.iter().any(|row| row.get("status").and_then(Value::as_str) == Some("in_progress"));
+    let works = |b: &Value| match b.get("kind").and_then(Value::as_str) {
+        Some("turn") => b.get("waiting").and_then(Value::as_bool) != Some(true),
+        Some("task") => !b.get("taskType").and_then(Value::as_str).is_some_and(crate::session::is_shell_task),
+        _ => false,
+    };
+    match report.get("busy").and_then(Value::as_array).is_some_and(|busy| busy.iter().any(works)) {
+        true => Load::Working,
+        false => Load::Held,
+    }
+}
+
+fn in_progress(row: &Value) -> bool {
+    row.get("status").and_then(Value::as_str) == Some("in_progress")
+}
+
+/// What a machine's server says of itself.
+#[derive(Deserialize)]
+struct Told {
+    live: Vec<Value>,
+    settled: usize,
+    /// `machine_idle`'s answer. None from a server older than it.
+    report: Option<Value>,
+}
+
+/// Asks a machine's server at its address. None where any answer is missing:
+/// a session's status alone hides a subagent running past its turn, and calls
+/// a turn waiting on the reader work.
+async fn told_there(saved: &Saved) -> Option<Told> {
+    let live = rows(saved, false).await?;
+    let settled = rows(saved, true).await?.len();
+    let report = match machines::call(saved, "machine_idle", Value::Null).await {
+        Ok(report) => Some(report),
+        Err(e) if e.contains("unknown command") => None,
+        Err(_) => return None,
+    };
+    Some(Told { live, settled, report })
+}
+
+const LOAD_PY: &str = include_str!("load.py");
+
+/// Asks the same from inside the machine, through the provider's exec, which
+/// often answers where the address doesn't. None where its server doesn't
+/// answer there either.
+async fn told_inside(c: &Conn, sandbox: &str, port: u16) -> Result<Option<Told>, Refusal> {
+    let env = json!({ "DRAY_LOAD_PY": LOAD_PY, "DRAY_PORT": port.to_string(), "DRAY_PROTOCOL": crate::serve::PROTOCOL.to_string() });
+    let ran = c.exec(sandbox, r#"timeout 25 python3 -I -c "$DRAY_LOAD_PY" 2>/dev/null"#, &env, 30).await?;
+    Ok(serde_json::from_str(ran.stdout.trim()).ok())
+}
+
+/// A machine's load: its own report where its server has one, else read off
+/// the sessions there — a turn running is work — and timed here.
+fn load(sandbox: &str, told: &Told) -> Load {
+    if let Some(report) = &told.report {
+        return unless_waking(sandbox, load_of(report));
+    }
     let mut quiet = quiet();
-    if busy {
+    if told.live.iter().any(in_progress) {
         quiet.retain(|(s, _)| s != sandbox);
-        return None;
+        return Load::Working;
     }
     let since = match quiet.iter().find(|(s, _)| s == sandbox) {
         Some((_, at)) => *at,
@@ -4691,7 +4922,73 @@ async fn idle_seconds(saved: &Saved, sandbox: &str, live: &[Value]) -> Option<u6
             std::time::Instant::now()
         }
     };
-    unless_waking(sandbox, Some(since.elapsed().as_secs()))
+    unless_waking(sandbox, Load::Idle(since.elapsed().as_secs()))
+}
+
+/// Sandboxes whose long hold was taken back since a turn last ran there.
+static RESTED: Held = std::sync::Mutex::new(Vec::new());
+
+fn forget(set: &'static Held, sandbox: &str) {
+    set.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s != sandbox);
+}
+
+fn note(set: &'static Held, sandbox: &str) {
+    if !holds(set, sandbox) {
+        set.lock().unwrap_or_else(|e| e.into_inner()).push(sandbox.to_string());
+    }
+}
+
+/// Takes back a long hold, once: a second push would only move the stop on.
+async fn rest(c: &Conn, sandbox: &str) -> Result<(), Refusal> {
+    if holds(&RESTED, sandbox) {
+        return Ok(());
+    }
+    c.keep_awake(sandbox).await.inspect(|()| note(&RESTED, sandbox))
+}
+
+async fn hold(c: &Conn, sandbox: &str) -> Result<(), Refusal> {
+    forget(&RESTED, sandbox);
+    c.hold_awake(sandbox).await
+}
+
+/// Wakes tried for one stop before the bot is told it won't come back.
+const WAKE_TRIES: usize = 3;
+
+/// Wakes a machine that stopped while a task was last seen working on it,
+/// once per stop. Only its own disk knows how the turn ended: its server
+/// closes a turn cut off and reports it, or hands over the report of one that
+/// finished unreached, and with nothing sent it idles out again. One that
+/// won't wake can't speak for itself, so the bot is told from here.
+async fn rescue(c: &Conn, saved: &Saved, sandbox: &str) {
+    static TRIED: Held = std::sync::Mutex::new(Vec::new());
+    let tasks = crate::stalls::last_working(&saved.id).await;
+    let Some(newest) = tasks.iter().map(|t| t.modified.as_str()).max() else { return };
+    let mark = format!("{}:cut:{newest}", saved.id);
+    if holds(&WAKES, sandbox) || !crate::stalls::claim_nudge(&mark).await {
+        return;
+    }
+    let (saved, label) = (saved.clone(), c.label());
+    crate::spawn(async move {
+        let Err(e) = boat_wake(saved.id.clone()).await else {
+            return crate::stalls::note_nudged(mark).await;
+        };
+        eprintln!("[byo] {} stopped mid-turn and didn't wake: {e}", saved.name);
+        let tries = {
+            let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+            tried.push(mark.clone());
+            tried.iter().filter(|m| **m == mark).count()
+        };
+        if tries < WAKE_TRIES {
+            return crate::stalls::release_nudge(&mark).await;
+        }
+        if let Some(sink) = SINK.get() {
+            for task in &tasks {
+                let text = crate::session::unwoken_report(label, &e);
+                crate::remote_reports::tell(task, &saved.name, text, sink).await;
+            }
+        }
+        crate::stalls::note_nudged(mark).await;
+    });
 }
 
 /// One pass over this server's task machines on `c`'s provider.
@@ -4702,39 +4999,62 @@ async fn tend(c: &Conn) {
         if home.as_deref() == Some(sandbox.as_str()) {
             continue;
         }
-        // A start that failed, or this server stopping mid-start, left it.
-        if saved.unfinished_byo() {
-            // The list was read before this pass's earlier calls, so a start
-            // may have finished since. Read again once no start holds it: a
-            // start lets go only after finishing its row or abandoning it.
-            if !holds(&STARTS, &sandbox) {
-                if let Some(now) = machines::load().await.into_iter().find(|s| s.id == saved.id && s.unfinished_byo()) {
-                    abandon(c, &now).await;
-                }
-            }
-            continue;
-        }
-        // A stopped one is left alone until a send wakes it or its task
-        // settles, and its quiet clock starts again once it is woken.
-        if !c.get(&sandbox).await.is_ok_and(|s| s.running()) {
-            forget_quiet(&sandbox);
-            continue;
-        }
-        let (Some(live), Some(settled)) = (rows(&saved, false).await, rows(&saved, true).await) else { continue };
-        let idle = idle_seconds(&saved, &sandbox, &live).await;
-        let result = match step(idle, live.len(), settled.len()) {
-            Step::KeepAwake => c.keep_awake(&sandbox).await,
-            // Its quiet clock goes with it, or a wake before the next pass
-            // sees it stopped would bring it back already ten minutes idle.
-            Step::Stop => c.stop(&sandbox).await.inspect(|()| forget_quiet(&sandbox)),
-            Step::Delete => match c.delete(&sandbox).await {
-                Ok(()) => machines::remove(&saved.id).await.map(drop).map_err(|e| Refusal::new(c.label(), &e)),
-                Err(e) => Err(e),
-            },
-            Step::Nothing => Ok(()),
-        };
-        if let Err(e) = result {
+        if let Err(e) = tend_one(c, &saved, &sandbox).await {
             eprintln!("[byo {}] {}: {e}", c.account.id(), saved.name);
+        }
+    }
+}
+
+async fn tend_one(c: &Conn, saved: &Saved, sandbox: &str) -> Result<(), Refusal> {
+    // A start that failed, or this server stopping mid-start, left it.
+    if saved.unfinished_byo() {
+        // The list was read before this pass's earlier calls, so a start
+        // may have finished since. Read again once no start holds it: a
+        // start lets go only after finishing its row or abandoning it.
+        if !holds(&STARTS, sandbox) {
+            if let Some(now) = machines::load().await.into_iter().find(|s| s.id == saved.id && s.unfinished_byo()) {
+                abandon(c, &now).await;
+            }
+        }
+        return Ok(());
+    }
+    // A stopped one is left alone until a send wakes it or its task settles,
+    // bar one stopped under a turn, and its quiet clock starts again once it
+    // is woken.
+    let at = c.get(sandbox).await;
+    if !at.as_ref().is_ok_and(|s| s.running()) {
+        forget_quiet(sandbox);
+        if at.is_ok_and(|s| s.stopped()) {
+            forget(&RESTED, sandbox);
+            rescue(c, saved, sandbox).await;
+        }
+        return Ok(());
+    }
+    // Skipped where the address didn't answer, its timer ran out under a
+    // working turn (#2396). With no answer inside either, the hold it already
+    // has is left to run down.
+    let told = match told_there(saved).await {
+        Some(told) => told,
+        None => match told_inside(c, sandbox, sandbox::PORT).await? {
+            Some(told) => told,
+            None => return Ok(()),
+        },
+    };
+    follow(c, saved, sandbox, &told).await
+}
+
+/// Does what [`step`] says of a machine that `told` its state.
+async fn follow(c: &Conn, saved: &Saved, sandbox: &str, told: &Told) -> Result<(), Refusal> {
+    match step(load(sandbox, told), told.live.len(), told.settled) {
+        Step::Hold => hold(c, sandbox).await,
+        Step::KeepAwake => c.keep_awake(sandbox).await,
+        Step::Rest => rest(c, sandbox).await,
+        // Its quiet clock goes with it, or a wake before the next pass
+        // sees it stopped would bring it back already ten minutes idle.
+        Step::Stop => c.stop(sandbox).await.inspect(|()| forget_quiet(sandbox)),
+        Step::Delete => {
+            c.delete(sandbox).await?;
+            machines::remove(&saved.id).await.map(drop).map_err(|e| Refusal::new(c.label(), &e))
         }
     }
 }
@@ -4848,7 +5168,7 @@ mod tests {
     fn a_sandbox_just_woken_is_not_idle_whatever_its_server_says() {
         // Instabox, Agent37 and E2B keep memory across a stop, so a woken
         // server still reports the idle time it had before it (#2127).
-        let reported = Some(IDLE_STOP + 100);
+        let reported = Load::Idle(IDLE_STOP + 100);
         let waking = Hold::on(&WAKES, "sb_woken_test");
         let again = Hold::on(&WAKES, "sb_woken_test");
         assert_eq!(step(unless_waking("sb_woken_test", reported), 1, 0), Step::KeepAwake);
@@ -4861,16 +5181,30 @@ mod tests {
 
     #[test]
     fn steps_follow_idle_and_settled_sessions() {
-        assert_eq!(step(None, 1, 0), Step::KeepAwake);
-        assert_eq!(step(Some(30), 1, 0), Step::Nothing);
-        assert_eq!(step(Some(IDLE_STOP), 1, 0), Step::Stop);
+        assert_eq!(step(Load::Working, 1, 0), Step::Hold);
+        assert_eq!(step(Load::Held, 1, 0), Step::KeepAwake);
+        assert_eq!(step(Load::Idle(30), 1, 0), Step::Rest);
+        assert_eq!(step(Load::Idle(IDLE_STOP), 1, 0), Step::Stop);
         // A machine still being set up holds nothing yet, and is no settled one.
-        assert_eq!(step(Some(IDLE_STOP - 1), 0, 0), Step::Nothing);
-        assert_eq!(step(None, 0, 0), Step::KeepAwake);
+        assert_eq!(step(Load::Idle(IDLE_STOP - 1), 0, 0), Step::Rest);
+        assert_eq!(step(Load::Held, 0, 0), Step::KeepAwake);
         // One that never got a task goes at the idle mark.
-        assert_eq!(step(Some(IDLE_STOP), 0, 0), Step::Delete);
-        assert_eq!(step(None, 0, 2), Step::Delete);
-        assert_eq!(step(Some(5), 0, 1), Step::Delete);
+        assert_eq!(step(Load::Idle(IDLE_STOP), 0, 0), Step::Delete);
+        assert_eq!(step(Load::Working, 0, 2), Step::Delete);
+        assert_eq!(step(Load::Idle(5), 0, 1), Step::Delete);
+    }
+
+    /// Only work earns the hold of hours: a card waiting on the reader and a
+    /// dev server a finished turn left would be billed for it.
+    #[test]
+    fn only_a_turn_or_a_subagent_reads_as_working() {
+        let report = |busy: Value| load_of(&json!({ "idle": false, "idleSeconds": 0, "busy": busy }));
+        assert_eq!(report(json!([{ "kind": "turn", "sessionId": "a", "waiting": false }])), Load::Working);
+        assert_eq!(report(json!([{ "kind": "turn", "sessionId": "a", "waiting": true }])), Load::Held);
+        assert_eq!(report(json!([{ "kind": "task", "sessionId": "a", "taskId": "t", "taskType": "local_bash" }])), Load::Held);
+        assert_eq!(report(json!([{ "kind": "task", "sessionId": "a", "taskId": "t", "taskType": "local_agent" }])), Load::Working);
+        assert_eq!(report(json!([{ "kind": "terminal", "tty": "pts/0", "command": "vim" }])), Load::Held);
+        assert_eq!(load_of(&json!({ "idle": true, "idleSeconds": 42, "busy": [] })), Load::Idle(42));
     }
 
     #[test]
@@ -4934,6 +5268,7 @@ mod tests {
         }
         let gh = agent_of("gh").unwrap().login;
         assert!(gh.ends_with(" -w -s workflow"), "{gh}");
+        assert!(gh.contains(" --insecure-storage "), "a keyring's token doesn't reach a fork (#2413)");
     }
 
     /// Claude's terminal reads Enter as a carriage return, and draws the
@@ -5298,6 +5633,16 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             }
             assert!(landed, "{who}: a detached command runs");
 
+            #[cfg(target_os = "linux")]
+            if p == Provider::Boat {
+                unreached_is_tended_through_the_provider(&fake, &c, &id).await;
+            }
+
+            #[cfg(target_os = "linux")]
+            if p == Provider::Agent37 {
+                clones_are_made_and_refused_plainly(&fake, &c, &id).await;
+            }
+
             c.keep_awake(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             c.stop(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             assert!(c.get(&id).await.unwrap().stopped(), "{who}");
@@ -5326,7 +5671,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
 
             let name = p.snapshot_name("o/r", &snapshot_tag());
             assert!(c.keeps_snapshots().await, "{who}");
-            assert!(c.save_snapshot(&id, &name).await.unwrap_or_else(|e| panic!("{who}: {e}")), "{who}");
+            assert!(ask_to_save(&c, &id, &name).await.unwrap_or_else(|e| panic!("{who}: {e}")), "{who}");
             saved_snapshot(&c, &name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             let copy = create(&c, Source::Snapshot(&name), "o/r task", &mint_token(), size, true).await.unwrap();
             c.wait_running(&copy, START).await.unwrap();
@@ -5364,6 +5709,175 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
                 assert!(c.get(gone).await.map_or_else(|e| e.not_found(), |s| s.failed()), "{who}: gone");
             }
         }
+    }
+
+    /// A dray-serve on a local port, as [`LOAD_PY`] finds one inside a
+    /// machine, answering with the rows and idle report it is given.
+    #[cfg(target_os = "linux")]
+    async fn inside_server(says: std::sync::Arc<std::sync::Mutex<Value>>) -> u16 {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let read = |m: Option<Result<Message, _>>| m.and_then(Result::ok).and_then(|m: Message| serde_json::from_str::<Value>(m.to_text().ok()?).ok());
+                let hello = read(ws.next().await).unwrap();
+                assert_eq!((&hello["v"], &hello["token"]), (&json!(crate::serve::PROTOCOL), &json!("tok")));
+                ws.send(Message::text("{}")).await.unwrap();
+                while let Some(ask) = read(ws.next().await) {
+                    let says = says.lock().unwrap().clone();
+                    let ok = match (ask["cmd"].as_str().unwrap(), ask["args"]["archived"].as_bool()) {
+                        ("list_session_index_items", Some(archived)) => says[if archived { "settled" } else { "live" }].clone(),
+                        _ => says["report"].clone(),
+                    };
+                    // An event ahead of the answer, long enough for each frame size.
+                    ws.send(Message::text(json!({ "event": "x".repeat(70_000) }).to_string())).await.unwrap();
+                    ws.send(Message::text(json!({ "id": ask["id"], "ok": ok }).to_string())).await.unwrap();
+                }
+            }
+        });
+        port
+    }
+
+    /// A machine whose address doesn't answer is asked from inside, and held
+    /// or let go by the same rules: a subagent past its turn's end is work, a
+    /// card waiting on the reader isn't, and a quiet one is set back once.
+    #[cfg(target_os = "linux")]
+    async fn unreached_is_tended_through_the_provider(fake: &fakes::Fake, c: &Conn, id: &str) {
+        let says = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+        let port = inside_server(says.clone()).await;
+        let saved: Saved = serde_json::from_value(json!({ "id": "unreached", "name": "unreached" })).unwrap();
+        let token = fake.home(id).join(".dray/serve-token");
+        let was = std::fs::read(&token).ok();
+        std::fs::remove_file(&token).ok();
+        assert!(told_inside(c, id, port).await.unwrap().is_none(), "no answer inside is no answer");
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        std::fs::write(&token, "tok\n").unwrap();
+
+        let pass = async |status: &str, report: Value| {
+            *says.lock().unwrap() = json!({ "live": [{ "sessionId": "a", "status": status }], "settled": [{}, {}], "report": report });
+            let told = told_inside(c, id, port).await.unwrap().expect("it answers inside");
+            assert_eq!((told.live.len(), told.settled), (1, 2));
+            follow(c, &saved, id, &told).await.unwrap();
+            fake.take_ttls(id)
+        };
+        let busy = |busy: Value| json!({ "idle": false, "idleSeconds": 0, "busy": [busy] });
+        let turn = |waiting: bool| busy(json!({ "kind": "turn", "sessionId": "a", "waiting": waiting }));
+        let subagent = busy(json!({ "kind": "task", "sessionId": "a", "taskId": "t", "taskType": "local_agent" }));
+        let quiet = json!({ "idle": true, "idleSeconds": 5, "busy": [] });
+        assert_eq!(pass("in_progress", turn(false)).await, [sandbox::WORK_TTL]);
+        assert_eq!(pass("completed", subagent).await, [sandbox::WORK_TTL], "a subagent runs on past its turn");
+        assert_eq!(pass("in_progress", turn(true)).await, [sandbox::AWAKE_TTL], "a card isn't work");
+        assert_eq!(pass("completed", quiet.clone()).await, [sandbox::AWAKE_TTL]);
+        assert!(pass("completed", quiet.clone()).await.is_empty(), "set back once");
+        assert_eq!(pass("in_progress", turn(false)).await, [sandbox::WORK_TTL]);
+        assert_eq!(pass("completed", quiet).await, [sandbox::AWAKE_TTL], "and once more after more work");
+        assert_eq!(pass("in_progress", Value::Null).await, [sandbox::WORK_TTL], "a server with no report is read off its rows");
+        std::fs::write(token, was.unwrap_or_default()).unwrap();
+    }
+
+    /// A clone on a sandbox (#2413): a public repo, one built twice, one
+    /// GitHub won't show with a login and without, and a login the keyring
+    /// held. GitHub is a folder of repos, and the fake itself for a private one.
+    #[cfg(target_os = "linux")]
+    async fn clones_are_made_and_refused_plainly(fake: &fakes::Fake, c: &Conn, id: &str) {
+        let home = fake.home(id);
+        let hub = home.join("hub");
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let ran = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .current_dir(dir)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+            String::from_utf8_lossy(&ran.stdout).trim().to_string()
+        };
+        let work = hub.join("acme/app.git");
+        for repo in ["acme/app.git", "acme/empty.git"] {
+            std::fs::create_dir_all(hub.join(repo)).unwrap();
+            git(&hub.join(repo), &["init", "-q"]);
+        }
+        std::fs::write(
+            home.join(".gitconfig"),
+            format!(
+                "[url \"{0}/github/acme/private\"]\n\tinsteadOf = https://github.com/acme/private\n[url \"file://{1}/\"]\n\tinsteadOf = https://github.com/\n",
+                fake.url,
+                hub.display()
+            ),
+        )
+        .unwrap();
+        let commit = |text: &str| {
+            std::fs::write(work.join("lock"), text).unwrap();
+            git(&work, &["add", "-A"]);
+            git(&work, &["commit", "-qm", text]);
+        };
+        commit("one");
+        let clone = async |repo: &str, branch: &str| clone_onto(c, id, repo, branch, 60).await.unwrap().map_err(|e| e.why);
+        let app = home.join("dray/app");
+        let lock = || std::fs::read_to_string(app.join("lock")).unwrap();
+
+        // No login: a public repo comes over plain git, a private one says why.
+        clone("acme/app", "").await.unwrap();
+        assert_eq!(lock(), "one");
+        clone("acme/empty", "").await.unwrap();
+        let refused = clone("acme/private", "").await.unwrap_err();
+        assert_eq!(refused, CloneRefusal::Unreadable { signed_in: false });
+        assert_eq!(refused.reason(), SandboxFailure::RepoAccess);
+        assert!(!home.join("dray/private").exists());
+
+        // A second build finds its install's lockfile, and GitHub moved on.
+        std::fs::write(app.join("lock"), "the install's").unwrap();
+        commit("two");
+        clone("acme/app", "").await.unwrap();
+        assert_eq!(lock(), "two");
+        // A branch pushed again over what the base had.
+        git(&work, &["commit", "-q", "--amend", "-m", "again"]);
+        clone("acme/app", "main").await.unwrap();
+        assert_eq!(git(&app, &["log", "-1", "--format=%s"]), "again");
+        git(&work, &["tag", "v1"]);
+        clone("acme/app", "v1").await.unwrap();
+        assert_eq!(clone("acme/app", "nope").await.unwrap_err().on_a_base("acme/app", None), "acme/app has no branch nope.");
+
+        // A clone cut off is no clone: the next one starts over.
+        std::fs::remove_dir_all(&app).unwrap();
+        std::fs::create_dir_all(home.join("dray/.app.part/.git")).unwrap();
+        clone("acme/app", "").await.unwrap();
+        assert_eq!(lock(), "two");
+
+        // A login only a session bus reads, as Agent37's copies had it.
+        std::fs::create_dir_all(home.join(".config/gh")).unwrap();
+        std::fs::write(home.join(".config/gh/hosts.yml"), "github.com:\n    user: octo\n").unwrap();
+        std::fs::write(home.join(".fake-keyring"), "gho_test\n").unwrap();
+        assert_eq!(clone("acme/private", "").await.unwrap_err(), CloneRefusal::Unreadable { signed_in: false });
+        exec(c, id, GH_FILE_SH, json!({}), 60).await.unwrap();
+        assert!(std::fs::read_to_string(home.join(".config/gh/hosts.yml")).unwrap().contains("oauth_token: gho_test"));
+        let refused = clone("acme/private", "").await.unwrap_err();
+        assert_eq!(refused, CloneRefusal::Unreadable { signed_in: true });
+        assert_eq!(
+            refused.on_a_base("acme/private", Some("octo")),
+            "GitHub account octo can't read acme/private. Give it access on GitHub, or sign in to one that has it in Settings › Sandboxes."
+        );
+        for left in ["hub", "dray", ".gitconfig", ".config/gh", ".fake-keyring"] {
+            let left = home.join(left);
+            let _ = if left.is_dir() { std::fs::remove_dir_all(left) } else { std::fs::remove_file(left) };
+        }
+    }
+
+    #[test]
+    fn a_clones_refusal_is_read_off_git_and_gh() {
+        let read = |said: &str| CloneRefusal::read(said, "main");
+        assert_eq!(read("GraphQL: Could not resolve to a Repository with the name 'o/r'. (repository)"), CloneRefusal::Unreadable { signed_in: true });
+        assert_eq!(read("remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found"), CloneRefusal::Unreadable { signed_in: true });
+        assert_eq!(read("HTTP 401: Bad credentials (https://api.github.com/graphql)"), CloneRefusal::DeadLogin);
+        assert_eq!(read("remote: The `o' organization has enabled or enforced SAML SSO."), CloneRefusal::Sso);
+        assert_eq!(read("fatal: write error: No space left on device\nfatal: fetch-pack: invalid index-pack output"), CloneRefusal::DiskFull);
+        let network = "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com";
+        assert_eq!(read(network), CloneRefusal::Other(network.into()), "offline is no missing access");
+        assert!(matches!(read("HTTP 403: API rate limit exceeded for user"), CloneRefusal::Other(_)));
     }
 
     /// The seam against a real account: `DRAY_LIVE_PROVIDER` names it and

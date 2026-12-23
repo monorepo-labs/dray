@@ -33,12 +33,13 @@ use crate::harness::rpc::{spawn_writer, Outbound, Pending};
 /// Nothing here waits on *work*: pi answers `prompt` the moment it accepts one,
 /// and its docs say failures after acceptance arrive through the event stream
 /// rather than as a second response. So an unanswered command means pi has
-/// stopped listening.
+/// stopped listening, unless an extension is asking the reader something first
+/// ([`PiClient::request_while`]).
 ///
 /// A dead child needs none of this — the pipe closes and every waiter wakes.
 /// This covers the child that stays alive and goes quiet, where a send would
 /// otherwise hang with nothing on screen saying why.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The first command's own bound, wider than the rest.
 ///
@@ -182,6 +183,14 @@ impl PiClient {
         Self::over(tx, Dialect::Pi)
     }
 
+    /// A client whose child takes every line and says nothing back, for tests.
+    #[cfg(test)]
+    pub fn silent() -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        Self::over(tx, Dialect::Pi)
+    }
+
     /// Opens the window in which extension dialogs are refused on sight.
     ///
     /// Stop drains the dialogs already registered, and that drain is a snapshot:
@@ -225,6 +234,19 @@ impl PiClient {
         extra: Value,
         timeout: Duration,
     ) -> Result<Value> {
+        self.request_while(command, extra, timeout, || false).await
+    }
+
+    /// [`Self::request_within`], its bound started over while `held` answers
+    /// true. For `prompt`, which pi accepts only once its extensions have run,
+    /// and one of them may be waiting on the reader.
+    pub async fn request_while(
+        &self,
+        command: &str,
+        extra: Value,
+        timeout: Duration,
+        held: impl Fn() -> bool,
+    ) -> Result<Value> {
         let id = format!("d{}", self.next_id.fetch_add(1, Relaxed));
 
         let mut line = json!({"id": id, "type": command});
@@ -249,7 +271,7 @@ impl PiClient {
         // pi names exactly what was wrong — `Model not found: nope/nope` —
         // which is why `models.rs` leaves pi's ids unvalidated and lets the
         // failure report them.
-        self.pending.wait(&id, rx, timeout, command, self.dialect.label()).await
+        self.pending.wait_while(&id, rx, timeout, command, self.dialect.label(), held).await
     }
 
     /// Writes a line built by the caller.
@@ -346,18 +368,7 @@ mod tests {
     /// fail, so a client built without one exercises the write-failure path on
     /// every test rather than the demux these are about.
     fn detached() -> PiClient {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Outbound>();
-        tokio::spawn(async move { while rx.recv().await.is_some() {} });
-
-        PiClient {
-            tx,
-            next_id: Arc::new(AtomicU64::new(1)),
-            closed: Arc::new(std::sync::Mutex::new(false)),
-            stopping: Arc::new(AtomicBool::new(false)),
-            pending: Pending::new(),
-            context_window: Arc::new(AtomicU64::new(0)),
-            dialect: Dialect::Pi,
-        }
+        PiClient::silent()
     }
 
     /// A real child, ended by EOF rather than by force.
@@ -518,6 +529,30 @@ mod tests {
             .expect_err("nothing answered it");
 
         assert!(err.to_string().contains("get_state"));
+        assert!(client.pending.is_empty());
+    }
+
+    /// An extension's question holds `prompt` for as long as the reader takes,
+    /// measured on 1.8.0: the answer came the moment the dialog was settled.
+    #[tokio::test]
+    async fn a_prompt_outlasts_its_bound_while_the_reader_is_asked() {
+        let client = detached();
+        let asking = Arc::new(AtomicBool::new(true));
+
+        let prompt = tokio::spawn({
+            let (client, asking) = (client.clone(), asking.clone());
+            let bound = Duration::from_millis(20);
+            async move { client.request_while("prompt", Value::Null, bound, || asking.load(Relaxed)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        client.accept(r#"{"id":"d1","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}"#).await;
+        assert_eq!(prompt.await.unwrap().unwrap()["disposition"], "handled");
+
+        asking.store(false, Relaxed);
+        client
+            .request_while("prompt", Value::Null, Duration::from_millis(20), || asking.load(Relaxed))
+            .await
+            .expect_err("a pi asking nothing has stopped listening");
         assert!(client.pending.is_empty());
     }
 

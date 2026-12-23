@@ -88,6 +88,19 @@ binary with `win.rs` where Linux has `x11.rs` (see [Windows](#windows)).
   restated in `newtask.rs` (default model per agent, usable model and effort,
   stances each agent honours). The picks persist in prefs as the Mac's do; a
   project pick is stamped on the server as Dray's own.
+- **The bar steps by keyboard**, the Mac's ⌘⇧ chords as Ctrl+Shift: A agent,
+  E effort, T worktree, P project, and Shift+Tab the model.
+- **Ctrl+S saves the draft as a Dray draft** (`save_draft`), with the bar's
+  picks or the picked session's own. The server keeps the only copy, so
+  the island clears only once the server has answered.
+- **Rows drag to reorder**, text, files and tiles alike; a drag that starts on
+  a row's words selects them instead.
+- **The last turns sit above the draft** (`transcript.rs`, `history.rs`), the
+  Mac's own cut of them. The log is read once per opening and events of the
+  picked session alone are kept after that, cut down on the server's thread.
+  Each row is measured once and only rows in view are built, so a long
+  transcript costs no more to draw than a short one. Pictures load as they
+  come into view.
 - **The text box wraps**, growing to 6 lines and scrolling to the caret past
   that, as the Mac's field does. GPUI's wrapped layout does the shaping.
 - **Dictation is Dray's own**, through the server to the app (`host_call`),
@@ -178,7 +191,7 @@ binary with `win.rs` where Linux has `x11.rs` (see [Windows](#windows)).
   GNOME's `enable-animations` off stands in for Reduce Motion.
 - **Prefs are `island.json` under the XDG config dir**, the stand-in for the
   Mac's `defaults` domain: the app writes `key`, and Settings → Island the
-  placement and layout, which the island's menu writes too; each write keeps
+  placement, layout and Messages, which the island's menu writes too; each write keeps
   the other fields. Settings speaks the Mac's names (`island.placement` =
   `notch`), mapped in `island.rs`, and a write tells a running island to read
   them again and show them.
@@ -269,14 +282,12 @@ The ones the Mac doesn't share are tracked in #868.
   draws as the Mac does without the Screen Recording grant.
 - **The microphone opens 1–2s after the press**, in the app's recorder, so
   words said at once are lost; the clock stays at 0:00 until it is open.
-- **Not yet from the Mac's draft**: Ctrl+S saving it as a Dray draft,
-  dragging rows to reorder, the last turns of the transcript above it, and
-  the bar's step-through chords (⌘⇧A and the rest).
+- **No pinch to hide the messages.** The Mac's title hint names it, so that
+  is left out too; the island's menu and Settings → Island → Messages do it.
 - **A shot sees one screen.** The overlay covers GPUI's primary display, and
   the still is the whole root window.
-- **Settings → Island shows the switch, key, Hold to talk, position and
-  layout.** The tap pick, the screenshot key and the transcript switch are the
-  Mac's alone.
+- **Settings → Island shows the switch, key, Hold to talk, position, layout
+  and Messages.** The tap pick and the screenshot key are the Mac's alone.
 - **Another machine's waiting task has no Merge.** Its repo is
   `dray://<machine>/<path>`, which this computer's server cannot merge in, and
   the island reaches no other server; the card opens the task in Dray.

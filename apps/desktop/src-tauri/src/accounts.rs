@@ -1280,7 +1280,7 @@ fn is_dray_key_helper(helper: &str) -> bool {
 }
 
 /// Claude's user settings file, where `CLAUDE_CONFIG_DIR` says or `~/.claude`.
-fn claude_settings_path() -> Option<PathBuf> {
+pub(crate) fn claude_settings_path() -> Option<PathBuf> {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)

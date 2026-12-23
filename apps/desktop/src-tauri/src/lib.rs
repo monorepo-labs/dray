@@ -72,6 +72,7 @@ pub mod files;
 pub mod git;
 pub mod idle;
 pub mod github;
+pub mod install_error;
 pub mod tool_install;
 pub mod gitlab;
 #[path = "harness/harness.rs"]
@@ -130,6 +131,8 @@ pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod machines;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod wire;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud_machine;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -1339,7 +1342,6 @@ async fn mark_session_read(
 }
 
 #[cfg(feature = "desktop")]
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Before the builder, so a panic while the app is still coming up — the
     // window nobody could report from — is covered like any other.

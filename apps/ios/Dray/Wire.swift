@@ -899,7 +899,7 @@ struct IssueCardRow: Decodable, Hashable, Identifiable {
     }
 }
 
-/// One file a bot's turn changed under its instructions, skills or memory.
+/// One lesson a bot's turn changed: a file of its instructions or memory, or a skill's whole folder.
 struct Lesson: Decodable, Hashable {
     let path: String
     /// `instructions`, `skill` or `memory`.
@@ -909,7 +909,8 @@ struct Lesson: Decodable, Hashable {
     let summary: String
 }
 
-/// One file of a "Learned" row, before and after, as `bot_learned_diff` answers it.
+/// What a "Learned" row changed, before and after, as `bot_learned_diff` answers it: one file, or a
+/// skill's changed files joined.
 struct LearnedDiff: Decodable {
     let path: String
     let before: String

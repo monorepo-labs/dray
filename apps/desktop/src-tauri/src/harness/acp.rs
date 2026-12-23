@@ -8,6 +8,7 @@ use crate::events::{
 };
 use crate::harness::claude_code::permissions::{PendingPermissions, PendingRequest, Reply, ResolvedOption};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
+use anyhow::{bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, Lines};
@@ -286,6 +287,34 @@ fn build_options(prefix: &str, choices: &[PermissionChoice]) -> Vec<ResolvedOpti
     options
 }
 
+/// How long an agent may keep refusing a message for a turn it is still in.
+const STEER_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Hands `prompt` to the running turn through `_session/steering`, which the
+/// agent reads at the turn's next step. `false` where the turn is over, which
+/// leaves the prompt to open the next.
+///
+/// `running` says whether our own `session/prompt` is still unanswered. An agent
+/// answers "promptRequired" to one it has yet to begin as well as to one that
+/// ended (about 50ms on OpenCode 2.6.7), and a second prompt sent then is
+/// refused and lost, so it is asked again until one of the two is true (#2399).
+pub async fn steer(client: &RpcClient, session_id: &str, prompt: Vec<Value>, running: impl Fn() -> bool) -> Result<bool> {
+    let began = std::time::Instant::now();
+    loop {
+        let answer = client.request("_session/steering", json!({"sessionId": session_id, "prompt": prompt})).await?;
+        match answer.get("outcome").and_then(Value::as_str) {
+            Some("injected") => return Ok(true),
+            Some("failed") => {
+                let reason = answer.get("reason").and_then(Value::as_str).unwrap_or("no reason given");
+                bail!("the agent couldn't take this message into its turn: {reason}")
+            }
+            _ if !running() => return Ok(false),
+            _ if began.elapsed() > STEER_WITHIN => bail!("the agent wouldn't take this message into its turn"),
+            _ => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    }
+}
+
 /// Routes the handshake's answers until a read loop learns its session, which
 /// a warm spare's waits on for as long as it is parked. `None` where the
 /// sender was dropped, a spare discarded unused.
@@ -398,5 +427,28 @@ mod tests {
         let (_client, _out, _agent, bind, reader) = parked();
         drop(bind);
         assert_eq!(reader.await.unwrap(), None);
+    }
+
+    /// A message sent before the agent has begun its turn is asked again, never
+    /// left to open a second one; a turn that ended says so at once.
+    #[tokio::test]
+    async fn a_steer_ahead_of_its_turn_waits_for_it() {
+        for (outcomes, running, joins) in
+            [(&["promptRequired", "promptRequired", "injected"][..], true, true), (&["promptRequired"][..], false, false)]
+        {
+            let (tx, mut out) = tokio::sync::mpsc::unbounded_channel();
+            let client = RpcClient::over(tx);
+            let steering = tokio::spawn({
+                let client = client.clone();
+                async move { steer(&client, "s", vec![json!({"type": "text", "text": "P2"})], || running).await }
+            });
+            for outcome in outcomes {
+                let asked: Value = serde_json::from_str(&sent(&mut out).await).unwrap();
+                assert_eq!((&asked["method"], &asked["params"]["prompt"][0]["text"]), (&json!("_session/steering"), &json!("P2")));
+                client.accept(&json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"outcome": outcome}}).to_string()).await;
+            }
+            assert_eq!(steering.await.unwrap().unwrap(), joins);
+            assert!(out.try_recv().is_err(), "asked again after its answer");
+        }
     }
 }

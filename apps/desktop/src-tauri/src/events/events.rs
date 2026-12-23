@@ -591,7 +591,7 @@ pub enum AgentEventPayload {
         commit: String,
         files: Vec<LearnedFile>,
     },
-    /// The reader undid one file of a [`Learned`](Self::Learned) commit.
+    /// The reader undid one lesson of a [`Learned`](Self::Learned) commit.
     LearnedUndone {
         commit: String,
         path: String,
@@ -1015,14 +1015,17 @@ pub struct IssueCardRow {
     pub author: Option<crate::issues::IssuePerson>,
 }
 
-/// One file a bot's turn changed under its instructions, skills or memory.
+/// One lesson a bot's turn changed: its instructions, a memory, or a skill with
+/// everything in its folder.
+///
 /// `kind` and `change` are plain strings, never enums, so a kind a later build
 /// adds cannot fail an older reader's whole line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct LearnedFile {
-    /// Relative to the bot's folder.
+    /// Relative to the bot's folder: a file, or a skill's folder. A skill logged
+    /// before #2416 names one of its files instead.
     pub path: String,
     /// `instructions`, `skill` or `memory`.
     pub kind: String,

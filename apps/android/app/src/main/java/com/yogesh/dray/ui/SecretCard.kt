@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -90,9 +91,13 @@ import com.yogesh.dray.model.Item
 import com.yogesh.dray.model.SECRET_SEARCH_AFTER
 import com.yogesh.dray.model.SecretField
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.VaultNeed
 import com.yogesh.dray.model.matchSecrets
+import com.yogesh.dray.model.passphraseProblem
 import com.yogesh.dray.model.secretCardReady
 import com.yogesh.dray.model.secretReply
+import com.yogesh.dray.model.vaultNeed
+import com.yogesh.dray.model.wrongPassphrase
 import com.yogesh.dray.store.Store
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.SecretAnswer
@@ -115,7 +120,7 @@ internal val CONTROL = 40.dp
 /** The title's key sits in a small tile of its own, as Yogesh asked. */
 internal val KEY_TILE = 28.dp
 internal val controlShape = RoundedCornerShape(Dray.Radius.md)
-private val fieldFill = Color.White.copy(alpha = 0.08f)
+internal val fieldFill = Color.White.copy(alpha = 0.08f)
 /** A grouped card's rows sit on this, 4dp in from the card's 18dp corners. */
 internal val TILE_RADIUS = 14.dp
 internal val secretTileFill = Color.White.copy(alpha = 0.04f)
@@ -146,14 +151,23 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
     var sending by remember { mutableStateOf<Answer?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
+    // The vault's passphrase, or a first one and its repeat. Plain `remember`, as the value is.
+    var passphrase by remember { mutableStateOf("") }
+    var repeat by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
     val busy = sending != null
     // Using it without asking keeps a pasted one, so Save reads as on while that is.
     val keeps = keep || auto
     val title = request.label ?: request.name
+    val need = vaultNeed(store.vaults[key.server], request.task, SecretField(pasting, pick, keep = keep, auto = auto))
+    val passReady = passphraseReady(need, passphrase, repeat)
+    // The saved one sits behind a locked vault: its passphrase stands in for Use saved.
+    val locked = !pasting && need == VaultNeed.Unlock
 
     fun send(answer: Answer) {
         val pasted = value.trim()
         if (busy || (answer == Answer.Paste && pasted.isEmpty())) return
+        if (answer != Answer.Decline && !passReady) return
         sending = answer
         error = null
         scope.launch {
@@ -165,16 +179,28 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                     useSaved = answer == Answer.Saved,
                     always = answer != Answer.Decline && auto,
                     from = if (answer == Answer.Saved) pick else null,
+                    passphrase = passphrase.takeIf { answer != Answer.Decline && need != VaultNeed.None },
                 )
                 value = ""
+                passphrase = ""
+                repeat = ""
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             } catch (e: Exception) {
-                error = e.message ?: "Couldn't answer"
+                if (answer != Answer.Decline && need == VaultNeed.Unlock && wrongPassphrase(e.message)) wrong = true
+                else error = e.message ?: "Couldn't answer"
                 sending = null
             }
         }
     }
 
+    val share = @Composable {
+        // Full strength while disabled, as Yogesh tuned it: the card's answer is always this.
+        FilledButton(
+            if (sending == Answer.Paste) "Sharing…" else "Share",
+            enabled = !busy && value.isNotBlank() && passReady,
+            icon = { Icon(Icons.Filled.VerifiedUser, null, Modifier.size(18.dp), tint = Dray.onPrimary) },
+        ) { send(Answer.Paste) }
+    }
     val decline = @Composable {
         // A 36dp target riding the title's 20dp line, so it moves nothing around it.
         Box(
@@ -224,7 +250,10 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                                 contentAlignment = Alignment.Center,
                             ) { Icon(Icons.Filled.Key, null, Modifier.size(16.dp), tint = Dray.text) }
                             // Its first line centred on the tile; a long title wraps under it.
-                            Text(title, Modifier.padding(top = (KEY_TILE - 20.dp) / 2), style = Dray.Font.subhead.copy(fontWeight = FontWeight.SemiBold))
+                            Text(title, Modifier.weight(1f, fill = false).padding(top = (KEY_TILE - 20.dp) / 2), style = Dray.Font.subhead.copy(fontWeight = FontWeight.SemiBold))
+                            if (locked) Box(Modifier.pullStart(4.dp).height(KEY_TILE), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Lock, "Vault locked", Modifier.size(16.dp), tint = Dray.secondary)
+                            }
                         }
                         if (asker == null) Box(Modifier.height(KEY_TILE), contentAlignment = Alignment.Center) { decline() }
                     }
@@ -275,23 +304,28 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                                 keyboardActions = KeyboardActions(onSend = { send(Answer.Paste) }),
                             )
                         }
-                        // Full strength while disabled, as Yogesh tuned it: the card's answer is always this.
-                        FilledButton(
-                            if (sending == Answer.Paste) "Sharing…" else "Share",
-                            enabled = !busy && value.isNotBlank(),
-                            icon = { Icon(Icons.Filled.VerifiedUser, null, Modifier.size(18.dp), tint = Dray.onPrimary) },
-                        ) { send(Answer.Paste) }
+                        // A passphrase goes out with it, so Share follows that field instead.
+                        if (need == VaultNeed.None) share()
                     }
                 } else {
+                    if (locked) PassphraseField(
+                        passphrase, { passphrase = it; wrong = false; error = null }, "Passphrase", Modifier.fillMaxWidth(),
+                        label = "Vault passphrase", wrong = wrong, enabled = !busy, done = { send(Answer.Saved) },
+                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (locked) FilledButton(
+                            if (sending == Answer.Saved) "Unlocking…" else "Unlock and share",
+                            enabled = !busy && passReady,
+                            icon = { Icon(Icons.Filled.LockOpen, null, Modifier.size(18.dp), tint = Dray.onPrimary) },
+                        ) { send(Answer.Saved) }
+                        else Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             val split = saved.size > 1
                             FilledButton(
                                 buildAnnotatedString {
                                     append("Use saved ")
                                     withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(pick) }
                                 },
-                                enabled = !busy,
+                                enabled = !busy && passReady,
                                 shape = if (split) RoundedCornerShape(topStart = Dray.Radius.md, bottomStart = Dray.Radius.md) else controlShape,
                                 modifier = Modifier.widthIn(max = 240.dp),
                                 icon = { Icon(Icons.Filled.Key, null, Modifier.size(16.dp), tint = Dray.onPrimary) },
@@ -315,6 +349,21 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                 Column {
                     if (pasting) SwitchLine("Save to Vault", keeps, enabled = !busy && !auto) { keep = it }
                     SwitchLine("Let agents use it without asking you", auto, enabled = !busy) { auto = it }
+                }
+
+                when {
+                    need == VaultNeed.New -> NewPassphrase(
+                        passphrase, repeat, !busy, { p, r -> passphrase = p; repeat = r; error = null },
+                        done = { send(if (pasting) Answer.Paste else Answer.Saved) },
+                        after = if (pasting) ({ share() }) else null,
+                    )
+                    need == VaultNeed.Unlock && pasting -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PassphraseField(
+                            passphrase, { passphrase = it; wrong = false; error = null }, "Vault passphrase", Modifier.weight(1f),
+                            wrong = wrong, enabled = !busy, done = { send(Answer.Paste) },
+                        )
+                        share()
+                    }
                 }
 
                 error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
@@ -345,11 +394,16 @@ fun SecretGroupCard(key: SessionKey, asks: List<SecretRequest>, asker: SecretPar
     var sending by remember { mutableStateOf<Answer?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf<SecretRequest?>(null) }
+    var passphrase by remember { mutableStateOf("") }
+    var repeat by remember { mutableStateOf("") }
+    var wrong by remember { mutableStateOf(false) }
     val busy = sending != null
     val first = asks.first()
     val all = asks.map(::fieldOf)
     val pasted = all.filter { !it.declined && it.pasting }
     val kept = pasted.count { it.keep || it.auto }
+    val need = vaultNeed(asks.map { vaultNeed(store.vaults[key.server], it.task, fieldOf(it)) })
+    val passReady = passphraseReady(need, passphrase, repeat)
 
     fun send(declineAll: Boolean) {
         if (busy) return
@@ -359,18 +413,21 @@ fun SecretGroupCard(key: SessionKey, asks: List<SecretRequest>, asker: SecretPar
                 focus[it.requestId]?.requestFocus()
                 return
             }
-            if (!secretCardReady(all)) return
+            if (!secretCardReady(all) || !passReady) return
         }
         sending = if (declineAll) Answer.Decline else Answer.Paste
         error = null
         val answers = asks.map { secretReply(it.requestId, fieldOf(it), declineAll) }
         scope.launch {
             try {
-                store.answerSecrets(key, answers)
+                store.answerSecrets(key, answers, passphrase.takeIf { !declineAll && need != VaultNeed.None })
                 fields.clear()
+                passphrase = ""
+                repeat = ""
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             } catch (e: Exception) {
-                error = e.message ?: "Couldn't answer"
+                if (!declineAll && need == VaultNeed.Unlock && wrongPassphrase(e.message)) wrong = true
+                else error = e.message ?: "Couldn't answer"
                 sending = null
             }
         }
@@ -427,11 +484,20 @@ fun SecretGroupCard(key: SessionKey, asks: List<SecretRequest>, asker: SecretPar
                 }
             }
 
+            when (need) {
+                VaultNeed.New -> NewPassphrase(passphrase, repeat, !busy, { p, r -> passphrase = p; repeat = r; error = null }, done = { send(false) })
+                VaultNeed.Unlock -> PassphraseField(
+                    passphrase, { passphrase = it; wrong = false; error = null }, "Vault passphrase", Modifier.fillMaxWidth(),
+                    wrong = wrong, enabled = !busy, done = { send(false) },
+                )
+                VaultNeed.None -> {}
+            }
+
             // Full width on a phone, where the rows above fill the card; a tablet's wider card keeps it at its size.
             val phone = LocalConfiguration.current.smallestScreenWidthDp < 600
             FilledButton(
                 if (sending == Answer.Paste) "Sharing…" else "Share",
-                enabled = !busy && secretCardReady(all),
+                enabled = !busy && secretCardReady(all) && passReady,
                 modifier = if (phone) Modifier.fillMaxWidth() else Modifier,
                 icon = { Icon(Icons.Filled.VerifiedUser, null, Modifier.size(18.dp), tint = Dray.onPrimary) },
             ) { send(false) }
@@ -447,6 +513,13 @@ fun SecretGroupCard(key: SessionKey, asks: List<SecretRequest>, asker: SecretPar
     picking?.let { ask ->
         SecretPicker(ask.savedNames, fieldOf(ask).pick, ask.name, store.name(key.server), { p -> setField(ask) { it.copy(pick = p) } }) { picking = null }
     }
+}
+
+/** Whether an answer's vault passphrase is there to go with it, where it needs one. */
+private fun passphraseReady(need: VaultNeed, passphrase: String, repeat: String): Boolean = when (need) {
+    VaultNeed.None -> true
+    VaultNeed.New -> passphraseProblem(passphrase, repeat) == null
+    VaultNeed.Unlock -> passphrase.isNotEmpty()
 }
 
 /** A grouped card's row: the name and its ×, then the field with its two toggles. Declined, the struck name and Undo. */

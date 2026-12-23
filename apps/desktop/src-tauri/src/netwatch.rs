@@ -63,13 +63,7 @@ pub fn changes() -> mpsc::Receiver<Change> {
                         continue;
                     }
                     // Quiet for a whole SETTLE, so a burst is one reconnect.
-                    loop {
-                        tokio::time::sleep(SETTLE).await;
-                        if !bumps.has_changed().unwrap_or(false) {
-                            break;
-                        }
-                        bumps.borrow_and_update();
-                    }
+                    while let Ok(Ok(())) = tokio::time::timeout(SETTLE, bumps.changed()).await {}
                     Change::Network
                 }
                 _ = tick.tick() => {

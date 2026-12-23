@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tokio::sync::watch;
+use futures_util::FutureExt;
+use tokio::sync::{watch, Notify};
 
 use crate::sink::Sink;
 
@@ -27,6 +28,9 @@ const TRUSTED: Duration = Duration::from_secs(30);
 
 static OFFLINE: AtomicBool = AtomicBool::new(false);
 static CHECKING: AtomicBool = AtomicBool::new(false);
+/// The OS's news landing while a probe runs, which looks once more for it:
+/// that probe may have asked over the network just left.
+static NEWS: Notify = Notify::const_new();
 static LAST_UP: Mutex<Option<Instant>> = Mutex::new(None);
 static SINK: OnceLock<Sink> = OnceLock::new();
 /// Bumped when the network comes back, which every reconnect loop's backoff
@@ -74,10 +78,17 @@ fn check(fresh: bool) {
         return;
     }
     let trusted = LAST_UP.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < TRUSTED);
-    if (!fresh && trusted && !offline()) || CHECKING.swap(true, Ordering::AcqRel) {
+    if !fresh && trusted && !offline() {
+        return;
+    }
+    if CHECKING.swap(true, Ordering::AcqRel) {
+        if fresh {
+            NEWS.notify_one();
+        }
         return;
     }
     tokio::spawn(async move {
+        let mut fresh = fresh;
         loop {
             let up = probe().await;
             if up {
@@ -93,9 +104,16 @@ fn check(fresh: bool) {
                 came_back();
             }
             if up {
-                break;
+                fresh = NEWS.notified().now_or_never().is_some();
+                if !fresh {
+                    break;
+                }
+                continue;
             }
-            tokio::time::sleep(RECHECK).await;
+            tokio::select! {
+                _ = tokio::time::sleep(RECHECK) => {}
+                _ = NEWS.notified() => {}
+            }
         }
         CHECKING.store(false, Ordering::Release);
     });

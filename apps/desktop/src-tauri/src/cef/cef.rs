@@ -1205,6 +1205,11 @@ fn is_ghost(id: i32) -> bool {
     TABS.lock().unwrap().iter().any(|t| t.id == id && t.discarded && t.browser.is_none())
 }
 
+/// What `automation` asks before an `open`, which wakes a tab itself.
+fn asleep(id: i32) -> bool {
+    is_ghost(id)
+}
+
 /// Makes a discarded tab's browser again on the URL it was left at, under
 /// the same id. Its history and page state are gone, as in Chrome. Main
 /// thread; a no-op on any other tab.
@@ -2630,6 +2635,12 @@ fn load(session_id: String, url: String, tab: Option<i32>) -> Result<(), String>
                 t.held_error = None;
                 t.committed = false;
             });
+            let _ = tx.send(Ok(()));
+            return;
+        }
+        if let Some(id) = tab.filter(|&id| is_ghost(id)) {
+            update_tab(id, |t| t.url = url);
+            wake(id);
             let _ = tx.send(Ok(()));
             return;
         }
