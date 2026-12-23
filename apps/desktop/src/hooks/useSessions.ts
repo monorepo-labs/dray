@@ -3582,11 +3582,11 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
   // A cloud task whose machine is stopped opens from the copy kept here, and
   // catches up once a send brings the machine back.
   const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
+  const title = heardTitles.get(sessionId);
   const server = item ? serverOfPath(item.cwd) : serverOfSession(sessionId);
   const kept = isCloud(server) && !serverConnected(server) ? keptCloudTranscript(server, sessionId) : null;
   const abort = new AbortController();
   const entry: TailRead = { read: Promise.resolve(false), abort, hovers: hover ? 1 : 0, kept: !hover, started: Date.now() };
-  const title = heardTitles.get(sessionId);
   entry.read = Promise.resolve(kept)
     .then(
       (copy) =>
