@@ -13,7 +13,7 @@
   "blurb": "Both are free and open source. Dray adds bots.",
   "differences": [],
   "strengths": [
-    { "title": "You use GitLab, Bitbucket or Jira.", "line": "Pull requests on GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo and more, and issues from Linear and Jira Cloud." }
+    { "title": "You use Bitbucket or Azure DevOps.", "line": "Pull requests on Bitbucket, Azure DevOps, Gitea, Forgejo and more. Dray covers GitHub and GitLab." }
   ],
   "pricing": {
     "title": "Both are free.",
