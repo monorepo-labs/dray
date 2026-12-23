@@ -1,5 +1,10 @@
 package com.yogesh.dray.model
 
+import com.yogesh.dray.wire.arr
+import com.yogesh.dray.wire.decodeList
+import com.yogesh.dray.wire.get
+import com.yogesh.dray.wire.parseDate
+import com.yogesh.dray.wire.str
 import com.yogesh.dray.wire.wireJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -43,12 +48,43 @@ data class Issue(
     val labels: List<TrackerLabel> = emptyList(),
     val team: String? = null,
     val project: String? = null,
+    val createdAt: String = "",
     val updatedAt: String = "",
     val pullRequests: List<Int> = emptyList(),
     val issueType: TrackerLabel? = null,
 ) {
     /** `#12` where every row is one repository's, a plugin's key without its tracker; Linear's is already short. */
     val short: String get() = shortIdentifier(identifier)
+}
+
+/** `list_issues_page`: [next] is the tracker's own cursor to what follows, [missing] why part of the list isn't here. */
+data class IssuePage(val issues: List<Issue>, val next: String? = null, val missing: List<String> = emptyList()) {
+    /** This with the page after it joined on. */
+    fun plus(more: IssuePage, tracker: String, settled: Boolean) =
+        IssuePage(joinPages(issues, more.issues, tracker, settled), more.next, (missing + more.missing).distinct())
+
+    companion object {
+        /** The most every tracker takes. */
+        const val SIZE = 100
+
+        /** An older server answers the rows alone. */
+        fun decode(e: JsonElement): IssuePage =
+            IssuePage(decodeList<Issue>(if (e is JsonObject) e["issues"] else e).distinctBy { it.identifier }, e["next"].str, e["missing"].arr.mapNotNull { it.str })
+    }
+}
+
+/**
+ * [more] on the end of [held], one row per issue. Linear orders each page by priority and one
+ * GitLab page can span hosts, so both are put back in order over the whole list. `issuePages.ts`.
+ */
+fun joinPages(held: List<Issue>, more: List<Issue>, tracker: String, settled: Boolean): List<Issue> {
+    // An issue filed between two reads moves the rest down a row.
+    val rows = (held + more).distinctBy { it.identifier }
+    return when {
+        tracker == "linear" && !settled -> rows.sortedBy { priorities.indexOf(it.priority).let { i -> if (i < 0) priorities.size else i } }
+        tracker == "gitlab" -> rows.sortedByDescending { parseDate(it.createdAt) ?: 0 }
+        else -> rows
+    }
 }
 
 /** A plugin's address, `jira:WEB-12`: `addressTracker` in `trackerPlugins.ts`. */

@@ -10,6 +10,7 @@ import com.yogesh.dray.model.Issue
 import com.yogesh.dray.model.IssueDetail
 import com.yogesh.dray.model.IssueDraft
 import com.yogesh.dray.model.IssueFilters
+import com.yogesh.dray.model.IssuePage
 import com.yogesh.dray.model.IssueUnavailable
 import com.yogesh.dray.model.PluginListing
 import com.yogesh.dray.model.carryGithub
@@ -60,6 +61,12 @@ private data class IssuesCache(
     val filters: Map<String, IssueFilters> = emptyMap(),
     val home: String? = null,
 )
+
+/** Where a list goes on from, null at its end; [loading] and [failed] are the last ask for more. */
+data class IssueTail(val next: String? = null, val missing: List<String> = emptyList(), val loading: Boolean = false, val failed: IssueUnavailable? = null)
+
+/** A comment being written on an issue, and why posting it was refused. */
+data class IssueReply(val text: String = "", val posting: Boolean = false, val refusal: Exception? = null)
 
 /** The Issues page's picks that outlive it, as iOS keeps them in its app storage. */
 class IssuePicks(private val prefs: SharedPreferences) {
@@ -137,6 +144,9 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
     val picks = IssuePicks(prefs)
     val lists = mutableStateMapOf<String, List<Issue>>()
     val settled = mutableStateMapOf<String, List<Issue>>()
+    /** What follows each of [lists] and [settled], and how reading on went. */
+    val tails = mutableStateMapOf<String, IssueTail>()
+    val settledTails = mutableStateMapOf<String, IssueTail>()
     val errors = mutableStateMapOf<String, IssueUnavailable>()
     val integrations = mutableStateMapOf<String, Integrations>()
     val integrationsFailed = mutableStateMapOf<String, Boolean>()
@@ -167,7 +177,7 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
 
     private fun save() {
         val kept = order.filter { it.substringAfterLast('\u0001').isEmpty() }.takeLast(KEEP)
-        val snapshot = IssuesCache(kept.mapNotNull { k -> lists[k]?.let { k to it } }.toMap(), integrations.toMap(), filters.toMap(), home)
+        val snapshot = IssuesCache(kept.mapNotNull { k -> lists[k]?.let { k to it.take(IssuePage.SIZE) } }.toMap(), integrations.toMap(), filters.toMap(), home)
         store.scope.launch(Dispatchers.IO) { cache.writePage("issues", wireJson.encodeToString(IssuesCache.serializer(), snapshot)) }
     }
 
@@ -263,7 +273,7 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
         }
         refused.remove(server to id)
         // Its issues go with it, off the disk too.
-        for (kept in listOf(lists, settled)) kept.keys.removeAll { it.startsWith("$server\u0001$id\u0001") }
+        for (kept in listOf(lists, settled, tails, settledTails)) kept.keys.removeAll { it.startsWith("$server\u0001$id\u0001") }
         filters.keys.removeAll { it.startsWith("$server\u0001$id\u0001") }
         save()
     }
@@ -361,20 +371,56 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
         save()
     }
 
+    /** One page of [q] from [after], or the first. A server from before pages answers its first hundred and no more. */
+    private suspend fun page(q: IssueQuery, settled: Boolean, after: String?): IssuePage = try {
+        IssuePage.decode(store.call(q.server, "list_issues_page", jsonOf("query" to q.json(settled), "after" to after, "limit" to IssuePage.SIZE)))
+    } catch (e: DrayError) {
+        if (after != null || e.message?.startsWith("unknown command") != true) throw e
+        IssuePage.decode(store.call(q.server, "list_issues", jsonOf("query" to q.json(settled), "limit" to IssuePage.SIZE)))
+    }
+
+    /** [q] from its start, as deep as the reader had loaded it. */
+    private suspend fun pages(q: IssueQuery, settled: Boolean, depth: Int): IssuePage {
+        var read = page(q, settled, null)
+        while (read.next != null && read.issues.size < depth) read = read.plus(page(q, settled, read.next), q.tracker, settled)
+        return read
+    }
+
+    /** Reads from the top under way, by list, where a page asked for beside one would not follow it. */
+    private val reading = mutableMapOf<Pair<String, Boolean>, Int>()
+    /** Moved by each of those, so a page asked for before one is dropped. */
+    private val turns = mutableMapOf<Pair<String, Boolean>, Int>()
+
+    private suspend fun <T> fromTop(q: IssueQuery, settled: Boolean, read: suspend () -> T): T {
+        val at = q.key to settled
+        val tails = if (settled) settledTails else tails
+        reading[at] = (reading[at] ?: 0) + 1
+        turns[at] = (turns[at] ?: 0) + 1
+        tails[q.key]?.let { tails[q.key] = it.copy(loading = false, failed = null) }
+        try {
+            return read()
+        } finally {
+            reading[at] = (reading[at] ?: 1) - 1
+        }
+    }
+
     /** A failed read keeps what was on screen; the line above it says it is stale. */
     suspend fun list(q: IssueQuery, force: Boolean, withSettled: Boolean) {
-        if (!force && System.currentTimeMillis() - (readAt[q.key] ?: 0) < 60_000) return
+        if (!force && System.currentTimeMillis() - (readAt[q.key] ?: 0) < 60_000) {
+            if (withSettled && q.key !in settled) listSettled(q)
+            return
+        }
         loading++
         try {
-            val read = decodeList<Issue>(store.call(q.server, "list_issues", jsonOf("query" to q.json(q.flat && q.closed), "limit" to 100)))
-            lists[q.key] = read
+            val read = fromTop(q, false) { pages(q, q.flat && q.closed, lists[q.key]?.size ?: 0) }
+            lists[q.key] = read.issues
+            tails[q.key] = IssueTail(read.next, read.missing)
             errors.remove(q.key)
             refused.remove(q.server to q.tracker)
             readAt[q.key] = System.currentTimeMillis()
             order.remove(q.key)
             order.addLast(q.key)
-            settled.remove(q.key)
-            if (withSettled) listSettled(q)
+            if (withSettled) listSettled(q) else settled.remove(q.key)
             save()
         } catch (e: CancellationException) {
             throw e
@@ -389,11 +435,49 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
         }
     }
 
-    /** Done and Cancelled, on every tracker but GitHub and GitLab, read only once their fold is opened. */
-    suspend fun listSettled(q: IssueQuery) {
-        settled[q.key] = runCatching {
-            decodeList<Issue>(store.call(q.server, "list_issues", jsonOf("query" to q.json(true), "limit" to 100)))
-        }.getOrDefault(emptyList())
+    /**
+     * Done and Cancelled, on every tracker but GitHub and GitLab, read only once their fold is
+     * opened. It runs on past the page, which would come back to a fold nothing is reading.
+     */
+    suspend fun listSettled(q: IssueQuery) = store.scope.async {
+        try {
+            val read = fromTop(q, true) { pages(q, true, settled[q.key]?.size ?: 0) }
+            settled[q.key] = read.issues
+            settledTails[q.key] = IssueTail(read.next, read.missing)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            settledTails[q.key] = (settledTails[q.key] ?: IssueTail()).copy(failed = IssueUnavailable.from(e))
+        }
+    }.await()
+
+    /** Reads the next page onto the end. A failure keeps the list and its cursor, so asking again asks for the same page. */
+    fun more(q: IssueQuery, done: Boolean) {
+        val at = q.key to done
+        val (rows, tails) = if (done) settled to settledTails else lists to tails
+        val tail = tails[q.key] ?: return
+        if (tail.loading || (reading[at] ?: 0) > 0) return
+        val turn = turns[at]
+        // Done and Cancelled whose first read failed has nothing to go on from.
+        if (tail.next == null) {
+            if (done) store.scope.launch { listSettled(q) }
+            return
+        }
+        tails[q.key] = tail.copy(loading = true, failed = null)
+        store.scope.launch {
+            val asked = done || (q.flat && q.closed)
+            try {
+                val next = page(q, asked, tail.next)
+                if (turns[at] != turn) return@launch
+                val joined = IssuePage(rows[q.key].orEmpty(), tail.next, tail.missing).plus(next, q.tracker, asked)
+                rows[q.key] = joined.issues
+                tails[q.key] = IssueTail(joined.next, joined.missing)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (turns[at] == turn) tails[q.key] = tail.copy(loading = false, failed = IssueUnavailable.from(e))
+            }
+        }
     }
 
     /**
@@ -429,6 +513,48 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
 
     /** Opened issues this launch, so going back to one draws it at once. */
     val details = mutableStateMapOf<String, IssueDetail>()
+
+    private var asks = 0
+    /** Which of [asks] each detail came from, so a slow read can't take a newer one's comments off. */
+    private val answered = mutableMapOf<String, Int>()
+
+    /** An opened issue read again, its rows following it. */
+    suspend fun read(server: String, id: String, identifier: String) {
+        val ask = ++asks
+        val read = IssueDetail.decode(store.call(server, "get_issue", jsonOf("identifier" to identifier, "id" to id)))
+            ?: throw IllegalStateException("The issue could not be read.")
+        if (ask < (answered[id] ?: 0)) return
+        answered[id] = ask
+        details[id] = read
+        refreshed(read.issue)
+    }
+
+    /** What is half written on each issue, by its id, kept while the reader looks at another. */
+    val replies = mutableStateMapOf<String, IssueReply>()
+
+    fun reply(id: String, text: String) {
+        if (text.isEmpty()) replies.remove(id) else replies[id] = (replies[id] ?: IssueReply()).copy(text = text)
+    }
+
+    /**
+     * Posts what is written on an issue, once, on past its page. The issue is read again before
+     * the words clear, so the comment is on screen by then; a failed read is not a failed comment.
+     */
+    fun comment(server: String, id: String, identifier: String) {
+        val reply = replies[id]?.takeIf { !it.posting && it.text.isNotBlank() } ?: return
+        replies[id] = reply.copy(posting = true, refusal = null)
+        store.scope.launch {
+            try {
+                asked(server) { store.call(server, "comment_issue", jsonOf("identifier" to identifier, "id" to id, "body" to reply.text.trim())) }
+                runCatching { read(server, id, identifier) }.onFailure { if (it is CancellationException) throw it }
+                replies.remove(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                replies[id] = reply.copy(refusal = e)
+            }
+        }
+    }
 
     private companion object {
         const val KEEP = 24

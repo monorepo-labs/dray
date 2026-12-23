@@ -9,15 +9,22 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -34,13 +41,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.Issue
@@ -48,9 +62,9 @@ import com.yogesh.dray.model.IssueComment
 import com.yogesh.dray.model.IssueDetail
 import com.yogesh.dray.model.IssuePerson
 import com.yogesh.dray.model.IssueUnavailable
-import com.yogesh.dray.model.Shot
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.Shot
 import com.yogesh.dray.model.issueInitial
 import com.yogesh.dray.model.issueMachines
 import com.yogesh.dray.model.issuePrompt
@@ -58,19 +72,20 @@ import com.yogesh.dray.model.issueRepo
 import com.yogesh.dray.model.priorities
 import com.yogesh.dray.model.priorityLabels
 import com.yogesh.dray.net.ConnState
+import com.yogesh.dray.store.IssueReply
 import com.yogesh.dray.store.Store
 import com.yogesh.dray.store.botChat
+import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.get
-import com.yogesh.dray.wire.sentFrom
-import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.parseDate
+import com.yogesh.dray.wire.sentFrom
 import com.yogesh.dray.wire.shortAge
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 /**
  * An opened issue: its status and priority, which move from here, its people and labels, its
@@ -97,10 +112,7 @@ fun IssueDetailScreen(server: String, id: String, identifier: String, back: () -
 
     suspend fun read() {
         try {
-            val read = IssueDetail.decode(store.call(server, "get_issue", jsonOf("identifier" to identifier, "id" to id)))
-                ?: throw IllegalStateException("The issue could not be read.")
-            model.details[id] = read
-            model.refreshed(read.issue)
+            model.read(server, id, identifier)
             failure = null
         } catch (e: CancellationException) {
             throw e
@@ -132,7 +144,7 @@ fun IssueDetailScreen(server: String, id: String, identifier: String, back: () -
     LaunchedEffect(id, connected) { if (connected) read() }
 
     CompositionLocalProvider(LocalOpenImage provides { ref: ImageRef -> gallery = ref }) {
-        Column(Modifier.fillMaxSize().background(Dray.page).statusBarsPadding().navigationBarsPadding()) {
+        Column(Modifier.fillMaxSize().background(Dray.page).statusBarsPadding().navigationBarsPadding().imePadding()) {
             Bar(shown?.short ?: identifier, back) {
                 val share = shown?.takeIf { it.url.isNotEmpty() }?.let { i -> { shareLink(context, "${i.identifier} ${i.title}".trim(), i.url) } }
                 StartActions(share) { starting = true }
@@ -187,10 +199,12 @@ fun IssueDetailScreen(server: String, id: String, identifier: String, back: () -
                             if (text != null) Box(Modifier.prGroup()) { MarkdownText(remember(text) { com.yogesh.dray.model.prBodyMarkdown(text) }, style = Dray.Font.subhead) }
                             else Text("No description.", style = Dray.Font.subhead.copy(color = Dray.tertiary))
                         }
-                        if (detail.comments.isNotEmpty()) item("comments") {
+                        val writes = trackers?.comments(detail.issue.tracker) == true
+                        if (detail.comments.isNotEmpty() || writes) item("comments") {
                             Column(verticalArrangement = Arrangement.spacedBy(Dray.Space.s)) {
                                 Text("Comments", Modifier.padding(horizontal = Dray.Space.xs), style = Dray.Font.footnote.copy(color = Dray.tertiary))
                                 for (c in detail.comments) Comment(c)
+                                if (writes) CommentBox(server, id, identifier, detail.issue.tracker, trackers.name(detail.issue.tracker))
                             }
                         }
                     } else if (failure == null) item("reading") { Reading("Reading the issue…") }
@@ -291,6 +305,45 @@ private fun Comment(c: IssueComment) {
             parseDate(c.createdAt)?.let { Text(shortAge(it), style = Dray.Font.subhead.copy(color = Dray.tertiary)) }
         }
         MarkdownText(remember(c.body) { com.yogesh.dray.model.prBodyMarkdown(c.body) }, style = Dray.Font.subhead)
+    }
+}
+
+/** The comment field, one line until it is used, under the last comment. The desktop's `CommentBox`. */
+@Composable
+private fun CommentBox(server: String, id: String, identifier: String, tracker: String, name: String) {
+    val model = LocalStore.current.issues
+    val reply = model.replies[id] ?: IssueReply()
+    val view = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
+    // The list keeps the caret clear of the keyboard by itself, never the button or the refusal under it.
+    LaunchedEffect(focused, keyboard, reply.text, reply.refusal) {
+        if (!focused && reply.refusal == null) return@LaunchedEffect
+        // Laid out first, or it scrolls to the size it was.
+        withFrameNanos {}
+        view.bringIntoView()
+    }
+    Column(Modifier.bringIntoViewRequester(view), verticalArrangement = Arrangement.spacedBy(Dray.Space.s)) {
+        Column(Modifier.prGroup(14.dp), verticalArrangement = Arrangement.spacedBy(Dray.Space.m)) {
+            Box {
+                if (reply.text.isEmpty()) Text("Add a comment", style = Dray.Font.subhead.copy(color = Dray.tertiary))
+                BasicTextField(
+                    reply.text, { model.reply(id, it) },
+                    Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Add a comment" },
+                    enabled = !reply.posting, textStyle = Dray.Font.subhead, cursorBrush = SolidColor(Dray.text),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                )
+            }
+            if (reply.text.isNotEmpty()) Row(Modifier.align(Alignment.End).height(32.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (reply.posting) Spinner() else SmallPill("Comment", enabled = reply.text.isNotBlank()) { model.comment(server, id, identifier) }
+            }
+        }
+        reply.refusal?.let { e ->
+            ErrorLine(
+                if (IssueUnavailable.unanswered(e)) "$name didn't answer, so this may have been posted. Look there before you try again."
+                else IssueUnavailable.from(e).sentence(tracker, name),
+            )
+        }
     }
 }
 

@@ -161,8 +161,10 @@ reads and drives it over the same WebSocket the desktop and iOS use
   server names, their values in plain `remember` alone. New issue
   (`ui/NewIssue.kt`) keeps its draft for the app's life. A server from before
   #2395 answers `get_integrations` with no `on`, which hides GitLab, plugins,
-  New issue and taking GitHub off. Not here yet: commenting on an issue, and
-  a list past its first hundred.
+  New issue, commenting and taking GitHub off. A list goes on
+  a hundred at a time behind Load more (`list_issues_page`), and a refresh reads
+  as deep as it was loaded. An issue takes comments under its last one, a draft
+  kept per issue for the app's life.
   A PR's page reads it through
   `prs_for_branch` and its description, labels and reviewers through
   `pr_detail` (#1511), and reuses the PR sheet's readiness, checks and

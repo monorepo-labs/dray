@@ -72,6 +72,14 @@ class TrackersTest {
         assertFalse(v.creates("trello") || v.priority("trello") || v.priority("github") || v.creates("gone"))
     }
 
+    @Test fun whereAnIssueTakesComments() {
+        val talks = """{"id":"asana","name":"Asana","account":$ada,"scopes":["all"],"commands":["comment"]}"""
+        val v = view("""{"on":[],"plugins":[$jira,$talks]}""")
+        assertTrue(v.comments("asana") && v.comments("github") && v.comments("linear"))
+        assertFalse(v.comments("jira"))
+        assertFalse("an older server lacks the command", view("""{"github":$ada}""").comments("github"))
+    }
+
     @Test fun githubIsCarriedOnlyForAReaderOfItsIssues() {
         val signedIn = view("""{"github":$ada,"on":[],"off":[]}""")
         assertEquals(true, carryGithub(signedIn, used = true))

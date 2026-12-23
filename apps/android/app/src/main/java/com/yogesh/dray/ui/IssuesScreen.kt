@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -64,6 +65,7 @@ import com.yogesh.dray.model.matches
 import com.yogesh.dray.model.openOrClosed
 import com.yogesh.dray.model.trackerColor
 import com.yogesh.dray.store.IssueQuery
+import com.yogesh.dray.store.IssueTail
 import com.yogesh.dray.store.trackerOr
 import com.yogesh.dray.store.trackerServer
 import com.yogesh.dray.wire.parseDate
@@ -182,7 +184,9 @@ fun IssuesScreen(back: () -> Unit, addTracker: () -> Unit, newIssue: (server: St
             },
             modifier = Modifier.weight(1f),
         ) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
+            // Each list from its own top: another's place in a few hundred rows means nothing here.
+            val spot = rememberSaveable(q?.key, saver = LazyListState.Saver) { LazyListState() }
+            LazyColumn(Modifier.fillMaxSize(), spot, contentPadding = PaddingValues(bottom = 40.dp)) {
                 when {
                     server == null && store.live.isEmpty() -> item("no-server") { Note("Connect a server to read its issue trackers.") }
                     server == null -> item("waiting") { Reading("Waiting for a server…") }
@@ -214,6 +218,7 @@ fun IssuesScreen(back: () -> Unit, addTracker: () -> Unit, newIssue: (server: St
                             }
                         }
                         content(view.name(tracker), flat, needsRepo, allRepos, filters, q, list, error, scopePick, settledOpen,
+                            tail = model.tails[q.key], settledTail = model.settledTails[q.key], more = { model.more(q, it) },
                             connect = if (refused) ({ connecting = true }) else null,
                             pickRepo = { picks.pickRepo(tracker, it) },
                             toggleSettled = {
@@ -278,7 +283,8 @@ private fun TypeAndLabel(filters: IssueFilters, type: String?, label: String?, p
 
 private fun LazyListScope.content(
     name: String, flat: Boolean, needsRepo: Boolean, allRepos: Boolean, filters: IssueFilters?, q: IssueQuery, list: List<Issue>?,
-    error: com.yogesh.dray.model.IssueUnavailable?, scope: String, settledOpen: Boolean, connect: (() -> Unit)?,
+    error: com.yogesh.dray.model.IssueUnavailable?, scope: String, settledOpen: Boolean,
+    tail: IssueTail?, settledTail: IssueTail?, more: (settled: Boolean) -> Unit, connect: (() -> Unit)?,
     pickRepo: (String) -> Unit, toggleSettled: () -> Unit, settled: List<Issue>?, open: (Issue) -> Unit,
 ) {
     error?.let { e ->
@@ -303,12 +309,14 @@ private fun LazyListScope.content(
         }
         return
     }
+    for (why in tail?.missing.orEmpty()) item("missing-$why") { Missing(why) }
     val scopeAll = scope != "assigned"
     when {
         list == null -> if (error == null) item("reading") { Reading() }
-        flat -> for (i in list) item("i-${i.id}") { IssueRowView(i, scopeAll, showRepo = allRepos) { open(i) } }
+        flat -> for (i in list) item("i-${i.identifier}") { IssueRowView(i, scopeAll, showRepo = allRepos) { open(i) } }
         else -> grouped("open", list, scopeAll, open)
     }
+    if (list != null) loadMore("open", tail, q.tracker, name) { more(false) }
     // Done and Cancelled start closed, and are read only once opened.
     if (!flat && list != null) {
         item("settled-toggle") {
@@ -322,8 +330,12 @@ private fun LazyListScope.content(
         }
         if (settledOpen) {
             when {
-                settled == null -> item("settled-reading") { Reading() }
-                else -> grouped("settled", settled, scopeAll, open)
+                settled == null && settledTail?.failed == null -> item("settled-reading") { Reading() }
+                else -> {
+                    for (why in settledTail?.missing.orEmpty()) item("settled-missing-$why") { Missing(why) }
+                    grouped("settled", settled.orEmpty(), scopeAll, open)
+                    loadMore("settled", settledTail, q.tracker, name) { more(true) }
+                }
             }
         }
     }
@@ -340,7 +352,26 @@ private fun LazyListScope.grouped(prefix: String, list: List<Issue>, showAssigne
                 Text("${rows.size}", style = Dray.Font.footnote.copy(color = Dray.dim))
             }
         }
-        for (i in rows) item("$prefix-i-${i.id}") { IssueRowView(i, showAssignee) { open(i) } }
+        for (i in rows) item("$prefix-i-${i.identifier}") { IssueRowView(i, showAssignee) { open(i) } }
+    }
+}
+
+/** Why part of a list isn't here, one GitLab host out of reach say, over the rest of it. */
+@Composable
+private fun Missing(why: String) =
+    Text(why, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = Dray.Font.footnote.copy(color = Dray.secondary))
+
+/** The way to a list's next page, at its end, and why the last ask for one failed. */
+private fun LazyListScope.loadMore(prefix: String, tail: IssueTail?, tracker: String, name: String, load: () -> Unit) {
+    if (tail == null || (tail.next == null && tail.failed == null)) return
+    item("$prefix-more") {
+        Column {
+            tail.failed?.let { e -> Box(Modifier.padding(horizontal = Dray.Space.s, vertical = 4.dp)) { ErrorLine(e.sentence(tracker, name)) } }
+            Box(Modifier.fillMaxWidth().height(48.dp).clickable(enabled = !tail.loading, onClick = load), contentAlignment = Alignment.Center) {
+                if (tail.loading) Spinner(18.dp)
+                else Text(if (tail.failed != null) "Try again" else "Load more", style = Dray.Font.body.copy(color = Dray.link))
+            }
+        }
     }
 }
 

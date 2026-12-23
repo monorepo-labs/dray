@@ -131,6 +131,9 @@ data class Integrations(
     /** Whether an issue can be filed there. */
     fun creates(tracker: String): Boolean = managed && (tracker in builtIn || can(tracker, "create"))
 
+    /** Whether an issue there can be commented on. */
+    fun comments(tracker: String): Boolean = managed && (tracker in builtIn || can(tracker, "comment"))
+
     private fun can(tracker: String, command: String) = plugin(tracker)?.commands?.contains(command) == true
 
     companion object {
