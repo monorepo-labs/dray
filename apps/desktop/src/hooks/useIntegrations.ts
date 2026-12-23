@@ -2,6 +2,7 @@ import { invoke, listen } from "@/lib/transport";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { forgetIssues } from "@/hooks/useIssues";
+import { FINISHING_UPDATE, invokeIssues, putOnIssues } from "@/lib/issueServer";
 import { carryGithub, connectedTrackers, trackersOnIssues } from "@/lib/issueTracker";
 import { setRefused } from "@/lib/refusedTrackers";
 import { openOrClosed, setTrackerPlugins, trackerName, trackersMoved } from "@/lib/trackerPlugins";
@@ -105,8 +106,10 @@ export function useIntegrations(enabled: boolean, onOff?: (tracker: IssueTracker
         }
         const signedIn = !!next[tracker];
         writes.current++;
-        setIntegrations(signedIn ? await invoke<IntegrationsView>("set_issue_tracker", { tracker, on: true }) : next);
+        setIntegrations(signedIn ? await putOnIssues(tracker, next) : next);
         forgetIssues();
+        // An older server doesn't say, rather than saying nobody is.
+        if (next[tracker] === undefined) return FINISHING_UPDATE;
         return signedIn ? null : `Not signed in to ${trackerName(tracker)} yet.`;
       } catch (e) {
         return String(e);
@@ -123,7 +126,7 @@ export function useIntegrations(enabled: boolean, onOff?: (tracker: IssueTracker
     async (command: string, args: Record<string, unknown>): Promise<string | null> => {
       setBusy(true);
       try {
-        const next = await invoke<IntegrationsView>(command, args);
+        const next = await invokeIssues<IntegrationsView>(command, args);
         writes.current++;
         setIntegrations(next);
         forgetIssues();

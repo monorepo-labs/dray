@@ -11,6 +11,7 @@ import {
   trackerOf,
 } from "@/lib/issue";
 import { ISSUE_PAGE, readIssues, readMore } from "@/lib/issuePages";
+import { invokeIssues } from "@/lib/issueServer";
 import { readIssueRepo, setIssueRepo } from "@/lib/issueTracker";
 import { setRefused } from "@/lib/refusedTrackers";
 import { isPluginTracker, openOrClosed, pluginScopes, trackerName } from "@/lib/trackerPlugins";
@@ -330,7 +331,7 @@ function patchCachedIssue(target: { identifier: string; id: string }, patch: Iss
 /// Files an issue on `tracker`. Every list is read again: which of them it
 /// belongs to is the tracker's to say.
 export async function createIssue(tracker: IssueTracker, issue: NewIssue): Promise<Issue> {
-  const made = await invoke<Issue>("create_issue", { tracker, issue });
+  const made = await invokeIssues<Issue>("create_issue", { tracker, issue });
   forgetIssues();
   return made;
 }
@@ -338,7 +339,7 @@ export async function createIssue(tracker: IssueTracker, issue: NewIssue): Promi
 /// Comments on an issue, then reads it again before answering, so the comment
 /// is on screen when its box clears. A failed re-read is not a failed comment.
 export async function commentIssue(issue: { identifier: string; id: string }, body: string): Promise<void> {
-  await invoke("comment_issue", { identifier: issue.identifier, id: issue.id, body });
+  await invokeIssues("comment_issue", { identifier: issue.identifier, id: issue.id, body });
   for (const [slot, detail] of detailCache) {
     if (detail.id === issue.id) detailFetchedAt.delete(slot);
   }
