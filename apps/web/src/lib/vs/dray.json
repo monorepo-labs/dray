@@ -27,7 +27,7 @@
     },
     "mcp_server": {
       "value": "yes",
-      "label": "Claude, ChatGPT, Grok, Codex",
+      "label": null,
       "detail": "One address, https://mcp.drayhq.com/mcp, reaches every server you choose: start tasks, check on them, pass on answers.",
       "source": "https://www.drayhq.com/docs/reference/assistants",
       "note": null
