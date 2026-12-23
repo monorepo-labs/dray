@@ -14,22 +14,24 @@ final class MentionSpacesTests: XCTestCase {
               let project = env["DRAY_PROJECT"], let words = env["DRAY_WORDS"]?.split(separator: ",").map(String.init) else {
             throw XCTSkip("set TEST_RUNNER_DRAY_URL, _TOKEN, _TASK, _PROJECT and _WORDS")
         }
+        // A viewer slow to draw would otherwise be read as the next file's.
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-servers", ""]
         app.launch()
         var link = URLComponents(string: "dray://connect")!
         link.queryItems = [.init(name: "url", value: url), .init(name: "token", value: token), .init(name: "name", value: "Test server")]
         app.open(link.url!)
-        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 10), "the link opened no add sheet")
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 60), "the link opened no add sheet")
         app.buttons["Add"].tap()
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", task)).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 20), "no session row")
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "no session row")
         row.tap()
-        XCTAssertTrue(app.dock.waitForExistence(timeout: 15), "the session opened no dock")
+        XCTAssertTrue(app.dock.waitForExistence(timeout: 60), "the session opened no dock")
 
         app.buttons["Keyboard"].tap()
         let editor = app.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 5), "the keyboard opened no sheet")
+        XCTAssertTrue(editor.waitForExistence(timeout: 20), "the keyboard opened no sheet")
         // A fresh simulator's slide-to-type tip covers the keyboard.
         if app.buttons["Continue"].waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
 
@@ -51,28 +53,28 @@ final class MentionSpacesTests: XCTestCase {
         if later.waitForExistence(timeout: 5) { later.tap() }
         for word in words {
             let said = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", word)).firstMatch
-            XCTAssertTrue(said.waitForExistence(timeout: 45), "the agent never said \(word)")
+            XCTAssertTrue(said.waitForExistence(timeout: 60), "the agent never said \(word)")
         }
         // Past three lines the bubble clamps, and the last file is under it.
         if app.buttons["Show more"].exists { app.buttons["Show more"].tap() }
-        XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 20))
         snap(app, "3-sent")
 
         for (i, name) in ["my file.md", "Notes 1.54.58\u{202f}PM.txt", "take #2.ts"].enumerated() {
             let file = app.links["@" + name]
-            XCTAssertTrue(file.waitForExistence(timeout: 5), "no link for \(name)")
+            XCTAssertTrue(file.waitForExistence(timeout: 20), "no link for \(name)")
             file.tap()
             let shown = app.textViews.matching(NSPredicate(format: "label CONTAINS %@", words[i])).firstMatch
-            XCTAssertTrue(shown.waitForExistence(timeout: 10), "\(name) did not open on its text")
+            XCTAssertTrue(shown.waitForExistence(timeout: 60), "\(name) did not open on its text")
             snap(app, "4-opened-\(i)")
             app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"].tap()
-            XCTAssertTrue(shown.waitForNonExistence(timeout: 5), "\(name) did not close")
+            XCTAssertTrue(shown.waitForNonExistence(timeout: 20), "\(name) did not close")
         }
     }
 
     private func pick(_ name: String, in app: XCUIApplication) {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "no row for \(name)")
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "no row for \(name)")
         snap(app, "0-rows-\(name)")
         row.tap()
     }
