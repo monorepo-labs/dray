@@ -219,13 +219,14 @@ import AttachLine from "@/components/composer/AttachLine";
 import { isAttachPick } from "@/lib/attachPick";
 import { attachSlug, blocksClone, useRepoAccess } from "@/lib/repoAccess";
 import AutoContinueNotice from "@/components/composer/AutoContinueNotice";
-import type { Attachment, Bot, BotPreview, CloneProgress, Harness, IssueRef, MergeMethod, PrMark, Project, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
+import type { Attachment, Bot, BotPreview, CloneProgress, Harness, IssueRef, IssueTracker, MergeMethod, PrMark, Project, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
 import { useRecorder } from "@/hooks/useTranscription";
 import { localTurnRunning, useUpdater } from "@/hooks/useUpdater";
 import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
-import { sameIssueRef, setIssueOpener } from "@/lib/issue";
+import { sameIssueRef, setIssueOpener, trackerOf } from "@/lib/issue";
+import { isPluginTracker, trackerPlugin } from "@/lib/trackerPlugins";
 import { setCardIssueOpener } from "@/lib/issueCard";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
@@ -882,11 +883,16 @@ function App() {
   // page's own connect form and the composer's placeholder all read it, and a
   // hook per surface is a second answer to "are we connected" free to disagree
   // with the first.
-  const integrations = useIntegrations(true);
-  // Either one is enough to draw the page and open the picker: the two are
+  // An issue still open from a tracker just taken off goes with it.
+  const closeIssueOf = useCallback(
+    (tracker: IssueTracker) => setPickedIssue((open) => (open && trackerOf(open.identifier) === tracker ? null : open)),
+    [],
+  );
+  const integrations = useIntegrations(true, closeIssueOf);
+  // Any one is enough to draw the page and open the picker: they are
   // alternatives rather than halves of one connection, and a reader with only
   // `gh` signed in has issues to read.
-  const issuesConnected = integrations.connected.linear || integrations.connected.github;
+  const issuesConnected = Object.values(integrations.connected).some(Boolean);
 
   // Not persisted: settings are opened to change something and closed again, so
   // reopening the app into them would be the app remembering the wrong half of
@@ -3035,6 +3041,8 @@ function App() {
         setIssueRepo(repo);
         setIssueTracker("github");
       }
+      const tracker = trackerOf(issue.identifier);
+      if (isPluginTracker(tracker) && trackerPlugin(tracker)) setIssueTracker(tracker);
       setPickedIssue(issue);
       setPage("issues");
     });
@@ -5358,11 +5366,11 @@ function App() {
           picked={pickedIssue}
           onPick={setPickedIssue}
           refreshRef={issuesRefreshRef}
-          connected={integrations.connected}
-          onConnect={integrations.connect}
-          connecting={integrations.busy}
-          connectError={integrations.error}
-          onRecheckGithub={integrations.recheckGithub}
+          integrations={integrations}
+          onAddTracker={() => {
+            setSettingsTab("integrations");
+            setSettingsOpen(true);
+          }}
         />
         </MountOnce>
       </TabBody>

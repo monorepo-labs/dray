@@ -59,6 +59,14 @@ pub struct PluginListing {
     pub sha256: Option<String>,
 }
 
+impl PluginListing {
+    /// The page its code is on, at the commit Dray installs.
+    pub fn source(&self) -> String {
+        let at = format!("https://github.com/{}/tree/{}", self.repo, self.commit);
+        self.path.as_ref().map_or(at.clone(), |p| format!("{at}/{p}"))
+    }
+}
+
 /// A count the index carries, where anything but a whole number reads as
 /// none rather than costing the entry.
 fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {

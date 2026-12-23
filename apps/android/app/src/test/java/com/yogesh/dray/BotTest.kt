@@ -74,6 +74,15 @@ class BotTest {
         assertTrue(issues.card.issues[1].closed)
         assertEquals(setOf(1), issues.started)
         assertEquals("s", issues.sessionId)
+        assertNull(issues.card.trackerName)
+    }
+
+    @Test
+    fun aPluginsCardCarriesItsTrackersName() {
+        val card = botItems(listOf(ev("c1", """{"type":"issue_card","repo":"jira","trackerName":"Jira","issues":[
+            {"number":1,"identifier":"jira:WEB-12","title":"Fix login","url":"u1","closed":false,"labels":[]}]}"""))).single() as BotItem.Issues
+        assertEquals("Jira", card.card.trackerName)
+        assertEquals("WEB-12", card.card.issues.single().name)
     }
 
     @Test

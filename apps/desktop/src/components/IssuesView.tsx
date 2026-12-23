@@ -11,7 +11,9 @@ import {
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ChevronDown,
+  Folder,
   GitPullRequest,
+  Plus,
   RefreshCw,
   Shapes,
   SlidersHorizontal,
@@ -25,7 +27,6 @@ import IssueStateIcon from "@/components/IssueStateIcon";
 import { IssueQuickActions, IssueTaskChip } from "@/components/IssueStart";
 import { ListGroup, RepoMenu } from "@/components/ListGroup";
 import Segmented from "@/components/Segmented";
-import LinearIcon from "@/components/LinearIcon";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -35,20 +36,29 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
+import Spinner from "@/components/ui/spinner";
 import PageSearch from "@/components/PageSearch";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import GitHubIcon from "@/components/GitHubIcon";
-import IssueTrackerChips from "@/components/IssueTrackerChips";
+import ConnectDialog from "@/components/trackers/ConnectDialog";
+import FirstTracker from "@/components/trackers/FirstTracker";
+import NewIssueDialog from "@/components/trackers/NewIssueDialog";
+import TrackerSwitch from "@/components/trackers/TrackerSwitch";
 import { hotkeysSuspended, useHotkey } from "@/hooks/useHotkey";
-import { issueErrorText, useIssues } from "@/hooks/useIssues";
+import type { Integrations } from "@/hooks/useIntegrations";
+import { issueErrorText, refusedText, useIssues } from "@/hooks/useIssues";
 import { GROUPS, groupIssues, shortIdentifier } from "@/lib/issue";
+import { ISSUE_PAGE } from "@/lib/issuePages";
+import { readIssueTracker, setIssueTracker, subscribeIssueTracker, trackerOnPage } from "@/lib/issueTracker";
 import {
-  readIssueTracker,
-  subscribeIssueTracker,
-  type Connected,
-} from "@/lib/issueTracker";
+  canCreate,
+  hasPriority,
+  isPluginTracker,
+  openOrClosed,
+  pluginScopes,
+  trackerName,
+  useTrackerPlugins,
+} from "@/lib/trackerPlugins";
 import { calendarDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type {
@@ -59,29 +69,7 @@ import type {
   IssueRef,
   IssueScope,
   IssueState,
-  IssueTracker,
 } from "@/types/events";
-
-/// Where a personal API key is made. Linked rather than described, because the
-/// path through Linear's own settings is theirs to change and a stale sentence
-/// here is worse than none.
-const LINEAR_KEYS_URL = "https://linear.app/settings/account/security";
-
-/// Linear's own MCP documentation. The setup is theirs and it changes, so this
-/// points at it rather than reproducing it.
-const LINEAR_MCP_URL = "https://linear.app/docs/mcp";
-
-/// Where GitHub's own instructions for signing `gh` in live. Linked rather
-/// than described, for the reason the Linear key link is: the flow is theirs to
-/// change.
-const GH_AUTH_URL = "https://cli.github.com/manual/gh_auth_login";
-
-/// Said in the CLI's own words, and Homebrew because this app is macOS only and
-/// that is how `gh` arrives here. Spelled exactly as the PR panel's setup pane
-/// spells it — the two are one machine's answer to one question, and a reader
-/// meeting both should not find two vocabularies for it.
-const LOGIN_COMMAND = "gh auth login";
-const INSTALL_COMMAND = "brew install gh";
 
 /// The two questions worth one press, and the second one differs by tracker.
 ///
@@ -91,7 +79,7 @@ const INSTALL_COMMAND = "brew install gh";
 /// "Created" narrows a list the reader has already narrowed by hand, to the
 /// handful they happened to open themselves, which is a smaller question than
 /// anybody opens this page to ask.
-const SCOPES: Record<IssueTracker, { value: IssueScope; label: string }[]> = {
+const SCOPES: Record<"linear" | "github" | "gitlab", { value: IssueScope; label: string }[]> = {
   linear: [
     { value: "assigned", label: "Assigned to me" },
     { value: "created", label: "Created" },
@@ -100,8 +88,11 @@ const SCOPES: Record<IssueTracker, { value: IssueScope; label: string }[]> = {
     { value: "assigned", label: "Assigned to me" },
     { value: "all", label: "All" },
   ],
-  // Never listed: GitLab issues open from a tag or a card alone.
-  gitlab: [],
+  gitlab: [
+    { value: "assigned", label: "Assigned to me" },
+    { value: "created", label: "Created" },
+    { value: "all", label: "All" },
+  ],
 };
 
 /// GitHub's chips with no repository picked, where the list is a search of all
@@ -118,7 +109,7 @@ function scopeForRepo(repo: string | null): IssueScope {
   return (repo ? SCOPES.github : ALL_REPOS_SCOPES)[0].value;
 }
 
-/// GitHub's two states, as a switch rather than as two headings.
+/// GitHub's and GitLab's two states, as a switch rather than as two headings.
 ///
 /// **It has exactly two, which is what makes a heading per state the wrong
 /// shape there.** Linear's five are a workflow and a page grouped by them says
@@ -148,11 +139,8 @@ const SETTLED_KINDS = GROUPS.filter((g) => g.key === "completed" || g.key === "c
 /// row is the shortcut there.
 export default function IssuesView({
   active,
-  connected,
-  onConnect,
-  connecting,
-  connectError,
-  onRecheckGithub,
+  integrations,
+  onAddTracker,
   picked,
   onPick,
   refreshRef,
@@ -160,17 +148,10 @@ export default function IssuesView({
   /// The page is the thing on screen. Hidden pages do not read, for the reason
   /// the right panel's own `active` exists.
   active: boolean;
-  /// Which trackers have something behind them — not whether *a* tracker does.
-  /// The picked one's answer decides between its list and its connect pane.
-  connected: Connected;
-  /// Answers whether the key was accepted, so the field can clear itself only
-  /// on success.
-  onConnect: (key: string) => Promise<boolean>;
-  connecting: boolean;
-  connectError: string | null;
-  /// Re-asks whether `gh` is there and signed in. The GitHub connect pane's one
-  /// control, and the only way off that pane short of relaunching the app.
-  onRecheckGithub: () => Promise<void>;
+  /// What is connected, and the ways to connect more.
+  integrations: Integrations;
+  /// Opens Settings where trackers are added.
+  onAddTracker: () => void;
   /// The issue whose detail the pane beside this is showing, so the row can
   /// say which one it is. Owned by `App`, because the pane is.
   picked: IssueRef | null;
@@ -181,22 +162,32 @@ export default function IssuesView({
   /// knows which one the reader is looking at.
   refreshRef?: MutableRefObject<(() => void) | null>;
 }) {
-  // **The pick is honoured, connected or not**, where this used to be resolved
-  // against what was actually behind it. The switch below is drawn either way
-  // now — it is the only thing in the app that says a second tracker exists, so
-  // hiding it left the pitch for one on a screen reachable only by having
-  // neither — and a switch whose press is silently undone is worse than none.
-  // What a disconnected pick draws is that tracker's own connect pane, which is
-  // where the press was going anyway.
-  const tracker = useSyncExternalStore(subscribeIssueTracker, readIssueTracker);
+  const pick = useSyncExternalStore(subscribeIssueTracker, readIssueTracker);
+  // Subscribed, since a plugin added while the page is up changes the chips.
+  useTrackerPlugins();
+  const rows = integrations.onIssues;
+  const here = trackerOnPage(pick, rows);
+  const tracker = here?.id ?? pick;
+  const signedOut = !!here && !here.account && !here.reading;
+  const [writing, setWriting] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
 
-  /// Whether the tracker on screen has nothing behind it. Asked of the *picked*
-  /// one alone: what the other half has says nothing about what this list can
-  /// read, and with one connected this is the ordinary state of the other.
-  const needsConnecting = !connected[tracker];
-
-  const { issues, settled, filters, query, setQuery, loading, loaded, unavailable, refresh } =
-    useIssues(active && !needsConnecting, tracker);
+  const {
+    issues,
+    settled,
+    filters,
+    query,
+    setQuery,
+    loading,
+    loaded,
+    unavailable,
+    more,
+    missing,
+    loadingMore,
+    moreFailed,
+    loadMore,
+    refresh,
+  } = useIssues(active && !!here && !signedOut, tracker);
 
   // Kept current rather than set once: `refresh` is re-made whenever the hook
   // re-runs, and a handle captured at mount would close over a stale one.
@@ -217,10 +208,15 @@ export default function IssuesView({
   /// down the wire. Empty until that read lands, which draws a plain glyph.
   const statesFor = (issue: Issue) =>
     (issue.team && filters?.teamStates[issue.team]) || [];
-  /// GitHub with no repository picked: a search across all of them, so each
-  /// row names its own.
-  const allRepos = tracker === "github" && !query.teamId;
-  const scopes = allRepos ? ALL_REPOS_SCOPES : SCOPES[tracker];
+  const plugin = isPluginTracker(tracker);
+  const flat = openOrClosed(tracker);
+  /// No repository picked, so each row names its own.
+  const allRepos = flat && !query.teamId;
+  const scopes = plugin
+    ? pluginScopes(tracker)
+    : tracker === "github" && allRepos
+      ? ALL_REPOS_SCOPES
+      : SCOPES[tracker as keyof typeof SCOPES];
 
   // **The row the keys act on: the open one, or the one last opened.** Kept
   // after the pane shuts, so ⌘E and Return have something to reopen, and synced
@@ -291,32 +287,47 @@ export default function IssuesView({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [active]);
 
-  // Linear's alone: GitHub draws its rows flat under the state switch.
+  // Not GitHub's or GitLab's, which draw their rows flat under the state switch.
   const groups = useMemo(() => groupIssues(issues), [issues]);
   const settledGroups = useMemo(() => groupIssues(settled.issues), [settled.issues]);
 
-  if (needsConnecting) {
+  // Nothing until it is known what is connected: a first screen drawn for a
+  // frame at launch reads as having lost the reader's trackers.
+  if (!integrations.integrations) {
+    if (!integrations.failed) return null;
+    return (
+      <Notice text="Couldn't read your issue trackers." detail={integrations.failed} action="Retry" onPress={() => void integrations.read()} />
+    );
+  }
+  if (!here) return <FirstTracker integrations={integrations} onConnected={setIssueTracker} />;
+
+  const name = trackerName(tracker);
+  const connect = signingIn && (
+    <ConnectDialog offer={{ id: tracker, name }} integrations={integrations} onClose={() => setSigningIn(false)} onConnected={refresh} />
+  );
+  if (signedOut) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        {/* The list's own row, cut to the one control that still means
-            anything: everything else there narrows a list nothing is reading.
-            Its place is what keeps the two states one page rather than two —
-            the switch does not move when a press lands on it. */}
         <div className="flex shrink-0 items-center px-3 pt-3">
-          <IssueTrackerChips tracker={tracker} />
+          <TrackerSwitch rows={rows} value={tracker} onAdd={onAddTracker} />
         </div>
-
-        <Connect
-          tracker={tracker}
-          connected={connected}
-          onConnect={onConnect}
-          onRecheckGithub={onRecheckGithub}
-          busy={connecting}
-          error={connectError}
-        />
+        <Notice text={`${name} is signed out.`} action="Connect it again" onPress={() => setSigningIn(true)} />
+        {connect}
       </div>
     );
   }
+
+  const row = (issue: Issue) => (
+    <IssueRow
+      key={issue.id}
+      issue={issue}
+      picked={issue.identifier === cursor?.identifier}
+      showRepo={allRepos}
+      scopedToMe={query.scope === "assigned"}
+      states={statesFor(issue)}
+      onPick={onPick}
+    />
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -327,15 +338,12 @@ export default function IssuesView({
           the panel was open. `ml-auto` still holds the narrowing group to the
           right edge of the first line, and starts at the left of the second
           — see the spacer below. */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-3 pt-3">
+      <div className="@container flex shrink-0 flex-wrap items-center gap-1.5 px-3 pt-3">
         {/* First in the row, because it changes what every other control in it
-            means: the scopes and the filter menu narrow *within* a tracker.
-            **Always drawn**, the disconnected half included — it is the only
-            place the app says a second tracker exists, and pressing it is how
-            somebody finds that out. */}
-        <IssueTrackerChips tracker={tracker} className="mr-1" />
+            means: the scopes and the filters narrow *within* a tracker. */}
+        <TrackerSwitch rows={rows} value={tracker} onAdd={onAddTracker} />
 
-        {scopes.map((scope) => (
+        {scopes.length > 1 && scopes.map((scope) => (
           // Chips rather than a menu, because these are the two questions worth
           // one press: what is mine to do, and what did I ask for. Everything
           // that narrows *within* an answer is behind the control beside them.
@@ -354,7 +362,7 @@ export default function IssuesView({
           </button>
         ))}
 
-        {tracker === "github" && (
+        {flat && (
           <Segmented
             value={query.settled ? "closed" : "open"}
             options={STATES}
@@ -387,9 +395,8 @@ export default function IssuesView({
             right while it fits and at the left once it does not. */}
         <div className="flex-1" aria-hidden />
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
           {tracker === "github" && (
-            <>
               <RepoMenu
                 repo={query.teamId}
                 repos={filters?.teams ?? []}
@@ -403,23 +410,51 @@ export default function IssuesView({
                 placeholder="All repositories"
                 anyLabel="All repositories"
               />
-              <LabelMenu
+          )}
+          {tracker === "gitlab" && (
+            <RepoMenu
+              gitlab
+              repo={query.teamId}
+              repos={filters?.teams ?? []}
+              onPick={(teamId) => set({ teamId, label: null, issueType: null })}
+              placeholder="Project"
+              anyLabel="All projects"
+              heading="Project"
+            />
+          )}
+          {plugin && (
+            <NarrowMenu
+              title="Project"
+              anyText="All projects"
+              icon={<Folder className="size-3.5" />}
+              value={query.projectId}
+              options={filters?.projects ?? []}
+              // The label and type go with it, being one project's own.
+              onPick={(projectId) => set({ projectId, label: null, issueType: null })}
+            />
+          )}
+          {tracker !== "linear" && (
+            <>
+              <NarrowMenu
                 title="Type"
                 anyText="Any type"
                 icon={<Shapes className="size-3.5" />}
-                label={query.issueType}
-                labels={filters?.issueTypes ?? []}
+                value={query.issueType}
+                options={named(filters?.issueTypes)}
                 onPick={(issueType) => set({ issueType })}
               />
-              <LabelMenu
-                label={query.label}
-                labels={filters?.labels ?? []}
+              <NarrowMenu
+                title="Label"
+                anyText="All labels"
+                icon={<Tag className="size-3.5" />}
+                value={query.label}
+                options={named(filters?.labels)}
                 onPick={(label) => set({ label })}
               />
             </>
           )}
 
-          <FilterMenu query={query} filters={filters} tracker={tracker} onChange={set} />
+          {tracker === "linear" && <FilterMenu query={query} filters={filters} onChange={set} />}
 
           {/* Last, and it narrows nothing — same corner and same chord as the
               right panel's, which is the point: the chord means "re-read what I
@@ -441,6 +476,13 @@ export default function IssuesView({
               <ShortcutKeys ids={["panel.refresh"]} />
             </TooltipContent>
           </Tooltip>
+
+          {rows.some((r) => r.account && canCreate(r.id)) && (
+            <Button size="sm" aria-label="New issue" onClick={() => setWriting(true)}>
+              <Plus />
+              New<span className="-ml-0.5 @max-lg:hidden">issue</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -449,16 +491,27 @@ export default function IssuesView({
         active={active}
         value={query.text ?? ""}
         onChange={(text) => set({ text: text || null })}
-        placeholder="Search issues"
+        placeholder={`Search ${name}`}
       />
 
       {/* Under the header rather than over the rows: a failed refresh leaves
           what was already read on screen, and this says the answer is stale. */}
-      {unavailable && (
-        <p className="border-b border-border px-3 py-2 text-ui text-destructive">
-          {issueErrorText(unavailable, tracker)}
+      {unavailable &&
+        (unavailable.kind === "unauthorized" ? (
+          <div className="flex items-center gap-3 border-b border-border px-3 py-2 text-ui">
+            <p className="min-w-0 flex-1 text-destructive">{flat ? issueErrorText(unavailable, tracker) : refusedText(tracker)}</p>
+            <Button variant="outline" size="sm" onClick={() => setSigningIn(true)}>
+              Connect it again
+            </Button>
+          </div>
+        ) : (
+          <p className="border-b border-border px-3 py-2 text-ui text-destructive">{issueErrorText(unavailable, tracker)}</p>
+        ))}
+      {missing.map((why) => (
+        <p key={why} className="border-b border-border px-3 py-2 text-ui text-muted-foreground">
+          {why}
         </p>
-      )}
+      ))}
 
       {/* A container, so the rows' chips drop by the list's width rather than
           the window's: with the pane open the list is narrow in a wide window,
@@ -473,61 +526,28 @@ export default function IssuesView({
 
             {loaded && issues.length === 0 && !loading && (
               <p className="px-3 py-4 text-ui text-muted-foreground">
-                {query.text
-                  ? "No issue matches that."
-                  : query.settled
-                    ? query.scope === "all"
-                      ? "No closed issues in this repository."
-                      : query.scope === "involved"
-                        ? "Nothing closed involves you."
-                        : "Nothing closed is assigned to you."
-                    : query.scope === "created"
-                      ? "Nothing you filed is open."
-                      : query.scope === "all"
-                        ? "No open issues in this repository."
-                        : query.scope === "involved"
-                          ? "Nothing open involves you."
-                          : "Nothing assigned to you."}
+                {emptyText(query, plugin)}
               </p>
             )}
 
-            {/* **No headings under GitHub**, since the switch above already
-                says which of its two states is on screen and a lone "Open" over
+            {/* **No headings under GitHub or GitLab**, since the switch above already
+                says which of their two states is on screen and a lone "Open" over
                 every row is that sentence a second time. Linear keeps them: its
                 five are a workflow, and the split between what is moving and
                 what is waiting is most of what the page is for. */}
-            {loaded && tracker === "github"
-              ? issues.map((issue) => (
-                  <IssueRow
-                    key={issue.id}
-                    issue={issue}
-                    picked={issue.identifier === cursor?.identifier}
-                    showRepo={allRepos}
-                    scopedToMe={query.scope === "assigned"}
-                    states={statesFor(issue)}
-                    onPick={onPick}
-                  />
-                ))
-              : loaded &&
-                groups.map((group) => (
-                  <ListGroup
-                    key={group.key}
-                    icon={<IssueStateIcon kind={group.key} />}
-                    label={group.label}
-                    count={group.issues.length}
-                  >
-                    {group.issues.map((issue) => (
-                      <IssueRow
-                        key={issue.id}
-                        issue={issue}
-                        picked={issue.identifier === cursor?.identifier}
-                        scopedToMe={query.scope === "assigned"}
-                        states={statesFor(issue)}
-                        onPick={onPick}
-                      />
-                    ))}
-                  </ListGroup>
-                ))}
+            {loaded &&
+              (flat
+                ? issues.map(row)
+                : groups.map((group) => (
+                    <ListGroup
+                      key={group.key}
+                      icon={<IssueStateIcon kind={group.key} />}
+                      label={group.label}
+                      count={group.issues.length}
+                    >
+                      {group.issues.map(row)}
+                    </ListGroup>
+                  )))}
 
             {/* Done and Cancelled are always here and always start closed.
                 Finished work is most of a workspace and almost never what the
@@ -537,7 +557,7 @@ export default function IssuesView({
                 the headings cost a round trip only when somebody asks a
                 question of them. */}
             {loaded &&
-              tracker !== "github" &&
+              !flat &&
               SETTLED_KINDS.map(({ key, label }) => {
                 const group = settledGroups.find((g) => g.key === key);
 
@@ -553,258 +573,118 @@ export default function IssuesView({
                     {settled.loading && !settled.loaded ? (
                       <p className="px-3 py-2 text-ui text-muted-foreground">Reading…</p>
                     ) : group ? (
-                      group.issues.map((issue) => (
-                        <IssueRow
-                          key={issue.id}
-                          issue={issue}
-                          picked={issue.identifier === cursor?.identifier}
-                          scopedToMe={query.scope === "assigned"}
-                          states={statesFor(issue)}
-                          onPick={onPick}
-                        />
-                      ))
+                      group.issues.map(row)
                     ) : (
                       <p className="px-3 py-2 text-ui text-muted-foreground">Nothing here.</p>
+                    )}
+                    {settled.more && (
+                      <Button variant="ghost" size="sm" className="mx-0.5 text-muted-foreground" disabled={settled.loadingMore} onClick={settled.loadMore}>
+                        {settled.loadingMore && <Spinner className="size-3" />}
+                        Load {ISSUE_PAGE} more
+                      </Button>
                     )}
                   </ListGroup>
                 );
               })}
       </div>
+
+      {/* Never scrolls away: a page lands in every group at once, so it is
+          asked for by hand rather than by reaching the end. */}
+      {loaded && (more || issues.length > ISSUE_PAGE) && (
+        <LoadMore shown={issues.length} more={more} loading={loadingMore} failed={moreFailed && issueErrorText(moreFailed, tracker)} onLoad={loadMore} />
+      )}
+
+      {writing && (
+        <NewIssueDialog
+          rows={rows}
+          tracker={tracker}
+          place={plugin ? query.projectId : query.teamId}
+          onClose={() => setWriting(false)}
+          onCreated={(issue) => {
+            setIssueTracker(issue.tracker);
+            onPick(issue);
+          }}
+        />
+      )}
+      {connect}
     </div>
   );
 }
 
-/// The pane for a tracker with nothing behind it, and the thing that fixes it
-/// lives *here* rather than a trip to settings — this is the surface that has
-/// nothing to show without one, so this is where the cure belongs.
-///
-/// **It answers for one tracker at a time**, the one the switch above is on,
-/// since pressing that switch is what asked the question. The other is offered
-/// under a rule and only while it is *also* unconnected: pitching a tracker
-/// somebody already has can only read as the app being confused about it.
-function Connect({
-  tracker,
-  connected,
-  onConnect,
-  onRecheckGithub,
-  busy,
-  error,
-}: {
-  tracker: IssueTracker;
-  connected: Connected;
-  onConnect: (key: string) => Promise<boolean>;
-  onRecheckGithub: () => Promise<void>;
-  busy: boolean;
-  error: string | null;
-}) {
-  const [key, setKey] = useState("");
+/// What an empty list says, in the words of the question it answered.
+function emptyText({ text, settled, scope, teamId, tracker }: IssueQuery, plugin: boolean): string {
+  if (text) return "No issue matches that.";
+  const state = settled ? "closed" : "open";
+  if (scope === "all") return plugin || (tracker === "gitlab" && !teamId) ? `No ${state} issues.` : `No ${state} issues in this repository.`;
+  if (scope === "involved") return `Nothing ${state} involves you.`;
+  if (scope === "created") return `Nothing you filed is ${state}.`;
+  return settled ? "Nothing closed is assigned to you." : "Nothing assigned to you.";
+}
 
+/// The page with nothing to list, and the press that mends it.
+function Notice({ text, detail, action, onPress }: { text: string; detail?: string; action: string; onPress: () => void }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6">
-      <div className="flex w-full max-w-sm flex-col gap-3">
-        {tracker === "linear" ? (
-          <>
-            <div className="flex flex-col gap-1">
-              {/* The mark, because it is what makes this recognisable before
-                  the sentence under it is read — and this is one of the two
-                  places in the app where naming the tracker is the point
-                  rather than a leak of the implementation. */}
-              <p className="flex items-center gap-2 text-ui font-medium">
-                <LinearIcon />
-                Connect Linear
-              </p>
-              {/* The smaller ask is still offered, and second: read alone is
-                  what somebody wary of pasting a credential into a desktop app
-                  can give, and naming it is what keeps that a small decision.
-                  Write is named first because it is what the app now does, and
-                  leaving it out would have the reader find out from a status
-                  menu that fails. */}
-              <p className="text-ui text-muted-foreground">
-                Paste a personal API key with read and write access. A read-only key works too —
-                you just cannot change a status or priority.
-              </p>
-            </div>
-
-            <form
-              className="flex gap-2"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (await onConnect(key)) setKey("");
-              }}
-            >
-              <Input
-                value={key}
-                // A personal API key is a credential, and this page is open in
-                // front of other people often enough.
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="lin_api_…"
-                onChange={(e) => setKey(e.currentTarget.value)}
-              />
-              {/* Height matched to the field beside it rather than left at the
-                  small default — two controls on one line that disagree about
-                  how tall they are read as a mistake before they read as a
-                  form. */}
-              <Button type="submit" className="h-9 shrink-0" disabled={busy || !key.trim()}>
-                {busy ? "Connecting…" : "Connect"}
-              </Button>
-            </form>
-
-            {error && <p className="text-ui text-destructive">{error}</p>}
-
-            <button
-              type="button"
-              className="self-start text-ui text-muted-foreground hover:text-foreground"
-              onClick={() => void openUrl(LINEAR_KEYS_URL)}
-            >
-              Create a key in Linear
-            </button>
-          </>
-        ) : (
-          <>
-            <div className="flex flex-col gap-1">
-              <p className="flex items-center gap-2 text-ui font-medium">
-                <GitHubIcon className="size-3.5" />
-                Sign in to GitHub
-              </p>
-              {/* No form, and saying why is the whole of this sentence: the
-                  reader is looking at a pane that asks nothing of them, and a
-                  screen with no field on it should say what is filling in for
-                  one rather than leave them hunting for it. */}
-              <p className="text-ui text-muted-foreground">
-                Dray reads GitHub issues through the <code>gh</code> CLI and holds no credential of
-                its own, so there is nothing to paste here.
-              </p>
-            </div>
-
-            {/* The command, then the install under it — **that order**, because
-                a logged-out `gh` is far commoner than an absent one and the
-                pane should open on the likelier cure. The install line is not
-                optional: without it the only instruction on screen is a command
-                that does not exist on a machine that never had the CLI. */}
-            <p className="text-ui text-muted-foreground">
-              Run{" "}
-              <button
-                type="button"
-                className="text-foreground underline underline-offset-2 hover:text-foreground/80"
-                onClick={() => void openUrl(GH_AUTH_URL)}
-              >
-                <code>{LOGIN_COMMAND}</code>
-              </button>{" "}
-              in a terminal, then check again.
-            </p>
-
-            <p className="text-ui text-muted-foreground">
-              No <code>gh</code> yet? <code className="text-foreground">{INSTALL_COMMAND}</code>
-            </p>
-
-            {/* **The only way off this pane short of relaunching the app**, and
-                the sentence above names it rather than saying "refresh", which
-                promised a control that was not here. Two process-lifetime caches
-                stand between a successful `gh auth login` and this screen and
-                the button throws both away — see `recheckGithub`.
-
-                It claims nothing about what it found: a missing `gh` and a
-                logged-out one are one state here, so the pane simply stays where
-                the answer has not moved. */}
-            <Button
-              variant="outline"
-              className="h-9 self-start"
-              disabled={busy}
-              onClick={() => void onRecheckGithub()}
-            >
-              {busy ? "Checking…" : "Check again"}
-            </Button>
-          </>
-        )}
-
-        {/* The other tracker, and only while it is missing too. Said here
-            because this is the surface with nothing to show, and somebody one
-            command away from a page full of issues should not have to find that
-            out from a switch they have not pressed. Quieter than whatever is
-            above it: only one of the two is being asked for. */}
-        {tracker === "linear" && !connected.github && (
-          <p className="flex items-start gap-2 border-t border-border pt-3 text-ui text-muted-foreground">
-            <GitHubIcon className="mt-0.5 size-3.5" />
-            <span>
-              Or sign in to GitHub with{" "}
-              <button
-                type="button"
-                className="text-foreground underline underline-offset-2 hover:text-foreground/80"
-                onClick={() => void openUrl(GH_AUTH_URL)}
-              >
-                <code>{LOGIN_COMMAND}</code>
-              </button>{" "}
-              — Dray reads GitHub issues through the <code>gh</code> CLI, so there is no key to
-              paste.
-            </span>
-          </p>
-        )}
-
-        {tracker === "github" && !connected.linear && (
-          <p className="flex items-start gap-2 border-t border-border pt-3 text-ui text-muted-foreground">
-            <LinearIcon className="mt-0.5 size-3.5" />
-            <span>Or connect Linear with a personal API key — the switch above.</span>
-          </p>
-        )}
-
-        {/* The other half of the setup, and this is the place to say it. This
-            key is what fills *these* screens; it gives the agent nothing. An
-            agent that is to read an issue in full, or move one, needs Linear's
-            MCP server — and someone finding that out later, from a model
-            working off a one-line title, finds it out the expensive way. Said
-            here, while they are already setting this up, and said once.
-
-            Linear's alone: GitHub's half of it is the `gh` CLI the agent
-            already has, and there is nothing to add. */}
-        {tracker === "linear" && (
-          <p className="border-t border-border pt-3 text-ui text-muted-foreground">
-            Dray reads your issues with this key, and writes only the status or priority you pick.
-            To let the agent read and manage issues in chat, add{" "}
-            <button
-              type="button"
-              className="text-foreground underline underline-offset-2 hover:text-foreground/80"
-              onClick={() => void openUrl(LINEAR_MCP_URL)}
-            >
-              Linear's MCP server
-            </button>{" "}
-            to your CLI.
-          </p>
-        )}
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-ui">
+      <p>{text}</p>
+      {detail && <p className="max-w-md break-words text-muted-foreground">{detail}</p>}
+      <Button variant="outline" size="sm" onClick={onPress}>
+        {action}
+      </Button>
     </div>
   );
 }
 
-/// Which label the GitHub half is narrowed to, on its face.
+function LoadMore({ shown, more, loading, failed, onLoad }: { shown: number; more: boolean; loading: boolean; failed: string | null; onLoad: () => void }) {
+  return (
+    <div className="flex h-11 shrink-0 items-center gap-3 border-t border-border px-3 text-ui text-muted-foreground">
+      {loading ? (
+        <span className="flex flex-1 items-center gap-2">
+          <Spinner className="size-3.5" />
+          Loading more
+        </span>
+      ) : failed ? (
+        <span className="min-w-0 flex-1 truncate text-destructive">{failed}</span>
+      ) : (
+        <span className="flex-1 tabular-nums">{more ? `${shown} loaded` : `${shown} issues`}</span>
+      )}
+      {more && !loading && (
+        <Button variant="outline" size="sm" onClick={onLoad}>
+          {failed ? "Retry" : `Load ${ISSUE_PAGE} more`}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+type Narrowing = { id: string; name: string; color?: string };
+
+/// Labels and types are picked by name, having no id of their own.
+const named = (labels: IssueLabel[] = []): Narrowing[] => labels.map((l) => ({ id: l.name, ...l }));
+
+/// One way to narrow the list, wearing its value.
 ///
-/// Wears its value like `RepoMenu` above rather than folding into the sliders
-/// menu, and for the same reason: a narrowing set on a previous visit is what
-/// an empty-looking list is usually explained by, and a lit glyph says a filter
-/// is on without saying which. The labels are the repository's own, so this
-/// draws nothing at all where that read has not landed or the repository has
-/// none — a trigger opening onto one row that clears nothing is no control.
-///
-/// Issue types are drawn by this same menu: a type is a name and a colour too.
-function LabelMenu({
-  title = "Label",
-  anyText = "All labels",
-  icon = <Tag className="size-3.5" />,
-  label,
-  labels,
+/// Its own control rather than a row in the sliders menu, like `RepoMenu`
+/// above: a narrowing set on a previous visit is what an empty-looking list is
+/// usually explained by, and a lit glyph says a filter is on without saying
+/// which. Draws nothing while there is nothing to pick from.
+function NarrowMenu({
+  title,
+  anyText,
+  icon,
+  value,
+  options,
   onPick,
 }: {
-  title?: string;
-  anyText?: string;
-  icon?: ReactNode;
-  label: string | null;
-  labels: IssueLabel[];
-  onPick: (label: string | null) => void;
+  title: string;
+  anyText: string;
+  icon: ReactNode;
+  value: string | null;
+  options: Narrowing[];
+  onPick: (id: string | null) => void;
 }) {
-  if (!labels.length) return null;
-
-  const picked = labels.find((option) => option.name === label);
+  if (!options.length) return null;
+  const picked = options.find((option) => option.id === value);
+  const dot = (option: Narrowing) => option.color !== undefined && <IssueLabelChip label={{ name: option.name, color: option.color }} dot />;
 
   return (
     <DropdownMenu>
@@ -813,33 +693,33 @@ function LabelMenu({
           type="button"
           className={cn(
             "flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-ui transition-colors",
-            label
+            value
               ? "bg-sidebar-accent text-sidebar-accent-foreground"
               : "text-muted-foreground hover:text-foreground",
           )}
         >
-          {picked ? <IssueLabelChip label={picked} dot /> : icon}
-          <span className="max-w-40 truncate">{label ?? title}</span>
+          {(picked && dot(picked)) || icon}
+          <span className="max-w-40 truncate">{picked?.name ?? value ?? title}</span>
           <ChevronDown className="size-3 opacity-60" />
         </button>
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="end" className="max-h-96 w-56 overflow-y-auto">
         <DropdownMenuLabel>{title}</DropdownMenuLabel>
-        <DropdownMenuCheckboxItem checked={!label} onCheckedChange={() => onPick(null)}>
+        <DropdownMenuCheckboxItem checked={!value} onCheckedChange={() => onPick(null)}>
           {anyText}
         </DropdownMenuCheckboxItem>
-        {labels.map((option) => (
+        {options.map((option) => (
           <DropdownMenuCheckboxItem
-            key={option.name}
-            checked={label === option.name}
+            key={option.id}
+            checked={value === option.id}
             // One axis, one value: picking another replaces this, and the row
             // already on is what clears it — the shape every menu here takes.
-            onCheckedChange={(on) => onPick(on ? option.name : null)}
+            onCheckedChange={(on) => onPick(on ? option.id : null)}
           >
-            <span className="flex items-center gap-1.5">
-              <IssueLabelChip label={option} dot />
-              {option.name}
+            <span className="flex min-w-0 items-center gap-1.5">
+              {dot(option)}
+              <span className="truncate">{option.name}</span>
             </span>
           </DropdownMenuCheckboxItem>
         ))}
@@ -848,7 +728,7 @@ function LabelMenu({
   );
 }
 
-/// The filters, behind one control.
+/// Linear's team and project, behind one control.
 ///
 /// A menu rather than more chips: these narrow *within* whichever chip is on,
 /// and four more controls across the header would be four things to read past
@@ -860,28 +740,18 @@ function LabelMenu({
 function FilterMenu({
   query,
   filters,
-  tracker,
   onChange,
 }: {
   query: IssueQuery;
   filters: { teams: IssueGroup[]; projects: IssueGroup[] } | null;
-  tracker: IssueTracker;
   onChange: (patch: Partial<IssueQuery>) => void;
 }) {
-  const github = tracker === "github";
-
-  // **Nothing at all under GitHub**, and both halves are deliberate: the
-  // repository has its own control on the row beside this one, since it is the
-  // list rather than a narrowing of one, and GitHub Projects are a board an
-  // issue is placed on rather than a field it carries — a different query
-  // against a different object. So the trigger does not draw there.
-  const teams = !github && filters && filters.teams.length > 1 ? filters.teams : [];
-  const projects = !github && filters && filters.projects.length > 1 ? filters.projects : [];
+  const teams = filters && filters.teams.length > 1 ? filters.teams : [];
+  const projects = filters && filters.projects.length > 1 ? filters.projects : [];
   const narrowed = !!query.teamId || !!query.projectId;
 
   // Nothing left to narrow by. A trigger that opens an empty menu is worse than
-  // no trigger, and a single-team workspace is the ordinary case here — as is
-  // GitHub, whose two controls both stand on the row.
+  // no trigger, and a single-team workspace is the ordinary case here.
   if (!teams.length && !projects.length) return null;
 
   return (
@@ -999,7 +869,7 @@ function IssueRow({
       // the pane, which is what this row is for — Linear is the shortcut.
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey) {
-          void openUrl(issue.url);
+          if (issue.url) void openUrl(issue.url);
           return;
         }
         onPick(issue);
@@ -1031,7 +901,7 @@ function IssueRow({
           are unprioritized, where the truth is that the tracker has no such
           question — and not a menu, which could only refuse every pick. The
           rows are all the same width without it, so nothing goes ragged. */}
-      {issue.tracker === "linear" && <PriorityMenu issue={issue} priority={issue.priority} />}
+      {hasPriority(issue.tracker) && <PriorityMenu issue={issue} priority={issue.priority} />}
 
       {/* The number alone under GitHub, the slug saying itself over and over
           otherwise — the repository goes by the title when the list spans
@@ -1041,7 +911,7 @@ function IssueRow({
       <span
         className={cn(
           "shrink-0 truncate text-muted-foreground tabular-nums",
-          issue.tracker === "github" ? "w-10" : "w-16",
+          openOrClosed(issue.tracker) ? "w-10" : isPluginTracker(issue.tracker) ? "w-18" : "w-16",
         )}
       >
         {shortIdentifier(issue.identifier)}
@@ -1060,7 +930,7 @@ function IssueRow({
           already picked one, so every glyph in the list says the same word the
           control at the top of it does. Closing an issue moves to the Details
           pane, which carries the same menu. */}
-      {issue.tracker !== "github" && (
+      {!openOrClosed(issue.tracker) && (
         <StatusMenu issue={issue} state={issue.state} states={states} />
       )}
 
@@ -1078,13 +948,16 @@ function IssueRow({
           nested in it is invalid markup. Its slot is reserved whether or not it
           is drawn, so revealing it never shifts the row under the cursor, and
           hidden by opacity rather than `display` so the keyboard still reaches
-          it. It stays up while an action runs or its menu is open. */}
+          it. It stays up while an action runs or its menu is open. A narrow
+          list has no width to reserve: the title takes it until then. */}
       <span
         className={cn(
           "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100",
           "focus-within:pointer-events-auto focus-within:opacity-100",
           "has-[.row-busy]:pointer-events-auto has-[.row-busy]:opacity-100",
           "has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100",
+          "@max-lg:w-0 @max-lg:overflow-hidden @max-lg:group-hover:w-auto @max-lg:focus-within:w-auto",
+          "@max-lg:has-[.row-busy]:w-auto @max-lg:has-[[data-state=open]]:w-auto",
         )}
       >
         <IssueQuickActions issue={issue} />
@@ -1096,7 +969,7 @@ function IssueRow({
           priority slot and the status glyph. A Linear row has both of those and
           an assignee besides, so a fourth thing about people would be the
           crowded end of a row that is already saying enough. */}
-      {issue.tracker === "github" && issue.author && (
+      {openOrClosed(issue.tracker) && issue.author && (
         <span className="hidden shrink-0 items-center gap-1.5 text-muted-foreground @lg:flex">
           <Avatar src={issue.author.avatar} name={issue.author.name} className="size-3.5" />
           <span className="max-w-24 truncate">{issue.author.name}</span>

@@ -120,6 +120,8 @@ struct Hosts {
     signed_in: Vec<String>,
     /// Hosts glab calls over plain http, a test instance on this machine.
     http: Vec<String>,
+    /// Who each signed-in host knows the reader as.
+    users: Vec<(String, String)>,
     /// Hosts asked on their own that never answered: unreachable, which is
     /// not the same as logged out.
     silent: Vec<String>,
@@ -287,6 +289,9 @@ fn fold(hosts: &mut Hosts, host: &str, text: &str) {
     let said = parse_auth_status(text);
     if said.signed_in.iter().any(|h| h.eq_ignore_ascii_case(host)) && !hosts.signed_in.iter().any(|h| h == host) {
         hosts.signed_in.push(host.to_string());
+    }
+    if !hosts.users.iter().any(|(h, _)| h == host) {
+        hosts.users.extend(said.users.into_iter().find(|(h, _)| h.eq_ignore_ascii_case(host)).map(|(_, user)| (host.to_string(), user)));
     }
     if said.http.iter().any(|h| h.eq_ignore_ascii_case(host)) && !hosts.http.iter().any(|h| h == host) {
         hosts.http.push(host.to_string());
@@ -459,6 +464,10 @@ fn parse_auth_status(text: &str) -> Hosts {
             let (lower, name) = (bare.to_lowercase(), host.to_lowercase());
             if lower.contains(&format!("logged in to {name} ")) && !hosts.signed_in.contains(host) {
                 hosts.signed_in.push(host.clone());
+                // "✓ Logged in to gitlab.com as someone (/path/config.yml)"
+                if let Some(user) = bare.split_once(" as ").and_then(|(_, rest)| rest.split_whitespace().next()) {
+                    hosts.users.push((host.clone(), user.to_string()));
+                }
             }
             if lower.contains(&format!("api calls for {name} are made over http protocol")) && !hosts.http.contains(host) {
                 hosts.http.push(host.clone());
@@ -514,6 +523,25 @@ pub(crate) async fn signed_in_hosts() -> Vec<String> {
     hosts.signed_in.into_iter().chain(hosts.silent).collect()
 }
 
+/// Who the reader is on GitLab and where, or `None` where glab is signed in
+/// to nothing. `Err` while glab's sign-ins are still being read: they take up
+/// to ten seconds where a host is unreachable, and Linear's and GitHub's
+/// connections are read beside them.
+pub(crate) async fn account() -> Result<Option<(String, String)>, ()> {
+    let read = tokio::time::timeout(ACCOUNT_WAIT, tokio::spawn(hosts())).await.ok().and_then(Result::ok);
+    let hosts = match read {
+        Some(hosts) => hosts,
+        None => HOSTS.held.lock().unwrap().as_ref().map(|(_, held)| held.clone()).ok_or(())?,
+    };
+    if hosts.signed_in.is_empty() {
+        return Ok(None);
+    }
+    let user = hosts.users.first().map(|(_, user)| user.clone()).unwrap_or_default();
+    Ok(Some((user, hosts.signed_in.join(", "))))
+}
+
+const ACCOUNT_WAIT: Duration = Duration::from_secs(2);
+
 /// Whether glab may be pointed at `host`: only one it is signed in to.
 ///
 /// A host's name comes from a remote or a prompt's tag, so anyone can write
@@ -544,6 +572,7 @@ fn quiet(command: &mut Command) {
 /// pressing it has usually just installed glab or signed in.
 pub fn forget() {
     forget_glab_then(binpath::forget_glab, &HOSTS);
+    crate::issues::gitlab::forget_projects();
     FORGES.lock().unwrap().clear();
     NO_MERGE_CHECKS.lock().unwrap().clear();
 }
@@ -661,10 +690,21 @@ fn pick_project(keys: &[String], hosts: &Hosts) -> Option<Project> {
 /// Refused as logged out, glab never run, for a host it is not signed in to —
 /// see [`trusted`].
 pub(crate) async fn api(host: &str, args: &[&str]) -> Result<String, String> {
+    api_with(host, args, None).await
+}
+
+/// [`api`] posting `body` as JSON to `route`, once.
+pub(crate) async fn post(host: &str, route: &str, body: &serde_json::Value) -> Result<String, String> {
+    let args = ["-X", "POST", "-H", "Content-Type: application/json", route, "--input", "-"];
+    api_with(host, &args, Some(&body.to_string())).await
+}
+
+async fn api_with(host: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
     let bin = binpath::glab().await.ok_or(NO_CLI)?;
     let name = gate(host).await?;
     let home = std::env::home_dir().ok_or("no home directory")?;
-    let out = api_command(&bin, &name, args, &home).output().await.map_err(|e| format!("could not run glab: {e}"))?;
+    let mut command = api_command(&bin, &name, args, &home);
+    let out = crate::github::run_with(&mut command, input).await.map_err(|e| format!("could not run glab: {e}"))?;
     if !out.status.success() {
         let said = crate::git::stderr_or(&out, || "glab exited with an error".to_string());
         return Err(classify(host, said));
@@ -1406,7 +1446,7 @@ pub(crate) struct Searched {
 
 /// How long one host's search may take before the page goes on without it,
 /// so a self-hosted GitLab behind a VPN that is off never holds GitHub's rows.
-const SEARCH_WAIT: Duration = Duration::from_secs(8);
+pub(crate) const SEARCH_WAIT: Duration = Duration::from_secs(8);
 
 /// The reader's open merge requests on every host glab is signed in to, as
 /// `filter` picks them, for `github::pr_search`. A host glab holds no sign-in
@@ -1952,6 +1992,7 @@ mod tests {
     fn a_mixed_case_host_is_signed_in_and_named_as_glab_writes_it() {
         let said = "Git.Corp:8443\n  ✓ Logged in to Git.Corp:8443 as x (/x/config.yml)\n";
         assert_eq!(parse_auth_status(said).signed_in, ["Git.Corp:8443"]);
+        assert_eq!(parse_auth_status(said).users, [("Git.Corp:8443".to_string(), "x".to_string())]);
         let hosts = Hosts { known: vec!["Git.Corp:8443".into()], signed_in: vec!["Git.Corp:8443".into()], ..Hosts::default() };
         assert_eq!(glab_name("git.corp", &hosts).as_deref(), Some("Git.Corp:8443"));
         assert_eq!(trusted("git.corp:8443", &hosts.signed_in), Some("Git.Corp:8443"));

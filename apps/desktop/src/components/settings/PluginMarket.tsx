@@ -1,12 +1,13 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, ChevronDown, Copy, ShieldAlert, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Copy, ExternalLink, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { CheckIcon, DownloadIcon, PluginIcon, RefreshIcon } from "@/components/DrayIcons";
+import InstallCount from "@/components/InstallCount";
+import { CheckIcon, PluginIcon, RefreshIcon } from "@/components/DrayIcons";
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -17,15 +18,17 @@ import { installListing, listingSource, loadPluginMarket, removePlugin, usePlugi
 import { IN_APP } from "@/lib/platform";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, type ServerId } from "@/lib/transport";
-import type { PluginListing, SandboxPlugin } from "@/types/events";
+import type { PluginListing } from "@/types/events";
 
 const RETRY = 5_000;
 
-/// The marketplace on the page for its kind of plugin (#2257), read from
-/// monorepo-labs/dray-plugins: install, update and remove on one server,
-/// the reader's own pick once there are two. Draws nothing until there is a
-/// listing to show.
-export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id: string) => void }) {
+/// What a row needs of an installed plugin.
+type Installed = { id: string; listed: string | null };
+
+/// The marketplace's sandboxes (#2257), read from monorepo-labs/dray-plugins:
+/// install, update and remove on one server, the reader's own pick once there
+/// are two. Trackers are added in Settings › Integrations.
+export function PluginMarket({ onConnect }: { onConnect: (id: string) => void }) {
   const servers = useServers();
   const options: ServerId[] = [LOCAL, ...servers.filter((s) => s.on && !s.cloud && !s.via && s.status === "connected").map((s) => s.id)];
   const [server, setServer] = useState<ServerId>(LOCAL);
@@ -33,8 +36,8 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
   const market = usePluginMarket();
   // This server's own copies and keys: another server's can be a different
   // commit, or connected where this one isn't.
-  const plugins = useSandboxPlugins().flatMap((p) => p.copies[on] ?? []);
-  const connected = new Set(useProvidersOn(on));
+  const plugins: Installed[] = useSandboxPlugins().flatMap((p) => p.copies[on] ?? []);
+  const connected = new Set<string>(useProvidersOn(on));
   const [asking, setAsking] = useState<PluginListing | null>(null);
 
   const missing = !market.listings;
@@ -48,7 +51,7 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
     return () => clearInterval(timer);
   }, [missing, on]);
 
-  const listed = (market.listings ?? []).filter((l) => l.kind === kind);
+  const listed = (market.listings ?? []).filter((l) => l.kind === "sandbox");
   const failed = !market.listings && market.error;
   if (!listed.length && !failed) return null;
 
@@ -106,24 +109,15 @@ function ListYours() {
   );
 }
 
-const COMPACT = new Intl.NumberFormat("en", { notation: "compact" });
-
-/// Who made it, as their GitHub face and login, and its installs beside a
-/// download mark, hidden while there are none.
+/// Who made it, as their GitHub face and login, and its installs.
 function ListingMeta({ listing }: { listing: PluginListing }) {
-  const n = listing.installs ?? 0;
   return (
     <span className="flex items-center gap-3">
       <span className="flex min-w-0 items-center gap-1">
         <img src={`https://github.com/${listing.author}.png?size=32`} alt="" className="size-3.5 shrink-0 rounded-full bg-muted" />
         <span className="truncate">{listing.author}</span>
       </span>
-      {n > 0 && (
-        <span className="flex items-center gap-1 [&>svg]:size-3.5" aria-label={`${n} ${n === 1 ? "install" : "installs"}`}>
-          <DownloadIcon />
-          {COMPACT.format(n)}
-        </span>
-      )}
+      <InstallCount count={listing.installs} />
     </span>
   );
 }
@@ -148,7 +142,7 @@ function ListingRow({
 }: {
   listing: PluginListing;
   server: ServerId;
-  installed: SandboxPlugin | null;
+  installed: Installed | null;
   connected: boolean;
   onInstall: () => void;
   onConnect: () => void;
@@ -192,7 +186,7 @@ function ListingRow({
         />
       ) : (
         <>
-          {!connected && listing.kind === "sandbox" && (
+          {!connected && (
             <Button size="sm" variant="ghost" onClick={onConnect}>
               Connect
             </Button>
@@ -232,8 +226,7 @@ function IconButton({ tip, onClick, children }: { tip: string; onClick: () => vo
   );
 }
 
-/// Who made it and where it comes from, before anything runs: a plugin is
-/// someone else's code, run on the reader's machine.
+/// Who made it, with a way to its code, before it installs.
 function InstallDialog({ listing, server, onClose }: { listing: PluginListing; server: ServerId; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -251,39 +244,21 @@ function InstallDialog({ listing, server, onClose }: { listing: PluginListing; s
           <DialogTitle className="flex items-center gap-2">
             <ListingIcon listing={listing} />
             Install {listing.title}
+            {server !== LOCAL && ` on ${serverName(server)}`}
           </DialogTitle>
+          <DialogDescription className="flex items-center gap-1">
+            By {listing.author}
+            <IconButton tip="View source" onClick={() => openSource(listing)}>
+              <ExternalLink />
+            </IconButton>
+          </DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3 text-ui">
-          <p className="text-muted-foreground">{listing.description}</p>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
-            <dt className="text-muted-foreground">By</dt>
-            <dd className="min-w-0 truncate">
-              <Link href={`https://github.com/${listing.author}`}>{listing.author}</Link>
-            </dd>
-            <dt className="text-muted-foreground">Source</dt>
-            <dd className="min-w-0 truncate">
-              <Link href={listingSource(listing)}>{listing.repo}</Link>
-            </dd>
-            {listing.version && (
-              <>
-                <dt className="text-muted-foreground">Version</dt>
-                <dd>{listing.version}</dd>
-              </>
-            )}
-            <dt className="text-muted-foreground">On</dt>
-            <dd>{serverName(server)}</dd>
-          </dl>
-          <p className="flex items-start gap-2 rounded-lg bg-(--veil-raised) p-3 [&>svg]:mt-0.5 [&>svg]:size-3.5 [&>svg]:shrink-0">
-            <ShieldAlert />
-            It runs code on {server === LOCAL ? "this machine" : serverName(server)}. Install only what you trust.
-          </p>
-          {error && <p className="text-destructive">{error}</p>}
-        </div>
+        {error && <p className="text-ui text-destructive">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button onClick={install} disabled={busy}>
+          <Button autoFocus onClick={install} disabled={busy}>
             {busy && <Spinner />}
             Install
           </Button>
@@ -293,24 +268,12 @@ function InstallDialog({ listing, server, onClose }: { listing: PluginListing; s
   );
 }
 
-/// A real link, so a browser-served Settings opens it too; the app hands it
-/// to the system browser, as its webview opens no new windows.
-function Link({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="underline-offset-2 hover:underline"
-      onClick={(e) => {
-        if (!IN_APP) return;
-        e.preventDefault();
-        void openUrl(href);
-      }}
-    >
-      {children}
-    </a>
-  );
+/// The system browser from the app, whose webview opens no new windows, and a
+/// new tab where Settings is served to a browser.
+function openSource(listing: PluginListing) {
+  const url = listingSource(listing);
+  if (IN_APP) void openUrl(url);
+  else window.open(url, "_blank", "noopener,noreferrer");
 }
 
 /// Which server the page is about, drawn once there are two to pick from.

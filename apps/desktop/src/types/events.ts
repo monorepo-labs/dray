@@ -454,9 +454,14 @@ machine?: string,
  */
 repo?: string, } | { "type": "issue_card", title?: string, 
 /**
- * `owner/name`.
+ * `owner/name`, or a tracker plugin's id.
  */
-repo: string, issues: Array<IssueCardRow>, } | { "type": "issue_approved", cardId: string, number: number, } | { "type": "secret_requested", requestId: string, name: string, label?: string, reason: string, url?: string, 
+repo: string, 
+/**
+ * What that plugin calls itself, so a client that has read no tracker
+ * yet can head the card.
+ */
+trackerName?: string, issues: Array<IssueCardRow>, } | { "type": "issue_approved", cardId: string, number: number, } | { "type": "secret_requested", requestId: string, name: string, label?: string, reason: string, url?: string, 
 /**
  * A secret by this name is already saved on the machine, so the
  * card offers it in one click beside pasting a new one.
@@ -625,6 +630,17 @@ installId: string | null,
  * reads as disconnected. See [`crate::issues::get_integrations`].
  */
 linearAccount: TrackerAccount | null, 
+/**
+ * Trackers taken off Issues, by name: strings, so one a build cannot
+ * spell never fails the whole file.
+ */
+issuesOff: Array<string>, 
+/**
+ * GitHub and GitLab where the reader put them on Issues. `None` until
+ * [`crate::issues::get_integrations`] has worked out who used them before
+ * there was a choice.
+ */
+issuesOn: Array<string> | null, 
 /**
  * Which speech-to-text model and microphone to use.
  *
@@ -907,7 +923,7 @@ agents: BaseAgents | null,
  */
 job: BaseJob | null, 
 /**
- * When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+ * When [`watch`] rebuilds it on its own, none for never ("I
  * might even want to rebuild it every day. At a certain time").
  */
 auto: AutoRebuild | null, 
@@ -1531,7 +1547,29 @@ export type InstallError = { "stage": "install", message: string, } | { "stage":
 /**
  * What the settings dialog draws. `None` is a tracker nobody has connected.
  */
-export type IntegrationsView = { linear: TrackerAccount | null, github: TrackerAccount | null, };
+export type IntegrationsView = { linear: TrackerAccount | null, github: TrackerAccount | null, 
+/**
+ * `glab`'s sign-ins, their hosts in `org_name`.
+ */
+gitlab: TrackerAccount | null, 
+/**
+ * `gitlab` is still being read, so its absence says nothing yet.
+ */
+gitlabReading: boolean, 
+/**
+ * Trackers the reader took off Issues. Their account stays above, since
+ * pull requests, tags and the rest of Dray go on using it.
+ */
+off: Array<IssueTracker>, 
+/**
+ * GitHub and GitLab where the reader put them on Issues. One in neither
+ * list is signed in and never picked.
+ */
+on: Array<IssueTracker>, 
+/**
+ * Every tracker plugin installed here, connected or not.
+ */
+plugins: Array<TrackerPlugin>, };
 
 /**
  * One row in a list, and everything a row draws.
@@ -1602,7 +1640,12 @@ dataUrl: string, bytes: number, };
  * closed as a bool, never the issues page's state enum, so the logged line
  * cannot fail a reader whose enum lacks a kind.
  */
-export type IssueCardRow = { number: number, title: string, url: string, closed: boolean, labels: Array<IssueLabel>, 
+export type IssueCardRow = { number: number, 
+/**
+ * The issue's address in a tracker plugin, `jira:WEB-12`, whose `number`
+ * is only its place on the card.
+ */
+identifier?: string, title: string, url: string, closed: boolean, labels: Array<IssueLabel>, 
 /**
  * The description's opening, flattened to one paragraph.
  */
@@ -1697,6 +1740,21 @@ export type IssueGroup = { id: string, name: string, };
 
 export type IssueLabel = { name: string, color: string, };
 
+/**
+ * One page of a list, and where the next one starts.
+ */
+export type IssuePage = { issues: Array<Issue>, 
+/**
+ * The tracker's own cursor, handed back as it came with the same query.
+ * `None` at the end.
+ */
+next: string | null, 
+/**
+ * Why part of the list isn't here, a sentence each: one GitLab of several
+ * that could not be reached.
+ */
+missing: Array<string>, };
+
 export type IssuePerson = { name: string, 
 /**
  * `None` for an account with no picture, which the panel draws as an
@@ -1772,7 +1830,8 @@ settled: boolean, };
  * identifier's shape. It lands in `index.json` and every log's prompts, and a
  * build from before GitLab fails a variant it cannot spell — the session, or
  * the whole index, with it. Written as GitHub, an older build draws the tag
- * and fails only on opening it.
+ * and fails only on opening it. A plugin's is written as Linear, whose shape
+ * it is closest to, for the same reason.
  */
 export type IssueRef = { tracker: IssueTracker, 
 /**
@@ -1823,7 +1882,7 @@ export type IssueStateKind = "triage" | "backlog" | "unstarted" | "started" | "c
  * Who tracks the issue. On the wire and on disk, which is what kept a session
  * linked to a Linear issue readable when the second variant landed.
  */
-export type IssueTracker = "linear" | "github" | "gitlab";
+export type IssueTracker = "linear" | "github" | "gitlab" | (string & {});
 
 /**
  * Why there is nothing to show.
@@ -2108,6 +2167,22 @@ model: string, inputTokens: number | null, outputTokens: number | null, cachedIn
 contextWindow: number | null, maxOutputTokens: number | null, };
 
 /**
+ * What a new issue is made of. Only the title is always needed, and each
+ * tracker refuses what it has no field for rather than dropping it.
+ */
+export type NewIssue = { title: string, body: string | null, 
+/**
+ * Which bucket it goes in, as [`IssueQuery::team_id`] names one: a Linear
+ * team, a GitHub repository, a GitLab project.
+ */
+team: string | null, 
+/**
+ * A Linear or a plugin's project, by id, key or name. Under Linear it
+ * brings its own team, and under GitHub and GitLab it reads as `team`.
+ */
+project: string | null, type: string | null, priority: string | null, labels: Array<string>, };
+
+/**
  * One question a session is waiting on the reader for.
  */
 export type OpenQuestion = { id: string, sessionId: string, 
@@ -2232,6 +2307,11 @@ archive: string | null,
  * That file's SHA-256, lowercase hex.
  */
 sha256: string | null, };
+
+/**
+ * Who made a plugin, and the page its code is on.
+ */
+export type PluginMaker = { author: string, source: string | null, };
 
 export type PrCheck = { name: string, state: CheckState, 
 /**
@@ -2752,7 +2832,7 @@ id: string, provider: Provider, account: BoatAccount, };
 /**
  * What Settings and `dray plugin ls` show of one.
  */
-export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, 
+export type SandboxPlugin = { id: string, name: string, kind: string, keyUrl: string | null, version: string | null, commands: Array<string>, 
 /**
  * The marketplace commit it was installed from, which Settings › Sandboxes
  * compares with the listing's to offer an update.
@@ -3681,6 +3761,41 @@ export type ToolType = "shell" | "file_read" | "file_edit" | "search" | "web" | 
  * The connected account, as the settings row draws it.
  */
 export type TrackerAccount = { tracker: IssueTracker, userId: string, userName: string, orgName: string, };
+
+/**
+ * One thing the reader fills in to connect a tracker.
+ */
+export type TrackerField = { id: string, label: string, 
+/**
+ * Drawn masked and never shown again.
+ */
+secret: boolean, optional: boolean, 
+/**
+ * The page where the reader finds it. `{id}` stands for another field's
+ * answer, so a page on the reader's own site can be named.
+ */
+url: string | null, };
+
+/**
+ * An installed tracker, as every client draws it.
+ */
+export type TrackerPlugin = { id: string, name: string, 
+/**
+ * A `data:` URL of the plugin's own mark.
+ */
+icon: string | null, 
+/**
+ * The commit it was installed at, where the marketplace listed it.
+ */
+listed: string | null, maker: PluginMaker | null, 
+/**
+ * `None` where it is installed and not connected.
+ */
+account: TrackerAccount | null, fields: Array<TrackerField>, scopes: Array<IssueScope>, 
+/**
+ * What it can do past reading: `create`, `comment`, `update`, `priority`.
+ */
+commands: Array<string>, };
 
 /**
  * What a stop answers with.

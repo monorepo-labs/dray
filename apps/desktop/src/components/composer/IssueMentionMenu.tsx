@@ -9,7 +9,8 @@ import ShortcutKeys from "@/components/ShortcutKeys";
 import MentionRepoPicker from "@/components/composer/MentionRepoPicker";
 import PickerMenu from "@/components/composer/PickerMenu";
 import { shortIdentifier } from "@/lib/issue";
-import { setMentionKind, type MentionKind } from "@/lib/issueTracker";
+import { setMentionKind, type Connected, type MentionKind } from "@/lib/issueTracker";
+import { hasPriority } from "@/lib/trackerPlugins";
 import type { Issue, IssueTracker, PrMark } from "@/types/events";
 
 const KINDS = [
@@ -50,6 +51,7 @@ export default function IssueMentionMenu({
   emptyNote,
   tracker,
   canSwitch = false,
+  connected,
   repoPick,
 }: {
   kind: MentionKind;
@@ -71,7 +73,10 @@ export default function IssueMentionMenu({
   /// outside a GitHub checkout, under the GitHub tracker.
   emptyNote?: string;
   tracker: IssueTracker;
-  /// Whether both trackers are connected. The chips are the reader's way to the
+  /// Which trackers the chips offer: a press on one with nothing behind it
+  /// could only list nothing here.
+  connected: Connected;
+  /// Whether several trackers are connected. The chips are the reader's way to the
   /// other one's issues without leaving the sentence they are typing; with one
   /// tracker they are two glyphs that can only say what the list already says.
   canSwitch?: boolean;
@@ -84,7 +89,7 @@ export default function IssueMentionMenu({
       <Segmented value={kind} options={KINDS} onPick={setMentionKind} label="List" />
       <ShortcutKeys ids={["mention.kind"]} className="shrink-0" />
       {showRepo && <MentionRepoPicker {...repoPick} />}
-      {kind === "issues" && canSwitch && <IssueTrackerChips tracker={tracker} className="ml-auto" />}
+      {kind === "issues" && canSwitch && <IssueTrackerChips tracker={tracker} only={connected} className="ml-auto" />}
     </div>
   );
   const common = {
@@ -149,8 +154,8 @@ export default function IssueMentionMenu({
               absent on most rows, which is what makes it worth reading on the
               few that carry it. */}
           <span className="ml-auto flex shrink-0 items-center gap-2">
-            {/* GitHub has no priority, so its rows would all draw "none". */}
-            {issue.tracker !== "github" && <IssuePriorityIcon priority={issue.priority} />}
+            {/* GitHub has no priority, nor do some plugins, so their rows would all draw "none". */}
+            {hasPriority(issue.tracker) && <IssuePriorityIcon priority={issue.priority} />}
             {check(issue.identifier)}
           </span>
         </>

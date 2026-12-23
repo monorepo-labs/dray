@@ -39,7 +39,7 @@ data class IssueQuery(
     fun json(settled: Boolean) = jsonOf(
         "tracker" to tracker, "text" to text.ifEmpty { null }, "scope" to scope,
         "teamId" to if (github) repo.ifEmpty { null } else team, "projectId" to if (github) null else project,
-        "label" to if (github) label else null, "issueType" to if (github) issueType else null, "settled" to settled,
+        "label" to if (tracker == "linear") null else label, "issueType" to if (tracker == "linear") null else issueType, "settled" to settled,
     )
 }
 
@@ -111,14 +111,22 @@ class IssuesModel(private val store: Store, private val cache: Cache) {
         save()
     }
 
-    fun filtersKey(server: String, tracker: String, repo: String) = "$server\u0001$tracker\u0001$repo"
+    private fun filtersKey(server: String, tracker: String, place: String) = "$server\u0001$tracker\u0001$place"
 
-    suspend fun readFilters(server: String, tracker: String, repo: String) {
+    /**
+     * The filters for `place`, a GitHub repository or a plugin's project. Until a project's own
+     * land, the projects alone draw: another one's labels and types are not its.
+     */
+    fun filtersFor(server: String, tracker: String, place: String): IssueFilters? =
+        filters[filtersKey(server, tracker, place)]
+            ?: if (tracker == "github") null else filters[filtersKey(server, tracker, "")]?.copy(labels = emptyList(), issueTypes = emptyList())
+
+    suspend fun readFilters(server: String, tracker: String, place: String) {
         val read = runCatching {
             decodeOrNull<IssueFilters>(store.call(server, "list_issue_filters",
-                jsonOf("tracker" to tracker, "repo" to if (tracker == "github" && repo.isNotEmpty()) repo else null)))
+                jsonOf("tracker" to tracker, "repo" to place.ifEmpty { null })))
         }.getOrNull() ?: return
-        filters[filtersKey(server, tracker, repo)] = read
+        filters[filtersKey(server, tracker, place)] = read
         save()
     }
 
@@ -147,7 +155,7 @@ class IssuesModel(private val store: Store, private val cache: Cache) {
         }
     }
 
-    /** Linear's Done and Cancelled, read only once their fold is opened. */
+    /** Done and Cancelled, on every tracker but GitHub, read only once their fold is opened. */
     suspend fun listSettled(q: IssueQuery) {
         settled[q.key] = runCatching {
             decodeList<Issue>(store.call(q.server, "list_issues", jsonOf("query" to q.json(true), "limit" to 100)))
@@ -156,11 +164,11 @@ class IssuesModel(private val store: Store, private val cache: Cache) {
 
     /**
      * Puts an edited or freshly read issue back where it now belongs in every list holding it:
-     * GitHub's Open and Closed are two lists, Linear's Done and Cancelled draw from [settled].
+     * GitHub's Open and Closed are two lists, every other's Done and Cancelled draw from [settled].
      */
     fun edited(next: Issue) {
         val closed = next.state.kind in setOf("completed", "canceled")
-        val done = next.tracker == "linear" && closed
+        val done = next.tracker != "github" && closed
         for ((k, list) in lists.toMap()) {
             val i = list.indexOfFirst { it.id == next.id }
             if (i < 0) continue

@@ -1,5 +1,5 @@
 import { invoke } from "@/lib/transport";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { SEARCH_DEBOUNCE_MS } from "@/hooks/useDebouncedSearch";
 import { pushNotice } from "@/hooks/useNotices";
@@ -10,29 +10,25 @@ import {
   subscribeIssueGeneration,
   trackerOf,
 } from "@/lib/issue";
+import { ISSUE_PAGE, readIssues, readMore } from "@/lib/issuePages";
+import { invokeIssues } from "@/lib/issueServer";
 import { readIssueRepo, setIssueRepo } from "@/lib/issueTracker";
+import { setRefused } from "@/lib/refusedTrackers";
+import { isPluginTracker, openOrClosed, pluginScopes, trackerName } from "@/lib/trackerPlugins";
 
 import type {
   Issue,
   IssueDetail,
   IssueFilters,
+  IssuePage,
   IssuePriority,
   IssueQuery,
   IssueRef,
   IssueState,
   IssueTracker,
   IssueUnavailable,
+  NewIssue,
 } from "@/types/events";
-
-/// How many rows a list read asks for. Well past a screenful, and short of a
-/// workspace: the useful list is what the reader is assigned and has not
-/// finished, which is rarely near this.
-///
-/// Exported because the composer's `#` picker reads with it too. The cache below
-/// is keyed on the *query* and not on the depth it was read to, so a picker
-/// asking for fewer rows would write a truncated answer under the key the page
-/// then paints from.
-export const ISSUE_LIST_LIMIT = 100;
 
 /// How long an answer counts as fresh. Leaving the page and coming back inside
 /// this window paints from the cache without a round trip, which is the trip
@@ -47,6 +43,10 @@ const FRESH_MS = 60_000;
 /// decides staleness and this only bounds memory.
 const cache = new Map<string, Issue[]>();
 const fetchedAt = new Map<string, number>();
+/// Where each list goes on from, and what it says is missing.
+type Tail = Omit<IssuePage, "issues">;
+const tails = new Map<string, Tail>();
+const END: Tail = { next: null, missing: [] };
 
 /// Small: a reader works through two or three filter combinations, not twenty.
 const MAX_CACHED = 12;
@@ -74,13 +74,14 @@ const keyOf = (query: IssueQuery) =>
 /// answers.
 const settledOfKey = (key: string) => Boolean((JSON.parse(key) as IssueQuery).settled);
 
-function remember(key: string, issues: Issue[], generation: number) {
+function remember(key: string, { issues, ...tail }: IssuePage, generation: number) {
   // A read issued before the connection changed must not put its answer back
   // after `forgetIssues` took it out — and above all must not re-stamp it fresh,
   // which would tell every later reader the old key's answer is current.
   if (generation !== issueGeneration()) return;
 
   cache.set(key, issues);
+  tails.set(key, tail);
   fetchedAt.set(key, Date.now());
 
   // Oldest key first — `Map` keeps insertion order, and a re-read overwrites in
@@ -90,6 +91,7 @@ function remember(key: string, issues: Issue[], generation: number) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
     cache.delete(oldest);
+    tails.delete(oldest);
     fetchedAt.delete(oldest);
   }
 }
@@ -111,8 +113,8 @@ export function cachedIssues(query: IssueQuery): { issues: Issue[]; fresh: boole
 
 /// Files a list read under `query`, so the picker's reads warm the page and the
 /// page's warm the picker.
-export function rememberIssues(query: IssueQuery, issues: Issue[], generation: number) {
-  remember(keyOf(query), issues, generation);
+export function rememberIssues(query: IssueQuery, page: IssuePage, generation: number) {
+  remember(keyOf(query), page, generation);
 }
 
 /// Opened issues, keyed by identifier.
@@ -178,6 +180,7 @@ function cachedDetails(identifiers: string[]): Record<string, IssueDetail> {
 /// `not_connected` failure that the page's empty state was drawn from.
 export function forgetIssues() {
   cache.clear();
+  tails.clear();
   fetchedAt.clear();
   detailCache.clear();
   detailFetchedAt.clear();
@@ -325,8 +328,36 @@ function patchCachedIssue(target: { identifier: string; id: string }, patch: Iss
   };
 }
 
-/// Moves an issue's status or priority — the one write this app makes to a
-/// tracker.
+/// Files an issue on `tracker`. Every list is read again: which of them it
+/// belongs to is the tracker's to say.
+export async function createIssue(tracker: IssueTracker, issue: NewIssue): Promise<Issue> {
+  const made = await invokeIssues<Issue>("create_issue", { tracker, issue });
+  forgetIssues();
+  return made;
+}
+
+/// Comments on an issue, then reads it again before answering, so the comment
+/// is on screen when its box clears. A failed re-read is not a failed comment.
+export async function commentIssue(issue: { identifier: string; id: string }, body: string): Promise<void> {
+  await invokeIssues("comment_issue", { identifier: issue.identifier, id: issue.id, body });
+  for (const [slot, detail] of detailCache) {
+    if (detail.id === issue.id) detailFetchedAt.delete(slot);
+  }
+  detailFetchedAt.delete(issue.identifier);
+  await readIssueDetail(issue).catch(() => {});
+  newIssueGeneration();
+}
+
+/// The address of any issue held from `tracker`: the one way to know where a
+/// plugin's site is.
+export function heldIssueUrl(tracker: IssueTracker): string | null {
+  for (const [key, issues] of cache) {
+    if ((JSON.parse(key) as IssueQuery).tracker === tracker && issues[0]?.url) return issues[0].url;
+  }
+  return null;
+}
+
+/// Moves an issue's status or priority.
 ///
 /// A module function rather than something a hook hands down, because both
 /// surfaces that offer it are far from the hook that reads for them: the panel's
@@ -424,19 +455,36 @@ async function send(
 /// nothing. Everything else is already tracker-neutral, and `other` carries the
 /// CLI's or the API's own words either way.
 export function issueErrorText(error: IssueUnavailable, tracker: IssueTracker = "linear"): string {
-  const linear = tracker === "linear";
+  if (isPluginTracker(tracker)) return pluginErrorText(error, trackerName(tracker));
+
+  const cli = ({ github: "gh", gitlab: "glab" } as Record<string, string>)[tracker];
 
   switch (error.kind) {
     case "unauthorized":
-      return linear
-        ? "Linear rejected the saved key. Disconnect it in Settings, then paste a new one."
-        : "GitHub refused that read. Sign in again with `gh auth login`.";
+      return cli
+        ? `${trackerName(tracker)} refused that read. Sign in again with \`${cli} auth login\`.`
+        : `${refusedText(tracker)} Connect it again on the Issues page.`;
     case "offline":
-      return linear ? "Could not reach Linear." : "Could not reach GitHub.";
+      return `Could not reach ${trackerName(tracker)}.`;
     case "not_connected":
-      return linear
-        ? "No issue tracker connected."
-        : "Not signed in to GitHub. Run `gh auth login`.";
+      return cli ? `Not signed in to ${trackerName(tracker)}. Run \`${cli} auth login\`.` : "No issue tracker connected.";
+    default:
+      return error.detail;
+  }
+}
+
+/// A saved sign-in the tracker turned down, where a button beside it mends it.
+export function refusedText(tracker: IssueTracker): string {
+  return `${trackerName(tracker)} no longer accepts the saved ${tracker === "linear" ? "key" : "sign-in"}.`;
+}
+
+/// A plugin's failure. `offline` carries its own sentence, naming the tracker.
+function pluginErrorText(error: IssueUnavailable, name: string): string {
+  switch (error.kind) {
+    case "unauthorized":
+      return `${name} no longer accepts the saved sign-in. Connect it again on the Issues page.`;
+    case "not_connected":
+      return `${name} isn't connected.`;
     default:
       return error.detail;
   }
@@ -464,7 +512,11 @@ const defaultQuery = (tracker: IssueQuery["tracker"]): IssueQuery => {
     text: null,
     // What this person is meant to be working on: theirs in one repository,
     // whatever involves them across all of GitHub.
-    scope: tracker === "github" && !repo ? "involved" : "assigned",
+    scope: isPluginTracker(tracker)
+      ? pluginScopes(tracker)[0].value
+      : tracker === "github" && !repo
+        ? "involved"
+        : "assigned",
     teamId: repo,
     projectId: null,
     label: null,
@@ -494,6 +546,23 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
   const connection = useSyncExternalStore(subscribeIssueGeneration, issueGeneration);
 
   const [issues, setIssues] = useState<Issue[]>(() => cache.get(key) ?? []);
+  const [tail, setTail] = useState<Tail>(() => tails.get(key) ?? END);
+  const [loadingMore, setLoadingMore] = useState(false);
+  /// Why the next page didn't come, said where it would have been.
+  const [moreFailed, setMoreFailed] = useState<IssueUnavailable | null>(null);
+  /// How far down this list has been read, kept past `forgetIssues`: a status
+  /// write reads every list again, and a reader four pages down keeps them.
+  const depth = useRef({ key, rows: issues.length });
+  /// Moved by every read from the top, so a page asked for before one is
+  /// dropped rather than joined to a list it does not follow.
+  const reads = useRef(0);
+
+  const show = useCallback((at: string, page: IssuePage) => {
+    depth.current = { key: at, rows: page.issues.length };
+    setIssues(page.issues);
+    setTail(page);
+    setUnavailable(null);
+  }, []);
   const [loading, setLoading] = useState(false);
   const [unavailable, setUnavailable] = useState<IssueUnavailable | null>(null);
   /// Whether this list has ever answered. Distinct from `issues.length`, which
@@ -518,6 +587,7 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     // frame in between is exactly the one that draws the wrong tracker's rows.
     setShownTracker(query.tracker);
     setIssues(cache.get(key) ?? []);
+    setTail(tails.get(key) ?? END);
     setAnswered(cache.has(key));
     setUnavailable(null);
   }
@@ -532,10 +602,11 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     // looking at, and blanking it to re-fetch the same rows is the flicker this
     // cache exists to remove.
     if (cached) {
-      setIssues(cached);
-      setUnavailable(null);
+      show(key, { issues: cached, ...(tails.get(key) ?? END) });
       setAnswered(true);
     }
+    // Another query's cursor goes on from nowhere in this one.
+    else if (depth.current.key !== key) setTail(END);
     if (cached && fresh) {
       // Cleared here as well as in `finally`, and this is the *only* path that
       // clears it without a request having finished. A cancelled read never
@@ -553,17 +624,22 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     // Captured before the request goes out, not read when it lands: that is the
     // whole of the guard.
     const reading = issueGeneration();
+    const rows = depth.current.key === key ? depth.current.rows : 0;
+    reads.current += 1;
+    setLoadingMore(false);
+    setMoreFailed(null);
 
     const run = () => {
-      invoke<Issue[]>("list_issues", { query, limit: ISSUE_LIST_LIMIT })
+      readIssues(query, Math.max(ISSUE_PAGE, rows))
         .then((next) => {
           if (cancelled) return;
           remember(key, next, reading);
-          setIssues(next);
-          setUnavailable(null);
+          show(key, next);
+          setRefused(query.tracker, false);
         })
         .catch((e) => {
           if (cancelled) return;
+          if (asUnavailable(e).kind === "unauthorized") setRefused(query.tracker, true);
           // The list is *not* cleared: a failed refresh should leave what the
           // reader was reading, and a failed first read has nothing to clear.
           // The banner is what says the answer is stale.
@@ -591,9 +667,38 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [enabled, key, query, generation, connection]);
+  }, [enabled, key, query, generation, connection, show]);
 
-  return { issues, loading, unavailable, loaded: answered };
+  /// Reads the next page onto the end. A failure leaves the list and its
+  /// cursor alone, so asking again asks for the same page.
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || tail.next === null) return;
+    const [read, reading] = [reads.current, issueGeneration()];
+    const current = () => reads.current === read && depth.current.key === key;
+    setLoadingMore(true);
+    setMoreFailed(null);
+    readMore(query, { issues, ...tail })
+      .then((next) => {
+        if (!current()) return;
+        remember(key, next, reading);
+        show(key, next);
+      })
+      .catch((e) => current() && setMoreFailed(asUnavailable(e)))
+      .finally(() => current() && setLoadingMore(false));
+  }, [loading, loadingMore, tail, query, issues, key, show]);
+
+  return {
+    issues,
+    loading,
+    unavailable,
+    loaded: answered,
+    /// Whether there are rows past these, and why part of the list isn't here.
+    more: tail.next !== null,
+    missing: tail.missing,
+    loadingMore,
+    moreFailed,
+    loadMore,
+  };
 }
 
 /// The issues page's lists, its filter row's options, and the state of the read.
@@ -640,15 +745,15 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
   const settledQuery = useMemo(() => ({ ...query, settled: true }), [query]);
 
   const open = useIssueList(openQuery, active, generation);
-  // **Linear's alone.** `wantSettled` is sticky for the life of the page, so
-  // without the harness check a reader who had ever opened a Done group went on
-  // paying a second `gh` spawn behind every GitHub query — for a list GitHub
-  // never draws, its finished work being the state switch's other half. One
+  // **Never GitHub's or GitLab's.** `wantSettled` is sticky for the life of the
+  // page, so without the check a reader who had ever opened a Done group went
+  // on paying a second `gh` spawn behind every GitHub query — for a list never
+  // drawn there, its finished work being the state switch's other half. One
   // wasted `gh` per query is not nothing: that budget is per user and every
   // agent in every session spends it too.
   const settled = useIssueList(
     settledQuery,
-    active && wantSettled && tracker === "linear",
+    active && wantSettled && !openOrClosed(tracker),
     generation,
   );
 
@@ -660,7 +765,9 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
   /// offers another repo's vocabulary. Held rather than folded into `filters`,
   /// which is null while the read is out and would re-arm this on itself.
   const [filtersRepo, setFiltersRepo] = useState<string | null>(query.teamId);
-  const wantedRepo = tracker === "github" ? query.teamId : null;
+  // A plugin's labels and statuses can be one project's own.
+  const wantedRepo =
+    openOrClosed(tracker) ? query.teamId : isPluginTracker(tracker) ? query.projectId : null;
   const staleFilters = filters !== null && filtersRepo !== wantedRepo;
 
   useEffect(() => {
@@ -710,8 +817,16 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
     // page is *for*, and a settled group that could not be read says so by
     // staying empty under a header the reader opened.
     unavailable: open.unavailable,
+    more: open.more,
+    missing: open.missing,
+    loadingMore: open.loadingMore,
+    moreFailed: open.moreFailed,
+    loadMore: open.loadMore,
     settled: {
       issues: settled.issues,
+      more: settled.more,
+      loadingMore: settled.loadingMore,
+      loadMore: settled.loadMore,
       loading: settled.loading,
       loaded: settled.loaded,
       /// Called the first time a settled group is opened. Idempotent, so a

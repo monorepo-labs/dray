@@ -15,6 +15,7 @@
 /// [slash.ts]: ./slash.ts
 /// [mention.ts]: ./mention.ts
 import { channel } from "@/lib/channel";
+import { addressTracker, parsePluginAddress } from "@/lib/trackerPlugins";
 import type { Issue, IssueRef, IssueStateKind, IssueTracker } from "@/types/events";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -209,6 +210,9 @@ export function parseIdentifier(text: string): string | null {
   const repo = /^([A-Za-z0-9][\w.-]*(?::\d+)?(?:\/[\w.-]+)+)#(\d+)/.exec(text);
   if (repo) return `${gitlabHostLowered(repo[1])}#${repo[2]}`;
 
+  const address = parsePluginAddress(text);
+  if (address) return address;
+
   const match = /^([A-Za-z][A-Za-z0-9]*)-(\d+)/.exec(text);
   if (!match) return null;
 
@@ -220,7 +224,22 @@ export function parseIdentifier(text: string): string | null {
 /// its host's case (`Git.Corp:8443/g/p#5`), so an exact match against a fresh
 /// parse turned that message's tag back into plain text.
 export function sameIssue(a: string, b: string): boolean {
+  if (addressTracker(a)) return a.toLowerCase() === b.toLowerCase();
   return (parseIdentifier(a) ?? a) === (parseIdentifier(b) ?? b);
+}
+
+/// Whether a tag written `identifier` names the issue `linked`. A bare
+/// `#WEB-12` can name a plugin's `jira:WEB-12`, where that is the tracker
+/// holding project `WEB`.
+export function tagNames(linked: string, identifier: string): boolean {
+  if (sameIssue(linked, identifier)) return true;
+  return !!addressTracker(linked) && shortIdentifier(linked).toLowerCase() === identifier.toLowerCase();
+}
+
+/// The linked issue a tag written `identifier` names, one spelled exactly so
+/// first: a Linear `WEB-12` wins over a `jira:WEB-12` beside it.
+export function taggedIssue<T extends { identifier: string }>(issues: T[], identifier: string): T | undefined {
+  return issues.find((i) => sameIssue(i.identifier, identifier)) ?? issues.find((i) => tagNames(i.identifier, identifier));
 }
 
 /// Whether two links name one issue, by identifier or by address. A nested
@@ -250,8 +269,12 @@ function gitlabHostLowered(repo: string): string {
 /// by its own picker, the composer's `#` menu by the session's checkout — so
 /// the slug is on every row saying the same thing, in the one column that has
 /// no width to spare. The *tag* keeps it whole, since a prompt has no such
-/// context and the identifier there is an address.
+/// context and the identifier there is an address. A plugin's drops its
+/// tracker's id for the same reason: `WEB-12` of `jira:WEB-12`.
 export function shortIdentifier(identifier: string): string {
+  const plugin = addressTracker(identifier);
+  if (plugin) return identifier.slice(plugin.length + 1);
+
   const hash = identifier.lastIndexOf("#");
 
   return hash < 0 ? identifier : identifier.slice(hash);
@@ -267,6 +290,9 @@ export function shortIdentifier(identifier: string): string {
 /// `gitlab.example.com/group/project#12` for a project with no subgroup —
 /// since a GitHub repo is always `owner/name`.
 export function trackerOf(identifier: string): IssueTracker {
+  const plugin = addressTracker(identifier);
+  if (plugin) return plugin;
+
   const hash = identifier.lastIndexOf("#");
   if (hash < 0) return "linear";
   return identifier.slice(0, hash).split("/").length >= 3 ? "gitlab" : "github";
