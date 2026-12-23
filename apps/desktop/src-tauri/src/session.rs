@@ -3108,8 +3108,7 @@ impl SessionManager {
         };
         note_reaction(session_id, &payload);
         let event = AgentEvent::mint(session_id.to_string(), harness, seq, None, None, payload);
-        app.emit("agent_event", &event)?;
-        append_session_event(session_id, event.clone()).await?;
+        log_and_emit(session_id, &event, app).await?;
         Ok(event)
     }
 
@@ -3898,11 +3897,9 @@ impl Session {
                     head: baseline,
                 },
             );
-            if let Err(err) = app.emit("agent_event", &closed) {
-                eprintln!("[emit err] {err}");
-            }
+            let logged = log_and_emit(&self.id, &closed, app).await;
             next = self.status.lock().await.on_event(&closed.payload).or(next);
-            append_session_event(&self.id, closed).await?;
+            logged?;
         }
 
         if let Some(next) = next {
@@ -5087,8 +5084,7 @@ async fn deliver_prompt(
             None,
             AgentEventPayload::AssistantText { block: None, text },
         );
-        app.emit("agent_event", &event)?;
-        append_session_event(session_id, event).await?;
+        log_and_emit(session_id, &event, app).await?;
     }
     let seq = seq.fetch_add(1, Relaxed);
     let dray = crate::bots::take_dray_prompt(session_id, prompt);
@@ -5131,10 +5127,8 @@ async fn deliver_prompt(
         }
     }
 
-    app.emit("agent_event", &agent_event)?;
-
     let event_id = agent_event.id.clone();
-    append_session_event(session_id, agent_event).await?;
+    log_and_emit(session_id, &agent_event, app).await?;
     if typed {
         crate::questions::after_user_message(session_id, harness, &event_id, &text, reply.as_ref(), app);
     }
@@ -5499,8 +5493,7 @@ async fn after_bot_turn(ctx: &Ingest<'_>, turn: crate::bots::learn::Turn, app: &
     if let Some(payload) = turn.learned() {
         let seq = ctx.flush_seq.fetch_add(1, Relaxed);
         let event = AgentEvent::mint(ctx.session_id.to_string(), ctx.harness, seq, None, None, payload);
-        app.emit("agent_event", &event).ok();
-        if let Err(err) = append_session_event(ctx.session_id, event).await {
+        if let Err(err) = log_and_emit(ctx.session_id, &event, app).await {
             eprintln!("[learned write err] {err}");
         }
     }
@@ -5569,6 +5562,15 @@ fn logged(payload: &AgentEventPayload) -> bool {
             // answered" true of cancels and false of real answers.
             | AgentEventPayload::PermissionDecided { .. }
     )
+}
+
+/// Writes an event Dray minted to the session's log, then sends it out. In that
+/// order for [`ingest_event`]'s reason: a client connecting between the two
+/// would take it from neither. One the disk refuses is still sent.
+async fn log_and_emit(session_id: &str, event: &AgentEvent, app: &Sink) -> Result<()> {
+    let logged = append_session_event(session_id, event.clone()).await;
+    app.emit("agent_event", event)?;
+    logged
 }
 
 async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink, tracked: bool) {
@@ -5819,8 +5821,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         let payload = AgentEventPayload::AssistantText { block: None, text };
         let seq = ctx.flush_seq.fetch_add(1, Relaxed);
         let event = AgentEvent::mint(ctx.session_id.to_string(), ctx.harness, seq, None, None, payload);
-        app.emit("agent_event", &event).ok();
-        if let Err(err) = append_session_event(ctx.session_id, event).await {
+        if let Err(err) = log_and_emit(ctx.session_id, &event, app).await {
             eprintln!("[name ask write err] {err}");
         }
     }
@@ -6427,10 +6428,7 @@ pub(crate) async fn report_session_error(
         },
     );
 
-    if let Err(err) = app.emit("agent_event", &agent_event) {
-        eprintln!("[session error emit err] {err}");
-    }
-    if let Err(err) = append_session_event(session_id, agent_event).await {
+    if let Err(err) = log_and_emit(session_id, &agent_event, app).await {
         eprintln!("[session error log err] {err}");
     }
 }
@@ -6517,10 +6515,7 @@ pub async fn strand_queue_on_exit(
                 reply_to: message.origin.as_ref().and_then(|o| o.reply.clone()),
             },
         );
-        if let Err(err) = app.emit("agent_event", &bubble) {
-            eprintln!("[fx strand emit err] {err}");
-        }
-        if let Err(err) = append_session_event(session_id, bubble).await {
+        if let Err(err) = log_and_emit(session_id, &bubble, app).await {
             eprintln!("[fx strand log err] {err}");
         }
         report_send_failure(
@@ -6907,13 +6902,15 @@ mod tests {
             flush_transport: &transport,
         };
         let said = AgentEventPayload::AssistantText { block: None, text: "done".into() };
+        let minted = AgentEvent::mint(id.clone(), Harness::ClaudeCode, 9, None, None, said.clone());
+        log_and_emit(&id, &minted, &sink).await.unwrap();
         for (seq, payload) in [said, closing_turn("end_turn", None)].into_iter().enumerate() {
             ingest(&ctx, AgentEvent::mint(id.clone(), Harness::ClaudeCode, seq as u64, None, None, payload), &sink).await;
         }
         let written = std::fs::read_to_string(&log).unwrap();
         let _ = std::fs::remove_file(log);
         assert_eq!(*missing.lock().unwrap(), Vec::<String>::new(), "heard before they were logged");
-        assert_eq!(written.lines().count(), 2, "each is logged once");
+        assert_eq!(written.lines().count(), 3, "each is logged once");
     }
 
     #[test]
