@@ -1,7 +1,6 @@
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
-import { jwt } from "better-auth/plugins/jwt";
 import { lastLoginMethod } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { organization } from "better-auth/plugins/organization";
@@ -137,11 +136,6 @@ export const auth = betterAuth({
     // Left out while email is off, or its sign-in route would make accounts.
     ...(emailSignIn ? [emailCodes] : []),
     drayTables,
-    // Signs a server's ticket to the MCP service and a person's permits for
-    // it, both checked against `/api/auth/jwks`. Keys live in the `jwks` table, encrypted
-    // with BETTER_AUTH_SECRET. The session-JWT header is off: nothing here
-    // reads it, and every `getSession` would sign one.
-    jwt({ jwks: { keyPairConfig: { alg: "EdDSA", crv: "Ed25519" } }, disableSettingJwtHeader: true }),
     ...mcpPlugins(),
     lastMethod,
     nextCookies(),

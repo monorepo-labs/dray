@@ -2,10 +2,11 @@ import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { oauthDeviceAuthorization, oauthProvider } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin } from "better-auth";
+import { jwt } from "better-auth/plugins/jwt";
 
 /// Where assistants connect, `https://mcp.drayhq.com`. Unset, the site is no
-/// sign-in server at all: the plugins below stay out, since the first writes
-/// its resource row at startup and their tables may not exist yet.
+/// sign-in server at all: the plugins below stay out, since Better Auth refuses
+/// every sign-in, not only an assistant's, while a table they list is missing.
 export const MCP_ORIGIN = process.env.MCP_ORIGIN?.replace(/\/+$/, "") || null;
 
 /// The one thing a token is for (RFC 8707).
@@ -55,6 +56,10 @@ const connectionServers = {
 export function mcpPlugins() {
   if (!MCP_ORIGIN) return [];
   return [
+    // Signs a server's ticket to the MCP service and a person's permits for
+    // it, both checked against `/api/auth/jwks`. The session-JWT header is
+    // off: nothing here reads it, and every `getSession` would sign one.
+    jwt({ jwks: { keyPairConfig: { alg: "EdDSA", crv: "Ed25519" } }, disableSettingJwtHeader: true }),
     oauthProvider({
       loginPage: "/connect/login",
       consentPage: "/connect",
