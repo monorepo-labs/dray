@@ -10,6 +10,7 @@ import "./App.css";
 import Chat from "@/components/Chat";
 import ChatInput from "@/components/ChatInput";
 import DiffWorkerPool from "@/components/DiffWorkerPool";
+import { HolidayBackdrop, HolidayFoot, HolidayWordmark } from "@/components/Holiday";
 import NoticeStack from "@/components/NoticeStack";
 import BreakOverlay from "@/components/BreakOverlay";
 import { useBreakDue } from "@/lib/breaks";
@@ -59,6 +60,7 @@ import { openLink, setLinkOpener } from "@/lib/openLink";
 import { repoChanged } from "@/lib/prSync";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useChanges } from "@/hooks/useChanges";
+import { useHolidayDays } from "@/hooks/useHoliday";
 import { setTranscriptPrefetch } from "@/hooks/useHoverPrefetch";
 import { keptPrMark, knownRepo, knownSlug, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
 import { usePrReady } from "@/hooks/usePrReady";
@@ -219,13 +221,14 @@ import AttachLine from "@/components/composer/AttachLine";
 import { isAttachPick } from "@/lib/attachPick";
 import { attachSlug, blocksClone, useRepoAccess } from "@/lib/repoAccess";
 import AutoContinueNotice from "@/components/composer/AutoContinueNotice";
-import type { Attachment, Bot, BotPreview, CloneProgress, Harness, IssueRef, MergeMethod, PrMark, Project, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
+import type { Attachment, Bot, BotPreview, CloneProgress, Harness, IssueRef, IssueTracker, MergeMethod, PrMark, Project, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
 import { useRecorder } from "@/hooks/useTranscription";
 import { localTurnRunning, useUpdater } from "@/hooks/useUpdater";
 import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
-import { sameIssueRef, setIssueOpener } from "@/lib/issue";
+import { sameIssueRef, setIssueOpener, trackerOf } from "@/lib/issue";
+import { isPluginTracker, trackerPlugin } from "@/lib/trackerPlugins";
 import { setCardIssueOpener } from "@/lib/issueCard";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
@@ -882,11 +885,16 @@ function App() {
   // page's own connect form and the composer's placeholder all read it, and a
   // hook per surface is a second answer to "are we connected" free to disagree
   // with the first.
-  const integrations = useIntegrations(true);
-  // Either one is enough to draw the page and open the picker: the two are
+  // An issue still open from a tracker just taken off goes with it.
+  const closeIssueOf = useCallback(
+    (tracker: IssueTracker) => setPickedIssue((open) => (open && trackerOf(open.identifier) === tracker ? null : open)),
+    [],
+  );
+  const integrations = useIntegrations(true, closeIssueOf);
+  // Any one is enough to draw the page and open the picker: they are
   // alternatives rather than halves of one connection, and a reader with only
   // `gh` signed in has issues to read.
-  const issuesConnected = integrations.connected.linear || integrations.connected.github;
+  const issuesConnected = Object.values(integrations.connected).some(Boolean);
 
   // Not persisted: settings are opened to change something and closed again, so
   // reopening the app into them would be the app remembering the wrong half of
@@ -3035,6 +3043,8 @@ function App() {
         setIssueRepo(repo);
         setIssueTracker("github");
       }
+      const tracker = trackerOf(issue.identifier);
+      if (isPluginTracker(tracker) && trackerPlugin(tracker)) setIssueTracker(tracker);
       setPickedIssue(issue);
       setPage("issues");
     });
@@ -4003,6 +4013,7 @@ function App() {
   // The New task page carries a row of its own: the page, then terminals at
   // a machine's home folder (#1988). One lit puts the composer away.
   const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
+  const holidayDays = useHolidayDays(newTaskPage);
   const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
   const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
   // Its browser too: the pages the coming task will hold (`newTaskBrowser.ts`).
@@ -4552,6 +4563,8 @@ function App() {
       centered={newTaskPage && !newTaskViewLit}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen ? !!pickedIssue : pullsOpen ? !!pickedRow : !!shownSession && panelShown}
+      backdrop={holidayDays && <HolidayBackdrop />}
+      foot={holidayDays && <HolidayFoot />}
       overlay={singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}
       beside={<SplitPanes sessionId={pageOpen ? null : (rowSession?.sessionId ?? null)} body={splitBody} />}
       mainCard={
@@ -5166,6 +5179,7 @@ function App() {
           busy={busy}
           sessionId={composerKey}
           isNewTask={!shownSession && !welcomeBot}
+          onWordmark={holidayDays && <HolidayWordmark />}
           target={composerTarget}
           issuesConnected={issuesConnected}
           issueTrackers={integrations.connected}
@@ -5358,11 +5372,11 @@ function App() {
           picked={pickedIssue}
           onPick={setPickedIssue}
           refreshRef={issuesRefreshRef}
-          connected={integrations.connected}
-          onConnect={integrations.connect}
-          connecting={integrations.busy}
-          connectError={integrations.error}
-          onRecheckGithub={integrations.recheckGithub}
+          integrations={integrations}
+          onAddTracker={() => {
+            setSettingsTab("integrations");
+            setSettingsOpen(true);
+          }}
         />
         </MountOnce>
       </TabBody>

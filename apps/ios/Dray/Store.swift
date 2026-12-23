@@ -179,7 +179,7 @@ final class Store {
     /// Every live agent event, after the store has taken it; the island's voice listens here.
     @ObservationIgnored var onAgentEvent: (SessionKey, AgentEvent) -> Void = { _, _ in }
     /// The phone's: a server came up, so it can be handed this phone's push handle.
-    @ObservationIgnored var onConnected: (UUID) -> Void = { _ in }
+    @ObservationIgnored var onConnected: [(UUID) -> Void] = []
     /// The phone's: a server is about to be removed, so it stops alerting this phone.
     @ObservationIgnored var onRemoving: (Server) -> Void = { _ in }
     @ObservationIgnored private let path = NWPathMonitor()
@@ -775,7 +775,7 @@ final class Store {
         if server == home { linksMayHaveMoved() }
         // A welcome without one forgets nothing: a server too old to name it says nothing either way.
         if let wake = connections[server]?.welcome?.wake { keepWakeRoute(server, wake) }
-        onConnected(server)
+        for heard in onConnected { heard(server) }
         let front = viewing.flatMap { readsFirst($0, on: server) ? $0 : nil }
         if let front { waiting.remove(front) }
         let first = front.map { key in Task { await reload(key) } }

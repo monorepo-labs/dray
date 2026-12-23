@@ -373,7 +373,7 @@ Several things are deliberately unfinished — don't mistake them for bugs.
 - **Only *ranged* `Read` renders its code; a whole-file read has no expander at all.** That read is the agent pulling a file into context, not showing it to the reader, and its result is the file itself. A *failed* read still expands, since its error text is the only place the reason lives. A read of an image is the exception.
 - **The PR panel reads and acts, never writes prose.** No commenting, no replying to a review, no requesting review, no closing.
 - **Forks copy the conversation whole and record no lineage.** The CLI exposes no fork-at-message, and `fork_from` is cleared once the CLI carries the fork out, so nothing on disk says which session a fork came from.
-- **Dray writes only status and priority**, from the opened issue's header — no comment, no attachment, no assignee, no label — and there is **no issue-side project mapping**, the connection being workspace-wide. The `dray` CLI writes nothing.
+- **The app files an issue, comments on one, and writes its status and priority** — no attachment, no assignee, no editing a title, text or label already there — and there is **no issue-side project mapping**, the connection being workspace-wide.
 - **The handoff row has no Revert, Amend or Stash** — each destroys or rewrites work, and a button that sends a prompt for one is a button whose blast radius is decided by the model. No Push either, and that one went on width.
 - **The repo view reads — no fetch, no pull, no discard.** The ahead count is against the *last known* upstream, so a branch someone else pushed to reads as level until the push itself fails.
 - **Sidebar PR marks say open, draft or merged; checks say running or failing.** No number, no per-check detail, no merge readiness, nothing at all for passing.
@@ -410,16 +410,18 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [rendering-code.md](apps/desktop/docs/rendering-code.md) — Shiki/@pierre/diffs, WASM engine, worker pool, transcript backfill and paging.
 - [composer.md](apps/desktop/docs/composer.md) — Composer: drafts, slash commands per harness, @file index, attachments, contenteditable editor.
 - [harnesses.md](apps/desktop/docs/harnesses.md) — Codex, fx, grok, OpenCode and Antigravity: what runs, wire quirks, MCP, effort ladders, plan mode, todos.
-- [MCP-PLAN.md](apps/desktop/MCP-PLAN.md) — Remote MCP: one address for every server a person has, signing in at drayhq.com by link or by code, permits, the CLI's verbs as tools and which are left out. **Off in release builds and not deployed**; [MCP-HELD.md](apps/desktop/MCP-HELD.md) is how to turn it on.
+- [MCP-PLAN.md](apps/desktop/MCP-PLAN.md) — Remote MCP: one address for every server a person has, signing in at drayhq.com by link or by code, permits, the CLI's verbs as tools and which are left out. How it goes live and comes off again is there too.
 - [boat.md](apps/desktop/docs/boat.md) — Boat sandboxes: detecting, stopped rows, resume and send, repointing the SSH alias, the auto-stop warning.
 - [windows.md](apps/desktop/docs/windows.md) — Windows: named-pipe socket, hidden console, process tree, paths, what is not there yet, testing on a VM.
 - [secrets.md](apps/desktop/docs/secrets.md) — `dray secret`: the masked card, grants, the encrypted vault and its keepers, the Unlock vault card, one-time vs saved, Settings → Vault, masking.
 - [cloud.md](apps/desktop/docs/cloud.md) — Dray Cloud: one machine per task as a hidden connection, the Settings row, the Cloud pick, delete on settle, kept transcripts, archiving a task and restoring it on a fresh machine.
 - [sandbox-plugins.md](apps/desktop/docs/sandbox-plugins.md) — Sandbox plugins: any provider as a folder with a manifest and a JSON-command program, `dray plugin`, the guide an AI follows to write one, Cubicle's as the example, and the marketplace: the dray-plugins listing, its check, pinned installs.
+- [tracker-plugins.md](apps/desktop/docs/tracker-plugins.md) — Issue tracker plugins: any tracker as a plugin of kind `issues`, how one is addressed, what bounds a bad one, `dray plugin check`; the protocol is the public guide's.
 - [byo-boat.md](apps/desktop/docs/byo-boat.md) — Bring your own Boat: the key on the device, one sandbox per task from a base, its machine size, sign-ins on the base, the idle stop; Instabox, Agent37 and E2B behind the same seam.
 - [test-setups.md](apps/desktop/docs/test-setups.md) — `pnpm seed`: scenarios, how seeding reaches every client, reset, adding one.
 - [import-sessions.md](apps/desktop/docs/import-sessions.md) — Importing sessions from Claude Code, Codex, pi, omp, Grok, fx, OpenCode and Antigravity: the formats, ids as resume handles, no duplicates, omp through its ACP agent, fx's crc'd log carried byte for byte, OpenCode through its own export, Antigravity listed by `agy acp` and read off its JSONL log.
 - [csp.md](apps/desktop/docs/csp.md) — The webview's CSP: why each source is there, styles' `unsafe-inline`, dev's `<meta>` copy, adding a host.
+- [holiday.md](apps/desktop/docs/holiday.md) — Holiday mode: the Christmas scene on the new task page, its two dates, pretending it is a holiday, what keeps it free.
 
 ## Known issues
 

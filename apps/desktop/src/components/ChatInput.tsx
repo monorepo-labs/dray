@@ -208,6 +208,8 @@ type ChatInputProps = {
   /// padding, the toolbar moves above — reading order runs settings first, then
   /// the box they apply to — and the send button gives way to a keyboard hint.
   isNewTask?: boolean;
+  /// Laid over the new-task page's wordmark, in its 120 × 40 box.
+  onWordmark?: ReactNode;
   /// The title of the session this box sends into, named in the placeholder.
   /// Only while a split view is up: one composer under several transcripts is
   /// one box that can send into the wrong session, so the box says where
@@ -306,6 +308,7 @@ export default function ChatInput({
   busy = false,
   sessionId = null,
   isNewTask = false,
+  onWordmark,
   target = null,
   error = null,
   onDismissError,
@@ -960,11 +963,10 @@ export default function ChatInput({
             mark scales with the layout rather than with a viewBox nobody
             reading this file should have to hold in their head. */}
         {isNewTask && (
-          <div
-            aria-hidden
-            style={WORDMARK_MASK}
-            className="mb-4 h-10 w-full max-w-30 bg-current text-foreground/10"
-          />
+          <div aria-hidden data-wordmark="" className="relative mb-4 h-10 w-full max-w-30">
+            <div style={WORDMARK_MASK} className="size-full bg-current text-foreground/10" />
+            {onWordmark}
+          </div>
         )}
 
         {notice ?? pending}
@@ -1075,6 +1077,7 @@ export default function ChatInput({
                 emptyNote={issuesNote}
                 tracker={tracker}
                 canSwitch={canSwitchTracker(issueTrackers)}
+                connected={issueTrackers}
               />
             ) : session ? (
               <SessionMentionMenu

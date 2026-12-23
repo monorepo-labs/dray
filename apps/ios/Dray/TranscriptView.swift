@@ -688,7 +688,7 @@ struct UserBubble: View {
             if !text.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     if let replyTo { ReplyQuote(reply: replyTo) }
-                    ClampedText(text: text, lines: lines)
+                    SentText(text: text, lines: lines)
                 }
                     .font(Theme.Font.body)
                     .foregroundStyle(Theme.onSent)
@@ -703,10 +703,73 @@ struct UserBubble: View {
     }
 }
 
+/// The reader's words with each file they name shown by its name, opening on tap.
+struct SentText: View {
+    @Environment(Store.self) private var store
+    @Environment(\.callSession) private var session
+    let text: String
+    let lines: Int
+    @State private var preview: URL?
+    @State private var error: String?
+
+    var body: some View {
+        ClampedText(text: sentText(text), lines: lines)
+            .tint(Theme.onSent)
+            .environment(\.openURL, OpenURLAction { url in
+                guard let path = sentFile(url) else { return .systemAction }
+                Task { await open(path) }
+                return .handled
+            })
+            .quickLookPreview($preview)
+            .alert("Couldn't open the file", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK") {}
+            } message: { Text(error ?? "") }
+    }
+
+    /// A relative path is written against the session's own folder.
+    private func open(_ path: String) async {
+        guard let session, let cwd = store.items[session]?.cwd else { return }
+        do {
+            preview = try await fetchFile(path.hasPrefix("/") ? path : (cwd as NSString).appendingPathComponent(path), session.server, store)
+        } catch {
+            self.error = sentence(error.localizedDescription)
+            Haptic.error()
+        }
+    }
+}
+
+/// A whole `Attached file: /path` line, which is how the server names a file no mention can carry,
+/// or a mention, quoted or bare. A bare absolute one needs an extension or its line's end: without
+/// them `@/up/CleanShot 2026-12-23.mp4`, sent before such paths were quoted, would link its first
+/// word alone. A bot's tag, `@Ops (<id>)`, is no file.
+private let sentFilePattern = #/^Attached file: (?<named>\/.+)$|(?<lead>^|\s)@(?:"(?<quoted>(?:\\"|[^"\n])+)"|(?![^@&\n]+? \([0-9a-fA-F]{8}-[0-9a-fA-F-]{27}\))(?<bare>(?!["\/])\S*[A-Za-z0-9_\/]|\/\S*\.[A-Za-z][A-Za-z0-9]{0,9}|\/\S*[A-Za-z0-9_\/](?=\S*$))(?=[.,;:!?)\]]*(?:\s|$)))/#
+    .anchorsMatchLineEndings()
+
+/// A sent message with each file it names drawn as `@name`, linked to the path: the desktop's
+/// `UserMessage`.
+func sentText(_ text: String) -> AttributedString {
+    guard text.contains("@") || text.contains("Attached file: ") else { return AttributedString(text) }
+    var out = AttributedString(), at = text.startIndex
+    for m in text.matches(of: sentFilePattern) {
+        let path = m.quoted.map { $0.replacingOccurrences(of: "\\\"", with: "\"") } ?? String(m.named ?? m.bare ?? "")
+        var link = AttributedString("@" + (path as NSString).lastPathComponent)
+        link.link = path.addingPercentEncoding(withAllowedCharacters: .alphanumerics).flatMap { URL(string: "dray-file:" + $0) }
+        link.underlineStyle = .single
+        out += AttributedString(text[at..<m.range.lowerBound] + (m.named == nil ? m.lead ?? "" : "Attached file: ")) + link
+        at = m.range.upperBound
+    }
+    return out + AttributedString(text[at...])
+}
+
+/// The path a `sentText` link names, or nil for any other link.
+func sentFile(_ url: URL) -> String? {
+    url.scheme == "dray-file" ? url.absoluteString.dropFirst("dray-file:".count).removingPercentEncoding.map { String($0) } : nil
+}
+
 /// A bubble's text stopped at `lines`, with Show more under it inside the bubble: the
 /// desktop's `ClampedBody`. A paste otherwise fills the transcript and buries its answer.
 struct ClampedText: View {
-    let text: String
+    let text: AttributedString
     var lines = promptLines
     @State private var open = false
     @State private var shown: CGFloat = 0

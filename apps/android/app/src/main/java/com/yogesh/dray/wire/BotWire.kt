@@ -1,5 +1,6 @@
 package com.yogesh.dray.wire
 
+import com.yogesh.dray.model.shortIdentifier
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
@@ -66,9 +67,11 @@ fun slugKey(slug: String): String = if (slug.startsWith("gitlab:")) slug else "g
 /** `dray session issue-card`'s card: GitHub issues the bot showed the reader, as GitHub had them when posted. */
 @Serializable
 data class IssueCard(
-    /** `owner/name`. */
+    /** `owner/name`, or a tracker plugin's id. */
     val repo: String,
     val issues: List<IssueCardRow> = emptyList(),
+    /** What that plugin calls itself. */
+    val trackerName: String? = null,
 )
 
 /** One issue on an [IssueCard]. `closed` is a bool, never a state enum, so a state an older build cannot spell fails nothing. */
@@ -79,7 +82,11 @@ data class IssueCardRow(
     val url: String = "",
     val closed: Boolean = false,
     val labels: List<IssueLabel> = emptyList(),
-)
+    /** A tracker plugin's address, `jira:WEB-12`; null on GitHub's and GitLab's, which `number` names. */
+    val identifier: String? = null,
+) {
+    val name: String get() = identifier?.let { shortIdentifier(it) } ?: "#$number"
+}
 
 /** A label in the colour GitHub gave it: six hex digits, no `#`. */
 @Serializable

@@ -43,7 +43,7 @@ type Choice = {
 /// Urgent first, the order Linear's own menu uses and the order `IssuePriority`
 /// sorts by. "No priority" last, because it is the thing being cleared to rather
 /// than a level in its own right.
-const PRIORITIES: IssuePriority[] = ["urgent", "high", "medium", "low", "none"];
+export const PRIORITIES: IssuePriority[] = ["urgent", "high", "medium", "low", "none"];
 
 /// How many rows get a number. One digit, so the tenth row and beyond are
 /// reachable by arrow and mouse alone — a two-key shortcut in a menu this small

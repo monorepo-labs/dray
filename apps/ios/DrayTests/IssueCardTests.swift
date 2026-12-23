@@ -26,5 +26,24 @@ final class IssueCardTests: XCTestCase {
         XCTAssertEqual(session, "s")
         XCTAssertEqual(firstStarted, [])
         XCTAssertEqual(secondStarted, [1])
+        XCTAssertNil(first.trackerName)
+    }
+
+    /// A plugin's card names its tracker itself: nothing else may have been read yet.
+    func testPluginCardCarriesItsTrackersName() throws {
+        let card = #"{"type":"issue_card","repo":"jira","trackerName":"Jira","issues":[{"number":1,"identifier":"jira:WEB-12","title":"Fix login","url":"u","closed":false,"labels":[]}]}"#
+        guard case .issues(_, let read, _, _, _) = botItems(try events([("c1", card)])).first else { return XCTFail("not an issue card") }
+        XCTAssertEqual(read.trackerName, "Jira")
+        XCTAssertEqual(read.issues[0].name, "WEB-12")
+    }
+
+    /// An issue opened from a card asks again only where its tracker is a plugin not listed yet.
+    func testAPluginNotListedYetIsUnknown() throws {
+        let read = try JSONDecoder().decode(Integrations.self, from: Data(#"{"linear":null,"github":null,"plugins":[{"id":"jira","name":"Jira","account":null,"scopes":[],"commands":["update","priority"]}]}"#.utf8))
+        XCTAssertTrue(read.knows("jira"))
+        XCTAssertTrue(read.knows("github"))
+        XCTAssertFalse(read.knows("trello"))
+        XCTAssertTrue(read.priority("jira"))
+        XCTAssertFalse(read.priority("trello"))
     }
 }
