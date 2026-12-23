@@ -819,6 +819,9 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::routines::run(sink.clone()));
     tokio::spawn(crate::byo_boat::watch(sink.clone()));
     crate::org_link::keep_alive(sink.clone());
+    if dray_proto::REMOTE_MCP {
+        tokio::spawn(crate::mcp::link::run(sink.clone()));
+    }
     tokio::spawn(crate::analytics::read_cli_failures());
     tokio::spawn(crate::analytics::flush_local_turns());
     tokio::spawn(crate::bots::compact::run(sink.clone()));

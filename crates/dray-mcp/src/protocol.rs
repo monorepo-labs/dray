@@ -4,12 +4,11 @@
 //! first. Clients on 2025-11-25 and older still open with `initialize`, and
 //! are answered as before. A request's own `_meta` says which it is.
 
-use base64::Engine as _;
-use hyper::{HeaderMap, StatusCode};
-use serde_json::{json, Value};
+use std::future::Future;
 
-use super::{auth::Access, tools};
-use crate::sink::Sink;
+use base64::Engine as _;
+use http::{HeaderMap, StatusCode};
+use serde_json::{json, Value};
 
 const MODERN: &str = "2026-07-28";
 /// Handshake revisions, newest first. Nothing here uses what changed between them.
@@ -29,12 +28,39 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 /// How long a client may keep the tool list: it moves only with an update.
 const LIST_TTL_MS: u64 = 5 * 60 * 1000;
 
-/// Read by the assistant's model. ChatGPT may show it only the first 512
-/// characters, so what must not be missed comes first.
-const INSTRUCTIONS: &str = "Dray runs coding agents on this machine. start_session gives one a task and returns at once; \
-    follow it with wait_for_session, calling again while timed_out is true. An open card means the agent is blocked on \
-    the user: ask them, then use answer_card. Never answer a card yourself. \
-    A bot is one ongoing chat that can start tasks of its own: message it with send_to_bot and follow it with wait_for_bot.";
+/// What must not be missed about cards, for every `instructions`: ChatGPT may
+/// show a model only the first 512 characters, so it goes early.
+pub const CARDS: &str = "An open card means the agent is blocked on the user: ask them, then use answer_card. \
+    Never answer a card yourself.";
+
+/// What answers behind the protocol: one server's own tools, or the service's,
+/// which passes each call to the right server.
+pub trait Tools: Sync {
+    /// Read by the assistant's model.
+    fn instructions(&self) -> String;
+    fn version(&self) -> &str;
+    fn list(&self) -> Vec<Value>;
+    /// `tools/call`, or `None` for a tool there is none of, which is a
+    /// protocol error. A tool's own failure is a result with `isError`
+    /// ([`result`]), so the model reads it and can try again.
+    fn call(&self, params: &Value) -> impl Future<Output = Option<Value>> + Send;
+}
+
+/// Where a tool's answer carries a picture, sent as one rather than as text.
+pub const IMAGE: &str = "_image";
+
+/// A tool's answer or failure as `tools/call` gives it.
+pub fn result(answer: Result<Value, String>) -> Value {
+    match answer {
+        Ok(mut value) => {
+            let image = value.as_object_mut().and_then(|v| v.remove(IMAGE));
+            let mut content = vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() })];
+            content.extend(image);
+            json!({ "content": content, "structuredContent": value })
+        }
+        Err(why) => json!({ "content": [{ "type": "text", "text": why }], "isError": true }),
+    }
+}
 
 /// An HTTP status, and the body where there is one.
 pub type Reply = (StatusCode, Option<Value>);
@@ -45,7 +71,7 @@ pub fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// Answers one POST's body.
-pub async fn serve(bytes: &[u8], headers: &HeaderMap, access: Access, sink: &Sink) -> Reply {
+pub async fn serve(bytes: &[u8], headers: &HeaderMap, tools: &impl Tools) -> Reply {
     let Ok(message) = serde_json::from_slice::<Value>(bytes) else {
         return (StatusCode::BAD_REQUEST, Some(error(Value::Null, PARSE_ERROR, "parse error")));
     };
@@ -53,7 +79,7 @@ pub async fn serve(bytes: &[u8], headers: &HeaderMap, access: Access, sink: &Sin
     if let Value::Array(batch) = message {
         let mut answers = Vec::new();
         for one in batch {
-            answers.extend(legacy(&one, access, sink).await);
+            answers.extend(legacy(&one, tools).await);
         }
         return accepted((!answers.is_empty()).then_some(Value::Array(answers)));
     }
@@ -61,9 +87,9 @@ pub async fn serve(bytes: &[u8], headers: &HeaderMap, access: Access, sink: &Sin
         return (StatusCode::BAD_REQUEST, Some(error(Value::Null, INVALID_REQUEST, "not a JSON-RPC message")));
     }
     match era(&message, headers) {
-        Era::Legacy => accepted(legacy(&message, access, sink).await),
+        Era::Legacy => accepted(legacy(&message, tools).await),
         Era::Modern => match check(&message, headers) {
-            Ok(()) => modern(&message, access, sink).await,
+            Ok(()) => modern(&message, tools).await,
             Err(refused) => (StatusCode::BAD_REQUEST, Some(refused)),
         },
     }
@@ -161,11 +187,11 @@ fn versions() -> Vec<&'static str> {
     std::iter::once(MODERN).chain(LEGACY).collect()
 }
 
-fn server_info() -> Value {
-    json!({ "name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION") })
+fn server_info(tools: &impl Tools) -> Value {
+    json!({ "name": "dray", "title": "Dray", "version": tools.version() })
 }
 
-async fn modern(message: &Value, access: Access, sink: &Sink) -> Reply {
+async fn modern(message: &Value, tools: &impl Tools) -> Reply {
     let Some(id) = message.get("id").filter(|id| !id.is_null()).cloned() else {
         return (StatusCode::ACCEPTED, None);
     };
@@ -174,13 +200,13 @@ async fn modern(message: &Value, access: Access, sink: &Sink) -> Reply {
         "server/discover" => json!({
             "supportedVersions": versions(),
             "capabilities": { "tools": {} },
-            "instructions": INSTRUCTIONS,
+            "instructions": tools.instructions(),
             "ttlMs": LIST_TTL_MS,
             "cacheScope": "private",
         }),
         // Private: what a grant sees depends on its access.
-        "tools/list" => json!({ "tools": tools::list(access), "ttlMs": LIST_TTL_MS, "cacheScope": "private" }),
-        "tools/call" => match tools::call(&message["params"], access, sink).await {
+        "tools/list" => json!({ "tools": tools.list(), "ttlMs": LIST_TTL_MS, "cacheScope": "private" }),
+        "tools/call" => match tools.call(&message["params"]).await {
             Some(result) => result,
             None => return (StatusCode::OK, Some(unknown_tool(id, message))),
         },
@@ -190,21 +216,21 @@ async fn modern(message: &Value, access: Access, sink: &Sink) -> Reply {
         }
     };
     result["resultType"] = json!("complete");
-    result["_meta"] = json!({ SERVER_KEY: server_info() });
+    result["_meta"] = json!({ SERVER_KEY: server_info(tools) });
     (StatusCode::OK, Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })))
 }
 
 /// One message from a client that opened with `initialize`; `None` for a
 /// notification or a response.
-async fn legacy(message: &Value, access: Access, sink: &Sink) -> Option<Value> {
+async fn legacy(message: &Value, tools: &impl Tools) -> Option<Value> {
     let id = message.get("id").filter(|id| !id.is_null()).cloned()?;
     let method = message.get("method")?.as_str().unwrap_or_default();
     let params = &message["params"];
     let result = match method {
-        "initialize" => initialize(params),
+        "initialize" => initialize(params, tools),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools::list(access) }),
-        "tools/call" => match tools::call(params, access, sink).await {
+        "tools/list" => json!({ "tools": tools.list() }),
+        "tools/call" => match tools.call(params).await {
             Some(result) => result,
             None => return Some(unknown_tool(id, message)),
         },
@@ -218,14 +244,14 @@ fn unknown_tool(id: Value, message: &Value) -> Value {
     error(id, INVALID_PARAMS, &format!("Unknown tool: {name}"))
 }
 
-fn initialize(params: &Value) -> Value {
+fn initialize(params: &Value, tools: &impl Tools) -> Value {
     let asked = params["protocolVersion"].as_str().unwrap_or_default();
     let version = LEGACY.iter().find(|v| **v == asked).unwrap_or(&LEGACY[0]);
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": {} },
-        "serverInfo": server_info(),
-        "instructions": INSTRUCTIONS,
+        "serverInfo": server_info(tools),
+        "instructions": tools.instructions(),
     })
 }
 
@@ -233,8 +259,24 @@ fn initialize(params: &Value) -> Value {
 mod tests {
     use super::*;
 
+    struct Nothing;
+    impl Tools for Nothing {
+        fn instructions(&self) -> String {
+            CARDS.into()
+        }
+        fn version(&self) -> &str {
+            "1"
+        }
+        fn list(&self) -> Vec<Value> {
+            vec![]
+        }
+        async fn call(&self, _: &Value) -> Option<Value> {
+            None
+        }
+    }
+
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
-        pairs.iter().map(|(k, v)| (hyper::header::HeaderName::from_static(k), v.parse().unwrap())).collect()
+        pairs.iter().map(|(k, v)| (http::HeaderName::from_static(k), v.parse().unwrap())).collect()
     }
 
     fn call(version: &str) -> Value {
@@ -297,21 +339,23 @@ mod tests {
 
     #[test]
     fn a_version_the_client_asks_for_is_echoed_when_spoken() {
-        assert_eq!(initialize(&json!({ "protocolVersion": "2025-06-18" }))["protocolVersion"], "2025-06-18");
+        assert_eq!(initialize(&json!({ "protocolVersion": "2025-06-18" }), &Nothing)["protocolVersion"], "2025-06-18");
         // A handshake never settles on the revision that has none.
-        assert_eq!(initialize(&json!({ "protocolVersion": MODERN }))["protocolVersion"], LEGACY[0]);
+        assert_eq!(initialize(&json!({ "protocolVersion": MODERN }), &Nothing)["protocolVersion"], LEGACY[0]);
+    }
+
+    #[tokio::test]
+    async fn a_tool_there_is_none_of_is_the_protocols_error() {
+        let asked = headers(&[("mcp-protocol-version", MODERN), ("mcp-method", "tools/call"), ("mcp-name", "list_bots")]);
+        let (status, said) = serve(call(MODERN).to_string().as_bytes(), &asked, &Nothing).await;
+        assert_eq!((status, &said.unwrap()["error"]["code"]), (StatusCode::OK, &json!(INVALID_PARAMS)));
     }
 
     #[test]
-    fn the_rule_about_cards_survives_a_cut_at_512() {
-        let head: String = INSTRUCTIONS.chars().take(512).collect();
-        assert!(head.contains("Never answer a card yourself."));
-    }
-
-    #[test]
-    fn a_read_only_grant_is_never_shown_a_tool_that_changes_anything() {
-        let read: Vec<Value> = tools::list(Access::Read);
-        assert!(read.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
-        assert!(tools::list(Access::Full).len() > read.len());
+    fn a_picture_is_sent_as_one_and_a_failure_reads_as_one() {
+        let shot = result(Ok(json!({ "path": "a.png", IMAGE: { "type": "image" } })));
+        assert_eq!(shot["content"][1]["type"], "image");
+        assert_eq!(shot["structuredContent"], json!({ "path": "a.png" }));
+        assert_eq!(result(Err("no".into()))["isError"], true);
     }
 }

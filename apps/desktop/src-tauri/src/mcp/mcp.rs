@@ -5,10 +5,12 @@
 //! reader proving who they are at drayhq.com ([`account`]) or with a pairing
 //! code, and only on a server linked to an org. An assistant with no browser
 //! signs in by link and code ([`device`]), and `GET /mcp` tells one how
-//! ([`guide`]). The tools are in [`tools`]. See MCP-PLAN.md.
+//! ([`guide`]). The tools are in [`tools`]. All of that is held, and
+//! goes with the app's screens for it: [`link`] is what replaces it, a line to
+//! one address for every server. See MCP-PLAN.md.
 //!
 //! Streamable HTTP in its plainest form: each POST answered with one JSON
-//! body ([`protocol`]), no session id and no SSE stream, since nothing here is
+//! body ([`dray_mcp::protocol`]), no session id and no SSE stream, since nothing here is
 //! pushed and a stateless server survives a restart mid-conversation.
 
 mod account;
@@ -17,11 +19,12 @@ mod client_doc;
 mod commands;
 mod device;
 mod guide;
-mod protocol;
+pub mod link;
 mod tools;
 
 use std::convert::Infallible;
 
+use dray_mcp::{protocol, ASSISTANT_ORIGINS};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Bytes, header, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -106,16 +109,6 @@ fn return_base(base: &str, port: u16) -> Option<String> {
     let public = public.trim_end_matches('/');
     (base == public).then(|| public.to_string())
 }
-
-/// The assistants that run in a browser tab or say which site they act for.
-const ASSISTANT_ORIGINS: [&str; 6] = [
-    "https://claude.ai",
-    "https://claude.com",
-    "https://chatgpt.com",
-    "https://grok.com",
-    "https://www.cursor.com",
-    "https://cursor.com",
-];
 
 /// Whether a page may call `/mcp`, by the `Origin` its browser sends: this
 /// server's own, a local tool's, or an assistant's. Most clients are servers
@@ -222,7 +215,7 @@ async fn handle(req: Request<hyper::body::Incoming>, sink: Sink, port: u16) -> A
             }
             let headers = req.headers().clone();
             match body(req).await {
-                Some(bytes) => match protocol::serve(&bytes, &headers, caller.access, &sink).await {
+                Some(bytes) => match protocol::serve(&bytes, &headers, &tools::Here { access: caller.access, sink: sink.clone() }).await {
                     (status, Some(answer)) => json_reply(status.as_u16(), &answer),
                     (status, None) => reply(status.as_u16(), "", ""),
                 },

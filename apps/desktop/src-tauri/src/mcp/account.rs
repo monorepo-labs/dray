@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::Engine as _;
+use dray_mcp::jwt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -45,8 +45,6 @@ const ACCESS_FRESH: Duration = Duration::from_secs(10);
 /// How long a yes outlives the site being unreachable, so an outage at
 /// drayhq.com doesn't take every assistant down with it.
 const ACCESS_GRACE: Duration = Duration::from_secs(10 * 60);
-/// An unknown key id refetches the key set, at most this often.
-const JWKS_REFETCH: Duration = Duration::from_secs(30);
 /// Clock skew forgiven on the assertion's expiry.
 const LEEWAY_SECS: i64 = 60;
 
@@ -70,11 +68,6 @@ struct Seen {
     last_yes: Option<Instant>,
 }
 
-struct Keys {
-    keys: HashMap<String, Vec<u8>>,
-    fetched: Instant,
-}
-
 #[derive(Default)]
 struct Memory {
     flows: HashMap<String, Flow>,
@@ -82,7 +75,6 @@ struct Memory {
     /// Keyed by [`seen_key`], so an answer never outlives the link it was
     /// given under.
     access: HashMap<String, Seen>,
-    keys: HashMap<String, Keys>,
 }
 
 static MEMORY: LazyLock<Mutex<Memory>> = LazyLock::new(Default::default);
@@ -175,7 +167,7 @@ pub async fn finish(cred: &Credential, query: &HashMap<String, String>, began: i
         return Ok(Finished::Cancelled(ask));
     }
     let token = query.get("assertion").ok_or(EXPIRED)?;
-    let kid = header_kid(token).ok_or(UNREADABLE)?;
+    let kid = jwt::kid(token).ok_or(UNREADABLE)?;
     let key = key(&cred.site, &kid).await.ok_or(UNREADABLE)?;
     let claims = verify(token, &key, &cred.server_id, chrono::Utc::now().timestamp()).map_err(|_| UNREADABLE)?;
     if !began(&claims.nonce) {
@@ -199,8 +191,6 @@ const UNREADABLE: &str = "drayhq.com's answer couldn't be checked. Start again f
 #[derive(Debug, Deserialize)]
 struct Claims {
     sub: String,
-    aud: Value,
-    exp: i64,
     nonce: String,
     access: String,
     #[serde(default)]
@@ -209,81 +199,24 @@ struct Claims {
     name: String,
 }
 
-fn b64(part: &str) -> Option<Vec<u8>> {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(part).ok()
-}
-
-fn header_kid(token: &str) -> Option<String> {
-    let header: Value = serde_json::from_slice(&b64(token.split('.').next()?)?).ok()?;
-    header["kid"].as_str().map(str::to_string)
-}
-
-/// Checks an assertion's signature, audience and expiry. The issuer is not
-/// read: the key came from the site this server is linked to, so the
-/// signature already says who issued it.
+/// Checks an assertion's signature, audience and expiry, and that it names a
+/// person and a flow.
 fn verify(token: &str, key: &[u8], server_id: &str, now: i64) -> Result<Claims, &'static str> {
-    let mut parts = token.split('.');
-    let (Some(header), Some(payload), Some(signature), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
-        return Err("not a JWT");
-    };
-    let head: Value = serde_json::from_slice(&b64(header).ok_or("header")?).map_err(|_| "header")?;
-    // Pinned, so a token naming another algorithm is never tried against this key.
-    if head["alg"] != "EdDSA" {
-        return Err("algorithm");
-    }
-    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, key)
-        .verify(format!("{header}.{payload}").as_bytes(), &b64(signature).ok_or("signature")?)
-        .map_err(|_| "signature")?;
-    let claims: Claims = serde_json::from_slice(&b64(payload).ok_or("payload")?).map_err(|_| "payload")?;
-    let audience_ok = match &claims.aud {
-        Value::String(aud) => aud == server_id,
-        Value::Array(auds) => auds.iter().any(|a| a == server_id),
-        _ => false,
-    };
-    if !audience_ok {
-        return Err("audience");
-    }
-    if claims.exp + LEEWAY_SECS < now {
-        return Err("expired");
-    }
+    let claims: Claims =
+        serde_json::from_value(jwt::verify(token, key, server_id, now, LEEWAY_SECS)?).map_err(|_| "payload")?;
     if claims.sub.is_empty() || claims.nonce.is_empty() {
         return Err("claims");
     }
     Ok(claims)
 }
 
-/// The site's public key `kid`, refetching the key set when it is unknown,
-/// as it is after the site rotates.
-async fn key(site: &str, kid: &str) -> Option<Vec<u8>> {
-    {
-        let memory = memory();
-        if let Some(keys) = memory.keys.get(site) {
-            if let Some(key) = keys.keys.get(kid) {
-                return Some(key.clone());
-            }
-            if keys.fetched.elapsed() < JWKS_REFETCH {
-                return None;
-            }
-        }
-    }
-    let set: Value = crate::http()
-        .get(format!("{site}/api/auth/jwks"))
-        .timeout(TIMEOUT)
-        .send()
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let keys: HashMap<String, Vec<u8>> = set["keys"]
-        .as_array()?
-        .iter()
-        .filter(|k| k["kty"] == "OKP" && k["crv"] == "Ed25519")
-        .filter_map(|k| Some((k["kid"].as_str()?.to_string(), b64(k["x"].as_str()?)?)))
-        .collect();
-    let found = keys.get(kid).cloned();
-    memory().keys.insert(site.to_string(), Keys { keys, fetched: Instant::now() });
-    found
+/// The site's public key `kid`. One key set per site this process has met: a
+/// server moved to another by `DRAY_ACCOUNT_URL` must not use the last one's.
+pub(super) async fn key(site: &str, kid: &str) -> Option<Vec<u8>> {
+    static SITES: LazyLock<Mutex<HashMap<String, std::sync::Arc<jwt::Keys>>>> = LazyLock::new(Default::default);
+    let keys = SITES.lock().unwrap_or_else(|e| e.into_inner()).entry(site.to_string()).or_default().clone();
+    let url = format!("{site}/api/auth/jwks");
+    keys.get(kid, || async move { crate::http().get(url).timeout(TIMEOUT).send().await.ok()?.json().await.ok() }).await
 }
 
 /// Whether an MCP call or a refresh may go ahead.
@@ -364,48 +297,14 @@ pub async fn admit(sink: &Sink, user: &str) -> Admit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_lc_rs::signature::KeyPair as _;
-
-    fn signed(claims: Value) -> (String, Vec<u8>) {
-        let rng = aws_lc_rs::rand::SystemRandom::new();
-        let pkcs8 = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-        let pair = aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-        let enc = |v: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
-        let input = format!("{}.{}", enc(&json!({ "alg": "EdDSA", "kid": "k1" })), enc(&claims));
-        let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pair.sign(input.as_bytes()));
-        (format!("{input}.{signature}"), pair.public_key().as_ref().to_vec())
-    }
-
-    fn claims(aud: &str, exp: i64) -> Value {
-        json!({ "sub": "u1", "aud": aud, "exp": exp, "nonce": "n1", "access": "read", "email": "a@b.c", "name": "A" })
-    }
 
     #[test]
-    fn a_good_assertion_is_read() {
-        let (token, key) = signed(claims("server-1", 1_000));
-        assert_eq!(header_kid(&token).as_deref(), Some("k1"));
-        let read = verify(&token, &key, "server-1", 900).unwrap();
+    fn an_assertion_must_name_a_person_and_a_flow() {
+        let signer = jwt::Signer::new();
+        let claims = |nonce: &str| json!({ "sub": "u1", "aud": "server-1", "exp": 1_000, "nonce": nonce, "access": "read" });
+        let read = verify(&signer.sign(&claims("n1")), &signer.key(), "server-1", 900).unwrap();
         assert_eq!((read.sub.as_str(), read.nonce.as_str(), read.access.as_str()), ("u1", "n1", "read"));
-    }
-
-    #[test]
-    fn an_assertion_for_another_server_or_past_its_life_is_refused() {
-        let (token, key) = signed(claims("server-1", 1_000));
-        assert_eq!(verify(&token, &key, "server-2", 900).unwrap_err(), "audience");
-        assert_eq!(verify(&token, &key, "server-1", 1_000 + LEEWAY_SECS + 1).unwrap_err(), "expired");
-    }
-
-    #[test]
-    fn a_tampered_or_foreign_assertion_is_refused() {
-        let (token, _) = signed(claims("server-1", 1_000));
-        let (_, other_key) = signed(claims("server-1", 1_000));
-        assert_eq!(verify(&token, &other_key, "server-1", 900).unwrap_err(), "signature");
-
-        let (token, key) = signed(claims("server-1", 1_000));
-        let mut parts: Vec<&str> = token.split('.').collect();
-        let forged = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims("server-1", 9_999).to_string());
-        parts[1] = &forged;
-        assert_eq!(verify(&parts.join("."), &key, "server-1", 900).unwrap_err(), "signature");
+        assert_eq!(verify(&signer.sign(&claims("")), &signer.key(), "server-1", 900).unwrap_err(), "claims");
     }
 
     #[test]

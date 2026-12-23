@@ -1517,6 +1517,7 @@ dependencies = [
  "cef",
  "chrono",
  "cpal",
+ "dray-mcp",
  "dray-proto",
  "dray-relay",
  "dunce",
@@ -1577,6 +1578,18 @@ dependencies = [
  "x509-parser",
  "zbus 5.19.0",
  "zip",
+]
+
+[[package]]
+name = "dray-mcp"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "http",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

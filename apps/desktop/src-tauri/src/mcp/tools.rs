@@ -7,213 +7,125 @@
 
 use std::time::{Duration, Instant};
 
+use dray_mcp::{
+    catalog::{self, Reach, HERE_ONLY, MAX_WAIT},
+    protocol::{self, Tools},
+    wire::What,
+    Access,
+};
 use dray_proto::{CreateSession, ListSessions, OnMachine, Request, Response, SendMessage, SendToBot, SessionRef};
 use serde_json::{json, Value};
 
-use super::{auth::Access, commands};
+use super::commands;
 use crate::bots::{self, Bot};
-use crate::{harness::Harness, orchestration, questions, serve, sink::Sink, store};
+use crate::{orchestration, questions, serve, sink::Sink, store};
 
-/// Under the ~100s at which edges and clients drop a request that has sent
-/// nothing; T3 Code splits its waits at the same mark for the same reason.
-const MAX_WAIT: u64 = 50;
 /// The most of an agent's reply one read hands back. A turn's text can run to
 /// pages, and the assistant's own context pays for every character.
 const REPLY_CHARS: usize = 6000;
 const LIST_LIMIT: usize = 30;
 
-/// Where a tool's answer carries a picture, sent as one rather than as text.
-pub const IMAGE: &str = "_image";
-/// Tools about this machine itself, or that reach the others on their own.
-const HERE_ONLY: [&str; 4] = ["list_machines", "change_machine", "list_secrets", "bot_memory"];
+/// Read by the assistant's model.
+const INSTRUCTIONS: &str = "Dray runs coding agents on this machine. start_session gives one a task and returns at once; \
+    follow it with wait_for_session, calling again while timed_out is true.";
+const BOTS: &str = "A bot is one ongoing chat that can start tasks of its own: message it with send_to_bot and follow it with wait_for_bot.";
 
-/// Every agent `start_session` takes, as the schema's one line about them.
-fn agents() -> String {
-    let names: Vec<_> = Harness::ALL.into_iter().map(Harness::wire_name).collect();
-    format!("Which agent: {}, or acp:<id> for one added on this machine. The machine's default when left out.", names.join(", "))
+/// This server's tools behind its own `/mcp`.
+pub struct Here {
+    pub access: super::auth::Access,
+    pub sink: Sink,
 }
 
-/// Every tool, and whether a read-only grant may call it.
-fn catalog() -> Vec<(bool, Value)> {
-    let read = json!({ "readOnlyHint": true, "openWorldHint": false });
-    let write = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false });
-    let session_id = json!({ "type": "string", "description": "The session's id, from list_sessions or start_session." });
-    let bot = json!({ "type": "string", "description": "The bot's name or id, from list_bots." });
-    let mut tools = vec![
-        (true, json!({
-            "name": "list_projects",
-            "title": "List projects",
-            "description": "The git repositories Dray works in on this machine. start_session takes one of these, by name or path.",
-            "inputSchema": { "type": "object", "properties": {} },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "list_sessions",
-            "title": "List sessions",
-            "description": "Recent coding-agent sessions on this machine, newest first: id, title, project, branch and status (in_progress, completed = finished and unread, idle). waiting=true means the agent is blocked on a question or permission for the user. open_questions counts what it asked the user in its chat and still wants answered. project is null for a task that belongs to none. Bots' chats are in list_bots.",
-            "inputSchema": { "type": "object", "properties": {
-                "project": { "type": "string", "description": "Only this project, by name or path." },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "How many, 30 by default." },
-            } },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "read_session",
-            "title": "Read a session",
-            "description": "Where a session stands: its status, the latest prompt, what the agent has said since, waiting (true while it is blocked on the user), any open card (a permission or question the agent is blocked on, with the options answer_card takes), and open_questions: what it asked the user in its chat and is still waiting to hear, which send_message answers.",
-            "inputSchema": { "type": "object", "properties": { "session_id": session_id }, "required": ["session_id"] },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "wait_for_session",
-            "title": "Wait for a session",
-            "description": "Waits up to 50 seconds for a running session to finish or to need the user, then answers what read_session does. timed_out=true means it is still working: call again to keep waiting. An open card means it waits on your user: show it to them and wait for their answer.",
-            "inputSchema": { "type": "object", "properties": {
-                "session_id": session_id,
-                "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT, "description": "How long to wait, 45 by default." },
-            }, "required": ["session_id"] },
-            "annotations": read,
-        })),
-        (false, json!({
-            "name": "start_session",
-            "title": "Start a session",
-            "description": "Starts an agent on a task, in its own git worktree and branch of the project, or in an empty folder with no_project for work that belongs to no repository. Returns at once; follow it with wait_for_session. The agent may stop to ask permission: wait_for_session reports the open card, which is your user's to decide.",
-            "inputSchema": { "type": "object", "properties": {
-                "prompt": { "type": "string", "description": "The task, written as you would brief an engineer." },
-                "project": { "type": "string", "description": "Project name or path from list_projects. May be left out when there is only one." },
-                "no_project": { "type": "boolean", "description": "true to run in a fresh empty folder with no repository: research, planning, questions. Leave project out." },
-                "base": { "type": "string", "description": "What the branch starts from: another session's id, to build on its committed work, or a branch, tag or commit. The project's default branch when left out." },
-                "harness": { "type": "string", "description": agents() },
-                "model": { "type": "string", "description": "A model the harness takes. Its default when left out." },
-                "effort": { "type": "string", "description": "How hard it thinks: low, medium, high, xhigh or max, where the model has that level. Its default when left out." },
-                "title": { "type": "string", "description": "A short title for the sidebar. Generated when left out." },
-                "issues": { "type": "array", "items": { "type": "string" }, "description": "Tracker issues it works on: ENG-123, or owner/repo#123." },
-                "permission_mode": { "type": "string", "enum": ["auto", "manual", "plan"], "description": "auto, the default, asks the user about what looks risky; manual asks every time; plan only plans. Running without asking is the user's to turn on, in Dray." },
-                "fast": { "type": "boolean", "description": "true for the agent's faster tier, which costs more. Only when the user asked for speed." },
-                "no_worktree": { "type": "boolean", "description": "true to run in the project's own folder, with no branch: for work that changes no files of the repository." },
-                "size": { "type": "string", "description": "With a sandbox provider as machine: its size, like 8cpu-16gb." },
-            }, "required": ["prompt"] },
-            "annotations": write,
-        })),
-        (false, json!({
-            "name": "send_message",
-            "title": "Message a session",
-            "description": "Sends a follow-up to a session, as your user. Starts a turn when it is idle; queued until the current turn ends when it is running.",
-            "inputSchema": { "type": "object", "properties": {
-                "session_id": session_id,
-                "message": { "type": "string" },
-                "question_id": { "type": "string", "description": "When this answers one of the session's open_questions: its question_id, so it stops waiting. The answer must be your user's." },
-            }, "required": ["session_id", "message"] },
-            "annotations": write,
-        })),
-        (false, json!({
-            "name": "stop_session",
-            "title": "Stop a session",
-            "description": "Stops the session's running turn. The session stays and can be messaged again.",
-            "inputSchema": { "type": "object", "properties": { "session_id": session_id }, "required": ["session_id"] },
-            "annotations": json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }),
-        })),
-        (false, json!({
-            "name": "answer_card",
-            "title": "Pass on the user's answer to a card",
-            "description": "Passes your user's decision on an open card to the agent that is blocked on it. The decision is theirs, never yours: show them the card (what the agent wants to do, with its input, or what it asks, and every option), end your turn, and call this only after they reply. Do it for each card, even when the answer looks obvious, an earlier one was allowed, or the user is slow. If they haven't answered, leave the card open. A permission takes option_id, one of the card's options, some of which decline. Questions take answers: each question's text mapped to the chosen option's label, several labels comma-separated for multi-select, or free text.",
-            "inputSchema": { "type": "object", "properties": {
-                "session_id": session_id,
-                "request_id": { "type": "string", "description": "The card's request_id." },
-                "user_said": { "type": "string", "description": "Your user's reply about this card, in their own words. Without one you have nothing to pass on: ask them." },
-                "option_id": { "type": "string", "description": "For a permission: the option your user chose." },
-                "answers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "For questions: question text → your user's answer." },
-            }, "required": ["session_id", "request_id", "user_said"] },
-            // Destructive, so a client that asks before such a call asks here too.
-            "annotations": json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }),
-        })),
-        (true, json!({
-            "name": "list_bots",
-            "title": "List bots",
-            "description": "The bots on this machine. A bot is one ongoing chat with instructions and memory of its own; the tasks it starts run hidden and report back to it. role is what it is for, and open_tasks what it has running, each readable with read_session. working=true means its chat is mid-turn. waiting=true means it or one of its tasks is blocked on the user, and open_cards says on what, each card naming the session answer_card takes.",
-            "inputSchema": { "type": "object", "properties": {} },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "read_bot",
-            "title": "Read a bot",
-            "description": "Where a bot's chat stands, as read_session tells it: the latest message into the chat (yours, or a task's report), what the bot has said since, and any open card in its chat or its tasks.",
-            "inputSchema": { "type": "object", "properties": { "bot": bot }, "required": ["bot"] },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "wait_for_bot",
-            "title": "Wait for a bot",
-            "description": "Waits up to 50 seconds for a bot to finish its turn or to need the user, then answers what read_bot does. timed_out=true means it is still working: call again to keep waiting.",
-            "inputSchema": { "type": "object", "properties": {
-                "bot": bot,
-                "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT, "description": "How long to wait, 45 by default." },
-            }, "required": ["bot"] },
-            "annotations": read,
-        })),
-        (false, json!({
-            "name": "send_to_bot",
-            "title": "Message a bot",
-            "description": "Sends a message into a bot's chat as the user, starting its chat if it has none. Starts a turn when it is idle; queued until the current turn ends when it is running. Follow it with wait_for_bot.",
-            "inputSchema": { "type": "object", "properties": {
-                "bot": bot,
-                "message": { "type": "string" },
-            }, "required": ["bot", "message"] },
-            "annotations": write,
-        })),
-    ];
-    tools.extend(commands::catalog());
-    tools
-}
-
-/// The tools a grant sees: a read-only one is never shown what it cannot call,
-/// and reads this machine alone.
-pub fn list(access: Access) -> Vec<Value> {
-    let machine = json!({ "type": "string", "description": "Another machine, from list_machines. This one when left out." });
-    catalog()
-        .into_iter()
-        .filter(|(read, _)| *read || access == Access::Full)
-        .map(|(_, mut tool)| {
-            let name = tool["name"].as_str().unwrap_or_default().to_string();
-            if access == Access::Full && !HERE_ONLY.contains(&name.as_str()) {
-                tool["inputSchema"]["properties"]["machine"] = match name.as_str() {
-                    "start_session" => json!({ "type": "string", "description": "Where it runs: a machine from list_machines, or boat, instabox, agent37 or e2b for a fresh sandbox of its own. This machine when left out." }),
-                    "list_sessions" => json!({ "type": "string", "description": "Another machine, from list_machines, or all. This one when left out." }),
-                    _ => machine.clone(),
-                };
-            }
-            tool
-        })
-        .collect()
-}
-
-/// `tools/call`, or `None` for a tool there is none of, which is a protocol
-/// error. A tool's own failure is a result with `isError`, so the model reads
-/// it and can try again.
-pub async fn call(params: &Value, access: Access, sink: &Sink) -> Option<Value> {
-    let name = params["name"].as_str().unwrap_or_default();
-    let args = &params["arguments"];
-    let (read, _) = catalog().into_iter().find(|(_, t)| t["name"] == name)?;
-    if !read && access != Access::Full {
-        return Some(failed("This assistant was connected read-only. Connect it again with full access to change anything.".into()));
+impl Tools for Here {
+    fn instructions(&self) -> String {
+        format!("{INSTRUCTIONS} {} {BOTS}", protocol::CARDS)
     }
-    Some(match place(name, args, access, sink).await {
-        Ok(mut value) => {
-            let image = value.as_object_mut().and_then(|v| v.remove(IMAGE));
-            let mut content = vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() })];
-            content.extend(image);
-            json!({ "content": content, "structuredContent": value })
+
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn list(&self) -> Vec<Value> {
+        catalog::list(self.access.into(), Reach::OneServer)
+    }
+
+    async fn call(&self, params: &Value) -> Option<Value> {
+        let name = params["name"].as_str().unwrap_or_default();
+        let read = catalog::reads(name)?;
+        if !read && self.access != super::auth::Access::Full {
+            return Some(protocol::result(Err(READ_ONLY.into())));
         }
-        Err(why) => failed(why),
-    })
+        Some(protocol::result(place(name, &params["arguments"], self.access.into(), Asker::Itself, &self.sink).await))
+    }
+}
+
+pub(super) const READ_ONLY: &str = "This assistant was connected read-only. Connect it again with full access to change anything.";
+
+/// Who is asking, which decides how far a call may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asker {
+    /// An assistant signed in to this server alone.
+    Itself,
+    /// The MCP service. It reaches every linked server on its own, checked
+    /// against that server's Access list, so going through this one to
+    /// another would step round it.
+    Service,
+}
+
+/// Refuses a machine that is linked itself, for a call from the service.
+async fn may_cross(machine: &str, from: Asker) -> Result<(), String> {
+    if from == Asker::Itself {
+        return Ok(());
+    }
+    // A sandbox provider is no machine until it starts one.
+    let Ok(saved) = crate::machines::on(machine).await else { return Ok(()) };
+    match crate::machines::call(&saved, "org_link_state", json!({})).await {
+        Ok(state) if state["linked"].is_null() => Ok(()),
+        Ok(_) => Err(format!(
+            "{} is linked to an organization itself, so it is reached directly, by its own name in list_machines, where your user picked it for this assistant.",
+            saved.name
+        )),
+        // From before servers could be linked.
+        Err(e) if e.contains("unknown command") => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether what a call is about is here, and which machines this one reaches
+/// have it. A linked one is left out: it answers for itself.
+pub(super) async fn find(what: &What) -> (bool, Vec<String>) {
+    match what {
+        What::Session(id) => {
+            if store::get_session_index_item(id).await.ok().flatten().is_some() {
+                return (true, vec![]);
+            }
+            let on = orchestration::holder_of(id).await;
+            (false, on.into_iter().collect())
+        }
+        What::Bot(key) => (find_bot(key).await.is_ok(), vec![]),
+        What::Project(asked) => (resolve_project(Some(asked)).await.is_ok(), vec![]),
+        What::Machine(name) => (false, crate::machines::on(name).await.ok().map(|m| m.name).into_iter().collect()),
+    }
 }
 
 /// Runs a tool on the machine it is about: the one named, else the one its
 /// session is on, else here.
-async fn place(name: &str, args: &Value, access: Access, sink: &Sink) -> Result<Value, String> {
+pub(super) async fn place(name: &str, args: &Value, access: Access, from: Asker, sink: &Sink) -> Result<Value, String> {
     let named = given(args, "machine").filter(|_| !HERE_ONLY.contains(&name));
     if named.is_some() && access != Access::Full {
         return Err("This assistant was connected read-only, which covers this machine alone.".into());
+    }
+    if from == Asker::Service {
+        match (name, named.as_deref()) {
+            ("list_sessions", Some("all")) => return Err("Leave machine out to list every server's sessions.".into()),
+            // Its bots' alone: the verb would read those of every machine in
+            // the org, past each one's own Access list.
+            ("bot_memory", _) => return bots::recall::here(commands::bot_memory(args)).await.map(commands::answer).map_err(|e| format!("{e:#}")),
+            _ => {}
+        }
+        if let Some(machine) = &named {
+            may_cross(machine, from).await?;
+        }
     }
     let machine = match named {
         Some(m) if m == crate::projects::RUNS_HERE || m == dray_proto::machine_name() => None,
@@ -227,6 +139,7 @@ async fn place(name: &str, args: &Value, access: Access, sink: &Sink) -> Result<
         },
     };
     let Some(machine) = machine else { return run(name, args, sink).await };
+    may_cross(&machine, from).await?;
     let saved = crate::machines::on(&machine).await?;
     let mut args = args.clone();
     args.as_object_mut().map(|a| a.remove("machine"));
@@ -269,10 +182,6 @@ async fn run(name: &str, args: &Value, sink: &Sink) -> Result<Value, String> {
         "send_to_bot" => send_to_bot(text(args, "bot")?, text(args, "message")?, sink).await,
         _ => commands::run(name, args, sink).await.unwrap_or_else(|| Err(format!("there is no tool {name}"))),
     }
-}
-
-fn failed(why: String) -> Value {
-    json!({ "content": [{ "type": "text", "text": why }], "isError": true })
 }
 
 /// A required string argument, or an error naming it.
@@ -754,6 +663,27 @@ async fn answer_card(args: &Value, sink: &Sink) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    /// The list lives where the service reads it too, and can't see `Harness`.
+    #[test]
+    fn the_shared_list_names_every_agent() {
+        let ours: Vec<_> = crate::harness::Harness::ALL.into_iter().map(|h| h.wire_name()).collect();
+        assert_eq!(catalog::AGENTS.to_vec(), ours);
+    }
+
+    #[test]
+    fn the_rule_about_cards_survives_a_cut_at_512() {
+        let here = Here { access: crate::mcp::auth::Access::Full, sink: Sink::new(|_, _| {}) };
+        let head: String = here.instructions().chars().take(512).collect();
+        assert!(head.contains("Never answer a card yourself."));
+    }
+
+    #[tokio::test]
+    async fn the_service_never_lists_another_machines_sessions_through_this_one() {
+        let sink = Sink::new(|_, _| {});
+        let args = json!({ "machine": "all" });
+        assert!(place("list_sessions", &args, Access::Full, Asker::Service, &sink).await.unwrap_err().contains("Leave machine out"));
+    }
+
     #[test]
     fn a_stop_reads_as_stopped_never_as_a_crash() {
         let claude = json!({ "type": "turn_completed", "status": "error", "stopReason": "aborted_tools", "finalText": null });
@@ -774,38 +704,8 @@ mod tests {
         assert_eq!(find("two"), None);
     }
 
-    #[test]
-    fn a_read_only_grant_reads_bots_but_never_messages_one() {
-        let names = |access| list(access).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        let read = names(Access::Read);
-        assert!(["list_bots", "read_bot", "wait_for_bot"].iter().all(|t| read.contains(&t.to_string())));
-        assert!(!read.contains(&"send_to_bot".to_string()));
-        assert!(names(Access::Full).contains(&"send_to_bot".to_string()));
-    }
 
-    #[test]
-    fn no_two_tools_share_a_name_and_every_one_says_what_it_is() {
-        let all = catalog();
-        let mut names: Vec<_> = all.iter().map(|(_, t)| t["name"].as_str().unwrap()).collect();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), all.len());
-        for (read, tool) in &all {
-            let name = &tool["name"];
-            assert!(tool["title"].is_string() && tool["description"].as_str().is_some_and(|d| d.len() > 20), "{name}");
-            // A client may run a readOnlyHint tool without asking its user.
-            assert!(!read || tool["annotations"]["readOnlyHint"] == true, "{name} is offered to read-only grants");
-            for needed in tool["inputSchema"]["required"].as_array().into_iter().flatten() {
-                assert!(tool["inputSchema"]["properties"][needed.as_str().unwrap()].is_object(), "{name}: {needed}");
-            }
-        }
-    }
 
-    #[test]
-    fn a_read_only_grant_stays_on_this_machine() {
-        assert!(list(Access::Read).iter().all(|t| t["inputSchema"]["properties"]["machine"].is_null()));
-        assert!(list(Access::Full).iter().any(|t| t["name"] == "read_session" && t["inputSchema"]["properties"]["machine"].is_object()));
-    }
 
     #[tokio::test]
     async fn a_card_is_never_answered_without_the_users_words() {

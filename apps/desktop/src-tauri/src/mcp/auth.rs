@@ -77,6 +77,15 @@ pub enum Access {
     Read,
 }
 
+impl From<Access> for dray_mcp::Access {
+    fn from(access: Access) -> Self {
+        match access {
+            Access::Full => Self::Full,
+            Access::Read => Self::Read,
+        }
+    }
+}
+
 /// One connected assistant, as Settings → Servers and `dray server assistant
 /// ls` list it.
 #[derive(Debug, Clone, Serialize, TS)]

@@ -131,9 +131,18 @@ async fn read() -> Option<Held> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Woken each time the link is made, moved or dropped.
+static MOVED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Waits for the link to be made, moved or dropped, for what holds a line
+/// under it ([`crate::mcp::link`]).
+pub async fn moved() {
+    MOVED.notified().await;
+}
+
 async fn write(held: Option<&Held>) -> Result<(), String> {
     let path = path().await?;
-    match held {
+    let written = match held {
         Some(held) => {
             let bytes = serde_json::to_vec_pretty(held).map_err(|e| e.to_string())?;
             store::write_private_atomic(&path, &bytes).map_err(|e| format!("could not write {}: {e}", path.display()))
@@ -142,7 +151,9 @@ async fn write(held: Option<&Held>) -> Result<(), String> {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("could not remove {}: {e}", path.display())),
             _ => Ok(()),
         },
-    }
+    };
+    MOVED.notify_waiters();
+    written
 }
 
 fn pending_now() -> Option<PendingLink> {

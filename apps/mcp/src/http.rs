@@ -1,0 +1,295 @@
+//! The two doors: assistants post to `/mcp`, and servers dial `/v1/server`.
+
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use dray_mcp::{protocol, wire, ASSISTANT_ORIGINS};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    body::{Bytes, Incoming},
+    header, Method, Request, Response, StatusCode,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde_json::{json, Value};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{
+    tungstenite::{
+        handshake::derive_accept_key,
+        protocol::{Role, WebSocketConfig},
+    },
+    WebSocketStream,
+};
+
+use crate::{
+    guide,
+    health::Health,
+    lines::Lines,
+    router::{Everywhere, Found},
+    site::{No, Site},
+};
+
+const BODY_LIMIT: usize = 1 << 20;
+const HEADERS: Duration = Duration::from_secs(10);
+/// How long a caller may take over sending its body.
+const BODY: Duration = Duration::from_secs(30);
+/// Bad tokens one address may send in a minute, each a question to the site.
+const BAD_TOKENS: u32 = 30;
+const MINUTE: Duration = Duration::from_secs(60);
+/// Connections open at once.
+const AT_ONCE: usize = 8192;
+
+pub struct Service {
+    /// This service's own address, which every token and ticket names.
+    pub origin: String,
+    pub site: Site,
+    pub lines: Lines,
+    pub found: Found,
+    pub health: Health,
+    bad: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+}
+
+impl Service {
+    pub fn new(origin: String, site: Site) -> Service {
+        Service {
+            origin,
+            site,
+            lines: Lines::default(),
+            found: Found::default(),
+            health: Health::default(),
+            bad: Mutex::default(),
+        }
+    }
+
+    fn guessing(&self, from: IpAddr) -> bool {
+        let bad = self.bad.lock().unwrap_or_else(|e| e.into_inner());
+        bad.get(&from).is_some_and(|(since, n)| since.elapsed() < MINUTE && *n >= BAD_TOKENS)
+    }
+
+    fn guessed(&self, from: IpAddr) {
+        let mut bad = self.bad.lock().unwrap_or_else(|e| e.into_inner());
+        let count = bad.entry(from).or_insert((Instant::now(), 0));
+        if count.0.elapsed() >= MINUTE {
+            *count = (Instant::now(), 0);
+        }
+        count.1 += 1;
+    }
+
+    /// Drops what is only held to be used again soon.
+    pub fn forget_old(&self) {
+        self.site.forget_old();
+        self.bad.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (since, _)| since.elapsed() < MINUTE);
+    }
+}
+
+pub async fn listen(listener: TcpListener, service: Arc<Service>) {
+    let room = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
+    loop {
+        let Ok(turn) = room.clone().acquire_owned().await else { return };
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            // Out of file handles, say: the next try is no better at once.
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let service = service.clone();
+        tokio::spawn(async move {
+            connection(stream, peer.ip(), service).await;
+            drop(turn);
+        });
+    }
+}
+
+async fn connection(stream: TcpStream, from: IpAddr, service: Arc<Service>) {
+    let _ = stream.set_nodelay(true);
+    let handler = hyper::service::service_fn(move |req| {
+        let service = service.clone();
+        async move { Ok::<_, Infallible>(handle(req, from, service).await) }
+    });
+    // An idle one is closed with the wait for its next headers.
+    let _ = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADERS)
+        .serve_connection(TokioIo::new(stream), handler)
+        .with_upgrades()
+        .await;
+}
+
+type Answer = Response<Full<Bytes>>;
+
+fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Answer {
+    let mut answer = Response::new(Full::new(body.into()));
+    *answer.status_mut() = status;
+    if !content_type.is_empty() {
+        answer.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static(content_type));
+    }
+    answer.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    answer
+}
+
+fn json_reply(status: StatusCode, body: &Value) -> Answer {
+    reply(status, "application/json", body.to_string())
+}
+
+fn refusal(status: StatusCode, code: i64, why: &str) -> Answer {
+    json_reply(status, &protocol::error(Value::Null, code, why))
+}
+
+async fn handle(req: Request<Incoming>, from: IpAddr, service: Arc<Service>) -> Answer {
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.split_once(' '))
+        .filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim().to_string());
+    match (req.method(), req.uri().path()) {
+        (&Method::POST, "/mcp") => call(req, bearer, from, &service).await,
+        // Someone holding the address and wanting in, not a client after a stream.
+        (&Method::GET, "/mcp") if bearer.is_none() && !accepts(&req, "text/event-stream") => {
+            // A browser, or an assistant's page reader, asks for these where
+            // `curl` takes anything.
+            let pages = accepts(&req, "text/html") || accepts(&req, "text/markdown");
+            let text = if pages { guide::pointer } else { guide::text };
+            reply(StatusCode::OK, "text/plain; charset=utf-8", text(&service.origin, &service.site.base))
+        }
+        // No server-sent stream and no sessions to end: both are optional.
+        (_, "/mcp") => {
+            let mut answer = reply(StatusCode::METHOD_NOT_ALLOWED, "", "");
+            answer.headers_mut().insert(header::ALLOW, header::HeaderValue::from_static("POST"));
+            answer
+        }
+        (&Method::GET, "/.well-known/oauth-protected-resource" | "/.well-known/oauth-protected-resource/mcp") => {
+            json_reply(StatusCode::OK, &resource(&service.origin, &service.site.base))
+        }
+        (&Method::GET, wire::PATH) => dial(req, bearer, service).await,
+        (&Method::GET, "/health") => reply(StatusCode::OK, "text/plain", "ok"),
+        _ => reply(StatusCode::NOT_FOUND, "", ""),
+    }
+}
+
+fn accepts(req: &Request<Incoming>, kind: &str) -> bool {
+    req.headers().get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains(kind))
+}
+
+/// Who signs people in here (RFC 9728).
+fn resource(origin: &str, site: &str) -> Value {
+    json!({
+        "resource": format!("{origin}/mcp"),
+        "resource_name": "Dray",
+        "authorization_servers": [format!("{site}/api/auth")],
+        "scopes_supported": ["dray:read", "dray:full"],
+        "bearer_methods_supported": ["header"],
+    })
+}
+
+async fn call(req: Request<Incoming>, bearer: Option<String>, from: IpAddr, service: &Service) -> Answer {
+    // Against a page rebinding its name here; the token is what lets a call in.
+    let welcome = req.headers().get(header::ORIGIN).is_none_or(|o| o.to_str().is_ok_and(|o| origin_ok(o, &service.origin)));
+    if !welcome {
+        return refusal(StatusCode::FORBIDDEN, -32600, "origin not allowed");
+    }
+    let Some(token) = bearer else { return unauthorized(service) };
+    if service.guessing(from) {
+        service.health.count("too_many_bad_tokens");
+        return refusal(StatusCode::TOO_MANY_REQUESTS, -32000, "Too many sign-ins that don't work. Wait a minute.");
+    }
+    let session = match service.site.session(&token).await {
+        Ok(session) => session,
+        Err(No::Token) => {
+            service.guessed(from);
+            return unauthorized(service);
+        }
+        // Not a 401: that would send the assistant to sign in again, and a
+        // sign-in needs the site too.
+        Err(No::Site) => {
+            service.health.count("site");
+            let why = "Can't reach drayhq.com to check this account's access. Try again in a minute.";
+            return refusal(StatusCode::SERVICE_UNAVAILABLE, -32000, why);
+        }
+    };
+    let headers = req.headers().clone();
+    let body = tokio::time::timeout(BODY, Limited::new(req.into_body(), BODY_LIMIT).collect()).await;
+    let bytes = match body {
+        Ok(Ok(body)) => body.to_bytes(),
+        Ok(Err(_)) => return refusal(StatusCode::PAYLOAD_TOO_LARGE, -32600, "request too large"),
+        Err(_) => return refusal(StatusCode::REQUEST_TIMEOUT, -32600, "request too slow"),
+    };
+    let tools = Everywhere {
+        session,
+        lines: &service.lines,
+        found: &service.found,
+        health: &service.health,
+        site: &service.site.base,
+    };
+    match protocol::serve(&bytes, &headers, &tools).await {
+        (status, Some(answer)) => json_reply(status, &answer),
+        (status, None) => reply(status, "", ""),
+    }
+}
+
+fn origin_ok(origin: &str, own: &str) -> bool {
+    let host = origin.strip_prefix("http://").unwrap_or_default();
+    let local = ["localhost", "127.0.0.1", "[::1]"]
+        .iter()
+        .any(|l| host.strip_prefix(l).is_some_and(|rest| rest.is_empty() || rest.starts_with(':')));
+    local || origin == own || ASSISTANT_ORIGINS.contains(&origin)
+}
+
+/// No good token. The pointer is what starts a sign-in: Claude ignores it on
+/// anything but a 401.
+fn unauthorized(service: &Service) -> Answer {
+    let origin = &service.origin;
+    let how = format!("Not signed in. GET {origin}/mcp says how to connect, in plain text.");
+    let mut answer = json_reply(StatusCode::UNAUTHORIZED, &json!({ "error": "invalid_token", "error_description": how }));
+    let challenge = format!("Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource/mcp\", scope=\"dray:read dray:full\"");
+    if let Ok(challenge) = challenge.parse() {
+        answer.headers_mut().insert(header::WWW_AUTHENTICATE, challenge);
+    }
+    answer
+}
+
+/// A server dialling in, let through on its ticket from drayhq.com.
+async fn dial(mut req: Request<Incoming>, ticket: Option<String>, service: Arc<Service>) -> Answer {
+    let upgrade = |name| req.headers().get(name).and_then(|h: &header::HeaderValue| h.to_str().ok()).unwrap_or_default().to_lowercase();
+    let key = req.headers().get(header::SEC_WEBSOCKET_KEY).cloned();
+    let Some(key) = key.filter(|_| upgrade(header::UPGRADE) == "websocket" && upgrade(header::CONNECTION).contains("upgrade")) else {
+        return reply(StatusCode::UPGRADE_REQUIRED, "", "");
+    };
+    let held = match &ticket {
+        Some(ticket) => service.site.ticket(ticket, &service.origin).await,
+        None => None,
+    };
+    let Some((server, until)) = held else {
+        service.health.count("bad_ticket");
+        return reply(StatusCode::UNAUTHORIZED, "", "");
+    };
+    let on = hyper::upgrade::on(&mut req);
+    tokio::spawn(async move {
+        let Ok(io) = on.await else { return };
+        let config = WebSocketConfig::default().max_message_size(Some(wire::MAX_MESSAGE)).max_frame_size(Some(wire::MAX_MESSAGE));
+        let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(config)).await;
+        let renew = |ticket: String| {
+            let service = service.clone();
+            async move { service.site.ticket(&ticket, &service.origin).await }
+        };
+        service.lines.hold(server, until, socket, renew).await;
+    });
+    let mut answer = reply(StatusCode::SWITCHING_PROTOCOLS, "", "");
+    let headers = answer.headers_mut();
+    headers.insert(header::UPGRADE, header::HeaderValue::from_static("websocket"));
+    headers.insert(header::CONNECTION, header::HeaderValue::from_static("Upgrade"));
+    if let Ok(accept) = derive_accept_key(key.as_bytes()).parse() {
+        headers.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
+    }
+    answer
+}
+
+#[cfg(test)]
+mod tests;
