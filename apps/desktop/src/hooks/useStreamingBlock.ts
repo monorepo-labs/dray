@@ -98,6 +98,7 @@ export function appendStreamingText(sessionId: string, index: number, text: stri
     if (!frame) shown = live;
     return;
   }
+  // Drawn in this frame and not the next one. Once a frame at most, so nothing queues.
   if (!frame) frame = requestAnimationFrame(() => flushSync(publish));
 }
 
