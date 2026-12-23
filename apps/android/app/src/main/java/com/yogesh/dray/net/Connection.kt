@@ -25,7 +25,12 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.Buffer
+import okio.ByteString
+import okio.InflaterSource
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.zip.Inflater
 
 /** One HTTP client for every socket and file read, so connections and their pools are shared. */
 val http: OkHttpClient = OkHttpClient.Builder()
@@ -172,9 +177,15 @@ class Connection(
         override fun onOpen(webSocket: WebSocket, response: Response) {
             // `client` names the kind alone, so a server can tell a phone's use from the desktop's.
             // `deltas`: this app draws no streamed words, so the server need not send them.
-            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via, "client" to "android", "deltas" to false)
+            // `deflate`: large frames may come back as binary ones, packed. A server from before it sends text, as always.
+            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via, "client" to "android", "deltas" to false, "deflate" to true)
             val fields = hello.filterValues { it != JsonNull }
             webSocket.send(JsonObject(fields).toString())
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            // One that can't be read is skipped, as the desktop does: the call it answers times out and says so.
+            onMessage(webSocket, inflate(bytes) ?: return)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -312,6 +323,25 @@ class Connection(
     /** The server's HTTP origin, for `/file`. */
     val httpBase: String? get() = socketUrl(url)?.let { httpOf(it) }
 }
+
+/** A binary frame's JSON, or null where it is not raw deflate or passes [limit]: `frame_in` in serve.rs. */
+internal fun inflate(bytes: ByteString, limit: Long = INFLATED_CAP): String? {
+    val inflater = Inflater(true)
+    return try {
+        InflaterSource(Buffer().write(bytes), inflater).use { from ->
+            val out = Buffer()
+            while (from.read(out, 64 * 1024) != -1L) if (out.size > limit) return null
+            out.readUtf8()
+        }
+    } catch (_: IOException) {
+        null
+    } finally {
+        inflater.end()
+    }
+}
+
+/** The server's own `INFLATED_CAP`: a frame claiming more is broken or hostile. */
+private const val INFLATED_CAP = 64L shl 20
 
 /** An address as a reader types it — `host:port`, `http(s)://`, `ws(s)://` — as the URL the socket opens. */
 fun socketUrl(text: String): String? {

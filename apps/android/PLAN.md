@@ -43,8 +43,21 @@ reads and drives it over the same WebSocket the desktop and iOS use
   reconnects past 15s with neither its answer nor any frame. The probe is a
   `live_state` call, not a WebSocket ping: OkHttp sends none on demand, and a
   relay answers pings itself for the machine behind it. The reconnect re-reads
-  the index and every open transcript. Test it behind iOS's
+  the index and every held transcript: the chat on screen first, alongside the
+  index, then the rest one by one, newest first (`catchUpOrder`); one opened
+  meanwhile goes next. Test it behind iOS's
   `scripts/freeze_proxy.py` with `adb reverse` to the proxy's port.
+- **Settled sessions are read once per connection** (#2411), after the
+  transcripts, and again as the settled view opens: every one of them, so never
+  each time the list shows. `session_changed` keeps them current between.
+- **Large frames come packed** (`"deflate": true` in the hello, SERVE-PLAN.md):
+  a binary frame is raw-deflated JSON, inflated off the main thread. A server
+  from before it ignores the field and sends text.
+- **An agent is warm by the time a new task is sent** (`store/Prewarm.kt`, the
+  desktop's prewarm.ts): typing or dictating in the new task dock asks for one on
+  the dock's picks, and it is let go a minute after the last key. Never for a
+  bot, a sandbox or a project still to be cloned. `NewTask.agentArgs` builds
+  both the warm-up and the send, since only a send that matches takes it.
 - **Offline is a probe's verdict** (`net/Network.kt`, #1704, the desktop's
   #1703). The default-network callback says when something moved; an HTTPS
   `HEAD` to drayhq.com and github.com decides, so a captive portal or a link
@@ -302,6 +315,19 @@ release build still configures and comes out unsigned, so CI needs nothing.
 The properties file, `*.jks` and `*.keystore` are gitignored. Play App Signing
 holds the real app key; a lost upload key is reset from Play Console, not
 fatal. Bump `versionCode` for every upload.
+
+**`app/src/main/baseline-prof.txt` is what a phone compiles as an update
+installs** (#2411), so the first runs after it are not the slow ones. AGP packs
+it into the bundle and Play hands it over. Compose and AndroidX ship their own
+rules; it names whole packages for the rest, so there is nothing to record
+again as the code changes, and it measured the same as compiling the whole app.
+To install as Play does, with the profile beside the app:
+
+```bash
+cd app/build/outputs/apk/release   # after a signed assembleRelease
+adb install-multiple app-release.apk baselineProfiles/0/app-release.dm
+adb shell dumpsys package dexopt | grep -A2 com.dray.app   # speed-profile, install-dm
+```
 
 ## Layout
 

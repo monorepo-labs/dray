@@ -42,7 +42,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -51,7 +51,7 @@ use tokio::{
 use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Request, Response},
     http::StatusCode,
-    Message,
+    Message, Utf8Bytes,
 };
 
 /// The serve wire's version, checked in the first frame before anything else
@@ -70,20 +70,25 @@ pub const WRONG_TOKEN: &str = "wrong token";
 /// both went out whole, a cut page larger on the wire than the uncut one.
 const DEFLATE_FLOOR: usize = 4 * 1024;
 
+/// Half the default level's time on a long session list (3.8ms against 7.1ms
+/// for 470KB) for about 6% more bytes, now that every phone asks too.
+const DEFLATE_LEVEL: Compression = Compression::new(3);
+
 /// One outgoing frame. A transcript page is 0.6–1.3MB of JSON and deflates
 /// about 4.7×, which on a slow link is most of the wait — and tungstenite
 /// has no permessage-deflate to do it for us.
-pub fn frame_out(text: String, deflate: bool) -> Message {
+pub fn frame_out(text: impl Into<Utf8Bytes>, deflate: bool) -> Message {
     // Scoped here: `std::io::Read` at module level collides with tokio's
     // `AsyncReadExt::chain` in the upload path.
     use std::io::Write;
+    let text = text.into();
     if !deflate || text.len() < DEFLATE_FLOOR {
-        return Message::text(text);
+        return Message::Text(text);
     }
-    let mut encoder = DeflateEncoder::new(Vec::with_capacity(text.len() / 4), Compression::default());
+    let mut encoder = DeflateEncoder::new(Vec::with_capacity(text.len() / 4), DEFLATE_LEVEL);
     match encoder.write_all(text.as_bytes()).and_then(|()| encoder.finish()) {
         Ok(bytes) => Message::binary(bytes),
-        Err(_) => Message::text(text),
+        Err(_) => Message::Text(text),
     }
 }
 
@@ -847,9 +852,27 @@ pub struct Hub {
 /// One event as every client is sent it.
 #[derive(Clone, Debug)]
 struct Event {
-    frame: Arc<str>,
+    frame: Utf8Bytes,
     /// A streamed word, which a client that draws none is not sent.
     delta: bool,
+    /// The frame deflated by the first client to ask for it so, for the rest
+    /// to send as it is.
+    packed: Arc<OnceLock<Message>>,
+}
+
+impl From<String> for Event {
+    fn from(frame: String) -> Self {
+        Self { frame: frame.into(), delta: false, packed: Default::default() }
+    }
+}
+
+impl Event {
+    fn message(&self, deflate: bool) -> Message {
+        if !deflate || self.frame.len() < DEFLATE_FLOOR {
+            return Message::Text(self.frame.clone());
+        }
+        self.packed.get_or_init(|| frame_out(self.frame.clone(), true)).clone()
+    }
 }
 
 /// Whether an event is one of a reply's streamed words. The committed event
@@ -893,7 +916,7 @@ impl Hub {
         // No receivers is ordinary — nobody connected, or the app not
         // serving — and the frame would be built for nobody.
         if self.events.receiver_count() > 0 {
-            let _ = self.events.send(Event { frame: event_frame(event, payload).into(), delta: is_delta(event, payload) });
+            let _ = self.events.send(Event { delta: is_delta(event, payload), ..event_frame(event, payload).into() });
         }
     }
 }
@@ -2074,14 +2097,14 @@ async fn connection(
     let (replies, mut outgoing) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
         loop {
-            let frame: String = tokio::select! {
+            let frame: Event = tokio::select! {
                 reply = outgoing.recv() => match reply {
-                    Some(reply) => reply,
+                    Some(reply) => reply.into(),
                     None => break,
                 },
                 event = events.recv() => match event {
                     Ok(event) if event.delta && !deltas => continue,
-                    Ok(event) => event.frame.to_string(),
+                    Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         eprintln!("[serve] client fell {n} events behind; dropping it");
                         break;
@@ -2092,10 +2115,10 @@ async fn connection(
                     Ok(chunk) => {
                         let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
                         match watched.get_mut(&chunk.id) {
-                            Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone(),
+                            Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone().into(),
                             Some(watch) if !watch.gapped => {
                                 watch.gapped = true;
-                                gap_frame(&[&chunk.id])
+                                gap_frame(&[&chunk.id]).into()
                             }
                             _ => continue,
                         }
@@ -2110,16 +2133,15 @@ async fn connection(
                         for watch in watched.values_mut() {
                             watch.gapped = true;
                         }
-                        gap_frame(&ids.iter().map(String::as_str).collect::<Vec<_>>())
+                        gap_frame(&ids.iter().map(String::as_str).collect::<Vec<_>>()).into()
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
-            let len = frame.len();
-            if write.send(frame_out(frame, deflate)).await.is_err() {
+            if write.send(frame.message(deflate)).await.is_err() {
                 break;
             }
-            crate::heap::sent(len);
+            crate::heap::sent(frame.frame.len());
         }
         write.close().await.ok();
     });
@@ -3389,13 +3411,29 @@ mod tests {
         assert!(bytes.len() * 10 < big.len(), "{} of {}", bytes.len(), big.len());
         assert_eq!(frame_in(Message::binary(bytes)).as_deref(), Some(big.as_str()));
         assert!(matches!(frame_out(big, false), Message::Text(_)));
-        assert!(matches!(frame_out(r#"{"id":1,"ok":null}"#.into(), true), Message::Text(_)));
+        assert!(matches!(frame_out(r#"{"id":1,"ok":null}"#, true), Message::Text(_)));
         assert_eq!(frame_in(Message::binary(b"not deflate".to_vec())), None);
 
         // A bomb: ~65KB that inflates past the cap is refused, not expanded.
         let Message::Binary(bomb) = frame_out("0".repeat(INFLATED_CAP as usize + 1), true) else { panic!() };
         assert!(bomb.len() < 1 << 20, "{}", bomb.len());
         assert_eq!(frame_in(Message::binary(bomb)), None);
+    }
+
+    /// Every client that asks shares one deflated copy, made for the first.
+    #[test]
+    fn an_event_is_deflated_once_for_every_client() {
+        let big = json!({ "event": "agent_event", "payload": "x".repeat(DEFLATE_FLOOR * 2) }).to_string();
+        let event = Event::from(big.clone());
+        let (first, second) = (event.message(true), event.clone().message(true));
+        let (Message::Binary(a), Message::Binary(b)) = (&first, &second) else { panic!("a large event stayed text") };
+        assert_eq!(a.as_ptr(), b.as_ptr());
+        assert_eq!(frame_in(first).as_deref(), Some(big.as_str()));
+        assert_eq!(event.message(false), Message::text(big));
+
+        let small = Event::from(r#"{"event":"session_status"}"#.to_string());
+        assert!(matches!(small.message(true), Message::Text(_)));
+        assert!(small.packed.get().is_none());
     }
 
     /// The whole path: a client's hello asks, the writer compresses an event
@@ -3421,7 +3459,7 @@ mod tests {
             assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))), "a small snapshot");
 
             let big = json!({ "event": "agent_event", "payload": "x".repeat(DEFLATE_FLOOR * 2) }).to_string();
-            hub.events.send(Event { frame: big.as_str().into(), delta: false }).unwrap();
+            hub.events.send(big.clone().into()).unwrap();
             let frame = ws.next().await.unwrap().unwrap();
             assert_eq!(matches!(frame, Message::Binary(_)), deflate);
             assert_eq!(frame_in(frame).as_deref(), Some(big.as_str()));
