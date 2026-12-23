@@ -16,7 +16,7 @@ export function Features() {
           title="Start from a ticket."
           body={
             <>
-              Pick up an issue from GitHub, Linear, Jira, Trello or <Mark>any other tracker</Mark>. It stays linked to the chat.
+              Pick up an issue from <Mark>any tracker</Mark>. It stays linked to the chat.
             </>
           }
         />
@@ -30,11 +30,10 @@ export function Features() {
 function Column({ art, title, body }: { art: ReactNode; title: string; body: ReactNode }) {
   return (
     <div className="flex flex-col">
-      <div className="flex h-[198px] shrink-0 flex-col justify-center overflow-clip bg-[#FFFFFF1A] p-6 light:bg-[#F4F4F5]">{art}</div>
+      <div className="flex h-[220px] shrink-0 flex-col justify-center overflow-clip bg-[#FFFFFF1A] p-6 light:bg-[#F4F4F5]">{art}</div>
       <div className="flex flex-col gap-2 border-t border-[#FFFFFF26] p-6 light:border-black/10">
         <h3 className="text-xl leading-[26px] tracking-[-0.02em] text-white light:text-[#0A0A0A]">{title}</h3>
-        {/* Room for the longest body, so stacked cards match in height too. */}
-        <p className="min-h-[66px] text-[15px] leading-[22px] text-[#8A8A8A] sm:max-lg:min-h-[44px] light:text-[#6B6B6B]">{body}</p>
+        <p className="text-[15px] leading-[22px] text-[#8A8A8A] light:text-[#6B6B6B]">{body}</p>
       </div>
     </div>
   );
@@ -92,7 +91,7 @@ function PullRequest() {
 
 function Browser() {
   return (
-    <div aria-hidden className="flex h-[150px] shrink-0 flex-col bg-[#0A0A0A] light:bg-white light:shadow-[0_0_0_1px_#0000000F]">
+    <div aria-hidden className="flex h-[172px] shrink-0 flex-col bg-[#0A0A0A] light:bg-white light:shadow-[0_0_0_1px_#0000000F]">
       <div className="flex h-6 shrink-0 items-center gap-1.5 bg-[#161616] px-2 light:bg-[#EDEDF0]">
         <span className="size-[5px] shrink-0 rounded-[3px] bg-[#3D3D3D] light:bg-[#C7C7CD]" />
         <span className="size-[5px] shrink-0 rounded-[3px] bg-[#3D3D3D] light:bg-[#C7C7CD]" />

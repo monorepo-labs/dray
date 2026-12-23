@@ -114,7 +114,7 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
       },
       {
         q: "Does Dray have MCP?",
-        a: "Yes. Add https://mcp.drayhq.com/mcp to Claude, ChatGPT, Grok or any agent that takes MCP servers, then sign in and pick which of your machines it can use. From there it can start tasks, check on them and pass on your answers.",
+        a: "Yes, Dray has an MCP server. Run Dray from inside ChatGPT, Claude, Grok Bot or any other agent: start tasks, check on them and answer their questions, all from that chat. Add https://mcp.drayhq.com/mcp to get started.",
         link: { label: "Set up MCP", href: "/docs/reference/assistants" },
       },
       {
@@ -139,6 +139,11 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
       {
         q: "Is Dray free?",
         a: "Yes. Dray is free and open source under Apache 2.0.",
+      },
+      {
+        q: "Which issue trackers work with Dray?",
+        a: "GitHub, GitLab and Linear are built in. Jira and Trello are plugins, and you can build a plugin for any other tracker.",
+        link: { label: "Connect a tracker", href: "/docs/settings/issues#connect-a-tracker" },
       },
       {
         q: "What do I need to run it?",
