@@ -222,6 +222,21 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(server.sends, 2, "an older message with the same words is not this one")
     }
 
+    /// The server logs a message before the agent takes it, so one it refused is in the log too.
+    func testAMessageTheServerRefusedGoesAgain() async throws {
+        await store.open(key("one"))
+        server.onSend = { [server] in
+            server!.log("one", #"{"type":"user_message","text":"hi"}"#)
+            return ""
+        }
+        let first = await store.send(key("one"), "hi")
+        XCTAssertNil(first)
+        server.onSend = nil
+        let again = await store.send(key("one"), "hi")
+        XCTAssertNotNil(again)
+        XCTAssertEqual(server.sends, 2, "a message the agent never got was called sent")
+    }
+
     func testWordsTakenBackAsTheLinkDropsReturn() async throws {
         await store.open(key("one"))
         server.event("queue_changed", #"{"sessionId":"one","queued":[{"id":"q","text":"hi"}]}"#)

@@ -401,6 +401,7 @@ final class NewTask {
             ])
             return await started(key, outcome.snapshot, sent, base: base, draft: opened)
         } catch {
+            if (error as? DrayError)?.answered == true { unsure = nil }
             failure = error.localizedDescription
             Haptic.error()
             return nil

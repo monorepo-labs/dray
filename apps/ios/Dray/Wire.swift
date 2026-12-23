@@ -85,7 +85,9 @@ extension JSON: ExpressibleByStringLiteral, ExpressibleByBooleanLiteral, Express
 
 struct DrayError: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    /// The server heard the call and said no. Any other error leaves what it did unknown.
+    var answered = false
+    init(_ message: String, answered: Bool = false) { (self.message, self.answered) = (message, answered) }
     var errorDescription: String? { message }
 }
 
@@ -119,7 +121,7 @@ struct Reply<T: Decodable>: Decodable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
-        if let err = try c.decodeIfPresent(JSON.self, forKey: "err") { throw DrayError(err.message) }
+        if let err = try c.decodeIfPresent(JSON.self, forKey: "err") { throw DrayError(err.message, answered: true) }
         ok = try c.decode(T.self, forKey: "ok")
     }
 }

@@ -402,6 +402,7 @@ struct StartTaskSheet: View {
             started(SessionKey(server: at.server, id: item.sessionId))
             dismiss()
         } catch {
+            if (error as? DrayError)?.answered == true { unsure = nil }
             Haptic.error()
             let said = error.localizedDescription
             // Asked before anything is made, so nothing is left to tidy up.

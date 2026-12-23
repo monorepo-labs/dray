@@ -1697,6 +1697,8 @@ final class Store {
             sends[to, default: 0] += 1
             return to
         } catch {
+            // Its log may hold the words all the same: they are written before the agent takes them.
+            if (error as? DrayError)?.answered == true { unsure[key] = nil }
             lastError = error.localizedDescription
             return nil
         }
