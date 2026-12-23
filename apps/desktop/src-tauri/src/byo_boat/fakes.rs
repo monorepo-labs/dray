@@ -123,6 +123,8 @@ pub async fn start() -> Fake {
     let root = std::env::temp_dir().join(format!("dray-fake-sandboxes-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(root.join("boxes")).unwrap();
     std::fs::create_dir_all(root.join("snapshots")).unwrap();
+    #[cfg(unix)]
+    HELD.get_or_init(stubs_hold).await;
     let world = Arc::new(Mutex::new(World { root, ..Default::default() }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -179,22 +181,19 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// Programs a machine's scripts call that act on the whole host, each a
-/// no-op here, first on `PATH`. The test host is a real Dray server's: a
-/// seed's `systemctl --user restart dray` reached its user manager and
-/// restarted the server under every session on it, and `pkill -x dray-serve`
-/// killed it.
+/// no-op here, first on `PATH` in every shell: [`path`] and [`PROFILE`]. The
+/// test host is a real Dray server's: a seed's `systemctl --user restart dray`
+/// reached its user manager and restarted the server under every session on
+/// it, and `pkill -x dray-serve` killed it.
 fn stubs() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("dray-fake-stubs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dray-fake-stubs-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         // `pgrep` finds nothing: the host's own dray-serve is no machine's.
         // A test whose machines do have a server says so, or every wake waits
-        // half a minute for one.
-        let pgrep = match std::env::var_os("DRAY_FAKE_SERVES") {
-            Some(_) => "#!/bin/sh\ncase \"$*\" in *dray-serve*) [ ! -e \"$HOME/.fake-stopped\" ]; exit ;; esac\nexit 1\n",
-            None => "#!/bin/sh\nexit 1\n",
-        };
+        // half a minute for one: `run` hands it on.
+        let pgrep = "#!/bin/sh\n[ -n \"$DRAY_FAKE_SERVES\" ] || exit 1\ncase \"$*\" in *dray-serve*) [ ! -e \"$HOME/.fake-stopped\" ]; exit ;; esac\nexit 1\n";
         for (name, exit) in [("systemctl", 0), ("loginctl", 0), ("killall", 0), ("dray", 0), ("dray-serve", 0), ("sudo", 0)] {
             let path = dir.join(name);
             std::fs::write(&path, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
@@ -218,6 +217,59 @@ fn stubs() -> &'static Path {
     })
 }
 
+/// The `PATH` a sandbox's commands get.
+fn path() -> String {
+    format!("{}:{}", stubs().display(), std::env::var("PATH").unwrap_or_default())
+}
+
+/// What a login shell in a sandbox reads after `/etc/profile`, which on a Mac
+/// (`path_helper`) puts the system's folders ahead of whatever `PATH` it was
+/// given: the host's `pkill` was run in place of the stub.
+const PROFILE: &str = ".bash_profile";
+
+fn write_profile(home: &Path) {
+    let text = format!("[ -r ~/.profile ] && . ~/.profile\nexport PATH='{}':\"$PATH\"\n", path());
+    std::fs::write(home.join(PROFILE), text).unwrap();
+}
+
+#[cfg(unix)]
+static HELD: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+/// Fails before any test runs a command if a shell one could start finds the
+/// host's `pkill` or another program [`stubs`] stands in for. Login shells are
+/// also started with the system's folders first, as a Mac leaves them.
+#[cfg(unix)]
+async fn stubs_hold() {
+    let home = std::env::temp_dir().join(format!("dray-fake-shells-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&home).unwrap();
+    write_profile(&home);
+    let mut want: Vec<String> = std::fs::read_dir(stubs()).unwrap().flatten().map(|f| f.path().display().to_string()).collect();
+    want.sort();
+    let names: Vec<&str> = want.iter().filter_map(|path| path.rsplit('/').next()).collect();
+    let ask = format!("for p in {}; do command -v $p; done", names.join(" "));
+    std::fs::write(home.join("ask.sh"), &ask).unwrap();
+    let given = json!({});
+    let system_first = json!({ "PATH": format!("/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{}", path()) });
+    let nested = format!("bash -lc '{ask}'");
+    let shells: [(&[&str], &str, &Value); 9] = [
+        (&["bash", "-c", &ask], "", &given),
+        (&["sh", "-c", &ask], "", &given),
+        (&["bash", "-lc", &ask], "", &given),
+        (&["bash", "-lc", &ask], "", &system_first),
+        (&["bash", "-l", "-s"], &ask, &system_first),
+        (&["bash", "-l", "ask.sh"], "", &system_first),
+        (&["bash", "-lc", "bash ask.sh"], "", &system_first),
+        (&["bash", "-lc", &nested], "", &system_first),
+        (&["sh", "-c", &nested], "", &system_first),
+    ];
+    for (argv, stdin, env) in shells {
+        let args: Vec<String> = argv[1..].iter().map(|a| a.to_string()).collect();
+        let (_, found) = run(&home, argv[0], &args, stdin, env, false).await;
+        assert_eq!(found.lines().collect::<Vec<_>>(), want, "{argv:?} reaches the host's own programs, not the stubs");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Windows has no mode bit to set; without this the test build failed there.
 fn make_executable(path: &Path) {
     #[cfg(unix)]
@@ -237,12 +289,14 @@ fn on_path(program: &str) -> bool {
 async fn run(home: &Path, program: &str, args: &[String], stdin: &str, env: &Value, detached: bool) -> (i64, String) {
     use tokio::io::AsyncWriteExt;
     let mut command = tokio::process::Command::new(program);
-    let path = format!("{}:{}", stubs().display(), std::env::var("PATH").unwrap_or_default());
     // DRAY_RELAY_OFF: relay.py exits at once rather than listen on this machine.
     // A runtime dir with no manager in it: a real systemctl reached here anyway
     // still finds no user manager to act on.
     command.args(args).env_clear().env("DRAY_RELAY_OFF", "1").env("XDG_RUNTIME_DIR", stubs().join("no-runtime"));
-    command.env("HOME", home).env("PATH", path).current_dir(home);
+    command.env("HOME", home).env("PATH", path()).current_dir(home);
+    if let Some(serves) = std::env::var_os("DRAY_FAKE_SERVES") {
+        command.env("DRAY_FAKE_SERVES", serves);
+    }
     if let Some(vars) = env.as_object() {
         for (k, v) in vars {
             command.env(k, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
@@ -277,6 +331,7 @@ fn make(world: &mut World, prefix: &str, from: Option<&str>) -> String {
         Some(snapshot) => copy_dir(&world.root.join("snapshots").join(snapshot), &home),
         None => std::fs::create_dir_all(&home).unwrap(),
     }
+    write_profile(&home);
     // Starting for one read, then running: callers must wait for it.
     world.boxes.insert(id.clone(), ("starting".into(), 1));
     id
