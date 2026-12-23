@@ -52,10 +52,8 @@ pub async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
 /// that `gh` is now found.
 pub async fn install_gh() -> Result<(), InstallError> {
     let _turn = one_at_a_time().await;
-    // Its own MSI first: for this user alone, so nothing asks for an
-    // administrator, and it needs no winget.
     #[cfg(windows)]
-    let own = match install_from_release("cli/cli", "GitHub CLI", gh_asset, "gh.msi", gh_msi).await {
+    let own = match install_own_gh().await {
         Ok(()) => return Ok(()),
         Err(err) => err,
     };
@@ -67,6 +65,21 @@ pub async fn install_gh() -> Result<(), InstallError> {
     return ran.map_err(|err| own.or(err));
     #[cfg(not(windows))]
     ran
+}
+
+/// gh from its own release, for this user alone, so nothing asks for an
+/// administrator and it needs no winget: its MSI, or its zip where Windows
+/// won't run that, as a policy on Windows Installer has it.
+#[cfg(windows)]
+async fn install_own_gh() -> Result<(), InstallError> {
+    const REPO: &str = "cli/cli";
+    let failed = match install_from_release(REPO, "GitHub CLI", gh_asset, "gh.msi", gh_msi).await {
+        Ok(()) => return Ok(()),
+        // Not downloaded: the zip comes from the same place.
+        Err(err) if err.step != InstallStep::RunInstaller => return Err(err),
+        Err(err) => err,
+    };
+    unpack_gh(REPO).await.map_err(|err| failed.or(err))
 }
 
 /// Runs one installer to its end. The reader is told the cause where its exit
@@ -91,7 +104,7 @@ async fn run(mut command: Command, pkexec: bool, what: &str, step: InstallStep) 
             _ => {}
         }
     }
-    let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let text = format!("{}\n{}", decoded(&output.stdout), decoded(&output.stderr));
     let coded = match output.status.code().map_or(ErrorKind::Unknown, ErrorKind::from_exit) {
         // winget passes on its installer's code in words alone.
         ErrorKind::Unknown => exit_code_said(&text).map_or(ErrorKind::Unknown, ErrorKind::from_exit),
@@ -106,6 +119,15 @@ async fn run(mut command: Command, pkexec: bool, what: &str, step: InstallStep) 
         ErrorKind::from_words(&text),
         said.map_or_else(|| format!("{what} install failed"), String::from),
     ))
+}
+
+/// What an installer printed. msiexec writes UTF-16 into a pipe.
+fn decoded(printed: &[u8]) -> String {
+    if !printed.contains(&0) {
+        return String::from_utf8_lossy(printed).into_owned();
+    }
+    let units: Vec<u16> = printed.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// The code in winget's "Installer failed with exit code: 1602".
@@ -357,13 +379,25 @@ fn git_asset<'a>(assets: &'a [Asset], arch: &str) -> Option<&'a Asset> {
 /// gh's MSI for this CPU.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn gh_asset<'a>(assets: &'a [Asset], arch: &str) -> Option<&'a Asset> {
-    let suffix = match arch {
-        "x86_64" => "_windows_amd64.msi",
-        "aarch64" => "_windows_arm64.msi",
-        "x86" => "_windows_386.msi",
+    gh_file(assets, arch, "msi")
+}
+
+/// The same `gh.exe` in a zip.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gh_zip_asset<'a>(assets: &'a [Asset], arch: &str) -> Option<&'a Asset> {
+    gh_file(assets, arch, "zip")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gh_file<'a>(assets: &'a [Asset], arch: &str, extension: &str) -> Option<&'a Asset> {
+    let cpu = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
         _ => return None,
     };
-    assets.iter().find(|a| a.name.starts_with("gh_") && a.name.ends_with(suffix))
+    let suffix = format!("_windows_{cpu}.{extension}");
+    assets.iter().find(|a| a.name.starts_with("gh_") && a.name.ends_with(&suffix))
 }
 
 /// One release in nodejs.org's `index.json`. `lts` is `false`, or the line's
@@ -649,6 +683,26 @@ async fn unpack_git(repo: &str) -> Result<(), InstallError> {
     Ok(())
 }
 
+/// `%LOCALAPPDATA%\Programs\GitHub CLI`, where its MSI puts a copy for one
+/// user and [`crate::binpath`] looks.
+#[cfg(windows)]
+async fn unpack_gh(repo: &str) -> Result<(), InstallError> {
+    let target = local_app_data("GitHub CLI")?.join("Programs").join("GitHub CLI");
+    let download = release_download(repo, "GitHub CLI", gh_zip_asset).await?;
+    let _ = tokio::fs::remove_dir(&target).await;
+    unpack("GitHub CLI", download, "gh.zip", &target, "bin", unzip).await?;
+    add_to_user_path(&target);
+    Ok(())
+}
+
+/// By Windows' own tar, since a GNU one on `PATH` reads no zip.
+#[cfg(windows)]
+fn unzip(zip: &std::path::Path, into: &std::path::Path) -> Command {
+    let mut command = Command::new(crate::platform::system32().join("tar.exe"));
+    command.arg("-xf").arg(zip).arg("-C").arg(into).creation_flags(crate::platform::CREATE_NO_WINDOW);
+    command
+}
+
 #[cfg(windows)]
 fn local_app_data(what: &str) -> Result<PathBuf, InstallError> {
     std::env::var_os("LOCALAPPDATA")
@@ -724,13 +778,7 @@ async fn unpack_node() -> Result<(), InstallError> {
     // Too old for pi, or `adopt_node` had taken it. Nothing but pi's Node is
     // ever here.
     let _ = tokio::fs::remove_dir_all(&target).await;
-    unpack("Node.js", download, "node.zip", &target, &folder, |zip, into| {
-        // Windows' own, since a GNU tar on PATH reads no zip.
-        let mut command = Command::new(crate::platform::system32().join("tar.exe"));
-        command.arg("-xf").arg(zip).arg("-C").arg(into).creation_flags(crate::platform::CREATE_NO_WINDOW);
-        command
-    })
-    .await?;
+    unpack("Node.js", download, "node.zip", &target, &folder, unzip).await?;
     add_to_user_path(&target);
     Ok(())
 }
@@ -947,6 +995,15 @@ pub(crate) mod tests {
         assert_eq!(name(gh_asset(&gh, "x86_64")).as_deref(), Some("gh_2.83.0_windows_amd64.msi"));
         assert_eq!(name(gh_asset(&gh, "aarch64")).as_deref(), Some("gh_2.83.0_windows_arm64.msi"));
         assert_eq!(name(gh_asset(&gh, "x86")), None);
+        assert_eq!(name(gh_zip_asset(&gh, "x86_64")).as_deref(), Some("gh_2.83.0_windows_amd64.zip"));
+        assert_eq!(name(gh_zip_asset(&gh, "aarch64")), None);
+    }
+
+    #[test]
+    fn windows_installer_is_read_in_utf_16() {
+        let wide: Vec<u8> = "Blocked by policy.\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decoded(&wide), "Blocked by policy.\r\n");
+        assert_eq!(decoded("gh installé".as_bytes()), "gh installé");
     }
 
     /// Node's newest LTS out of nodejs.org's index, its MSI for this CPU, and
