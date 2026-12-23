@@ -19,7 +19,9 @@ beforeEach(() => {
         see = (on) => heard([{ isIntersecting: on }]);
       }
       observe() {}
-      disconnect() {}
+      disconnect() {
+        see = () => {};
+      }
     },
   );
 });
@@ -70,4 +72,20 @@ it("sleeps once there is nothing left to draw, until it is woken", async () => {
   vi.advanceTimersByTime(5000);
   expect(tick).toHaveBeenCalledTimes(5);
   expect(tick.mock.calls.map(([, back]) => back)).toEqual([true, false, false, true, false]);
+});
+
+it("does a job once, however often its page comes back", async () => {
+  const { untilDone } = await import("./clock");
+  let left = 3;
+  const work = vi.fn(() => --left === 0);
+  untilDone({} as Element, work);
+  see(true);
+  vi.advanceTimersByTime(1000);
+  see(false);
+  see(true);
+  hide(true);
+  hide(false);
+  vi.advanceTimersByTime(1000);
+  expect(work).toHaveBeenCalledTimes(3);
+  expect(vi.getTimerCount()).toBe(0);
 });

@@ -13,15 +13,21 @@ const TREES = [[0, 183], [207, 367], [388, 483], [525, 620], [660, 784], [843, 9
 /// The lit pine on the left and the tree and snowmen on the right stay whole.
 const ENDS = [400, 470];
 
+/// How far in from its own side each half's ground is drawn for sure: the moving
+/// scene's halves are cut 1360 long, and slide up to 29 with the cursor.
+const REACH = 1331;
+
 /// How big the picture is drawn, and where its halves meet: near the middle,
 /// with no tall tree of either half inside the fade.
 export function fit(w: number): { k: number; x: number } {
-  const base = Math.min(Math.max(0.84, w / WIDE), w / 1080);
-  if (base * WIDE <= w) return { k: base, x: w / 2 };
+  if (w >= 0.84 * WIDE) return { k: w / WIDE, x: w / 2 };
+  const base = Math.min(0.84, w / 1080);
   const tall = (at: number) => TREES.reduce((most, [a, b]) => Math.max(most, Math.min(at - a, b - at)), 0);
   let best = { k: base, x: w / 2, cost: Infinity };
   for (let k = base * 0.93; k <= base * 1.07; k += base * 0.01) {
-    for (let x = ENDS[0] * k; x <= w - ENDS[1] * k; x += 3) {
+    const reach = REACH * k - SEAM / 2;
+    const last = Math.min(w - ENDS[1] * k, reach);
+    for (let x = Math.max(ENDS[0] * k, w - reach); x <= last; x += 3) {
       let cost = Math.abs(x - w / 2) * 0.006 + Math.abs(k / base - 1) * 20;
       for (let i = -2; i <= 2; i++) {
         const at = (x + (i * SEAM) / 4) / k;

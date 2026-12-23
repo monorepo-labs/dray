@@ -79,3 +79,14 @@ export function whileSeen(el: Element, rate: () => number, tick: (dt: number, ba
     },
   };
 }
+
+/// Calls `work` once a frame, on `whileSeen`'s terms, until it answers true, and
+/// never again: a clock left standing would tick on the page's next return.
+export function untilDone(el: Element, work: () => boolean): () => void {
+  const clock = whileSeen(el, () => 60, () => {
+    const done = work();
+    if (done) clock.stop();
+    return !done;
+  });
+  return clock.stop;
+}

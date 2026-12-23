@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useTheme } from "@/hooks/useTheme";
-import { whileSeen } from "./clock";
+import { untilDone } from "./clock";
 import { fit } from "./fit";
 import { flatContext } from "./flat";
 import { load, Picture } from "./picture";
@@ -73,16 +73,16 @@ export default function HolidayStill({ on }: { on: boolean }) {
       },
       () => {},
     );
-    const making = whileSeen(el, () => 60, () => {
+    const unmake = untilDone(el, () => {
       const tile = makeIce(4);
-      if (!tile) return true;
+      if (!tile) return false;
       rime = new Rime(frost, tile, night, 1);
       draw();
-      return false;
+      return true;
     });
     return () => {
       live = false;
-      making.stop();
+      unmake();
       around.stop();
       rime?.dispose();
     };

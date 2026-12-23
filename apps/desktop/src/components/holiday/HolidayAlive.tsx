@@ -4,7 +4,7 @@ import { useTheme } from "@/hooks/useTheme";
 import dark from "./atlas-dark.webp";
 import light from "./atlas-light.webp";
 import atlas from "./atlas.json";
-import { type Clock, whileSeen } from "./clock";
+import { type Clock, untilDone, whileSeen } from "./clock";
 import HolidayStill from "./HolidayStill";
 import { load } from "./picture";
 import { CORNER, makeIce, Rime } from "./rime";
@@ -70,7 +70,7 @@ class Show {
   private world = new World(atlas as unknown as Atlas);
   private around: Surroundings;
   private clock: Clock;
-  private making: Clock | null = null;
+  private unmake: (() => void) | null = null;
   private rime: Rime | null = null;
   private live = true;
   private shown = false;
@@ -103,10 +103,10 @@ class Show {
     const tile = makeIce(0);
     if (tile) this.freeze(tile);
     else
-      this.making = whileSeen(root, () => 60, () => {
+      this.unmake = untilDone(root, () => {
         const ice = makeIce(4);
         if (ice) this.freeze(ice);
-        return !ice;
+        return ice !== null;
       });
   }
 
@@ -198,7 +198,7 @@ class Show {
   stop() {
     this.live = false;
     this.clock.stop();
-    this.making?.stop();
+    this.unmake?.();
     this.around.stop();
     this.page.removeEventListener("pointermove", this.point);
     this.page.removeEventListener("pointerleave", this.left);
