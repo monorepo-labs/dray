@@ -570,18 +570,38 @@ async fn settle(id: &str, from: u64, quiet: Duration, text: Option<&str>, typed:
 /// alone is output, so a command silent for a while before printing read as
 /// finished on it.
 fn past_echo(id: &str, from: u64, typed: Option<&str>) -> Result<bool> {
-    let Some(typed) = typed.and_then(|t| t.lines().last()).map(str::trim).filter(|t| !t.is_empty()) else {
-        return Ok(true);
-    };
-    // The command's tail: a long line wraps, and only its end is sure to sit
-    // on the echo's last row.
-    let tail: String = typed.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
-    let text = since(id, from)?;
-    Ok(match text.find(&tail) {
-        Some(at) => !text[at + tail.len()..].trim().is_empty(),
-        // No echo to find (a program reading without one): any output counts.
-        None => true,
-    })
+    match typed.and_then(|t| t.lines().last()).map(str::trim).filter(|t| !t.is_empty()) {
+        Some(typed) => Ok(answers(&since(id, from)?, typed)),
+        None => Ok(true),
+    }
+}
+
+/// Whether `text` goes on past its echo of the line `typed`.
+fn answers(text: &str, typed: &str) -> bool {
+    // Rows wrap anywhere, so a match looks past whitespace.
+    let squash = |s: &str| s.split_whitespace().collect::<String>();
+    let typed = squash(typed);
+    let tail: String = typed.chars().skip(typed.chars().count().saturating_sub(12)).collect();
+    let (mut echoes, mut drew, mut rows) = (0, false, String::new());
+    for row in text.lines().map(squash).filter(|r| !r.is_empty()) {
+        rows += &row;
+        let echo = match echoes {
+            // Of a line that wrapped, only the end is sure to be left.
+            0 => rows.contains(&tail) || typed.ends_with(&rows),
+            // Typed before the shell was at its prompt, a line is echoed by the
+            // tty and drawn once more after the prompt. A program answering
+            // with its input (`cat`) puts nothing before it.
+            1 => rows != typed && rows.contains(&typed),
+            _ => false,
+        };
+        if echo {
+            echoes += 1;
+            rows.clear();
+        }
+        drew = !echo;
+    }
+    // No echo to find (a program reading without one): any output counts.
+    drew || echoes == 0
 }
 
 /// How long an unnamed step's terminal stays claimed once the step is done:
@@ -782,14 +802,13 @@ async fn step(request: TerminalRequest, home: bool, sink: &Sink) -> Result<Respo
     Ok(Response::Terminal { output, tab: Some(tab) })
 }
 
-/// What the terminal drew after offset `from`, as plain text.
+/// What the terminal drew after offset `from`, as plain text. Bytes not yet
+/// sent count: `settle` looks for text on the screen, which holds them already.
 fn since(id: &str, from: u64) -> Result<String> {
     with(id, |term| {
         let s = term.screen.lock().unwrap_or_else(|e| e.into_inner());
-        let new = (s.end - from) as usize;
-        let whole = s.sent();
-        let at = whole.saturating_sub(new);
-        Ok(plain(&s.tail[at..whole], s.parser.screen().size().1))
+        let at = s.sent().saturating_sub((s.end - from) as usize);
+        Ok(plain(&s.tail[at..], s.parser.screen().size().1))
     })
 }
 
@@ -851,6 +870,52 @@ mod tests {
         assert!(since(&id, from).unwrap().contains("late-2"));
         terminal_close(session, true, 1, sink).await.unwrap();
         assert!(TERMS.lock().unwrap().get(&id).is_none());
+    }
+
+    #[test]
+    fn an_echo_is_no_answer() {
+        let typed = "sleep 1; echo late-$((1+1))";
+        for (text, done) in [
+            ("sleep 1; echo late-$((1+1))", false),
+            ("sleep 1; echo late-$((1+1))\nlate-2\n~$", true),
+            // Typed before the prompt: the tty's echo, then the shell's.
+            ("sleep 1; echo late-$((1+1))\n~$", true),
+            ("sleep 1; echo late-$((1+1))\n~$ sleep 1; echo late-$((1+1))", false),
+            ("sleep 1; echo late-$((1+1))\nWelcome\n~$ sleep 1; echo late-$((1+1))   12:30", false),
+            ("sleep 1; echo late-$((1+1))\n~$ sleep 1; echo late-$((1+1))\nlate-2\n~$", true),
+            // Wrapped inside its end, and what zsh leaves of a wrapped line.
+            ("sleep 1; echo late-$((1\n+1))", false),
+            ("+1))", false),
+            ("+1))\nlate-2\n~$", true),
+            // fish quotes a line it refuses, then puts it back at the prompt.
+            ("sleep 1; echo late-$((1+1))\nfish: no\nsleep 1; echo late-$((1+1))\n ^\n~> sleep 1; echo late-$((1+1))", true),
+            // A program that echoes nothing.
+            ("thanks", true),
+        ] {
+            assert_eq!(answers(text, typed), done, "{text:?}");
+        }
+        assert!(answers("hello\nhello", "hello"), "cat answers with its input");
+    }
+
+    /// What `settle` finds on the screen, `since` answers, sent or not.
+    #[tokio::test]
+    async fn output_not_yet_sent_is_answered() {
+        let sink = Sink::new(|_, _| {});
+        let session = format!("test-{}", uuid::Uuid::new_v4());
+        let id = key(&session, true, 1);
+        let term = spawn(&id, &session, true, 1, &home_dir(), (24, 80), &sink).unwrap();
+        TERMS.lock().unwrap().insert(id.clone(), term);
+        let from = snapshot_end(&id);
+        with(&id, |t| {
+            let mut s = t.screen.lock().unwrap();
+            s.parser.process(b"unsent-42");
+            s.tail.extend_from_slice(b"unsent-42");
+            s.pending.extend_from_slice(b"unsent-42");
+            Ok(())
+        })
+        .unwrap();
+        assert!(since(&id, from).unwrap().contains("unsent-42"));
+        close_session(&session, &sink).await;
     }
 
     #[test]
