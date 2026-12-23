@@ -293,6 +293,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dray-certs"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "data-encoding",
+ "instant-acme",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "x509-parser",
+]
+
+[[package]]
 name = "dray-relay"
 version = "0.1.0"
 dependencies = [
@@ -309,11 +324,9 @@ name = "dray-relay-server"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "chrono",
- "data-encoding",
+ "dray-certs",
  "dray-relay",
  "futures-util",
- "instant-acme",
  "rcgen",
  "ring",
  "rustls",
@@ -321,7 +334,6 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
- "tokio-rustls",
  "tokio-tungstenite",
  "x509-parser",
 ]

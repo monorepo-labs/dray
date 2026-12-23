@@ -14,12 +14,6 @@ mod guard;
 mod issuer;
 #[path = "../../../apps/relay/src/limits.rs"]
 mod limits;
-#[path = "../../../apps/relay/src/log.rs"]
-mod log;
-#[path = "../../../apps/relay/src/own.rs"]
-mod own;
-#[path = "../../../apps/relay/src/plain.rs"]
-mod plain;
 #[path = "../../../apps/relay/src/sni.rs"]
 mod sni;
 #[path = "../../../apps/relay/src/visitor.rs"]

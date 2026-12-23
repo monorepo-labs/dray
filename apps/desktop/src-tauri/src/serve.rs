@@ -819,6 +819,9 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::routines::run(sink.clone()));
     tokio::spawn(crate::byo_boat::watch(sink.clone()));
     crate::org_link::keep_alive(sink.clone());
+    if dray_proto::REMOTE_MCP {
+        tokio::spawn(crate::mcp::link::run(sink.clone()));
+    }
     tokio::spawn(crate::analytics::read_cli_failures());
     tokio::spawn(crate::analytics::flush_local_turns());
     tokio::spawn(crate::bots::compact::run(sink.clone()));
@@ -993,11 +996,6 @@ pub async fn listen(
                     // sign-in's own state is what it must match.
                     Some(line) if line.starts_with("GET /auth/callback?") => {
                         auth_callback(stream, sink.clone()).await.map(|()| None)
-                    }
-                    // Its own sign-in, never the serve token: an assistant's cloud
-                    // must not hold the key to every other door here.
-                    Some(line) if dray_proto::REMOTE_MCP && crate::mcp::routes(&line) => {
-                        crate::mcp::serve(stream, sink.clone()).await.map(|()| None)
                     }
                     Some(_) => connection(stream, sink.clone(), hub.clone(), &token, &tunnel_file, hosts).await.map(|()| None),
                     None => Ok(None),
@@ -2923,10 +2921,12 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         remove_library_item(bot_id: String, id: String) => crate::library::remove_library_item(bot_id, id, sink).await;
         set_library_pinned(bot_id: String, key: String, pinned: bool) => crate::library::set_library_pinned(bot_id, key, pinned, sink).await;
 
-        // Assistants signed in to `/mcp`.
-        mcp_pair(read_only: bool, replaces: Option<String>) => crate::mcp::pair(sink, read_only, replaces).await;
-        mcp_assistants() => crate::mcp::assistants().await;
-        mcp_revoke(id: String) => crate::mcp::revoke(sink, id).await;
+        // One of MCP's tools, from a machine that reaches this one, for an assistant connected there.
+        mcp_tool(name: String, args: Value) => crate::mcp::for_machine(name, args, sink).await;
+        // The assistants on the account this server is signed in to.
+        mcp_assistants() => crate::mcp::account::assistants().await;
+        mcp_set_servers(id: String, servers: Value) => crate::mcp::account::set_servers(&id, servers).await;
+        mcp_sign_out(id: String) => crate::mcp::account::sign_out(&id).await;
         // This server's link to an org at drayhq.com.
         org_link_state() => ok(crate::org_link::state(&sink).await);
         org_link_start() => crate::org_link::start(sink).await;

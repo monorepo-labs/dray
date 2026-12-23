@@ -1,168 +1,113 @@
-//! What an assistant can do here. Starting and messaging go through the same
-//! path as `dray session new` and `send` ([`orchestration::answer_here`]), so a
-//! session started from a chat gets its worktree, its defaults and its sidebar
-//! row exactly as one started by an agent does.
+//! What an assistant can do here: following sessions and bots and answering
+//! their cards, which the CLI has no verb for, with the CLI's own verbs in
+//! [`commands`]. Whatever the CLI does goes through its path
+//! ([`orchestration::answer_assistant`]), so a session started from a chat gets
+//! its worktree, its defaults and its sidebar row exactly as one started by an
+//! agent does.
 
 use std::time::{Duration, Instant};
 
-use dray_proto::{CreateSession, Request, Response, SendMessage, SendToBot, SessionRef};
+use dray_mcp::{
+    catalog::{HERE_ONLY, MAX_WAIT},
+    wire::What,
+    Access,
+};
+use dray_proto::{CreateSession, OnMachine, Request, Response, SendMessage, SendToBot, SessionRef};
 use serde_json::{json, Value};
 
-use super::auth::Access;
+use super::commands;
 use crate::bots::{self, Bot};
-use crate::{orchestration, serve, sink::Sink, store};
+use crate::{orchestration, questions, serve, sink::Sink, store};
 
-/// Under the ~100s at which edges and clients drop a request that has sent
-/// nothing; T3 Code splits its waits at the same mark for the same reason.
-const MAX_WAIT: u64 = 50;
 /// The most of an agent's reply one read hands back. A turn's text can run to
 /// pages, and the assistant's own context pays for every character.
 const REPLY_CHARS: usize = 6000;
 const LIST_LIMIT: usize = 30;
 
-/// Every tool, and whether a read-only grant may call it.
-fn catalog() -> Vec<(bool, Value)> {
-    let read = json!({ "readOnlyHint": true, "openWorldHint": false });
-    let write = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false });
-    let session_id = json!({ "type": "string", "description": "The session's id, from list_sessions or start_session." });
-    let bot = json!({ "type": "string", "description": "The bot's name or id, from list_bots." });
-    vec![
-        (true, json!({
-            "name": "list_projects",
-            "title": "List projects",
-            "description": "The git repositories Dray works in on this machine. start_session takes one of these, by name or path.",
-            "inputSchema": { "type": "object", "properties": {} },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "list_sessions",
-            "title": "List sessions",
-            "description": "Recent coding-agent sessions on this machine, newest first: id, title, project, branch and status (in_progress, completed = finished and unread, idle). waiting=true means the agent is blocked on a question or permission for the user.",
-            "inputSchema": { "type": "object", "properties": {
-                "project": { "type": "string", "description": "Only this project, by name or path." },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "How many, 30 by default." },
-            } },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "read_session",
-            "title": "Read a session",
-            "description": "Where a session stands: its status, the latest prompt, what the agent has said since, and any open card (a permission or question the agent is blocked on, with the options answer_card takes).",
-            "inputSchema": { "type": "object", "properties": { "session_id": session_id }, "required": ["session_id"] },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "wait_for_session",
-            "title": "Wait for a session",
-            "description": "Waits up to 50 seconds for a running session to finish or to need the user, then answers what read_session does. timed_out=true means it is still working: call again to keep waiting.",
-            "inputSchema": { "type": "object", "properties": {
-                "session_id": session_id,
-                "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT, "description": "How long to wait, 45 by default." },
-            }, "required": ["session_id"] },
-            "annotations": read,
-        })),
-        (false, json!({
-            "name": "start_session",
-            "title": "Start a session",
-            "description": "Starts a coding agent on a task, in its own git worktree and branch of the project. Returns at once; follow it with wait_for_session. The agent may stop to ask permission: wait_for_session reports the open card, which you ask the user about and answer with answer_card.",
-            "inputSchema": { "type": "object", "properties": {
-                "prompt": { "type": "string", "description": "The task, written as you would brief an engineer." },
-                "project": { "type": "string", "description": "Project name or path from list_projects. May be left out when there is only one." },
-                "harness": { "type": "string", "description": "Which agent: claude_code, codex, pi, omp, fx or grok. The machine's default when left out." },
-                "model": { "type": "string", "description": "A model the harness takes. Its default when left out." },
-                "title": { "type": "string", "description": "A short title for the sidebar. Generated when left out." },
-            }, "required": ["prompt"] },
-            "annotations": write,
-        })),
-        (false, json!({
-            "name": "send_message",
-            "title": "Message a session",
-            "description": "Sends a follow-up to a session. Starts a turn when it is idle; queued until the current turn ends when it is running.",
-            "inputSchema": { "type": "object", "properties": {
-                "session_id": session_id,
-                "message": { "type": "string" },
-            }, "required": ["session_id", "message"] },
-            "annotations": write,
-        })),
-        (false, json!({
-            "name": "stop_session",
-            "title": "Stop a session",
-            "description": "Stops the session's running turn. The session stays and can be messaged again.",
-            "inputSchema": { "type": "object", "properties": { "session_id": session_id }, "required": ["session_id"] },
-            "annotations": json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }),
-        })),
-        (false, json!({
-            "name": "answer_card",
-            "title": "Answer a card",
-            "description": "Answers what a session is blocked on, from the open card read_session or wait_for_session reported. A permission takes option_id, one of the card's options. Questions take answers: each question's text mapped to the chosen option's label, several labels comma-separated for multi-select, or free text. Ask the user first; do not decide for them.",
-            "inputSchema": { "type": "object", "properties": {
-                "session_id": session_id,
-                "request_id": { "type": "string", "description": "The card's request_id." },
-                "option_id": { "type": "string", "description": "For a permission: the chosen option's id." },
-                "answers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "For questions: question text → answer." },
-            }, "required": ["session_id", "request_id"] },
-            "annotations": write,
-        })),
-        (true, json!({
-            "name": "list_bots",
-            "title": "List bots",
-            "description": "The bots on this machine. A bot is one ongoing chat with instructions and memory of its own; the tasks it starts run hidden and report back to it. working=true means its chat is mid-turn. waiting=true means it or one of its tasks is blocked on the user, and open_cards says on what, each card naming the session answer_card takes.",
-            "inputSchema": { "type": "object", "properties": {} },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "read_bot",
-            "title": "Read a bot",
-            "description": "Where a bot's chat stands, as read_session tells it: the latest message into the chat (yours, or a task's report), what the bot has said since, and any open card in its chat or its tasks.",
-            "inputSchema": { "type": "object", "properties": { "bot": bot }, "required": ["bot"] },
-            "annotations": read,
-        })),
-        (true, json!({
-            "name": "wait_for_bot",
-            "title": "Wait for a bot",
-            "description": "Waits up to 50 seconds for a bot to finish its turn or to need the user, then answers what read_bot does. timed_out=true means it is still working: call again to keep waiting.",
-            "inputSchema": { "type": "object", "properties": {
-                "bot": bot,
-                "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT, "description": "How long to wait, 45 by default." },
-            }, "required": ["bot"] },
-            "annotations": read,
-        })),
-        (false, json!({
-            "name": "send_to_bot",
-            "title": "Message a bot",
-            "description": "Sends a message into a bot's chat as the user, starting its chat if it has none. Starts a turn when it is idle; queued until the current turn ends when it is running. Follow it with wait_for_bot.",
-            "inputSchema": { "type": "object", "properties": {
-                "bot": bot,
-                "message": { "type": "string" },
-            }, "required": ["bot", "message"] },
-            "annotations": write,
-        })),
-    ]
+pub(super) const READ_ONLY: &str = "This assistant was connected read-only. Connect it again with full access to change anything.";
+
+/// Refuses a machine that is linked itself. The service reaches every linked
+/// server on its own, checked against that server's Access list, so going
+/// through this one to another would step round it.
+async fn may_cross(machine: &str) -> Result<(), String> {
+    // A sandbox provider is no machine until it starts one.
+    let Ok(saved) = crate::machines::on(machine).await else { return Ok(()) };
+    match crate::machines::call(&saved, "org_link_state", json!({})).await {
+        Ok(state) if state["linked"].is_null() => Ok(()),
+        Ok(_) => Err(format!(
+            "{} is linked to an organization itself, so it is reached directly, by its own name in list_machines, where your user picked it for this assistant.",
+            saved.name
+        )),
+        // From before servers could be linked.
+        Err(e) if e.contains("unknown command") => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
-/// The tools a grant sees: a read-only one is never shown what it cannot call.
-pub fn list(access: Access) -> Vec<Value> {
-    catalog().into_iter().filter(|(read, _)| *read || access == Access::Full).map(|(_, tool)| tool).collect()
+/// Whether what a call is about is here, and which machines this one reaches
+/// have it. A linked one is left out: it answers for itself.
+pub(super) async fn find(what: &What) -> (bool, Vec<String>) {
+    match what {
+        What::Session(id) => {
+            if store::get_session_index_item(id).await.ok().flatten().is_some() {
+                return (true, vec![]);
+            }
+            let on = orchestration::holder_of(id).await;
+            (false, on.into_iter().collect())
+        }
+        What::Bot(key) => (find_bot(key).await.is_ok(), vec![]),
+        What::Project(asked) => (resolve_project(Some(asked)).await.is_ok(), vec![]),
+        What::Machine(name) => (false, crate::machines::on(name).await.ok().map(|m| m.name).into_iter().collect()),
+    }
 }
 
-/// `tools/call`. A tool's own failure is a result with `isError`, so the
-/// model reads it and can try again; only a malformed call is a protocol error.
-pub async fn call(params: &Value, access: Access, sink: &Sink) -> Value {
-    let name = params["name"].as_str().unwrap_or_default();
-    let args = &params["arguments"];
-    let Some((read, _)) = catalog().into_iter().find(|(_, t)| t["name"] == name) else {
-        return failed(format!("no tool {name}"));
+/// Runs a tool on the machine it is about: the one named, else the one its
+/// session is on, else here.
+pub(super) async fn place(name: &str, args: &Value, access: Access, sink: &Sink) -> Result<Value, String> {
+    let named = given(args, "machine").filter(|_| !HERE_ONLY.contains(&name));
+    if named.is_some() && access != Access::Full {
+        return Err("This assistant was connected read-only, which covers this machine alone.".into());
+    }
+    match (name, named.as_deref()) {
+        ("list_sessions", Some("all")) => return Err("Leave machine out to list every server's sessions.".into()),
+        // Its bots' alone: the verb would read those of every machine in
+        // the org, past each one's own Access list.
+        ("bot_memory", _) => return bots::recall::here(commands::bot_memory(args)).await.map(commands::answer).map_err(|e| format!("{e:#}")),
+        _ => {}
+    }
+    if let Some(machine) = &named {
+        may_cross(machine).await?;
+    }
+    let machine = match named {
+        Some(m) if m == crate::projects::RUNS_HERE || m == dray_proto::machine_name() => None,
+        // Placed by the CLI's own path, which starts sandboxes too.
+        Some(m) if name == "start_session" => return start_session(args, Some(m), sink).await,
+        Some(m) => Some(m),
+        None => match args["session_id"].as_str().filter(|_| access == Access::Full) {
+            Some(id) if store::get_session_index_item(id).await.ok().flatten().is_none() => orchestration::holder_of(id).await,
+            _ => None,
+        },
     };
-    if !read && access != Access::Full {
-        return failed("This assistant was connected read-only. Connect it again with full access to change sessions or message bots.".into());
+    let Some(machine) = machine else { return run(name, args, sink).await };
+    may_cross(&machine).await?;
+    let saved = crate::machines::on(&machine).await?;
+    let mut args = args.clone();
+    args.as_object_mut().map(|a| a.remove("machine"));
+    crate::machines::call(&saved, "mcp_tool", json!({ "name": name, "args": args })).await.map_err(|e| {
+        match e.contains("unknown command") {
+            true => format!("Dray on {} is too old for this. Update it there.", saved.name),
+            false => e,
+        }
+    })
+}
+
+/// A tool run here for an assistant signed in to another of the user's
+/// machines. That machine holds this one's token, which can do all of it.
+pub async fn for_machine(name: String, args: Value, sink: Sink) -> Result<Value, String> {
+    if HERE_ONLY.contains(&name.as_str()) {
+        return Err(format!("{name} is about the machine it is asked on."));
     }
-    match run(name, args, sink).await {
-        Ok(value) => json!({
-            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() }],
-            "structuredContent": value,
-        }),
-        Err(why) => failed(why),
-    }
+    run(&name, &args, &sink).await
 }
 
 async fn run(name: &str, args: &Value, sink: &Sink) -> Result<Value, String> {
@@ -171,24 +116,20 @@ async fn run(name: &str, args: &Value, sink: &Sink) -> Result<Value, String> {
         "list_sessions" => list_sessions(args).await,
         "read_session" => read_session(text(args, "session_id")?).await,
         "wait_for_session" => wait_for_session(text(args, "session_id")?, args["seconds"].as_u64()).await,
-        "start_session" => start_session(args, sink).await,
-        "send_message" => send_message(text(args, "session_id")?, text(args, "message")?, sink).await,
+        "start_session" => start_session(args, None, sink).await,
+        "send_message" => send_message(args, sink).await,
         "stop_session" => stop_session(text(args, "session_id")?, sink).await,
         "answer_card" => answer_card(args, sink).await,
         "list_bots" => list_bots().await,
         "read_bot" => read_bot(&find_bot(text(args, "bot")?).await?).await,
         "wait_for_bot" => wait_for_bot(&find_bot(text(args, "bot")?).await?, args["seconds"].as_u64()).await,
         "send_to_bot" => send_to_bot(text(args, "bot")?, text(args, "message")?, sink).await,
-        _ => Err(format!("no tool {name}")),
+        _ => commands::run(name, args, sink).await.unwrap_or_else(|| Err(format!("there is no tool {name}"))),
     }
 }
 
-fn failed(why: String) -> Value {
-    json!({ "content": [{ "type": "text", "text": why }], "isError": true })
-}
-
 /// A required string argument, or an error naming it.
-fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(super) fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args[key].as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("{key} is required"))
 }
 
@@ -201,32 +142,64 @@ async fn list_projects() -> Result<Value, String> {
     Ok(json!({ "projects": projects.iter().map(|p| json!({ "name": p.name, "path": p.path })).collect::<Vec<_>>() }))
 }
 
-/// A project named by path, by name, or by its folder's name.
-async fn resolve_project(asked: Option<&str>) -> Result<String, String> {
-    let projects = projects().await?;
-    let Some(asked) = asked.map(str::trim).filter(|a| !a.is_empty()) else {
-        return match projects.as_slice() {
-            [only] => Ok(only.path.clone()),
-            [] => Err("No projects on this machine yet. Add one in Dray first.".into()),
-            _ => Err(format!(
-                "Which project? One of: {}",
-                projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
-            )),
-        };
-    };
+/// The path of the project `asked` names, by path, by name, or by its folder's name.
+fn named<'a>(projects: impl Iterator<Item = (&'a str, &'a str)> + Clone, asked: &str) -> Option<&'a str> {
     let folder = |p: &str| std::path::Path::new(p).file_name().map(|f| f.to_string_lossy().to_lowercase());
-    projects
-        .iter()
-        .find(|p| p.path == asked)
-        .or_else(|| projects.iter().find(|p| p.name.eq_ignore_ascii_case(asked)))
-        .or_else(|| projects.iter().find(|p| folder(&p.path) == Some(asked.to_lowercase())))
-        .map(|p| p.path.clone())
-        .ok_or_else(|| {
-            format!(
-                "No project {asked}. One of: {}",
-                projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
-            )
-        })
+    let by = |fits: &dyn Fn(&str, &str) -> bool| projects.clone().find(|(name, path)| fits(name, path)).map(|(_, path)| path);
+    by(&|_, path| path == asked)
+        .or_else(|| by(&|name, _| name.eq_ignore_ascii_case(asked)))
+        .or_else(|| by(&|_, path| folder(path) == Some(asked.to_lowercase())))
+}
+
+/// Another machine's projects by name and path, as it answers them itself:
+/// what an assistant read there is a name this machine may not have. None for
+/// a sandbox provider, which has no projects until it starts one.
+async fn projects_there(machine: &str) -> Option<Result<Vec<(String, String)>, String>> {
+    let saved = crate::machines::on(machine).await.ok()?;
+    let listed = crate::machines::call(&saved, "mcp_tool", json!({ "name": "list_projects", "args": {} })).await;
+    Some(listed.map(|listed| {
+        let rows = listed["projects"].as_array().into_iter().flatten();
+        rows.filter_map(|p| Some((p["name"].as_str()?.into(), p["path"].as_str()?.into()))).collect()
+    }))
+}
+
+/// The project a call means by naming none: the only one `place` has.
+fn only_project<'a>(projects: &[(&str, &'a str)], place: &str) -> Result<&'a str, String> {
+    match projects {
+        [(_, path)] => Ok(path),
+        [] => Err(format!("No projects on {place} yet. Add one in Dray first, or pass no_project for work that needs no repository.")),
+        _ => Err(format!(
+            "Which project on {place}? One of: {}. Or pass no_project for work that needs no repository.",
+            projects.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// The project of another machine a task there runs in. None is one that
+/// machine doesn't list, which may still be a repository both have.
+fn project_there(machine: &str, theirs: Result<Vec<(String, String)>, String>, asked: Option<&str>) -> Result<Option<String>, String> {
+    let theirs = match (theirs, asked) {
+        (Ok(theirs), _) => theirs,
+        (Err(_), Some(_)) => return Ok(None),
+        (Err(why), None) => return Err(format!("Say which project: {machine} couldn't be asked for its own ({why}).")),
+    };
+    let theirs: Vec<(&str, &str)> = theirs.iter().map(|(name, path)| (name.as_str(), path.as_str())).collect();
+    match asked {
+        Some(asked) => Ok(named(theirs.into_iter(), asked).map(str::to_string)),
+        None => only_project(&theirs, machine).map(|path| Some(path.to_string())),
+    }
+}
+
+/// A project named by path, by name, or by its folder's name.
+pub(super) async fn resolve_project(asked: Option<&str>) -> Result<String, String> {
+    let projects = projects().await?;
+    let projects: Vec<(&str, &str)> = projects.iter().map(|p| (p.name.as_str(), p.path.as_str())).collect();
+    let Some(asked) = asked.map(str::trim).filter(|a| !a.is_empty()) else {
+        return only_project(&projects, "this machine").map(str::to_string);
+    };
+    named(projects.iter().copied(), asked).map(str::to_string).ok_or_else(|| {
+        format!("No project {asked}. One of: {}", projects.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
+    })
 }
 
 fn waiting(asks: &[Value], session_id: &str) -> bool {
@@ -237,6 +210,25 @@ fn status_of(item: &store::SessionIndexItem) -> String {
     serde_json::to_value(item.status).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
 }
 
+/// A session's project, or null for one in a scratch folder of its own, whose
+/// path would read as a repository's.
+fn project_of(item: &store::SessionIndexItem) -> Value {
+    match dray_proto::is_scratch_path(&item.project_path) {
+        true => Value::Null,
+        false => json!(item.project_path),
+    }
+}
+
+/// What a session asked the user in its chat and still waits to hear, oldest
+/// first. A question a card holds is left out: `open_cards` has it.
+fn open_questions(session_id: &str) -> Vec<Value> {
+    questions::for_session(session_id)
+        .into_iter()
+        .filter(|q| q.request_id.is_none())
+        .map(|q| json!({ "question_id": q.id, "question": q.text, "asked_at": q.asked_at }))
+        .collect()
+}
+
 async fn list_sessions(args: &Value) -> Result<Value, String> {
     let project = match args["project"].as_str() {
         Some(p) => Some(resolve_project(Some(p)).await?),
@@ -244,7 +236,13 @@ async fn list_sessions(args: &Value) -> Result<Value, String> {
     };
     let limit = args["limit"].as_u64().map_or(LIST_LIMIT, |l| l.clamp(1, 100) as usize);
     let mut items = store::list_session_index_items(false).await.map_err(|e| format!("{:#}", anyhow::Error::from(e)))?;
-    items.retain(|i| !i.hidden && project.as_deref().is_none_or(|p| i.project_path == p));
+    let bots = bots::list_bots().await.map_err(|e| format!("{:#}", anyhow::Error::from(e)))?;
+    // A bot's chat and its routines' runs sit in its folder, and are no task.
+    items.retain(|i| {
+        !i.hidden
+            && project.as_deref().is_none_or(|p| i.project_path == p)
+            && !bots.iter().any(|b| bots::same_folder(&b.path, &i.cwd))
+    });
     items.sort_by(|a, b| b.modified.cmp(&a.modified));
     let asks = serve::open_asks();
     let sessions: Vec<Value> = items
@@ -256,7 +254,8 @@ async fn list_sessions(args: &Value) -> Result<Value, String> {
                 "title": i.title,
                 "status": status_of(i),
                 "waiting": waiting(&asks, &i.session_id),
-                "project": i.project_path,
+                "open_questions": open_questions(&i.session_id).len(),
+                "project": project_of(i),
                 "branch": i.branch,
                 "harness": i.harness,
                 "modified": i.modified,
@@ -265,6 +264,11 @@ async fn list_sessions(args: &Value) -> Result<Value, String> {
         .collect();
     Ok(json!({ "sessions": sessions }))
 }
+
+/// Beside every card, since a model follows what it has just read more surely
+/// than a tool's description.
+const ASK: &str = "This is your user's to decide, not yours. Show them this card and its options, then stop and wait for \
+    their reply. Pass it on with answer_card.";
 
 /// The cards a session is blocked on, in the shape `answer_card` takes back.
 fn cards(asks: &[Value], session_id: &str) -> Vec<Value> {
@@ -275,6 +279,7 @@ fn cards(asks: &[Value], session_id: &str) -> Vec<Value> {
             if p["type"] == "questions_asked" {
                 json!({
                     "request_id": p["requestId"],
+                    "ask_your_user": ASK,
                     "kind": "questions",
                     "questions": p["questions"].as_array().into_iter().flatten().map(|q| json!({
                         "question": q["question"],
@@ -286,13 +291,14 @@ fn cards(asks: &[Value], session_id: &str) -> Vec<Value> {
                 let input = p["input"].to_string();
                 json!({
                     "request_id": p["requestId"],
+                    "ask_your_user": ASK,
                     "kind": "permission",
                     "tool": p["displayName"].as_str().or(p["toolName"].as_str()),
                     "title": p["title"],
                     "description": p["description"],
                     "input": input.chars().take(1500).collect::<String>(),
                     "options": p["options"].as_array().into_iter().flatten().map(|o| json!({
-                        "option_id": o["id"], "label": o["label"],
+                        "option_id": o["id"], "label": o["label"], "allows": o["behavior"] == "allow",
                     })).collect::<Vec<_>>(),
                 })
             }
@@ -334,7 +340,8 @@ async fn read_session(session_id: &str) -> Result<Value, String> {
         "session_id": item.session_id,
         "title": item.title,
         "status": status_of(item),
-        "project": item.project_path,
+        "waiting": waiting(&asks, session_id),
+        "project": project_of(item),
         "branch": item.branch,
         "harness": item.harness,
         "model": item.model,
@@ -343,6 +350,9 @@ async fn read_session(session_id: &str) -> Result<Value, String> {
         "tool_calls": tools.len(),
         "turn": turn,
         "open_cards": cards(&asks, session_id),
+        "open_questions": open_questions(session_id),
+        // What its bot says this task is waiting on the user for.
+        "needs": crate::stalls::need_line(item),
     }))
 }
 
@@ -433,18 +443,27 @@ async fn bot_cards(bot: &Bot) -> Vec<Value> {
 async fn list_bots() -> Result<Value, String> {
     let all = bots::list_bots().await.map_err(|e| format!("{:#}", anyhow::Error::from(e)))?;
     let every_card = bots_cards().await;
+    let index = store::read_index().await.map_err(|e| format!("{e:#}"))?;
     let mut listed = Vec::new();
     for bot in all {
         let chat = bots::chat_of(&bot).await;
         let cards = cards_of(&every_card, &bot);
+        let summary = bots::listing(bot.clone(), &index).await;
         listed.push(json!({
             "bot_id": bot.id,
             "name": bot.name,
+            "role": summary.role,
             "session_id": chat.as_ref().map(|c| &c.session_id),
-            "working": chat.as_ref().is_some_and(|c| status_of(c) == "in_progress"),
+            "working": summary.working,
             "waiting": !cards.is_empty(),
             "modified": chat.as_ref().map(|c| &c.modified),
             "open_cards": cards,
+            "open_tasks": summary.tasks.iter().map(|t| json!({
+                "session_id": t.session_id,
+                "title": t.title,
+                "working": t.working,
+                "needs": index.iter().find(|i| i.session_id == t.session_id).and_then(crate::stalls::need_line),
+            })).collect::<Vec<_>>(),
         }));
     }
     Ok(json!({ "bots": listed }))
@@ -488,26 +507,76 @@ async fn send_to_bot(bot: &str, message: &str, sink: &Sink) -> Result<Value, Str
     }
 }
 
-async fn orchestrate(request: Request, sink: &Sink) -> Result<Response, String> {
-    match orchestration::answer_here(request, sink).await {
+pub(super) async fn orchestrate(request: Request, sink: &Sink) -> Result<Response, String> {
+    match orchestration::answer_assistant(request, sink).await {
         Response::Error { message } => Err(message),
         answer => Ok(answer),
     }
 }
 
-async fn start_session(args: &Value, sink: &Sink) -> Result<Value, String> {
-    let project = resolve_project(args["project"].as_str()).await?;
+/// An optional string argument, blank read as absent: models fill in fields
+/// they mean to leave out.
+pub(super) fn given(args: &Value, key: &str) -> Option<String> {
+    args[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// Whether a model left an argument blank rather than out.
+pub(super) fn blank(value: &Value) -> bool {
+    value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty())
+}
+
+async fn start_session(args: &Value, machine: Option<String>, sink: &Sink) -> Result<Value, String> {
+    let no_project = args["no_project"].as_bool().unwrap_or_default();
+    let project = match no_project {
+        true if given(args, "project").is_some() => return Err("Give project or no_project, not both.".into()),
+        true => None,
+        false => {
+            let asked = given(args, "project");
+            let there = match &machine {
+                Some(machine) => match projects_there(machine).await {
+                    Some(theirs) => project_there(machine, theirs, asked.as_deref())?,
+                    None => None,
+                },
+                None => None,
+            };
+            match (there, resolve_project(asked.as_deref()).await, asked) {
+                (Some(path), ..) => Some(path),
+                // It may be a folder only that machine has.
+                (None, Err(_), Some(theirs)) if machine.is_some() => Some(theirs),
+                (None, found, _) => Some(found?),
+            }
+        }
+    };
+    let permission_mode = given(args, "permission_mode");
+    if permission_mode.as_deref().is_some_and(|m| !["auto", "manual", "plan"].contains(&m)) {
+        return Err("permission_mode is auto, manual or plan. Running without asking is the user's to turn on, in Dray.".into());
+    }
     let create = CreateSession {
         prompt: text(args, "prompt")?.to_string(),
-        project_path: Some(project),
-        harness: args["harness"].as_str().map(str::to_string),
-        model: args["model"].as_str().map(str::to_string),
-        title: args["title"].as_str().map(str::to_string),
+        project_path: project,
+        no_project,
+        base: given(args, "base"),
+        harness: given(args, "harness"),
+        model: given(args, "model"),
+        effort: given(args, "effort"),
+        title: given(args, "title"),
+        issues: args["issues"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_string)).collect(),
+        permission_mode,
+        fast: args["fast"].as_bool(),
+        no_worktree: args["no_worktree"].as_bool().unwrap_or_default(),
+        size: given(args, "size"),
         ..Default::default()
     };
-    match orchestrate(Request::CreateSession(create), sink).await? {
-        Response::Created { session, .. } => Ok(json!({
+    let request = Request::CreateSession(create);
+    let request = match &machine {
+        Some(machine) => Request::OnMachine(OnMachine { machine: machine.clone(), request: Box::new(request) }),
+        None => request,
+    };
+    match orchestrate(request, sink).await? {
+        Response::Created { session, warning, .. } => Ok(json!({
             "session_id": session.session_id,
+            "machine": session.machine.or(machine),
+            "warning": warning,
             "title": session.title,
             "branch": session.branch,
             // The summary is taken from the index before the tracker flips it,
@@ -519,10 +588,16 @@ async fn start_session(args: &Value, sink: &Sink) -> Result<Value, String> {
     }
 }
 
-async fn send_message(session_id: &str, message: &str, sink: &Sink) -> Result<Value, String> {
+async fn send_message(args: &Value, sink: &Sink) -> Result<Value, String> {
+    let (session_id, message) = (text(args, "session_id")?, text(args, "message")?);
     let send = SendMessage { session_id: session_id.into(), prompt: message.into(), from_session_id: None };
     match orchestrate(Request::SendMessage(send), sink).await? {
-        Response::Sent { queued } => Ok(json!({ "sent": true, "queued": queued })),
+        Response::Sent { queued } => {
+            if let Some(question) = given(args, "question_id") {
+                questions::close_question(session_id, &question, sink);
+            }
+            Ok(json!({ "sent": true, "queued": queued }))
+        }
         other => Err(format!("unexpected answer: {other:?}")),
     }
 }
@@ -535,6 +610,7 @@ async fn stop_session(session_id: &str, sink: &Sink) -> Result<Value, String> {
 async fn answer_card(args: &Value, sink: &Sink) -> Result<Value, String> {
     let session_id = text(args, "session_id")?;
     let request_id = text(args, "request_id")?;
+    text(args, "user_said").map_err(|_| "Ask your user about this card first, then pass their reply as user_said.")?;
     let manager = crate::session::manager();
     let answered = if let Some(option) = args["option_id"].as_str() {
         manager.respond_permission(session_id, request_id, option, sink).await
@@ -552,6 +628,20 @@ async fn answer_card(args: &Value, sink: &Sink) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    /// The list lives where the service reads it too, and can't see `Harness`.
+    #[test]
+    fn the_shared_list_names_every_agent() {
+        let ours: Vec<_> = crate::harness::Harness::ALL.into_iter().map(|h| h.wire_name()).collect();
+        assert_eq!(dray_mcp::catalog::AGENTS.to_vec(), ours);
+    }
+
+    #[tokio::test]
+    async fn the_service_never_lists_another_machines_sessions_through_this_one() {
+        let sink = Sink::new(|_, _| {});
+        let args = json!({ "machine": "all" });
+        assert!(place("list_sessions", &args, Access::Full, &sink).await.unwrap_err().contains("Leave machine out"));
+    }
+
     #[test]
     fn a_stop_reads_as_stopped_never_as_a_crash() {
         let claude = json!({ "type": "turn_completed", "status": "error", "stopReason": "aborted_tools", "finalText": null });
@@ -563,12 +653,41 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_grant_reads_bots_but_never_messages_one() {
-        let names = |access| list(access).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        let read = names(Access::Read);
-        assert!(["list_bots", "read_bot", "wait_for_bot"].iter().all(|t| read.contains(&t.to_string())));
-        assert!(!read.contains(&"send_to_bot".to_string()));
-        assert!(names(Access::Full).contains(&"send_to_bot".to_string()));
+    fn a_project_is_found_by_path_then_name_then_folder() {
+        let projects = [("App", "/a/one"), ("Other", "/a/app")];
+        let find = |asked| named(projects.into_iter(), asked);
+        assert_eq!(find("/a/app"), Some("/a/app"));
+        assert_eq!(find("app"), Some("/a/one"), "a name beats a folder's");
+        assert_eq!(find("one"), Some("/a/one"));
+        assert_eq!(find("two"), None);
+    }
+
+    #[test]
+    fn a_task_on_another_machine_takes_that_machines_project() {
+        let one = || Ok(vec![("App".to_string(), "/srv/app".to_string())]);
+        assert_eq!(project_there("vps", one(), None), Ok(Some("/srv/app".into())));
+        assert_eq!(project_there("vps", one(), Some("app")), Ok(Some("/srv/app".into())));
+        assert_eq!(project_there("vps", one(), Some("mine")), Ok(None));
+        let two = Ok(vec![("App".into(), "/a".into()), ("Api".into(), "/b".into())]);
+        assert!(project_there("vps", two, None).unwrap_err().contains("Which project on vps? One of: App, Api."));
+        // Never this machine's own in its place.
+        assert!(project_there("vps", Err("offline".into()), None).unwrap_err().contains("Say which project"));
+        assert_eq!(project_there("vps", Err("offline".into()), Some("app")), Ok(None));
+    }
+
+    #[tokio::test]
+    async fn a_card_is_never_answered_without_the_users_words() {
+        let sink = Sink::new(|_, _| {});
+        for said in [Value::Null, json!("  ")] {
+            let args = json!({ "session_id": "s", "request_id": "r", "option_id": "allow", "user_said": said });
+            assert!(answer_card(&args, &sink).await.unwrap_err().contains("Ask your user"));
+        }
+        let asks = [json!({ "sessionId": "s", "payload": { "type": "permission_requested", "requestId": "r", "input": {}, "options": [
+            { "id": "0", "label": "Allow", "behavior": "allow" }, { "id": "1", "label": "Deny", "behavior": "deny" },
+        ] } })];
+        let card = &cards(&asks, "s")[0];
+        assert!(card["ask_your_user"].as_str().unwrap().contains("not yours"));
+        assert_eq!((&card["options"][0]["allows"], &card["options"][1]["allows"]), (&json!(true), &json!(false)));
     }
 
     #[test]

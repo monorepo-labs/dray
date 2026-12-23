@@ -16,6 +16,7 @@ use std::{
 };
 
 use base64::Engine;
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -540,19 +541,25 @@ pub async fn cloud_api(method: String, path: String, body: Option<Value>) -> Res
     if !path.is_empty() && !ok_path {
         return Err(format!("not a cloud path: {path}"));
     }
+    let method = match method.as_str() {
+        "GET" => Method::GET,
+        "PUT" => Method::PUT,
+        "POST" => Method::POST,
+        "DELETE" => Method::DELETE,
+        _ => return Err(format!("not a cloud method: {method}")),
+    };
+    site_call(method, &format!("app/cloud{}{path}", if path.is_empty() { "" } else { "/" }), body).await
+}
+
+/// One call to the site's `/api/<path>` as the signed-in account. `signed_out`
+/// where there is none, or the site no longer knows it.
+pub(crate) async fn site_call(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let held = {
         let _file = FILE.lock().await;
         read().await
     };
     let Some(held) = held else { return Err("signed_out".into()) };
-    let url = format!("{}/api/app/cloud{}{path}", held.site, if path.is_empty() { "" } else { "/" });
-    let request = match method.as_str() {
-        "GET" => crate::http().get(&url),
-        "PUT" => crate::http().put(&url),
-        "POST" => crate::http().post(&url),
-        "DELETE" => crate::http().delete(&url),
-        _ => return Err(format!("not a cloud method: {method}")),
-    };
+    let request = crate::http().request(method, format!("{}/api/{path}", held.site));
     let request = match body {
         Some(body) => request.json(&body),
         None => request,
