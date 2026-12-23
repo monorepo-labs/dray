@@ -27,7 +27,7 @@ const GROUPS: { title: string; links: FooterLink[] }[] = [
   {
     title: "Resources",
     links: [
-      { label: "MCP", href: "/docs/reference/assistants" },
+      { label: "MCP", href: "/docs/reference/dray-mcp" },
       { label: "Docs", href: "/docs" },
       { label: "Changelog", href: "/changelog" },
       { label: "llms.txt", href: "/llms.txt" },
