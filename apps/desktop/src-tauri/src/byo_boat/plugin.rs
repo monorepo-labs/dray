@@ -766,7 +766,7 @@ fn id_of(answer: &Value, who: &'static str) -> Result<String, Refusal> {
     answer.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| Refusal::new(who, "plugin answered no id."))
 }
 
-pub async fn create(id: &'static str, key: &str, from: Source<'_>, name: &str, size: &str, _files: &[(&str, &str)]) -> Result<String, Refusal> {
+pub async fn create(id: &'static str, key: &str, _once: &str, from: Source<'_>, name: &str, size: &str, _files: &[(&str, &str)]) -> Result<String, Refusal> {
     let made = call(id, key, "create", json!({ "name": name, "size": size, "from": source(from) }), CHANGE).await?;
     id_of(&made, plugin(id)?.label)
 }
@@ -871,7 +871,7 @@ pub async fn put_file(id: &'static str, key: &str, box_id: &str, path: &str, tex
     exec(id, key, box_id, sandbox::PUT_SH, &json!({ "DRAY_PATH": path, "DRAY_TEXT": text }), 60).await
 }
 
-pub async fn fork(id: &'static str, key: &str, source: &str, size: &str) -> Result<String, Refusal> {
+pub async fn fork(id: &'static str, key: &str, _once: &str, source: &str, size: &str) -> Result<String, Refusal> {
     let a = plugin(id)?;
     if !a.has("fork") {
         return Err(Refusal { code: "unsupported".into(), ..Refusal::new(a.label, "can't copy a box.") });
@@ -1058,7 +1058,7 @@ pub mod tests {
         assert_eq!((p.default_size(), p.rank("big")), ("small", Some(1)));
         assert_eq!(p.size_by_spec("8cpu-16gb"), Ok("big"));
 
-        let id = c.create(Source::Image("stock"), "o/r task", "small", &[]).await.unwrap();
+        let id = c.create("once", Source::Image("stock"), "o/r task", "small", &[]).await.unwrap();
         assert!(p.valid_id(&id), "{id}");
         assert!(c.get(&id).await.unwrap().running());
         assert_eq!(c.host(&id).await.unwrap(), format!("https://{id}-7317.fake.test"));
@@ -1081,9 +1081,9 @@ pub mod tests {
         assert!(c.keeps_snapshots().await);
         assert!(c.save_snapshot(&id, &name).await.unwrap());
         assert_eq!(c.snapshot_state(&name).await.unwrap(), Snap::Ready);
-        let copy = c.create(Source::Snapshot(&name), "o/r task", "small", &[]).await.unwrap();
+        let copy = c.create("once", Source::Snapshot(&name), "o/r task", "small", &[]).await.unwrap();
         assert_eq!(std::fs::read_to_string(home(&dir, &copy).join("notes/x.txt")).unwrap(), text, "a snapshot carries the disk");
-        let forked = c.fork(&copy, "small").await.unwrap();
+        let forked = c.fork("once", &copy, "small").await.unwrap();
         assert_eq!(std::fs::read_to_string(home(&dir, &forked).join("notes/x.txt")).unwrap(), text, "a fork carries the disk");
         c.delete_snapshot(&name).await.unwrap();
         c.delete_snapshot(&name).await.unwrap();
@@ -1105,7 +1105,7 @@ pub mod tests {
         let c = Conn { account: Account::first(p), key: "fake-key".into() };
         assert!(!p.snapshots() && !p.forks());
         assert_eq!(c.allowed_sizes().await, vec!["small", "big"], "no sizes command: every size");
-        let id = c.create(Source::Image("stock"), "o/r task", "small", &[]).await.unwrap();
+        let id = c.create("once", Source::Image("stock"), "o/r task", "small", &[]).await.unwrap();
         let text = "it's \"$HOME\"\nand on";
         c.put_file(&id, ".dray/serve-token", text).await.unwrap();
         let token = home(&dir, &id).join(".dray/serve-token");
@@ -1128,7 +1128,7 @@ pub mod tests {
         assert!(!c.keeps_snapshots().await);
         assert!(!c.save_snapshot(&id, "dray-base-o-r-1").await.unwrap(), "no snapshot: the base is kept stopped");
         assert_eq!(c.snapshot_state("dray-base-o-r-1").await.unwrap(), Snap::Missing);
-        assert_eq!(c.fork(&id, "small").await.unwrap_err().code, "unsupported");
+        assert_eq!(c.fork("once", &id, "small").await.unwrap_err().code, "unsupported");
         assert_eq!(c.resize(&id, "big").await.unwrap_err().code, sandbox::NO_RESIZE);
         c.keep_awake(&id).await.expect("no keep_awake is nothing to do");
         c.delete(&id).await.unwrap();

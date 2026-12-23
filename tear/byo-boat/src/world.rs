@@ -73,7 +73,19 @@ pub fn init() {
     dray_core::install_tls();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
     let (proxy, standin) = rt.block_on(async { (Proxy::start(listener).await, StandIn::start().await) });
+    rt.spawn(keep_at(standin.url.clone()));
     let _ = ENV.set(Env { rt, proxy, standin, home: home.join("data") });
+}
+
+/// Points every finished machine back at the stand-in: a wake saves the address
+/// the provider answers, a public name nothing here serves.
+async fn keep_at(url: String) {
+    loop {
+        for mark in machines::load().await.into_iter().filter(|s| !s.unfinished_byo() && s.url != url).filter_map(|s| s.byo) {
+            let _ = machines::move_byo(&mark, &url).await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 pub fn env() -> &'static Env {
@@ -306,7 +318,7 @@ impl Trial {
 /// A new sandbox on `c`, running.
 pub async fn running(c: &Conn, name: &str) -> Result<String, String> {
     let from = if c.account.provider == Provider::Boat { "dray-image-code" } else { "stock" };
-    let id = c.create(Source::Image(from), name, c.account.provider.default_size(), &[]).await.map_err(|e| e.to_string())?;
+    let id = c.create(&uuid::Uuid::new_v4().to_string(), Source::Image(from), name, c.account.provider.default_size(), &[]).await.map_err(|e| e.to_string())?;
     // The fake reads "starting" once; reading it here spares wait_running's
     // three-second poll.
     let _ = c.get(&id).await;

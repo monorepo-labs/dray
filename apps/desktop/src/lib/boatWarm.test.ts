@@ -83,6 +83,25 @@ describe("boatWarm", () => {
     expect(prewarms()).toEqual([]);
   });
 
+  it("keeps a held machine from reading idle, and one a send took no longer", async () => {
+    vi.useFakeTimers();
+    try {
+      const woken = () => invoke.mock.calls.filter(([cmd]) => cmd === "note_woken");
+      warmBoat(target, agent);
+      io.release();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(woken()).toEqual([
+        ["note_woken", { brief: false }, "m1"],
+        ["note_woken", { brief: false }, "m1"],
+      ]);
+      void takeBoatWarm(target, () => {});
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(woken()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("drops the machine for another target before starting the next", async () => {
     warmBoat(target, agent);
     io.release();

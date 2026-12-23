@@ -25,6 +25,33 @@ struct World {
     passed: std::collections::HashSet<String>,
     /// Snapshot name → its id and the folder it copied.
     snapshots: HashMap<String, String>,
+    /// What each create or fork answered, by provider and idempotency key.
+    answered: HashMap<String, (u16, Bytes)>,
+    /// Agent37's metadata on each fork.
+    tags: HashMap<String, Value>,
+    /// The next call each [`Fault`] is for.
+    faults: Vec<(&'static str, String, Fault, Gate)>,
+}
+
+/// What goes wrong with one call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub enum Fault {
+    /// Done, and its answer never arrives.
+    Lost,
+    /// Refused, and not done.
+    Refused,
+    /// Done once let go.
+    HeldBefore,
+    /// Done at once, answered once let go.
+    HeldAfter,
+}
+
+/// One faulted call: `met` once it is there, let go by `go`.
+#[derive(Clone, Default)]
+pub struct Gate {
+    pub met: Arc<tokio::sync::Notify>,
+    pub go: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone)]
@@ -38,6 +65,51 @@ impl Fake {
         self.world.lock().unwrap().root.join("boxes").join(id)
     }
 
+    /// Has the next `method` call whose path ends in `path` go wrong as `fault`.
+    #[allow(dead_code)]
+    pub fn fault(&self, method: &'static str, path: &str, fault: Fault) -> Gate {
+        let gate = Gate::default();
+        self.world.lock().unwrap().faults.push((method, path.into(), fault, gate.clone()));
+        gate
+    }
+
+    /// A running sandbox on `prefix`'s account.
+    #[allow(dead_code)]
+    pub fn make(&self, prefix: &str) -> String {
+        let mut world = self.world.lock().unwrap();
+        let id = make(&mut world, prefix, None);
+        set(&mut world, &id, "running");
+        id
+    }
+
+    /// Every sandbox there is and its state, across providers.
+    #[allow(dead_code)]
+    pub fn boxes(&self) -> std::collections::BTreeMap<String, String> {
+        self.world.lock().unwrap().boxes.iter().map(|(id, (state, _))| (id.clone(), state.clone())).collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn put(&self, id: &str, state: &str) {
+        set(&mut self.world.lock().unwrap(), id, state);
+    }
+
+    #[allow(dead_code)]
+    pub fn drop_box(&self, id: &str) {
+        remove(&mut self.world.lock().unwrap(), id);
+    }
+
+    #[allow(dead_code)]
+    pub fn snapshots(&self) -> Vec<String> {
+        self.world.lock().unwrap().snapshots.keys().cloned().collect()
+    }
+
+    /// A saved snapshot of sandbox `from`.
+    #[allow(dead_code)]
+    pub fn put_snapshot(&self, name: &str, from: &str) {
+        snapshot(&mut self.world.lock().unwrap(), from, name);
+    }
+
+    #[allow(dead_code)]
     /// The timers set on Boat sandbox `id` since last asked.
     pub fn take_ttls(&self, id: &str) -> Vec<u64> {
         self.world.lock().unwrap().ttls.remove(id).unwrap_or_default()
@@ -119,15 +191,18 @@ fn stubs() -> &'static Path {
         // `pgrep` finds nothing: the host's own dray-serve is no machine's.
         // A test whose machines do have a server says so, or every wake waits
         // half a minute for one.
-        let no_serve = i32::from(std::env::var_os("DRAY_FAKE_SERVES").is_none());
-        for (name, exit) in [("systemctl", 0), ("loginctl", 0), ("pkill", 0), ("killall", 0), ("dray", 0), ("dray-serve", 0), ("sudo", 0), ("pgrep", no_serve)] {
+        let pgrep = match std::env::var_os("DRAY_FAKE_SERVES") {
+            Some(_) => "#!/bin/sh\ncase \"$*\" in *dray-serve*) [ ! -e \"$HOME/.fake-stopped\" ]; exit ;; esac\nexit 1\n",
+            None => "#!/bin/sh\nexit 1\n",
+        };
+        for (name, exit) in [("systemctl", 0), ("loginctl", 0), ("killall", 0), ("dray", 0), ("dray-serve", 0), ("sudo", 0)] {
             let path = dir.join(name);
             std::fs::write(&path, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
             make_executable(&path);
         }
         // gh as far as a clone goes: a login in its own file, or in a keyring
         // only a session bus reaches, and a refusal of any repo named private.
-        for (name, script) in [("gh", GH), ("dbus-run-session", "#!/bin/sh\nshift\nFAKE_BUS=1 exec \"$@\"\n")] {
+        for (name, script) in [("pgrep", pgrep), ("pkill", "#!/bin/sh\ncase \"$*\" in *dray-serve*) touch \"$HOME/.fake-stopped\" ;; esac\n"), ("gh", GH), ("dbus-run-session", "#!/bin/sh\nshift\nFAKE_BUS=1 exec \"$@\"\n")] {
             let path = dir.join(name);
             std::fs::write(&path, script).unwrap();
             make_executable(&path);
@@ -272,7 +347,60 @@ fn remove(world: &mut World, id: &str) -> bool {
     gone
 }
 
+/// [`answered`] with any [`Fault`] set for the call.
 async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<http_body_util::Full<Bytes>> {
+    let fault = {
+        let mut w = world.lock().unwrap();
+        let (method, path) = (req.method().as_str(), req.uri().path());
+        w.faults.iter().position(|(m, p, ..)| *m == method && path.ends_with(p.as_str())).map(|at| w.faults.remove(at))
+    };
+    let Some((.., fault, gate)) = fault else { return answered(world, req).await };
+    // In a task of its own: a caller hanging up doesn't stop a provider.
+    let world = world.clone();
+    let run = tokio::spawn(async move {
+        if fault == Fault::HeldBefore {
+            gate.met.notify_one();
+            gate.go.notified().await;
+        }
+        if fault == Fault::Refused {
+            gate.met.notify_one();
+            return answer(400, json!({ "code": "refused", "message": "Not now" }));
+        }
+        let said = answered(&world, req).await;
+        if fault != Fault::HeldBefore {
+            gate.met.notify_one();
+        }
+        if fault == Fault::HeldAfter {
+            gate.go.notified().await;
+        }
+        if fault == Fault::Lost { answer(NO_ANSWER, json!({})) } else { said }
+    });
+    run.await.unwrap()
+}
+
+/// [`route`], answering a create or fork asked for again under its key as the
+/// first time, where the provider keeps one.
+async fn answered(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<http_body_util::Full<Bytes>> {
+    use http_body_util::BodyExt;
+    let path = req.uri().path();
+    let makes = path.ends_with("/fork") || ["/boat/sandboxes", "/instabox/v1/machines", "/agent37/instances", "/e2b/v2/sandboxes"].contains(&path);
+    let key = req.headers().get("idempotency-key").and_then(|k| k.to_str().ok()).filter(|_| makes && req.method() == "POST");
+    // Agent37's docs give its fork none.
+    let key = key.filter(|_| !path.starts_with("/agent37/instances/")).map(|k| format!("{} {k}", path.split('/').nth(1).unwrap()));
+    let Some(key) = key else { return route(world, req).await };
+    if let Some((status, body)) = world.lock().unwrap().answered.get(&key) {
+        return Response::builder().status(*status).header("Content-Type", "application/json").body(http_body_util::Full::new(body.clone())).unwrap();
+    }
+    let said = route(world, req).await;
+    let (parts, body) = said.into_parts();
+    let body = body.collect().await.unwrap().to_bytes();
+    if parts.status.is_success() {
+        world.lock().unwrap().answered.insert(key, (parts.status.as_u16(), body.clone()));
+    }
+    Response::from_parts(parts, http_body_util::Full::new(body))
+}
+
+async fn route(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<http_body_util::Full<Bytes>> {
     use http_body_util::BodyExt;
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
@@ -495,7 +623,11 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
             };
             match (method.as_str(), rest) {
                 ("GET", ["billing"]) => answer(200, json!({ "balance_usd": 5, "tier": "free" })),
-                ("GET", ["instances"]) => answer(200, json!({ "data": [] })),
+                ("GET", ["instances"]) => {
+                    let w = world.lock().unwrap();
+                    let data: Vec<Value> = w.tags.iter().filter(|(id, _)| w.boxes.contains_key(*id)).map(|(id, tag)| json!({ "id": id, "metadata": tag })).collect();
+                    answer(200, json!({ "data": data }))
+                }
                 ("POST", ["instances"]) => {
                     if body["public_ports"][0]["port"] != json!(7318) || body["resources"]["cpu"].is_null() {
                         return answer(400, json!({ "error": { "code": "invalid_request", "message": "ports and resources" } }));
@@ -533,10 +665,16 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                     true => answer(200, json!({ "id": id, "deleted": true })),
                     false => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
                 },
-                ("POST", ["instances", id, "fork"]) => match fork(&mut world.lock().unwrap(), "agent37", id) {
-                    Some(new) => answer(201, json!({ "id": new, "status": "running" })),
-                    None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
-                },
+                ("POST", ["instances", id, "fork"]) => {
+                    let mut w = world.lock().unwrap();
+                    match fork(&mut w, "agent37", id) {
+                        Some(new) => {
+                            w.tags.insert(new.clone(), body["metadata"].clone());
+                            answer(201, json!({ "id": new, "status": "running" }))
+                        }
+                        None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                    }
+                }
                 ("POST", ["instances", id, "snapshot"]) if first(world, format!("snapshot {id}")) => {
                     answer(409, json!({ "error": { "code": "try_again", "message": "The instance is being updated." } }))
                 }

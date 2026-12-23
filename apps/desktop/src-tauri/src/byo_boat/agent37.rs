@@ -45,12 +45,14 @@ fn sandbox_base() -> String {
 }
 
 async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: Duration) -> Result<Value, Refusal> {
+    call_once(key, None, method, path, body, wait).await
+}
+
+/// [`call`], which Agent37 does once however often it is asked with one `once`.
+async fn call_once(key: &str, once: Option<&str>, method: Method, path: &str, body: Option<Value>, wait: Duration) -> Result<Value, Refusal> {
     let auth = format!("Bearer {key}");
-    let idempotency = uuid::Uuid::new_v4().simple().to_string();
     let mut headers = vec![("Authorization", auth.as_str())];
-    if method == Method::POST && path == "/instances" {
-        headers.push(("Idempotency-Key", idempotency.as_str()));
-    }
+    headers.extend(once.map(|once| ("Idempotency-Key", once)));
     let url = format!("{}{path}", api_base());
     // An instance between two states, a sleep's checkpoint being written say.
     settled(|e| e.code == "try_again", || sandbox::http(WHO, method.clone(), &url, &headers, body.as_ref(), wait)).await
@@ -109,7 +111,7 @@ pub async fn allowed_sizes(_key: &str) -> Vec<&'static str> {
 
 /// Agent37 takes no files at create: [`super`] writes them once it runs. The
 /// serve port is public from the start, at an address of its own.
-pub async fn create(key: &str, from: Source<'_>, name: &str, size: &str, _files: &[(&str, &str)]) -> Result<String, Refusal> {
+pub async fn create(key: &str, once: &str, from: Source<'_>, name: &str, size: &str, _files: &[(&str, &str)]) -> Result<String, Refusal> {
     let mut body = json!({
         "name": name,
         "resources": resources(size)?,
@@ -126,7 +128,7 @@ pub async fn create(key: &str, from: Source<'_>, name: &str, size: &str, _files:
         // A snapshot's instances keep its type: naming one again is refused.
         Source::Snapshot(name) => body["template"] = json!(name),
     }
-    let answer = call(key, Method::POST, "/instances", Some(body), Duration::from_secs(150)).await?;
+    let answer = call_once(key, Some(once), Method::POST, "/instances", Some(body), Duration::from_secs(150)).await?;
     answer.get("id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| Refusal::new(WHO, "answered without the instance."))
 }
 
@@ -236,8 +238,15 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// A fork copies the disk, takes a size, and gets fresh public-port slugs.
-pub async fn fork(key: &str, source: &str, size: &str) -> Result<String, Refusal> {
-    let body = json!({ "resources": resources(size)?, "metadata": { "dray": "byo" }, "auto_sleep": true, "idle_timeout_seconds": IDLE_SLEEP });
+/// Agent37 takes no idempotency key here, so the fork carries `once` and is
+/// looked for by it first: one asked for again may be made already.
+pub async fn fork(key: &str, once: &str, source: &str, size: &str) -> Result<String, Refusal> {
+    let all = call(key, Method::GET, "/instances", None, QUICK).await?;
+    let made = all.get("data").and_then(Value::as_array).into_iter().flatten().find(|i| i.pointer("/metadata/fork").and_then(Value::as_str) == Some(once));
+    if let Some(id) = made.and_then(|i| i.get("id")).and_then(Value::as_str) {
+        return Ok(id.to_string());
+    }
+    let body = json!({ "resources": resources(size)?, "metadata": { "dray": "byo", "fork": once }, "auto_sleep": true, "idle_timeout_seconds": IDLE_SLEEP });
     let answer = call(key, Method::POST, &format!("/instances/{source}/fork"), Some(body), Duration::from_secs(150)).await?;
     answer.get("id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| Refusal::new(WHO, "answered the fork without its id."))
 }
