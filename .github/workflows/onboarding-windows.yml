@@ -194,4 +194,4 @@ jobs:
           $env:Path = ($env:DRAY_PATH_NO_WINGET -split ';' | Where-Object { $_ -notmatch 'nodejs' }) -join ';'
           cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$env:ProgramFiles\nodejs\node.exe" --version
+          & "$env:LOCALAPPDATA\pi-node\current\node.exe" --version
