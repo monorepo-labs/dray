@@ -51,7 +51,7 @@ async fn server(lines: &Arc<Lines>, id: &str, says: Says) -> tokio::task::JoinHa
     let (lines, id) = (lines.clone(), id.to_string());
     let on = lines.clone();
     let holding = id.clone();
-    tokio::spawn(async move { on.hold(holding, i64::MAX, ours, |_| async { None }).await });
+    tokio::spawn(async move { on.hold(holding, i64::MAX, ours, Arc::default(), |_| async { None }).await });
     let task = tokio::spawn(async move {
         let mut ping = tokio::time::interval(dray_mcp::wire::HEARTBEAT);
         loop {
@@ -268,7 +268,7 @@ async fn a_call_nobody_answers_ends_before_the_client_gives_up() {
     // Alive, and silent about the call.
     let (ours, mut theirs) = pipe();
     let lines = world.lines.clone();
-    tokio::spawn(async move { lines.hold("s1".into(), i64::MAX, ours, |_| async { None }).await });
+    tokio::spawn(async move { lines.hold("s1".into(), i64::MAX, ours, Arc::default(), |_| async { None }).await });
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -317,4 +317,33 @@ async fn a_server_taken_away_is_gone_even_for_a_session_just_used() {
 fn time_reads_like_a_person_says_it() {
     let said = |minutes| ago(Utc::now() - chrono::Duration::minutes(minutes));
     assert_eq!([said(0), said(1), said(59), said(60), said(150), said(2880)].join("|"), "just now|1 minute ago|59 minutes ago|1 hour ago|2 hours ago|2 days ago");
+}
+
+/// A long answer on a slow uplink is one message, minutes in the making.
+#[tokio::test(start_paused = true)]
+async fn a_line_is_kept_while_bytes_of_a_long_answer_arrive() {
+    let lines: Arc<Lines> = Arc::default();
+    let (ours, _theirs) = pipe();
+    let (on, read) = (lines.clone(), Arc::new(std::sync::atomic::AtomicU64::new(0)));
+    let so_far = read.clone();
+    tokio::spawn(async move { on.hold("s1".into(), i64::MAX, ours, so_far, |_| async { None }).await });
+    assert!(lines.wait_for("s1", Duration::from_secs(1)).await);
+    for _ in 0..24 {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        read.fetch_add(4096, std::sync::atomic::Ordering::Relaxed);
+        assert!(lines.online("s1"), "dropped with its answer still arriving");
+    }
+    tokio::time::sleep(dray_mcp::wire::IDLE + Duration::from_secs(3)).await;
+    assert!(!lines.online("s1"), "kept with nothing arriving");
+}
+
+#[tokio::test]
+async fn what_is_read_off_a_line_is_counted() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (io, mut far) = tokio::io::duplex(64);
+    let read: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+    let mut counted = crate::lines::Counted { io, read: read.clone() };
+    far.write_all(b"hello").await.unwrap();
+    counted.read_exact(&mut [0; 5]).await.unwrap();
+    assert_eq!(read.load(std::sync::atomic::Ordering::Relaxed), 5);
 }

@@ -12,11 +12,20 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::{Error, UrlError};
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 /// Opens a WebSocket over a [`Wire`]. `connect_async` with a stream of our own,
 /// which it has no way to take.
 pub async fn open(url: &str) -> Result<crate::machines::Socket, Error> {
-    let request = url.into_client_request()?;
+    // An `ssh -L` is the other end of a loopback connection, and it takes
+    // everything at once however dead the road behind it.
+    dial(url.into_client_request()?, None, true).await
+}
+
+/// [`open`] for a request of the caller's own. `tunnels` says a loopback
+/// address may be one end of a tunnel, whose acknowledgements mean nothing.
+pub async fn dial(request: Request, config: Option<WebSocketConfig>, tunnels: bool) -> Result<crate::machines::Socket, Error> {
     let uri = request.uri();
     let host = uri.host().ok_or(Error::Url(UrlError::NoHostName))?;
     let port = match (uri.port_u16(), uri.scheme_str()) {
@@ -29,12 +38,10 @@ pub async fn open(url: &str) -> Result<crate::machines::Socket, Error> {
     // Without it a small frame after another waits for the server's delayed
     // ACK, ~40ms.
     tcp.set_nodelay(true)?;
-    // An `ssh -L` is the other end of a loopback connection, and it takes
-    // everything at once however dead the road behind it.
-    let far = tcp.peer_addr().is_ok_and(|a| !a.ip().is_loopback());
+    let far = !tunnels || tcp.peer_addr().is_ok_and(|a| !a.ip().is_loopback());
     let line = Line::of(&tcp, far);
     let wire = Wire { tcp, line };
-    Ok(tokio_tungstenite::client_async_tls_with_config(request, wire, None, crate::machines::tls()).await?.0)
+    Ok(tokio_tungstenite::client_async_tls_with_config(request, wire, config, crate::machines::tls()).await?.0)
 }
 
 /// A TCP stream counting what passes through it.

@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
+import type { PoolClient } from "pg";
+
 import { auth } from "./auth";
 import { pool } from "./db";
 import { hashSecret, SERVER_LINK_LIVE } from "./link";
@@ -131,7 +133,29 @@ export async function assistantSession(token: string) {
 
 /// As the sign-in plugin keeps a token: its prefix off, hashed.
 function storedToken(token: string): string {
-  return Buffer.from(hashSecret(token.replace(/^dma_/, "")), "hex").toString("base64url");
+  return Buffer.from(hashSecret(token.replace(/^dm[ar]_/, "")), "hex").toString("base64url");
+}
+
+/// Answers a token request, asking again where it lost to another one with the
+/// same refresh token. The plugin hands the second the first's answer, but only
+/// once that is kept; before, it says `invalid_grant`, and the assistant signs out.
+export async function answerToken(req: Request, answer: (req: Request) => Promise<Response>): Promise<Response> {
+  const again = req.clone();
+  const said = await answer(req);
+  if (said.status !== 400) return said;
+  const token = (await again.clone().formData().catch(() => null))?.get("refresh_token");
+  if (typeof token !== "string") return said;
+  for (let tries = 0; tries < 20; tries++) {
+    const { rows } = await pool.query<{ kept: boolean }>(
+      `select "rotationReplayResponse" is not null as kept from "oauthRefreshToken"
+        where token = $1 and "rotationReplayExpiresAt" > now()`,
+      [storedToken(token)],
+    );
+    if (!rows[0]) return said;
+    if (rows[0].kept) return answer(again);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return said;
 }
 
 /// A list column, which the plugin's adapter writes as JSON text.
@@ -203,12 +227,24 @@ export async function answerQuery(query: string, allow: boolean, { readOnly, ser
     .filter((s) => !(readOnly && s === FULL))
     .join(" ");
   const session = await auth.api.getSession({ headers });
+  if (allow && session) await dropLeftovers(session.user.id, asked.get("client_id") ?? "");
   const { url } = await auth.api.oauth2Consent({ headers, body: { accept: allow, scope, oauth_query: query } });
   if (allow && session) {
     const id = await connectionOf(session.user.id, asked.get("client_id") ?? "");
     if (id) await pickServers(session.user.id, id, servers);
   }
   return url;
+}
+
+/// Drops tokens no connection stands behind, before a new one does: a refresh
+/// in flight at a sign-out writes its token after the sign-out's delete.
+async function dropLeftovers(userId: string, clientId: string) {
+  for (const table of ["oauthAccessToken", "oauthRefreshToken"])
+    await pool.query(
+      `delete from "${table}" where "userId" = $1 and "clientId" = $2
+          and not exists (select 1 from "oauthConsent" where "userId" = $1 and "clientId" = $2)`,
+      [userId, clientId],
+    );
 }
 
 /// The connection `userId` already has with a client, if any.
@@ -249,23 +285,26 @@ function asServers(ids: (string | null)[]): Servers {
 /// they can reach now are touched: a tick behind an org they were dropped
 /// from comes back with them.
 export async function pickServers(userId: string, connectionId: string, servers: Servers): Promise<boolean> {
-  const mine = await pool.query(`select 1 from "oauthConsent" where id = $1 and "userId" = $2`, [connectionId, userId]);
-  if (!mine.rowCount) return false;
   const reachable = (await serversFor(userId)).map((s) => s.id);
   const any = servers === "any";
   const keep = any ? [null] : reachable.filter((id) => servers.includes(id));
-  await pool.query(
-    `with dropped as (
-       delete from connection_server
-        where "connectionId" = $1
-          and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
-     )
-     insert into connection_server (id, "connectionId", "serverId")
-     select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
-      where $4 or not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x)`,
-    [connectionId, reachable, keep, any],
-  );
-  return true;
+  return inTransaction(async (db) => {
+    // Locked, or two picks at once each miss the other's rows and both stay.
+    const mine = await db.query(`select 1 from "oauthConsent" where id = $1 and "userId" = $2 for update`, [connectionId, userId]);
+    if (!mine.rowCount) return false;
+    await db.query(
+      `with dropped as (
+         delete from connection_server
+          where "connectionId" = $1
+            and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
+       )
+       insert into connection_server (id, "connectionId", "serverId")
+       select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
+        where $4 or not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x)`,
+      [connectionId, reachable, keep, any],
+    );
+    return true;
+  });
 }
 
 /// What someone who opened a code's link is asked to allow, and null for a
@@ -301,18 +340,28 @@ export async function answerCode(
     return true;
   }
   const scopes = readOnly ? [READ] : [READ, FULL];
-  const { rows } = await pool.query<{ clientId: string }>(
-    `update "deviceCode" set scope = $3
-      where "userCode" = $1 and "userId" = $2 and status = 'pending' returning "oauthClientId" as "clientId"`,
-    [userCode, session.user.id, scopes.join(" ")],
-  );
-  if (!rows[0]) return false;
-  const id = crypto.randomUUID();
-  await pool.query(
-    `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
-     values ($1, $2, $3, $4, now(), now())`,
-    [id, rows[0].clientId, session.user.id, JSON.stringify(scopes)],
-  );
+  const id = await inTransaction(async (db) => {
+    // Locks the code, so one allowed on two pages at once is one connection.
+    const { rows } = await db.query<{ clientId: string }>(
+      `update "deviceCode" set scope = $3
+        where "userCode" = $1 and "userId" = $2 and status = 'pending' returning "oauthClientId" as "clientId"`,
+      [userCode, session.user.id, scopes.join(" ")],
+    );
+    if (!rows[0]) return null;
+    const allowed = await db.query<{ id: string }>(
+      `update "oauthConsent" set scopes = $3 where "clientId" = $1 and "userId" = $2 returning id`,
+      [rows[0].clientId, session.user.id, JSON.stringify(scopes)],
+    );
+    if (allowed.rows[0]) return allowed.rows[0].id;
+    const id = crypto.randomUUID();
+    await db.query(
+      `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
+       values ($1, $2, $3, $4, now(), now())`,
+      [id, rows[0].clientId, session.user.id, JSON.stringify(scopes)],
+    );
+    return id;
+  });
+  if (!id) return false;
   await pickServers(session.user.id, id, servers);
   await auth.api.deviceApprove({ headers, body: { userCode } });
   return true;
@@ -359,9 +408,7 @@ export async function assistantsOf(userId: string) {
 /// Signs one of `userId`'s assistants out: the consent goes with every token
 /// under it, so its next call is refused.
 export async function signOutAssistant(userId: string, id: string): Promise<boolean> {
-  const db = await pool.connect();
-  try {
-    await db.query("begin");
+  return inTransaction(async (db) => {
     const { rows } = await db.query<{ clientId: string }>(
       `delete from "oauthConsent" where id = $1 and "userId" = $2 returning "clientId"`,
       [id, userId],
@@ -371,8 +418,17 @@ export async function signOutAssistant(userId: string, id: string): Promise<bool
       await db.query(`delete from "oauthAccessToken" where "clientId" = $1 and "userId" = $2`, whose);
       await db.query(`delete from "oauthRefreshToken" where "clientId" = $1 and "userId" = $2`, whose);
     }
-    await db.query("commit");
     return rows.length > 0;
+  });
+}
+
+async function inTransaction<T>(run: (db: PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query("begin");
+    const out = await run(db);
+    await db.query("commit");
+    return out;
   } catch (e) {
     await db.query("rollback");
     throw e;
