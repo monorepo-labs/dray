@@ -39,7 +39,7 @@ export function Foot({ state, shown }: { state: FootState; shown: number }) {
           </Button>
         </>
       )}
-      {state === "end" && `That's all ${shown}`}
+      {state === "end" && `${shown} issues`}
     </div>
   );
 }
@@ -122,7 +122,7 @@ export function LongByStatus() {
         <StatusGroups issues={MANY.slice(0, shown)} faces />
       </Scroll>
       <div className="flex h-11 shrink-0 items-center gap-3 border-t border-border px-3 text-ui text-muted-foreground">
-        <span className="flex-1">{shown < MANY.length ? `The newest ${shown} are loaded` : `That's all ${shown}`}</span>
+        <span className="flex-1">{shown < MANY.length ? `${shown} loaded` : `${shown} issues`}</span>
         {shown < MANY.length && (
           <Button variant="outline" size="sm" onClick={() => setShown((n) => Math.min(n + 100, MANY.length))}>
             Load 100 more

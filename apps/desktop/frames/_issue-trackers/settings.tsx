@@ -13,8 +13,6 @@ import { SettingsWindow } from "./shell";
 
 function Connected({ tracker, onDrop }: { tracker: Tracker; onDrop: () => void }) {
   const [asking, setAsking] = useState(false);
-  // GitHub and GitLab are signed in through their own tools, which Dray leaves alone.
-  const own = tracker.id === "github" || tracker.id === "gitlab";
   return (
     <CardRow
       icon={
@@ -23,13 +21,7 @@ function Connected({ tracker, onDrop }: { tracker: Tracker; onDrop: () => void }
         </IconTile>
       }
       title={tracker.name}
-      detail={
-        asking
-          ? own
-            ? `Takes ${tracker.name} off the Issues page. You stay signed in.`
-            : "Dray will forget this sign-in. Sessions keep their issues."
-          : tracker.account
-      }
+      detail={tracker.account}
     >
       {asking ? (
         <CancelOrConfirm verb="Disconnect" onCancel={() => setAsking(false)} onConfirm={onDrop} />
@@ -79,12 +71,10 @@ export function TrackerSettings({ connecting = null, start }: { connecting?: Tra
       </SettingsSection>
       <SettingsSection title="Add a tracker">
         <TrackerCard trackers={rest} ready={["gitlab"]} onConnect={(t) => (t.id === "gitlab" ? setOn((all) => [...all, t.id]) : setAt(t))} />
-        <Button variant="ghost" size="sm" className="mt-1 -ml-1.5 self-start text-muted-foreground">
+        <Button variant="ghost" size="sm" className="mt-1 -ml-2.5 self-start text-muted-foreground">
           Show 2 more
         </Button>
-        <div className="px-1 pt-2">
-          <MakeYourOwn />
-        </div>
+        <MakeYourOwn />
       </SettingsSection>
       <ConnectDialog key={at?.id} tracker={at} step={connecting ? "sign-in" : "add"} start={start} onClose={() => setAt(null)} />
     </SettingsWindow>

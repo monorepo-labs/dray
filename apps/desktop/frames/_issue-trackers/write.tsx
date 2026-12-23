@@ -63,7 +63,7 @@ export function NewIssueForm({
         <textarea
           aria-label="Description"
           value={body}
-          placeholder="Describe it. Markdown works."
+          placeholder="Description"
           disabled={busy}
           onChange={(e) => setBody(e.currentTarget.value)}
           className={`${BOX} max-h-80 min-h-32 leading-5 disabled:opacity-50`}

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, ChevronDown, ChevronLeft, CircleEllipsis, ExternalLink, Lock, Plus, Search, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, CircleEllipsis, ExternalLink, Plus, Search, X } from "lucide-react";
 
 import Avatar from "@/components/Avatar";
 import IssueLabelChip from "@/components/IssueLabelChip";
@@ -83,7 +83,9 @@ function PickRow({ tracker, ready }: { tracker: Tracker; ready: boolean }) {
       <Tile id={tracker.id} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={T.body}>{tracker.name}</span>
-        <span className={cn("truncate text-muted-foreground", T.footnote)}>{tracker.by ? `Plugin by ${tracker.by}` : tracker.needs}</span>
+        {(tracker.by || tracker.signedIn) && (
+          <span className={cn("truncate text-muted-foreground", T.footnote)}>{tracker.by ? `Plugin by ${tracker.by}` : tracker.signedIn}</span>
+        )}
       </span>
       <Button variant="secondary" className={cn("h-[34px] rounded-full px-3.5", T.subhead, "font-semibold")}>
         {ready ? "Use" : "Connect"}
@@ -98,10 +100,7 @@ export function PhonePick({ over }: { over?: ReactNode }) {
     <Phone over={over}>
       <Nav title="Issues" />
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-5 pb-10">
-        <div className="flex flex-col gap-1.5 px-1">
-          <h1 className={T.title}>Pick your issue tracker</h1>
-          <p className={cn("text-muted-foreground", T.subhead)}>It connects on {MACHINE}, so its issues show there too.</p>
-        </div>
+        <h1 className={cn("px-1", T.title)}>Pick your issue tracker</h1>
         <div className="flex shrink-0 flex-col divide-y divide-border rounded-[14px] bg-card">
           {[...BUILT_IN, ...PLUGINS.slice(0, 4)].map((t) => (
             <PickRow key={t.id} tracker={t} ready={t.id === "github" || t.id === "gitlab"} />
@@ -132,7 +131,6 @@ export function PhoneAddSheet({ tracker }: { tracker: Tracker }) {
         <p className={T.body}>
           {tracker.name} is a plugin. It runs code on {MACHINE}, so add it only if you trust who made it.
         </p>
-        <p className={cn("text-muted-foreground", T.subhead)}>You'll need your site, email and an API token.</p>
         <div className="flex flex-col gap-2">
           <Button className={cn("h-12 rounded-full", T.headline)}>Add and continue</Button>
           <Button variant="ghost" className={cn("h-12 rounded-full", T.headline)}>
@@ -170,23 +168,17 @@ export function PhoneSignIn({ tracker, given }: { tracker: Tracker; given: Recor
                 aria-label={f.label}
                 type={f.secret ? "password" : "text"}
                 defaultValue={given[f.id] ?? ""}
-                placeholder={f.placeholder}
                 className={cn("h-[50px] rounded-[14px] border-0 bg-muted px-3.5 md:text-base dark:bg-muted", T.body)}
               />
               {f.secret && f.id === next && (
                 <Button className={cn("absolute top-2 right-2 h-[34px] rounded-full px-3.5", T.subhead, "font-semibold")}>Paste</Button>
               )}
             </div>
-            {f.help && <p className={cn("px-1 text-muted-foreground", T.footnote)}>{f.help}</p>}
           </div>
         ))}
         <Button className={cn("mt-1 h-12 shrink-0 rounded-full", T.headline)} disabled={!!next}>
           Connect
         </Button>
-        <p className={cn("flex items-center justify-center gap-1.5 text-muted-foreground", T.footnote)}>
-          <Lock className="size-3.5" />
-          Kept on {MACHINE}, not on this phone
-        </p>
       </div>
     </Phone>
   );

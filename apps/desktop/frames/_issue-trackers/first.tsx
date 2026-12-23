@@ -9,10 +9,7 @@ import { IssuesWindow } from "./shell";
 
 function Heading() {
   return (
-    <div className="flex flex-col gap-1.5">
-      <h1 className="text-lg font-medium tracking-[-0.01em]">Pick your issue tracker</h1>
-      <p className="text-ui text-muted-foreground">Its issues show here, and you can start a task on any of them. You can add more later in Settings.</p>
-    </div>
+    <h1 className="text-lg font-medium tracking-[-0.01em]">Pick your issue tracker</h1>
   );
 }
 
@@ -33,9 +30,7 @@ export function FirstTime({ connecting = null, tiles = false }: { connecting?: T
                   <Mark id={t.id} className="size-6" />
                   <span className="flex flex-col items-center gap-0.5">
                     <span className="text-ui">{t.name}</span>
-                    <span className="text-xs font-normal text-muted-foreground">
-                      {t.by ? "Plugin" : t.id === "linear" ? "API key" : "Signed in"}
-                    </span>
+                    <span className="h-4 text-xs font-normal text-muted-foreground">{t.by ?? (t.signedIn && t.account)}</span>
                   </span>
                 </Button>
               ))}

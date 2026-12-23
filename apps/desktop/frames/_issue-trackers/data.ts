@@ -4,8 +4,6 @@ export type Field = {
   id: string;
   label: string;
   secret?: boolean;
-  placeholder?: string;
-  help?: string;
   /// The page it is found on opens only once this other field is filled in.
   after?: string;
   link?: boolean;
@@ -17,34 +15,32 @@ export type Tracker = {
   /// Who made it, on a plugin.
   by?: string;
   installs?: string;
-  /// What connecting it takes, before it is connected.
-  needs: string;
+  /// Who is signed in already, through the tracker's own tool.
+  signedIn?: string;
   /// Whose sign-in it is, once connected.
   account?: string;
   fields?: Field[];
 };
 
 export const TRACKERS: Record<string, Tracker> = {
-  github: { id: "github", name: "GitHub", needs: "Signed in as maya-k", account: "maya-k" },
+  github: { id: "github", name: "GitHub", signedIn: "Signed in as maya-k", account: "maya-k" },
   linear: {
     id: "linear",
     name: "Linear",
-    needs: "Needs an API key",
     account: "Pennant, as Maya Kowalski",
-    fields: [{ id: "key", label: "API key", secret: true, placeholder: "lin_api_…", link: true, help: "Give it read and write access. With read alone you can't change an issue." }],
+    fields: [{ id: "key", label: "API key", secret: true, link: true }],
   },
-  gitlab: { id: "gitlab", name: "GitLab", needs: "Signed in as maya.k", account: "maya.k" },
+  gitlab: { id: "gitlab", name: "GitLab", signedIn: "Signed in as maya.k", account: "maya.k" },
   jira: {
     id: "jira",
     name: "Jira",
     by: "monorepo-labs",
     installs: "1.2K",
-    needs: "Needs your site, email and an API token",
     account: "pennant.atlassian.net, as Maya Kowalski",
     fields: [
-      { id: "site", label: "Site", placeholder: "acme.atlassian.net", help: "The address you open Jira at." },
-      { id: "email", label: "Email", placeholder: "you@acme.com", help: "The one you sign in to Atlassian with." },
-      { id: "token", label: "API token", secret: true, link: true, help: "Make one named Dray, then paste it here." },
+      { id: "site", label: "Site" },
+      { id: "email", label: "Email" },
+      { id: "token", label: "API token", secret: true, link: true },
     ],
   },
   trello: {
@@ -52,17 +48,16 @@ export const TRACKERS: Record<string, Tracker> = {
     name: "Trello",
     by: "monorepo-labs",
     installs: "640",
-    needs: "Needs an API key and a token",
     account: "Maya Kowalski",
     fields: [
-      { id: "apiKey", label: "API key", link: true, help: "Make a Power-Up there, then copy its API key." },
-      { id: "token", label: "Token", secret: true, link: true, after: "apiKey", help: "Press Allow, then copy the token Trello shows." },
+      { id: "apiKey", label: "API key", link: true },
+      { id: "token", label: "Token", secret: true, link: true, after: "apiKey" },
     ],
   },
-  asana: { id: "asana", name: "Asana", by: "lenaortiz", installs: "318", needs: "Needs an access token" },
-  clickup: { id: "clickup", name: "ClickUp", by: "tomasdev", installs: "204", needs: "Needs an API token" },
-  shortcut: { id: "shortcut", name: "Shortcut", by: "piakoch", installs: "96", needs: "Needs an API token" },
-  plane: { id: "plane", name: "Plane", by: "arunv", installs: "71", needs: "Needs your site and an API key" },
+  asana: { id: "asana", name: "Asana", by: "lenaortiz", installs: "318" },
+  clickup: { id: "clickup", name: "ClickUp", by: "tomasdev", installs: "204" },
+  shortcut: { id: "shortcut", name: "Shortcut", by: "piakoch", installs: "96" },
+  plane: { id: "plane", name: "Plane", by: "arunv", installs: "71" },
 };
 
 export const BUILT_IN = ["github", "linear", "gitlab"].map((id) => TRACKERS[id]);
