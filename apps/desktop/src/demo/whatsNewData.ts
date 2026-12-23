@@ -21,8 +21,7 @@ const site = (file: string) => new URL(`../../../web/public/changelog/${file}.pn
 /// the theme, and captured at 2560×1440 straight into
 /// apps/web/public/changelog/.
 export const NEXT_RELEASE: Highlight[] = [
-  // Needs `REMOTE_MCP` on in the release (MCP-HELD.md): off, no server answers
-  // an assistant and Settings has nothing about them.
+  // Needs #2440 in the release, which turns remote MCP on.
   card(
     "Use Dray from any agent with its MCP",
     "Add https://mcp.drayhq.com/mcp to Claude, ChatGPT, Grok Bot or any agent that takes MCP servers, and start tasks, check on them and pass on your answers from there.",
