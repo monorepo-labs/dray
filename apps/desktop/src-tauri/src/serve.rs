@@ -818,6 +818,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::held_flags::run(sink.clone()));
     tokio::spawn(crate::routines::run(sink.clone()));
     tokio::spawn(crate::byo_boat::watch(sink.clone()));
+    tokio::spawn(crate::slack::run(sink.clone()));
     crate::org_link::keep_alive(sink.clone());
     tokio::spawn(crate::analytics::read_cli_failures());
     tokio::spawn(crate::analytics::flush_local_turns());
@@ -913,6 +914,7 @@ impl Hub {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.note(event, payload);
         crate::stalls::poke(event, payload);
+        crate::slack::poke(event, payload);
         // No receivers is ordinary — nobody connected, or the app not
         // serving — and the frame would be built for nobody.
         if self.events.receiver_count() > 0 {
@@ -2923,6 +2925,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         remove_library_item(bot_id: String, id: String) => crate::library::remove_library_item(bot_id, id, sink).await;
         set_library_pinned(bot_id: String, key: String, pinned: bool) => crate::library::set_library_pinned(bot_id, key, pinned, sink).await;
 
+        // Slack (#1899), through drayhq.com.
+        slack_state() => crate::slack::slack_state().await;
+        slack_turn(on: bool) => crate::slack::slack_turn(on).await;
         // Assistants signed in to `/mcp`.
         mcp_pair(read_only: bool, replaces: Option<String>) => crate::mcp::pair(sink, read_only, replaces).await;
         mcp_assistants() => crate::mcp::assistants().await;

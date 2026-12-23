@@ -326,11 +326,11 @@ seal() {
   if systemd; then systemctl --user stop dray; else serve_stop; fi || exit 1
   # A gh login made here would ride every machine; GitHub reaches a machine
   # through its own token alone (#1792). `bin` holds dray-serve's gh shim.
-  # `relay` and `share-links` hold the server's relay keys: kept, every machine
+  # `relay`, `share-links` and `slack` hold the server's relay keys: kept, every machine
   # would share one public address, and its share links, and the keys behind them.
   rm -rf "$STATE/sessions" "$STATE/serve-token" "$STATE/cloud.json" "$STATE/cloud-machine" "$STATE/serve-port" "$STATE/dray.sock" \
     "$STATE/tunnel-url" "$STATE"/*.log "$HOME/.cache/dray-image" "$STATE/bin" "$HOME/.config/gh/hosts.yml" \
-    "$STATE/relay" "$STATE/share-links" "$HOME"/.*_history "$HOME/.lesshst" "$HOME"/.local/share/keyrings/*.keyring
+    "$STATE/relay" "$STATE/share-links" "$STATE/slack" "$HOME"/.*_history "$HOME/.lesshst" "$HOME"/.local/share/keyrings/*.keyring
   audit || { echo "Not sealed: remove the above, then seal again." >&2; exit 1; }
   echo "Sealed: the next boot starts with no sessions and waits for the control plane's files."
 }
@@ -343,7 +343,7 @@ audit() {
     .local/share/opencode/auth.json .config/opencode/auth.json .gemini/antigravity-cli/antigravity-oauth-token \
     .config/gh/hosts.yml .git-credentials \
     .config/git/credentials .netrc .docker/config.json .dray/account.json .dray/org-link.json \
-    .dray/credentials.json .dray/serve-token .dray/relay .dray/share-links; do
+    .dray/credentials.json .dray/serve-token .dray/relay .dray/share-links .dray/slack; do
     [ -e "$HOME/$f" ] && { echo "found: ~/$f"; bad=1; }
   done
   # Claude Code keeps an API-key or OAuth login here beside its MCP list.

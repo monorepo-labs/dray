@@ -14,7 +14,7 @@ for _ in $(seq 20); do pgrep -x dray-serve >/dev/null || break; sleep 0.5; done
 pkill -f 'dray-login/login[.]sh' 2>/dev/null
 rm -rf "$HOME/.dray/sessions" "$HOME/.dray/serve-token" "$HOME/.dray/cloud.json" "$HOME/.dray/cloud-machine" "$HOME/.dray/task-machine.json" \
   "$HOME/.dray/serve-port" "$HOME/.dray/dray.sock" "$HOME/.dray/tunnel-url" "$HOME"/.dray/*.log \
-  "$HOME/.dray/relay" "$HOME/.dray/share-links" "$HOME/.dray/bin" "$HOME/.dray/secrets" "$HOME/.dray/credentials.json" \
+  "$HOME/.dray/relay" "$HOME/.dray/share-links" "$HOME/.dray/slack" "$HOME/.dray/bin" "$HOME/.dray/secrets" "$HOME/.dray/credentials.json" \
   "$HOME/.dray/servers.json" "$HOME/.cache/dray-login" "$HOME/.cache/dray-base" "$HOME"/.*_history "$HOME/.lesshst"
 sed -i '/^export ASCII_TOKEN=/d' "$HOME/.bashrc"
 rm -f "$HOME/.ascii/host-token" "$HOME/.ssh/authorized_keys" "$HOME/.config/sunshine/sunshine.key" \

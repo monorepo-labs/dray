@@ -24,6 +24,7 @@ export const ROUTES = [
   "/link",
   "/login",
   "/plugins",
+  "/slack",
   "/support",
   "/thank-you",
   "/vs",
@@ -66,6 +67,15 @@ export const ROUTES = [
   "/api/sandbox-connections/[provider]/oauth",
   "/api/sandbox-connections/[provider]/oauth/callback",
   "/api/sandbox-connections/[provider]/test",
+  "/api/slack/connect",
+  "/api/slack/connect/callback",
+  "/api/slack/defaults",
+  "/api/slack/events",
+  "/api/slack/install",
+  "/api/slack/install/callback",
+  "/api/slack/interactions",
+  "/api/slack/machine",
+  "/api/slack/machine/post",
 ] as const;
 
 const split = (path: string) => path.split("/").filter(Boolean);

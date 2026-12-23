@@ -406,6 +406,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [composer.md](apps/desktop/docs/composer.md) — Composer: drafts, slash commands per harness, @file index, attachments, contenteditable editor.
 - [harnesses.md](apps/desktop/docs/harnesses.md) — Codex, fx, grok, OpenCode and Antigravity: what runs, wire quirks, MCP, effort ladders, plan mode, todos.
 - [MCP-PLAN.md](apps/desktop/MCP-PLAN.md) — Remote MCP: `/mcp` on every server for Grok Bot, Claude and ChatGPT, OAuth with pairing codes, the tools. **Off in release builds** until Dray accounts land; [MCP-HELD.md](apps/desktop/MCP-HELD.md) is how to turn it back on.
+- [SLACK-PLAN.md](apps/desktop/SLACK-PLAN.md) — Slack: the hosted app, what of people's messages reaches us, access, defaults, a sleeping machine, the fake Slack. **Off everywhere**: its tables don't exist, so the site answers 404. "To turn it on" lists the rest. Nothing there may store or log a message, which a test holds it to.
 - [boat.md](apps/desktop/docs/boat.md) — Boat sandboxes: detecting, stopped rows, resume and send, repointing the SSH alias, the auto-stop warning.
 - [windows.md](apps/desktop/docs/windows.md) — Windows: named-pipe socket, hidden console, process tree, paths, what is not there yet, testing on a VM.
 - [secrets.md](apps/desktop/docs/secrets.md) — `dray secret`: the masked card, grants, the encrypted vault and its keepers, the Unlock vault card, one-time vs saved, Settings → Vault, masking.
