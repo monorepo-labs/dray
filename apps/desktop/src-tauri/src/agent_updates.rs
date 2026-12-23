@@ -75,12 +75,15 @@ fn without_curl(script: &str, curl: bool, wget: bool) -> String {
 /// What runs a vendor's install script. The script is fetched apart from
 /// running it, so a failure says which; the fetch gets one more try, in TLS
 /// 1.2, which an older Windows leaves off. No page is parsed by Internet
-/// Explorer, which 5.1 otherwise wants and which can be missing or ask first. A web page in the script's place,
-/// as a blocked region answers with, is never run. Whatever went wrong is then
-/// listed in `DRAY_INSTALL_REPORT`, one tab-separated line an error, by the
-/// names and codes PowerShell gives it, which are the same in every language.
-/// Property reads alone, no method calls: Windows refuses those where it runs
-/// scripts in constrained language, one of the failures to report.
+/// Explorer, which 5.1 otherwise wants and which can be missing or ask first.
+/// A web page in the script's place, as a blocked region answers with, is
+/// never run. Whatever went wrong is then listed in `DRAY_INSTALL_REPORT`, one
+/// tab-separated line an error, by the names and codes PowerShell gives it,
+/// which are the same in every language. Property reads alone, no method
+/// calls: Windows refuses those where it runs scripts in constrained language,
+/// one of the failures to report. The script's strict mode outlives it, so the
+/// report turns that off in a scope of its own and is caught whole: an error
+/// thrown out of `finally` would fail an install that worked.
 #[cfg(windows)]
 const RUN_SCRIPT: &str = r#"
 try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}
@@ -88,6 +91,7 @@ try{[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false}catch{}
 $ProgressPreference='SilentlyContinue'
 $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing']=$true
 $drayBase=$Error.Count
+$drayCaught=$null
 $drayStep='fetch'
 try{
   $drayScript=$env:DRAY_INSTALL_SCRIPT
@@ -100,10 +104,10 @@ try{
   $drayBase=$Error.Count
   Invoke-Expression $drayScript
 }catch{$drayCaught=$_;throw}finally{
-  @("$drayStep`t$($ExecutionContext.SessionState.LanguageMode)")+@(@($drayCaught)+@($Error|Select-Object -First ($Error.Count-$drayBase))|Where-Object{$_}|Select-Object -First 20|ForEach-Object{
+  &{Set-StrictMode -Off;$ErrorActionPreference='SilentlyContinue';try{@("$drayStep`t$($ExecutionContext.SessionState.LanguageMode)")+@(@($drayCaught)+@($Error|Select-Object -First ($Error.Count-$drayBase))|Where-Object{$_}|Select-Object -First 20|ForEach-Object{
     $e=$_.Exception
     "$($_.FullyQualifiedErrorId)`t$($e.Status)`t$($e.InnerException.Status)`t$($e.HResult)`t$($e.InnerException.HResult)`t$($e.InnerException.InnerException.HResult)`t$($e.Message -replace '\s+',' ')"
-  })|Set-Content -Encoding UTF8 -LiteralPath $env:DRAY_INSTALL_REPORT
+  })|Set-Content -Encoding UTF8 -LiteralPath $env:DRAY_INSTALL_REPORT}catch{}}
 }
 "#;
 
@@ -860,6 +864,17 @@ mod tests {
         // fx 0.0.18, its folder read-only: the reason on stdout, its bar on stderr.
         let fx = "error: failed to replace binary (permission denied?)\n\nfx 0.0.18 -> 0.0.21\r\x1b[K18%\r\x1b[K100%\r\x1b[K";
         assert_eq!(reason(fx).as_deref(), Some("error: failed to replace binary (permission denied?)"));
+    }
+
+    /// Vendors' scripts turn strict mode on, which outlives them.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_strict_script_is_judged_by_its_own_end() {
+        let strict = "Set-StrictMode -Version Latest;$ErrorActionPreference='Stop'";
+        run_installer(&format!("{strict};'done'"), "Test").await.unwrap();
+        run_installer(&format!("{strict};try{{Get-Item C:\\nope}}catch{{}};exit 0"), "Test").await.unwrap();
+        let err = run_installer(&format!("{strict};throw 'Fatal: bad'"), "Test").await.unwrap_err();
+        assert_eq!((err.step, err.to_string().as_str()), (InstallStep::RunScript, "Fatal: bad"));
     }
 
     /// Ids, statuses and codes as Windows PowerShell 5.1 gave them on a runner.
