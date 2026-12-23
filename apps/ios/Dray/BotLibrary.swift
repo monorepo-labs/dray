@@ -1,6 +1,7 @@
 import QuickLook
 import SafariServices
 import SwiftUI
+import UniformTypeIdentifiers
 
 // A bot's Library (#1741) in its Tasks sheet: the desktop's LibrarySection.tsx and library.ts.
 
@@ -360,33 +361,14 @@ struct BotLibrary: View {
         }
     }
 
-    /// Fetches the file through `read_file` and hands it to Quick Look; a video streams through the
-    /// server's `/file`, which `read_file` opened it on. The server hands over text and pictures
-    /// alone, so a PDF or anything else binary answers why it can't.
     private func look(_ e: LibraryEntry) async {
-        struct Body: Decodable { let kind: String; let text: String?; let dataUrl: String?; let path: String? }
         guard fetching == nil else { return }
         fetching = e.key
         defer { fetching = nil }
         do {
-            let body: Body = try await store.call(server, "read_file", ["path": .string(e.target)])
-            if body.kind == "video" {
-                guard let c = store.connection(server), let url = recordingURL(body.path ?? e.target, on: c) else { return }
-                playFullScreen(url)
-                return
-            }
-            let data: Data? = switch body.kind {
-            case "text": body.text.map { Data($0.utf8) }
-            case "image": body.dataUrl?.split(separator: ",", maxSplits: 1).last.flatMap { Data(base64Encoded: String($0)) }
-            default: nil
-            }
-            guard let data else { throw DrayError("Nothing to show.") }
-            let dir = FileManager.default.temporaryDirectory.appending(path: "library/\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let file = dir.appending(path: (e.target as NSString).lastPathComponent)
-            try data.write(to: file)
+            let file = try await fetchFile(e.target, server, store)
             error = nil
-            preview = file
+            if let file { preview = file }
         } catch {
             self.error = "Couldn't open \(e.name): \(sentence(error.localizedDescription))"
             Haptic.error()
@@ -410,6 +392,36 @@ struct BotLibrary: View {
         }
         await read()
     }
+}
+
+/// Fetches a server's file through `read_file` for Quick Look; a video plays here instead, through
+/// the server's `/file`, which `read_file` opened it on, and answers nil. The server hands over
+/// text and pictures alone, so a PDF or anything else binary answers why it can't.
+@MainActor func fetchFile(_ path: String, _ server: UUID, _ store: Store) async throws -> URL? {
+    struct Body: Decodable { let kind: String; let text: String?; let dataUrl: String?; let path: String? }
+    let body: Body = try await store.call(server, "read_file", ["path": .string(path)])
+    if body.kind == "video" {
+        guard let c = store.connection(server), let url = recordingURL(body.path ?? path, on: c) else { throw DrayError("The server is out of reach.") }
+        playFullScreen(url)
+        return nil
+    }
+    var name = (path as NSString).lastPathComponent
+    let data: Data?
+    switch body.kind {
+    case "text":
+        data = body.text.map { Data($0.utf8) }
+        // Quick Look goes by the extension, and takes a `.ts` for a video and a `Makefile` for nothing.
+        if UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .text) != true { name += ".txt" }
+    case "image": data = body.dataUrl?.split(separator: ",", maxSplits: 1).last.flatMap { Data(base64Encoded: String($0)) }
+    case "dir": throw DrayError("It's a folder.")
+    default: data = nil
+    }
+    guard let data else { throw DrayError("Nothing to show.") }
+    let dir = FileManager.default.temporaryDirectory.appending(path: "library/\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appending(path: name)
+    try data.write(to: file)
+    return file
 }
 
 private struct WebPage: Identifiable {
