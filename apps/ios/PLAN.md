@@ -395,7 +395,8 @@ turn runs, gyro for a subagent, spiral for background tasks.
 
 Opens on the newest turns (`turns: 8`), pages older ones in on scroll to top.
 A reconnect re-reads the open session's tail and appends what it does not hold,
-matched on event id, never `seq`. **A socket reading connected is not trusted**
+matched on event id, never `seq`. The chat on screen is read beside the session
+list, and the other held ones after both (`readsFirst`, #2417). **A socket reading connected is not trusted**
 (#1635): one the server dropped while the phone slept stays open here and
 silent, failing no ping, so coming back to the front pings it and reconnects
 where no pong comes in 5s, and the 25s ping reconnects past 15s with neither a

@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 
 /// The server protocol version this build speaks; `serve.rs`'s `PROTOCOL`.
@@ -159,6 +160,8 @@ final class Connection {
             var fields: [String: JSON] = ["v": JSON(serveProtocol), "token": .string(token), "deltas": .bool(false)]
             if let kind = client ?? Self.kind { fields["client"] = .string(kind) }
             if let via { fields["via"] = .string(via) }
+            // The Island's This Mac is loopback, where compressing is pure CPU.
+            if refresh == nil { fields["deflate"] = true }
             let hello = try JSONEncoder().encode(fields)
             try await t.send(.string(String(decoding: hello, as: UTF8.self)))
             let welcome = try await receive(t)
@@ -233,7 +236,7 @@ final class Connection {
     private func receive(_ t: URLSessionWebSocketTask) async throws -> Data {
         switch try await t.receive() {
         case .string(let s): return Data(s.utf8)
-        case .data(let d): return d
+        case .data(let d): return try await inflate(d)
         @unknown default: throw DrayError("Unreadable frame")
         }
     }
@@ -287,6 +290,22 @@ final class Connection {
         }
         return data
     }
+}
+
+/// A binary frame's JSON, raw deflate (`frame_out` in `serve.rs`). Async to run off the main thread, and
+/// capped at what a text frame may hold: a few KB can expand to gigabytes, and the server may not be the reader's.
+func inflate(_ data: Data, cap: Int = 64 << 20) async throws -> Data {
+    var rest = data[...]
+    let filter = try InputFilter(.decompress, using: .zlib) { (n: Int) -> Data? in
+        defer { rest = rest.dropFirst(n) }
+        return rest.isEmpty ? nil : Data(rest.prefix(n))
+    }
+    var out = Data()
+    while let part = try filter.readData(ofLength: 64 << 10), !part.isEmpty {
+        out.append(part)
+        if out.count > cap { throw DrayError("Unreadable frame") }
+    }
+    return out
 }
 
 /// Off the main thread: a session's tail runs to megabytes, and decoding it there held the screen.
