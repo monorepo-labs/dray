@@ -410,7 +410,9 @@ async function send(issue: IssueName, pick: Pick) {
 
     // A body read since, a comment's say, is newer than the one this answer
     // carries, which would take that comment off the screen.
-    const newest = (detailFetchedAt.get(issue.identifier) ?? Infinity) <= sent;
+    // Held with no stamp, it is on its way to being read again.
+    const read = detailFetchedAt.get(issue.identifier);
+    const newest = read === undefined ? !detailCache.has(issue.identifier) : read <= sent;
     settlePicks(key);
     if (newest && pick.forgets === forgets) rememberDetail(issue.identifier, next, issueGeneration());
   } catch (e) {

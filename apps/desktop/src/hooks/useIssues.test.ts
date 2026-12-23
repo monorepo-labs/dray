@@ -276,6 +276,15 @@ test("a status landing after a comment leaves the comment up", async () => {
   expect(hook.now().details["DRA-1"].comments).toEqual(["Looks right"]);
 });
 
+test("an issue changed from the list opens on what its write answered", async () => {
+  await act(async () => void updateIssue(issue(1), { state: DOING }));
+  await (await next("update_issue")).ok(detail(1, DOING, ["Seen"]));
+  const hook = await renderHook(() => useSessionIssues([issue(1)], true), null);
+  open.push(hook);
+  expect(hook.now().details["DRA-1"].comments).toEqual(["Seen"]);
+  expect(calls).toEqual([]);
+});
+
 test("a write that outlives its account leaves the next one's issue up", async () => {
   const hook = await pane();
   await act(async () => void updateIssue(issue(1), { state: DOING }));
