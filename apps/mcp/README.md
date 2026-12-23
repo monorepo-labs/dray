@@ -16,13 +16,51 @@ about a call. Errors are counted by kind alone ([health.rs](src/health.rs)).
 
 | Setting | |
 |---|---|
-| `MCP_ORIGIN` | This service's own address, as the site has it. |
+| `MCP_ORIGIN` | This service's own address, as the site has it. An `https` one is served on 443 and 80, under a certificate of its own for that name. |
 | `DRAY_SITE` | The site, `https://www.drayhq.com`. |
 | `MCP_SERVICE_SECRET` | Shared with the site, so only this may ask for permits. |
-| `DRAY_MCP_LISTEN` | Where to listen, `127.0.0.1:48080` when unset. |
+| `DRAY_MCP_LISTEN` | Speak plain HTTP here instead. `127.0.0.1:48080` when unset and `MCP_ORIGIN` is `http`. |
 
-It speaks plain HTTP. Its certificate, its box and its deploy aren't built
-yet.
+## Certificate
+
+TLS ends in this process, so no host or proxy reads what passes.
+[crates/dray-certs](../../crates/dray-certs/src/lib.rs), which the relay uses
+too, orders the certificate from Let's Encrypt, answers its check on port 80,
+and renews it once a third of its life is left. No account or key is needed
+first; with `ZEROSSL_EAB_KID` and `ZEROSSL_EAB_HMAC_KEY` set it asks ZeroSSL
+before. Without a certificate it hangs up on 443 and keeps trying, 30 seconds
+to 15 minutes apart.
+
+## Deploy
+
+On a plain Ubuntu of its own with 80 and 443 open. **Not the relay's box**: the
+relay promises to read nothing, and this reads. In order, with the yes each
+step needs in the plan's *Going live*:
+
+1. **DNS**: an A record to the box, DNS only.
+2. **Install or upgrade**: from here, on an Ubuntu no newer than the box's,
+
+   ```bash
+   cargo build --release
+   ssh <box> mkdir -p dray-mcp
+   scp target/release/dray-mcp deploy/* <box>:dray-mcp/
+   ssh <box> sudo dray-mcp/install.sh mcp.drayhq.com
+   ```
+
+   It asks nothing, so a key-only login is enough. The first run makes the
+   secret, in `/etc/dray-mcp/mcp.env`, root-only, and never prints it. An
+   upgrade keeps it, and puts the old binary back if the new one won't start.
+   Servers dial back within seconds.
+3. **Check**: `curl https://mcp.drayhq.com/health` says `ok`.
+
+`journalctl -u dray-mcp` has starts, certificates and an hourly count of
+errors by kind, never a call. Core files and swap are off for it, so what
+passes never reaches the disk that way either.
+
+**Taking it off**: `sudo systemctl disable --now dray-mcp`.
+
+Nothing here caps the connections from one address: 8,192 in all, servers'
+lines included, and an idle caller is hung up on after 10 seconds.
 
 ## On one machine
 
@@ -31,3 +69,6 @@ Run the site with `MCP_ORIGIN=http://127.0.0.1:48080` and a
 `DRAY_SITE=http://localhost:3000`, and a debug `dray-serve` with
 `DRAY_ACCOUNT_URL=http://localhost:3000`, linked with `dray login`. `cargo
 test` here needs none of that.
+
+[test/box.sh](test/box.sh) tries the install on a stand-in box: a systemd
+Ubuntu in Docker, with Pebble as the CA and nothing reaching the internet.

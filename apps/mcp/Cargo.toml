@@ -11,6 +11,7 @@ name = "dray-mcp"
 path = "src/main.rs"
 
 [dependencies]
+dray-certs = { path = "../../crates/dray-certs" }
 dray-mcp = { path = "../../crates/dray-mcp" }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
@@ -24,6 +25,7 @@ serde_json = "1"
 sha2 = "0.11"
 form_urlencoded = "1"
 base64 = "0.23"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 
 [dev-dependencies]

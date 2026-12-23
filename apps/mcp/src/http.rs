@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dray_certs::Slot;
 use dray_mcp::wire;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -16,7 +17,10 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Value};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpListener,
+};
 use tokio_tungstenite::{
     tungstenite::{
         handshake::derive_accept_key,
@@ -36,6 +40,8 @@ use crate::{
 
 const BODY_LIMIT: usize = 1 << 20;
 const HEADERS: Duration = Duration::from_secs(10);
+/// How long a caller may take over TLS before it has said a word.
+const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a caller may take over sending its body.
 const BODY: Duration = Duration::from_secs(30);
 /// Bad tokens one address may send in a minute, each a question to the site.
@@ -98,7 +104,9 @@ impl Service {
     }
 }
 
-pub async fn listen(listener: TcpListener, service: Arc<Service>) {
+/// Serves whoever arrives, over TLS where `tls` is given. Until that holds a
+/// certificate, everyone is hung up on.
+pub async fn listen(listener: TcpListener, service: Arc<Service>, tls: Option<Slot>) {
     let room = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
     loop {
         let Ok(turn) = room.clone().acquire_owned().await else { return };
@@ -110,16 +118,28 @@ pub async fn listen(listener: TcpListener, service: Arc<Service>) {
                 continue;
             }
         };
-        let service = service.clone();
+        let _ = stream.set_nodelay(true);
+        let (service, from) = (service.clone(), peer.ip());
+        let tls = tls.as_ref().map(|slot| slot.read().unwrap_or_else(|e| e.into_inner()).clone());
         tokio::spawn(async move {
-            connection(stream, peer.ip(), service).await;
+            match tls {
+                None => connection(stream, from, service).await,
+                Some(None) => service.health.count("no_certificate"),
+                Some(Some(tls)) => {
+                    if let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, tls.accept(stream)).await {
+                        connection(stream, from, service).await;
+                    }
+                }
+            }
             drop(turn);
         });
     }
 }
 
-async fn connection(stream: TcpStream, from: IpAddr, service: Arc<Service>) {
-    let _ = stream.set_nodelay(true);
+async fn connection<S>(stream: S, from: IpAddr, service: Arc<Service>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let handler = hyper::service::service_fn(move |req| {
         let service = service.clone();
         async move { Ok::<_, Infallible>(handle(req, from, service).await) }

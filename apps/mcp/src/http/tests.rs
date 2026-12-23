@@ -5,6 +5,7 @@ use dray_mcp::{
     wire::{Ask, Reply, Tell},
 };
 use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
 use super::*;
@@ -57,7 +58,7 @@ async fn service(site: &str) -> (String, Arc<Service>) {
     let service = Arc::new(Service::new(ORIGIN.into(), Site::new(site.into(), "secret".into())));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap().to_string();
-    tokio::spawn(listen(listener, service.clone()));
+    tokio::spawn(listen(listener, service.clone(), None));
     (at, service)
 }
 
