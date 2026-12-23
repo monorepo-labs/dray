@@ -9,7 +9,7 @@ The marketplace lists plugins people have built for Dray. There are two kinds: [
 
 ## Install one
 
-On its kind's page in Settings, find a plugin under **Marketplace** and press **Install**. Or from the command line:
+For a sandbox, go to Settings → Sandboxes, find it under **Marketplace** and press **Install**. For an issue tracker, go to the Issues page or Settings → Integrations and press **Connect** on its row. Or from the command line:
 
 ```bash
 dray plugin add cubicle
@@ -17,11 +17,11 @@ dray plugin add cubicle
 
 Before anything installs, Dray shows who made the plugin, links its source, and asks. Dray installs the exact commit the listing names, the one that was reviewed, never the repo's latest. It downloads that commit as a file from a GitHub release of dray-plugins and checks its hash before installing. Each plugin shows how many times it has been installed: GitHub's public download count for those files, updated daily.
 
-A plugin installs on one Dray server. With more than one, pick the server beside the Marketplace heading. Once a sandbox plugin is installed, press **Connect** on its row and give it your provider's API key. A tracker's **Connect** opens the Issues page, which asks for what it needs. Trackers install on your own machine's server, the one the Issues page reads.
+A plugin installs on one Dray server. With more than one, pick the server beside the Marketplace heading. Once a sandbox plugin is installed, press **Connect** on its row and give it your provider's API key. A tracker goes straight on to its sign-in. Trackers install on your own machine's server, the one the Issues page reads.
 
 ## Update and remove
 
-When a listing moves to a newer commit, its Marketplace row shows an update button. **Remove** takes it out; disconnect its account first. From the command line, `dray plugin add <name>` again updates it and `dray plugin rm <name>` removes it.
+When a listing moves to a newer commit, its Marketplace row shows an update button. A tracker's is in the menu on its row in Settings → Integrations, with **Remove plugin**. **Remove** takes it out; disconnect its account first. From the command line, `dray plugin add <name>` again updates it and `dray plugin rm <name>` removes it.
 
 ## List yours
 

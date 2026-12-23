@@ -12,39 +12,31 @@ import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCopied } from "@/hooks/useCopied";
 import { useProvidersOn, useSandboxPlugins } from "@/lib/byoBoat";
-import { LIST_PLUGIN_PROMPT, LIST_TRACKER_PROMPT } from "@/lib/copyPrompts";
+import { LIST_PLUGIN_PROMPT } from "@/lib/copyPrompts";
 import { installListing, listingSource, loadPluginMarket, removePlugin, usePluginMarket } from "@/lib/pluginMarket";
 import { IN_APP } from "@/lib/platform";
 import { serverName, useServers } from "@/lib/servers";
-import { useTrackerPlugins } from "@/lib/trackerPlugins";
 import { LOCAL, type ServerId } from "@/lib/transport";
 import type { PluginListing } from "@/types/events";
 
 const RETRY = 5_000;
 
-/// What a row needs of an installed plugin, of either kind.
+/// What a row needs of an installed plugin.
 type Installed = { id: string; listed: string | null };
 
-/// The marketplace on the page for its kind of plugin (#2257), read from
-/// monorepo-labs/dray-plugins: install, update and remove on one server,
-/// the reader's own pick once there are two. Draws nothing until there is a
-/// listing to show.
-export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id: string) => void }) {
+/// The marketplace's sandboxes (#2257), read from monorepo-labs/dray-plugins:
+/// install, update and remove on one server, the reader's own pick once there
+/// are two. Trackers are added in Settings › Integrations.
+export function PluginMarket({ onConnect }: { onConnect: (id: string) => void }) {
   const servers = useServers();
-  // Issues are read off this machine's server alone, so that is where a
-  // tracker goes.
-  const tracker = kind === "issues";
-  const options: ServerId[] = tracker ? [LOCAL] : [LOCAL, ...servers.filter((s) => s.on && !s.cloud && !s.via && s.status === "connected").map((s) => s.id)];
+  const options: ServerId[] = [LOCAL, ...servers.filter((s) => s.on && !s.cloud && !s.via && s.status === "connected").map((s) => s.id)];
   const [server, setServer] = useState<ServerId>(LOCAL);
   const on = options.includes(server) ? server : LOCAL;
   const market = usePluginMarket();
   // This server's own copies and keys: another server's can be a different
   // commit, or connected where this one isn't.
-  const sandboxes = useSandboxPlugins().flatMap((p) => p.copies[on] ?? []);
-  const sandboxesOn = useProvidersOn(on);
-  const trackers = useTrackerPlugins();
-  const plugins: Installed[] = tracker ? trackers : sandboxes;
-  const connected = new Set<string>(tracker ? trackers.filter((t) => t.account).map((t) => t.id) : sandboxesOn);
+  const plugins: Installed[] = useSandboxPlugins().flatMap((p) => p.copies[on] ?? []);
+  const connected = new Set<string>(useProvidersOn(on));
   const [asking, setAsking] = useState<PluginListing | null>(null);
 
   const missing = !market.listings;
@@ -58,9 +50,8 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
     return () => clearInterval(timer);
   }, [missing, on]);
 
-  const listed = (market.listings ?? []).filter((l) => l.kind === kind);
-  // Said on the sandbox page alone: nothing here waits on the marketplace.
-  const failed = !tracker && !market.listings && market.error;
+  const listed = (market.listings ?? []).filter((l) => l.kind === "sandbox");
+  const failed = !market.listings && market.error;
   if (!listed.length && !failed) return null;
 
   return (
@@ -69,7 +60,7 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
       action={
         <div className="flex items-center gap-1">
           {options.length > 1 && <ServerPick value={on} options={options} onPick={setServer} />}
-          <ListYours prompt={tracker ? LIST_TRACKER_PROMPT : LIST_PLUGIN_PROMPT} />
+          <ListYours />
         </div>
       }
     >
@@ -102,12 +93,12 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
 
 /// Copies a prompt for the reader's own AI to make a plugin and list it,
 /// the steps living on the docs page it names.
-function ListYours({ prompt }: { prompt: string }) {
+function ListYours() {
   const [copied, copy] = useCopied();
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="sm" onClick={() => void copy(prompt)}>
+        <Button variant="ghost" size="sm" onClick={() => void copy(LIST_PLUGIN_PROMPT)}>
           List yours
           {copied ? <Check /> : <Copy />}
         </Button>

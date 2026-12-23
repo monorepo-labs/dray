@@ -265,7 +265,7 @@ ask list '{"scope":"all","state":"open","limit":5}'
 
 ## What people see
 
-- **Issues page.** The tracker joins the switch at the top, with its projects, labels and types as filters.
+- **Issues page.** The tracker joins the menu at the top, with its projects, labels and types as filters. **New issue** and a comment box show where the plugin has `create` and `comment`.
 - **Naming one.** An issue is `mytracker:WEB-12` everywhere: `#mytracker:WEB-12` in a prompt, `dray issue view mytracker:WEB-12`, `dray session new --issue mytracker:WEB-12`. A bare `#WEB-12` works where one connected plugin holds a project keyed `WEB`.
 - **From the command line.** `dray issue ls`, `view`, `new`, `comment`, `status` and `close` work on it, for people and their agents.
 - **When it fails.** A slow, broken or signed-out plugin says so in its own list. The other trackers carry on.

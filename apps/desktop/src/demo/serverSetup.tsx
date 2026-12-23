@@ -966,7 +966,6 @@ function Demo() {
             updateChannel="stable"
             onUpdateChannelChange={() => {}}
             cwd={picked.scenario.cwd ?? "/Users/you/code/dray"}
-            onConnectTracker={() => {}}
             onOpenChat={() => {}}
           />
           {picked.scenario.attach && (

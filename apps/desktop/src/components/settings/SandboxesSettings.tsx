@@ -248,7 +248,7 @@ export default function SandboxesSettings({
           />
         </SandboxContext.Provider>
       ))}
-      <PluginMarket kind="sandbox" onConnect={setAdding} />
+      <PluginMarket onConnect={setAdding} />
       {adding && (
         <SandboxContext.Provider value={adding}>
           <ConnectDialog

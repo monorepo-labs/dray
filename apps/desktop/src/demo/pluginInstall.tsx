@@ -13,7 +13,7 @@ const listing = (name: string, title: string, description: string): PluginListin
   name,
   title,
   description,
-  kind: "issues",
+  kind: "sandbox",
   author: "monorepo-labs",
   repo: "monorepo-labs/dray-plugins",
   commit: "0000000000000000000000000000000000000000",
@@ -26,8 +26,8 @@ const listing = (name: string, title: string, description: string): PluginListin
 });
 
 const LISTINGS = [
-  listing("jira", "Jira", "Read and file Jira issues."),
-  listing("trello", "Trello", "Read and file Trello cards."),
+  listing("nimbus", "Nimbus", "Sandboxes on Nimbus."),
+  listing("cubicle", "Cubicle", "Sandboxes on Cubicle."),
 ];
 
 function answer(cmd: string): unknown {
@@ -47,7 +47,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       <div className="flex min-h-screen flex-col gap-8 bg-background p-10 text-foreground">
         <DemoThemeBar />
         <div className="w-[640px]">
-          <PluginMarket kind="issues" onConnect={() => {}} />
+          <PluginMarket onConnect={() => {}} />
         </div>
       </div>
     </TooltipProvider>

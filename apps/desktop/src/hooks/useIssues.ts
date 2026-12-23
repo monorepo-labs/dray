@@ -12,7 +12,8 @@ import {
 } from "@/lib/issue";
 import { ISSUE_PAGE, readIssues, readMore } from "@/lib/issuePages";
 import { readIssueRepo, setIssueRepo } from "@/lib/issueTracker";
-import { isPluginTracker, pluginScopes, trackerName } from "@/lib/trackerPlugins";
+import { setRefused } from "@/lib/refusedTrackers";
+import { isPluginTracker, openOrClosed, pluginScopes, trackerName } from "@/lib/trackerPlugins";
 
 import type {
   Issue,
@@ -334,14 +335,25 @@ export async function createIssue(tracker: IssueTracker, issue: NewIssue): Promi
   return made;
 }
 
-/// Comments on an issue, then has its body read again.
+/// Comments on an issue, then reads it again before answering, so the comment
+/// is on screen when its box clears. A failed re-read is not a failed comment.
 export async function commentIssue(issue: { identifier: string; id: string }, body: string): Promise<void> {
   await invoke("comment_issue", { identifier: issue.identifier, id: issue.id, body });
   for (const [slot, detail] of detailCache) {
     if (detail.id === issue.id) detailFetchedAt.delete(slot);
   }
   detailFetchedAt.delete(issue.identifier);
+  await readIssueDetail(issue).catch(() => {});
   newIssueGeneration();
+}
+
+/// The address of any issue held from `tracker`: the one way to know where a
+/// plugin's site is.
+export function heldIssueUrl(tracker: IssueTracker): string | null {
+  for (const [key, issues] of cache) {
+    if ((JSON.parse(key) as IssueQuery).tracker === tracker && issues[0]?.url) return issues[0].url;
+  }
+  return null;
 }
 
 /// Moves an issue's status or priority.
@@ -444,29 +456,32 @@ async function send(
 export function issueErrorText(error: IssueUnavailable, tracker: IssueTracker = "linear"): string {
   if (isPluginTracker(tracker)) return pluginErrorText(error, trackerName(tracker));
 
-  const linear = tracker === "linear";
+  const cli = ({ github: "gh", gitlab: "glab" } as Record<string, string>)[tracker];
 
   switch (error.kind) {
     case "unauthorized":
-      return linear
-        ? "Linear rejected the saved key. Disconnect it in Settings, then paste a new one."
-        : "GitHub refused that read. Sign in again with `gh auth login`.";
+      return cli
+        ? `${trackerName(tracker)} refused that read. Sign in again with \`${cli} auth login\`.`
+        : `${refusedText(tracker)} Connect it again on the Issues page.`;
     case "offline":
-      return linear ? "Could not reach Linear." : "Could not reach GitHub.";
+      return `Could not reach ${trackerName(tracker)}.`;
     case "not_connected":
-      return linear
-        ? "No issue tracker connected."
-        : "Not signed in to GitHub. Run `gh auth login`.";
+      return cli ? `Not signed in to ${trackerName(tracker)}. Run \`${cli} auth login\`.` : "No issue tracker connected.";
     default:
       return error.detail;
   }
+}
+
+/// A saved sign-in the tracker turned down, where a button beside it mends it.
+export function refusedText(tracker: IssueTracker): string {
+  return `${trackerName(tracker)} no longer accepts the saved ${tracker === "linear" ? "key" : "sign-in"}.`;
 }
 
 /// A plugin's failure. `offline` carries its own sentence, naming the tracker.
 function pluginErrorText(error: IssueUnavailable, name: string): string {
   switch (error.kind) {
     case "unauthorized":
-      return `${name} no longer accepts the saved sign-in. Disconnect it in Settings, then connect it again.`;
+      return `${name} no longer accepts the saved sign-in. Connect it again on the Issues page.`;
     case "not_connected":
       return `${name} isn't connected.`;
     default:
@@ -532,6 +547,8 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
   const [issues, setIssues] = useState<Issue[]>(() => cache.get(key) ?? []);
   const [tail, setTail] = useState<Tail>(() => tails.get(key) ?? END);
   const [loadingMore, setLoadingMore] = useState(false);
+  /// Why the next page didn't come, said where it would have been.
+  const [moreFailed, setMoreFailed] = useState<IssueUnavailable | null>(null);
   /// How far down this list has been read, kept past `forgetIssues`: a status
   /// write reads every list again, and a reader four pages down keeps them.
   const depth = useRef({ key, rows: issues.length });
@@ -609,6 +626,7 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     const rows = depth.current.key === key ? depth.current.rows : 0;
     reads.current += 1;
     setLoadingMore(false);
+    setMoreFailed(null);
 
     const run = () => {
       readIssues(query, Math.max(ISSUE_PAGE, rows))
@@ -616,9 +634,11 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
           if (cancelled) return;
           remember(key, next, reading);
           show(key, next);
+          setRefused(query.tracker, false);
         })
         .catch((e) => {
           if (cancelled) return;
+          if (asUnavailable(e).kind === "unauthorized") setRefused(query.tracker, true);
           // The list is *not* cleared: a failed refresh should leave what the
           // reader was reading, and a failed first read has nothing to clear.
           // The banner is what says the answer is stale.
@@ -655,13 +675,14 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     const [read, reading] = [reads.current, issueGeneration()];
     const current = () => reads.current === read && depth.current.key === key;
     setLoadingMore(true);
+    setMoreFailed(null);
     readMore(query, { issues, ...tail })
       .then((next) => {
         if (!current()) return;
         remember(key, next, reading);
         show(key, next);
       })
-      .catch((e) => current() && setUnavailable(asUnavailable(e)))
+      .catch((e) => current() && setMoreFailed(asUnavailable(e)))
       .finally(() => current() && setLoadingMore(false));
   }, [loading, loadingMore, tail, query, issues, key, show]);
 
@@ -674,6 +695,7 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     more: tail.next !== null,
     missing: tail.missing,
     loadingMore,
+    moreFailed,
     loadMore,
   };
 }
@@ -722,15 +744,15 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
   const settledQuery = useMemo(() => ({ ...query, settled: true }), [query]);
 
   const open = useIssueList(openQuery, active, generation);
-  // **Never GitHub's.** `wantSettled` is sticky for the life of the page, so
-  // without the harness check a reader who had ever opened a Done group went on
-  // paying a second `gh` spawn behind every GitHub query — for a list GitHub
-  // never draws, its finished work being the state switch's other half. One
+  // **Never GitHub's or GitLab's.** `wantSettled` is sticky for the life of the
+  // page, so without the check a reader who had ever opened a Done group went
+  // on paying a second `gh` spawn behind every GitHub query — for a list never
+  // drawn there, its finished work being the state switch's other half. One
   // wasted `gh` per query is not nothing: that budget is per user and every
   // agent in every session spends it too.
   const settled = useIssueList(
     settledQuery,
-    active && wantSettled && tracker !== "github",
+    active && wantSettled && !openOrClosed(tracker),
     generation,
   );
 
@@ -744,7 +766,7 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
   const [filtersRepo, setFiltersRepo] = useState<string | null>(query.teamId);
   // A plugin's labels and statuses can be one project's own.
   const wantedRepo =
-    tracker === "github" ? query.teamId : isPluginTracker(tracker) ? query.projectId : null;
+    openOrClosed(tracker) ? query.teamId : isPluginTracker(tracker) ? query.projectId : null;
   const staleFilters = filters !== null && filtersRepo !== wantedRepo;
 
   useEffect(() => {
@@ -797,6 +819,7 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
     more: open.more,
     missing: open.missing,
     loadingMore: open.loadingMore,
+    moreFailed: open.moreFailed,
     loadMore: open.loadMore,
     settled: {
       issues: settled.issues,

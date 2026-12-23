@@ -1172,6 +1172,9 @@ pub struct IntegrationsView {
     /// Trackers the reader took off Issues. Their account stays above, since
     /// pull requests, tags and the rest of Dray go on using it.
     pub off: Vec<IssueTracker>,
+    /// GitHub and GitLab where the reader put them on Issues. One in neither
+    /// list is signed in and never picked.
+    pub on: Vec<IssueTracker>,
     /// Every tracker plugin installed here, connected or not.
     pub plugins: Vec<plugin::TrackerPlugin>,
 }
@@ -1190,9 +1193,8 @@ pub struct IntegrationsView {
 /// spawns nothing to find out it has not.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_integrations() -> IntegrationsView {
-    let settings = settings::read().await;
+    let mut settings = settings::read().await;
     let connected = read_key().await.is_some();
-
     let github = async {
         match crate::binpath::gh().await {
             Some(_) => github::account().await.ok(),
@@ -1201,6 +1203,9 @@ pub async fn get_integrations() -> IntegrationsView {
     };
     let (github, gitlab) = tokio::join!(github, crate::gitlab::account());
     let gitlab_reading = gitlab.is_err();
+    if settings.issues_on.is_none() {
+        settings = adopt_used(settings, connected, github.is_some()).await;
+    }
 
     IntegrationsView {
         linear: connected.then_some(settings.linear_account).flatten(),
@@ -1212,7 +1217,8 @@ pub async fn get_integrations() -> IntegrationsView {
             org_name: hosts,
         }),
         gitlab_reading,
-        off: OFFABLE.into_iter().filter(|t| settings.issues_off.contains(&t.spelled())).collect(),
+        off: offable_in(&settings.issues_off),
+        on: offable_in(settings.issues_on.as_deref().unwrap_or_default()),
         plugins: plugin::installed().await,
     }
 }
@@ -1221,6 +1227,37 @@ pub async fn get_integrations() -> IntegrationsView {
 /// serves pull requests too. Linear and a plugin are disconnected instead.
 const OFFABLE: [IssueTracker; 2] = [IssueTracker::Github, IssueTracker::Gitlab];
 
+fn offable_in(names: &[String]) -> Vec<IssueTracker> {
+    OFFABLE.into_iter().filter(|t| names.contains(&t.spelled())).collect()
+}
+
+/// Which of GitHub and GitLab were in use before Issues asked: one a session
+/// is linked to, and a signed-in GitHub beside Linear, whose page offered it.
+fn used_before<'a>(beside_linear: bool, linked: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let linked: Vec<IssueTracker> = linked.map(IssueTracker::of).collect();
+    OFFABLE
+        .into_iter()
+        .filter(|t| linked.contains(t) || (beside_linear && *t == IssueTracker::Github))
+        .map(|t| t.spelled())
+        .collect()
+}
+
+/// Puts [`used_before`] on Issues, once: a link made after this is no pick.
+async fn adopt_used(settings: settings::AppSettings, linear: bool, github: bool) -> settings::AppSettings {
+    // Unreadable is not unused, so it is asked again next time.
+    let Ok(index) = crate::store::read_index().await else { return settings };
+    let used = used_before(linear && github, index.iter().flat_map(|s| &s.issues).map(|i| i.identifier.as_str()));
+    // Offline looks like signed out, so it isn't settled by one launch.
+    if linear && !github {
+        return settings::AppSettings { issues_on: Some(used), ..settings };
+    }
+    let kept = settings::update(|next| {
+        next.issues_on.get_or_insert(used);
+    })
+    .await;
+    kept.unwrap_or(settings)
+}
+
 /// Puts a tracker on Issues or takes it off, its sign-in untouched.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn set_issue_tracker(tracker: IssueTracker, on: bool) -> Result<IntegrationsView, String> {
@@ -1228,10 +1265,11 @@ pub async fn set_issue_tracker(tracker: IssueTracker, on: bool) -> Result<Integr
         return Err("Only GitHub and GitLab are turned off here. Disconnect any other tracker.".into());
     }
     settings::update(|next| {
-        next.issues_off.retain(|t| *t != tracker.spelled());
-        if !on {
-            next.issues_off.push(tracker.spelled());
-        }
+        let name = tracker.spelled();
+        let picked = next.issues_on.get_or_insert_default();
+        picked.retain(|t| *t != name);
+        next.issues_off.retain(|t| *t != name);
+        if on { picked } else { &mut next.issues_off }.push(name);
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -1869,5 +1907,15 @@ mod tests {
                 IssuePriority::None
             ]
         );
+    }
+
+    /// Someone already reading GitHub issues must not meet the first screen,
+    /// and a sign-in nobody used for issues must.
+    #[test]
+    fn a_tracker_in_use_before_the_choice_is_on_issues() {
+        assert_eq!(used_before(false, [].into_iter()), Vec::<String>::new());
+        assert_eq!(used_before(true, [].into_iter()), ["github"]);
+        assert_eq!(used_before(false, ["o/r#4", "jira:WEB-1"].into_iter()), ["github"]);
+        assert_eq!(used_before(false, ["g/s/p#4", "DRA-5"].into_iter()), ["gitlab"]);
     }
 }

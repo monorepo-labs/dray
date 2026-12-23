@@ -14,7 +14,6 @@ import {
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import AppIcon from "@/components/AppIcon";
-import TrackerIcon from "@/components/TrackerIcon";
 import rauchgAvatar from "@/assets/avatars/rauchg.jpg";
 import type { PanelSide } from "@/components/RightPanel";
 import ShortcutKeys from "@/components/ShortcutKeys";
@@ -73,7 +72,7 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { useIntegrations } from "@/hooks/useIntegrations";
+import type { Integrations } from "@/hooks/useIntegrations";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { chordFor, useShortcutOverrides } from "@/hooks/useShortcuts";
 import { useTheme } from "@/hooks/useTheme";
@@ -120,8 +119,7 @@ import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptS
 import { startSurveys } from "@/lib/surveys";
 import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
-import { trackerName } from "@/lib/trackerPlugins";
-import { PluginMarket } from "@/components/settings/PluginMarket";
+import TrackerSettings from "@/components/trackers/TrackerSettings";
 import BotFace from "./BotFace";
 import { cn } from "@/lib/utils";
 import type {
@@ -129,7 +127,6 @@ import type {
   ExternalApp,
   Project,
   SessionIndexItem,
-  TrackerAccount,
   UpdateChannel,
   UpdateStatus,
 } from "@/types/events";
@@ -190,7 +187,6 @@ export default function SettingsPage({
   updateChannel,
   onUpdateChannelChange,
   cwd,
-  onConnectTracker,
   onOpenChat,
   onFixBaseApp,
 }: {
@@ -223,7 +219,7 @@ export default function SettingsPage({
   panelSide: PanelSide;
   onPanelSideChange: (next: PanelSide) => void;
   /// Owned by `App`, because the issues page and the composer read it too.
-  integrations: ReturnType<typeof useIntegrations>;
+  integrations: Integrations;
   /// The updater's state, owned by `App` — the sidebar's own `UpdateRow` draws
   /// the same fields, and a second copy of the hook would run its own check.
   updateStatus: UpdateStatus | null;
@@ -240,8 +236,6 @@ export default function SettingsPage({
   /// login terminal opens here, since a CLI resolves its own config against the
   /// directory it is started in.
   cwd: string;
-  /// Leaves Settings for the issues page, on a tracker waiting to be signed in.
-  onConnectTracker: (id: string) => void;
   /// Leaves Settings for a session: Cloud's setup opens the bot it made.
   onOpenChat: (chat: SessionIndexItem) => void;
   /// Fix on a base's failed app: starts the task that mends the base, and opens it.
@@ -314,13 +308,8 @@ export default function SettingsPage({
           <Section>
             <OpenFilesRow />
             <BrowserRow />
-            {/* Draws nothing until something is connected, which is why it
-                carries no heading of its own — a heading left standing over
-                nothing names a group the reader cannot reach. Connecting
-                happens on the issues page. */}
-            <IssueTrackerRows {...integrations} />
           </Section>
-          <PluginMarket kind="issues" onConnect={onConnectTracker} />
+          <TrackerSettings integrations={integrations} />
           </>
         ),
         about: (
@@ -1068,104 +1057,6 @@ function BrowserRow() {
       ) : (
         <Button id={id} variant="outline" size="sm" onClick={() => void downloadChromium()}>
           {status.state === "failed" ? "Retry" : "Download"}
-        </Button>
-      )}
-    </SettingRow>
-  );
-}
-
-/// The connected issue trackers — and **only** those with a sign-in Dray holds.
-///
-/// Connecting happens on the issues page, not here. That page is the surface
-/// with nothing to show without a key, so it is where the field that fixes it
-/// belongs; a second copy in this page would be a second form for one slot,
-/// and a settings row offering to connect something the reader has never seen
-/// is a row they cannot judge. What is left here is what settings are actually
-/// for: seeing what is connected, and taking it back.
-function IssueTrackerRows({
-  integrations,
-  busy,
-  error,
-  disconnect,
-  disconnectPlugin,
-}: ReturnType<typeof useIntegrations>) {
-  const linear = integrations?.linear ?? null;
-  return (
-    <>
-      {linear && (
-        <IssueTrackerRow account={linear} busy={busy} error={error} forgets="the key" onDisconnect={disconnect} />
-      )}
-      {(integrations?.plugins ?? []).map(
-        (p) =>
-          p.account && (
-            <IssueTrackerRow
-              key={p.id}
-              account={p.account}
-              busy={busy}
-              forgets="this sign-in"
-              onDisconnect={() => disconnectPlugin(p.id)}
-            />
-          ),
-      )}
-    </>
-  );
-}
-
-function IssueTrackerRow({
-  account,
-  busy,
-  error,
-  forgets,
-  onDisconnect,
-}: {
-  account: TrackerAccount;
-  busy: boolean;
-  error?: string | null;
-  forgets: string;
-  /// Answers why it failed, where the caller holds no error of its own.
-  onDisconnect: () => Promise<string | null | void>;
-}) {
-  const id = useId();
-  /// The button arms a confirm that replaces it — the same shape the sidebar's
-  /// delete and the PR panel's merge use. Asked for because the key is not
-  /// recoverable from here: taking it back means finding the tracker's own
-  /// settings page and minting a new one, which is a long way to be sent by a
-  /// button pressed on the way to somewhere else.
-  const [confirming, setConfirming] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const wrong = error ?? failed;
-
-  return (
-    <SettingRow
-      id={id}
-      // The tracker's own mark on the tile, and its name as the label.
-      icon={<TrackerIcon tracker={account.tracker} />}
-      label={trackerName(account.tracker)}
-      description={
-        wrong ? (
-          <span className="text-destructive">{wrong}</span>
-        ) : confirming ? (
-          `Dray will forget ${forgets}. Sessions keep the issues they are tagged with.`
-        ) : account.userName ? (
-          `${account.orgName}, as ${account.userName}`
-        ) : (
-          account.orgName
-        )
-      }
-    >
-      {confirming ? (
-        <CancelOrConfirm
-          verb="Disconnect"
-          busy={busy}
-          onCancel={() => setConfirming(false)}
-          onConfirm={async () => {
-            setFailed((await onDisconnect()) ?? null);
-            setConfirming(false);
-          }}
-        />
-      ) : (
-        <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
-          Disconnect
         </Button>
       )}
     </SettingRow>

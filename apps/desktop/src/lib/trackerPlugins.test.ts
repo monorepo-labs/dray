@@ -65,14 +65,14 @@ describe("what a tracker is and does", () => {
 
   it("is connected where it has an account", () => {
     const connected = connectedTrackers({ linear: null, github: null, plugins: [plugin("jira"), plugin("trello", { account: null })] });
-    expect(connected).toEqual({ linear: false, github: false, jira: true, trello: false });
+    expect(connected).toEqual({ linear: false, github: false, gitlab: false, jira: true, trello: false });
     expect(effectiveTracker("linear", connected)).toBe("jira");
     expect(canSwitchTracker(connected)).toBe(false);
     expect(canSwitchTracker({ ...connected, github: true })).toBe(true);
   });
 
   it("reads a server from before plugins", () => {
-    expect(connectedTrackers({ linear: null, github: null } as never)).toEqual({ linear: false, github: false });
+    expect(connectedTrackers({ linear: null, github: null } as never)).toEqual({ linear: false, github: false, gitlab: false });
   });
 });
 

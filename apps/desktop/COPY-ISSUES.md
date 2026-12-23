@@ -23,161 +23,97 @@ it until connected would hide its own entrance.
 
 ---
 
-## Issues page — a tracker with nothing behind it
+## Issues page — nothing connected yet
 
-**The switch is above this pane, exactly where the list's own row puts it**, so
-the page does not rearrange itself between the two states. It is what makes this
-pane reachable at all with the *other* tracker connected, and pressing the
-disconnected half is how somebody finds out there is a second one.
+> Pick your issue tracker
 
-**One tracker is asked for at a time** — the one the switch is on. The other is
-offered under a rule below and only while it is *also* missing: a line pitching
-something the reader already has can only read as the app being confused.
+A row each, GitHub, Linear and GitLab first, then plugins. Under the name, where
+there is something to say:
 
-### Linear
+> Signed in as <maya-k>
+> Plugin by <monorepo-labs>
+> Plugin
 
-**Heading** — with Linear's mark beside it
+The last is one added from a folder or a git address, whose author nothing
+names. The button is **Use** where there is nothing to fill in, `gh` or `glab`
+being signed in already, and **Connect** everywhere else.
 
-> Connect Linear
-
-**Subtext, under the heading**
-
-> Paste a personal API key with read and write access. A read-only key works too — you just cannot change a status or priority.
-
-Two sentences: what it needs, and what the smaller version of that costs. Write
-is named first because the app now does it — the status and priority menus in an
-opened issue's header — and a reader who found that out from a menu that failed
-would rightly read it as the app being broken.
-
-Read-only is still offered, and second, because it is what somebody wary of
-pasting a credential into a desktop app can give. Naming the cost exactly, rather
-than warning them off, is what keeps that a small decision: everything on this
-page works, and two menus do not.
-
-**Key field placeholder**
-
-> lin_api_…
-
-**Submit button** — idle, then while the key is being checked
-
+> Use
 > Connect
-> Connecting…
 
-**Link below the form**
+Three plugins show, then
 
-> Create a key in Linear
+> Show <5> more
 
-**Note under it**, above a rule — the other half of the setup
+And for a tracker nobody has made a plugin for, a prompt for the reader's own AI:
 
-> Dray reads your issues with this key, and writes only the status or priority you pick. To let the agent read and manage issues in chat, add [Linear's MCP server](https://linear.app/docs/mcp) to your CLI.
+> Copy prompt to build a tracker integration
 
-Said here and only here. The key fills Dray's own screens and gives the agent
-nothing; someone who finds that out later finds it out from a model working off
-a one-line title, which is the expensive way. No check behind it — a live health
-check was built and removed, since this is setup advice rather than a fault to
-report.
+**When nothing could be read at all**
 
-Opens `https://linear.app/settings/account/security`. A link rather than
-instructions: the path through Linear's settings is theirs to change, and a
-stale sentence here is worse than none.
+> Couldn't read your issue trackers.
+> Retry
 
-**Refusals, under the field**
+---
 
-> Paste a Linear API key first.
+## Connecting one
 
-> Linear rejected that key. Check it was copied whole and has not been revoked.
+One dialog, from the first screen, Settings and a signed-out tracker alike.
 
-> Could not reach Linear: {detail}
+> Connect <Jira>
 
-The middle one names the two things that actually go wrong — a paste that lost
-its tail, and a key revoked months ago.
+**A marketplace plugin not added yet** says who made it, and nothing more: no
+warning and no "Reviewed by Dray". The mark beside the name opens its code.
 
-**The GitHub half, under a rule below the form** — with GitHub's mark beside
-it, and **only while GitHub is not connected either**
+> by <monorepo-labs>
+> View source
+> Cancel / Add and continue
+> Adding…
 
-> Or sign in to GitHub with `gh auth login` — Dray reads GitHub issues through the `gh` CLI, so there is no key to paste.
+**Its fields**, the plugin's own words. Linear's one field is **API key**.
 
-Second and quieter, because only one of the two asks anything of the reader:
-GitHub's credential is `gh`'s own, so there is no field here and nothing for
-Dray to hold. Said on this surface because this is the one with nothing to show,
-and somebody who already has `gh` signed in is one relaunch from a page full of
-issues without knowing it. `gh auth login` links to GitHub's own manual page for
-the reason the Linear key link does: the flow is theirs to change.
-
-### GitHub
-
-**Heading** — with GitHub's mark beside it
-
-> Sign in to GitHub
-
-**Subtext**
-
-> Dray reads GitHub issues through the `gh` CLI and holds no credential of its own, so there is nothing to paste here.
-
-A screen with no field on it should say what is standing in for one. Without
-this the pane reads as a form that failed to load.
-
-**Then the two commands, in this order**
-
-> Run `gh auth login` in a terminal, then check again.
-
-> No `gh` yet? `brew install gh`
-
-**And the button that sentence names**, idle then while it re-asks
-
-> Check again
+> <Site>
+> <Field> (optional)
+> Get it
+> Cancel / Connect
 > Checking…
 
-Login first because a logged-out `gh` is far commoner than an absent one, so the
-pane opens on the likelier cure. The install line is **not** optional: without it
-the only instruction on screen is a command that does not exist on a machine that
-never had the CLI, which is exactly the reader this pane is for. Homebrew because
-this app is macOS only, spelled as the PR panel's setup pane spells it.
+**Get it** and the field are both off while the page they need is built from
+another field still empty. A refusal is the plugin's own sentence, since it alone
+knows which value is the wrong one. Linear's:
 
-**The Linear half, under a rule**, and only while Linear is not connected either
+> Paste a Linear API key first.
+> Linear rejected that key. Check it was copied whole and has not been revoked.
+> Could not reach Linear: {detail}
 
-> Or connect Linear with a personal API key — the switch above.
+**GitHub and GitLab** have no field, their sign-in being their own CLI's:
 
-It points at the switch rather than repeating the form: the form is one press
-away and it is a credential field, which is not a thing to draw twice on one
-screen.
-
-It says "check again" rather than "refresh" because the control is right
-there and naming it is the difference between an instruction and a promise: an
-earlier draft said refresh, and there was nothing on the pane that did. Two
-process-lifetime caches sit between a successful `gh auth login` and this screen
-— the resolved path to `gh`, and who it answered as — and the button throws both
-away, which is the only way off this pane short of relaunching the app.
-
-**It claims nothing about what it found.** A missing `gh` and a logged-out one
-are one state here, so a button saying which one it had just fixed would be
-guessing; where the answer has not moved the pane simply stays.
-
-**No refusals here.** Dray runs no `gh` command from this pane — the reader
-signs in in their own terminal and comes back.
+> Run `gh auth login` in a terminal. Get gh
+> Run `glab auth login` in a terminal. Get glab
+> Check again
+> Not signed in to <GitHub> yet.
 
 ---
 
 ## Issues page — connected
 
-**Tracker chips**, first in the filter row, **always drawn**
+**The title**, first in the row, is the tracker on the page and the menu to
+another. It lists only what is connected, each with whose account it is:
 
-The two marks and no words: Linear's, GitHub's, whichever is on filled like a
-scope chip. A word would be the widest thing in a row of glyphs, and this is one
-of the few places the app names a tracker at all. Their accessible names:
+> Jira
+> <pennant.atlassian.net>, as <Maya Kowalski>
+> Signed out. Connect it again
+> Add a tracker
 
-> Linear
-> GitHub
+One pick for the whole app, never a merged list: it moves the composer's `#` menu
+too, which draws the same trackers as marks in its header. Merging them would put
+unrelated workspaces under one set of headings with no ordering meaning anything
+across them.
 
-First in the row because it changes what every other control in it means — the
-scopes and the filter menu narrow *within* a tracker. One tracker connected is
-not a choice, so the chips are absent rather than disabled.
+**A tracker whose CLI was signed out since** has a page of its own:
 
-The same two chips head the composer's `#` menu, and flipping either moves both:
-it is one pick for the whole app, never a merged list. Merging them would put
-two unrelated workspaces under one set of headings with no ordering meaning
-anything across them, since a Linear issue carries a priority and a GitHub one
-does not.
+> <GitHub> is signed out.
+> Connect it again
 
 **Scope chips**
 
@@ -211,9 +147,9 @@ picking All repositories lands back on "Involves me": each view's own default.
 
 **Search field placeholder**
 
-> Search issues
+> Search <Jira>
 
-**Filter menu** (behind the sliders icon; hidden entirely when there is nothing
+**Linear's filter menu** (behind the sliders icon; hidden entirely when there is nothing
 left to narrow by — a team or project list with one entry is not offered)
 
 > Team
@@ -221,11 +157,13 @@ left to narrow by — a team or project list with one entry is not offered)
 > Project
 > All projects
 
-**Under GitHub this menu is not drawn at all.** Both of that tracker's controls
-stand on the row itself (below): the repository *is* the list rather than a
-narrowing of one, and the label filter wears its value the same way. GitHub
-Projects are a board an issue is placed on rather than a field it carries, which
-is a different query against a different object.
+**Every other tracker wears its narrowings on the row**: the repository or
+project, then type and label.
+
+> Project
+> All projects
+> Type
+> Any type
 
 **Label control**, on the row beside the repository — a tag glyph and the word
 until one is picked, then that label's own colour as a dot beside its name
@@ -239,8 +177,7 @@ only where the repository has labels. Linear has labels too and is deliberately
 not offered them: its narrowings are team and project, and a third axis would be
 a control added to the tracker that needs it least.
 
-**State switch**, on the left beside the scope chips, GitHub only — the same
-track-and-thumb switch the trackers use, with words rather than glyphs
+**State switch**, on the left beside the scope chips, GitHub and GitLab only
 
 > Open
 > Closed
@@ -328,19 +265,20 @@ workspace that is genuinely clear
 > Nothing assigned to you.
 > Nothing open involves you.
 > Nothing closed involves you.
+> No open issues.
+> No closed issues.
 
 The last two are GitHub's with no repository picked. There is no "choose a
 repository" state any more (#2048): no pick is every repository.
 
 **Failed read, above the list** (what was already read stays on screen)
 
-> Linear rejected the saved key. Disconnect it in Settings, then paste a new one.
+> Linear no longer accepts the saved key.
+> Connect it again
 > Could not reach Linear.
 > No issue tracker connected.
 
-**The same three under GitHub**, where naming a stored key would send the reader
-to fix a credential they never pasted — there is nothing in Settings to
-disconnect, and `gh` is where the fix is
+**The same three under GitHub**, whose sign-in is `gh`'s and never pasted here
 
 > GitHub refused that read. Sign in again with `gh auth login`.
 > Could not reach GitHub.
@@ -351,6 +289,56 @@ for issues with no repository named — reachable from the CLI rather than from
 this page, which draws its own sentence above instead
 
 > Pick a repository
+
+**The foot of a long list.** A page lands in every status heading at once, so it
+is asked for by hand, from a bar that never scrolls away:
+
+> <100> loaded
+> Load 100 more
+> Loading more
+> <312> issues
+> Retry
+
+A failure draws in the bar, in the tracker's own words, and leaves the rows.
+
+**New issue**, at the end of the row
+
+> New issue
+
+---
+
+## New issue
+
+> <Jira>
+> Pick a project / Pick a repository / Pick a team
+> Title
+> Description
+> Type · Priority · Labels
+> Cancel / Create issue
+> Creating…
+
+A field the tracker has none of isn't drawn. A refusal is the tracker's own
+sentence, with a button out to it, since it may want a field Dray doesn't have:
+
+> Open <Jira>
+
+**No answer came back.** The issue may be there all the same:
+
+> <Jira> didn't answer, so this may have been created. Look there before you try again.
+
+---
+
+## Commenting
+
+At the end of an opened issue's conversation. The button shows once there is
+something to post, and a refusal leaves the words where they are.
+
+> Add a comment
+> Comment
+> Posting…
+> <Jira> didn't answer, so this may have been posted. Look there before you try again.
+
+---
 
 **Icon labels** (screen readers and tooltips)
 
@@ -515,7 +503,7 @@ they could not be fetched:
 **Failed read**
 
 > Connect a tracker on the Issues page to see this issue.
-> Linear rejected the saved key. Disconnect it in Settings, then paste a new one on the Issues page.
+> Linear no longer accepts the saved key. Connect it again on the Issues page.
 > Could not reach Linear.
 
 The first names neither tracker, because this row can be either: a session
@@ -570,29 +558,26 @@ header would otherwise sit at "New session" over a list of issues.
 
 ## Settings dialog
 
-Drawn **only when something is connected** — connecting happens on the Issues
-page, and a settings row offering to connect something the reader has never seen
-is a row they cannot judge.
+**What is on the Issues page**, each with whose account it is
 
-**Label**
-
-> Issue tracker
-
-**Subtext** — with Linear's mark beside it
-
-> {Acme}, as {Yogesh}
-
-**Button**
-
+> On the Issues page
+> <Acme>, as <Maya Kowalski>
+> Signed out
 > Disconnect
+> Cancel / Disconnect
 
-**Once pressed**, the row asks before it acts — the key is not recoverable from
-here, so taking it back means a trip to Linear for a new one.
+**What can be added**, the first screen's own rows
 
-> Dray will forget the key. Sessions keep the issues they are tagged with.
+> Add a tracker
 
-> Cancel
-> Disconnect
+**A plugin's menu**
+
+> Update plugin
+> Remove plugin
+> Cancel / Remove
+
+Disconnecting GitHub or GitLab takes it off the page and leaves its CLI signed
+in. Any other tracker's sign-in is forgotten.
 
 ---
 
@@ -670,56 +655,20 @@ identifier is a team key and a number and holds none.
 
 ---
 
-## Settings dialog — the GitHub row
-
-Nothing. There is no row, no key and no Disconnect: the credential is `gh`'s
-own, so Dray has nothing to forget and nothing it could take back. Signing out
-is `gh auth logout` in the reader's own terminal, and the Accounts tab beside
-this already says who `gh` is signed in as.
-
----
-
 ## A tracker plugin
 
 Every name, field, sentence of help and refusal below in `<angle brackets>` is the
 plugin's own. The rest is Dray's.
 
-**The issues page, before anyone has signed in**
-
-> Connect <Jira>
-> <Site address> · Get it
-> <API token> · Fill in <Site address> first
-> <Field> (optional)
-> Connect / Connecting…
-
-A refusal is the plugin's own sentence, since it alone knows which value is the
-wrong one.
-
 **The issues page, connected**
 
-> No open issues.
-> <Jira> no longer accepts the saved sign-in. Disconnect it in Settings, then connect it again.
+> <Jira> no longer accepts the saved sign-in.
 > <Jira> isn't connected.
 > <Jira> took longer than 20 seconds to answer.
 > <Jira> is limiting requests. Try again in <30>s.
 > The <Jira> plugin answered nothing Dray reads: <its last words>
 > The <Jira> plugin answered issues Dray can't read: <what is wrong>. `dray plugin check` says more.
 > The <Jira> plugin didn't start: <why>
-
-**Settings › Integrations**
-
-> <Jira>
-> <Acme>, as <Ada>
-> Disconnect
-> Dray will forget this sign-in. Sessions keep the issues they are tagged with.
-
-**Adding one from the marketplace**
-
-> Install <Jira>
-> By <author> · View source
-> Cancel / Install
-
-No warning and no "Reviewed by Dray": who made it, and a way to its code.
 
 **A phone, where nothing can be connected**
 

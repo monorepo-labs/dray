@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { canSwitchTracker, connectedTrackers, effectiveTracker } from "@/lib/issueTracker";
+import {
+  accountLine,
+  canSwitchTracker,
+  carryGithub,
+  connectedTrackers,
+  effectiveTracker,
+  trackerOnPage,
+  trackersOnIssues,
+} from "@/lib/issueTracker";
 
 const both = { linear: true, github: true };
 
@@ -41,7 +49,7 @@ describe("connectedTrackers", () => {
   /// alternative is the page claiming a connection for one frame and taking it
   /// away again.
   it("reads a missing answer as nothing connected", () => {
-    expect(connectedTrackers(null)).toEqual({ linear: false, github: false });
+    expect(connectedTrackers(null)).toEqual({ linear: false, github: false, gitlab: false });
   });
 
   it("reads each account independently", () => {
@@ -55,11 +63,13 @@ describe("connectedTrackers", () => {
     expect(connectedTrackers({ linear: null, github: account, plugins: [] })).toEqual({
       linear: false,
       github: true,
+      gitlab: false,
     });
     // Signed in, and taken off Issues.
     expect(connectedTrackers({ linear: null, github: account, plugins: [], off: ["github"] })).toEqual({
       linear: false,
       github: false,
+      gitlab: false,
     });
   });
 
@@ -69,13 +79,93 @@ describe("connectedTrackers", () => {
     const read = (account_: typeof account | null) =>
       connectedTrackers({ linear: null, github: null, plugins: [{ ...plugin, account: account_ }] });
 
-    expect(read(account)).toEqual({ linear: false, github: false, jira: true });
+    expect(read(account)).toEqual({ linear: false, github: false, gitlab: false, jira: true });
     expect(read(null).jira).toBe(false);
     expect(effectiveTracker("linear", read(account))).toBe("jira");
   });
 
   /// A server from before plugins answers without the list.
   it("reads an older server's answer", () => {
-    expect(connectedTrackers({ linear: null, github: null } as never)).toEqual({ linear: false, github: false });
+    expect(connectedTrackers({ linear: null, github: null } as never)).toEqual({ linear: false, github: false, gitlab: false });
+  });
+});
+
+const login = (tracker: string, userId = "maya-k") => ({ tracker, userId, userName: "Maya", orgName: "Acme" });
+
+describe("trackersOnIssues", () => {
+  const base = { linear: null, github: null, gitlab: null, plugins: [], off: [], on: [] };
+  const ids = (over: object) => trackersOnIssues({ ...base, ...over }).map((r) => r.id);
+
+  /// `gh` signed in for the rest of Dray is no pick for this page.
+  it("shows the first screen to a new reader with gh and glab signed in", () => {
+    expect(ids({ github: login("github"), gitlab: login("gitlab") })).toEqual([]);
+  });
+
+  it("lists what was put there, and a tracker signed in to for it", () => {
+    expect(ids({ linear: login("linear"), github: login("github"), on: ["github"] })).toEqual(["linear", "github"]);
+  });
+
+  it("keeps one whose CLI was signed out since, with no account", () => {
+    expect(trackersOnIssues({ ...base, on: ["github"] })).toEqual([{ id: "github", account: null }]);
+    expect(trackersOnIssues({ ...base, on: ["gitlab"], gitlabReading: true })[0]).toMatchObject({ account: null, reading: true });
+  });
+
+  it("goes on showing GitHub from a server that keeps no such list", () => {
+    const old = { linear: null, github: login("github"), plugins: [] };
+    expect(trackersOnIssues(old).map((r) => r.id)).toEqual(["github"]);
+    expect(trackersOnIssues({ ...old, off: ["github"] })).toEqual([]);
+  });
+
+  it("puts the page on the pick, or the first there is", () => {
+    const rows = trackersOnIssues({ ...base, linear: login("linear"), github: login("github"), on: ["github"] });
+    expect(trackerOnPage("github", rows)?.id).toBe("github");
+    expect(trackerOnPage("jira", rows)?.id).toBe("linear");
+    expect(trackerOnPage("jira", [])).toBeNull();
+  });
+
+  it("names an account by its login or its workspace", () => {
+    expect([accountLine(login("github")), accountLine(login("linear")), accountLine({ ...login("trello"), orgName: "" })]).toEqual([
+      "maya-k",
+      "Acme, as Maya",
+      "Maya",
+    ]);
+  });
+});
+
+/// Someone reading GitHub issues before the update must not meet the first
+/// screen, and someone who takes GitHub off after it must not get it back.
+describe("carryGithub", () => {
+  const held = new Map<string, string>();
+  beforeEach(() => {
+    held.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => held.get(k) ?? null,
+      setItem: (k: string, v: string) => void held.set(k, v),
+      removeItem: (k: string) => void held.delete(k),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const view = { linear: null, github: login("github"), plugins: [], on: [], off: [] };
+
+  it("carries a stored pick or repository over, once", () => {
+    held.set("ade.issueTracker", '"github"');
+    expect(carryGithub(view)).toBe(true);
+    expect(carryGithub(view)).toBe(false);
+    held.clear();
+    held.set("ade.issueRepo", '"acme/website"');
+    expect(carryGithub(view)).toBe(true);
+  });
+
+  it("leaves a new reader, and one who already answered, alone", () => {
+    expect(carryGithub(view)).toBe(false);
+    held.clear();
+    held.set("ade.issueTracker", '"github"');
+    expect(carryGithub({ ...view, off: ["github"] })).toBe(false);
+  });
+
+  it("waits while gh is signed out", () => {
+    held.set("ade.issueTracker", '"github"');
+    expect(carryGithub({ ...view, github: null })).toBe(false);
+    expect(carryGithub(view)).toBe(true);
   });
 });

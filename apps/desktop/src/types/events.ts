@@ -637,6 +637,12 @@ linearAccount: TrackerAccount | null,
  */
 issuesOff: Array<string>, 
 /**
+ * GitHub and GitLab where the reader put them on Issues. `None` until
+ * [`crate::issues::get_integrations`] has worked out who used them before
+ * there was a choice.
+ */
+issuesOn: Array<string> | null, 
+/**
  * Which speech-to-text model and microphone to use.
  *
  * Here rather than in the webview's local storage, unlike every other
@@ -1570,6 +1576,11 @@ gitlabReading: boolean,
  * pull requests, tags and the rest of Dray go on using it.
  */
 off: Array<IssueTracker>, 
+/**
+ * GitHub and GitLab where the reader put them on Issues. One in neither
+ * list is signed in and never picked.
+ */
+on: Array<IssueTracker>, 
 /**
  * Every tracker plugin installed here, connected or not.
  */

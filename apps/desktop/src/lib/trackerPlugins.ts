@@ -51,6 +51,18 @@ export function hasPriority(tracker: IssueTracker): boolean {
   return tracker === "linear" || !!trackerPlugin(tracker)?.commands.includes("priority");
 }
 
+/// Whether issues there are open or closed and nothing between, so a list of
+/// them is one or the other rather than groups by status.
+export function openOrClosed(tracker: IssueTracker): boolean {
+  return tracker === "github" || tracker === "gitlab";
+}
+
+const can = (tracker: IssueTracker, command: string) =>
+  tracker in BUILT_IN || !!trackerPlugin(tracker)?.commands.includes(command);
+
+export const canCreate = (tracker: IssueTracker): boolean => can(tracker, "create");
+export const canComment = (tracker: IssueTracker): boolean => can(tracker, "comment");
+
 const SCOPE_LABELS: Record<IssueScope, string> = {
   assigned: "Assigned to me",
   created: "Created",

@@ -217,7 +217,6 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
           updateChannel={"stable" as never}
           onUpdateChannelChange={noop}
           cwd=""
-          onConnectTracker={() => {}}
           onOpenChat={() => {}}
         />
       )}

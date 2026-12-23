@@ -2,22 +2,24 @@ import React, { useState } from "react";
 import ReactDOM from "react-dom/client";
 
 import IssuesView from "@/components/IssuesView";
+import TrackerSettings from "@/components/trackers/TrackerSettings";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import DemoThemeBar from "@/demo/ThemeBar";
+import { useIntegrations } from "@/hooks/useIntegrations";
 import { cn } from "@/lib/utils";
-import type { Connected } from "@/lib/issueTracker";
-import type { Issue, IssueFilters } from "@/types/events";
+import type {
+  IntegrationsView,
+  Issue,
+  IssueFilters,
+  IssueQuery,
+  IssueRef,
+  NewIssue,
+  PluginListing,
+  TrackerAccount,
+  TrackerField,
+  TrackerPlugin,
+} from "@/types/events";
 import "../App.css";
-
-/// The repository the GitHub half reads, which the page takes from the reader's
-/// own stored pick rather than from a prop. Seeded here, or that case draws the
-/// "pick a repository" state instead of the one being looked at.
-///
-/// **Only where there is nothing there.** The dev app is served from this same
-/// origin, so this is the reader's own local storage — a demo page must not
-/// write over a pick they made in the app itself.
-if (localStorage.getItem("ade.issueRepo") === null) {
-  localStorage.setItem("ade.issueRepo", JSON.stringify("monorepo-labs/dray"));
-}
 
 const LINEAR_ROWS: Issue[] = [
   {
@@ -28,8 +30,8 @@ const LINEAR_ROWS: Issue[] = [
     url: "https://linear.app/x/issue/DRA-173",
     state: { id: "s1", name: "In Progress", kind: "started", color: "#f2c94c" },
     priority: "medium",
-    assignee: { name: "Yogesh Dhakal", avatar: null },
-    author: { name: "Yogesh Dhakal", avatar: null },
+    assignee: { name: "Maya Kowalski", avatar: null },
+    author: { name: "Maya Kowalski", avatar: null },
     labels: [],
     team: "DRA",
     project: null,
@@ -46,8 +48,8 @@ const LINEAR_ROWS: Issue[] = [
     url: "https://linear.app/x/issue/DRA-80",
     state: { id: "s2", name: "Todo", kind: "unstarted", color: "#8a8f98" },
     priority: "high",
-    assignee: { name: "Yogesh Dhakal", avatar: null },
-    author: { name: "Yogesh Dhakal", avatar: null },
+    assignee: { name: "Maya Kowalski", avatar: null },
+    author: { name: "Maya Kowalski", avatar: null },
     labels: [],
     team: "DRA",
     project: "Integrations",
@@ -68,7 +70,7 @@ const GITHUB_ROWS: Issue[] = [
     state: { id: "OPEN", name: "Open", kind: "unstarted", color: "#1a7f37" },
     priority: "none",
     assignee: null,
-    author: { name: "yogesh", avatar: null },
+    author: { name: "maya-k", avatar: null },
     labels: [{ name: "feature", color: "#a2eeef" }],
     team: "monorepo-labs/dray",
     project: null,
@@ -86,7 +88,7 @@ const GITHUB_ROWS: Issue[] = [
     state: { id: "OPEN", name: "Open", kind: "unstarted", color: "#1a7f37" },
     priority: "none",
     assignee: null,
-    author: { name: "yogesh", avatar: null },
+    author: { name: "maya-k", avatar: null },
     labels: [{ name: "bug", color: "#d73a4a" }],
     team: "monorepo-labs/dray",
     project: null,
@@ -98,8 +100,11 @@ const GITHUB_ROWS: Issue[] = [
 ];
 
 const FILTERS: IssueFilters = {
-  teams: [{ id: "team-1", name: "Dray" }],
-  projects: [{ id: "proj-1", name: "Integrations" }],
+  teams: [{ id: "acme/website", name: "acme/website" }],
+  projects: [
+    { id: "WEB", name: "Website" },
+    { id: "APP", name: "Mobile app" },
+  ],
   labels: [
     { name: "bug", color: "#d73a4a" },
     { name: "feature", color: "#a2eeef" },
@@ -107,139 +112,218 @@ const FILTERS: IssueFilters = {
   issueTypes: [
     { name: "Task", color: "#9a6700" },
     { name: "Bug", color: "#d1242f" },
-    { name: "Feature", color: "#0969da" },
   ],
   teamStates: {},
 };
 
-/// `invoke` rejects outside Tauri, so every read this page makes and both of the
-/// links on the connect pane have to be answered here. Stubbed *outside* the
-/// component, so nothing in `src/` carries a demo seam.
-(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-  invoke: async (called: string, given: Record<string, unknown>) => {
-    // A core command arrives wrapped: the app sends it to its server.
-    const wrapped = called === "server_invoke";
-    const cmd = wrapped ? (given.cmd as string) : called;
-    const args = wrapped ? (given.args as Record<string, unknown>) : given;
-    if (cmd === "plugin:opener|open_url") {
-      // eslint-disable-next-line no-console
-      console.log("demo: would open", args.url);
-      return null;
-    }
-    if (cmd === "list_issues") {
-      const query = args.query as { tracker: string; settled: boolean; issueType?: string };
-      if (query.settled) return [];
-      if (query.tracker !== "github") return LINEAR_ROWS;
-      return GITHUB_ROWS.filter((row) => !query.issueType || row.issueType?.name === query.issueType);
-    }
-    if (cmd === "list_issue_filters") return FILTERS;
-    if (cmd === "github_repo") return "monorepo-labs/dray";
-    // The GitHub pane's own button. `false` is the answer worth seeing: it is
-    // what a reader who has not actually installed or signed in gets, and the
-    // pane staying put is the whole of what it says.
-    if (cmd === "recheck_gh") return false;
-    if (cmd === "get_integrations") return { linear: null, github: null };
-    throw new Error(`demo: nothing stubbed for ${cmd}`);
-  },
-};
+/// 312 of a plugin's, so its list has a second page and an end.
+const MANY: Issue[] = Array.from({ length: 312 }, (_, i) => ({
+  ...LINEAR_ROWS[i % 2],
+  tracker: "jira",
+  id: `jira-${i}`,
+  identifier: `jira:WEB-${1312 - i}`,
+  url: `https://acme.example/browse/WEB-${1312 - i}`,
+  priority: (["high", "medium", "low"] as const)[i % 3],
+  team: "WEB",
+  project: null,
+  pullRequests: [],
+}));
 
-/// What the issues page draws for each of the four ways the two trackers can be
-/// connected — and what it says about the tracker that is *not*.
-///
-/// It exists to answer that, which cannot be seen on a machine with a Linear key
-/// and a signed-in `gh`, which is every machine this is developed on. The PR
-/// panel's own empty states are a separate page for the same reason.
-///
-/// Worth knowing while looking at it: a **missing** `gh` and a **logged-out**
-/// one are one state, `NotConnected`, so both draw whatever GitHub-absent draws.
-const CASES: { id: string; title: string; note: string; connected: Connected }[] = [
-  {
-    id: "neither",
-    title: "Neither",
-    note: "Both panes reachable from the switch. Linear's key form; GitHub's two commands.",
-    connected: { linear: false, github: false },
-  },
-  {
-    id: "linear",
-    title: "Linear only",
-    note: "No gh, or gh logged out. The switch stays — press GitHub for its connect pane.",
-    connected: { linear: true, github: false },
-  },
-  {
-    id: "github",
-    title: "GitHub only",
-    note: "No Linear key. The same in reverse, and Linear's pane is one press away.",
-    connected: { linear: false, github: true },
-  },
-  {
-    id: "both",
-    title: "Both",
-    note: "Two real lists. The switch reads the same here as it does in the three above.",
-    connected: { linear: true, github: true },
-  },
+const account = (tracker: string, userId: string, orgName = ""): TrackerAccount => ({
+  tracker,
+  userId,
+  userName: "Maya Kowalski",
+  orgName,
+});
+
+const field = (id: string, label: string, url: string | null = null, secret = false): TrackerField => ({
+  id,
+  label,
+  secret,
+  optional: false,
+  placeholder: null,
+  help: null,
+  url,
+});
+
+const plugin = (id: string, name: string, fields: TrackerField[], on: TrackerAccount | null): TrackerPlugin => ({
+  id,
+  name,
+  icon: null,
+  listed: null,
+  account: on,
+  fields,
+  scopes: ["assigned", "all"],
+  commands: ["create", "comment", "priority"],
+});
+
+const jira = (on: TrackerAccount | null) =>
+  plugin("jira", "Jira", [field("site", "Site"), field("token", "API token", "https://acme.example/tokens", true)], on);
+const trello = (on: TrackerAccount | null) =>
+  plugin("trello", "Trello", [field("apiKey", "API key", "https://acme.example/key"), field("token", "Token", "https://acme.example/allow?key={apiKey}", true)], on);
+
+const LISTINGS: PluginListing[] = ["jira", "trello", "asana", "clickup", "shortcut"].map((name, i) => ({
+  name,
+  title: name[0].toUpperCase() + name.slice(1),
+  description: "",
+  kind: "issues",
+  author: "monorepo-labs",
+  repo: "monorepo-labs/dray-plugins",
+  commit: "0".repeat(40),
+  path: name,
+  version: "1.0.0",
+  icon: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="hsl(${i * 70} 70% 60%)"/></svg>`)}`,
+  archive: "",
+  sha256: "",
+  installs: [1240, 640, 318, 1, 0][i],
+}));
+
+const LINEAR = account("linear", "u1", "Acme");
+const GITHUB = account("github", "maya-k");
+const GITLAB = account("gitlab", "maya.k");
+const JIRA = account("jira", "u2", "acme.example");
+
+const view = (over: Partial<IntegrationsView>): IntegrationsView => ({
+  linear: null,
+  github: null,
+  gitlab: null,
+  gitlabReading: false,
+  off: [],
+  on: [],
+  plugins: [],
+  ...over,
+});
+
+type Case = { id: string; title: string; note: string; start: IntegrationsView; fails?: boolean };
+
+const CASES: Case[] = [
+  { id: "nothing", title: "Nothing connected", note: "GitHub and GitLab are signed in here, so they say Use.", start: view({ github: GITHUB, gitlab: GITLAB }) },
+  { id: "signed-out", title: "Nothing signed in", note: "Connect asks for each one's own sign-in.", start: view({ gitlabReading: true }) },
+  { id: "linear", title: "Linear alone", note: "A reader from before the update.", start: view({ linear: LINEAR }) },
+  { id: "jira", title: "Jira, 312 issues", note: "Loads 100 at a time.", start: view({ linear: LINEAR, github: GITHUB, on: ["github"], plugins: [jira(JIRA), trello(null)] }) },
+  { id: "gone", title: "GitHub signed out since", note: "Still in the dropdown, to be mended.", start: view({ on: ["github"], linear: LINEAR }) },
+  { id: "refused", title: "Writes and pages fail", note: "Filing one and reading further are both refused.", start: view({ plugins: [jira(JIRA)] }), fails: true },
 ];
 
+let at = CASES[0];
+let now = at.start;
+let made = 0;
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+const connected = (id: string, on: TrackerAccount | null) => {
+  now = { ...now, plugins: now.plugins.map((p) => (p.id === id ? { ...p, account: on } : p)) };
+  return now;
+};
+
+async function answer(cmd: string, args: Record<string, unknown>): Promise<unknown> {
+  switch (cmd) {
+    case "plugin:opener|open_url":
+      console.log("demo: would open", args.url);
+      return null;
+    case "get_integrations":
+    case "recheck_gh":
+      return cmd === "recheck_gh" ? false : now;
+    case "plugin_listings":
+      return LISTINGS;
+    case "plugin_add": {
+      await wait(600);
+      const id = (args.source as string).split("@")[0];
+      now = { ...now, plugins: [...now.plugins, id === "trello" ? trello(null) : { ...jira(null), id, name: LISTINGS.find((l) => l.name === id)!.title }] };
+      return null;
+    }
+    case "set_issue_tracker":
+      now = { ...now, on: args.on ? [...now.on, args.tracker as string] : now.on.filter((t) => t !== args.tracker) };
+      return now;
+    case "connect_linear":
+    case "connect_tracker": {
+      await wait(600);
+      const fields = (args.fields as Record<string, string>) ?? { token: args.key };
+      if (fields.token === "bad") throw "That token was refused. Make a new one and paste it whole.";
+      if (cmd === "connect_linear") return (now = { ...now, linear: LINEAR });
+      return connected(args.id as string, account(args.id as string, "u2", "acme.example"));
+    }
+    case "disconnect_linear":
+      return (now = { ...now, linear: null });
+    case "disconnect_tracker":
+      return connected(args.id as string, null);
+    case "list_issue_filters":
+      return args.tracker === "linear" ? { ...FILTERS, labels: [], issueTypes: [] } : FILTERS;
+    case "list_issues_page": {
+      const { tracker, settled } = args.query as IssueQuery;
+      const rows = settled ? [] : tracker === "linear" ? LINEAR_ROWS : tracker === "github" ? GITHUB_ROWS : MANY;
+      const from = Number(args.after ?? 0);
+      if (from) await wait(600);
+      if (from && at.fails) throw { kind: "other", detail: "Jira: Too many requests. Try again in 30 seconds." };
+      return { issues: rows.slice(from, from + 100), next: from + 100 < rows.length ? String(from + 100) : null, missing: [] };
+    }
+    case "create_issue": {
+      await wait(800);
+      if (at.fails) throw { kind: "offline", detail: "" };
+      const { title } = args.issue as NewIssue;
+      const row = { ...MANY[0], tracker: args.tracker as string, id: `made-${++made}`, identifier: `jira:WEB-${1312 + made}`, title };
+      MANY.unshift(row);
+      return row;
+    }
+    default:
+      throw new Error(`demo: nothing stubbed for ${cmd}`);
+  }
+}
+
+/// `invoke` rejects outside Tauri, so every read and write is answered here.
+/// Stubbed *outside* the component, so nothing in `src/` carries a demo seam.
+(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+  invoke: (cmd: string, args: Record<string, unknown>) =>
+    cmd === "server_invoke" ? answer(args.cmd as string, args.args as Record<string, unknown>) : answer(cmd, args),
+  transformCallback: () => 0,
+};
+
+/// The Issues page and Settings' trackers side by side, over one fake server:
+/// what each way of being connected draws, and what every step answers.
 function Demo() {
   const [picked, setPicked] = useState(CASES[0]);
-  const [error, setError] = useState<string | null>(null);
-  const [connecting, setConnecting] = useState(false);
-
   return (
     <TooltipProvider>
-      {/* `bg-background` because this page brings no `AppShell`: the real
-          window is translucent and its backdrop is what fills it, so without a
-          fill here the surfaces composite against the browser's own white. */}
-      <div className="flex h-screen bg-background">
-        <div className="flex w-80 shrink-0 flex-col gap-2 overflow-y-auto border-r border-border p-6">
-          <h1 className="mb-2 text-lg font-medium">Issues page — what is connected</h1>
-
-          {CASES.map((demo) => (
+      <div className="flex h-screen bg-background text-foreground">
+        <div className="flex w-72 shrink-0 flex-col gap-2 overflow-y-auto border-r border-border p-4">
+          <DemoThemeBar />
+          {CASES.map((c) => (
             <button
-              key={demo.id}
+              key={c.id}
               type="button"
-              onClick={() => setPicked(demo)}
+              onClick={() => {
+                at = c;
+                now = c.start;
+                setPicked(c);
+              }}
               className={cn(
-                "cursor-pointer rounded-lg border px-3 py-2 text-left transition-colors",
-                picked.id === demo.id
-                  ? "border-border bg-sidebar-accent"
-                  : "border-border/60 hover:bg-sidebar-accent/50",
+                "cursor-pointer rounded-lg px-3 py-2 text-left transition-colors",
+                picked.id === c.id ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/50",
               )}
             >
-              <span className="block text-ui font-medium">{demo.title}</span>
-              <span className="block text-xs text-muted-foreground">{demo.note}</span>
+              <span className="block text-ui font-medium">{c.title}</span>
+              <span className="block text-xs text-muted-foreground">{c.note}</span>
             </button>
           ))}
+          <p className="px-3 pt-2 text-xs text-muted-foreground">The token "bad" is refused.</p>
         </div>
-
-        {/* Keyed, so switching case remounts rather than leaving the previous
-            tracker's rows under the new one's controls for a frame. */}
-        <div key={picked.id} className="flex min-w-0 flex-1 flex-col">
-          <IssuesView
-            active
-            connected={picked.connected}
-            connecting={connecting}
-            connectError={error}
-            // Refusing is the half worth seeing: it is the only thing that
-            // draws the red line under the form.
-            onConnect={async () => {
-              setConnecting(true);
-              await new Promise((done) => setTimeout(done, 600));
-              setConnecting(false);
-              setError("Linear rejected that key.");
-              return false;
-            }}
-            onConnectPlugin={async () => "That key was refused."}
-            onRecheckGithub={async () => {
-              setConnecting(true);
-              await new Promise((done) => setTimeout(done, 600));
-              setConnecting(false);
-            }}
-            picked={null}
-            onPick={() => {}}
-          />
-        </div>
+        <Pages key={picked.id} />
       </div>
     </TooltipProvider>
+  );
+}
+
+function Pages() {
+  const integrations = useIntegrations(true);
+  const [issue, setIssue] = useState<IssueRef | null>(null);
+  return (
+    <>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <IssuesView active integrations={integrations} onAddTracker={() => {}} picked={issue} onPick={setIssue} />
+      </div>
+      <div className="flex w-[460px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-border p-4">
+        <TrackerSettings integrations={integrations} />
+      </div>
+    </>
   );
 }
 

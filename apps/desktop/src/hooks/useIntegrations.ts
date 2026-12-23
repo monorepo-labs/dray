@@ -1,39 +1,55 @@
 import { invoke, listen } from "@/lib/transport";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { forgetIssues } from "@/hooks/useIssues";
-import { connectedTrackers } from "@/lib/issueTracker";
-import { setTrackerPlugins, trackersMoved } from "@/lib/trackerPlugins";
+import { carryGithub, connectedTrackers, trackersOnIssues } from "@/lib/issueTracker";
+import { setRefused } from "@/lib/refusedTrackers";
+import { openOrClosed, setTrackerPlugins, trackerName, trackersMoved } from "@/lib/trackerPlugins";
 import type { IntegrationsView, IssueTracker } from "@/types/events";
 
 const GITLAB_AGAIN = 5_000;
 
-/// The connected issue tracker, and the two writes that change it.
+/// The connected issue trackers, and the writes that change them.
 ///
-/// Lives in `App` rather than in the dialog that used to own it: three surfaces
-/// read it now — the settings row, the issues page's own connect form, and the
-/// composer's placeholder — and a second copy per surface is a second answer to
-/// "are we connected" free to disagree with the first.
-export function useIntegrations(enabled: boolean) {
+/// Lives in `App`: Settings, the issues page and the composer all read it, and
+/// a second copy per surface is a second answer to "are we connected" free to
+/// disagree with the first. `onOff` hears of a tracker taken off.
+export function useIntegrations(enabled: boolean, onOff?: (tracker: IssueTracker) => void) {
   const [integrations, hold] = useState<IntegrationsView | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /// Why nothing could be read at all, until something is.
+  const [failed, setFailed] = useState<string | null>(null);
 
   // The plugins go in the module store first, so whatever the state draws can
   // already ask one its name.
   const setIntegrations = useCallback((next: IntegrationsView) => {
     setTrackerPlugins(next.plugins ?? []);
     hold(next);
+    setFailed(null);
   }, []);
+
+  /// Moved by every write that lands, so a read asked before one can't put
+  /// back what it changed.
+  const writes = useRef(0);
+
+  const read = useCallback(async () => {
+    const at = writes.current;
+    try {
+      let next = await invoke<IntegrationsView>("get_integrations");
+      // Before it is drawn, or a reader of GitHub issues met the first screen.
+      if (carryGithub(next)) {
+        next = await invoke<IntegrationsView>("set_issue_tracker", { tracker: "github", on: true }).catch(() => next);
+      }
+      if (writes.current === at) setIntegrations(next);
+    } catch (e) {
+      console.error("[integrations]", e);
+      setFailed(String(e));
+    }
+  }, [setIntegrations]);
 
   useEffect(() => {
     if (!enabled) return;
 
-    let live = true;
-    const read = () =>
-      invoke<IntegrationsView>("get_integrations")
-        .then((next) => live && setIntegrations(next))
-        .catch((e) => console.error("[integrations]", e));
     void read();
     // `dray plugin add` and `dray issue connect` land behind the app.
     const again = () => {
@@ -45,47 +61,19 @@ export function useIntegrations(enabled: boolean) {
     off.catch(() => {});
 
     return () => {
-      live = false;
       stopMoved();
       void off.then((stop) => stop()).catch(() => {});
     };
-  }, [enabled, setIntegrations]);
+  }, [enabled, read]);
 
   // glab's sign-ins take up to ten seconds to read where a host is out of
   // reach, and the server answers without them rather than hold the others.
   const gitlabReading = !!integrations?.gitlabReading;
   useEffect(() => {
     if (!enabled || !gitlabReading) return;
-    const timer = setTimeout(() => {
-      invoke<IntegrationsView>("get_integrations").then(setIntegrations, () => {});
-    }, GITLAB_AGAIN);
+    const timer = setTimeout(() => void read(), GITLAB_AGAIN);
     return () => clearTimeout(timer);
-  }, [enabled, gitlabReading, integrations, setIntegrations]);
-
-  /// Saves a key, or reports why it was refused.
-  ///
-  /// The error is *returned into state* rather than thrown: the row draws it
-  /// under the field, where a pasted key that was truncated or revoked is one
-  /// sentence away from being fixed. Answers whether it worked, so the caller
-  /// can clear the field only on success.
-  const connect = useCallback(async (key: string): Promise<boolean> => {
-    setBusy(true);
-    setError(null);
-    try {
-      setIntegrations(await invoke<IntegrationsView>("connect_linear", { key }));
-      // Every cached answer was taken with no key, including the
-      // `not_connected` failure the page's empty state was drawn from — so
-      // without this, connecting leaves the reader looking at the form they
-      // just filled in.
-      forgetIssues();
-      return true;
-    } catch (e) {
-      setError(String(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  }, [enabled, gitlabReading, integrations, read]);
 
   /// Asks again whether `gh` is there and signed in, after the reader has gone
   /// and done something about it.
@@ -103,27 +91,41 @@ export function useIntegrations(enabled: boolean) {
   /// The same control serves both halves, deliberately: a missing `gh` and a
   /// logged-out one are one state on this surface (`NotConnected`), so a button
   /// that claimed to know which one it had just fixed would be guessing.
-  const recheckGithub = useCallback(async () => {
-    setBusy(true);
-    try {
-      await invoke<boolean>("recheck_gh").catch(() => false);
-      setIntegrations(await invoke<IntegrationsView>("get_integrations"));
-      forgetIssues();
-    } catch (e) {
-      console.error("[integrations]", e);
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  ///
+  /// Signed in, it goes on Issues, which is what was asked for.
+  const recheck = useCallback(
+    async (tracker: "github" | "gitlab"): Promise<string | null> => {
+      setBusy(true);
+      try {
+        await invoke<boolean>("recheck_gh").catch(() => false);
+        let next = await invoke<IntegrationsView>("get_integrations");
+        for (let tries = 0; tracker === "gitlab" && next.gitlabReading && tries < 4; tries++) {
+          await new Promise((again) => setTimeout(again, 3_000));
+          next = await invoke<IntegrationsView>("get_integrations");
+        }
+        const signedIn = !!next[tracker];
+        writes.current++;
+        setIntegrations(signedIn ? await invoke<IntegrationsView>("set_issue_tracker", { tracker, on: true }) : next);
+        forgetIssues();
+        return signedIn ? null : `Not signed in to ${trackerName(tracker)} yet.`;
+      } catch (e) {
+        return String(e);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [setIntegrations],
+  );
 
-  /// Signs a tracker plugin in with what its fields ask for, or lets go of
-  /// one. Each answers why it failed, or `null`, rather than setting `error`,
-  /// which is Linear's row and pane.
+  /// Connects a tracker, or lets go of one. Each answers why it failed, or
+  /// `null`, for whichever row or dialog asked.
   const change = useCallback(
     async (command: string, args: Record<string, unknown>): Promise<string | null> => {
       setBusy(true);
       try {
-        setIntegrations(await invoke<IntegrationsView>(command, args));
+        const next = await invoke<IntegrationsView>(command, args);
+        writes.current++;
+        setIntegrations(next);
         forgetIssues();
         return null;
       } catch (e) {
@@ -134,8 +136,16 @@ export function useIntegrations(enabled: boolean) {
     },
     [setIntegrations],
   );
-  const connectPlugin = useCallback(
-    (id: string, fields: Record<string, string>) => change("connect_tracker", { id, fields }),
+  /// Signs in to Linear or a plugin with what its fields ask for, checked by
+  /// the tracker before any of it is kept.
+  const connect = useCallback(
+    async (id: IssueTracker, fields: Record<string, string>) => {
+      const refused = await (id === "linear"
+        ? change("connect_linear", { key: fields.key ?? "" })
+        : change("connect_tracker", { id, fields }));
+      if (refused === null) setRefused(id, false);
+      return refused;
+    },
     [change],
   );
   /// Puts GitHub or GitLab on Issues or takes it off, signed in either way.
@@ -143,37 +153,35 @@ export function useIntegrations(enabled: boolean) {
     (tracker: IssueTracker, on: boolean) => change("set_issue_tracker", { tracker, on }),
     [change],
   );
-  const disconnectPlugin = useCallback((id: string) => change("disconnect_tracker", { id }), [change]);
-
-  const disconnect = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      setIntegrations(await invoke<IntegrationsView>("disconnect_linear"));
-      // The other direction, and the same reason: a list read with the old key
-      // must not outlive it.
-      forgetIssues();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  /// Takes a tracker off Issues. GitHub and GitLab keep their sign-in, which
+  /// the rest of Dray uses; the others' is forgotten.
+  const disconnect = useCallback(
+    async (id: IssueTracker) => {
+      const refused = await (id === "linear"
+        ? change("disconnect_linear", {})
+        : openOrClosed(id)
+          ? setTracker(id, false)
+          : change("disconnect_tracker", { id }));
+      if (refused === null) onOff?.(id);
+      return refused;
+    },
+    [change, setTracker, onOff],
+  );
 
   return {
     integrations,
-    /// Which trackers have something behind them. Read by the chips, by the
-    /// page's empty state and by `App`'s own "is anything connected" — one
-    /// answer, since a second reading of `integrations` per surface is a second
-    /// answer free to disagree with the first.
+    failed,
+    read,
+    /// What the composer's `#` menu can read.
     connected: connectedTrackers(integrations),
+    /// What the Issues page lists.
+    onIssues: trackersOnIssues(integrations),
     busy,
-    error,
     connect,
     disconnect,
-    connectPlugin,
-    disconnectPlugin,
     setTracker,
-    recheckGithub,
+    recheck,
   };
 }
+
+export type Integrations = ReturnType<typeof useIntegrations>;

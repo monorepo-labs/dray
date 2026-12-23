@@ -105,6 +105,9 @@ async fn pick(named: Option<&str>) -> Result<IssueTracker, String> {
     let view = super::get_integrations().await;
     let mut held: Vec<IssueTracker> = view.linear.iter().chain(&view.github).chain(&view.gitlab).map(|a| a.tracker).filter(|t| !view.off.contains(t)).collect();
     held.extend(view.plugins.iter().filter_map(|p| p.account.as_ref()).map(|a| a.tracker));
+    // A sign-in nobody put on Issues is asked only where nothing else is there.
+    let picked: Vec<_> = held.iter().copied().filter(|t| view.on.contains(t) || !super::OFFABLE.contains(t)).collect();
+    let held = if picked.is_empty() { held } else { picked };
     match held.as_slice() {
         [] => Err("No issue tracker is connected. `dray issue trackers` says what can be.".into()),
         [one] => Ok(*one),
