@@ -38,3 +38,14 @@ export function cutChunks(cut: Cut, keys: string[], newest: number): Chunk[] {
   });
   return chunks;
 }
+
+/// The row a running turn's window is held in place by, or -1: the first one
+/// still laid out that was on screen, `sat` being where each row last sat and
+/// `top` the window's top among them. One above it can have changed height, so
+/// it is no guide unless a regrouping took every row that was on screen.
+export function heldRow(keys: string[], parked: number, sat: ReadonlyMap<string, number>, top: number): number {
+  const from = (least: number) => keys.findIndex((key, i) => i >= parked && (sat.get(key) ?? NaN) >= least);
+  // `top` is rounded, a row's place is not.
+  const shown = from(top - 1);
+  return shown >= 0 ? shown : from(-Infinity);
+}
