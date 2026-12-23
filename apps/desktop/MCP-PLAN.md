@@ -252,8 +252,8 @@ Each of these waits for a yes.
   merging this changes nothing; the migration is run with it set. A server
   learns the address with its ticket, so it needs no setting of its own.
 - **A box and a DNS record** for `mcp.drayhq.com`, with its own certificate.
-- **Text**, all written and held ([MCP-HELD.md](MCP-HELD.md)): the privacy
-  page, the assistants page and the page about a missing server.
+- **Text**: the privacy page, the *MCP Servers* page and the page about a missing
+  server.
 
 ### Order
 
@@ -272,15 +272,95 @@ the site is told the address. Prices read 2026-12-23.
 | | What | Costs | Undone by |
 |---|---|---|---|
 | 1 | **What the box needs. Built**: the service gets its own certificate from Let's Encrypt, and [install.sh](../mcp/deploy/install.sh) sets it up on a plain Ubuntu. Tried on a stand-in box with a test CA ([box.sh](../mcp/test/box.sh)). | Nothing | Reverting it |
-| 2 | **Merge #888.** The site and docs deploy with it switched off. The site moves to Better Auth 1.7.31. | Nothing | Reverting the merge |
-| 3 | **The tables**, on `Postgres-dev`, then production: [2026-12-23-mcp.sql](../web/migrations/2026-12-23-mcp.sql). Nine new, none altered: `oauthClient`, `oauthResource`, `oauthClientResource`, `oauthRefreshToken`, `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, `deviceCode`, `connection_server`. **Dev has them, 2026-12-23**, after [2026-12-23-jwks.sql](../web/migrations/2026-12-23-jwks.sql), which production doesn't need. Better Auth refuses every sign-in while a table it lists is missing, and it lists these only with `MCP_ORIGIN` set, so they go in before step 8 and step 2 needs none. | Nothing; a few rows for each assistant | The `drop table` in that file, after step 8 is undone. Every assistant is signed out, nothing else is lost |
+| 2 | **Merge #888. Done.** The site and docs deploy with it switched off. The site moves to Better Auth 1.7.31. | Nothing | Reverting the merge |
+| 3 | **The tables**, on `Postgres-dev`, then production: [2026-12-23-mcp.sql](../web/migrations/2026-12-23-mcp.sql). **In both.** Nine new, none altered: `oauthClient`, `oauthResource`, `oauthClientResource`, `oauthRefreshToken`, `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, `deviceCode`, `connection_server`. **Dev has them, 2026-12-23**, after [2026-12-23-jwks.sql](../web/migrations/2026-12-23-jwks.sql), which production doesn't need. Better Auth refuses every sign-in while a table it lists is missing, and it lists these only with `MCP_ORIGIN` set, so they go in before step 8 and step 2 needs none. | Nothing; a few rows for each assistant | The `drop table` in that file, after step 8 is undone. Every assistant is signed out, nothing else is lost |
 | 4 | **The box. Up**: a VPS of its own in Virginia, 2 vCPU, 4 GB, with a real certificate, tested against dev alone. Loaded from outside it held 20,000 servers' lines and levelled off near 2,300 calls a second ([README](../mcp/README.md)); it stops at 40,000 lines. | From $4.54 a month | Cancelling it. Nothing on it needs keeping |
 | 5 | **The DNS record. In**: `mcp.drayhq.com`, an A record to the box, in Cloudflare, DNS only. Proxied, Cloudflare could read what passes. TTL 300. | Nothing | Deleting it, gone within 5 minutes |
-| 6 | **The service, and its secret**: install.sh, which makes `MCP_SERVICE_SECRET` on the box, in a root-only file. The same value goes in Vercel's Production settings. | Nothing | `systemctl disable --now dray-mcp`, and a new secret in both places. Without it the service is given no permits |
-| 7 | **The privacy text and the two docs pages**, from [MCP-HELD.md](MCP-HELD.md), as a small PR. Live before step 8, since the connect pages don't say that the service can read what passes. | Nothing | Reverting it, only after step 8 is undone |
-| 8 | **The site, switched on**: `MCP_ORIGIN=https://mcp.drayhq.com` in Vercel's Production settings beside the secret, and a redeploy, which must build again: the pages read it then. The Servers page's Access lists appear with it. From here anyone can sign an assistant in, but no released server answers one. | Nothing | Unsetting `MCP_ORIGIN` and redeploying. Every call is refused within a minute. **This is the off switch for all of it** |
+| 6 | **The service, and its secret. Installed from merged `main`, stopped and disabled, its production secret still to go in**: install.sh, which makes `MCP_SERVICE_SECRET` on the box, in a root-only file. The same value goes in Vercel's Production settings. | Nothing | `systemctl disable --now dray-mcp`, and a new secret in both places. Without it the service is given no permits |
+| 7 | **The privacy text and the two docs pages**, as a small PR. Live before step 8, since the connect pages don't say that the service can read what passes. | Nothing | Reverting it, only after step 8 is undone |
+| 8 | **The site, switched on**: `MCP_ORIGIN=https://mcp.drayhq.com` in Vercel's Production settings beside the secret, and a redeploy, which must build again: the pages read it then. The Servers page's Access lists appear with it. From here anyone can sign an assistant in, but no released server answers one. | Nothing | Unsetting `MCP_ORIGIN` and redeploying. Every call is refused within a minute. **This is the off switch for all of it**; [the quick way](#undoing-it-in-one-step) is a rollback |
 | 9 | **Real Claude, ChatGPT and Grok**, against a dev build's server. | Their own plans | Signing them out |
 | 10 | **The releases**: a small PR flips `REMOTE_MCP` in both places and adds the changelog entry. Beta first, then stable; the CLI, which carries `dray-serve`, then the app. | Nothing | A release with it off. An installed one can't be called back, so step 8's switch is the quick way |
+
+### Switching it on, and what to check
+
+**Before**: step 7's pages are live. Any production deploy after `MCP_ORIGIN` is
+set switches the site on, so it goes in last.
+
+1. The secret into `/etc/dray-mcp/mcp.env` and Vercel's Production settings, the
+   same value. The file holds dev's until then.
+2. On the box, `sudo systemctl enable --now dray-mcp`. Until the site is on it
+   can let nobody in.
+3. `MCP_ORIGIN=https://mcp.drayhq.com` in Vercel's Production settings, then
+   redeploy without the build cache. Note the deployment it replaces: that is
+   the undo.
+
+**The site**, first, since a missing table stops every sign-in there:
+
+- In a private window, sign in at drayhq.com with GitHub, then with Google. Sign
+  in to the Dray app. A browser signed in from before is still signed in. *Any of
+  these failing: undo at once.*
+- Your org's Servers page has **Access** on each server, with you ticked. Your
+  account page has **Assistants**, saying *No assistants connected*.
+- `/connect/code` asks for a code. From a shell:
+
+```bash
+S=https://www.drayhq.com M=https://mcp.drayhq.com
+code() { curl -s -m 20 -o /dev/null -w "%{http_code}  want $1\n" "${@:2}"; }
+code "200, the site signs assistants in" $S/.well-known/oauth-authorization-server/api/auth
+code "200, its public keys"              $S/api/auth/jwks
+code "200, the docs"                     $S/docs/reference/assistants
+curl -s $S/api/mcp/device --data-urlencode "client_name=Switch check" | grep -o '"user_code":"[^"]*"'   # a code
+```
+
+**The service**:
+
+```bash
+code "200, up, on its own certificate" $M/health
+code "401, no token"                   -X POST $M/mcp -d '{}'
+code "401, a token nobody has"         -X POST $M/mcp -H 'authorization: Bearer dma_x' -d '{}'
+curl -s $M/mcp | grep "$S/api/mcp/device"                                             # the real site
+curl -s $M/.well-known/oauth-protected-resource/mcp | grep -o "$S/api/auth"           # the same
+ssh <box> sudo journalctl -u dray-mcp -n 20 --no-pager
+```
+
+The third is the one that matters: **503 there means the two secrets differ, or
+the site is still off**. The service can't tell anyone apart until it says 401.
+
+**One dev build's server**, since no released one answers:
+
+1. Start `pnpm tauri dev` from `main` after the switch, or restart it: one already
+   running may not look again for an hour. Sign in from the top of Settings, or
+   link it under Settings → Servers → ⋯ → Move to. Its log says `line to the MCP
+   service up`, and Settings → Servers has **Assistants on** your address. It is a
+   server of its own, with the same name as the released app's on that Mac: rename
+   it on the site's Servers page, and unlink it there when done.
+2. In Claude Code on Haiku, say "Run `curl -s https://mcp.drayhq.com/mcp` and
+   follow what it prints to connect yourself." The page shows the code it shows.
+   Pick **Only selected servers** and that one.
+3. In a new session of it: list machines (that server is online, and no other is
+   there), list projects, start a session that says hello, wait for it. It shows
+   in the dev app's sidebar.
+4. Untick your name under that server's **Access** on the site: within a minute
+   it can't list anything. Tick it again.
+5. Sign it out under **Assistants**: its next call after 10 seconds is refused.
+6. Then Claude, ChatGPT and Grok themselves, which is step 9.
+
+### Undoing it in one step
+
+**Vercel → the project → Instant Rollback, to the deployment the switch
+replaced.** That one was built with `MCP_ORIGIN` unset and keeps its own settings,
+so the site is as it was within seconds: sign-in needs no new table, `/connect`
+and `/api/mcp` are 404, and the service lets nobody in within a minute. The tables,
+the box and the docs can stay.
+
+Check: `code "404" $S/api/auth/jwks` and a sign-in in a private window.
+
+After a rollback Vercel stops putting new pushes live. So before the next deploy,
+unset `MCP_ORIGIN`, redeploy, and promote that one, which turns it back on.
+
+If only the service is at fault, `sudo systemctl disable --now dray-mcp` on the
+box stops every assistant and leaves the site alone.
 
 **Versions, site → service → servers → app.** Each is safe beside an older one
 of the next:
@@ -458,7 +538,7 @@ wall against an assistant that means harm.
 ## Before it goes out
 
 - Everything under [Going live](#going-live), in that order.
-- **The switch and the held text** are in [MCP-HELD.md](MCP-HELD.md).
+- **The switch** is in [MCP-HELD.md](MCP-HELD.md).
 
 ## Sources
 
