@@ -1122,12 +1122,16 @@ pub async fn install_gh() -> Result<bool, String> {
         return Ok(true);
     }
     let ran = crate::tool_install::install_gh().await;
+    let missed = ran.is_ok();
     // Found wins over the exit code: winget answers non-zero for a package it
     // already has, apt for an unrelated repo that failed to refresh.
-    if recheck_gh().await {
-        return Ok(true);
-    }
-    ran.map(|()| false)
+    let result = if recheck_gh().await {
+        Ok(true)
+    } else {
+        ran.and(Err(crate::tool_install::not_found("GitHub CLI")))
+    };
+    crate::install_error::remember(crate::analytics::OnboardingStep::GithubInstall, None, result)
+        .or_else(|said| if missed { Ok(false) } else { Err(said) })
 }
 
 /// The same install in a terminal the reader can watch and type a password

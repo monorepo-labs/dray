@@ -11,8 +11,10 @@
 //! finish without a prompt (measured), and each knows how it was installed —
 //! pi picks npm, pnpm or bun itself — which no table here could.
 
+use crate::analytics::OnboardingStep;
 use crate::binpath;
 use crate::harness::{agent_path, Harness};
+use crate::install_error::{remember, ErrorKind, InstallError, InstallStep};
 use serde::Serialize;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -70,20 +72,118 @@ fn without_curl(script: &str, curl: bool, wget: bool) -> String {
     }
 }
 
+/// What runs a vendor's install script. The script is fetched apart from
+/// running it, so a failure says which; the fetch gets one more try, in TLS
+/// 1.2, which an older Windows leaves off. No page is parsed by Internet
+/// Explorer, which 5.1 otherwise wants and which can be missing or ask first. A web page in the script's place,
+/// as a blocked region answers with, is never run. Whatever went wrong is then
+/// listed in `DRAY_INSTALL_REPORT`, one tab-separated line an error, by the
+/// names and codes PowerShell gives it, which are the same in every language.
+/// Property reads alone, no method calls: Windows refuses those where it runs
+/// scripts in constrained language, one of the failures to report.
 #[cfg(windows)]
-fn installer(script: &str) -> Command {
-    let mut command = Command::new("powershell");
+const RUN_SCRIPT: &str = r#"
+try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}
+try{[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false}catch{}
+$ProgressPreference='SilentlyContinue'
+$PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing']=$true
+$drayBase=$Error.Count
+$drayStep='fetch'
+try{
+  $drayScript=$env:DRAY_INSTALL_SCRIPT
+  if(-not $drayScript){
+    try{$drayScript=Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 $env:DRAY_INSTALL_URL}
+    catch{Start-Sleep 2;$drayScript=Invoke-RestMethod -UseBasicParsing -TimeoutSec 60 $env:DRAY_INSTALL_URL}
+    if($drayScript -isnot [string] -or $drayScript -match '^\s*<'){$drayStep='page';throw 'The server answered with a web page, not an installer'}
+  }
+  $drayStep='run'
+  $drayBase=$Error.Count
+  Invoke-Expression $drayScript
+}catch{$drayCaught=$_;throw}finally{
+  @("$drayStep`t$($ExecutionContext.SessionState.LanguageMode)")+@(@($drayCaught)+@($Error|Select-Object -First ($Error.Count-$drayBase))|Where-Object{$_}|Select-Object -First 20|ForEach-Object{
+    $e=$_.Exception
+    "$($_.FullyQualifiedErrorId)`t$($e.Status)`t$($e.InnerException.Status)`t$($e.HResult)`t$($e.InnerException.HResult)`t$($e.InnerException.InnerException.HResult)`t$($e.Message -replace '\s+',' ')"
+  })|Set-Content -Encoding UTF8 -LiteralPath $env:DRAY_INSTALL_REPORT
+}
+"#;
+
+/// The vendor's install, reporting into `report` ([`RUN_SCRIPT`]).
+#[cfg(windows)]
+fn installer(script: &str, report: &std::path::Path) -> Command {
+    let mut command = crate::platform::powershell();
+    match script.strip_prefix("irm ").and_then(|s| s.strip_suffix(" | iex")) {
+        Some(url) => command.env("DRAY_INSTALL_URL", url).env_remove("DRAY_INSTALL_SCRIPT"),
+        None => command.env("DRAY_INSTALL_SCRIPT", script),
+    };
     command
         // Interactive, on a pipe closed at once: a script that checks for a
         // terminal finds none and takes its defaults, and one that asks
         // anyway, as pi's does about PATH, reads an empty answer, its
         // default. NUL reads as a console to .NET, and -NonInteractive turns
         // that unguarded question into a failure after pi is installed.
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .stdin(Stdio::piped())
-        .creation_flags(crate::platform::CREATE_NO_WINDOW);
-    crate::platform::own_module_path(&mut command);
+        .args(["-Command", RUN_SCRIPT])
+        .env("DRAY_INSTALL_REPORT", report)
+        .stdin(Stdio::piped());
     command
+}
+
+/// What [`RUN_SCRIPT`] reported: where it stopped, what kind of error it was,
+/// and PowerShell's whole message, where its printed one is wrapped mid-word.
+#[cfg(any(windows, test))]
+struct Report {
+    step: InstallStep,
+    kind: ErrorKind,
+    message: Option<String>,
+}
+
+#[cfg(any(windows, test))]
+fn read_report(text: &str) -> Report {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    let mut head = lines.next().unwrap_or_default().split('\t');
+    let stage = head.next().unwrap_or_default();
+    let constrained = head.next().is_some_and(|mode| mode.trim() == "ConstrainedLanguage");
+    let step = if stage == "run" { InstallStep::RunScript } else { InstallStep::FetchScript };
+    let errors: Vec<Vec<&str>> = lines.map(|line| line.splitn(7, '\t').collect()).collect();
+    let message = errors.first().and_then(|e| e.get(6)).map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+    let kind = match stage {
+        "page" => ErrorKind::Refused,
+        // Newest first: what stopped the script, then what led to it.
+        _ => errors.iter().map(|e| reported_kind(e, constrained)).find(|k| *k != ErrorKind::Unknown).unwrap_or_else(|| {
+            let missing = errors.first().is_some_and(|e| e[0].starts_with("CommandNotFoundException"));
+            if missing { ErrorKind::MissingCommand } else { ErrorKind::Unknown }
+        }),
+    };
+    Report { step, kind, message }
+}
+
+/// The kind of one reported error: its id, its .NET statuses, then its codes.
+#[cfg(any(windows, test))]
+fn reported_kind(error: &[&str], constrained: bool) -> ErrorKind {
+    let field = |n: usize| error.get(n).copied().unwrap_or_default();
+    let id = field(0);
+    if id.contains("ScriptContainedMaliciousContent") {
+        return ErrorKind::Antivirus;
+    }
+    if constrained && id.contains("ConstrainedLanguage") || id.contains("UnauthorizedAccess") && id.contains("Security") {
+        return ErrorKind::BlockedByPolicy;
+    }
+    for status in [field(1), field(2)] {
+        let kind = match status {
+            "NameResolutionFailure" | "ConnectFailure" | "ProxyNameResolutionFailure" => ErrorKind::Offline,
+            "SecureChannelFailure" | "TrustFailure" => ErrorKind::Tls,
+            "ProtocolError" => ErrorKind::Refused,
+            "Timeout" => ErrorKind::TimedOut,
+            "ConnectionClosed" | "ReceiveFailure" | "SendFailure" | "KeepAliveFailure" | "RequestCanceled" => ErrorKind::ConnectionLost,
+            _ => continue,
+        };
+        return kind;
+    }
+    [3, 4, 5]
+        .into_iter()
+        .filter_map(|n| field(n).trim().parse::<i32>().ok())
+        .map(ErrorKind::from_exit)
+        .find(|kind| *kind != ErrorKind::Unknown)
+        .unwrap_or(ErrorKind::Unknown)
 }
 
 /// A failed installer's reason: its newest line that says something. Colour
@@ -91,10 +191,11 @@ fn installer(script: &str) -> Command {
 /// PowerShell's error furniture (`At line:1`, `+ ~~~`, `+ CategoryInfo`),
 /// which follows the one line naming what went wrong. A progress bar redraws
 /// its line on a bare `\r`, so only what it last drew counts: fx erases its own.
+/// npm signs off with where its log is, which names nothing either.
 fn reason(text: &str) -> Option<String> {
     text.lines()
         .map(|line| crate::title::readable(line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default()))
-        .filter(|line| !line.is_empty() && !line.starts_with('+') && !line.starts_with("At line:"))
+        .filter(|line| !line.is_empty() && !line.starts_with('+') && !line.starts_with("At line:") && !line.contains("A complete log of this run"))
         .next_back()
 }
 
@@ -200,7 +301,7 @@ async fn leave_old_version(harness: Harness) {
 /// moved no bytes for [`INSTALL_STALL`], or at [`INSTALL_CAP`], and then
 /// killed whole: a vendor script hands the download and setup to children of
 /// its own, which killing the shell alone left running.
-async fn run_watched(command: Command, label: &str) -> Result<std::process::Output, String> {
+async fn run_watched(command: Command, label: &str) -> Result<std::process::Output, InstallError> {
     run_watched_with(command, label, INSTALL_STALL, INSTALL_CAP, WATCH_EVERY).await
 }
 
@@ -210,13 +311,16 @@ async fn run_watched_with(
     stall: Duration,
     cap: Duration,
     every: Duration,
-) -> Result<std::process::Output, String> {
+) -> Result<std::process::Output, InstallError> {
+    let io = |err: std::io::Error| {
+        InstallError::saying(InstallStep::RunScript, ErrorKind::from_io(&err), format!("could not install {label}: {err}"))
+    };
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|err| format!("could not install {label}: {err}"))?;
+        .map_err(io)?;
     // Closed at once, as `output()` does: see `installer` on Windows.
     drop(child.stdin.take());
     let pid = child.id();
@@ -228,7 +332,7 @@ async fn run_watched_with(
     let mut tick = tokio::time::interval(every);
     let status = loop {
         tokio::select! {
-            status = child.wait() => break status.map_err(|err| format!("could not install {label}: {err}"))?,
+            status = child.wait() => break status.map_err(io)?,
             _ = tick.tick() => {
                 let bytes = match pid {
                     Some(pid) => tokio::task::spawn_blocking(move || crate::platform::tree_io_bytes(pid)).await.ok().flatten(),
@@ -244,11 +348,12 @@ async fn run_watched_with(
                     }
                     let _ = child.kill().await;
                     let minutes = |d: Duration| d.as_secs().div_ceil(60);
-                    return Err(if stalled {
-                        format!("{label} install stalled: nothing downloaded for {} minutes", minutes(stall))
+                    let (kind, said) = if stalled {
+                        (ErrorKind::Stalled, format!("{label} install stalled: nothing downloaded for {} minutes", minutes(stall)))
                     } else {
-                        format!("{label} install took too long ({} minutes)", minutes(started.elapsed()))
-                    });
+                        (ErrorKind::TimedOut, format!("{label} install took too long ({} minutes)", minutes(started.elapsed())))
+                    };
+                    return Err(InstallError::saying(InstallStep::RunScript, kind, said));
                 }
             }
         }
@@ -305,13 +410,18 @@ pub async fn update_agent_in_terminal(harness: Harness) -> Result<(), String> {
 }
 
 /// Runs the vendor's installer for an agent that is not on this machine, then
-/// drops the cached miss so it reads as installed at once. `Err` carries the
-/// installer's last line, which names the step that failed.
+/// drops the cached miss so it reads as installed at once. `Err` says why not,
+/// in the installer's own last line where Dray can't tell.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn install_agent(harness: Harness) -> Result<(), String> {
+    remember(OnboardingStep::AgentInstall, Some(harness), install(harness).await)
+}
+
+async fn install(harness: Harness) -> Result<(), InstallError> {
     let script = harness.install_command();
     if script.is_empty() {
-        return Err(no_installer(harness));
+        let kind = if harness.runs_here() { ErrorKind::NoInstaller } else { ErrorKind::Unsupported };
+        return Err(InstallError::saying(InstallStep::Prepare, kind, no_installer(harness)));
     }
     // Asked after the wait, so a second Install of the same agent, from a
     // reloaded onboarding say, finds the first one's work rather than racing
@@ -320,33 +430,72 @@ pub async fn install_agent(harness: Harness) -> Result<(), String> {
     if !binpath::agent_installed(harness).await {
         #[cfg(target_os = "linux")]
         if needs_curl(harness) {
-            use crate::tool_install::{CANCELLED, NO_INSTALLER, NO_PRIVILEGE};
-            crate::tool_install::install_curl().await.map_err(|err| match err.as_str() {
-                // Sentinels pass through, so onboarding can hand the install
-                // to a terminal or report why.
-                CANCELLED | NO_INSTALLER | NO_PRIVILEGE => err,
-                _ => format!("{} needs curl, and installing it failed: {err}", harness.label()),
-            })?;
+            crate::tool_install::install_curl().await.map_err(|err| err.needed_by(harness, "curl", InstallStep::Curl))?;
         }
         // pi's install.ps1 installs Node.js only when it can ask.
         #[cfg(windows)]
         if harness == Harness::Pi {
-            crate::tool_install::ensure_node().await.map_err(|err| match err.as_str() {
-                crate::tool_install::CANCELLED => err,
-                _ => format!("pi needs Node.js, and installing it failed: {err}"),
-            })?;
+            crate::tool_install::ensure_node().await.map_err(|err| err.needed_by(harness, "Node.js", InstallStep::Node))?;
         }
-        let output = run_watched(installer(script), harness.label()).await?;
-        if !output.status.success() {
-            let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            return Err(reason(&text).unwrap_or_else(|| format!("{} install failed", harness.label())));
+        let mut ran = run_installer(script, harness.label()).await;
+        // A download cut off gets one more try. The fetch has had its own.
+        if ran.as_ref().is_err_and(|err| err.step == InstallStep::RunScript && err.kind == ErrorKind::ConnectionLost) {
+            ran = run_installer(script, harness.label()).await;
         }
+        ran?;
     }
     if recheck_agent(harness).await {
         Ok(())
     } else {
-        Err(format!("{} installed, but Dray can't find it", harness.label()))
+        Err(crate::tool_install::not_found(harness.label()))
     }
+}
+
+#[cfg(windows)]
+async fn run_installer(script: &str, label: &str) -> Result<(), InstallError> {
+    let report = std::env::temp_dir().join(format!("dray-install-{}.txt", uuid::Uuid::new_v4()));
+    let ran = run_watched(installer(script, &report), label).await;
+    let reported = tokio::fs::read_to_string(&report).await.ok().map(|text| read_report(&text));
+    let _ = tokio::fs::remove_file(&report).await;
+    let output = ran?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let printed = printed(&output);
+    let Some(Report { step, kind, message }) = reported else {
+        // Stopped before it could say anything: by antivirus, or a policy.
+        return Err(failed(InstallStep::RunScript, &printed, label));
+    };
+    let kind = if kind == ErrorKind::Unknown { ErrorKind::from_npm(&printed) } else { kind };
+    if kind != ErrorKind::Unknown {
+        return Err(InstallError::known(step, kind, label));
+    }
+    let said = message.or_else(|| reason(&printed)).unwrap_or_else(|| format!("{label} install failed"));
+    Err(InstallError::saying(step, ErrorKind::from_words(&format!("{said}\n{printed}")), said))
+}
+
+/// `curl … | sh`, whose fetch and run come back as one.
+#[cfg(not(windows))]
+async fn run_installer(script: &str, label: &str) -> Result<(), InstallError> {
+    let output = run_watched(installer(script), label).await?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(failed(InstallStep::RunScript, &printed(&output), label))
+}
+
+fn printed(output: &std::process::Output) -> String {
+    format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
+/// A failure known by what the installer printed alone.
+fn failed(step: InstallStep, printed: &str, label: &str) -> InstallError {
+    let npm = ErrorKind::from_npm(printed);
+    if npm != ErrorKind::Unknown {
+        return InstallError::known(step, npm, label);
+    }
+    let said = reason(printed).unwrap_or_else(|| format!("{label} install failed"));
+    InstallError::saying(step, ErrorKind::from_words(printed), said)
 }
 
 /// The installer in Terminal, for when the in-app run failed. On Windows a
@@ -565,7 +714,8 @@ mod tests {
             println!("{name}: not offered here ({error})");
             return;
         }
-        result.unwrap();
+        let named = crate::install_error::latest(OnboardingStep::AgentInstall, Some(harness));
+        result.unwrap_or_else(|err| panic!("{err}\nreported as {named:?}"));
         let bin = binpath::agent_binary(harness).await;
         assert!(bin.is_absolute(), "{name} not found after install");
         let out = binpath::command(&bin).arg("--version").env("PATH", agent_path(&bin)).output().await.unwrap();
@@ -602,7 +752,7 @@ mod tests {
         let err = run_watched_with(sh(&script), "Test", Duration::from_secs(2), Duration::from_secs(60), Duration::from_millis(250))
             .await
             .unwrap_err();
-        assert!(err.contains("install stalled"), "{err}");
+        assert!(err.to_string().contains("install stalled"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(10));
         let sleeper: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
         let _ = std::fs::remove_file(&marker);
@@ -645,7 +795,7 @@ mod tests {
         let err = run_watched_with(sh("sleep 30"), "Test", Duration::from_secs(600), Duration::from_secs(1), Duration::from_millis(200))
             .await
             .unwrap_err();
-        assert!(err.contains("took too long"), "{err}");
+        assert!(err.to_string().contains("took too long"), "{err}");
     }
 
     #[cfg(windows)]
@@ -669,7 +819,7 @@ mod tests {
         let err = run_watched_with(ps(&script), "Test", Duration::from_secs(6), Duration::from_secs(120), Duration::from_millis(500))
             .await
             .unwrap_err();
-        assert!(err.contains("install stalled"), "{err}");
+        assert!(err.to_string().contains("install stalled"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(40), "{:?}", started.elapsed());
         let child: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
         let _ = std::fs::remove_file(&marker);
@@ -710,6 +860,41 @@ mod tests {
         // fx 0.0.18, its folder read-only: the reason on stdout, its bar on stderr.
         let fx = "error: failed to replace binary (permission denied?)\n\nfx 0.0.18 -> 0.0.21\r\x1b[K18%\r\x1b[K100%\r\x1b[K";
         assert_eq!(reason(fx).as_deref(), Some("error: failed to replace binary (permission denied?)"));
+    }
+
+    /// Ids, statuses and codes as Windows PowerShell 5.1 gave them on a runner.
+    #[test]
+    fn a_reported_failure_reads_as_its_step_and_kind() {
+        const WEB: &str = "WebCmdletWebResponseException,Microsoft.PowerShell.Commands.InvokeRestMethodCommand";
+        const WRITTEN: &str = "Microsoft.PowerShell.Commands.WriteErrorException\t\t\t-2146233087\t\t\tFailed to get latest version: x";
+        let read = |text: &str| {
+            let report = read_report(&format!("\u{feff}{text}\r\n"));
+            (report.step, report.kind)
+        };
+        let run = |kind| (InstallStep::RunScript, kind);
+        assert_eq!(
+            read(&format!("fetch\tFullLanguage\r\n{WEB}\tNameResolutionFailure\t\t-2146233079\t\t\tThe remote name could not be resolved")),
+            (InstallStep::FetchScript, ErrorKind::Offline)
+        );
+        assert_eq!(read("page\tFullLanguage\r\nThe server answered\t\t\t-2146233087\t\t\tThe server answered"), (InstallStep::FetchScript, ErrorKind::Refused));
+        // Claude Code's script catches the cause and writes an error of its own.
+        assert_eq!(read(&format!("run\tFullLanguage\r\n{WRITTEN}\r\n{WEB}\tNameResolutionFailure\t\t-2146233079\t\t\tx")), run(ErrorKind::Offline));
+        assert_eq!(read(&format!("run\tFullLanguage\r\n{WEB}\tTrustFailure\t\t-2146233079\t-2146233087\t\tx")), run(ErrorKind::Tls));
+        assert_eq!(read(&format!("run\tFullLanguage\r\n{WEB}\tConnectionClosed\t\t-2146233079\t\t\tx")), run(ErrorKind::ConnectionLost));
+        // Grok's calls .NET itself, one exception further in.
+        assert_eq!(read("run\tFullLanguage\r\nWebException\t\tNameResolutionFailure\t-2146233087\t-2146233079\t\tx"), run(ErrorKind::Offline));
+        assert_eq!(read("run\tFullLanguage\r\nIOException\t\t\t-2146233087\t-2147024784\t\tx"), run(ErrorKind::DiskFull));
+        assert_eq!(
+            read("run\tFullLanguage\r\nNewItemUnauthorizedAccessError,Microsoft.PowerShell.Commands.NewItemCommand\t\t\t-2147024891\t\t\tx"),
+            run(ErrorKind::AccessDenied)
+        );
+        assert_eq!(
+            read("run\tConstrainedLanguage\r\nMethodInvocationNotSupportedInConstrainedLanguage\t\t\t-2146233087\t\t\tx"),
+            run(ErrorKind::BlockedByPolicy)
+        );
+        assert_eq!(read("run\tFullLanguage\r\nCommandNotFoundException\t\t\t-2146233087\t\t\tx"), run(ErrorKind::MissingCommand));
+        assert_eq!(read("run\tFullLanguage"), run(ErrorKind::Unknown));
+        assert_eq!(read_report(&format!("run\tFullLanguage\r\n{WRITTEN}")).message.as_deref(), Some("Failed to get latest version: x"));
     }
 
     #[test]

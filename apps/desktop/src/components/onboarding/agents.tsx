@@ -185,7 +185,7 @@ export function useAgentSetup(): AgentSetup {
       if (await invoke<boolean>("ensure_git", {}, LOCAL)) trackOnboarding("git_install", "done");
       return true;
     } catch (err) {
-      trackOnboarding("git_install", "failed", failureOf(err));
+      trackOnboarding("git_install", "failed", failureOf(err), err);
       mark(harness, "failed", `${agentLabel(harness)}${NEEDS_GIT}${err}`);
       return false;
     }
@@ -198,7 +198,7 @@ export function useAgentSetup(): AgentSetup {
     try {
       await invoke("install_agent", { harness }, LOCAL);
     } catch (err) {
-      trackOnboarding("agent_install", "failed", { harness, ...failureOf(err) });
+      trackOnboarding("agent_install", "failed", { harness, ...failureOf(err) }, err);
       // curl's install could not ask for the password here; sudo can, in a terminal.
       if (String(err) === "no-privilege") return inTerminalInstall(harness);
       return mark(harness, "failed", String(err));
@@ -389,7 +389,7 @@ export function useGithubSetup(): GithubSetup {
         })
         .catch((err) => {
           const error = String(err);
-          trackOnboarding("github_install", "failed", failureOf(err));
+          trackOnboarding("github_install", "failed", failureOf(err), err);
           if (error === "cancelled") setDoing(null);
           else if (error === "no-brew" || error === "no-installer") {
             setDoing(null);

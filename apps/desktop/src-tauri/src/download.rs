@@ -7,8 +7,9 @@
 //! file that loads far enough to produce garbage rather than an error.
 
 use std::path::Path;
+use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use tokio::{
     fs,
@@ -28,6 +29,37 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+/// Raised when the server sent nothing for [`STALL`]. A dropped connection
+/// says so; one a firewall silently swallows never does.
+#[derive(Debug)]
+pub struct Stalled;
+
+impl std::fmt::Display for Stalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the download stalled")
+    }
+}
+
+impl std::error::Error for Stalled {}
+
+/// Raised when what arrived is not the file asked for: cut short, or the wrong
+/// bytes.
+#[derive(Debug)]
+pub struct Mismatch {
+    pub short: bool,
+    said: String,
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+
+impl std::error::Error for Mismatch {}
+
+const STALL: Duration = Duration::from_secs(120);
+
 /// Streams `url` into `part`, refusing the result unless it is exactly `size`
 /// bytes hashing to `sha256`.
 ///
@@ -44,11 +76,13 @@ pub async fn download_verified(
     mut cancelled: impl FnMut() -> bool,
     mut on_progress: impl FnMut(u64),
 ) -> Result<()> {
-    let mut response = crate::http().get(url).send()
+    let mut response = tokio::time::timeout(STALL, crate::http().get(url).send())
         .await
+        .map_err(|_| Stalled)?
         .context("could not reach the download server")?;
-    if !response.status().is_success() {
-        bail!("download failed with status {}", response.status());
+    if let Err(refused) = response.error_for_status_ref() {
+        let said = format!("download failed with status {}", response.status());
+        return Err(anyhow::Error::new(refused).context(said));
     }
 
     let file = fs::File::create(part)
@@ -59,7 +93,9 @@ pub async fn download_verified(
     let mut received = 0u64;
     let mut last_emit = 0u64;
 
-    while let Some(chunk) = response.chunk().await.context("the download was interrupted")? {
+    while let Some(chunk) =
+        tokio::time::timeout(STALL, response.chunk()).await.map_err(|_| Stalled)?.context("the download was interrupted")?
+    {
         if cancelled() {
             return Err(Cancelled.into());
         }
@@ -82,10 +118,11 @@ pub async fn download_verified(
         .context("could not finish writing the download")?;
 
     if received != size {
-        bail!("downloaded {received} bytes where {size} were expected");
+        let said = format!("downloaded {received} bytes where {size} were expected");
+        return Err(Mismatch { short: received < size, said }.into());
     }
     if hex(&hasher.finalize()) != sha256 {
-        bail!("the download does not match its published checksum");
+        return Err(Mismatch { short: false, said: "the download does not match its published checksum".into() }.into());
     }
     Ok(())
 }

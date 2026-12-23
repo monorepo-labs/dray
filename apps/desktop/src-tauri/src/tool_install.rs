@@ -1,10 +1,14 @@
 //! Installs the system tools onboarding needs and a fresh machine lacks, each
-//! by the route its maker documents: `gh` (Homebrew on a Mac, winget on
+//! by a route its maker publishes: `gh` (Homebrew on a Mac, its own release on
 //! Windows, GitHub's own apt or rpm repo or the distro's package on Linux),
-//! Git for Windows (winget), which Claude Code needs there, and curl on a
-//! Linux that has none, which pi's and OpenCode's installers need. A Windows
-//! with no winget gets Git and `gh` from their own latest GitHub release,
-//! and Node.js, which pi needs there, from nodejs.org.
+//! Git for Windows, which Claude Code needs there, Node.js, which pi needs
+//! there, and curl on a Linux that has none, which pi's and OpenCode's
+//! installers need.
+//!
+//! **On Windows no one route is trusted** (#2412). winget can be missing, or
+//! there with a package list it cannot read; an installer for every user needs
+//! an administrator, and its prompt can open behind Dray's window. So each
+//! tool has a route that asks nothing and installs for this user alone.
 //!
 //! Callers look for the tool again afterwards rather than trusting the exit
 //! code: winget answers non-zero for a package it already has, and a package
@@ -18,6 +22,8 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+use crate::install_error::{ErrorKind, InstallError, InstallStep};
+
 /// Answered when this machine has nothing Dray can install with. The caller
 /// sends the reader to the tool's page.
 pub const NO_INSTALLER: &str = "no-installer";
@@ -28,7 +34,8 @@ pub const NO_PRIVILEGE: &str = "no-privilege";
 /// The reader turned the privilege prompt down.
 pub const CANCELLED: &str = "cancelled";
 
-const TIMEOUT: Duration = Duration::from_secs(600);
+/// For one installer to finish, its own download included, which winget's is.
+const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 static INSTALLS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -43,23 +50,35 @@ pub async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
 
 /// Installs `gh` here, without a window. `Ok` means the installer ran, not
 /// that `gh` is now found.
-pub async fn install_gh() -> Result<(), String> {
+pub async fn install_gh() -> Result<(), InstallError> {
     let _turn = one_at_a_time().await;
+    // Its own MSI first: for this user alone, so nothing asks for an
+    // administrator, and it needs no winget.
     #[cfg(windows)]
-    if winget().is_none() && scoop().is_none() {
-        return install_from_release("cli/cli", "GitHub CLI", gh_asset, "gh.msi", gh_msi).await;
-    }
-    let (command, pkexec) = gh_installer().await?;
-    run(command, pkexec, "GitHub CLI").await
+    let own = match install_from_release("cli/cli", "GitHub CLI", gh_asset, "gh.msi", gh_msi).await {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    let ran = match gh_installer().await {
+        Ok((command, pkexec)) => run(command, pkexec, "GitHub CLI", InstallStep::PackageManager).await,
+        Err(err) => Err(err),
+    };
+    #[cfg(windows)]
+    return ran.map_err(|err| own.or(err));
+    #[cfg(not(windows))]
+    ran
 }
 
-/// Runs one installer to its end, its failure reduced to a sentinel or its
-/// own last line.
-async fn run(mut command: Command, pkexec: bool, what: &str) -> Result<(), String> {
+/// Runs one installer to its end. The reader is told the cause where its exit
+/// code names one, else its own last line.
+async fn run(mut command: Command, pkexec: bool, what: &str, step: InstallStep) -> Result<(), InstallError> {
     let output = tokio::time::timeout(TIMEOUT, command.stdin(Stdio::null()).kill_on_drop(true).output())
         .await
-        .map_err(|_| format!("{what} install took too long"))?
-        .map_err(|err| format!("could not run the {what} installer: {err}"))?;
+        .map_err(|_| InstallError::saying(step, ErrorKind::TimedOut, format!("{what} install took too long")))?
+        .map_err(|err| {
+            let kind = ErrorKind::from_io(&err);
+            InstallError::saying(step, kind, format!("could not run the {what} installer: {err}"))
+        })?;
     if output.status.success() {
         return Ok(());
     }
@@ -67,14 +86,33 @@ async fn run(mut command: Command, pkexec: bool, what: &str) -> Result<(), Strin
     // with, or not allowed.
     if pkexec {
         match output.status.code() {
-            Some(126) => return Err(CANCELLED.into()),
-            Some(127) => return Err(NO_PRIVILEGE.into()),
+            Some(126) => return Err(InstallError::saying(step, ErrorKind::Cancelled, CANCELLED)),
+            Some(127) => return Err(InstallError::saying(step, ErrorKind::NeedsAdmin, NO_PRIVILEGE)),
             _ => {}
         }
     }
     let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let said = text.lines().map(str::trim).filter(|line| !line.is_empty()).last();
-    Err(said.map_or_else(|| format!("{what} install failed"), String::from))
+    let coded = match output.status.code().map_or(ErrorKind::Unknown, ErrorKind::from_exit) {
+        // winget passes on its installer's code in words alone.
+        ErrorKind::Unknown => exit_code_said(&text).map_or(ErrorKind::Unknown, ErrorKind::from_exit),
+        kind => kind,
+    };
+    if coded != ErrorKind::Unknown {
+        return Err(InstallError::known(step, coded, what));
+    }
+    let said = text.lines().map(str::trim).filter(|line| !line.is_empty()).next_back();
+    Err(InstallError::saying(
+        step,
+        ErrorKind::from_words(&text),
+        said.map_or_else(|| format!("{what} install failed"), String::from),
+    ))
+}
+
+/// The code in winget's "Installer failed with exit code: 1602".
+fn exit_code_said(text: &str) -> Option<i32> {
+    let (_, after) = text.rsplit_once("exit code: ")?;
+    let digits = after.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse::<u32>().ok().map(|code| code as i32)
 }
 
 /// The `gh` install as one line for a terminal, for when the in-app run
@@ -104,10 +142,10 @@ pub fn gh_terminal_line() -> Option<String> {
 /// The installer, and whether it is pkexec, whose exit codes mean something
 /// of their own.
 #[cfg(target_os = "macos")]
-async fn gh_installer() -> Result<(Command, bool), String> {
+async fn gh_installer() -> Result<(Command, bool), InstallError> {
     // The Mac keeps its own sentinel: onboarding sends a Mac with no
     // Homebrew to GitHub's page, which offers the .pkg.
-    let brew = brew().ok_or("no-brew")?;
+    let brew = brew().ok_or_else(|| InstallError::saying(InstallStep::Prepare, ErrorKind::NoInstaller, "no-brew"))?;
     Ok((brew_install(&brew), false))
 }
 
@@ -144,21 +182,16 @@ fn winget_install(winget: PathBuf, id: &str) -> Command {
 }
 
 #[cfg(windows)]
-async fn gh_installer() -> Result<(Command, bool), String> {
+async fn gh_installer() -> Result<(Command, bool), InstallError> {
     if let Some(winget) = winget() {
         return Ok((winget_install(winget, "GitHub.cli"), false));
     }
     if let Some(scoop) = scoop() {
-        let mut command = Command::new("powershell");
-        command
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(scoop)
-            .args(["install", "gh"])
-            .creation_flags(crate::platform::CREATE_NO_WINDOW);
-        crate::platform::own_module_path(&mut command);
+        let mut command = crate::platform::powershell();
+        command.args(["-NonInteractive", "-File"]).arg(scoop).args(["install", "gh"]);
         return Ok((command, false));
     }
-    Err(NO_INSTALLER.into())
+    Err(InstallError::no_installer())
 }
 
 /// Scoop is a PowerShell script behind a shim, and installs per user.
@@ -178,14 +211,17 @@ fn winget() -> Option<PathBuf> {
     on_path.into_iter().chain(alias).find(|p| p.is_file())
 }
 
-/// Makes sure Git for Windows is here, installing it with winget where it is
-/// not, or from its own release where winget is missing, and puts its `cmd`
-/// folder on this process's `PATH` so Dray's own `git` calls find it without
-/// a restart. Claude Code needs its Git Bash; an agent's children get its
-/// folders from [`crate::binpath`]'s known dirs.
-/// `Ok(true)` where it installed Git just now.
+/// Makes sure Git for Windows is here, and puts its `cmd` folder on this
+/// process's `PATH` so Dray's own `git` calls find it without a restart.
+/// Claude Code needs its Git Bash; an agent's children get its folders from
+/// [`crate::binpath`]'s known dirs. `Ok(true)` where it installed Git just now.
 #[cfg(windows)]
 pub async fn ensure_git() -> Result<bool, String> {
+    crate::install_error::remember(crate::analytics::OnboardingStep::GitInstall, None, find_or_install_git().await)
+}
+
+#[cfg(windows)]
+async fn find_or_install_git() -> Result<bool, InstallError> {
     if let Some(root) = crate::binpath::git_for_windows() {
         adopt_git(&root);
         return Ok(false);
@@ -196,17 +232,55 @@ pub async fn ensure_git() -> Result<bool, String> {
         adopt_git(&root);
         return Ok(false);
     }
-    let ran = match winget() {
-        Some(winget) => run(winget_install(winget, "Git.Git"), false, "Git").await,
-        None => install_from_release("git-for-windows/git", "Git", git_asset, "git-setup.exe", git_setup).await,
-    };
+    let ran = install_git().await;
     match crate::binpath::git_for_windows() {
         Some(root) => {
             adopt_git(&root);
             Ok(true)
         }
-        None => ran.and(Err("Git installed, but Dray can't find it".into())),
+        None => ran.and(Err(not_found("Git"))),
     }
+}
+
+/// Git by winget, then by its own installer, then unpacked for this user
+/// alone, which needs no administrator and shows no prompt.
+#[cfg(windows)]
+async fn install_git() -> Result<(), InstallError> {
+    const REPO: &str = "git-for-windows/git";
+    let here = || crate::binpath::git_for_windows().is_some();
+    let mut failed = match winget() {
+        Some(winget) => run(winget_install(winget, "Git.Git"), false, "Git", InstallStep::PackageManager).await.err(),
+        None => Some(InstallError::no_installer()),
+    };
+    // Turned down once, the administrator prompt is not raised again.
+    if !here() && failed.as_ref().is_none_or(|err| err.kind != ErrorKind::Cancelled) {
+        let own = install_from_release(REPO, "Git", git_asset, "git-setup.exe", git_setup).await.err();
+        failed = either(failed, own);
+    }
+    if !here() {
+        failed = either(failed, unpack_git(REPO).await.err());
+    }
+    match failed {
+        Some(err) if !here() => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// The failure worth telling out of two routes'.
+#[cfg(windows)]
+fn either(first: Option<InstallError>, then: Option<InstallError>) -> Option<InstallError> {
+    match (first, then) {
+        (Some(first), Some(then)) => Some(first.or(then)),
+        // A route that ran clean and left nothing says less than one that
+        // failed.
+        (first, then) => first.or(then),
+    }
+}
+
+/// `what`'s installer ran clean, and Dray can't find what it installed.
+pub fn not_found(what: &str) -> InstallError {
+    let said = format!("{what} installed, but Dray can't find it");
+    InstallError::saying(InstallStep::FindTool, ErrorKind::NotFound, said)
 }
 
 /// Git for Windows is Windows' alone.
@@ -256,6 +330,18 @@ struct Release {
     assets: Vec<Asset>,
 }
 
+/// Git for Windows unpacked rather than installed: the same tools, Git Bash
+/// included, where MinGit ships without it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn portable_git_asset<'a>(assets: &'a [Asset], arch: &str) -> Option<&'a Asset> {
+    let suffix = match arch {
+        "x86_64" => "-64-bit.7z.exe",
+        "aarch64" => "-arm64.7z.exe",
+        _ => return None,
+    };
+    assets.iter().find(|a| a.name.starts_with("PortableGit-") && a.name.ends_with(suffix))
+}
+
 /// The Git for Windows installer for this CPU: never PortableGit or MinGit,
 /// which ship beside it.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -296,15 +382,27 @@ fn node_lts(index: &[NodeRelease]) -> Option<&str> {
     index.iter().find(|r| r.lts.is_string()).map(|r| r.version.as_str())
 }
 
-/// Node's MSI name for `version` on this CPU.
+/// The two ways nodejs.org ships Node for Windows: an installer for every
+/// user, and a folder in a zip.
+#[derive(Clone, Copy)]
 #[cfg_attr(not(windows), allow(dead_code))]
-fn node_msi_name(version: &str, arch: &str) -> Option<String> {
+enum NodeFile {
+    Msi,
+    Zip,
+}
+
+/// Node's file name for `version` on this CPU.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn node_file_name(version: &str, arch: &str, file: NodeFile) -> Option<String> {
     let cpu = match arch {
         "x86_64" => "x64",
         "aarch64" => "arm64",
         _ => return None,
     };
-    Some(format!("node-{version}-{cpu}.msi"))
+    Some(match file {
+        NodeFile::Msi => format!("node-{version}-{cpu}.msi"),
+        NodeFile::Zip => format!("node-{version}-win-{cpu}.zip"),
+    })
 }
 
 /// `name`'s hash in a `SHASUMS256.txt`: one `<hex>  <name>` per line.
@@ -331,8 +429,7 @@ fn git_setup(exe: &std::path::Path) -> Command {
 /// lands in `%LOCALAPPDATA%\Programs\GitHub CLI`.
 #[cfg(windows)]
 fn gh_msi(msi: &std::path::Path) -> Command {
-    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    let mut command = Command::new(system.join("System32").join("msiexec.exe"));
+    let mut command = Command::new(crate::platform::system32().join("msiexec.exe"));
     command
         .arg("/i")
         .arg(msi)
@@ -343,20 +440,18 @@ fn gh_msi(msi: &std::path::Path) -> Command {
 
 /// Node.js's MSI, run with no UI by an elevated msiexec: it installs only for
 /// every user, so it needs the UAC prompt winget's Node package raises too.
-/// A prompt turned down answers [`CANCELLED`].
+/// Its exit code is msiexec's, or 1223 for a prompt turned down.
 #[cfg(windows)]
 fn node_msi(msi: &std::path::Path) -> Command {
-    let mut command = Command::new("powershell");
+    let mut command = crate::platform::powershell();
     command
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"])
+        .args(["-NonInteractive", "-Command"])
         .arg(concat!(
             "try{$p=Start-Process msiexec.exe -ArgumentList '/i',('\"'+$env:DRAY_MSI+'\"'),'/qn','/norestart' -Verb RunAs -Wait -PassThru}",
-            "catch{Write-Output 'cancelled';exit 1};",
-            "if($p.ExitCode -notin 0,3010){Write-Output \"Node.js installer exited $($p.ExitCode)\";exit 1}",
+            "catch{Write-Output \"$_\";exit 1223};",
+            "if($p.ExitCode -notin 0,3010){Write-Output \"Node.js installer exited $($p.ExitCode)\";exit $p.ExitCode}",
         ))
-        .env("DRAY_MSI", msi)
-        .creation_flags(crate::platform::CREATE_NO_WINDOW);
-    crate::platform::own_module_path(&mut command);
+        .env("DRAY_MSI", msi);
     command
 }
 
@@ -368,9 +463,8 @@ struct Download {
     sha256: String,
 }
 
-/// Installs `what` from the latest release of GitHub's `repo`, for a Windows
-/// with no winget: the installer `pick` names for this CPU, then run by
-/// `command`.
+/// Installs `what` from the latest release of GitHub's `repo`: the installer
+/// `pick` names for this CPU, then run by `command`.
 #[cfg(windows)]
 async fn install_from_release(
     repo: &str,
@@ -378,9 +472,21 @@ async fn install_from_release(
     pick: for<'a> fn(&'a [Asset], &str) -> Option<&'a Asset>,
     file_name: &str,
     command: fn(&std::path::Path) -> Command,
-) -> Result<(), String> {
+) -> Result<(), InstallError> {
     let download = release_download(repo, what, pick).await?;
     install_downloaded(what, download, file_name, command).await
+}
+
+/// `what`'s newest installer could not be looked up.
+#[cfg(windows)]
+fn no_lookup(what: &str, err: reqwest::Error) -> InstallError {
+    InstallError::known(InstallStep::FindInstaller, ErrorKind::from_download(&err), what)
+}
+
+/// Dray read `what`'s listing and it names nothing to install here.
+#[cfg(windows)]
+fn no_listing(kind: ErrorKind, said: String) -> InstallError {
+    InstallError::saying(InstallStep::FindInstaller, kind, said)
 }
 
 /// The asset `pick` names in `repo`'s latest release, with the sha256 GitHub
@@ -390,7 +496,7 @@ async fn release_download(
     repo: &str,
     what: &str,
     pick: for<'a> fn(&'a [Asset], &str) -> Option<&'a Asset>,
-) -> Result<Download, String> {
+) -> Result<Download, InstallError> {
     let lookup = async {
         crate::http()
             .get(format!("https://api.github.com/repos/{repo}/releases/latest"))
@@ -402,27 +508,30 @@ async fn release_download(
             .json::<Release>()
             .await
     };
-    let release = lookup.await.map_err(|err| format!("could not look up the {what} installer: {err}"))?;
-    let asset = pick(&release.assets, std::env::consts::ARCH).ok_or_else(|| format!("no {what} installer for this PC"))?;
+    let release = lookup.await.map_err(|err| no_lookup(what, err))?;
+    let asset = pick(&release.assets, std::env::consts::ARCH)
+        .ok_or_else(|| no_listing(ErrorKind::Unsupported, format!("no {what} installer for this PC")))?;
     let sha256 = asset
         .digest
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
-        .ok_or_else(|| format!("the {what} installer has no published checksum"))?;
+        .ok_or_else(|| no_listing(ErrorKind::Checksum, format!("the {what} installer has no published checksum")))?;
     Ok(Download { url: asset.browser_download_url.clone(), size: asset.size, sha256: sha256.to_string() })
 }
 
-/// Node.js's newest LTS MSI for this CPU off nodejs.org's own index, its
-/// sha256 from that release's `SHASUMS256.txt` and its size from a HEAD.
+/// Node.js's newest LTS for this CPU off nodejs.org's own index, its sha256
+/// from that release's `SHASUMS256.txt` and its size from a HEAD.
 #[cfg(windows)]
-async fn node_download() -> Result<Download, String> {
+async fn node_download(file: NodeFile) -> Result<Download, InstallError> {
     const DIST: &str = "https://nodejs.org/dist";
-    let failed = |err: reqwest::Error| format!("could not look up the Node.js installer: {err}");
+    let failed = |err: reqwest::Error| no_lookup("Node.js", err);
+    let missing = |said: &str| no_listing(ErrorKind::Unknown, said.into());
     let get = |url: String| crate::http().get(url).timeout(Duration::from_secs(30));
     let index: Vec<NodeRelease> =
         get(format!("{DIST}/index.json")).send().await.and_then(|r| r.error_for_status()).map_err(failed)?.json().await.map_err(failed)?;
-    let version = node_lts(&index).ok_or("no Node.js LTS release listed")?;
-    let name = node_msi_name(version, std::env::consts::ARCH).ok_or("no Node.js installer for this PC")?;
+    let version = node_lts(&index).ok_or_else(|| missing("no Node.js LTS release listed"))?;
+    let name = node_file_name(version, std::env::consts::ARCH, file)
+        .ok_or_else(|| no_listing(ErrorKind::Unsupported, "no Node.js installer for this PC".into()))?;
     let sums = get(format!("{DIST}/{version}/SHASUMS256.txt"))
         .send()
         .await
@@ -431,77 +540,208 @@ async fn node_download() -> Result<Download, String> {
         .text()
         .await
         .map_err(failed)?;
-    let sha256 = sha256_listed(&sums, &name).ok_or("the Node.js installer has no published checksum")?.to_string();
+    let sha256 = sha256_listed(&sums, &name)
+        .ok_or_else(|| no_listing(ErrorKind::Checksum, "the Node.js installer has no published checksum".into()))?
+        .to_string();
     let url = format!("{DIST}/{version}/{name}");
     let head = crate::http().head(&url).timeout(Duration::from_secs(30)).send().await.and_then(|r| r.error_for_status()).map_err(failed)?;
     let size = head
         .headers()
         .get(reqwest::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse().ok())
-        .ok_or("the Node.js installer's size is unknown")?;
+        .ok_or_else(|| missing("the Node.js installer's size is unknown"))?;
     Ok(Download { url, size, sha256 })
 }
 
 /// Fetches `download` into a fresh folder under `file_name`, refusing it
-/// unless size and sha256 match, runs `command` on it, and clears it away.
+/// unless size and sha256 match, runs `command` on it, and clears it away. A
+/// dropped connection gets one more try.
 #[cfg(windows)]
 async fn install_downloaded(
     what: &str,
     download: Download,
     file_name: &str,
-    command: fn(&std::path::Path) -> Command,
-) -> Result<(), String> {
+    command: impl FnOnce(&std::path::Path) -> Command,
+) -> Result<(), InstallError> {
     // A fixed name, not the listing's: that is text from the network.
     let dir = std::env::temp_dir().join(format!("dray-install-{}", uuid::Uuid::new_v4()));
     tokio::fs::create_dir_all(&dir)
         .await
-        .map_err(|err| format!("could not download the {what} installer: {err}"))?;
+        .map_err(|err| InstallError::known(InstallStep::DownloadInstaller, ErrorKind::from_io(&err), what))?;
     let file = dir.join(file_name);
-    let fetched = crate::download::download_verified(&download.url, &file, download.size, &download.sha256, || false, |_| {});
-    let result = match tokio::time::timeout(TIMEOUT, fetched).await {
-        Ok(Ok(())) => run(command(&file), false, what).await,
-        Ok(Err(err)) => Err(format!("could not download the {what} installer: {err:#}")),
-        Err(_) => Err(format!("{what} install took too long")),
+    let mut fetched = fetch(what, &download, &file).await;
+    if fetched.as_ref().is_err_and(|err| err.kind.is_network()) {
+        fetched = fetch(what, &download, &file).await;
+    }
+    let result = match fetched {
+        Ok(()) => run(command(&file), false, what, InstallStep::RunInstaller).await,
+        Err(err) => Err(err),
     };
     let _ = tokio::fs::remove_dir_all(&dir).await;
     result
 }
 
-/// Makes sure a Node.js pi can install on is here: the one on `PATH` where it
-/// is 22.19 or newer, else Node's LTS by winget, or by its MSI from nodejs.org
-/// with no winget, its folder then put on this process's `PATH` for the
-/// installer to find. pi's `install.ps1` installs Node itself only when it can
-/// ask.
 #[cfg(windows)]
-pub async fn ensure_node() -> Result<(), String> {
-    if node_new_enough().await {
-        return Ok(());
-    }
-    let ran = match winget() {
-        Some(winget) => run(winget_install(winget, "OpenJS.NodeJS.LTS"), false, "Node.js").await,
-        None => match node_download().await {
-            Ok(download) => install_downloaded("Node.js", download, "node.msi", node_msi).await,
-            Err(err) => Err(err),
-        },
-    };
-    if let Some(dir) = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("nodejs")) {
-        if dir.join("node.exe").is_file() {
-            put_first_on_path(dir);
+async fn fetch(what: &str, download: &Download, file: &std::path::Path) -> Result<(), InstallError> {
+    let fetched = crate::download::download_verified(&download.url, file, download.size, &download.sha256, || false, |_| {});
+    let kind = match tokio::time::timeout(TIMEOUT, fetched).await {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(err)) => ErrorKind::from_download(err.as_ref()),
+        Err(_) => {
+            let said = format!("{what} install took too long");
+            return Err(InstallError::saying(InstallStep::DownloadInstaller, ErrorKind::TimedOut, said));
         }
+    };
+    Err(InstallError::known(InstallStep::DownloadInstaller, kind, what))
+}
+
+/// Unpacks `what` with `command` into a folder beside `target`, then moves
+/// `inner` of it into place whole, so a cut-short unpack never reads as an
+/// install.
+#[cfg(windows)]
+async fn unpack(
+    what: &str,
+    download: Download,
+    file_name: &str,
+    target: &std::path::Path,
+    inner: &str,
+    command: impl FnOnce(&std::path::Path, &std::path::Path) -> Command,
+) -> Result<(), InstallError> {
+    let failed = |err: std::io::Error| InstallError::known(InstallStep::RunInstaller, ErrorKind::from_io(&err), what);
+    let staging = target.with_file_name(format!(".dray-{}", uuid::Uuid::new_v4()));
+    let result = async {
+        tokio::fs::create_dir_all(&staging).await.map_err(failed)?;
+        install_downloaded(what, download, file_name, |file| command(file, &staging)).await?;
+        let from = if inner.is_empty() { staging.clone() } else { staging.join(inner) };
+        let mut tries = 0;
+        // Antivirus holds files just written open for a moment.
+        while let Err(err) = tokio::fs::rename(&from, target).await {
+            tries += 1;
+            if tries > 20 {
+                return Err(failed(err));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        Ok(())
     }
-    if node_new_enough().await {
-        return Ok(());
-    }
-    ran.and(Err("Node.js installed, but Dray can't find it".into()))
+    .await;
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+    result
+}
+
+/// `%LOCALAPPDATA%\Programs\Git`, where Git's own installer puts a copy for
+/// one user and [`crate::binpath::git_for_windows`] looks.
+#[cfg(windows)]
+async fn unpack_git(repo: &str) -> Result<(), InstallError> {
+    let target = local_app_data("Git")?.join("Programs").join("Git");
+    let download = release_download(repo, "Git", portable_git_asset).await?;
+    // Only an empty one goes: a folder with files in it is not Dray's to clear.
+    let _ = tokio::fs::remove_dir(&target).await;
+    unpack("Git", download, "git-portable.exe", &target, "", |exe, into| {
+        let mut out = std::ffi::OsString::from("-o");
+        out.push(into);
+        let mut command = Command::new(exe);
+        command.arg("-y").arg(out).creation_flags(crate::platform::CREATE_NO_WINDOW);
+        command
+    })
+    .await?;
+    add_to_user_path(&target.join("cmd"));
+    Ok(())
 }
 
 #[cfg(windows)]
-async fn node_new_enough() -> bool {
-    let mut command = Command::new("node");
+fn local_app_data(what: &str) -> Result<PathBuf, InstallError> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| InstallError::known(InstallStep::RunInstaller, ErrorKind::Unknown, what))
+}
+
+/// `dir` on the user's own `PATH`, for their terminals. Best effort, since Dray
+/// finds what it unpacked without it.
+#[cfg(windows)]
+fn add_to_user_path(dir: &std::path::Path) {
+    if let Err(err) = crate::platform::user_path::ensure(dir) {
+        eprintln!("PATH: {err}");
+    }
+}
+
+/// Where pi's own installer unpacks Node.js for one user, and Dray does the
+/// same, so either finds the other's.
+#[cfg(windows)]
+pub fn pi_node_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("pi-node").join("current"))
+}
+
+/// Makes sure a Node.js pi can install on is here, 22.19 or newer, and first on
+/// this process's `PATH` for the installer to find. With none here it is
+/// unpacked for this user alone, which needs no administrator. An older one is
+/// upgraded by winget or Node's own installer: a second copy would lose to it
+/// in the reader's terminal. pi's `install.ps1` installs Node itself only when
+/// it can ask.
+#[cfg(windows)]
+pub async fn ensure_node() -> Result<(), InstallError> {
+    if adopt_node().await {
+        return Ok(());
+    }
+    let ran = match node_version("node".as_ref()).await {
+        None => unpack_node().await,
+        Some(_) => match winget() {
+            Some(winget) => run(winget_install(winget, "OpenJS.NodeJS.LTS"), false, "Node.js", InstallStep::PackageManager).await,
+            None => match node_download(NodeFile::Msi).await {
+                Ok(download) => install_downloaded("Node.js", download, "node.msi", node_msi).await,
+                Err(err) => Err(err),
+            },
+        },
+    };
+    if adopt_node().await {
+        return Ok(());
+    }
+    ran.and(Err(not_found("Node.js")))
+}
+
+/// Puts the first Node.js new enough for pi first on this process's `PATH`.
+#[cfg(windows)]
+async fn adopt_node() -> bool {
+    let fits = |version: Option<String>| version.is_some_and(|v| node_fits_pi(&v));
+    if fits(node_version("node".as_ref()).await) {
+        return true;
+    }
+    let machine = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("nodejs"));
+    for dir in [machine, pi_node_dir()].into_iter().flatten() {
+        if fits(node_version(&dir.join("node.exe")).await) {
+            put_first_on_path(dir);
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+async fn unpack_node() -> Result<(), InstallError> {
+    let target = pi_node_dir().ok_or_else(|| InstallError::known(InstallStep::RunInstaller, ErrorKind::Unknown, "Node.js"))?;
+    let download = node_download(NodeFile::Zip).await?;
+    let folder = download.url.rsplit('/').next().unwrap_or_default().trim_end_matches(".zip").to_string();
+    // Too old for pi, or `adopt_node` had taken it. Nothing but pi's Node is
+    // ever here.
+    let _ = tokio::fs::remove_dir_all(&target).await;
+    unpack("Node.js", download, "node.zip", &target, &folder, |zip, into| {
+        // Windows' own, since a GNU tar on PATH reads no zip.
+        let mut command = Command::new(crate::platform::system32().join("tar.exe"));
+        command.arg("-xf").arg(zip).arg("-C").arg(into).creation_flags(crate::platform::CREATE_NO_WINDOW);
+        command
+    })
+    .await?;
+    add_to_user_path(&target);
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn node_version(node: &std::path::Path) -> Option<String> {
+    let mut command = Command::new(node);
     command.arg("--version").stdin(Stdio::null()).creation_flags(crate::platform::CREATE_NO_WINDOW);
     match tokio::time::timeout(Duration::from_secs(10), command.output()).await {
-        Ok(Ok(out)) if out.status.success() => node_fits_pi(&String::from_utf8_lossy(&out.stdout)),
-        _ => false,
+        Ok(Ok(out)) if out.status.success() => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
+        _ => None,
     }
 }
 
@@ -516,20 +756,20 @@ fn node_fits_pi(version: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-async fn gh_installer() -> Result<(Command, bool), String> {
+async fn gh_installer() -> Result<(Command, bool), InstallError> {
     // Linuxbrew needs no root, so it goes first where the reader has it.
     if let Some(brew) = linuxbrew() {
         return Ok((brew_install(&brew), false));
     }
-    as_root(gh_script(&system_has).ok_or(NO_INSTALLER)?).await
+    as_root(gh_script(&system_has).ok_or_else(InstallError::no_installer)?).await
 }
 
 /// Installs curl, for an agent installer that fetches with it inside: pi's
 /// and OpenCode's. Fresh Ubuntu desktops ship wget and no curl.
 #[cfg(target_os = "linux")]
-pub async fn install_curl() -> Result<(), String> {
-    let (command, pkexec) = as_root(package_script("curl", &system_has).ok_or(NO_INSTALLER)?).await?;
-    run(command, pkexec, "curl").await
+pub async fn install_curl() -> Result<(), InstallError> {
+    let (command, pkexec) = as_root(package_script("curl", &system_has).ok_or_else(InstallError::no_installer)?).await?;
+    run(command, pkexec, "curl", InstallStep::PackageManager).await
 }
 
 /// The curl install as a terminal line's first half, joined to what needs it
@@ -543,7 +783,7 @@ pub fn curl_terminal_line() -> Option<String> {
 /// consent the reader already gave, or by pkexec's dialog in a graphical
 /// session. The flag says it is pkexec.
 #[cfg(target_os = "linux")]
-async fn as_root(script: String) -> Result<(Command, bool), String> {
+async fn as_root(script: String) -> Result<(Command, bool), InstallError> {
     // SAFETY: geteuid has no preconditions and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("/bin/sh");
@@ -570,7 +810,7 @@ async fn as_root(script: String) -> Result<(Command, bool), String> {
         command.args(["/bin/sh", "-c", &script]);
         return Ok((command, true));
     }
-    Err(NO_PRIVILEGE.into())
+    Err(InstallError::no_privilege())
 }
 
 #[cfg(target_os = "linux")]
@@ -655,6 +895,8 @@ zypper --non-interactive --gpg-auto-import-keys install gh"
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::analytics::OnboardingStep;
+    use crate::install_error::latest;
 
     const MANAGERS: [&str; 6] = ["apt-get", "dnf", "yum", "zypper", "pacman", "apk"];
 
@@ -692,6 +934,8 @@ pub(crate) mod tests {
         assert_eq!(name(git_asset(&git, "x86_64")).as_deref(), Some("Git-2.52.0-64-bit.exe"));
         assert_eq!(name(git_asset(&git, "aarch64")).as_deref(), Some("Git-2.52.0-arm64.exe"));
         assert_eq!(name(git_asset(&git, "x86")), None);
+        assert_eq!(name(portable_git_asset(&git, "x86_64")).as_deref(), Some("PortableGit-2.52.0-64-bit.7z.exe"));
+        assert_eq!(name(portable_git_asset(&git, "aarch64")).as_deref(), Some("PortableGit-2.52.0-arm64.7z.exe"));
         let gh = release(&[
             "gh_2.83.0_checksums.txt",
             "gh_2.83.0_windows_386.zip",
@@ -717,9 +961,11 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(node_lts(&index), Some("v24.12.0"));
         assert_eq!(node_lts(&index[..1]), None);
-        assert_eq!(node_msi_name("v24.12.0", "x86_64").as_deref(), Some("node-v24.12.0-x64.msi"));
-        assert_eq!(node_msi_name("v24.12.0", "aarch64").as_deref(), Some("node-v24.12.0-arm64.msi"));
-        assert_eq!(node_msi_name("v24.12.0", "x86"), None);
+        let name = |arch, file| node_file_name("v24.12.0", arch, file);
+        assert_eq!(name("x86_64", NodeFile::Msi).as_deref(), Some("node-v24.12.0-x64.msi"));
+        assert_eq!(name("aarch64", NodeFile::Msi).as_deref(), Some("node-v24.12.0-arm64.msi"));
+        assert_eq!(name("x86_64", NodeFile::Zip).as_deref(), Some("node-v24.12.0-win-x64.zip"));
+        assert_eq!(name("x86", NodeFile::Zip), None);
         let a = "a".repeat(64);
         let b = "b".repeat(64);
         let sums = format!("{a}  node-v24.12.0-x64.msi.sig\n{b}  node-v24.12.0-x64.msi\n");
@@ -811,7 +1057,8 @@ pub(crate) mod tests {
         }
         assert_eq!(crate::binpath::gh().await, None, "gh must be missing first");
         release_route_only();
-        assert_eq!(crate::github::install_gh().await, Ok(true));
+        let ran = crate::github::install_gh().await;
+        assert_eq!(ran, Ok(true), "reported as {:?}", latest(OnboardingStep::GithubInstall, None));
         let gh = crate::binpath::gh().await.expect("found in this same process");
         let out = std::process::Command::new(&gh).arg("--version").output().unwrap();
         assert!(out.status.success());
@@ -829,7 +1076,8 @@ pub(crate) mod tests {
         }
         assert_eq!(crate::binpath::git_for_windows(), None, "Git must be missing first");
         release_route_only();
-        assert_eq!(ensure_git().await, Ok(true));
+        let ran = ensure_git().await;
+        assert_eq!(ran, Ok(true), "reported as {:?}", latest(OnboardingStep::GitInstall, None));
         let root = crate::binpath::git_for_windows().expect("found in this same process");
         assert!(root.join("bin").join("bash.exe").is_file());
         let out = std::process::Command::new("git").arg("--version").output().unwrap();
