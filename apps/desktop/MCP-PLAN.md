@@ -288,8 +288,11 @@ the site is told the address. Prices read 2026-12-23.
 set switches the site on, so it goes in last.
 
 1. The secret into `/etc/dray-mcp/mcp.env` and Vercel's Production settings, the
-   same value. The file holds dev's until then.
-2. On the box, `sudo systemctl enable --now dray-mcp`. Until the site is on it
+   same value. The file holds dev's until then. It must also say
+   `DRAY_SITE=https://www.drayhq.com`, as it has since 2026-12-23: install.sh
+   never changes a file that is there, so one left on dev would stay on dev.
+2. On the box, check that address, then start it:
+   `sudo grep -x DRAY_SITE=https://www.drayhq.com /etc/dray-mcp/mcp.env && sudo systemctl enable --now dray-mcp`. Until the site is on it
    can let nobody in.
 3. `MCP_ORIGIN=https://mcp.drayhq.com` in Vercel's Production settings, then
    redeploy without the build cache. Note the deployment it replaces: that is
