@@ -9,7 +9,7 @@ use crate::{
         claude_code::{
             self,
             control::{ControlLine, ControlRequest, FlagSettings},
-            permissions::{answer_response, decision_response, PendingPermissions, Reply},
+            permissions::{answer_response, decision_response, withdraw_all, PendingPermissions, Reply},
         },
         fx::DeferredControls,
         FastMode,
@@ -1209,8 +1209,11 @@ pub async fn settle_dead_child(
     if held.is_some_and(|s| !Arc::ptr_eq(&s.status, status)) {
         return;
     }
-    if held.is_some() {
+    if let Some(dead) = held {
         strand_queue_on_exit(session_id, harness, queued, seq, app).await;
+        // Nobody is left to take an answer, and a card left up has buttons that
+        // only fail.
+        dead.retire(withdraw_all(&dead.pending_permissions), app);
     }
 
     let mint = |payload| {
@@ -2333,6 +2336,7 @@ impl SessionManager {
 
         if respawn_needed(auth_failed, turn_in_flight, busy, settings_changed || swap_fx) {
             if let Some(s) = slot_guard.take() {
+                s.retire(withdraw_all(&s.pending_permissions), app);
                 s.kill().await?;
             }
         }
@@ -2930,6 +2934,7 @@ impl SessionManager {
         let mut guard = slot.lock().await;
         let session = live(&mut guard, session_id)?;
         session.interrupt().await?;
+        session.cancel_cards(app);
 
         // Claude Code acks an interrupt with no turn to stop and sends nothing
         // else (v2.1.310) — and a turn it opened for a task notification can
@@ -4362,6 +4367,33 @@ impl Session {
         write_line(self.stdin.lines()?, &ControlLine::new(ControlRequest::Interrupt)).await?;
 
         Ok(())
+    }
+
+    /// Takes down the cards Stop leaves behind on an ACP agent. The others take
+    /// theirs back themselves: Claude Code with `control_cancel_request`, Codex
+    /// with `serverRequest/resolved`.
+    fn cancel_cards(&self, app: &Sink) {
+        let client = match &self.stdin {
+            Transport::Fx(s) => &s.client,
+            Transport::Grok(s) => &s.client,
+            Transport::OpenCode(s) => &s.client,
+            Transport::Antigravity(s) => &s.client,
+            Transport::Acp(s) => &s.client,
+            Transport::Lines(_) | Transport::Rpc(_) | Transport::Pi(_) => return,
+        };
+        self.retire(crate::harness::acp::cancel_cards(client, &self.pending_permissions), app);
+    }
+
+    /// Sends the events that take cards down. Emitted, never logged, as the
+    /// cards themselves are.
+    fn retire(&self, cards: Vec<AgentEventPayload>, app: &Sink) {
+        for payload in cards {
+            let event = AgentEvent::mint(self.id.clone(), self.harness, self.seq.fetch_add(1, Relaxed), None, None, payload);
+            if let Err(err) = app.emit("agent_event", &event) {
+                eprintln!("[emit err] {err}");
+            }
+            crate::questions::note_event(&self.id, &event, app);
+        }
     }
 
     /// Stops one background task by id.
@@ -6436,6 +6468,7 @@ async fn drop_exited(slot: &mut Option<Session>, app: &Sink) {
     }
     if let Some(dead) = slot.take() {
         strand_queue_on_exit(&dead.id, dead.harness, &dead.queued, &dead.seq, app).await;
+        dead.retire(withdraw_all(&dead.pending_permissions), app);
     }
 }
 
@@ -7892,5 +7925,68 @@ mod tests {
 
         assert_eq!(tracker.mark_read(false), Some(SessionStatus::Completed));
         assert_eq!(tracker.mark_read(false), None, "already unread");
+    }
+
+    /// Stop with a card up, and an agent that exits with one: the card goes.
+    /// ACP has the client answer it `cancelled`; grok ends the turn without
+    /// waiting and says nothing more, so the card stayed with dead buttons.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn stop_and_an_exit_take_down_an_open_card() {
+        use crate::harness::claude_code::permissions::PendingRequest;
+        let id = format!("card-{}", Uuid::now_v7());
+        let shown = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let sink = {
+            let shown = shown.clone();
+            Sink::new(move |_, event| shown.lock().unwrap().push(event["payload"].clone()))
+        };
+        let mut running = StatusTracker::default();
+        running.on_send();
+        let slot = child_with(manager(), &id, running).await;
+        let raise = |card: &'static str| {
+            let choice = |id: &str, kind: &str| crate::harness::acp::PermissionChoice {
+                option_id: id.into(),
+                name: id.into(),
+                kind: kind.into(),
+            };
+            let (held, _) =
+                crate::harness::acp::pending_for("grok", "c1", "bash", &[choice("y", "allow_once"), choice("n", "reject_once")], 4);
+            (card.to_string(), held)
+        };
+        let question = PendingRequest {
+            tool_use_id: "c2".into(),
+            tool_name: "ask_user_question".into(),
+            input: serde_json::Value::Null,
+            options: HashMap::new(),
+            reply: Reply::Rpc(5),
+        };
+        let (tx, mut wrote) = tokio::sync::mpsc::unbounded_channel();
+        let (pending, status, queued, seq) = {
+            let mut guard = slot.lock().await;
+            let s = guard.as_mut().unwrap();
+            s.harness = Harness::Grok;
+            s.stdin = Transport::Grok(crate::harness::grok::GrokSession::over(crate::harness::codex::rpc::RpcClient::over(tx), "s1"));
+            (s.pending_permissions.clone(), s.status.clone(), s.queued.clone(), s.seq.clone())
+        };
+        let down = || shown.lock().unwrap().iter().filter(|e| e["type"] == "permission_decided").count();
+
+        pending.lock().unwrap().extend([raise("asked"), ("question".to_string(), question)]);
+        manager().interrupt(&id, &sink).await.unwrap();
+        assert!(pending.lock().unwrap().is_empty());
+        assert_eq!(down(), 2, "{shown:?}");
+        let mut replies = Vec::new();
+        while let Ok(crate::harness::rpc::Outbound::Line(line)) = wrote.try_recv() {
+            replies.push(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+        }
+        assert_eq!(replies[0]["method"], "session/cancel");
+        let to = |id: i64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("{id} was not answered: {replies:?}"));
+        assert_eq!(to(4)["result"], json!({"outcome": {"outcome": "cancelled"}}));
+        assert!(to(5)["error"].is_object());
+
+        pending.lock().unwrap().extend([raise("as it died")]);
+        settle_dead_child(&id, Harness::Grok, &seq, &status, &queued, "gone", &sink).await;
+        assert!(pending.lock().unwrap().is_empty());
+        assert_eq!(down(), 3, "{shown:?}");
+        *slot.lock().await = None;
     }
 }

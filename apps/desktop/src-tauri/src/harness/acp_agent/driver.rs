@@ -16,9 +16,10 @@ use super::options::{self, Offered, Setter, Setting};
 use super::AcpAgent;
 use crate::attachments::PreparedImage;
 use crate::events::{AgentEventPayload, ApprovalPolicy};
-use crate::harness::acp::{self, PermissionChoice};
+use crate::harness::acp::{self, Heard, PermissionChoice};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions, PendingRequest, Reply};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
+use crate::harness::rpc::AgentLines;
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
@@ -32,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader, Lines},
+    io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout, Command},
     sync::Mutex,
 };
@@ -142,7 +143,7 @@ pub async fn init(
 
     let dir = if std::path::Path::new(session_cwd).is_dir() { session_cwd } else { cwd };
     let (mut child, client, stdout) = spawn(&agent, dir, session_id).await?;
-    let reader = Reader::start(BufReader::new(stdout).lines(), &client, harness, session_id, session_cwd, seq_start, app);
+    let reader = Reader::start(AgentLines::new(stdout), &client, harness, session_id, session_cwd, seq_start, app);
 
     let reopen = match (recorded, fork_from) {
         (Some(id), Some(_)) => Reopen::Fork(id),
@@ -722,7 +723,6 @@ async fn throwaway(agent_id: &str, dir: &str, cwd: Option<&str>) -> Result<(Offe
         async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                let line = crate::harness::antigravity::parser::numeric_request_id(&line).unwrap_or(line);
                 match client.accept(&line).await {
                     Incoming::Request { id, .. } => {
                         let _ = client.respond_err(id, -32601, "This client cannot answer that request yet.");
@@ -774,7 +774,7 @@ struct Reader {
 
 impl Reader {
     fn start(
-        lines: Lines<BufReader<ChildStdout>>,
+        lines: AgentLines,
         client: &RpcClient,
         harness: Harness,
         session_id: &str,
@@ -837,7 +837,7 @@ impl ReaderHandles {
 }
 
 async fn read_stdout(
-    mut lines: Lines<BufReader<ChildStdout>>,
+    mut lines: AgentLines,
     handles: ReaderHandles,
     ready: tokio::sync::oneshot::Receiver<AcpSession>,
 ) -> Result<()> {
@@ -847,19 +847,36 @@ async fn read_stdout(
     let label = handles.harness.label();
 
     loop {
-        let line = match lines.next_line().await {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
-            Err(err) => {
-                eprintln!("[acp agent stdout err] {err}");
-                break;
+        let promptless = || match &transport {
+            Some(Transport::Acp(session)) => {
+                mapper.between_steps()
+                    && session.prompt_id.lock().expect("acp prompt id poisoned").is_none()
+                    && handles.pending.lock().expect("pending permissions mutex poisoned").is_empty()
+            }
+            _ => false,
+        };
+        let line = match acp::hear(&mut lines, "acp agent", promptless()).await {
+            Heard::Line(line) => line,
+            Heard::Ended => break,
+            // A steer handed it a prompt while it was quiet.
+            Heard::Quiet if !promptless() => continue,
+            Heard::Quiet => {
+                let done = AcpEvent::PromptDone(Box::new(mapper::PromptResponse {
+                    stop_reason: "end_turn".into(),
+                    ..Default::default()
+                }));
+                if let Some(transport) = transport.as_ref() {
+                    let ingest = handles.ingest(transport);
+                    for agent_event in mapper.map(done) {
+                        crate::session::ingest(&ingest, agent_event, &handles.app).await;
+                    }
+                }
+                continue;
             }
         };
         if line.trim().is_empty() {
             continue;
         }
-        // Some agents number their requests with strings.
-        let line = crate::harness::antigravity::parser::numeric_request_id(&line).unwrap_or(line);
 
         if transport.is_none() {
             if let Some(rx) = &mut ready {
@@ -884,7 +901,7 @@ async fn read_stdout(
                 Incoming::Notification { method, params } => {
                     if method == acp::CANCEL_REQUEST {
                         // The agent took an open card back, a Stop mid-ask.
-                        if let Some(decided) = acp::withdraw(&handles.pending, &params) {
+                        if let Some(decided) = acp::withdraw(&handles.client, &handles.pending, &params) {
                             let _ = handles.app.emit("agent_event", &mapper.synthesize(decided));
                         }
                         continue;
@@ -1294,5 +1311,57 @@ mod tests {
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "/a b/bin:/c/bin:/usr/bin:/bin");
         assert_eq!(path_word(&[]), None);
+    }
+
+    /// Words landing after the prompt was answered, a Stop's stragglers, open a
+    /// turn no answer will ever close: it ran until the app restarted, holding
+    /// every later prompt in the queue.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn words_after_the_answer_do_not_run_forever() {
+        let id = format!("acp-late-{}", uuid::Uuid::now_v7());
+        let (mut agent, stdout) = crate::harness::scripted::Agent::new(&id);
+        let client = RpcClient::over(tokio::sync::mpsc::unbounded_channel().0);
+        let harness = Harness::Acp("goose");
+        let session = AcpSession {
+            client: client.clone(),
+            agent: "goose",
+            id: "s1".into(),
+            prompt_id: Arc::new(std::sync::Mutex::new(Some(7))),
+            rules: Default::default(),
+            riding: Default::default(),
+            bypass: Default::default(),
+            offered: Default::default(),
+            steers: false,
+        };
+        let status: Arc<Mutex<StatusTracker>> = Default::default();
+        let (ready, ready_rx) = tokio::sync::oneshot::channel();
+        let _ = ready.send(session);
+        let handles = ReaderHandles {
+            client,
+            harness,
+            session_id: id,
+            session_cwd: "/".into(),
+            pending: Default::default(),
+            app: agent.sink(),
+            status: status.clone(),
+            queued: Default::default(),
+            seq: Default::default(),
+        };
+        let reader = tokio::spawn(read_stdout(AgentLines::new(stdout), handles, ready_rx));
+
+        let words = |text: &str| json!({"method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "agent_message_chunk", "messageId": text, "content": {"type": "text", "text": text},
+        }}}).to_string();
+        agent.say(words("working")).await;
+        agent.say(r#"{"id":7,"result":{"stopReason":"cancelled"}}"#).await;
+        agent.sends("turn_completed", 1).await;
+        agent.say(words("late")).await;
+        agent.sends("turn_started", 2).await;
+        agent.sends("turn_completed", 2).await;
+        assert!(!status.lock().await.turn_in_flight());
+        assert!(agent.sent("assistant_text").iter().any(|e| e["text"] == "late"));
+        agent.exit();
+        reader.await.unwrap().unwrap();
     }
 }

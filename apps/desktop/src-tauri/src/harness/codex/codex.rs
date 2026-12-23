@@ -14,7 +14,9 @@
 
 use crate::events::{AgentEventPayload, ApprovalPolicy};
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Codex};
+use crate::harness::rpc::AgentLines;
 use crate::models::{Effort, Model};
+use crate::harness::acp;
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::store::{self, next_seq_by_session_id};
@@ -25,7 +27,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout},
     sync::Mutex,
 };
@@ -641,8 +642,7 @@ async fn read_stdout(
     queued: QueuedMessages,
     seq: Arc<AtomicU64>,
 ) -> Result<()> {
-    let reader = BufReader::new(stdout);
-    let mut lines = reader.lines();
+    let mut lines = AgentLines::new(stdout);
     let mut mapper = mapper::Mapper::new(handles.session_id.clone(), seq.clone());
 
     // Held until the thread exists. Lines that arrive before it are routed —
@@ -687,6 +687,16 @@ async fn read_stdout(
         let incoming = handles.client.accept(&line).await;
 
         let (method, params) = match incoming {
+            // Codex settled a card without the reader, on Stop: it says only
+            // this and ends the turn. After an answer it names nothing held.
+            Incoming::Notification { method, params } if method == "serverRequest/resolved" => {
+                if let (Some(payload), Some(app)) = (acp::withdraw(&handles.client, &handles.pending, &params), &handles.app) {
+                    let event = mapper.synthesize(payload);
+                    let _ = app.emit("agent_event", &event);
+                    crate::questions::note_event(&handles.session_id, &event, app);
+                }
+                continue;
+            }
             Incoming::Notification { method, params } => (method, params),
 
             // Every server request blocks the turn until it is answered, so
@@ -2012,7 +2022,7 @@ mod tests {
         tokio::spawn({
             let client = client.clone();
             async move {
-                let mut lines = BufReader::new(stdout).lines();
+                let mut lines = AgentLines::new(stdout);
                 while let Ok(Some(line)) = lines.next_line().await {
                     client.accept(&line).await;
                 }
@@ -2086,5 +2096,40 @@ mod tests {
             .expect("an idle thread has nothing to interrupt");
 
         let _ = child.kill().await;
+    }
+
+    /// Stop with a card up: Codex ends the turn and says only that the request
+    /// is settled, so the card stood there with buttons that did nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_card_codex_settled_itself_is_taken_down() {
+        let id = format!("codex-settled-{}", uuid::Uuid::now_v7());
+        let (mut agent, stdout) = crate::harness::scripted::Agent::new(&id);
+        let model = crate::models::find_model(&crate::models::ModelId::new("gpt-6.1-sol")).unwrap();
+        let client = RpcClient::over(tokio::sync::mpsc::unbounded_channel().0);
+        let thread = Thread {
+            client: client.clone(),
+            id: "t1".into(),
+            settings: Arc::new(std::sync::Mutex::new(TurnSettings::new(&model, None, ApprovalPolicy::Auto, false))),
+            turn_id: Arc::new(Mutex::new(Some("turn".into()))),
+        };
+        let pending: PendingPermissions = Default::default();
+        let handles = ReaderHandles { client, session_id: id.clone(), session_cwd: "/".into(), pending: pending.clone(), app: None };
+        let (ready, rx) = tokio::sync::oneshot::channel();
+        let _ = ready.send(Ready { thread, session_id: id, app: agent.sink() });
+        let reader = tokio::spawn(read_stdout(stdout, handles, rx, Default::default(), Default::default(), Default::default()));
+
+        agent
+            .say(r#"{"id":0,"method":"item/commandExecution/requestApproval","params":{"threadId":"t1","turnId":"turn","itemId":"c1","command":"ls","availableDecisions":["accept","cancel"]}}"#)
+            .await;
+        let asked = agent.sends("permission_requested", 1).await[0]["requestId"].clone();
+        agent.say(r#"{"method":"serverRequest/resolved","params":{"threadId":"t1","requestId":0}}"#).await;
+
+        let decided = &agent.sends("permission_decided", 1).await[0];
+        assert_eq!(decided["requestId"], asked);
+        assert_eq!(decided["automatic"], true);
+        assert!(pending.lock().unwrap().is_empty());
+        agent.exit();
+        reader.await.unwrap().unwrap();
     }
 }

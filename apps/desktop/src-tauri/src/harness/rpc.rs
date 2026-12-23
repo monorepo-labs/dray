@@ -16,11 +16,60 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{
-    io::AsyncWriteExt,
-    process::ChildStdin,
+    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, Split},
+    process::{ChildStdin, ChildStdout},
     sync::{mpsc, oneshot},
     time::Duration,
 };
+
+/// A child's output one line at a time, whatever bytes it holds. Tokio's own
+/// `Lines` fails on a byte that is not UTF-8, which ends the reader under a
+/// child still talking.
+pub struct AgentLines<R = ChildStdout>(Split<BufReader<R>>);
+
+impl<R: AsyncRead + Unpin> AgentLines<R> {
+    pub fn new(out: R) -> Self {
+        Self(BufReader::new(out).split(b'\n'))
+    }
+
+    /// The next line, `None` at the end. Cancel safe, as `Split` is.
+    pub async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        Ok(self.0.next_segment().await?.map(readable))
+    }
+}
+
+/// A line's text, with what no JSON parser takes put as `U+FFFD`: bad UTF-8,
+/// and half of an emoji's `\u` escape pair, which a JavaScript agent writes for
+/// any text it cut in the middle of one. Either would otherwise cost the line.
+fn readable(line: Vec<u8>) -> String {
+    let mut line = String::from_utf8(line).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    if line.ends_with('\r') {
+        line.pop();
+    }
+    if !line.contains("\\ud") && !line.contains("\\uD") {
+        return line;
+    }
+
+    let unit = |bytes: &[u8], at: usize| {
+        let hex = bytes.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+    };
+    let mut bytes = line.into_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        at += match (bytes[at], unit(&bytes, at)) {
+            (b'\\', Some(0xD800..=0xDBFF)) if matches!(unit(&bytes, at + 6), Some(0xDC00..=0xDFFF)) => 12,
+            (b'\\', Some(0xD800..=0xDFFF)) => {
+                bytes[at..at + 6].copy_from_slice(b"\\ufffd");
+                6
+            }
+            // Past the escaped character too, so `\\ud83d` stays a backslash and text.
+            (b'\\', _) => 2,
+            _ => 1,
+        };
+    }
+    String::from_utf8(bytes).expect("ASCII written over ASCII")
+}
 
 /// What the writer task accepts.
 ///
@@ -90,8 +139,9 @@ pub fn refusal(err: &anyhow::Error) -> Option<String> {
 /// The requests waiting on an answer, keyed by whatever id the harness mints.
 ///
 /// A std mutex: nothing awaits under it, and the read loop settling an answer
-/// must never park behind a request registering one.
-pub struct Pending<K, E>(Arc<Mutex<HashMap<K, oneshot::Sender<Result<Value, E>>>>>);
+/// must never park behind a request registering one. `None` once the child has
+/// gone, so a request made after that is refused rather than left waiting.
+pub struct Pending<K, E>(Arc<Mutex<Option<HashMap<K, oneshot::Sender<Result<Value, E>>>>>>);
 
 impl<K, E> Clone for Pending<K, E> {
     fn clone(&self) -> Self {
@@ -107,27 +157,29 @@ impl<K, E> std::fmt::Debug for Pending<K, E> {
 
 impl<K: Eq + Hash, E: Display + std::fmt::Debug + Send + Sync + 'static> Pending<K, E> {
     pub fn new() -> Self {
-        Self(Arc::new(Mutex::new(HashMap::new())))
+        Self(Arc::new(Mutex::new(Some(HashMap::new()))))
     }
 
     /// Opens a slot for `id`, before its line is written — what closes the race
     /// against an answer arriving before the write returns.
     pub fn register(&self, id: K) -> oneshot::Receiver<Result<Value, E>> {
         let (tx, rx) = oneshot::channel();
-        self.0.lock().unwrap().insert(id, tx);
+        if let Some(waiting) = self.0.lock().unwrap().as_mut() {
+            waiting.insert(id, tx);
+        }
         rx
     }
 
     /// Hands `id`'s slot back, for a line that was never written.
     pub fn forget(&self, id: &K) {
-        self.0.lock().unwrap().remove(id);
+        self.0.lock().unwrap().as_mut().and_then(|waiting| waiting.remove(id));
     }
 
     /// Delivers an answer to whoever waits on `id`. `false` for an id nobody
     /// waits on, which is odd but never fatal: the caller may have given up,
     /// or the child may be confused. Reported, never panicked on.
     pub fn settle(&self, id: &K, outcome: Result<Value, E>) -> bool {
-        match self.0.lock().unwrap().remove(id) {
+        match self.0.lock().unwrap().as_mut().and_then(|waiting| waiting.remove(id)) {
             // The receiver is gone when the caller timed out. Nothing to
             // report: it has already failed with a sentence naming the request.
             Some(waiter) => waiter.send(outcome).is_ok(),
@@ -135,14 +187,20 @@ impl<K: Eq + Hash, E: Display + std::fmt::Debug + Send + Sync + 'static> Pending
         }
     }
 
-    /// Fails every waiter at once, for a child whose stdout has ended.
+    /// Fails every waiter, and every later one, for a child whose stdout has
+    /// ended.
     ///
     /// Dropping the senders is what answers them: `wait` reads a dropped sender
     /// as "exited". The map is shared with every clone of the client, so the
     /// child going took nothing with it, and a request in flight sat out its
     /// whole timeout — under the session's lock, with Stop and sends behind it.
     pub fn fail_all(&self) {
-        self.0.lock().unwrap().clear();
+        *self.0.lock().unwrap() = None;
+    }
+
+    /// Whether the child's stdout has ended, so nothing written now is answered.
+    pub fn ended(&self) -> bool {
+        self.0.lock().unwrap().is_none()
     }
 
     /// Waits on a registered slot, up to `timeout`. `what` names the request
@@ -192,7 +250,7 @@ impl<K: Eq + Hash, E: Display + std::fmt::Debug + Send + Sync + 'static> Pending
 
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.0.lock().unwrap().is_empty()
+        self.0.lock().unwrap().as_ref().is_none_or(HashMap::is_empty)
     }
 }
 
@@ -206,18 +264,23 @@ mod tests {
     #[tokio::test]
     async fn a_waiter_learns_the_child_exited_without_waiting_out_its_timeout() {
         let pending: Pending<i64, String> = Pending::new();
-        let rx = pending.register(7);
+        let before = pending.register(7);
 
         pending.fail_all();
         assert!(pending.is_empty());
 
-        let err = tokio::time::timeout(
-            Duration::from_secs(1),
-            pending.wait(&7, rx, Duration::from_secs(30), "turn/start", "the agent"),
-        )
-        .await
-        .expect("the wait ended at once")
-        .unwrap_err();
-        assert!(err.to_string().contains("the agent exited"), "{err}");
+        // A prompt sent as the child dies registers after its output ended.
+        let after = pending.register(8);
+
+        for (id, rx) in [(7, before), (8, after)] {
+            let err = tokio::time::timeout(
+                Duration::from_secs(1),
+                pending.wait(&id, rx, Duration::from_secs(30), "turn/start", "the agent"),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{id} sat out its timeout"))
+            .unwrap_err();
+            assert!(err.to_string().contains("the agent exited"), "{err}");
+        }
     }
 }

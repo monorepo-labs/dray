@@ -182,10 +182,7 @@ pub fn parse_notification(method: &str, params: Value) -> Result<UpdateNotificat
 }
 
 /// A request to the client with agy's string id rewritten as the number it
-/// spells, so [`RpcClient::accept`](crate::harness::codex::rpc::RpcClient::accept)
-/// reads it as a request. agy numbers them `"1"`, `"2"` and takes a numeric
-/// reply, measured; left alone, an id that is not an integer reads as a
-/// notification and the ask is never answered, which hangs the turn.
+/// spells. agy numbers them `"1"`, `"2"` and takes a numeric reply, measured.
 pub fn numeric_request_id(line: &str) -> Option<String> {
     if !line.contains("\"method\"") {
         return None;
