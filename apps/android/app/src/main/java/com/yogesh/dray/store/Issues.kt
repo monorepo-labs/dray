@@ -273,7 +273,7 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
         }
         refused.remove(server to id)
         // Its issues go with it, off the disk too.
-        for (kept in listOf(lists, settled, tails, settledTails)) kept.keys.removeAll { it.startsWith("$server\u0001$id\u0001") }
+        for (kept in listOf(lists, settled, tails, settledTails, settledDepth)) kept.keys.removeAll { it.startsWith("$server\u0001$id\u0001") }
         filters.keys.removeAll { it.startsWith("$server\u0001$id\u0001") }
         save()
     }
@@ -388,6 +388,8 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
 
     /** Reads from the top under way, by list, where a page asked for beside one would not follow it. */
     private val reading = mutableMapOf<Pair<String, Boolean>, Int>()
+    /** How deep Done and Cancelled was read when a refresh behind its closed fold let go of it. */
+    private val settledDepth = mutableMapOf<String, Int>()
     /** Moved by each of those, so a page asked for before one is dropped. */
     private val turns = mutableMapOf<Pair<String, Boolean>, Int>()
 
@@ -420,7 +422,7 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
             readAt[q.key] = System.currentTimeMillis()
             order.remove(q.key)
             order.addLast(q.key)
-            if (withSettled) listSettled(q) else settled.remove(q.key)
+            if (withSettled) listSettled(q) else settled.remove(q.key)?.let { settledDepth[q.key] = it.size }
             save()
         } catch (e: CancellationException) {
             throw e
@@ -441,7 +443,7 @@ class IssuesModel(private val store: Store, private val cache: Cache, prefs: Sha
      */
     suspend fun listSettled(q: IssueQuery) = store.scope.async {
         try {
-            val read = fromTop(q, true) { pages(q, true, settled[q.key]?.size ?: 0) }
+            val read = fromTop(q, true) { pages(q, true, settled[q.key]?.size ?: settledDepth[q.key] ?: 0) }
             settled[q.key] = read.issues
             settledTails[q.key] = IssueTail(read.next, read.missing)
         } catch (e: CancellationException) {
