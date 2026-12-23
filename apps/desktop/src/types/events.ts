@@ -632,6 +632,11 @@ installId: string | null,
  */
 linearAccount: TrackerAccount | null, 
 /**
+ * Trackers taken off Issues, by name: strings, so one a build cannot
+ * spell never fails the whole file.
+ */
+issuesOff: Array<string>, 
+/**
  * Which speech-to-text model and microphone to use.
  *
  * Here rather than in the webview's local storage, unlike every other
@@ -1553,6 +1558,19 @@ export type InstallError = { "stage": "install", message: string, } | { "stage":
  */
 export type IntegrationsView = { linear: TrackerAccount | null, github: TrackerAccount | null, 
 /**
+ * `glab`'s sign-ins, their hosts in `org_name`.
+ */
+gitlab: TrackerAccount | null, 
+/**
+ * `gitlab` is still being read, so its absence says nothing yet.
+ */
+gitlabReading: boolean, 
+/**
+ * Trackers the reader took off Issues. Their account stays above, since
+ * pull requests, tags and the rest of Dray go on using it.
+ */
+off: Array<IssueTracker>, 
+/**
  * Every tracker plugin installed here, connected or not.
  */
 plugins: Array<TrackerPlugin>, };
@@ -1725,6 +1743,21 @@ teamStates: { [key in string]: Array<IssueState> }, };
 export type IssueGroup = { id: string, name: string, };
 
 export type IssueLabel = { name: string, color: string, };
+
+/**
+ * One page of a list, and where the next one starts.
+ */
+export type IssuePage = { issues: Array<Issue>, 
+/**
+ * The tracker's own cursor, handed back as it came with the same query.
+ * `None` at the end.
+ */
+next: string | null, 
+/**
+ * Why part of the list isn't here, a sentence each: one GitLab of several
+ * that could not be reached.
+ */
+missing: Array<string>, };
 
 export type IssuePerson = { name: string, 
 /**
@@ -2136,6 +2169,22 @@ model: string, inputTokens: number | null, outputTokens: number | null, cachedIn
  * against — see `context_window` in the Claude Code mapper.
  */
 contextWindow: number | null, maxOutputTokens: number | null, };
+
+/**
+ * What a new issue is made of. Only the title is always needed, and each
+ * tracker refuses what it has no field for rather than dropping it.
+ */
+export type NewIssue = { title: string, body: string | null, 
+/**
+ * Which bucket it goes in, as [`IssueQuery::team_id`] names one: a Linear
+ * team, a GitHub repository, a GitLab project.
+ */
+team: string | null, 
+/**
+ * A Linear or a plugin's project, by id, key or name. Under Linear it
+ * brings its own team, and under GitHub and GitLab it reads as `team`.
+ */
+project: string | null, type: string | null, priority: string | null, labels: Array<string>, };
 
 /**
  * One question a session is waiting on the reader for.

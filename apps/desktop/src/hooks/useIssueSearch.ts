@@ -1,8 +1,9 @@
 import { invoke } from "@/lib/transport";
 import { useEffect, useRef, useState } from "react";
 
-import { cachedIssues, ISSUE_LIST_LIMIT, rememberIssues } from "@/hooks/useIssues";
+import { cachedIssues, rememberIssues } from "@/hooks/useIssues";
 import { filterIssues, issueGeneration } from "@/lib/issue";
+import { readIssues } from "@/lib/issuePages";
 import { isPluginTracker, pluginScopes } from "@/lib/trackerPlugins";
 
 import type { Issue, IssueQuery, IssueTracker } from "@/types/events";
@@ -11,7 +12,7 @@ import type { Issue, IssueQuery, IssueTracker } from "@/types/events";
 /// the depth somebody might scroll before typing another character rather than
 /// an attempt to show everything that matched.
 ///
-/// A display depth alone — the *read* asks for `ISSUE_LIST_LIMIT`, since the
+/// A display depth alone — the *read* asks for a whole page, since the
 /// list cache is keyed on the query and not on how far it was read, so a
 /// shallower read here would file a truncated answer under the key the issues
 /// page paints from.
@@ -223,14 +224,14 @@ export function useIssueSearch(
     const asked = queryFor(query, tracker, repo ?? null);
 
     const run = () => {
-      invoke<Issue[]>("list_issues", { query: asked, limit: ISSUE_LIST_LIMIT })
-        .then((matches) => {
+      readIssues(asked)
+        .then((page) => {
           // Filed whether or not this read still has a picker to draw into: the
           // answer is as true for the next `#` as for this one, and the reader
           // typing past it is the ordinary way a read gets cancelled.
-          rememberIssues(asked, matches, reading);
+          rememberIssues(asked, page, reading);
           if (cancelled) return;
-          setIssues(matches.slice(0, LIMIT));
+          setIssues(page.issues.slice(0, LIMIT));
           showing.current = true;
         })
         // The list is left as it was rather than cleared: a failed refresh must

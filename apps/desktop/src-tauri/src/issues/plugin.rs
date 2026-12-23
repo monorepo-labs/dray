@@ -18,8 +18,8 @@ use tokio::sync::Semaphore;
 use ts_rs::TS;
 
 use super::{
-    markup, Issue, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePerson, IssuePriority, IssueQuery, IssueRef,
-    IssueScope, IssueState, IssueStateKind, IssueTracker, IssueUnavailable, TrackerAccount,
+    markup, Issue, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePage, IssuePerson, IssuePriority, IssueQuery, IssueRef,
+    IssueScope, IssueState, IssueStateKind, IssueTracker, IssueUnavailable, NewIssue, TrackerAccount,
 };
 use crate::byo_boat::plugin::{self as envelope, Field, Plugin, Stopped};
 
@@ -751,8 +751,9 @@ fn settled(kind: IssueStateKind) -> bool {
 }
 
 /// Rows for `query`, newest first. A tracker whose pages are small is read a
-/// few pages deep; a page that fails after the first leaves what came before.
-pub async fn list(id: &str, query: &IssueQuery, limit: usize) -> Result<Vec<Issue>, Fault> {
+/// few pages deep, so an answer can run past `limit`; one that fails after the
+/// first leaves what came before, and `next` asks for it again.
+pub async fn list(id: &str, query: &IssueQuery, after: Option<&str>, limit: usize) -> Result<IssuePage, Fault> {
     let (a, auth) = connected(id).await?;
     let deadline = Instant::now() + READ;
     let words = query.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
@@ -775,7 +776,12 @@ pub async fn list(id: &str, query: &IssueQuery, limit: usize) -> Result<Vec<Issu
     }
     let command = if searches { "search" } else { "list" };
     let (mut rows, mut cursors, mut ids) = (Vec::new(), HashSet::new(), HashSet::new());
+    let mut at = after.map(str::to_string);
+    cursors.extend(at.clone());
     for page in 0..MAX_PAGES {
+        if let Some(at) = &at {
+            args["cursor"] = at.as_str().into();
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         let answer = match ask(a, &auth, command, args.clone(), left).await {
             Ok(answer) => answer,
@@ -793,24 +799,20 @@ pub async fn list(id: &str, query: &IssueQuery, limit: usize) -> Result<Vec<Issu
         }
         // One row per issue: two pages can overlap where one moved between them.
         rows.extend(found.into_iter().filter(|i| settled(i.state.kind) == query.settled && ids.insert(i.id.clone())));
+        // A plugin that hands out one cursor twice would page forever.
+        at = next.filter(|n| cursors.insert(n.clone()));
         // Without a search of its own, one page further down can still match.
-        if rows.len() >= limit && (searches || words.is_none()) {
+        if at.is_none() || (rows.len() >= limit && (searches || words.is_none())) {
             break;
-        }
-        match next.filter(|n| cursors.insert(n.clone())) {
-            Some(next) => args["cursor"] = next.into(),
-            None => break,
         }
     }
     if let (false, Some(words)) = (searches, words) {
         let needle = words.to_lowercase();
         rows.retain(|i| i.title.to_lowercase().contains(&needle) || i.identifier.to_lowercase().contains(&needle));
     }
-    // RFC 3339 in one zone sorts as text; in several it does not.
-    rows.sort_by_key(|i| std::cmp::Reverse(chrono::DateTime::parse_from_rfc3339(&i.created_at).map(|t| t.timestamp_millis()).unwrap_or(i64::MIN)));
-    rows.truncate(limit);
+    super::newest_first(&mut rows);
     remember(a, rows.iter());
-    Ok(rows)
+    Ok(IssuePage { issues: rows, next: at, missing: Vec::new() })
 }
 
 fn remember<'a>(a: &'static Plugin, rows: impl Iterator<Item = &'a Issue>) {
@@ -919,27 +921,13 @@ pub async fn update(id: &str, key: &str, issue_id: &str, state: Option<&str>, pr
     ask(a, &auth, "update", args, WRITE).await.map(drop)
 }
 
-pub async fn comment(id: &str, key: &str, body: &str) -> Result<(), Fault> {
+pub async fn comment(id: &str, key: &str, issue_id: Option<&str>, body: &str) -> Result<(), Fault> {
     let (a, auth) = connected(id).await?;
     may(a, "comment", "comment")?;
-    let mut args = which(a, key, None);
+    let mut args = which(a, key, issue_id);
     args["body"] = body.into();
     args["html"] = markup::to_html(body).into();
     ask(a, &auth, "comment", args, WRITE).await.map(drop)
-}
-
-/// What a new issue is made of. Only the title is always needed; a tracker
-/// with projects refuses one without.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct NewIssue {
-    pub title: String,
-    pub body: Option<String>,
-    pub project: Option<String>,
-    #[serde(rename = "type")]
-    pub kind: Option<String>,
-    pub priority: Option<String>,
-    pub labels: Vec<String>,
 }
 
 pub fn create_args(new: &NewIssue) -> Value {
@@ -965,6 +953,7 @@ pub async fn create(id: &str, mut new: NewIssue) -> Result<Issue, Fault> {
     if new.title.trim().is_empty() {
         return Err(Fault::new("invalid", "Give the issue a title."));
     }
+    new.project = new.project.or(new.team.take());
     // A person names a project by its name or key; the tracker wants its id.
     if let (Some(said), true) = (new.project.clone(), a.has("filters")) {
         let answer = ask(a, &auth, "filters", json!({}), READ).await?;

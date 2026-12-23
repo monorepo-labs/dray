@@ -6,7 +6,7 @@ Any issue tracker as a folder with a manifest and a program (#1885, #300): the s
 
 ## Dray's side
 
-- **One model.** [plugin.rs](../src-tauri/src/issues/plugin.rs) answers what `linear.rs` and `github.rs` answer (`list`, `get`, `filters`, `update`), in the vocabulary of [issues.rs](../src-tauri/src/issues/issues.rs), so nothing past `IssueTracker`'s dispatch knows a plugin from a built-in. `comment` and `create` are a plugin's alone, reached from the `dray issue` CLI: no screen draws them yet.
+- **One model.** [plugin.rs](../src-tauri/src/issues/plugin.rs) answers what `linear.rs` and `github.rs` answer (`list`, `get`, `filters`, `update`), in the vocabulary of [issues.rs](../src-tauri/src/issues/issues.rs), so nothing past `IssueTracker`'s dispatch knows a plugin from a built-in. `comment` and `create` are reached from the `dray issue` CLI: no screen draws them yet.
 - **An issue is `jira:WEB-12` everywhere**: tracker id, `:`, key. No built-in's spelling fits, GitHub's and GitLab's holding a `#` and Linear's no `:`, so the shape alone routes it. In prose the plugin must also be installed (`parse_address`), since prose is full of `word:word`. A bare `#WEB-12` is Linear's first where Linear is connected, else a connected plugin's holding a project keyed `WEB` (`claiming`).
 - **An older build can't spell a new tracker**, and one that fails to parse in the session index loses the whole index. So `IssueRef` writes a plugin's `tracker` as `"linear"` and reads it back off the identifier's shape, as GitLab's is.
 - **The sign-in is one credential**, `tracker:<id>` in `credentials.json`, a JSON object of the manifest's fields. Who it belongs to and which project keys it holds sit in `trackers.json`, a file of its own since an older build rewriting `settings.json` drops a field it can't spell. No credential reads as not connected, whatever that file says.
@@ -21,7 +21,7 @@ Each call is a process of its own, in its own process group. What bounds it:
 | Time | 20s a read, 30s a write, 5s for a tag as a prompt goes out, which then goes out as text. The whole group is killed at the end of it. |
 | Size | 8 MB on stdout, past which it is stopped at once. The last 32 KB of stderr. |
 | At once | Four per plugin, the wait for a turn counted in the deadline. |
-| Paging | Five pages a list, and a cursor seen before ends it. |
+| Paging | Five of the plugin's pages an answer, the next cursor handed on with it, and a cursor seen before ends the list. |
 | Rate limits | `rate_limited` quiets that plugin alone until `retryAfter`; Dray answers for it meanwhile. |
 
 A row that doesn't read is dropped and the rest are kept; only a page where nothing reads is an error. A field that doesn't read costs itself. `Reader` notes each with its path, and those notes are what `dray plugin check` prints. Every message has the secret fields' values taken out, HTML becomes Markdown through [markup.rs](../src-tauri/src/issues/markup.rs), which keeps no script and no link but http, https and mailto, and an issue's `url` must be http or https, since the app hands it to the system.

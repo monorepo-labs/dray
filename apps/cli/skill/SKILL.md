@@ -208,10 +208,13 @@ dray issue status jira:WEB-12 "In review"   # also --priority high
 dray issue close jira:WEB-12
 ```
 
-These use the sign-in the user gave Dray. For a **tracker plugin** they are the
-way to read and change its issues. For GitHub, GitLab and Linear keep to `gh`,
-`glab` and the MCP server, which do more: `new` and `comment` refuse those three.
-Change or comment on an issue only where the user asked for it.
+These use the sign-in the user gave Dray, on any connected tracker. For a
+**tracker plugin** they are the way to read and change its issues. For GitHub,
+GitLab and Linear keep to `gh`, `glab` and the MCP server where you have them,
+which do more. `--project` is `owner/repo` on GitHub, `group/subgroup/project`
+on GitLab, and a team or project on Linear. A GitLab issue's status is not
+changed from here. Change or comment on an issue only where the user asked for
+it, and never send a `new` or `comment` twice: look first whether it landed.
 
 A tracker Dray has no plugin for can be given one: `dray plugin check <folder>`
 checks a plugin against the rules, and the guide to writing one is
@@ -1072,7 +1075,7 @@ the cure is safe.
 - **Tagging does not write to the tracker.** Tagging records the link on the
   session and nothing else: no status change, no comment, no attachment. If the
   user wants the issue moved or commented on, do it through the tracker's own
-  MCP server or CLI, or the `dray issue` verbs for a tracker plugin.
+  MCP server or CLI, or the `dray issue` verbs.
 - **The browser is the session's own.** `dray browser` reaches the tabs of the
   session running it and nothing else; downloads, file pickers and native
   dialogs are out of reach.

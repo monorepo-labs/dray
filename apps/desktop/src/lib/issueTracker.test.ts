@@ -56,6 +56,11 @@ describe("connectedTrackers", () => {
       linear: false,
       github: true,
     });
+    // Signed in, and taken off Issues.
+    expect(connectedTrackers({ linear: null, github: account, plugins: [], off: ["github"] })).toEqual({
+      linear: false,
+      github: false,
+    });
   });
 
   it("keys a plugin's by its id, connected only with an account", () => {

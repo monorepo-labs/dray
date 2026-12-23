@@ -47,6 +47,10 @@ pub struct AppSettings {
     /// reads as disconnected. See [`crate::issues::get_integrations`].
     #[serde(default)]
     pub linear_account: Option<TrackerAccount>,
+    /// Trackers taken off Issues, by name: strings, so one a build cannot
+    /// spell never fails the whole file.
+    #[serde(default)]
+    pub issues_off: Vec<String>,
     /// Which speech-to-text model and microphone to use.
     ///
     /// Here rather than in the webview's local storage, unlike every other
@@ -143,6 +147,7 @@ impl Default for AppSettings {
             analytics_enabled: enabled_by_default(),
             install_id: None,
             linear_account: None,
+            issues_off: Vec::new(),
             transcription: TranscriptionSettings::default(),
             remote_access: false,
             remote_tailscale: false,
@@ -315,6 +320,7 @@ mod tests {
             analytics_enabled: false,
             install_id: Some("2f1c…".into()),
             linear_account: None,
+            issues_off: Vec::new(),
             transcription: TranscriptionSettings::default(),
             remote_access: true,
             remote_tailscale: true,

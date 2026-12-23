@@ -4,7 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import { forgetIssues } from "@/hooks/useIssues";
 import { connectedTrackers } from "@/lib/issueTracker";
 import { setTrackerPlugins, trackersMoved } from "@/lib/trackerPlugins";
-import type { IntegrationsView } from "@/types/events";
+import type { IntegrationsView, IssueTracker } from "@/types/events";
+
+const GITLAB_AGAIN = 5_000;
 
 /// The connected issue tracker, and the two writes that change it.
 ///
@@ -48,6 +50,17 @@ export function useIntegrations(enabled: boolean) {
       void off.then((stop) => stop()).catch(() => {});
     };
   }, [enabled, setIntegrations]);
+
+  // glab's sign-ins take up to ten seconds to read where a host is out of
+  // reach, and the server answers without them rather than hold the others.
+  const gitlabReading = !!integrations?.gitlabReading;
+  useEffect(() => {
+    if (!enabled || !gitlabReading) return;
+    const timer = setTimeout(() => {
+      invoke<IntegrationsView>("get_integrations").then(setIntegrations, () => {});
+    }, GITLAB_AGAIN);
+    return () => clearTimeout(timer);
+  }, [enabled, gitlabReading, integrations, setIntegrations]);
 
   /// Saves a key, or reports why it was refused.
   ///
@@ -125,6 +138,11 @@ export function useIntegrations(enabled: boolean) {
     (id: string, fields: Record<string, string>) => change("connect_tracker", { id, fields }),
     [change],
   );
+  /// Puts GitHub or GitLab on Issues or takes it off, signed in either way.
+  const setTracker = useCallback(
+    (tracker: IssueTracker, on: boolean) => change("set_issue_tracker", { tracker, on }),
+    [change],
+  );
   const disconnectPlugin = useCallback((id: string) => change("disconnect_tracker", { id }), [change]);
 
   const disconnect = useCallback(async () => {
@@ -155,6 +173,7 @@ export function useIntegrations(enabled: boolean) {
     disconnect,
     connectPlugin,
     disconnectPlugin,
+    setTracker,
     recheckGithub,
   };
 }

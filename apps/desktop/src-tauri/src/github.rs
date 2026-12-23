@@ -893,16 +893,36 @@ pub(crate) fn key_slug(cwd: &str) -> Option<String> {
 /// logged in, no remote, no such repo — and rewording them would only make them
 /// less like what the user sees in their own terminal.
 pub(crate) async fn gh(cwd: &str, args: &[&str]) -> Result<String, String> {
-    let out = gh_output(cwd, args).await?;
+    said(gh_output(cwd, args, None).await?)
+}
+
+/// [`gh`] with `input` on its stdin, for text too long to be an argument.
+pub(crate) async fn gh_with(cwd: &str, args: &[&str], input: &str) -> Result<String, String> {
+    said(gh_output(cwd, args, Some(input)).await?)
+}
+
+fn said(out: std::process::Output) -> Result<String, String> {
     if !out.status.success() {
         return Err(git::stderr_or(&out, || "gh exited with an error".to_string()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Runs `command` with `input` on its stdin, or none. A child that exits
+/// without reading it says why itself, so the failed write is not the error.
+pub(crate) async fn run_with(command: &mut Command, input: Option<&str>) -> std::io::Result<std::process::Output> {
+    use tokio::io::AsyncWriteExt;
+    let Some(input) = input else { return command.stdin(Stdio::null()).output().await };
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes()).await;
+    }
+    child.wait_with_output().await
+}
+
 /// [`gh`] however it exited: a GraphQL answer with one error in it exits 1 and
 /// still prints the rest.
-async fn gh_output(cwd: &str, args: &[&str]) -> Result<std::process::Output, String> {
+async fn gh_output(cwd: &str, args: &[&str], input: Option<&str>) -> Result<std::process::Output, String> {
     let bin = binpath::gh().await.ok_or(NO_CLI)?;
 
     // A repo named by slug has no checkout here: `gh pr` is told which one,
@@ -928,18 +948,16 @@ async fn gh_output(cwd: &str, args: &[&str]) -> Result<std::process::Output, Str
         return Err(format!("{cwd} no longer exists."));
     }
 
-    Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .args(&args)
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         // `gh` prompts when it can't decide something on its own, and a prompt
         // written to a pipe nobody reads is a command that never returns.
         .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(|e| format!("could not run gh: {e}"))
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+    run_with(&mut command, input).await.map_err(|e| format!("could not run gh: {e}"))
 }
 
 /// `owner/name` for the repo `cwd` sits in, cached for the process.

@@ -35,9 +35,9 @@ pub enum TrackerCommand {
     /// Print one issue whole: description, comments, and the statuses it can
     /// move to.
     View(View),
-    /// Make an issue in a tracker plugin's project.
+    /// Make an issue.
     New(New),
-    /// Comment on a tracker plugin's issue.
+    /// Comment on an issue.
     Comment(Comment),
     /// Move an issue to a status, by the name `view` prints.
     Status(Status),
@@ -92,12 +92,13 @@ pub struct Ls {
     /// Finished and cancelled issues instead of open ones.
     #[arg(long)]
     closed: bool,
-    /// A project by name, key or id; for GitHub, owner/repo.
+    /// A project by name, key or id; a Linear team; owner/repo on GitHub,
+    /// group/subgroup/project on GitLab.
     #[arg(long)]
     project: Option<String>,
     #[arg(long)]
     label: Option<String>,
-    /// How many at most. 50 unless named, 200 at the most.
+    /// How many at most. 50 unless named, 1000 at the most.
     #[arg(long)]
     limit: Option<usize>,
     #[arg(long)]
@@ -115,7 +116,8 @@ pub struct View {
 #[derive(Args)]
 pub struct New {
     title: String,
-    /// The project it goes in, by name, key or id.
+    /// Where it goes: a project by name, key or id; a Linear team; owner/repo
+    /// on GitHub, group/subgroup/project on GitLab.
     #[arg(long)]
     project: Option<String>,
     /// The description, in Markdown.
@@ -263,8 +265,9 @@ fn trackers(json: bool) -> Result<(), String> {
     if json {
         return print_json(&all);
     }
-    for (id, name) in [("linear", "Linear"), ("github", "GitHub")] {
-        println!("{id}  {name}  {}", signed_in(&all[id]));
+    for (id, name) in [("linear", "Linear"), ("github", "GitHub"), ("gitlab", "GitLab")] {
+        let off = if list(&all["off"]).iter().any(|t| text(t) == id) { ", off in Issues" } else { "" };
+        println!("{id}  {name}  {}{off}", signed_in(&all[id]));
     }
     for p in list(&all["plugins"]) {
         println!("{}  {}  {}", text(&p["id"]), text(&p["name"]), signed_in(&p["account"]));

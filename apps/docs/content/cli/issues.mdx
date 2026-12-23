@@ -45,6 +45,7 @@ dray issue link DRA-53 DRA-54
 |---|---|---|
 | Linear | Team key and number | `DRA-53` |
 | GitHub | `owner/repo#number` | `monorepo-labs/dray#255` |
+| GitLab | `group/subgroup/project#number`, or with its host in front | `gitlab.example.com/acme/app#12` |
 | [A tracker plugin](/plugins/issue-trackers) | `tracker:key` | `jira:WEB-12` |
 
 A bare `#255` is refused. A number alone names no repository, so Dray will not guess one.
@@ -79,7 +80,11 @@ dray issue close jira:WEB-12
 
 `--tracker` names one where several are connected. `--json` on `trackers`, `projects`, `ls` and `view` prints the whole answer.
 
-`ls`, `view`, `status` and `close` work on every connected tracker. `new` and `comment` work on [tracker plugins](/plugins/issue-trackers); for GitHub use `gh`, and for Linear its own tools.
+These work on every connected tracker: Linear, GitHub through `gh`, GitLab through `glab`, and [tracker plugins](/plugins/issue-trackers). The one exception is `status` and `close` on a GitLab issue, which you change in GitLab.
+
+`--project` says where to look or where a new issue goes: `owner/repo` on GitHub, `group/subgroup/project` on GitLab, a team or a project on Linear. `new` refuses a label that doesn't exist, and a type or priority the tracker doesn't have.
+
+`ls` prints 50 issues unless `--limit` names another number, up to 1000.
 
 Connect a plugin with `dray issue connect <tracker>`. Run bare, it says what the tracker needs and where each value is found. Values that aren't secret go in `--set name=value` and secrets in `--file name=<path>`, never on the command line. `dray issue disconnect <tracker>` forgets them.
 

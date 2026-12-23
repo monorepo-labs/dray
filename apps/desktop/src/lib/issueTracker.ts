@@ -36,14 +36,20 @@ subscribeTrackerPlugins(() => bumped.emit());
 /// answers with, narrowed to the one question this file asks.
 ///
 /// [useIntegrations]: ../hooks/useIntegrations.ts
-/// GitLab is never a listing pick, so nothing connects it here (#2007).
+/// GitLab joins once the page has a way to pick it (#1885); the server lists it
+/// already.
 /// A plugin's is keyed by its id.
 export type Connected = { linear: boolean; github: boolean } & Record<string, boolean>;
 
-export function connectedTrackers(integrations: IntegrationsView | null): Connected {
+/// `off` is absent on a server from before it.
+type Accounts = Pick<IntegrationsView, "linear" | "github" | "plugins"> & Partial<Pick<IntegrationsView, "off">>;
+
+export function connectedTrackers(integrations: Accounts | null): Connected {
   // Absent on a server from before plugins.
   const plugins = (integrations?.plugins ?? []).map((p) => [p.id, !!p.account]);
-  return { linear: !!integrations?.linear, github: !!integrations?.github, ...Object.fromEntries(plugins) };
+  // Off is off Issues alone: the account stays on `integrations` for the rest.
+  const github = !!integrations?.github && !integrations.off?.includes("github");
+  return { linear: !!integrations?.linear, github, ...Object.fromEntries(plugins) };
 }
 
 /// The stored pick, or Linear where nothing has been stored.

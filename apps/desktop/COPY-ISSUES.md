@@ -713,7 +713,40 @@ wrong one.
 > Disconnect
 > Dray will forget this sign-in. Sessions keep the issues they are tagged with.
 
+**Adding one from the marketplace**
+
+> Install <Jira>
+> By <author> · View source
+> Cancel / Install
+
+No warning and no "Reviewed by Dray": who made it, and a way to its code.
+
 **A phone, where nothing can be connected**
 
 > <Jira> refused the saved sign-in. Connect it again on the desktop app.
 > <Jira> is not connected.
+
+---
+
+## Filing, commenting and turning a tracker off
+
+What `dray issue` and the screens say when one is refused.
+
+> Give the issue a title.
+> The comment is empty.
+> Name the team the issue goes to: <Engineering, Design>.
+> Name the repository, as owner/repo.
+> Name the project, as group/subgroup/project.
+> Linear has no team "<X>". It has: <Engineering, Design>.
+> Linear has no project or team "<X>".
+> Linear has no label "<x>" there.
+> <owner/repo> has no label "<x>".
+> "<x>" isn't a repository. Write owner/repo.
+> "<x>" isn't a GitLab project. Write group/subgroup/project, or host/group/project.
+> "<x>" isn't urgent, high, medium, low or none
+> Linear issues have no type.
+> Linear refused the issue.
+> Linear refused the comment.
+> The issue was sent, but <GitHub> answered nothing Dray can read back. Look in <GitHub> before trying again.
+> GitLab at <host> took longer than <15> seconds to answer.
+> Only GitHub and GitLab are turned off here. Disconnect any other tracker.

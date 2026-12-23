@@ -4,11 +4,13 @@
 use dray_proto::{IssueCreate, IssueList, Response, TrackerRequest};
 use serde_json::{json, Value};
 
-use super::{plugin, Issue, IssueDetail, IssuePriority, IssueQuery, IssueScope, IssueStateKind, IssueTracker, IssueUnavailable};
+use super::{plugin, Issue, IssueDetail, IssuePriority, IssueQuery, IssueScope, IssueStateKind, IssueTracker, IssueUnavailable, NewIssue};
 use crate::byo_boat::plugin as envelope;
 
 const LIMIT: usize = 50;
-const MOST: usize = 200;
+const MOST: usize = 1000;
+/// Rows asked for at once: every tracker here takes this many.
+const PAGE: usize = 100;
 
 /// Answers one verb, in the page's own JSON.
 pub async fn answer(request: TrackerRequest) -> Response {
@@ -30,6 +32,7 @@ async fn run(request: TrackerRequest) -> Result<Value, String> {
             let id = id.trim().to_ascii_lowercase();
             if envelope::find_tracker(&id).is_none() {
                 return Err(match id.as_str() {
+                    "gitlab" => "GitLab isn't a plugin. Its sign-in is glab's own: `glab auth logout`.".into(),
                     "linear" | "github" => format!("{id} isn't a plugin. Its sign-in is in Dray's settings, under Issue trackers."),
                     _ => format!("No tracker plugin {id} is installed here."),
                 });
@@ -51,8 +54,8 @@ async fn run(request: TrackerRequest) -> Result<Value, String> {
                 return Err("The comment is empty.".into());
             }
             let identifier = named(&issue).await?;
-            let (id, key) = plugin_issue(&identifier, "comment on")?;
-            plugin::comment(id, key, &body).await.map_err(|f| f.message)?;
+            let tracker = IssueTracker::of(&identifier);
+            super::comment_issue(identifier.clone(), None, body).await.map_err(|e| said(tracker, e))?;
             Ok(json!({ "identifier": identifier }))
         }
         TrackerRequest::Update { issue, status, priority } => {
@@ -64,8 +67,8 @@ async fn run(request: TrackerRequest) -> Result<Value, String> {
                 Some(name) => Some(state_named(&detail, name)?),
                 None => None,
             };
-            let priority = match priority.as_deref().map(|p| p.trim().to_ascii_lowercase()) {
-                Some(p) => Some(serde_json::from_value::<IssuePriority>(p.as_str().into()).map_err(|_| format!("{p:?} isn't urgent, high, medium, low or none"))?),
+            let priority = match priority {
+                Some(p) => Some(super::priority_named(&p)?),
                 None => None,
             };
             write(detail, state, priority).await
@@ -86,7 +89,7 @@ fn data<T: serde::Serialize>(answer: &T) -> Value {
     serde_json::to_value(answer).unwrap_or_default()
 }
 
-/// The tracker a verb asks: the one named, or the only one connected.
+/// The tracker a verb asks: the one named, or the only one on Issues.
 async fn pick(named: Option<&str>) -> Result<IssueTracker, String> {
     if let Some(name) = named.map(str::trim).filter(|n| !n.is_empty()) {
         let lower = name.to_ascii_lowercase();
@@ -94,26 +97,22 @@ async fn pick(named: Option<&str>) -> Result<IssueTracker, String> {
         return match (lower.as_str(), by_name) {
             ("linear", _) => Ok(IssueTracker::Linear),
             ("github", _) => Ok(IssueTracker::Github),
-            ("gitlab", _) => Err("Dray doesn't list GitLab issues. `glab issue list` does.".into()),
+            ("gitlab", _) => Ok(IssueTracker::Gitlab),
             (_, Some(a)) => Ok(IssueTracker::Plugin(a.id)),
             _ => Err(format!("No tracker {name} here. `dray issue trackers` lists them.")),
         };
     }
     let view = super::get_integrations().await;
-    let mut held: Vec<IssueTracker> = view.linear.iter().chain(&view.github).map(|a| a.tracker).collect();
+    let mut held: Vec<IssueTracker> = view.linear.iter().chain(&view.github).chain(&view.gitlab).map(|a| a.tracker).filter(|t| !view.off.contains(t)).collect();
     held.extend(view.plugins.iter().filter_map(|p| p.account.as_ref()).map(|a| a.tracker));
     match held.as_slice() {
         [] => Err("No issue tracker is connected. `dray issue trackers` says what can be.".into()),
         [one] => Ok(*one),
         many => {
-            let ids: Vec<String> = many.iter().map(|t| spelled(*t)).collect();
+            let ids: Vec<String> = many.iter().map(|t| t.spelled()).collect();
             Err(format!("Several trackers are connected: {}. Name one with --tracker.", ids.join(", ")))
         }
     }
-}
-
-fn spelled(tracker: IssueTracker) -> String {
-    data(&tracker).as_str().unwrap_or_default().to_string()
 }
 
 fn name(tracker: IssueTracker) -> String {
@@ -160,16 +159,6 @@ async fn write(detail: IssueDetail, state: Option<String>, priority: Option<Issu
     moved.map(|d| data(&d)).map_err(|e| said(tracker, e))
 }
 
-/// A plugin tracker's issue as its tracker and key, or where else to go.
-fn plugin_issue<'a>(identifier: &'a str, what: &str) -> Result<(&'static str, &'a str), String> {
-    match (IssueTracker::of(identifier), plugin::split_address(identifier)) {
-        (IssueTracker::Plugin(id), Some((_, key))) => Ok((id, key)),
-        (IssueTracker::Github, _) => Err(format!("Dray doesn't {what} GitHub issues. Use `gh issue`.")),
-        (IssueTracker::Gitlab, _) => Err(format!("Dray doesn't {what} GitLab issues. Use `glab issue`.")),
-        _ => Err(format!("Dray doesn't {what} Linear issues. Use Linear's own MCP server.")),
-    }
-}
-
 fn state_named(detail: &IssueDetail, said: &str) -> Result<String, String> {
     let said = said.trim();
     let state = detail.states.iter().find(|s| s.name.eq_ignore_ascii_case(said)).or_else(|| detail.states.iter().find(|s| s.id == said));
@@ -191,7 +180,7 @@ async fn list_rows(list: IssueList) -> Result<Value, String> {
     let mut query = IssueQuery { tracker, text: list.text, scope, label: list.label, settled: list.closed, ..Default::default() };
     match (tracker, list.project.filter(|p| !p.trim().is_empty())) {
         (_, None) => {}
-        (IssueTracker::Github, project) => query.team_id = project,
+        (IssueTracker::Github | IssueTracker::Gitlab, project) => query.team_id = project,
         (_, Some(wanted)) => {
             let filters = super::list_issue_filters(tracker, None).await.map_err(|e| said(tracker, e))?;
             // A project's key is only on the plugin's own answer.
@@ -210,18 +199,29 @@ async fn list_rows(list: IssueList) -> Result<Value, String> {
         }
     }
     let limit = list.limit.unwrap_or(LIMIT).clamp(1, MOST);
-    let rows: Vec<Issue> = super::list_issues(query, limit).await.map_err(|e| said(tracker, e))?;
+    let (mut rows, mut after) = (Vec::<Issue>::new(), None);
+    loop {
+        let page = super::list_issues_page(query.clone(), after, PAGE.min(limit)).await.map_err(|e| said(tracker, e))?;
+        for issue in page.issues {
+            // An issue filed between two reads moves the rest down a row.
+            if !rows.iter().any(|r| r.identifier == issue.identifier) {
+                rows.push(issue);
+            }
+        }
+        after = page.next;
+        if after.is_none() || rows.len() >= limit {
+            break;
+        }
+    }
+    if tracker == IssueTracker::Linear && !query.settled {
+        rows.sort_by_key(|i| i.priority);
+    }
+    rows.truncate(limit);
     Ok(data(&rows))
 }
 
 async fn create(new: IssueCreate) -> Result<Value, String> {
     let tracker = pick(new.tracker.as_deref()).await?;
-    let IssueTracker::Plugin(id) = tracker else {
-        return Err(match tracker {
-            IssueTracker::Github => "Dray doesn't make GitHub issues. Use `gh issue create`.".into(),
-            _ => "Dray doesn't make Linear issues. Use Linear's own MCP server.".into(),
-        });
-    };
-    let new = plugin::NewIssue { title: new.title, body: new.body, project: new.project, kind: new.kind, priority: new.priority, labels: new.labels };
-    plugin::create(id, new).await.map(|i| data(&i)).map_err(|f| f.message)
+    let new = NewIssue { title: new.title, body: new.body, team: None, project: new.project, kind: new.kind, priority: new.priority, labels: new.labels };
+    super::create_issue(tracker, new).await.map(|i| data(&i)).map_err(|e| said(tracker, e))
 }

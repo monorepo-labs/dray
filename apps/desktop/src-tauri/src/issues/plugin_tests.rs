@@ -35,6 +35,11 @@ impl Fake {
     }
 }
 
+/// The first `limit` rows, as `list_issues` answers them.
+async fn listed(id: &str, query: &IssueQuery, limit: usize) -> Result<Vec<Issue>, Fault> {
+    list(id, query, None, limit).await.map(|page| page.issues.into_iter().take(limit).collect())
+}
+
 fn query(scope: IssueScope) -> IssueQuery {
     IssueQuery { scope, ..Default::default() }
 }
@@ -63,15 +68,15 @@ async fn an_address_in_prose_needs_its_plugin_installed() {
 #[tokio::test]
 async fn a_tracker_answers_everything_the_model_asks() {
     let f = fake("fakewhole", "good");
-    let rows = list(f.id, &query(IssueScope::All), 100).await.unwrap();
+    let rows = listed(f.id, &query(IssueScope::All), 100).await.unwrap();
     assert_eq!(rows.len(), 100, "pages of 40 are read until the page is full");
     assert_eq!((rows[0].identifier.as_str(), rows[0].team.as_deref()), ("fakewhole:API-3000", Some("API")));
     assert!(rows.windows(2).all(|w| w[0].created_at >= w[1].created_at));
     assert_eq!(rows[0].tracker, IssueTracker::Plugin("fakewhole"));
 
-    let closed = list(f.id, &IssueQuery { settled: true, ..query(IssueScope::All) }, 10).await.unwrap();
+    let closed = listed(f.id, &IssueQuery { settled: true, ..query(IssueScope::All) }, 10).await.unwrap();
     assert!(closed.iter().all(|i| i.state.kind == IssueStateKind::Completed));
-    let found = list(f.id, &IssueQuery { text: Some("case 2998".into()), ..query(IssueScope::All) }, 50).await.unwrap();
+    let found = listed(f.id, &IssueQuery { text: Some("case 2998".into()), ..query(IssueScope::All) }, 50).await.unwrap();
     assert_eq!(found.len(), 1);
 
     let made = create(f.id, NewIssue { title: "New one".into(), body: Some("Its *body*".into()), project: Some("website".into()), ..Default::default() }).await.unwrap();
@@ -79,7 +84,7 @@ async fn a_tracker_answers_everything_the_model_asks() {
     assert!(key.starts_with("WEB-"));
     let nowhere = create(f.id, NewIssue { title: "x".into(), project: Some("Nope".into()), ..Default::default() }).await.unwrap_err();
     assert!(nowhere.message.contains("Website, Backend"), "{}", nowhere.message);
-    comment(f.id, &key, "Looks right").await.unwrap();
+    comment(f.id, &key, None, "Looks right").await.unwrap();
     update(f.id, &key, &made.id, Some("s-done"), Some(IssuePriority::High)).await.unwrap();
     let read = get(f.id, &key, Some(&made.id)).await.unwrap();
     assert_eq!((read.issue.state.name.as_str(), read.issue.priority), ("Done", IssuePriority::High));
@@ -88,11 +93,35 @@ async fn a_tracker_answers_everything_the_model_asks() {
     assert_eq!(get(f.id, "WEB-999999", None).await.unwrap_err().code, "not_found");
 }
 
+/// Every row once, whatever size the plugin's own pages come in.
+#[tokio::test]
+async fn a_long_list_is_read_to_its_end_a_page_at_a_time() {
+    let f = fake("fakepaged", "good");
+    let q = query(IssueScope::All);
+    let (mut keys, mut after, mut pages) = (Vec::new(), None, 0);
+    loop {
+        let page = list(f.id, &q, after.as_deref(), 100).await.unwrap();
+        keys.extend(page.issues.into_iter().map(|i| i.identifier));
+        after = page.next;
+        pages += 1;
+        if after.is_none() || pages == 6 {
+            break;
+        }
+    }
+    assert_eq!(pages, 6);
+    let unique: HashSet<&String> = keys.iter().collect();
+    // Three of the plugin's forties make each page: none lost, none twice.
+    assert_eq!((keys.len(), unique.len()), (720, 720));
+
+    let last = list(f.id, &q, Some("2480"), 100).await.unwrap();
+    assert_eq!((last.issues.len(), last.next), (20, None));
+}
+
 /// A tag picked off a list is resolved off it, so the send waits on nothing.
 #[tokio::test]
 async fn a_listed_issue_is_tagged_without_asking_again() {
     let f = fake("fakeseen", "good");
-    list(f.id, &query(IssueScope::All), 40).await.unwrap();
+    listed(f.id, &query(IssueScope::All), 40).await.unwrap();
     let before = f.calls();
     assert_eq!(resolve(f.id, "api-3000").await.unwrap().identifier, "fakeseen:API-3000");
     assert_eq!(f.calls(), before);
@@ -107,9 +136,9 @@ async fn a_hung_plugin_never_holds_up_another() {
     let started = Instant::now();
     let q = query(IssueScope::All);
     let hung = tokio::join!(
-        async { futures_util::future::join_all((0..12).map(|_| list(slow.id, &q, 40))).await },
+        async { futures_util::future::join_all((0..12).map(|_| listed(slow.id, &q, 40))).await },
         async {
-            assert_eq!(list(good.id, &q, 40).await.unwrap().len(), 40);
+            assert_eq!(listed(good.id, &q, 40).await.unwrap().len(), 40);
             started.elapsed()
         }
     );
@@ -128,7 +157,7 @@ async fn a_broken_plugin_says_so_and_never_the_secret() {
         ("fakenone", "none/at/all", ""),
     ] {
         let f = fake(id, mode);
-        let got = list(f.id, &query(IssueScope::All), 40).await;
+        let got = listed(f.id, &query(IssueScope::All), 40).await;
         if says.is_empty() {
             got.unwrap();
             continue;
@@ -142,7 +171,7 @@ async fn a_broken_plugin_says_so_and_never_the_secret() {
 #[tokio::test]
 async fn a_dropped_key_asks_to_connect_again() {
     let f = fake("fakedropped", "dropped");
-    let e = list(f.id, &query(IssueScope::All), 40).await.unwrap_err();
+    let e = listed(f.id, &query(IssueScope::All), 40).await.unwrap_err();
     assert!(!e.message.contains("fake-token"), "{}", e.message);
     assert!(matches!(IssueUnavailable::from(e), IssueUnavailable::Unauthorized));
 }
@@ -151,7 +180,7 @@ async fn a_dropped_key_asks_to_connect_again() {
 #[tokio::test]
 async fn a_bad_row_never_costs_the_good_ones() {
     let f = fake("fakebadrows", "badrows");
-    let rows = list(f.id, &query(IssueScope::All), 40).await.unwrap();
+    let rows = listed(f.id, &query(IssueScope::All), 40).await.unwrap();
     assert_eq!(rows.iter().map(|r| r.identifier.as_str()).collect::<Vec<_>>(), ["fakebadrows:WEB-3", "fakebadrows:WEB-9"]);
     let odd = &rows[1];
     assert_eq!((odd.url.as_str(), odd.priority, odd.created_at.as_str(), odd.labels.len()), ("", IssuePriority::None, "", 0));
@@ -160,18 +189,20 @@ async fn a_bad_row_never_costs_the_good_ones() {
 #[tokio::test]
 async fn a_rate_limit_is_waited_out_without_asking() {
     let f = fake("fakelimited", "limited");
-    let e = list(f.id, &query(IssueScope::All), 40).await.unwrap_err();
+    let e = listed(f.id, &query(IssueScope::All), 40).await.unwrap_err();
     assert!(e.message.contains("40s"), "{}", e.message);
     let asked = f.calls();
-    assert_eq!(list(f.id, &query(IssueScope::All), 40).await.unwrap_err().code, "rate_limited");
+    assert_eq!(listed(f.id, &query(IssueScope::All), 40).await.unwrap_err().code, "rate_limited");
     assert_eq!(f.calls(), asked, "nothing is asked until it is over");
 }
 
 #[tokio::test]
 async fn a_cursor_that_never_moves_ends_the_read() {
     let f = fake("fakeloop", "loop");
-    assert_eq!(list(f.id, &query(IssueScope::All), 40).await.unwrap().len(), 1);
+    assert_eq!(listed(f.id, &query(IssueScope::All), 40).await.unwrap().len(), 1);
     assert_eq!(f.calls(), 2);
+    let again = list(f.id, &query(IssueScope::All), Some("same"), 40).await.unwrap();
+    assert_eq!(again.next, None, "the cursor it was handed is not a new one");
 }
 
 #[test]

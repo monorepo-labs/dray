@@ -1,5 +1,5 @@
 import { invoke } from "@/lib/transport";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { SEARCH_DEBOUNCE_MS } from "@/hooks/useDebouncedSearch";
 import { pushNotice } from "@/hooks/useNotices";
@@ -10,6 +10,7 @@ import {
   subscribeIssueGeneration,
   trackerOf,
 } from "@/lib/issue";
+import { ISSUE_PAGE, readIssues, readMore } from "@/lib/issuePages";
 import { readIssueRepo, setIssueRepo } from "@/lib/issueTracker";
 import { isPluginTracker, pluginScopes, trackerName } from "@/lib/trackerPlugins";
 
@@ -17,23 +18,15 @@ import type {
   Issue,
   IssueDetail,
   IssueFilters,
+  IssuePage,
   IssuePriority,
   IssueQuery,
   IssueRef,
   IssueState,
   IssueTracker,
   IssueUnavailable,
+  NewIssue,
 } from "@/types/events";
-
-/// How many rows a list read asks for. Well past a screenful, and short of a
-/// workspace: the useful list is what the reader is assigned and has not
-/// finished, which is rarely near this.
-///
-/// Exported because the composer's `#` picker reads with it too. The cache below
-/// is keyed on the *query* and not on the depth it was read to, so a picker
-/// asking for fewer rows would write a truncated answer under the key the page
-/// then paints from.
-export const ISSUE_LIST_LIMIT = 100;
 
 /// How long an answer counts as fresh. Leaving the page and coming back inside
 /// this window paints from the cache without a round trip, which is the trip
@@ -48,6 +41,10 @@ const FRESH_MS = 60_000;
 /// decides staleness and this only bounds memory.
 const cache = new Map<string, Issue[]>();
 const fetchedAt = new Map<string, number>();
+/// Where each list goes on from, and what it says is missing.
+type Tail = Omit<IssuePage, "issues">;
+const tails = new Map<string, Tail>();
+const END: Tail = { next: null, missing: [] };
 
 /// Small: a reader works through two or three filter combinations, not twenty.
 const MAX_CACHED = 12;
@@ -75,13 +72,14 @@ const keyOf = (query: IssueQuery) =>
 /// answers.
 const settledOfKey = (key: string) => Boolean((JSON.parse(key) as IssueQuery).settled);
 
-function remember(key: string, issues: Issue[], generation: number) {
+function remember(key: string, { issues, ...tail }: IssuePage, generation: number) {
   // A read issued before the connection changed must not put its answer back
   // after `forgetIssues` took it out — and above all must not re-stamp it fresh,
   // which would tell every later reader the old key's answer is current.
   if (generation !== issueGeneration()) return;
 
   cache.set(key, issues);
+  tails.set(key, tail);
   fetchedAt.set(key, Date.now());
 
   // Oldest key first — `Map` keeps insertion order, and a re-read overwrites in
@@ -91,6 +89,7 @@ function remember(key: string, issues: Issue[], generation: number) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
     cache.delete(oldest);
+    tails.delete(oldest);
     fetchedAt.delete(oldest);
   }
 }
@@ -112,8 +111,8 @@ export function cachedIssues(query: IssueQuery): { issues: Issue[]; fresh: boole
 
 /// Files a list read under `query`, so the picker's reads warm the page and the
 /// page's warm the picker.
-export function rememberIssues(query: IssueQuery, issues: Issue[], generation: number) {
-  remember(keyOf(query), issues, generation);
+export function rememberIssues(query: IssueQuery, page: IssuePage, generation: number) {
+  remember(keyOf(query), page, generation);
 }
 
 /// Opened issues, keyed by identifier.
@@ -179,6 +178,7 @@ function cachedDetails(identifiers: string[]): Record<string, IssueDetail> {
 /// `not_connected` failure that the page's empty state was drawn from.
 export function forgetIssues() {
   cache.clear();
+  tails.clear();
   fetchedAt.clear();
   detailCache.clear();
   detailFetchedAt.clear();
@@ -326,8 +326,25 @@ function patchCachedIssue(target: { identifier: string; id: string }, patch: Iss
   };
 }
 
-/// Moves an issue's status or priority — the one write this app makes to a
-/// tracker.
+/// Files an issue on `tracker`. Every list is read again: which of them it
+/// belongs to is the tracker's to say.
+export async function createIssue(tracker: IssueTracker, issue: NewIssue): Promise<Issue> {
+  const made = await invoke<Issue>("create_issue", { tracker, issue });
+  forgetIssues();
+  return made;
+}
+
+/// Comments on an issue, then has its body read again.
+export async function commentIssue(issue: { identifier: string; id: string }, body: string): Promise<void> {
+  await invoke("comment_issue", { identifier: issue.identifier, id: issue.id, body });
+  for (const [slot, detail] of detailCache) {
+    if (detail.id === issue.id) detailFetchedAt.delete(slot);
+  }
+  detailFetchedAt.delete(issue.identifier);
+  newIssueGeneration();
+}
+
+/// Moves an issue's status or priority.
 ///
 /// A module function rather than something a hook hands down, because both
 /// surfaces that offer it are far from the hook that reads for them: the panel's
@@ -513,6 +530,21 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
   const connection = useSyncExternalStore(subscribeIssueGeneration, issueGeneration);
 
   const [issues, setIssues] = useState<Issue[]>(() => cache.get(key) ?? []);
+  const [tail, setTail] = useState<Tail>(() => tails.get(key) ?? END);
+  const [loadingMore, setLoadingMore] = useState(false);
+  /// How far down this list has been read, kept past `forgetIssues`: a status
+  /// write reads every list again, and a reader four pages down keeps them.
+  const depth = useRef({ key, rows: issues.length });
+  /// Moved by every read from the top, so a page asked for before one is
+  /// dropped rather than joined to a list it does not follow.
+  const reads = useRef(0);
+
+  const show = useCallback((at: string, page: IssuePage) => {
+    depth.current = { key: at, rows: page.issues.length };
+    setIssues(page.issues);
+    setTail(page);
+    setUnavailable(null);
+  }, []);
   const [loading, setLoading] = useState(false);
   const [unavailable, setUnavailable] = useState<IssueUnavailable | null>(null);
   /// Whether this list has ever answered. Distinct from `issues.length`, which
@@ -537,6 +569,7 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     // frame in between is exactly the one that draws the wrong tracker's rows.
     setShownTracker(query.tracker);
     setIssues(cache.get(key) ?? []);
+    setTail(tails.get(key) ?? END);
     setAnswered(cache.has(key));
     setUnavailable(null);
   }
@@ -551,10 +584,11 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     // looking at, and blanking it to re-fetch the same rows is the flicker this
     // cache exists to remove.
     if (cached) {
-      setIssues(cached);
-      setUnavailable(null);
+      show(key, { issues: cached, ...(tails.get(key) ?? END) });
       setAnswered(true);
     }
+    // Another query's cursor goes on from nowhere in this one.
+    else if (depth.current.key !== key) setTail(END);
     if (cached && fresh) {
       // Cleared here as well as in `finally`, and this is the *only* path that
       // clears it without a request having finished. A cancelled read never
@@ -572,14 +606,16 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
     // Captured before the request goes out, not read when it lands: that is the
     // whole of the guard.
     const reading = issueGeneration();
+    const rows = depth.current.key === key ? depth.current.rows : 0;
+    reads.current += 1;
+    setLoadingMore(false);
 
     const run = () => {
-      invoke<Issue[]>("list_issues", { query, limit: ISSUE_LIST_LIMIT })
+      readIssues(query, Math.max(ISSUE_PAGE, rows))
         .then((next) => {
           if (cancelled) return;
           remember(key, next, reading);
-          setIssues(next);
-          setUnavailable(null);
+          show(key, next);
         })
         .catch((e) => {
           if (cancelled) return;
@@ -610,9 +646,36 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [enabled, key, query, generation, connection]);
+  }, [enabled, key, query, generation, connection, show]);
 
-  return { issues, loading, unavailable, loaded: answered };
+  /// Reads the next page onto the end. A failure leaves the list and its
+  /// cursor alone, so asking again asks for the same page.
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || tail.next === null) return;
+    const [read, reading] = [reads.current, issueGeneration()];
+    const current = () => reads.current === read && depth.current.key === key;
+    setLoadingMore(true);
+    readMore(query, { issues, ...tail })
+      .then((next) => {
+        if (!current()) return;
+        remember(key, next, reading);
+        show(key, next);
+      })
+      .catch((e) => current() && setUnavailable(asUnavailable(e)))
+      .finally(() => current() && setLoadingMore(false));
+  }, [loading, loadingMore, tail, query, issues, key, show]);
+
+  return {
+    issues,
+    loading,
+    unavailable,
+    loaded: answered,
+    /// Whether there are rows past these, and why part of the list isn't here.
+    more: tail.next !== null,
+    missing: tail.missing,
+    loadingMore,
+    loadMore,
+  };
 }
 
 /// The issues page's lists, its filter row's options, and the state of the read.
@@ -731,8 +794,15 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
     // page is *for*, and a settled group that could not be read says so by
     // staying empty under a header the reader opened.
     unavailable: open.unavailable,
+    more: open.more,
+    missing: open.missing,
+    loadingMore: open.loadingMore,
+    loadMore: open.loadMore,
     settled: {
       issues: settled.issues,
+      more: settled.more,
+      loadingMore: settled.loadingMore,
+      loadMore: settled.loadMore,
       loading: settled.loading,
       loaded: settled.loaded,
       /// Called the first time a settled group is opened. Idempotent, so a

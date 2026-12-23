@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::{
-    Issue, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePerson,
+    Issue, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePage, IssuePerson,
     IssuePriority, IssueQuery, IssueScope, IssueState, IssueStateKind, IssueTracker,
-    IssueUnavailable, TrackerAccount, optional, pr_numbers, text,
+    IssueUnavailable, NewIssue, TrackerAccount, optional, pr_numbers, text,
 };
 use crate::{git, github, projects, store::get_home_app_dir};
 
@@ -82,17 +82,23 @@ async fn neutral_dir() -> Result<String, IssueUnavailable> {
 /// Everything else keeps `gh`'s own sentence, which is what they would see in
 /// their own terminal.
 async fn run(cwd: &str, args: &[&str]) -> Result<String, IssueUnavailable> {
-    github::gh(cwd, args).await.map_err(|message| {
-        let lower = message.to_lowercase();
-        if message.starts_with(github::NO_CLI)
-            || lower.contains("gh auth login")
-            || lower.contains("authentication token")
-        {
-            IssueUnavailable::NotConnected
-        } else {
-            IssueUnavailable::Other(message)
-        }
-    })
+    github::gh(cwd, args).await.map_err(unavailable)
+}
+
+fn unavailable(message: String) -> IssueUnavailable {
+    let lower = message.to_lowercase();
+    if message.starts_with(github::NO_CLI) || lower.contains("gh auth login") || lower.contains("authentication token") {
+        IssueUnavailable::NotConnected
+    } else {
+        IssueUnavailable::Other(message)
+    }
+}
+
+/// Posts `body` to `route`, once.
+async fn post(route: &str, body: &Value) -> Result<Value, IssueUnavailable> {
+    let dir = neutral_dir().await?;
+    let args = ["api", "-X", "POST", route, "--input", "-"];
+    parse(&github::gh_with(&dir, &args, &body.to_string()).await.map_err(unavailable)?)
 }
 
 /// The `--json` field that lists an issue's linked pull requests. An older
@@ -452,24 +458,31 @@ pub async fn list_issues(
         .collect())
 }
 
-/// The issues list across every repository: one GitHub search, the shape
+/// A page of issues, in one repository or across all of them: one GitHub search, the shape
 /// `--json` would answer each row in. Measured at 3 points with
 /// `rateLimit{cost}` for a hundred rows, one per nested connection.
-const QUERY_SEARCH: &str = "query($q: String!, $n: Int!) { search(query: $q, type: ISSUE, first: $n) { nodes { ... on Issue { id number title url state createdAt updatedAt repository { nameWithOwner } author { __typename login ... on User { name } } issueType { name color } assignees(first: 10) { nodes { __typename login name } } labels(first: 20) { nodes { name color } } closedByPullRequestsReferences(first: 10) { nodes { number } } } } } }";
+const QUERY_SEARCH: &str = "query($q: String!, $n: Int!, $after: String) { search(query: $q, type: ISSUE, first: $n, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on Issue { id number title url state createdAt updatedAt repository { nameWithOwner } author { __typename login ... on User { name } } issueType { name color } assignees(first: 10) { nodes { __typename login name } } labels(first: 20) { nodes { name color } } closedByPullRequestsReferences(first: 10) { nodes { number } } } } } }";
 
-/// Issues across every repository the reader can see, newest filed first — the
-/// GitHub list with no repository picked (#2048).
+/// A page of issues from `after`, newest filed first: in the query's repository,
+/// or across every one the reader can see (#2048).
 ///
-/// `gh issue list` needs a repository, so this is GraphQL's search, as the pull
-/// requests page reads. Searching all of GitHub has no "every issue", so `All`
-/// reads as [`IssueScope::Involved`] here.
-pub async fn search_issues(query: &IssueQuery, limit: usize) -> Result<Vec<Issue>, IssueUnavailable> {
+/// GraphQL's search, since `gh issue list` needs a repository and hands out no
+/// cursor to go on from. Searching all of GitHub has no "every issue", so `All`
+/// reads as [`IssueScope::Involved`] there. GitHub answers a search's first
+/// thousand and no further.
+pub async fn search_issues(query: &IssueQuery, after: Option<&str>, limit: usize) -> Result<IssuePage, IssueUnavailable> {
     let dir = neutral_dir().await?;
     let q = format!("q={}", search_text(query));
     let n = format!("n={}", limit.clamp(1, 100));
     let query = format!("query={QUERY_SEARCH}");
 
-    let body = parse(&run(&dir, &["api", "graphql", "-f", &query, "-f", &q, "-F", &n]).await?)?;
+    let after = after.map(|after| format!("after={after}"));
+    let mut args = vec!["api", "graphql", "-f", &query, "-f", &q, "-F", &n];
+    if let Some(after) = &after {
+        args.extend(["-f", after]);
+    }
+
+    let body = parse(&run(&dir, &args).await?)?;
     // GraphQL fails at exit 0. A partial answer still lists what it has.
     if let Some(errors) = body.get("errors") {
         if body.pointer("/data/search").is_none_or(Value::is_null) {
@@ -478,21 +491,28 @@ pub async fn search_issues(query: &IssueQuery, limit: usize) -> Result<Vec<Issue
         eprintln!("[github issue search] {errors}");
     }
 
-    Ok(searched_rows(&body))
+    Ok(searched_page(&body))
+}
+
+fn searched_page(body: &Value) -> IssuePage {
+    let info = body.pointer("/data/search/pageInfo").unwrap_or(&Value::Null);
+    let more = info.get("hasNextPage").and_then(Value::as_bool) == Some(true);
+    IssuePage { issues: searched_rows(body), next: more.then(|| optional(info, "endCursor")).flatten(), missing: Vec::new() }
 }
 
 /// The search string [`search_issues`] sends.
 fn search_text(query: &IssueQuery) -> String {
-    let mut words = vec![
-        "is:issue".to_string(),
-        if query.settled { "is:closed" } else { "is:open" }.to_string(),
-        match query.scope {
-            IssueScope::Assigned => "assignee:@me",
-            IssueScope::Created => "author:@me",
-            IssueScope::All | IssueScope::Involved => "involves:@me",
-        }
-        .to_string(),
-    ];
+    let mut words = vec!["is:issue".to_string(), if query.settled { "is:closed" } else { "is:open" }.to_string()];
+    let repo = query.team_id.as_deref().filter(|repo| !repo.is_empty());
+    if let Some(repo) = repo {
+        words.push(format!("repo:{repo}"));
+    }
+    match query.scope {
+        IssueScope::Assigned => words.push("assignee:@me".into()),
+        IssueScope::Created => words.push("author:@me".into()),
+        IssueScope::All if repo.is_some() => {}
+        IssueScope::All | IssueScope::Involved => words.push("involves:@me".into()),
+    }
     for (qualifier, value) in [("label", &query.label), ("type", &query.issue_type)] {
         let value = value.as_deref().unwrap_or_default().replace('"', "");
         if !value.is_empty() {
@@ -637,6 +657,80 @@ pub async fn update_issue(identifier: &str, state_id: &str) -> Result<(), IssueU
     run(&dir, &["issue", "close", &number, "-R", &repo, "--reason", "completed"])
         .await
         .map(|_| ())
+}
+
+/// Whether `repo` is `owner/name` and nothing else, so it can go in a route.
+fn is_repo(repo: &str) -> bool {
+    let part = |p: &str| !p.trim_matches('.').is_empty() && p.chars().all(super::is_slug_char);
+    repo.split_once('/').is_some_and(|(owner, name)| part(owner) && part(name))
+}
+
+/// Files an issue and answers with it. Sent once, never again on a failure:
+/// a second try could file a second one.
+pub async fn create_issue(new: &NewIssue) -> Result<Issue, IssueUnavailable> {
+    let repo = new.team().or(new.project()).ok_or_else(|| IssueUnavailable::Other("Name the repository, as owner/repo.".into()))?;
+    if !is_repo(repo) {
+        return Err(IssueUnavailable::Other(format!("{repo:?} isn't a repository. Write owner/repo.")));
+    }
+    if new.level()?.is_some() {
+        return Err(IssueUnavailable::Other("GitHub issues have no priority".into()));
+    }
+
+    // GitHub makes a label it has never heard of, so a typo would add one.
+    let dir = neutral_dir().await?;
+    let known = futures_util::future::join_all(new.labels.iter().map(|label| {
+        let route = format!("repos/{repo}/labels/{}", crate::gitlab::encode(label));
+        let dir = &dir;
+        async move { run(dir, &["api", &route]).await.map_err(|e| no_label(repo, label, e)) }
+    }))
+    .await;
+    known.into_iter().collect::<Result<Vec<_>, _>>()?;
+
+    let mut body = serde_json::json!({ "title": new.title.trim() });
+    for (field, value) in [("body", new.body()), ("type", new.kind())] {
+        if let Some(value) = value {
+            body[field] = value.into();
+        }
+    }
+    if !new.labels.is_empty() {
+        body["labels"] = serde_json::json!(new.labels);
+    }
+    let made = post(&format!("repos/{repo}/issues"), &body).await?;
+    map_made(&made, repo).ok_or_else(|| super::made_unread("GitHub"))
+}
+
+fn no_label(repo: &str, label: &str, e: IssueUnavailable) -> IssueUnavailable {
+    match e {
+        IssueUnavailable::Other(said) if said.contains("HTTP 404") => IssueUnavailable::Other(format!("{repo} has no label {label:?}.")),
+        other => other,
+    }
+}
+
+/// REST's answer to a new issue in the names [`map_issue`] reads.
+fn map_made(node: &Value, repo: &str) -> Option<Issue> {
+    let mut node = node.clone();
+    let row = node.as_object_mut()?;
+    for (ours, theirs) in [("url", "html_url"), ("id", "node_id"), ("createdAt", "created_at"), ("updatedAt", "updated_at"), ("author", "user")] {
+        if let Some(value) = row.get(theirs).cloned() {
+            row.insert(ours.into(), value);
+        }
+    }
+    if let Some(mut kind) = row.get("type").filter(|t| t.is_object()).cloned() {
+        // REST writes a type's colour small, GraphQL in capitals.
+        if let Some(color) = optional(&kind, "color") {
+            kind["color"] = color.to_uppercase().into();
+        }
+        row.insert("issueType".into(), kind);
+    }
+    map_issue(&node, repo)
+}
+
+/// Comments on an issue.
+pub async fn comment_issue(identifier: &str, body: &str) -> Result<(), IssueUnavailable> {
+    let (repo, number) = split_identifier(identifier)
+        .filter(|(repo, _)| is_repo(repo))
+        .ok_or_else(|| IssueUnavailable::Other(format!("{identifier} is not an issue identifier")))?;
+    post(&format!("repos/{repo}/issues/{number}/comments"), &serde_json::json!({ "body": body })).await.map(drop)
 }
 
 /// One issue as a list row reads it, with its description.
@@ -1268,6 +1362,39 @@ mod tests {
             }),
             "is:issue is:open author:@me label:\"good first\" crash sort:updated"
         );
+        let here = |scope| IssueQuery { team_id: Some("o/r".into()), ..query(scope) };
+        assert_eq!(search_text(&here(IssueScope::All)), "is:issue is:open repo:o/r sort:created-desc", "one repository does have every issue");
+        assert_eq!(search_text(&here(IssueScope::Assigned)), "is:issue is:open repo:o/r assignee:@me sort:created-desc");
+    }
+
+    #[test]
+    fn a_page_goes_on_only_while_github_says_there_is_more() {
+        let page = |more: bool| searched_page(&serde_json::json!({ "data": { "search": { "pageInfo": { "hasNextPage": more, "endCursor": "Y3Vyc29yOjEwMA==" }, "nodes": [] } } }));
+        assert_eq!(page(true).next.as_deref(), Some("Y3Vyc29yOjEwMA=="));
+        assert_eq!(page(false).next, None);
+    }
+
+    /// REST and GraphQL name the same issue's fields differently.
+    #[test]
+    fn a_made_issue_reads_like_a_listed_one() {
+        let made = serde_json::json!({
+            "number": 12, "title": "New", "node_id": "I_abc", "html_url": "https://github.com/o/r/issues/12", "url": "https://api.github.com/repos/o/r/issues/12",
+            "state": "open", "created_at": "2026-12-23T10:00:00Z", "updated_at": "2026-12-23T10:00:00Z", "user": { "login": "ada" },
+            "labels": [{ "name": "bug", "color": "d73a4a" }], "assignees": [], "type": { "name": "Bug", "color": "red" }
+        });
+        let issue = map_made(&made, "o/r").unwrap();
+        assert_eq!((issue.identifier.as_str(), issue.id.as_str(), issue.url.as_str()), ("o/r#12", "I_abc", "https://github.com/o/r/issues/12"));
+        assert_eq!((issue.state.id.as_str(), issue.author.unwrap().name.as_str()), (OPEN_ID, "ada"));
+        assert_eq!(issue.issue_type.unwrap().color, "#d1242f");
+        assert_eq!(issue.created_at, "2026-12-23T10:00:00Z");
+    }
+
+    #[test]
+    fn only_a_repository_goes_in_a_route() {
+        assert!(is_repo("o/r") && is_repo("o/.github") && is_repo("a-b/c_d.e"));
+        for not in ["", "o", "o/", "/r", "o/r/x", "o/..", "../r", "o/r?x=1", "o/r#1", "o r/x"] {
+            assert!(!is_repo(not), "{not}");
+        }
     }
 
     #[test]
