@@ -703,7 +703,9 @@ export default function ChatInput({
     if (command) pickCommand(command);
   };
 
-  useEffect(() => {
+  // Layout, so a question card mounting in the same commit focuses itself after
+  // this and keeps the keys: the agent is blocked on it.
+  useLayoutEffect(() => {
     editorRef.current?.focus();
     // The draft that just came back is text this composer has never had a caret
     // in, so the picker state left over from the session being switched away

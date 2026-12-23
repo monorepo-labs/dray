@@ -177,7 +177,9 @@ export function showJumpBadges(ids: readonly string[] | null) {
 
 /// The digit this row answers to while the badges are up, else null.
 export function useJumpDigit(sessionId: string): string | null {
-  const ids = useSyncExternalStore(badges.subscribe, () => shown);
-  const at = ids?.indexOf(sessionId) ?? -1;
-  return at === -1 ? null : String((at + 1) % 10);
+  // The digit, not the list, so only the rows wearing one redraw.
+  return useSyncExternalStore(badges.subscribe, () => {
+    const at = shown?.indexOf(sessionId) ?? -1;
+    return at === -1 ? null : String((at + 1) % 10);
+  });
 }

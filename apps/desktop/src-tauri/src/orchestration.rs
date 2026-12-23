@@ -1064,6 +1064,7 @@ pub(crate) mod elsewhere {
     use super::*;
     use crate::machines;
     use anyhow::anyhow;
+    use futures_util::StreamExt;
     use serde_json::json;
 
     /// `--machine cloud`: a fresh Dray Cloud machine for one task, as the
@@ -1112,7 +1113,7 @@ pub(crate) mod elsewhere {
         let p = crate::byo_boat::held_account(p).await;
         let id = Box::pin(crate::byo_boat::start_sized_machine(slug.to_string(), p, size))
             .await
-            .map_err(|e| anyhow!("couldn't start a {label} machine: {e}"))?;
+            .map_err(|e| anyhow!("couldn't start a machine on {label}: {e}"))?;
         let cloned = async {
             let saved = machines::on(&id).await?;
             machines::call(&saved, "clone_github_repo", json!({ "slug": slug })).await
@@ -1197,18 +1198,21 @@ pub(crate) mod elsewhere {
         Missing(Vec<(String, String)>),
     }
 
-    /// The machine holding session `id`, where one does. Every machine is
-    /// asked at once, each given [`machines::SWEEP`].
+    /// The machine holding session `id`, where one does: every machine is
+    /// asked at once ([`machines::sweep`]) and the first that has it answers,
+    /// so one asleep holds up only an id nobody has.
     pub async fn locate(id: &str) -> Located {
-        let list: Vec<_> = machines::load().await.into_iter().filter(|m| !m.off).collect();
-        let asks = list.iter().map(|m| async move {
-            let row =
-                tokio::time::timeout(machines::SWEEP, machines::call(m, "session_index_item", json!({ "sessionId": id })))
-                    .await
-                    .unwrap_or_else(|_| Err(format!("{} did not answer in time", m.name)));
-            (m.id.clone(), m.name.clone(), row)
-        });
-        located(futures_util::future::join_all(asks).await)
+        let mut asked = machines::sweep("session_index_item", json!({ "sessionId": id })).await;
+        let mut answers = Vec::new();
+        while let Some((at, machine, row)) = asked.next().await {
+            if matches!(&row, Ok(row) if !row.is_null()) {
+                return Located::On(machine.id);
+            }
+            answers.push((at, machine, row));
+        }
+        // In the list's order, so the note names machines the same way each time.
+        answers.sort_by_key(|(at, ..)| *at);
+        located(answers.into_iter().map(|(_, m, row)| (m.id, m.name, row)).collect())
     }
 
     /// Sorts a sweep's answers: a row is the session, `null` a machine
@@ -1243,17 +1247,13 @@ pub(crate) mod elsewhere {
     /// Session `id`'s row on the machine holding it, with that machine's id and
     /// name. Asked the way [`locate`] asks.
     pub async fn session_row(id: &str) -> Option<((String, String), SessionIndexItem)> {
-        let list: Vec<_> = machines::load().await.into_iter().filter(|m| !m.off).collect();
-        let asks = list.iter().map(|m| async move {
-            let row = tokio::time::timeout(
-                machines::SWEEP,
-                machines::call(m, "session_index_item", json!({ "sessionId": id })),
-            )
-            .await;
-            let row: SessionIndexItem = serde_json::from_value(row.ok()?.ok()?).ok()?;
-            Some(((m.id.clone(), m.name.clone()), row))
-        });
-        futures_util::future::join_all(asks).await.into_iter().flatten().next()
+        let mut asked = machines::sweep("session_index_item", json!({ "sessionId": id })).await;
+        while let Some((_, machine, row)) = asked.next().await {
+            if let Some(row) = row.ok().and_then(|row| serde_json::from_value(row).ok()) {
+                return Some(((machine.id, machine.name), row));
+            }
+        }
+        None
     }
 
     /// The branch checked out at `cwd` on machine `id`, or `None` where it
@@ -1284,6 +1284,13 @@ pub(crate) mod elsewhere {
     /// session it answers with as that machine's.
     pub async fn forward(machine: &str, forward: &Forward) -> Result<Response> {
         forward_to(&machines::on(machine).await.map_err(anyhow::Error::msg)?, forward).await
+    }
+
+    /// [`forward_to`] as one of every machine asked at once: one lately silent
+    /// is not waited out again ([`machines::swept`]).
+    async fn forward_swept(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
+        let answer = machines::swept(saved, "orchestrate", serde_json::to_value(forward)?).await;
+        forwarded(saved, forward, answer).await
     }
 
     /// How often a settle waiting on a task machine looks for it gone.
@@ -1385,10 +1392,21 @@ pub(crate) mod elsewhere {
     }
 
     async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
-        let args = serde_json::to_value(forward)?;
-        let answer = match machines::call(saved, "orchestrate", args.clone()).await {
+        let answer = machines::call(saved, "orchestrate", serde_json::to_value(forward)?).await;
+        forwarded(saved, forward, answer).await
+    }
+
+    /// What `forward` came to on `saved`, whose first `answer` this is.
+    async fn forwarded(
+        saved: &machines::Saved,
+        forward: &Forward,
+        answer: Result<serde_json::Value, String>,
+    ) -> Result<Response> {
+        let answer = match answer {
             // A Boat task machine stopped for idleness is woken by what is sent to it.
-            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => machines::call(saved, "orchestrate", args).await,
+            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => {
+                machines::call(saved, "orchestrate", serde_json::to_value(forward)?).await
+            }
             answer => answer,
         };
         let answer = answer.map_err(|e| {
@@ -1606,7 +1624,7 @@ pub(crate) mod elsewhere {
         else {
             return (Vec::new(), unasked);
         };
-        let asks = on.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_to(m, &forward)));
+        let asks = on.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_swept(m, &forward)));
         let answers = futures_util::future::join_all(asks).await;
         let mut tabs = Vec::new();
         for (m, answer) in on.iter().zip(answers) {
@@ -1640,7 +1658,7 @@ pub(crate) mod elsewhere {
             bail!("listing this machine's sessions answered something else");
         };
         let list: Vec<_> = machines::load().await.into_iter().filter(|m| !m.off).collect();
-        let asks = list.iter().map(|m| tokio::time::timeout(machines::SWEEP, self::forward(&m.id, &forward)));
+        let asks = list.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_swept(m, &forward)));
         let mut unanswered = Vec::new();
         for (machine, answer) in list.iter().zip(futures_util::future::join_all(asks).await) {
             match answer {
@@ -4184,6 +4202,11 @@ async fn send_nudge(
         (Some(problem), _) => format!("Stall nudge: this task has sat untouched for {idle}. {problem}"),
         (None, Some(n)) => format!(
             "Stall nudge: this task's PR #{n} is ready to merge and has sat for {idle}; the user merges it from the card. Its last message:\n\n{}",
+            last_message_tail(&session_id).await?
+        ),
+        (None, None) if store::was_cut_off(&session_id).await? => format!(
+            "Stall nudge: this task has sat idle for {idle}. Its sandbox stopped while it was working, which cut its \
+             turn off: it is not waiting on the user. Message it to carry on. The last it wrote:\n\n{}",
             last_message_tail(&session_id).await?
         ),
         (None, None) => format!(

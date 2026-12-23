@@ -32,6 +32,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -55,6 +56,8 @@ import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.store.NEW_SESSION
 import com.yogesh.dray.store.NewTask
 import com.yogesh.dray.store.Sandboxes
+import com.yogesh.dray.voice.Dictation
+import com.yogesh.dray.voice.Dictations
 import androidx.compose.material.icons.outlined.Cloud
 import kotlinx.coroutines.launch
 
@@ -76,6 +79,11 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
     val server = task.server
 
     LaunchedEffect(server, task.harness) { task.load() }
+    val warm = task.warmPicks
+    LaunchedEffect(warm) { task.prewarm.pick(warm) }
+    val dictating = Dictations.state(NEW_SESSION) != Dictation.Idle
+    LaunchedEffect(dictating) { task.prewarm.dictating(dictating) }
+    DisposableEffect(Unit) { onDispose { task.prewarm.dictating(false); task.prewarm.pick(null) } }
 
     fun start() {
         scope.launch {
@@ -114,6 +122,7 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
         saveDraft = { scope.launch { task.saveDraft() } },
         draft = NEW_SESSION,
         discarded = task::forgetDraft,
+        typed = task.prewarm::typed,
     )
 
     if (picking) RunWithSheet(task) { picking = false }

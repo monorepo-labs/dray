@@ -869,8 +869,7 @@ fn bare_ref(identifier: String) -> IssueRef {
 /// linked bare, exactly as `dray issue link` writes one. Absent metadata is an
 /// ordinary state here, not an error.
 ///
-/// Sequential rather than concurrent: a prompt carries a handful of tags at
-/// most, and one at a time keeps the order they were written in.
+/// Looked up together: the send waits on this, and each lookup is a request.
 pub async fn expand_tags(prompt: &str, named: &[String]) -> ExpandedTags {
     let wanted = wanted_tags(prompt, named);
 
@@ -888,44 +887,7 @@ pub async fn expand_tags(prompt: &str, named: &[String]) -> ExpandedTags {
     let key = read_key().await;
     crate::byo_boat::plugin::ensure_loaded().await;
 
-    let mut resolved = Vec::with_capacity(wanted.len());
-    for WantedTag { id: tag, .. } in &wanted {
-        // Per tag, by shape: one prompt can name issues on both trackers, and
-        // nothing above here has been told which.
-        let found = match IssueTracker::of(tag) {
-            // No id to try: a tag is a spelling, and the whole point of this
-            // call is to find out what it names.
-            IssueTracker::Linear => match &key {
-                Some(key) => linear::get_issue(key, tag, None).await.map(|d| d.issue.to_ref()),
-                None => Err(IssueUnavailable::NotConnected),
-            },
-            IssueTracker::Github => github::get_issue(tag).await.map(|d| d.issue.to_ref()),
-            IssueTracker::Gitlab => gitlab::get_issue(tag).await.map(|d| d.issue.to_ref()),
-            IssueTracker::Plugin(id) => match plugin::split_address(tag) {
-                Some((_, key)) => plugin::resolve(id, key).await.map_err(Into::into),
-                None => Err(IssueUnavailable::NotConnected),
-            },
-        };
-        // Linear first, since `WEB-12` is its spelling; a plugin only where
-        // Linear has no such issue and the plugin holds that project.
-        let found = match (found, claimed(tag).await) {
-            (Err(IssueUnavailable::NotConnected | IssueUnavailable::Other(_)), Some((id, key))) => {
-                plugin::resolve(id, key).await.map_err(Into::into)
-            }
-            (found, _) => found,
-        };
-
-        resolved.push(match found {
-            Ok(found) => Some(found),
-            // Best effort, always: a send must never fail because a tracker is
-            // unreachable, so the tag stays as text and nothing is said.
-            Err(IssueUnavailable::NotConnected) => None,
-            Err(e) => {
-                eprintln!("[issue tag {tag}] {e:?}");
-                None
-            }
-        });
-    }
+    let resolved = resolve_tags(&wanted, |tag| look_up_tag(key.as_deref(), tag)).await;
 
     apply_tags(prompt, &wanted, resolved)
 }
@@ -951,6 +913,57 @@ pub async fn address(text: &str) -> Option<String> {
         }
     }
     Some(identifier)
+}
+
+/// Looks every tag up at once, answering in the order they were written.
+async fn resolve_tags<'a, F>(
+    wanted: &'a [WantedTag],
+    look_up: impl Fn(&'a str) -> F,
+) -> Vec<Option<IssueRef>>
+where
+    F: std::future::Future<Output = Option<IssueRef>>,
+{
+    futures_util::future::join_all(wanted.iter().map(|tag| look_up(&tag.id))).await
+}
+
+/// One tag's issue, or `None` where its tracker cannot say.
+async fn look_up_tag(key: Option<&str>, tag: &str) -> Option<IssueRef> {
+    // Per tag, by shape: one prompt can name issues on both trackers, and
+    // nothing above here has been told which.
+    let found = match IssueTracker::of(tag) {
+        // No id to try: a tag is a spelling, and the whole point of this
+        // call is to find out what it names.
+        IssueTracker::Linear => match key {
+            Some(key) => linear::get_issue(key, tag, None).await.map(|d| d.issue.to_ref()),
+            None => Err(IssueUnavailable::NotConnected),
+        },
+        IssueTracker::Github => github::get_issue(tag).await.map(|d| d.issue.to_ref()),
+        IssueTracker::Gitlab => gitlab::get_issue(tag).await.map(|d| d.issue.to_ref()),
+        IssueTracker::Plugin(id) => match plugin::split_address(tag) {
+            Some((_, key)) => plugin::resolve(id, key).await.map_err(Into::into),
+            None => Err(IssueUnavailable::NotConnected),
+        },
+    };
+    // Linear first, since `WEB-12` is its spelling; a plugin only where
+    // Linear has no such issue and the plugin holds that project.
+    let found = match found {
+        Err(IssueUnavailable::NotConnected | IssueUnavailable::Other(_)) => match claimed(tag).await {
+            Some((id, key)) => plugin::resolve(id, key).await.map_err(Into::into),
+            None => found,
+        },
+        found => found,
+    };
+
+    match found {
+        Ok(found) => Some(found),
+        // Best effort, always: a send must never fail because a tracker is
+        // unreachable, so the tag stays as text and nothing is said.
+        Err(IssueUnavailable::NotConnected) => None,
+        Err(e) => {
+            eprintln!("[issue tag {tag}] {e:?}");
+            None
+        }
+    }
 }
 
 /// One issue this prompt is about, and how it came to be here.
@@ -1530,6 +1543,28 @@ mod tests {
             issue_tags("#DRA-2 then #dra-1 and #DRA-2 again"),
             vec!["DRA-2", "DRA-1"]
         );
+    }
+
+    /// Each lookup here waits for all three to have started, so asked one at a
+    /// time this never ends. The last written answers first.
+    #[tokio::test]
+    async fn tags_are_looked_up_together_and_keep_their_order() {
+        let wanted = wanted_tags("#DRA-1 #DRA-2 #DRA-3", &[]);
+        let started = tokio::sync::Barrier::new(3);
+        let look_up = |tag: &str| {
+            let (tag, started) = (tag.to_string(), &started);
+            async move {
+                started.wait().await;
+                let early: u64 = tag[4..].parse().unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(20 * (3 - early))).await;
+                (tag != "DRA-2").then(|| bare_ref(tag))
+            }
+        };
+        let found = tokio::time::timeout(std::time::Duration::from_secs(5), resolve_tags(&wanted, look_up))
+            .await
+            .expect("looked up one at a time");
+        let ids: Vec<_> = found.iter().map(|f| f.as_ref().map(|r| r.identifier.as_str())).collect();
+        assert_eq!(ids, [Some("DRA-1"), None, Some("DRA-3")]);
     }
 
     #[test]

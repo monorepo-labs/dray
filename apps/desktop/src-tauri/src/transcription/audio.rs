@@ -567,16 +567,18 @@ impl Tap {
     /// Empties the buffer: the stretch as 16kHz mono, `None` where it held
     /// only silence, and the raw samples no pull has read yet.
     pub fn take(&self) -> Result<(Option<Vec<f32>>, Vec<f32>)> {
-        let mut c = self.capture.lock().map_err(|_| anyhow!("recording buffer was poisoned"))?;
         // Replaced with the same headroom `start` gave it, not left empty: a
         // cut records on into this buffer, and one with no capacity grows by
         // doubling on the audio thread — the dropout the preallocation is for.
-        let headroom = self.rate as usize * self.channels as usize * PREALLOC_SECS;
-        let captured = std::mem::replace(&mut c.buf, Vec::with_capacity(headroom));
-        let unpulled = captured[c.pulled.min(captured.len())..].to_vec();
-        c.pulled = 0;
+        // Allocated here and copied from below, since the audio thread waits
+        // on this lock.
+        let empty = Vec::with_capacity(self.rate as usize * self.channels as usize * PREALLOC_SECS);
+        let mut c = self.capture.lock().map_err(|_| anyhow!("recording buffer was poisoned"))?;
+        let captured = std::mem::replace(&mut c.buf, empty);
+        let pulled = std::mem::take(&mut c.pulled);
         c.held = true;
         drop(c);
+        let unpulled = captured[pulled.min(captured.len())..].to_vec();
 
         if captured.iter().all(|s| s.abs() < SILENCE_PEAK) {
             return Ok((None, unpulled));

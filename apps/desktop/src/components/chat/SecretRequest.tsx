@@ -263,9 +263,9 @@ export default function SecretRequest({
     </ShareButton>
   );
   const autoSwitch = (
-    <label htmlFor={autoId} className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+    <label htmlFor={autoId} className="flex max-w-full min-w-0 items-center gap-2">
       <Switch id={autoId} checked={auto} onCheckedChange={setAuto} disabled={busy} />
-      Let agents use it without asking you
+      <span className="truncate">Let agents use it without asking you</span>
     </label>
   );
   const textButton = (text: string, onClick: () => void) => (
@@ -467,9 +467,10 @@ export default function SecretRequest({
                 : textButton("Paste a new one", toPaste)}
             </div>
           ) : (
-            <div className="flex min-w-0 items-center gap-x-5 text-sm leading-5 text-muted-foreground">
+            // A row each: side by side leaves no room for the machine's name.
+            <div className="flex min-w-0 flex-col items-start gap-2 text-sm leading-5 text-muted-foreground">
               {pasting && !fromElsewhere && (
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex h-7 max-w-full min-w-0 items-center gap-2">
                   <label htmlFor={keepId} className="flex shrink-0 items-center gap-2 whitespace-nowrap">
                     <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
                     Save to Vault

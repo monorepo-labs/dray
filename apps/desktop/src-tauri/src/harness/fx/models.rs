@@ -221,6 +221,10 @@ pub async fn find(id: &ModelId) -> Option<Model> {
     if id.is_unset() {
         return None;
     }
+    let key = active_provider().await.unwrap_or_default();
+    if let Some(known) = CACHE.known(&key, id) {
+        return with_learned_ladders(vec![known]).pop();
+    }
     all().await.into_iter().find(|m| &m.id == id)
 }
 

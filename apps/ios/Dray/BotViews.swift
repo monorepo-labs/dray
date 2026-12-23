@@ -453,7 +453,7 @@ func lessonKind(_ l: Lesson) -> String {
     }
 }
 
-/// What a turn taught the bot, one file a line: the kind in grey, then the summary. A tap opens
+/// What a turn taught the bot, one lesson a line: the kind in grey, then the summary. A tap opens
 /// the change beneath, and Undo lives only there, under it. The desktop's `LearnedLine`.
 private struct LearnedLine: View {
     @Environment(Store.self) private var store
@@ -481,7 +481,6 @@ private struct LearnedLine: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(open ? .isSelected : [])
-            if let error { Text(sentence(error)).font(Theme.Font.footnote).foregroundStyle(Theme.destructive) }
             if open, let rows {
                 let digits = String(rows.reduce(0) { if case .line(_, let n, _) = $1 { max($0, n) } else { $0 } }).count
                 VStack(alignment: .leading, spacing: 0) {
@@ -500,6 +499,7 @@ private struct LearnedLine: View {
                     .disabled(busy)
                 }
             }
+            if let error { Text(sentence(error)).font(Theme.Font.footnote).foregroundStyle(Theme.destructive) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

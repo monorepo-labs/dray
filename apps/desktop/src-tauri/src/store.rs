@@ -1946,23 +1946,34 @@ fn mark_relocated(items: &mut [SessionIndexItem], dir_exists: impl Fn(&str) -> b
 /// A persisted `in_progress` is a lie after a restart — no child survives the
 /// process — so every one resets to `idle` at startup. `completed` survives:
 /// unread is still unread.
-pub async fn reset_in_progress_sessions() -> Result<()> {
+///
+/// With `cut_off`, on a task's own sandbox, such a turn ended here and nobody
+/// was told: it resets to `completed` as of now instead, and the sessions are
+/// answered for [`crate::session::close_cut_off`] to close and report.
+pub async fn reset_in_progress_sessions(cut_off: bool) -> Result<Vec<SessionIndexItem>> {
     let _guard = INDEX_LOCK.lock().await;
 
     let mut sessions = read_index().await?;
-    let mut changed = false;
-    for item in sessions.iter_mut() {
-        if item.status == SessionStatus::InProgress {
-            item.status = SessionStatus::Idle;
-            changed = true;
-        }
-    }
-
-    if changed {
+    let reset = reset_running(&mut sessions, cut_off);
+    if !reset.is_empty() {
         write_session_index(sessions).await?;
     }
 
-    Ok(())
+    Ok(if cut_off { reset } else { Vec::new() })
+}
+
+fn reset_running(sessions: &mut [SessionIndexItem], cut_off: bool) -> Vec<SessionIndexItem> {
+    let mut reset = Vec::new();
+    for item in sessions.iter_mut().filter(|i| i.status == SessionStatus::InProgress) {
+        if cut_off {
+            item.status = SessionStatus::Completed;
+            item.modified = now_rfc3339();
+        } else {
+            item.status = SessionStatus::Idle;
+        }
+        reset.push(item.clone());
+    }
+    reset
 }
 
 /// Replaces one entry's generated title. Returns the entry as written, or
@@ -2340,6 +2351,23 @@ pub async fn last_reply(session_id: &str) -> Result<(Option<String>, u32)> {
     let page = read_session_page(session_id, None, 20).await?;
     let tail = tail_of(&page.events);
     Ok((tail.reply, tail.since))
+}
+
+/// Whether `session_id`'s newest turn was cut off by its machine stopping,
+/// with nothing sent since.
+pub async fn was_cut_off(session_id: &str) -> Result<bool> {
+    Ok(cut_off_in(&read_session_page(session_id, None, 20).await?.events))
+}
+
+fn cut_off_in(events: &[AgentEvent]) -> bool {
+    let newest = events.iter().rev().filter(|e| e.subagent.is_none()).find_map(|e| match &e.payload {
+        AgentEventPayload::TurnCompleted { stop_reason, .. } => {
+            Some(stop_reason.as_deref() == Some(crate::session::MACHINE_STOPPED))
+        }
+        AgentEventPayload::UserMessage { .. } => Some(false),
+        _ => None,
+    });
+    newest.unwrap_or(false)
 }
 
 /// A bot chat's inbox row, read off the end of its log: the line it shows,
@@ -4057,6 +4085,23 @@ mod tests {
         item
     }
 
+    /// A sandbox that stopped under a turn: the task is done as of now, so
+    /// the stall wait starts at the wake, not at a send hours ago.
+    #[test]
+    fn a_turn_cut_off_resets_to_completed_now_and_any_other_to_idle() {
+        let mut item = item_on(None);
+        (item.status, item.modified) = (SessionStatus::InProgress, "2026-01-01T00:00:00Z".into());
+        let mut rows = [item.clone(), SessionIndexItem { status: SessionStatus::Completed, ..item.clone() }];
+        assert_eq!(reset_running(&mut rows, true).len(), 1, "only the one running");
+        assert_eq!(rows[0].status, SessionStatus::Completed);
+        assert_ne!(rows[0].modified, item.modified);
+        assert_eq!(rows[1].modified, item.modified);
+
+        let mut rows = [item.clone()];
+        reset_running(&mut rows, false);
+        assert_eq!((rows[0].status, rows[0].modified.as_str()), (SessionStatus::Idle, item.modified.as_str()));
+    }
+
     /// The whole reason `ultra` is not written as itself. Serde tolerates an
     /// unknown *field* and fails a line on an unknown *variant*, and the index
     /// is one array — so one session on `ultra` would read as **no sessions**
@@ -5286,6 +5331,18 @@ mod inbox_tests {
     use super::*;
     use crate::events::ImageRef;
     use crate::harness::Harness;
+
+    #[test]
+    fn a_turn_reads_cut_off_until_the_task_is_messaged() {
+        let ended = |reason: &str| {
+            event(serde_json::from_value(serde_json::json!({ "type": "turn_completed", "status": "error", "stopReason": reason })).unwrap())
+        };
+        let sent = event(serde_json::from_value(serde_json::json!({ "type": "user_message", "text": "carry on", "images": [] })).unwrap());
+        assert!(cut_off_in(&[sent.clone(), ended(crate::session::MACHINE_STOPPED)]));
+        assert!(!cut_off_in(&[ended(crate::session::MACHINE_STOPPED), sent]));
+        assert!(!cut_off_in(&[ended("process_exited")]));
+        assert!(!cut_off_in(&[]));
+    }
 
     fn event(payload: AgentEventPayload) -> AgentEvent {
         AgentEvent::mint("s".into(), Harness::ClaudeCode, 0, None, None, payload)

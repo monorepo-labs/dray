@@ -99,8 +99,19 @@ frame from 4KB up (16KB before #1236) arrives as a binary frame of raw-deflated 
 smaller stays text. A transcript page is 0.6–4MB of JSON and deflates about 5×,
 which on a slow link is most of the wait; tungstenite has no permessage-deflate
 to do it. The app offers it to remote servers only, never to loopback. A server
-that never heard of the field ignores it, so no version moved, and the iOS app
-and the browser transport simply never ask.
+that never heard of the field ignores it, so no version moved. The iOS (#2417)
+and Android (#2411) apps ask the same way; the browser transport simply never
+asks. **An event is deflated once, for every client that asks**
+(`Event::message`), at level 3: half the default's time on a long session list
+for about 6% more bytes.
+
+**A hello carrying `"deltas":false` is sent no streamed words** (#2394): the
+`agent_event`s whose payload is a `delta`, most of what a running turn puts on
+the wire (11 KB/s a writing task). The committed event carries the same text, so
+a client that draws none misses nothing. The phones, Dray Island and a server
+calling another say it; the desktop, the browser and the GPUI app draw them and
+don't. A hello without the field gets them, a server from before it ignores it,
+and a relay passes it on.
 
 **The version is checked before anything else in the first frame**, and the
 refusal names which side is behind — `update the Dray app` or

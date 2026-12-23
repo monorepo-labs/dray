@@ -155,7 +155,10 @@ struct RootView: View {
         }
         .onChange(of: selection) { opened = [] }
         .task(id: opened.last ?? selection) { await peekSwitcher(opened.last ?? selection) }
-        .onChange(of: opened.last ?? selection, initial: true) { _, now in Push.shared.viewing = now }
+        .onChange(of: opened.last ?? selection, initial: true) { _, now in
+            Push.shared.viewing = now
+            store.viewing = now
+        }
         .onChange(of: phase, initial: true) { _, now in Push.shared.active = now == .active }
         .onChange(of: Push.shared.opening, initial: true) { _, key in
             guard let key else { return }

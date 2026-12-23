@@ -4,20 +4,22 @@
 //! `credentials.json` under `server:<id>`. Trust is per token: a machine
 //! reaches whatever it was handed a token for, in either direction.
 //!
-//! A link is made per call — one socket, one request, closed — so nothing here
-//! reconnects or pings. An SSH machine's login is the slow part and is kept
-//! while `ssh` lives. The Mac app holds live connections of its own over the
-//! same file for its screens ([`crate::servers`]); on a Mac the file has one
-//! writer at a time, the app while it is open.
+//! A link is made per call and kept a few seconds after it ([`PARKED`]), so the
+//! next call of one errand skips the connect; nothing here reconnects. An SSH
+//! machine's login is the slow part and is kept while `ssh` lives. The Mac app
+//! holds live connections of its own over the same file for its screens
+//! ([`crate::servers`]); on a Mac the file has one writer at a time, the app
+//! while it is open.
 
 use crate::{ssh, store};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    future::Future,
     sync::{LazyLock, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
@@ -31,6 +33,20 @@ const CALL: Duration = Duration::from_secs(120);
 /// What asking every machine at once gives each: a cold SSH login included,
 /// so a typo'd session id or a dead machine costs this and no more.
 pub const SWEEP: Duration = Duration::from_secs(15);
+
+/// What a machine that lately let a whole wait run out gets to connect in,
+/// when every machine is asked at once ([`swept`]).
+const QUICK: Duration = Duration::from_secs(1);
+
+/// How long one run-out wait counts against a machine.
+const SILENT_FOR: Duration = Duration::from_secs(120);
+
+/// How long a connection is kept for the next call. Under the collectors' 10s,
+/// or a machine they ask would stream its events here for good.
+const PARK: Duration = Duration::from_secs(5);
+
+/// How long a kept connection is trusted without asking the machine first.
+const TRUSTED: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Saved {
@@ -252,7 +268,7 @@ pub async fn relay(id: &str, mut hello: Value) -> Result<Socket, String> {
     let (url, token) = reach(&saved).await?;
     hello["token"] = token.into();
     let attempt = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(&url, None, true, tls()).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
+        let mut ws = crate::wire::open(&url).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
         ws.send(Message::text(hello.to_string())).await.map_err(|e| e.to_string())?;
         Ok(ws)
     };
@@ -306,7 +322,7 @@ pub fn default_name(url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
-pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<crate::wire::Wire>>;
 
 /// The server's first frame once admitted: its core version, the CLI release
 /// it shipped in, and whether an update already landed on disk that it is not
@@ -423,11 +439,9 @@ fn names_a_machine(hello: &Value) -> bool {
 /// [`admit_with`], telling a server never reached from one that stayed silent.
 pub async fn try_admit(url: &str, hello: Value) -> Result<(Socket, Welcome), Miss> {
     let relayed = names_a_machine(&hello);
-    // `true` is TCP_NODELAY: without it a small frame after another waits
-    // for the server's delayed ACK, ~40ms.
-    let open = tokio_tungstenite::connect_async_tls_with_config(url, None, true, tls());
+    let open = crate::wire::open(url);
     let started = tokio::time::Instant::now();
-    let (mut ws, _) = tokio::time::timeout(ADMIT, open)
+    let mut ws = tokio::time::timeout(ADMIT, open)
         .await
         .map_err(|_| Miss::Unopened(format!("{url} did not answer in time")))?
         .map_err(|e| Miss::Unopened(format!("could not reach {url}: {e}")))?;
@@ -502,6 +516,8 @@ async fn forget(id: &str) {
     let opening = opening(id);
     let _opening = opening.lock().await;
     tunnels().remove(id);
+    parked().remove(id);
+    silent().remove(id);
 }
 
 /// A live tunnel's address and token.
@@ -574,13 +590,135 @@ pub fn explain(failure: ssh::Failure, login: &str) -> String {
 /// `counts`: a server that reports claims the sessions it starts on another
 /// machine, so that one must not count them too. One with no key leaves them
 /// to that machine, which may have one.
+fn hello(token: &str) -> Value {
+    // No streamed words: this reads its own reply and drops every event.
+    json!({ "v": crate::serve::PROTOCOL, "token": token, "counts": crate::analytics::reports(), "deltas": false })
+}
+
 async fn admit(url: &str, token: &str, via: Option<&str>) -> Result<(Socket, Welcome), String> {
-    let counts = crate::analytics::reports();
-    let mut hello = json!({ "v": crate::serve::PROTOCOL, "token": token, "counts": counts });
+    let mut hello = hello(token);
     if let Some(machine) = via {
         hello["via"] = machine.into();
     }
     admit_with(url, hello).await
+}
+
+/// Machines whose last wait to connect ran out, by id: when, and what was said
+/// of it.
+static SILENT: LazyLock<Mutex<HashMap<String, (Instant, String)>>> = LazyLock::new(Default::default);
+
+fn silent() -> std::sync::MutexGuard<'static, HashMap<String, (Instant, String)>> {
+    SILENT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What was said of `id` when it lately stayed silent.
+fn lately_silent(id: &str) -> Option<String> {
+    let silent = silent();
+    silent.get(id).filter(|(at, _)| at.elapsed() < SILENT_FOR).map(|(_, why)| why.clone())
+}
+
+/// Notes how connecting to `id` went. Only a wait that ran its length counts:
+/// a machine that refused at once costs nothing to ask again.
+fn note_met<T>(id: &str, started: Instant, met: &Result<T, String>) {
+    match met {
+        Err(why) if started.elapsed() >= ADMIT => silent().insert(id.to_string(), (Instant::now(), why.clone())),
+        _ => silent().remove(id),
+    };
+}
+
+/// A connection kept after its call, still read so a close is seen and events
+/// don't pile up. Dropping it closes the socket.
+struct Parked {
+    key: String,
+    welcome: Welcome,
+    since: Instant,
+    take: tokio::sync::oneshot::Sender<()>,
+    socket: tokio::task::JoinHandle<Option<Socket>>,
+}
+
+/// One kept connection a machine, by machine id. Two calls at once each have
+/// their own, and the last to finish is the one kept.
+static PARKED: LazyLock<Mutex<HashMap<String, Parked>>> = LazyLock::new(Default::default);
+
+fn parked() -> std::sync::MutexGuard<'static, HashMap<String, Parked>> {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn park(id: &str, line: Line) {
+    let Line { mut ws, welcome, key, .. } = line;
+    let (take, mut taken) = tokio::sync::oneshot::channel();
+    let socket = tokio::spawn(async move {
+        let until = tokio::time::sleep(PARK);
+        tokio::pin!(until);
+        loop {
+            tokio::select! {
+                // Also resolves when the entry is dropped, which is a close.
+                taken = &mut taken => match taken {
+                    Ok(()) => return Some(ws),
+                    Err(_) => break,
+                },
+                () = &mut until => break,
+                frame = ws.next() => if !matches!(frame, Some(Ok(frame)) if !frame.is_close()) { return None },
+            }
+        }
+        ws.close(None).await.ok();
+        None
+    });
+    parked().insert(id.to_string(), Parked { key, welcome, since: Instant::now(), take, socket });
+}
+
+/// `id`'s kept connection, where it is still open and was made with `key`.
+async fn unpark(id: &str, key: &str) -> Option<Line> {
+    let kept = parked().remove(id).filter(|p| p.key == key)?;
+    kept.take.send(()).ok()?;
+    let mut ws = kept.socket.await.ok()??;
+    // A machine gone to sleep closes nothing, and a call into it would wait
+    // out its whole budget.
+    if kept.since.elapsed() > TRUSTED {
+        let pong = async {
+            ws.send(Message::Ping(Default::default())).await.ok()?;
+            while let Some(Ok(frame)) = ws.next().await {
+                if frame.is_pong() {
+                    return Some(());
+                }
+            }
+            None
+        };
+        tokio::time::timeout(QUICK, pong).await.ok()??;
+    }
+    Some(Line { ws, welcome: kept.welcome, key: kept.key, kept: true })
+}
+
+/// Whether something is finding out if silent machine `id` is back.
+static CHECKING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Gives silent machine `saved` a whole wait behind the caller's back, so one
+/// too slow for [`QUICK`] — a login over SSH — is still found once it is back.
+fn check_back(saved: &Saved) {
+    let checking = || CHECKING.lock().unwrap_or_else(|e| e.into_inner());
+    if !checking().insert(saved.id.clone()) {
+        return;
+    }
+    let saved = saved.clone();
+    tokio::spawn(async move {
+        if let Ok(mut ws) = connect(&saved).await {
+            ws.close(None).await.ok();
+        }
+        checking().remove(&saved.id);
+    });
+}
+
+/// `connecting` to `saved` as one of every machine asked at once: one lately
+/// silent gets [`QUICK`] of it, and what was said of it then as the reason.
+async fn met_quickly<T>(saved: &Saved, connecting: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    let Some(why) = lately_silent(&saved.id) else { return connecting.await };
+    match tokio::time::timeout(QUICK, connecting).await {
+        Ok(met) => met,
+        Err(_) => {
+            check_back(saved);
+            Err(why)
+        }
+    }
 }
 
 /// An admitted socket to `saved`. A kept login the server refuses — its token
@@ -588,27 +726,73 @@ async fn admit(url: &str, token: &str, via: Option<&str>) -> Result<(Socket, Wel
 /// and logged into afresh at once: failing the call instead made every machine
 /// read as holding nothing to a bare id's sweep after a laptop woke.
 async fn connect(saved: &Saved) -> Result<Socket, String> {
-    connect_met(saved).await.map(|(ws, _)| ws)
+    connect_met(saved).await.map(|line| line.ws)
+}
+
+/// An admitted connection to a machine.
+struct Line {
+    ws: Socket,
+    welcome: Welcome,
+    /// The address and hello it was admitted with: another token or address is
+    /// another connection.
+    key: String,
+    /// Kept from an earlier call rather than opened for this one.
+    kept: bool,
+}
+
+impl Line {
+    fn key(url: &str, token: &str) -> String {
+        format!("{url} {}", hello(token))
+    }
+
+    /// Runs `cmd` and keeps the connection for the next call. A kept one that
+    /// broke before taking the command is replaced once.
+    async fn ask(mut self, saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
+        let mut answer = ask(&mut self.ws, &saved.name, cmd, args.clone()).await;
+        if self.kept && matches!(answer, Err(Lost { sent: false, .. })) {
+            self = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+            answer = ask(&mut self.ws, &saved.name, cmd, args).await;
+        }
+        let answer = answer.map_err(|lost| lost.why)?;
+        park(&saved.id, self);
+        answer
+    }
+}
+
+/// The connection the last call to `saved` left, or a new one.
+async fn open(saved: &Saved) -> Result<Line, String> {
+    if parked().contains_key(&saved.id) {
+        let (url, token) = reach(saved).await?;
+        if let Some(line) = unpark(&saved.id, &Line::key(&url, &token)).await {
+            return Ok(line);
+        }
+    }
+    connect_met(saved).await
 }
 
 /// [`connect`], with what the server said on admitting it.
-async fn connect_met(saved: &Saved) -> Result<(Socket, Welcome), String> {
-    connect_via(saved, None).await
+async fn connect_met(saved: &Saved) -> Result<Line, String> {
+    let started = Instant::now();
+    let met = connect_via(saved, None).await;
+    note_met(&saved.id, started, &met);
+    met
 }
 
 /// [`connect_met`], or with `via` its machine of that id, through its relay.
-async fn connect_via(saved: &Saved, via: Option<&str>) -> Result<(Socket, Welcome), String> {
+async fn connect_via(saved: &Saved, via: Option<&str>) -> Result<Line, String> {
     let was_kept = saved.ssh.is_some() && kept(&saved.id).is_some();
     let (url, token) = reach(saved).await?;
+    let line = |url: &str, token: &str, (ws, welcome)| Line { ws, welcome, key: Line::key(url, token), kept: false };
     match admit(&url, &token, via).await {
-        Ok(admitted) => Ok(admitted),
+        Ok(admitted) => Ok(line(&url, &token, admitted)),
         Err(e) => {
             drop_login(&saved.id, &url);
             if !was_kept {
                 return Err(e);
             }
             let (url, token) = reach(saved).await?;
-            admit(&url, &token, via).await.inspect_err(|_| drop_login(&saved.id, &url))
+            let admitted = admit(&url, &token, via).await.inspect_err(|_| drop_login(&saved.id, &url))?;
+            Ok(line(&url, &token, admitted))
         }
     }
 }
@@ -646,22 +830,58 @@ pub(crate) fn private_url(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
-/// Runs serve command `cmd` on `saved`: connect, ask, close.
+/// Runs serve command `cmd` on `saved`, over the connection the last call left
+/// where there is one.
 pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
     call_met(saved, cmd, args).await.map(|(answer, _)| answer)
 }
 
 /// [`call`], with the server's welcome beside its answer.
 pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
-    let (answer, met) = call_answered(saved, cmd, args).await?;
-    answer.map(|answer| (answer, met))
+    let line = open(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    let met = line.welcome.clone();
+    line.ask(saved, cmd, args).await.map(|answer| (answer, met))
+}
+
+/// [`call`] as one of every machine asked at once, in [`SWEEP`] in all. A
+/// machine that lately let a whole wait run out gets [`QUICK`] to connect in.
+pub async fn swept(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
+    let started = Instant::now();
+    let until = tokio::time::Instant::now() + SWEEP;
+    let late = || Err("did not answer in time".to_string());
+    let opened = tokio::time::timeout_at(until, met_quickly(saved, open(saved))).await.unwrap_or_else(|_| {
+        note_met::<Line>(&saved.id, started, &late());
+        late()
+    });
+    let line = opened.map_err(|e| format!("{}: {e}", saved.name))?;
+    tokio::time::timeout_at(until, line.ask(saved, cmd, args))
+        .await
+        .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)))
+}
+
+/// Asks every machine turned on at once, answering each as it comes with its
+/// place in the list. Each is asked on a task of its own, so a caller that has
+/// what it came for leaves without cutting off a login the next call wants.
+pub async fn sweep(cmd: &'static str, args: Value) -> impl Stream<Item = (usize, Saved, Result<Value, String>)> + Unpin {
+    let asks = futures_util::stream::FuturesUnordered::new();
+    for (at, saved) in load().await.into_iter().filter(|m| !m.off).enumerate() {
+        let args = args.clone();
+        asks.push(tokio::spawn(async move {
+            let answer = swept(&saved, cmd, args).await;
+            (at, saved, answer)
+        }));
+    }
+    asks.filter_map(|asked| std::future::ready(asked.ok()))
 }
 
 /// [`call_met`], keeping the welcome when the command itself fails: Err only
-/// where nothing admitted us, so who refused is known beside the refusal.
+/// where nothing admitted us, so who refused is known beside the refusal. For
+/// the collectors, whose next call is past [`PARK`], so nothing is kept.
 pub async fn call_answered(saved: &Saved, cmd: &str, args: Value) -> Result<(Result<Value, String>, Welcome), String> {
-    let (ws, met) = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
-    Ok((ask(ws, &saved.name, cmd, args).await, met))
+    let mut line = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    let answer = ask(&mut line.ws, &saved.name, cmd, args).await;
+    line.ws.close(None).await.ok();
+    Ok((answer.unwrap_or_else(|lost| Err(lost.why)), line.welcome))
 }
 
 /// Whether a server answering for a machine, by its welcome's `identity`,
@@ -682,15 +902,24 @@ pub fn answered_elsewhere(saved: &Saved) -> String {
 /// [`call`] on machine `machine` of `parent`, through `parent`'s relay (#1660):
 /// one this server holds no token for, only a server that reaches it.
 pub async fn call_via(parent: &Saved, machine: &str, cmd: &str, args: Value) -> Result<Value, String> {
-    let (ws, _) = connect_via(parent, Some(machine)).await.map_err(|e| format!("{}: {e}", parent.name))?;
-    ask(ws, &parent.name, cmd, args).await
+    let mut line = connect_via(parent, Some(machine)).await.map_err(|e| format!("{}: {e}", parent.name))?;
+    let answer = ask(&mut line.ws, &parent.name, cmd, args).await;
+    line.ws.close(None).await.ok();
+    answer.unwrap_or_else(|lost| Err(lost.why))
 }
 
-/// Sends `cmd` on an admitted socket, answers its reply and closes it.
-async fn ask(mut ws: Socket, name: &str, cmd: &str, args: Value) -> Result<Value, String> {
+/// A connection that broke before the reply came.
+struct Lost {
+    why: String,
+    /// The command may have run there, so it is never sent twice.
+    sent: bool,
+}
+
+/// Sends `cmd` on an admitted socket and answers its reply.
+async fn ask(ws: &mut Socket, name: &str, cmd: &str, args: Value) -> Result<Result<Value, String>, Lost> {
     ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": args }).to_string()))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Lost { why: e.to_string(), sent: false })?;
     // Events and the opening `live_state` frame come first and are not ours.
     let answer = async {
         while let Some(message) = ws.next().await {
@@ -699,18 +928,17 @@ async fn ask(mut ws: Socket, name: &str, cmd: &str, args: Value) -> Result<Value
             if frame.get("id") != Some(&json!(1)) {
                 continue;
             }
-            return match frame.get("err") {
+            return Ok(match frame.get("err") {
                 Some(err) => Err(err.as_str().map(str::to_string).unwrap_or_else(|| err.to_string())),
                 None => Ok(frame.get("ok").cloned().unwrap_or(Value::Null)),
-            };
+            });
         }
         Err(format!("{name} closed the connection before it answered"))
     };
-    let answered = tokio::time::timeout(CALL, answer)
+    tokio::time::timeout(CALL, answer)
         .await
-        .unwrap_or_else(|_| Err(format!("{name} did not answer in time")));
-    ws.close(None).await.ok();
-    answered
+        .unwrap_or_else(|_| Err(format!("{name} did not answer in time")))
+        .map_err(|why| Lost { why, sent: true })
 }
 
 /// By name, or by id where two machines share one. An id wins outright, or a
@@ -748,13 +976,17 @@ pub struct Row {
     pub error: Option<String>,
 }
 
-/// Whether `saved` answers now. Nothing here holds a connection open, so
-/// "connected" means it admitted us just now.
-async fn probe(saved: Saved) -> Row {
+/// Whether `saved` answers now: "connected" means it admitted us just now,
+/// never that an earlier connection is still kept.
+async fn probe(saved: Saved, sweeping: bool) -> Row {
     if saved.off {
         return Row { saved, status: "off", error: None };
     }
-    match connect(&saved).await {
+    let met = match sweeping {
+        true => met_quickly(&saved, connect(&saved)).await,
+        false => connect(&saved).await,
+    };
+    match met {
         Ok(mut ws) => {
             ws.close(None).await.ok();
             Row { saved, status: "connected", error: None }
@@ -765,7 +997,7 @@ async fn probe(saved: Saved) -> Row {
 
 /// Every machine, each asked at once whether it answers.
 pub async fn list() -> Vec<Row> {
-    futures_util::future::join_all(load().await.into_iter().map(probe)).await
+    futures_util::future::join_all(load().await.into_iter().map(|saved| probe(saved, true))).await
 }
 
 /// Sessions this server can message on other machines, for the `&` picker of a
@@ -774,13 +1006,11 @@ pub async fn list() -> Vec<Row> {
 /// answer reaches nothing: a tag on it would fail too.
 pub async fn reachable_sessions() -> Vec<String> {
     let list: Vec<_> = load().await.into_iter().filter(|m| !m.off).collect();
-    let asks = list
-        .iter()
-        .map(|m| tokio::time::timeout(SWEEP, call(m, "list_session_index_items", json!({ "archived": false }))));
+    let asks = list.iter().map(|m| swept(m, "list_session_index_items", json!({ "archived": false })));
     futures_util::future::join_all(asks)
         .await
         .into_iter()
-        .filter_map(|answer| answer.ok()?.ok())
+        .filter_map(Result::ok)
         .flat_map(session_ids)
         .collect()
 }
@@ -1006,7 +1236,7 @@ pub async fn rename(name: &str, new_name: &str) -> Result<Row, String> {
         write(&list).await?;
         list.swap_remove(at)
     };
-    Ok(probe(saved).await)
+    Ok(probe(saved, false).await)
 }
 
 /// Off keeps the row, its name and its token; requests to it are refused. On
@@ -1024,7 +1254,7 @@ pub async fn set_on(name: &str, on: bool) -> Result<Row, String> {
     if !on {
         forget(&saved.id).await;
     }
-    Ok(probe(saved).await)
+    Ok(probe(saved, false).await)
 }
 
 #[cfg(test)]
@@ -1183,6 +1413,102 @@ mod tests {
         let ws = connect(&saved).await;
         assert!(ws.is_ok(), "{:?}", ws.err());
         assert!(kept(&saved.id).is_none(), "the stale login is gone");
+    }
+
+    fn machine(name: &str, url: String) -> Saved {
+        let row = json!({ "id": format!("{name}-{}", uuid::Uuid::new_v4().simple()), "name": name, "url": url });
+        serde_json::from_value(row).unwrap()
+    }
+
+    /// A server answering every command with how many connections it has
+    /// taken, hanging up after `calls` of them, and silent while `asleep`.
+    async fn counting_server(calls: usize, asleep: std::sync::Arc<std::sync::atomic::AtomicBool>) -> String {
+        use std::sync::atomic::Ordering::Relaxed;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut taken = 0;
+            while let Ok((tcp, _)) = listener.accept().await {
+                taken += 1;
+                let asleep = asleep.clone();
+                tokio::spawn(async move {
+                    if asleep.load(Relaxed) {
+                        std::future::pending::<()>().await;
+                    }
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    let hello = ws.next().await.unwrap().unwrap().into_text().unwrap();
+                    assert!(hello.contains(r#""deltas":false"#), "{hello}");
+                    ws.send(Message::text(json!({ "v": crate::serve::PROTOCOL }).to_string())).await.unwrap();
+                    for _ in 0..calls {
+                        loop {
+                            match ws.next().await {
+                                Some(Ok(Message::Text(_))) => break,
+                                Some(Ok(_)) => {}
+                                _ => return,
+                            }
+                        }
+                        ws.send(Message::text(json!({ "event": "x" }).to_string())).await.unwrap();
+                        ws.send(Message::text(json!({ "id": 1, "ok": taken }).to_string())).await.unwrap();
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// One errand's calls share a connection, and one the server closed in
+    /// between is replaced rather than failing the call.
+    #[tokio::test]
+    async fn calls_in_a_row_share_a_connection() {
+        let saved = machine("box", counting_server(2, Default::default()).await);
+        let ask = || async {
+            let answer = call(&saved, "list", json!({})).await.unwrap();
+            // Long enough for the server's hang-up to arrive.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            answer
+        };
+        assert_eq!((ask().await, ask().await), (json!(1), json!(1)));
+        assert_eq!((ask().await, ask().await), (json!(2), json!(2)));
+
+        // Past the point it is taken on trust, a machine that answers a ping keeps it.
+        assert_eq!(ask().await, json!(3));
+        tokio::time::sleep(TRUSTED + Duration::from_millis(100)).await;
+        assert_eq!(ask().await, json!(3));
+
+        // Turned off or removed, nothing of it is kept.
+        assert_eq!(ask().await, json!(4));
+        forget(&saved.id).await;
+        assert_eq!(ask().await, json!(5));
+    }
+
+    /// A machine whose last wait ran out is given a second and no more, in
+    /// words said then, and answers again as soon as it is back.
+    #[tokio::test]
+    async fn a_silent_machine_costs_a_sweep_a_second_until_it_is_back() {
+        let asleep = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let saved = machine("box", counting_server(9, asleep.clone()).await);
+        silent().insert(saved.id.clone(), (Instant::now(), "it is asleep".into()));
+
+        let started = Instant::now();
+        let why = swept(&saved, "list", json!({})).await.unwrap_err();
+        assert_eq!(why, "box: it is asleep");
+        assert!((QUICK..ADMIT).contains(&started.elapsed()), "{:?}", started.elapsed());
+
+        asleep.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(swept(&saved, "list", json!({})).await.is_ok());
+        assert_eq!(lately_silent(&saved.id), None);
+    }
+
+    /// Only a wait that ran out counts: a refused connection costs nothing to
+    /// ask again, and may be a server restarting.
+    #[test]
+    fn a_quick_refusal_is_not_silence() {
+        let id = "refused-quickly";
+        let failed = || Err::<(), _>("no".to_string());
+        note_met(id, Instant::now() - ADMIT, &failed());
+        assert_eq!(lately_silent(id).as_deref(), Some("no"));
+        note_met(id, Instant::now(), &failed());
+        assert_eq!(lately_silent(id), None);
     }
 
     /// A stopped machine's tasks can't be settled, so unsettled alone says

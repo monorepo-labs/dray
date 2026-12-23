@@ -11,17 +11,22 @@ mod bubbles;
 mod capture;
 mod draft;
 mod fluid;
+mod history;
 mod icons;
 mod input;
+mod markdown;
 mod newtask;
 mod orb;
 mod overlay;
 mod panel;
+mod pictures;
 mod prefs;
 mod server;
 mod sound;
 mod speech;
 mod tap;
+mod tools;
+mod transcript;
 mod voice;
 #[cfg(target_os = "linux")]
 #[path = "x11.rs"]
@@ -269,6 +274,16 @@ pub struct Island {
     /// Dray was in front at the last look while the voice had something to say.
     dray_front: bool,
     voice_watch: bool,
+    /// The last turns shown over the draft, the reader's pick.
+    pub transcript: bool,
+    /// The sessions whose events are held: those looked at since the panel
+    /// opened, and the picked one while it is shut.
+    pub transcripts: std::collections::HashMap<String, transcript::Held>,
+    /// Prompts held for each running turn, and a count of their changes.
+    pub queued: std::collections::HashMap<String, Vec<transcript::Queued>>,
+    pub queued_rev: u64,
+    /// Counts connections, since a transcript read on the last one may have missed events.
+    connection: u64,
 }
 
 /// Labs, each off until turned on in Dray's Settings.
@@ -469,7 +484,12 @@ impl Island {
                     s.title = title;
                 }
             }
-            Update::Live { asks, tasks } => return self.asks.replace(asks, tasks),
+            Update::Live { asks, tasks, queued } => {
+                self.connection += 1;
+                self.queued = queued.into_iter().filter(|(_, held)| !held.is_empty()).collect();
+                self.queued_rev += 1;
+                return self.asks.replace(asks, tasks);
+            }
             Update::Asked(ask) => return self.asks.add(ask),
             Update::Decided { session_id, request_id } => self.asks.decided(&session_id, &request_id),
             Update::Tasks { session_id, count } => {
@@ -477,8 +497,8 @@ impl Island {
                 self.asks.set_tasks(&session_id, count, busy);
             }
             Update::Bots(list) => self.bots = list,
-            // Read in `heard`, which needs the app.
-            Update::Turn { .. } => {}
+            // Read in `heard` and `logged`, which need the app.
+            Update::Turn { .. } | Update::Logged { .. } | Update::Queue(..) => {}
             Update::BotsChanged => {
                 if let Some(server) = &self.server {
                     server.list_bots();
@@ -490,6 +510,13 @@ impl Island {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // Two heaps, not one per thread: each keeps what it freed, so memory grew
+    // with every reply read aloud. One made the threads wait on each other.
+    // SAFETY: first in `main`, before any other thread.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     if log::set_logger(&StderrLog).is_ok() {
         log::set_max_level(log::LevelFilter::Warn);
     }
@@ -563,6 +590,7 @@ fn main() {
         let island = cx.new(|_| Island {
             placement: prefs::read().placement,
             mode: prefs::read().mode,
+            transcript: prefs::read().transcript,
             server: Some(server),
             draft: Some(draft),
             tx: Some(keys_tx),
@@ -579,6 +607,8 @@ fn main() {
                     Msg::Voice(event) => voice_event(&island, event, cx),
                     Msg::Labs => labs_changed(&island, cx),
                     Msg::Server(Update::Turn { session_id, turn }) => heard(&island, session_id, turn, cx),
+                    Msg::Server(Update::Logged { session_id, event }) => logged(&island, session_id, event, cx),
+                    Msg::Server(Update::Queue(session_id, held)) => queue_changed(&island, session_id, held, cx),
                     Msg::Capture => start_capture(&island, cx),
                     Msg::Shift(armed) => set_armed(&island, armed, cx),
                     Msg::Server(update) => {
@@ -1116,6 +1146,150 @@ pub fn set_mode(island: &Entity<Island>, mode: prefs::Mode, cx: &mut App) {
     });
 }
 
+/// Shows or hides the transcript over the draft, kept for the next open.
+pub fn set_transcript(island: &Entity<Island>, shown: bool, cx: &mut App) {
+    prefs::set("transcript", if shown { "shown" } else { "hidden" });
+    island.update(cx, |island, cx| {
+        island.transcript = shown;
+        island.menu = false;
+        cx.notify();
+    });
+}
+
+/// Whether what is on screen has to be told: the panel is up on this session.
+fn on_screen(island: &Island, session_id: &str) -> bool {
+    island.window.is_some() && island.transcript && island.draft().session() == Some(session_id)
+}
+
+/// One event of a session whose transcript is held.
+fn logged(island: &Entity<Island>, session_id: String, event: transcript::Event, cx: &mut App) {
+    island.update(cx, |island, cx| {
+        // Delivered: it is the turn's now, and no longer waiting.
+        if let transcript::What::Prompt { text, .. } = &event.what
+            && let Some(held) = island.queued.get_mut(&session_id)
+            && let Some(at) = held.iter().position(|q| q.text == *text)
+        {
+            held.remove(at);
+            island.queued_rev += 1;
+        }
+        if let Some(held) = island.transcripts.get_mut(&session_id) {
+            held.live(event);
+        }
+        if on_screen(island, &session_id) {
+            cx.notify();
+        }
+    });
+}
+
+fn queue_changed(island: &Entity<Island>, session_id: String, held: Vec<transcript::Queued>, cx: &mut App) {
+    island.update(cx, |island, cx| {
+        if held.is_empty() {
+            island.queued.remove(&session_id);
+        } else {
+            island.queued.insert(session_id.clone(), held);
+        }
+        island.queued_rev += 1;
+        if on_screen(island, &session_id) {
+            cx.notify();
+        }
+    });
+}
+
+/// The transcript drawn has not been read on this connection.
+pub fn transcript_due(island: &Island, session_id: &str) -> bool {
+    matches!(island.link, Link::Up) && island.transcripts.get(session_id).is_none_or(|h| h.read_on != Some(island.connection))
+}
+
+/// How much of a session the first read brings, and each older page.
+const TURNS: u32 = 8;
+const OLDER: u32 = 16;
+
+/// A read of a session's log, as the desktop's `readAs` asks for one: a bot's
+/// chat as the conversation alone.
+fn read_log(island: &Entity<Island>, session_id: &str, cmd: &str, mut args: serde_json::Value, cx: &App) -> Option<futures::channel::oneshot::Receiver<server::Reply>> {
+    args["sessionId"] = json!(session_id);
+    if island.read(cx).bot(session_id).is_some() {
+        args["bot"] = json!(true);
+    }
+    call(island, cmd, args, cx)
+}
+
+/// Joins an answer's events off the UI's thread: a long turn's are megabytes.
+async fn read_page(reply: futures::channel::oneshot::Receiver<server::Reply>, cx: &mut gpui::AsyncApp) -> Result<Option<transcript::Page>, String> {
+    let answer = wait(reply, cx).await?;
+    Ok(cx.background_executor().spawn(async move { transcript::page(&answer) }).await)
+}
+
+/// Reads a session's newest turns and follows it from here on, laying them
+/// over what is held.
+pub fn load_transcript(island: &Entity<Island>, session_id: String, cx: &mut App) {
+    if island.read(cx).transcripts.get(&session_id).is_some_and(|h| h.reading.is_some()) {
+        return;
+    }
+    // Followed first, so nothing logged while the read is out is missed.
+    if let Some(server) = &island.read(cx).server {
+        server.follow(&session_id);
+    }
+    let Some(reply) = read_log(island, &session_id, "get_session_by_id", json!({ "turns": TURNS }), cx) else { return };
+    let read_on = island.update(cx, |island, _| {
+        let held = island.transcripts.entry(session_id.clone()).or_default();
+        held.reading = Some(Default::default());
+        held.read_on = Some(island.connection);
+        island.connection
+    });
+    let island = island.clone();
+    cx.spawn(async move |cx| {
+        let answer = read_page(reply, cx).await;
+        cx.update(|cx| {
+            island.update(cx, |island, cx| {
+                // Dropped while the read was out, or dropped and read again.
+                let Some(held) = island.transcripts.get_mut(&session_id).filter(|h| h.reading.is_some() && h.read_on == Some(read_on)) else {
+                    return;
+                };
+                match answer {
+                    Ok(Some(page)) => held.read(page),
+                    other => {
+                        held.reading = None;
+                        held.error = Some(other.err().unwrap_or_else(|| "Session not found.".into()));
+                    }
+                }
+                cx.notify();
+            })
+        });
+    })
+    .detach();
+}
+
+/// Reads the page above what is held; `done` runs once it has landed or failed.
+pub fn load_older(island: &Entity<Island>, session_id: String, cx: &mut App, done: impl FnOnce(&mut App) + 'static) {
+    let before = island.read(cx).transcripts.get(&session_id).filter(|h| !h.paging).and_then(|h| h.older);
+    let Some(before) = before else { return };
+    let Some(reply) = read_log(island, &session_id, "get_session_page", json!({ "before": before, "turns": OLDER }), cx) else { return };
+    island.update(cx, |island, cx| {
+        if let Some(held) = island.transcripts.get_mut(&session_id) {
+            held.paging = true;
+        }
+        cx.notify();
+    });
+    let island = island.clone();
+    cx.spawn(async move |cx| {
+        let answer = read_page(reply, cx).await.ok().flatten();
+        cx.update(|cx| {
+            island.update(cx, |island, cx| {
+                if let Some(held) = island.transcripts.get_mut(&session_id) {
+                    held.paging = false;
+                    if let Some(page) = answer.filter(|_| held.older == Some(before)) {
+                        held.put_older(page);
+                    }
+                }
+                cx.notify();
+            });
+            done(cx);
+        });
+    })
+    .detach();
+}
+
 /// The pill: the panel, on the cards, whatever the draft holds.
 pub fn open_cards(island: &Entity<Island>, cx: &mut App) {
     island.update(cx, |island, _| island.cards_first = true);
@@ -1292,6 +1466,16 @@ pub fn close(island: &Entity<Island>, cx: &mut App) {
     if let Some(window) = window {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
+    // The picked session's stays, or every open would read it again and the
+    // panel grow under the reader.
+    island.update(cx, |island, _| {
+        let kept = island.draft().session().map(str::to_string);
+        island.transcripts.retain(|id, _| Some(id) == kept.as_ref());
+        island.transcripts.shrink_to_fit();
+        if let Some(server) = &island.server {
+            server.unfollow(|id| Some(id) == kept.as_deref());
+        }
+    });
     released_done(island, cx);
     sync_pill(island, cx);
 }
@@ -1455,9 +1639,14 @@ async fn wait(reply: futures::channel::oneshot::Receiver<server::Reply>, cx: &mu
 /// Says what was done and starts its clock; `after_flash` with the same
 /// clock closes on it, or turns to a card still waiting.
 fn start_flash(island: &mut Island, label: &'static str) -> u64 {
+    sound::send();
+    quiet_flash(island, label)
+}
+
+/// `start_flash` without its sound, for what was kept and not sent.
+fn quiet_flash(island: &mut Island, label: &'static str) -> u64 {
     island.flash = Some(label);
     island.flash_clock += 1;
-    sound::send();
     island.flash_clock
 }
 
@@ -1566,7 +1755,9 @@ pub fn move_list(island: &Entity<Island>, delta: isize, cx: &mut App) {
             let opening = !i.draft().list_shown;
             let at = (!opening).then(|| i.draft().session().and_then(|id| list.iter().position(|s| s.session_id == id))).flatten();
             let next = at.map_or(0, |at| at.saturating_add_signed(delta).min(list.len() - 1));
-            i.draft().list_scroll.scroll_to_item(next);
+            let scroll = &i.draft().list_scroll;
+            let at = scroll.offset();
+            scroll.set_offset(gpui::point(at.x, px(panel::scroll_to_row(next, at.y.as_f32()))));
             Some(list[next].session_id.clone())
         }
     };
@@ -1630,6 +1821,45 @@ pub fn remove_row(island: &Entity<Island>, id: u64, cx: &mut App) {
         island.draft_mut().rows.retain(|r| r.id != id);
         cx.notify();
     });
+}
+
+/// Drops the row dragged where another sits, and that one makes room.
+pub fn move_row(island: &Entity<Island>, id: u64, before: u64, cx: &mut App) {
+    island.update(cx, |island, cx| {
+        island.draft_mut().move_row(id, before);
+        cx.notify();
+    });
+}
+
+/// The composer's step-through chords, live only where the bar they drive is drawn.
+#[derive(Clone, Copy)]
+pub enum Step {
+    Agent,
+    Model,
+    Effort,
+    Worktree,
+    Project,
+}
+
+pub fn step_pick(island: &Entity<Island>, step: Step, cx: &mut App) {
+    if let Step::Project = step {
+        if let Some(path) = island.read(cx).draft().picks.next_project() {
+            pick_project(island, path, cx);
+        }
+        return;
+    }
+    island.update(cx, |island, cx| {
+        let picks = &mut island.draft_mut().picks;
+        match step {
+            Step::Agent => picks.next_harness(),
+            Step::Model => picks.next_model(),
+            Step::Effort => picks.next_effort(),
+            Step::Worktree => picks.toggle_worktree(),
+            Step::Project => {}
+        }
+        cx.notify();
+    });
+    load_models(island, cx);
 }
 
 /// Every connected list a new task's bar reads, fresh on every new task:
@@ -1700,10 +1930,74 @@ pub fn pick_project(island: &Entity<Island>, path: String, cx: &mut App) {
     });
 }
 
+/// Ctrl+S: the text becomes a draft in Dray's sidebar, a new task on the
+/// bar's picks, or on the pinned session's own settings when one is up. Drafts
+/// hold text alone, so one with a file in it is refused rather than half kept.
+pub fn save_draft(island: &Entity<Island>, cx: &mut App) {
+    let d = island.read(cx).draft();
+    if d.dictation != orb::Dictation::Idle || d.sending || d.saving || d.rows.iter().any(|r| r.pending) {
+        return;
+    }
+    let (typing_box, typing) = (d.typing.clone(), d.typing.read(cx).text().to_string());
+    let (text, files) = draft::compose(&d.snapshot(None, cx), &typing);
+    let Some(target) = d.target.clone().filter(|_| !text.is_empty()) else { return };
+    let settings = if !files.is_empty() {
+        Err("Drafts hold text only. Remove the images to save one.")
+    } else {
+        match &target {
+            Target::Session(id) => match island.read(cx).session(id) {
+                Some(s) => Ok(draft::Settings::of(s)),
+                None => return,
+            },
+            Target::New => draft::Settings::picked(&d.picks).ok_or("Pick a project first."),
+        }
+    };
+    let saved: Vec<u64> = d.rows.iter().map(|r| r.id).collect();
+    let reply = match settings {
+        Ok(s) => call(island, "create_draft", json!({ "draft": s.draft(&text) }), cx),
+        Err(why) => {
+            return island.update(cx, |island, cx| {
+                island.notice = Some(why.into());
+                cx.notify();
+            });
+        }
+    };
+    let Some(reply) = reply else { return };
+    island.update(cx, |island, _| island.draft_mut().saving = true);
+    let island = island.clone();
+    cx.spawn(async move |cx| {
+        let answer = wait(reply, cx).await;
+        let clock = cx.update(|cx| {
+            let clock = island.update(cx, |island, cx| {
+                cx.notify();
+                island.draft_mut().saving = false;
+                if let Err(why) = answer {
+                    island.notice = Some(why);
+                    return None;
+                }
+                island.notice = None;
+                island.draft_mut().rows.retain(|r| !saved.contains(&r.id));
+                Some(quiet_flash(island, "Saved as draft"))
+            });
+            if clock.is_some() && typing_box.read(cx).text() == typing {
+                typing_box.update(cx, |t, cx| t.clear(cx));
+            }
+            clock
+        });
+        if let Some(clock) = clock {
+            after_flash(&island, clock, cx).await;
+        }
+    })
+    .detach();
+}
+
 /// ⏎: the rows and the box as one prompt, to the session picked or as a new
 /// task. Sent is said at once and the request runs behind it; a send that
 /// fails comes back as the draft, with the reason.
 pub fn send(island: &Entity<Island>, cx: &mut App) {
+    if island.read(cx).draft().saving {
+        return;
+    }
     send_to_target(island, None, cx);
 }
 
@@ -2828,6 +3122,7 @@ fn prefs_changed(island: &Entity<Island>, cx: &mut App) {
     island.update(cx, |island, cx| {
         island.placement = p.placement;
         island.mode = p.mode;
+        island.transcript = p.transcript;
         cx.notify();
     });
     if island.read(cx).window.is_some() {

@@ -48,6 +48,12 @@ static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The open cards as logged, for `live_state`. Loaded by [`start`].
 static OPEN: Mutex<Vec<AgentEvent>> = Mutex::new(Vec::new());
 
+/// When each relayed card was answered here, by its task's machine and that
+/// machine's id for the ask. A collect reads the asks before it waits on
+/// [`LOCK`], so its read may still list one whose answer it waited behind
+/// (#2415). Memory alone: a restart ends every read under way.
+static ANSWERED: Mutex<Vec<(String, String, Instant)>> = Mutex::new(Vec::new());
+
 /// Every value saved here this run or found on disk at start, for [`mask`].
 static MASKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -1233,7 +1239,13 @@ pub async fn answer_secret_requests(
     let mut closed = Vec::new();
     let answered = answer_cards(&session_id, cards, passphrase.as_deref(), &mut closed, &sink).await;
     if !closed.is_empty() {
-        open.retain(|e| !(e.session_id == session_id && card_of(e).is_some_and(|(id, _)| closed.iter().any(|c| c == id))));
+        open.retain(|e| {
+            let gone = e.session_id == session_id && card_of(e).is_some_and(|(id, _)| closed.iter().any(|c| c == id));
+            if let (true, AgentEventPayload::SecretRequested { task: Some(t), .. }) = (gone, &e.payload) {
+                ANSWERED.lock().unwrap().push((t.machine_id.clone(), t.request_id.clone(), Instant::now()));
+            }
+            !gone
+        });
     }
     // A locked vault leaves the card open: it draws its own passphrase field.
     if !closed.is_empty() {
@@ -2025,24 +2037,28 @@ fn bot_prompt(name: &str, grant: &str) -> String {
 /// The bot's server, given a task's ask collected from `saved`: a name
 /// agents may use without asking is sent at once; anything else draws a card
 /// in `chat`, the bot chat the task reports to. An ask already carded is
-/// left. While the vault here is locked the chat gets an Unlock vault card
+/// left, as is one answered since `read_at`, when the read listing it began.
+/// While the vault here is locked the chat gets an Unlock vault card
 /// instead, and the ask comes round again on the next collect.
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub async fn relay(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app: &Sink) {
-    if let Err(e) = relay_one(saved, ask, chat, app).await {
+pub async fn relay(saved: &crate::machines::Saved, ask: BotAsk, read_at: Instant, chat: &str, app: &Sink) {
+    if let Err(e) = relay_one(saved, ask, read_at, chat, app).await {
         eprintln!("[secrets] relay from {}: {e:#}", saved.name);
     }
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
-async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app: &Sink) -> Result<()> {
+async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, read_at: Instant, chat: &str, app: &Sink) -> Result<()> {
     let _held = LOCK.lock().await;
     let mut open = read_pending().await?;
     let carded = |e: &AgentEvent| {
         matches!(&e.payload, AgentEventPayload::SecretRequested { task: Some(t), .. }
             if t.request_id == ask.request_id && t.machine_id == saved.id)
     };
-    if open.iter().any(carded) || decline_held(&saved.id, &ask.request_id).await {
+    if open.iter().any(carded)
+        || answered_since(&saved.id, &ask.request_id, read_at)
+        || decline_held(&saved.id, &ask.request_id).await
+    {
         return Ok(());
     }
     let task = crate::events::SecretTask {
@@ -2142,14 +2158,24 @@ async fn relay_one(saved: &crate::machines::Saved, ask: BotAsk, chat: &str, app:
     Ok(())
 }
 
+/// Whether the ask `request_id` of `machine_id` was answered here after a
+/// read begun at `read_at`, which may list it though the task has its answer.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+fn answered_since(machine_id: &str, request_id: &str, read_at: Instant) -> bool {
+    ANSWERED.lock().unwrap().iter().any(|(m, r, at)| m == machine_id && r == request_id && *at >= read_at)
+}
+
 /// Closes the cards relayed here from tasks on `saved` that no longer ask,
 /// each withdrawn there with `dray secret cancel`. `asks` is that machine's
-/// whole answer to this round's collect, so an ask missing from it is gone.
+/// whole answer to this round's collect, begun at `read_at`, so an ask
+/// missing from it is gone.
 /// One answered from here closes under this lock, which it holds from sending
 /// its answer to the task until the card is dropped.
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub async fn withdraw_relayed(saved: &crate::machines::Saved, asks: &[BotAsk], app: &Sink) {
+pub async fn withdraw_relayed(saved: &crate::machines::Saved, asks: &[BotAsk], read_at: Instant, app: &Sink) {
     let _held = LOCK.lock().await;
+    // One machine's rounds never overlap, so every later read began after these.
+    ANSWERED.lock().unwrap().retain(|(machine, _, at)| *machine != saved.id || *at >= read_at);
     let Ok(mut open) = read_pending().await else { return };
     let stale = |e: &AgentEvent| relay_withdrawn(e, &saved.id, asks);
     if !open.iter().any(stale) {

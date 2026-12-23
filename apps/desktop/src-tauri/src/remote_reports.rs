@@ -678,6 +678,7 @@ mod collect {
         }
         let children: Vec<String> = open.iter().map(|(r, _)| r.child.clone()).collect();
         let asked = WAKES.load(Ordering::SeqCst);
+        let read_at = Instant::now();
         let (answer, identity) = ask(saved, &children, &[], &closed).await?;
         let taken = match answer {
             Ok(taken) => taken,
@@ -719,10 +720,10 @@ mod collect {
         let declined = crate::secrets::flush_held(saved).await;
         for ask in taken.secrets.iter().filter(|a| !declined.contains(&a.request_id)) {
             if let Some((_, to)) = open.iter().find(|(r, _)| r.child == ask.child) {
-                crate::secrets::relay(saved, ask.clone(), to, app).await;
+                crate::secrets::relay(saved, ask.clone(), read_at, to, app).await;
             }
         }
-        crate::secrets::withdraw_relayed(saved, &taken.secrets, app).await;
+        crate::secrets::withdraw_relayed(saved, &taken.secrets, read_at, app).await;
         untrack(&closed).await;
         // Only this machine's own tasks: an answer naming another
         // machine's is not its to close.
@@ -947,6 +948,22 @@ mod collect {
         }
     }
 
+    /// Tells the bot of `task`, on `machine`, something its machine cannot say
+    /// itself. False where the bot is gone or the send failed.
+    pub async fn tell(task: &store::SessionIndexItem, machine: &str, text: String, app: &Sink) -> bool {
+        let Some(parent) = parent_of(&task.session_id).await else { return false };
+        let Ok(items) = store::read_index().await else { return false };
+        let Route::To(to) = route(&items, &parent) else { return false };
+        let report = Report {
+            id: uuid::Uuid::now_v7().to_string(),
+            child: task.session_id.clone(),
+            parent,
+            title: task.title.clone(),
+            text: text.clone(),
+        };
+        deliver(&report, text, &to, machine, app).await
+    }
+
     /// A report's videos and screenshots sit on the task's machine, where the
     /// bot's chat cannot draw them and where a deleted sandbox takes them, so
     /// each is copied here and the report names the copy. One that fails to
@@ -1103,7 +1120,7 @@ mod collect {
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub use collect::{machine_of, parent_of, reparent, retarget, run, track, tracked_machines, tracked_under, unpause};
+pub use collect::{machine_of, parent_of, reparent, retarget, run, tell, track, tracked_machines, tracked_under, unpause};
 
 #[cfg(test)]
 mod tests {

@@ -189,7 +189,7 @@ function Demo() {
       {/* `bg-background` because this page brings no `AppShell`: the real
           window is translucent and its backdrop is what fills it, so without a
           fill here the surfaces composite against the browser's own white. */}
-      <div className="flex h-full bg-background">
+      <div className="flex h-screen bg-background">
         <div className="flex w-80 shrink-0 flex-col gap-2 overflow-y-auto border-r border-border p-6">
           <h1 className="mb-2 text-lg font-medium">Issues page — what is connected</h1>
 

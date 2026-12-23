@@ -1,6 +1,6 @@
 //! The island's own preferences, the Linux stand-in for the Mac's `defaults`
 //! domain: `island.json` under the XDG config dir. Dray writes `key`; the
-//! island writes `placement`, the session last used and a new task's picks.
+//! island writes `placement`, `transcript`, the session last used and a new task's picks.
 //! Each write rewrites one field, keeping the rest as read, so neither side
 //! undoes the other.
 
@@ -40,11 +40,12 @@ impl Key {
 
 /// Unknown or unreadable fields fall back one at a time, so a value written by
 /// a newer Dray costs that field and never the file.
-#[derive(Default)]
 pub struct Prefs {
     pub key: Key,
     pub placement: Placement,
     pub mode: Mode,
+    /// The transcript over the draft, shown unless turned off.
+    pub transcript: bool,
 }
 
 /// The panel's layout, the reader's pick and never switched for them, as on
@@ -79,7 +80,7 @@ pub fn read() -> Prefs {
     fn field<T: serde::de::DeserializeOwned + Default>(raw: &serde_json::Map<String, serde_json::Value>, name: &str) -> T {
         raw.get(name).cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
     }
-    Prefs { key: field(&raw, "key"), placement: field(&raw, "placement"), mode: field(&raw, "mode") }
+    Prefs { key: field(&raw, "key"), placement: field(&raw, "placement"), mode: field(&raw, "mode"), transcript: raw.get("transcript").is_none_or(|v| v != "hidden") }
 }
 
 /// One of the island's own fields, as last written; `None` where absent or
