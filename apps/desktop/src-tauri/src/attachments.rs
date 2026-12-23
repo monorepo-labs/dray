@@ -625,6 +625,21 @@ fn parse_data_url(url: &str) -> Option<(&str, &str)> {
     Some((mime.strip_suffix(";base64")?, payload))
 }
 
+/// `path` as Claude Code's own parser reads it, or `None` where no spelling of
+/// it is read. Measured on 2.1.354: a bare `@` ends at whitespace or the last
+/// ASCII word character, `@"…"` takes anything up to its closing quote, a `#`
+/// starts a line range in both, and `… (agent)"` names an agent.
+fn mention(path: &str) -> Option<String> {
+    if path.contains('#') {
+        return None;
+    }
+    let spaced = path.contains(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if !spaced && path.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+        return Some(format!("@{path}"));
+    }
+    (!path.contains('"') && !path.ends_with(" (agent)")).then(|| format!("@\"{path}\""))
+}
+
 /// Folds the attached paths into the prompt: images encoded and archived, files
 /// appended as mentions.
 ///
@@ -642,7 +657,8 @@ fn parse_data_url(url: &str) -> Option<(&str, &str)> {
 /// which is what makes a 40MB CSV cost a path rather than a context window.
 /// Neither other harness has such a parser, so the same string arrives as
 /// literal punctuation the model has to guess the meaning of. Named in prose
-/// there instead, which any model can read and act on with its own tools.
+/// there instead, which any model can read and act on with its own tools. So is
+/// a path Claude Code's parser cannot take, see [`mention`].
 pub async fn prepare(
     session_id: &str,
     prompt: &str,
@@ -658,6 +674,7 @@ pub async fn prepare(
 
     let mut images = Vec::new();
     let mut mentions = Vec::new();
+    let mut named = Vec::new();
 
     for path in paths {
         let Ok(attachment) = inspect(path).await else {
@@ -665,11 +682,11 @@ pub async fn prepare(
         };
 
         if !attachment.is_image {
-            mentions.push(if harness.caps().expands_at_mentions {
-                format!("@{path}")
-            } else {
-                format!("Attached file: {path}")
-            });
+            match mention(path).filter(|_| harness.caps().expands_at_mentions) {
+                Some(mention) => mentions.push(mention),
+                // sentFiles.ts reads the path back off this wording.
+                None => named.push(format!("Attached file: {path}")),
+            }
             continue;
         }
 
@@ -698,13 +715,14 @@ pub async fn prepare(
     // message with no margin or padding anywhere that explains it.
     // One line each where they are prose and one run where they are mentions:
     // `@a @b` reads as a list, `Attached file: /a Attached file: /b` does not.
-    let joined = if harness.caps().expands_at_mentions {
-        mentions.join(" ")
-    } else {
-        mentions.join("\n")
-    };
+    let mut lines = Vec::new();
+    if !mentions.is_empty() {
+        lines.push(mentions.join(" "));
+    }
+    lines.extend(named);
+    let joined = lines.join("\n");
 
-    let text = match (prompt.trim().is_empty(), mentions.is_empty()) {
+    let text = match (prompt.trim().is_empty(), joined.is_empty()) {
         (_, true) => prompt.to_string(),
         (true, false) => joined,
         (false, false) => format!("{prompt}\n{joined}"),
@@ -851,6 +869,54 @@ mod tests {
                 "{harness:?} expands no mention, so punctuation says nothing"
             );
         }
+
+        let _ = fs::remove_dir_all(&dir).await;
+    }
+
+    /// Each spelling was measured against the CLI, which injected the file for
+    /// every `@` one here and for no `@` spelling of the last four.
+    #[test]
+    fn a_mention_is_spelled_so_claude_code_reads_the_whole_path() {
+        for path in ["/a/plain.txt", "/a/at@home.txt", "/a/paren(1).txt", "/a/q\"x.txt", "/a/файл.txt"] {
+            assert_eq!(mention(path), Some(format!("@{path}")));
+        }
+        for path in [
+            "/a/CleanShot 2026-12-23 at 13.54.58.mp4",
+            "/a/Shot 1.54.58\u{202f}PM.png",
+            "/a/at @home [x] (1).txt",
+            "/a/it's here.txt",
+            "/a/end)",
+            "/a/файл",
+            "/My Project/a.txt",
+        ] {
+            assert_eq!(mention(path), Some(format!("@\"{path}\"")));
+        }
+        for path in ["/a/quote \" in.txt", "/a/hash #3 x.txt", "/a/hash#3.txt", "/a/x (agent)"] {
+            assert_eq!(mention(path), None, "{path}");
+        }
+    }
+
+    /// Mentions share a line and prose takes one each, so each path is bounded.
+    #[tokio::test]
+    async fn a_path_no_mention_carries_is_named_on_its_own_line() {
+        let dir = std::env::temp_dir().join(format!("dray-att-{}", Uuid::now_v7()));
+        fs::create_dir_all(&dir).await.expect("temp dir");
+        let mut paths = Vec::new();
+        for name in ["a b.mp4", "take #2.mp4", "c.txt"] {
+            let file = dir.join(name);
+            fs::write(&file, b"x").await.expect("temp file");
+            paths.push(file.to_string_lossy().into_owned());
+        }
+        let [spaced, hashed, plain] = &paths[..] else { unreachable!() };
+
+        let claude = prepare("s", "look", &paths, Harness::ClaudeCode).await.expect("prepared");
+        assert_eq!(claude.text, format!("look\n@\"{spaced}\" @{plain}\nAttached file: {hashed}"));
+
+        let codex = prepare("s", "", &paths, Harness::Codex).await.expect("prepared");
+        assert_eq!(
+            codex.text,
+            format!("Attached file: {spaced}\nAttached file: {hashed}\nAttached file: {plain}")
+        );
 
         let _ = fs::remove_dir_all(&dir).await;
     }
