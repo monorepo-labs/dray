@@ -52,6 +52,10 @@ impl Lines {
         self.open.lock().unwrap_or_else(|e| e.into_inner()).contains_key(server)
     }
 
+    pub fn count(&self) -> usize {
+        self.open.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     pub fn last_seen(&self, server: &str) -> Option<DateTime<Utc>> {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied()
     }

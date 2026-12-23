@@ -55,7 +55,11 @@ async fn site() -> (String, Arc<Site_>) {
 }
 
 async fn service(site: &str) -> (String, Arc<Service>) {
-    let service = Arc::new(Service::new(ORIGIN.into(), Site::new(site.into(), "secret".into())));
+    serve(Service::new(ORIGIN.into(), Site::new(site.into(), "secret".into()))).await
+}
+
+async fn serve(service: Service) -> (String, Arc<Service>) {
+    let service = Arc::new(service);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap().to_string();
     tokio::spawn(listen(listener, service.clone(), None));
@@ -104,12 +108,15 @@ async fn a_call_crosses_from_the_assistant_to_the_server_and_back() {
             let Message::Text(text) = message else { continue };
             let Ask::Call { id, permit, tool, .. } = serde_json::from_str(&text).unwrap() else { panic!("no find with one server") };
             assert_eq!((permit.as_str(), tool.as_str()), ("p", "list_projects"));
-            let tell = Tell::Answer { id, reply: Reply::Ok(json!({ "projects": [] })) };
+            // Far past what is read at a time.
+            let tell = Tell::Answer { id, reply: Reply::Ok(json!({ "projects": [], "text": "x".repeat(2 << 20) })) };
             line.send(Message::Text(serde_json::to_string(&tell).unwrap().into())).await.unwrap();
         }
     });
     let answer: Value = post(&at, Some("dma_a"), None, tool("list_projects")).await.json().await.unwrap();
-    assert_eq!(answer["result"]["structuredContent"], json!({ "projects": [], "machine": "Mac" }));
+    let content = &answer["result"]["structuredContent"];
+    assert_eq!((&content["projects"], &content["machine"]), (&json!([]), &json!("Mac")));
+    assert_eq!(content["text"].as_str().map(str::len), Some(2 << 20));
     assert!(service.lines.online("s1"));
     server.abort();
 }
@@ -186,4 +193,16 @@ async fn the_address_says_how_to_connect() {
     assert!(get("*/*").await.text().await.unwrap().contains(&format!("{base}/api/mcp/device")));
     assert!(!get("text/html").await.text().await.unwrap().contains("/api/mcp/device"));
     assert_eq!(get("text/event-stream").await.status(), 405);
+}
+
+#[tokio::test]
+async fn a_full_service_turns_new_servers_away_and_keeps_its_own() {
+    let (base, state) = site().await;
+    let mut small = Service::new(ORIGIN.into(), Site::new(base, "secret".into()));
+    small.most = 1;
+    let (at, service) = serve(small).await;
+    let _line = dial_in(&at, &ticket(&state, json!({}))).await.unwrap();
+    assert!(service.lines.wait_for("s1", Duration::from_secs(5)).await);
+    assert_eq!(dial_in(&at, &ticket(&state, json!({ "sub": "s2" }))).await.err(), Some(503));
+    assert!(dial_in(&at, &ticket(&state, json!({}))).await.is_ok());
 }

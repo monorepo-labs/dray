@@ -47,8 +47,14 @@ const BODY: Duration = Duration::from_secs(30);
 /// Bad tokens one address may send in a minute, each a question to the site.
 const BAD_TOKENS: u32 = 30;
 const MINUTE: Duration = Duration::from_secs(60);
-/// Connections open at once.
+/// Connections open at once, servers' lines aside: hyper lets go of those.
 const AT_ONCE: usize = 8192;
+/// Servers' lines held at once: past it a new server is told to try again, so
+/// open files (`LimitNOFILE`, 65,536) are left for calls.
+const LINES: usize = 40_000;
+/// Read at a time from a server's line, and held for as long as it is open:
+/// the default 128 KB was nearly all a line cost.
+const LINE_BUFFER: usize = 4 << 10;
 /// The assistants that run in a browser tab or say which site they act for.
 /// Any other page's `Origin` is refused, against DNS rebinding; most clients
 /// are servers and send none.
@@ -69,6 +75,7 @@ pub struct Service {
     pub found: Found,
     pub health: Health,
     bad: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    most: usize,
 }
 
 impl Service {
@@ -80,6 +87,7 @@ impl Service {
             found: Found::default(),
             health: Health::default(),
             bad: Mutex::default(),
+            most: LINES,
         }
     }
 
@@ -302,10 +310,15 @@ async fn dial(mut req: Request<Incoming>, ticket: Option<String>, service: Arc<S
         service.health.count("bad_ticket");
         return reply(StatusCode::UNAUTHORIZED, "", "");
     };
+    // One dialling again takes its own place back.
+    if service.lines.count() >= service.most && !service.lines.online(&server) {
+        service.health.count("full");
+        return reply(StatusCode::SERVICE_UNAVAILABLE, "", "");
+    }
     let on = hyper::upgrade::on(&mut req);
     tokio::spawn(async move {
         let Ok(io) = on.await else { return };
-        let config = WebSocketConfig::default().max_message_size(Some(wire::MAX_MESSAGE)).max_frame_size(Some(wire::MAX_MESSAGE));
+        let config = WebSocketConfig::default().read_buffer_size(LINE_BUFFER).max_message_size(Some(wire::MAX_MESSAGE)).max_frame_size(Some(wire::MAX_MESSAGE));
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(config)).await;
         let renew = |ticket: String| {
             let service = service.clone();

@@ -14,7 +14,7 @@ mod site;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 
 fn setting(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty())
@@ -42,14 +42,22 @@ fn port(name: &str, default: u16) -> u16 {
     })
 }
 
+/// Callers the kernel lets wait to be let in. The usual 128 is short of what a
+/// restart brings, when every server dials back at once.
+const WAITING: u32 = 4096;
+
 async fn bind(address: impl tokio::net::ToSocketAddrs + std::fmt::Debug) -> TcpListener {
-    match TcpListener::bind(&address).await {
-        Ok(listener) => listener,
-        Err(e) => {
-            eprintln!("can't listen on {address:?}: {e}");
-            std::process::exit(1)
-        }
-    }
+    let listening = async {
+        let at = tokio::net::lookup_host(&address).await?.next().ok_or(std::io::ErrorKind::AddrNotAvailable)?;
+        let socket = if at.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }?;
+        socket.set_reuseaddr(true)?;
+        socket.bind(at)?;
+        socket.listen(WAITING)
+    };
+    listening.await.unwrap_or_else(|e: std::io::Error| {
+        eprintln!("can't listen on {address:?}: {e}");
+        std::process::exit(1)
+    })
 }
 
 /// Ports 443 and 80 under a certificate of this service's own, for `name`.

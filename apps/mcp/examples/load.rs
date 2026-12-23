@@ -26,11 +26,11 @@ use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Bytes, Request, Response};
 use serde_json::{json, Value};
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message};
 
 const LIMIT: Duration = Duration::from_secs(110);
 /// Lines being opened at once.
-const DIALLING: usize = 64;
+const DIALLING: usize = 100;
 
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -78,7 +78,9 @@ async fn line(origin: String, n: usize, signer: Arc<Signer>, wrong: Arc<Wrong>, 
     let claims = json!({ "use": "mcp-link", "sub": format!("s{n}"), "aud": origin, "exp": chrono::Utc::now().timestamp() + 600 });
     let mut request = format!("{}{}", origin.replacen("http", "ws", 1), wire::PATH).into_client_request().unwrap();
     request.headers_mut().insert("authorization", format!("Bearer {}", signer.sign(&claims)).parse().unwrap());
-    let dial = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(request)).await;
+    let small = WebSocketConfig::default().read_buffer_size(4096);
+    let dial = tokio_tungstenite::connect_async_with_config(request, Some(small), false);
+    let dial = tokio::time::timeout(Duration::from_secs(15), dial).await;
     drop(opened);
     let mut ws = match dial {
         Ok(Ok((ws, _))) => ws,
