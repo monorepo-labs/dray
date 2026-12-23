@@ -152,6 +152,9 @@ A GitHub issue is named `owner/repo#12`, GitHub's own cross-repo spelling, and
 it is refused rather than guessed at. That shape is also what tells the trackers
 apart, since nothing here asks one which issue this is.
 
+An issue in a tracker plugin (Jira, Trello, whatever is added) is named by the
+tracker's id and its key: `jira:WEB-12`.
+
 A GitLab issue or work item is named by GitLab's own reference with its full
 path, nested groups and all: `group/subgroup/project#12`. A project sitting
 straight under a group or user has only two segments, which reads as GitHub, so
@@ -177,6 +180,9 @@ the comments, the links and the current status live. For GitHub the `gh` CLI is
 the same answer: `gh issue view owner/repo#12`, and `glab issue view` for GitLab. The line in the prompt is an
 address, not a briefing.
 
+An issue in a tracker plugin (`jira:WEB-12`) is read with `dray issue view
+jira:WEB-12` — see *Reading and changing issues*.
+
 If that MCP server is not connected, say so rather than guessing: you have the
 title and the identifier and nothing behind them. `claude mcp list` says which
 servers are reachable.
@@ -189,6 +195,32 @@ and nothing fails. Report it rather than working around it.
 You can also write `#DRA-53` straight into a prompt — `dray session new`, `dray session send`, or
 the user's own composer. Dray resolves the tag and links it exactly as `--issue`
 does.
+
+### Reading and changing issues
+
+```bash
+dray issue trackers                         # connected trackers, and what one needs to connect
+dray issue ls "login" --tracker jira --scope all --project Website
+dray issue view jira:WEB-12                 # description, comments, the statuses it can move to
+dray issue new "Login loops on Safari" --tracker jira --project Website --body "…"
+dray issue comment jira:WEB-12 "Fixed in 1.4"
+dray issue status jira:WEB-12 "In review"   # also --priority high
+dray issue close jira:WEB-12
+```
+
+These use the sign-in the user gave Dray, on any connected tracker. For a
+**tracker plugin** they are the way to read and change its issues. For GitHub,
+GitLab and Linear keep to `gh`, `glab` and the MCP server where you have them,
+which do more. `--project` is `owner/repo` on GitHub, `group/subgroup/project`
+on GitLab, and a team or project on Linear. A GitLab issue's status is not
+changed from here. Change or comment on an issue only where the user asked for
+it, and never send a `new` or `comment` twice: look first whether it landed.
+
+A tracker Dray has no plugin for can be given one: `dray plugin check <folder>`
+checks a plugin against the rules, and the guide to writing one is
+https://www.drayhq.com/docs/plugins/issue-trackers. Its sign-in goes in with
+`dray issue connect <tracker> --set name=value --file name="$file"`, a secret
+always by file, from `dray secret request`.
 
 ### Each session gets its own worktree
 
@@ -418,19 +450,20 @@ title, its live status, a Merge button (Fix conflicts when the branch
 conflicts) and the PR number, which opens the PR. It is refused when the task's branch has no open pull request, and while
 the task is still mid-turn.
 
-## Showing the user GitHub or GitLab issues
+## Showing the user issues
 
 ```bash
 dray session issue-card owner/repo 12              # one issue
 dray session issue-card owner/repo 12 15 18
 dray session issue-card group/subgroup/project 7   # GitLab, read through glab
 dray session issue-card gitlab.example.com/group/project 7
+dray session issue-card jira WEB-12 WEB-15         # a tracker plugin's, by its id and keys
 ```
 
 A GitLab project is named as in `dray issue link`: its full path, with its host
 in front where the path has only two segments.
 
-Whenever you show the user GitHub or GitLab issues, one or several, post them as a card
+Whenever you show the user issues from GitHub, GitLab or a tracker plugin, one or several, post them as a card
 instead of writing them out. It lands in your own chat: each issue's number,
 purple once closed, its title and its labels, in the order given, 20 at
 most. The user opens an issue in Dray from the card, or presses Work on it,
@@ -1039,11 +1072,10 @@ the cure is safe.
 
 ## Limits
 
-- **`dray` does not write to the tracker.** Tagging records the link on the
+- **Tagging does not write to the tracker.** Tagging records the link on the
   session and nothing else: no status change, no comment, no attachment. If the
   user wants the issue moved or commented on, do it through the tracker's own
-  MCP server. (The app's own issue panel has status and priority menus, but they
-  are the user's to click — nothing here reaches them.)
+  MCP server or CLI, or the `dray issue` verbs.
 - **The browser is the session's own.** `dray browser` reaches the tabs of the
   session running it and nothing else; downloads, file pickers and native
   dialogs are out of reach.

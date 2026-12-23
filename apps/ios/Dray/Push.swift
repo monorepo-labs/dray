@@ -79,7 +79,7 @@ final class Push: NSObject, UNUserNotificationCenterDelegate {
                 UNNotificationCategory(identifier: "dray.ready", actions: [], intentIdentifiers: []),
             ]))
         }
-        store.onConnected = { [weak self] server in self?.connected(server) }
+        store.onConnected.append { [weak self] server in self?.connected(server) }
         store.onRemoving = { [weak self] server in self?.leave(server) }
         // Every launch, as Apple asks: a restored or migrated phone gets a new token.
         if Self.enabled && handle != nil { Task { await ask() } }

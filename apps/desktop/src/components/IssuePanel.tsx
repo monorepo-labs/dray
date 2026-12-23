@@ -10,34 +10,17 @@ import IssueLabelChip from "@/components/IssueLabelChip";
 import IssueStateIcon, { IssuePriorityIcon } from "@/components/IssueStateIcon";
 import { Markdown } from "@/components/chat/Markdown";
 import { RefreshButton } from "@/components/RightPanel";
+import CommentBox from "@/components/trackers/CommentBox";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { relativeTime } from "@/lib/format";
-import { shortIdentifier } from "@/lib/issue";
+import { shortIdentifier, trackerOf } from "@/lib/issue";
+import { issueErrorText } from "@/hooks/useIssues";
+import { canComment, hasPriority } from "@/lib/trackerPlugins";
 import { cn } from "@/lib/utils";
 import type { Components } from "streamdown";
 
 import type { IssueDetail, IssueRef, IssueUnavailable } from "@/types/events";
-
-/// What to say when the issue could not be read, in terms of what the reader
-/// would do about it. `not_connected` keeps its own sentence because it is not
-/// a failure — it is the app's resting state before anyone has connected a
-/// tracker. Both cures name the Issues page, which is the one place a key can
-/// be pasted; a sentence pointing at Settings would send the reader to a row
-/// that only ever disconnects.
-const UNAVAILABLE: Record<IssueUnavailable["kind"], string> = {
-  // Names neither tracker, because this row can be either: a session carries
-  // both kinds of link, and the page is where both are connected.
-  not_connected: "Connect a tracker on the Issues page to see this issue.",
-  unauthorized:
-    "Linear rejected the saved key. Disconnect it in Settings, then paste a new one on the Issues page.",
-  offline: "Could not reach Linear.",
-  other: "",
-};
-
-function errorText(error: IssueUnavailable): string {
-  return UNAVAILABLE[error.kind] || (error.kind === "other" ? error.detail : "");
-}
 
 /// What a status or priority write names, taken from **both** halves the row
 /// holds — and taking either from one alone is a bug.
@@ -141,7 +124,9 @@ export default function IssuePanel({
     <div className="min-h-0 flex-1 overflow-y-auto pt-0.5">
       {/* Under the rows it failed to update rather than over them: a refresh
           that failed against issues already on screen must not hide them. */}
-      {unavailable && <p className="px-3 py-2 text-ui text-destructive">{errorText(unavailable)}</p>}
+      {unavailable && <p className="px-3 py-2 text-ui text-destructive">{unavailable.kind === "not_connected"
+            ? "Connect a tracker on the Issues page to see this issue."
+            : issueErrorText(unavailable, trackerOf((issues.find((i) => !details[i.identifier]) ?? issues[0]).identifier))}</p>}
 
       {issues.map((issue, i) => (
         <IssueRow
@@ -253,7 +238,7 @@ function IssueRow({
             either — a glyph reading "none" on every row of a GitHub-linked
             session would say the work is unprioritized, where the truth is that
             the tracker never asks. */}
-        {issue.tracker === "linear" &&
+        {hasPriority(trackerOf(issue.identifier)) &&
           (detail ? (
             <PriorityMenu issue={target(issue, detail)} priority={detail.priority} />
           ) : (
@@ -345,7 +330,7 @@ function IssueRow({
         </div>
       </div>
 
-      {open && <IssueBody detail={detail} loading={loading} />}
+      {open && <IssueBody issue={issue} detail={detail} loading={loading} />}
     </div>
   );
 }
@@ -358,7 +343,7 @@ function IssueRow({
 /// reader's own text, restating what they can see in the diff beside it; an
 /// issue's description is somebody else's, and it is the whole reason the tab
 /// exists.
-function IssueBody({ detail, loading }: { detail: IssueDetail | null; loading: boolean }) {
+function IssueBody({ issue, detail, loading }: { issue: IssueRef; detail: IssueDetail | null; loading: boolean }) {
   if (!detail) {
     return (
       <p className="px-3 pb-3 text-ui text-muted-foreground">
@@ -366,6 +351,9 @@ function IssueBody({ detail, loading }: { detail: IssueDetail | null; loading: b
       </p>
     );
   }
+
+  const tracker = trackerOf(issue.identifier);
+  const commenting = canComment(tracker);
 
   return (
     <div className="flex flex-col gap-3 px-3 pb-3">
@@ -420,8 +408,8 @@ function IssueBody({ detail, loading }: { detail: IssueDetail | null; loading: b
         <p className="text-ui text-muted-foreground">No description.</p>
       )}
 
-      {detail.comments.length > 0 && (
-        <div className="flex flex-col gap-2 border-t border-border pt-3">
+      {(detail.comments.length > 0 || commenting) && (
+        <div className="flex flex-col gap-3 border-t border-border pt-3">
           {detail.comments.map((comment, i) => (
             <div key={i} className="flex flex-col gap-1">
               <div className="flex items-center gap-1.5 text-ui text-muted-foreground">
@@ -434,6 +422,7 @@ function IssueBody({ detail, loading }: { detail: IssueDetail | null; loading: b
               </div>
             </div>
           ))}
+          {commenting && <CommentBox key={detail.id} issue={target(issue, detail)} tracker={tracker} />}
         </div>
       )}
     </div>

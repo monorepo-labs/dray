@@ -8,7 +8,7 @@ import MediaRow from "@/components/chat/MediaRow";
 import SubagentRow from "@/components/chat/SubagentRow";
 import ToolGroupRow from "@/components/chat/ToolGroupRow";
 import UserMessage from "@/components/chat/UserMessage";
-import { cutChunks, newCut, type Chunk } from "@/lib/liveChunks";
+import { cutChunks, heldRow, newCut, type Chunk } from "@/lib/liveChunks";
 import { drawsSameItem, drawsSameTurn, GROUP_MIN, isQueuedPrompt, isToolGroup, rendersRow, segmentMedia, segmentWork, type RowMaps, type SubagentRun, type Turn, type TurnSegment, type WorkItem } from "@/lib/transcript";
 import type { FileEdit, ToolResult } from "@/types/events";
 import { cn } from "@/lib/utils";
@@ -278,6 +278,9 @@ const LIVE_ROWS = 5;
 /// still on its way out.
 const PARK_AFTER_MS = 2000;
 
+/// How long a slide runs: `duration-300` below.
+const SLIDE_MS = 300;
+
 /// How many parked chunks are kept ready behind the fold, so it opens at once,
 /// and how often one more is mounted, or opening a chat would wait on them. Not
 /// all of them: WebKit walks the whole document after every change to it, the
@@ -308,6 +311,9 @@ function rowOf(inner: Element, back: number): Element {
 
 type LiveView = {
   offset: number;
+  /// Whether the window moves to this over time, which it does for a row
+  /// arriving and nothing else.
+  eases?: boolean;
   /// Unset until the first measure, before anything has painted.
   height?: number;
   /// The rows above `next` are parked: out of layout, or the browser lays out
@@ -323,6 +329,9 @@ type LiveView = {
 /// slides rather than snapping, so a row leaving it scrolls up under the
 /// summary line and fades out. Rows vary in height, so the window is measured:
 /// its top is the oldest row still shown, its height everything below that.
+/// Only a row arriving moves it: one above the window changing height, as a
+/// screenshot does once its size is known, is taken up in `top`, or the rows on
+/// screen would drop back by that much and roll down again.
 ///
 /// Rows long past the window are parked, and so are those already past it when
 /// they arrive: the turn opened mid-run, or older rows read in above. Only the
@@ -405,18 +414,28 @@ function LiveWork({
     return () => clearTimeout(timer);
   }, [cold]);
 
-  const drawn = useRef({ windowed, regrouped, parked, keys, veiled, top: 0 });
+  const drawn = useRef({ windowed, parked, keys, veiled, top: 0 });
   // How many rows were out of the window, and since when.
   const left = useRef<{ at: number; count: number }[]>([]);
-  // Where the newest rows last sat, which a regrouping has to keep them at.
+  // Where the newest rows last sat, and the window's top among them: rows on
+  // screen stay there through a regrouping or a change of height above them.
   const sat = useRef(new Map<string, number>());
+  const satTop = useRef(0);
+  // The newest row as last measured, and when it arrived: never, for one there
+  // as the chat was opened or shown.
+  const arrival = useRef<{ key?: string; at: number }>({ at: -Infinity });
   // The first row past the gap, and where it sat as of the last fill.
   const seam = useRef<{ key: string; at: number; veiled: ReadonlySet<number> } | null>(null);
 
   const measure = useCallback(() => {
     const inner = innerRef.current;
-    if (!inner) return;
-    const { windowed, regrouped, parked, keys, veiled } = drawn.current;
+    // In a pane that is hidden nothing has a height or a scroll to read. What
+    // lands meanwhile is there when the pane is shown, not arriving then.
+    if (!inner?.getClientRects().length) {
+      arrival.current = { at: -Infinity };
+      return;
+    }
+    const { windowed, parked, keys, veiled } = drawn.current;
     const count = Math.max(0, keys.length - LIVE_ROWS);
     const rowAt = (i: number) => rowOf(inner, keys.length - i);
     // Off its rect and not `offsetTop`, which rounds: half a pixel lost here
@@ -425,14 +444,19 @@ function LiveWork({
     const inFlow = (i: number) => rowAt(i).getBoundingClientRect().top - box.top;
 
     let above = windowed ? drawn.current.top : 0;
-    if (regrouped && box.height > 0) {
-      const i = keys.findIndex((key, i) => i >= parked && sat.current.has(key));
-      if (i >= 0) above = sat.current.get(keys[i])! - inFlow(i);
+    const at = windowed ? heldRow(keys, parked, sat.current, satTop.current) : -1;
+    if (at >= 0) {
+      const held = sat.current.get(keys[at])! - inFlow(at);
+      // Rounding alone would never settle.
+      if (Math.abs(held - above) > 0.01) above = held;
     }
     const offset = keys.length ? Math.round(above + inFlow(count)) : 0;
     const height = Math.round(above + box.height) - offset;
 
     const now = performance.now();
+    const last = keys[keys.length - 1];
+    if (arrival.current.key !== last) arrival.current = { key: last, at: arrival.current.key ? now : -Infinity };
+    const eases = now - arrival.current.at < SLIDE_MS;
     // Nothing slides out of a window only now going up, so none of it waits.
     if (!windowed) left.current = [{ at: -Infinity, count }];
     else if (left.current[left.current.length - 1]?.count !== count) left.current.push({ at: now, count });
@@ -440,28 +464,28 @@ function LiveWork({
 
     let to = parked;
     sat.current.clear();
-    // In a pane that is hidden nothing has a height or a scroll to read.
-    if (windowed && box.height > 0) {
+    if (windowed) {
       const gone = left.current[0].at <= now - PARK_AFTER_MS ? Math.min(left.current[0].count, count) : 0;
       while (to < gone && !holdsScroll(rowAt(to))) to++;
       for (let i = Math.max(parked, count - LIVE_ROWS); i < keys.length; i++) sat.current.set(keys[i], above + inFlow(i));
+      satTop.current = offset;
     }
     const top = to > parked || (!windowed && to > 0) ? above + inFlow(to) : above;
-    const last = seam.current;
+    const edge = seam.current;
     seam.current = !windowed && parked > 0 ? { key: keys[parked], at: inFlow(parked), veiled } : null;
     // Rows filled in above a reader who is past the gap must not move the view.
     // After every read above, since it moves what they are read off.
-    if (!windowed && last && last.veiled !== veiled) {
-      const i = keys.indexOf(last.key);
+    if (!windowed && edge && edge.veiled !== veiled) {
+      const i = keys.indexOf(edge.key);
       const scroller = inner.closest(".overflow-y-auto");
-      const grown = i >= parked ? inFlow(i) - last.at : 0;
-      if (scroller && box.top + last.at < scroller.getBoundingClientRect().top) scroller.scrollTop += grown;
+      const grown = i >= parked ? inFlow(i) - edge.at : 0;
+      if (scroller && box.top + edge.at < scroller.getBoundingClientRect().top) scroller.scrollTop += grown;
     }
 
     setView((v) =>
       v.offset === offset && v.height === height && v.parked.next === keys[to] && v.parked.top === top
         ? v
-        : { offset, height, parked: { next: keys[to], top } },
+        : { offset, height, eases, parked: { next: keys[to], top } },
     );
   }, []);
 
@@ -477,7 +501,7 @@ function LiveWork({
   };
 
   useLayoutEffect(() => {
-    drawn.current = { windowed, regrouped, parked, keys, veiled, top: view.parked.top };
+    drawn.current = { windowed, parked, keys, veiled, top: view.parked.top };
     for (const c of chunks) {
       if (isDrawn(c)) mounted.add(c.id);
       else mounted.delete(c.id);
@@ -522,7 +546,7 @@ function LiveWork({
           The fade is the design: the oldest row shown is the next to leave. */}
       <div
         className={cn(
-          "transition-[height] duration-300 ease-out",
+          view.eases && "transition-[height] duration-300 ease-out",
           windowed && "overflow-hidden [mask-image:linear-gradient(to_bottom,transparent,black_3rem)]",
         )}
         style={windowed ? { height: view.height } : undefined}
@@ -532,7 +556,7 @@ function LiveWork({
           // The slide runs only while windowed: opening the fold drops the clip
           // at once, and rows still sliding back down would spill over the
           // summary above for the length of it.
-          className={cn("relative flex flex-col gap-3", windowed && slides.current && "transition-transform duration-300 ease-out")}
+          className={cn("relative flex flex-col gap-3", windowed && slides.current && view.eases && "transition-transform duration-300 ease-out")}
           style={windowed ? { top: view.parked.top, transform: `translateY(${-view.offset}px)` } : undefined}
         >
           {chunks.filter(isDrawn).map((c) => (

@@ -465,7 +465,10 @@ pub async fn plugin_add(source: String) -> Result<plugin::SandboxPlugin, String>
 pub async fn plugin_remove(id: String) -> Result<(), String> {
     plugin::ensure_loaded().await;
     let id = id.trim().to_ascii_lowercase();
-    let connected = conns().await.iter().any(|c| c.account.provider.id() == id);
+    let connected = match plugin::find_tracker(&id) {
+        Some(_) => crate::issues::plugin::auth(&id).await.is_some(),
+        None => conns().await.iter().any(|c| c.account.provider.id() == id),
+    };
     plugin::remove(&id, connected).await
 }
 
@@ -698,7 +701,7 @@ impl SignIns {
     }
 
     /// Whether a base can be set up: GitHub to clone with, and an agent to
-    /// run its tasks (Yogesh: "connect gh and at least one agent").
+    /// run its tasks ("connect gh and at least one agent").
     fn ready_for_bases(&self) -> bool {
         let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.omp, &self.opencode, &self.antigravity];
         self.github.is_some() && (agent.iter().any(|a| a.is_some()) || !self.acp.is_empty())
@@ -2353,7 +2356,7 @@ pub struct BoatBase {
     /// What runs on it now, while `status` is building.
     #[serde(default)]
     pub job: Option<BaseJob>,
-    /// When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+    /// When [`watch`] rebuilds it on its own, none for never ("I
     /// might even want to rebuild it every day. At a certain time").
     #[serde(default)]
     pub auto: Option<AutoRebuild>,

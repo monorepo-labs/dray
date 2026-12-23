@@ -1,8 +1,10 @@
 import { invoke } from "@/lib/transport";
 import { useEffect, useRef, useState } from "react";
 
-import { cachedIssues, ISSUE_LIST_LIMIT, rememberIssues } from "@/hooks/useIssues";
+import { cachedIssues, rememberIssues } from "@/hooks/useIssues";
 import { filterIssues, issueGeneration } from "@/lib/issue";
+import { readIssues } from "@/lib/issuePages";
+import { isPluginTracker, pluginScopes } from "@/lib/trackerPlugins";
 
 import type { Issue, IssueQuery, IssueTracker } from "@/types/events";
 
@@ -10,7 +12,7 @@ import type { Issue, IssueQuery, IssueTracker } from "@/types/events";
 /// the depth somebody might scroll before typing another character rather than
 /// an attempt to show everything that matched.
 ///
-/// A display depth alone — the *read* asks for `ISSUE_LIST_LIMIT`, since the
+/// A display depth alone — the *read* asks for a whole page, since the
 /// list cache is keyed on the query and not on how far it was read, so a
 /// shallower read here would file a truncated answer under the key the issues
 /// page paints from.
@@ -42,7 +44,7 @@ const DEBOUNCE_MS = 200;
 const queryFor = (text: string, tracker: IssueTracker, repo: string | null): IssueQuery => ({
   tracker,
   text: text || null,
-  scope: tracker === "github" ? "all" : "assigned",
+  scope: tracker === "github" ? "all" : isPluginTracker(tracker) ? pluginScopes(tracker)[0].value : "assigned",
   teamId: tracker === "github" ? repo : null,
   projectId: null,
   label: null,
@@ -56,11 +58,13 @@ const queryFor = (text: string, tracker: IssueTracker, repo: string | null): Iss
 /// reader unable to tell a repository this app cannot find from one that simply
 /// has no open issues — the first is fixed by switching tracker, the second by
 /// nothing at all.
-function emptyNote(github: boolean, repo: string | null | undefined, query: string): string {
+function emptyNote(github: boolean, mine: boolean, repo: string | null | undefined, query: string): string {
   if (github && repo === null) return "No GitHub repository here.";
   if (query.trim()) return "No issue matches that.";
 
-  return github ? "No open issues in this repository." : "Nothing assigned to you.";
+  if (github) return "No open issues in this repository.";
+
+  return mine ? "Nothing assigned to you." : "No open issues.";
 }
 
 /// `owner/repo` per directory, for the life of the process.
@@ -220,14 +224,14 @@ export function useIssueSearch(
     const asked = queryFor(query, tracker, repo ?? null);
 
     const run = () => {
-      invoke<Issue[]>("list_issues", { query: asked, limit: ISSUE_LIST_LIMIT })
-        .then((matches) => {
+      readIssues(asked)
+        .then((page) => {
           // Filed whether or not this read still has a picker to draw into: the
           // answer is as true for the next `#` as for this one, and the reader
           // typing past it is the ordinary way a read gets cancelled.
-          rememberIssues(asked, matches, reading);
+          rememberIssues(asked, page, reading);
           if (cancelled) return;
-          setIssues(matches.slice(0, LIMIT));
+          setIssues(page.issues.slice(0, LIMIT));
           showing.current = true;
         })
         // The list is left as it was rather than cleared: a failed refresh must
@@ -267,6 +271,6 @@ export function useIssueSearch(
     emptyNote:
       query === null || loading || issues.length > 0
         ? undefined
-        : emptyNote(github, repo, query),
+        : emptyNote(github, queryFor("", tracker, null).scope === "assigned", repo, query),
   };
 }

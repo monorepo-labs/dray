@@ -23,6 +23,8 @@ use crate::analytics::ConnectFailure;
 pub const PROTOCOL: u32 = 1;
 pub const MANIFEST: &str = "plugin.json";
 const DIR: &str = "plugins";
+/// The kind an issue tracker's manifest names.
+pub const ISSUES: &str = "issues";
 
 /// Every optional command a plugin may declare. A name outside this list
 /// is ignored, so a plugin written for a newer Dray still loads here.
@@ -31,6 +33,8 @@ pub const OPTIONAL: [&str; 8] = ["sizes", "write_file", "port", "fork", "snapsho
 /// Ids a plugin can't take: the built-in providers, and the words a
 /// machine pick or a `byo` mark already means.
 const RESERVED: [&str; 7] = ["cloud", "here", "local", "plugin", "sandbox", "this", "none"];
+/// The trackers Dray builds in, which a tracker plugin can't be named for.
+const TRACKERS: [&str; 3] = ["linear", "github", "gitlab"];
 
 /// How long a call that changes a box may take before Dray gives up on it.
 const CHANGE: Duration = Duration::from_secs(10 * 60);
@@ -41,15 +45,18 @@ const READ: Duration = Duration::from_secs(60);
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub protocol: u32,
-    /// `sandbox` today; issue trackers will be another kind on the same envelope.
+    /// `sandbox`, or `issues` for a tracker ([`crate::issues::plugin`]).
     #[serde(default = "sandbox_kind")]
     pub kind: String,
     pub id: String,
     pub name: String,
     /// The command line, run in the plugin's folder: `["node", "plugin.mjs"]`.
     pub run: Vec<String>,
-    /// The provider's stock image Dray installs itself on.
+    /// The provider's stock image Dray installs itself on. A sandbox's alone,
+    /// as the sizes are.
+    #[serde(default)]
     pub image: String,
+    #[serde(default)]
     pub sizes: Vec<ManifestSize>,
     #[serde(default)]
     pub default_size: Option<String>,
@@ -61,6 +68,37 @@ pub struct Manifest {
     pub commands: Vec<String>,
     #[serde(default)]
     pub version: Option<String>,
+    /// Who made it, for one added from a folder: a listing and a git address
+    /// name somebody themselves.
+    #[serde(default)]
+    pub author: Option<String>,
+    /// What a tracker asks for to sign in, in the order the form asks.
+    #[serde(default)]
+    pub fields: Vec<Field>,
+    /// Whose issues a tracker can list: `assigned`, `created`, `all`.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// A tracker's mark, an `.svg` or `.png` in the folder.
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+/// One thing the reader fills in to connect a tracker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts", rename = "TrackerField")]
+#[serde(rename_all = "camelCase")]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    /// Drawn masked and never shown again.
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub optional: bool,
+    /// The page where the reader finds it. `{id}` stands for another field's
+    /// answer, so a page on the reader's own site can be named.
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 fn sandbox_kind() -> String {
@@ -73,6 +111,15 @@ pub struct ManifestSize {
     pub id: String,
     pub vcpu: u32,
     pub memory_gb: u32,
+}
+
+/// Who made a plugin, and the page its code is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts", rename = "PluginMaker")]
+pub struct Maker {
+    pub author: String,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// One installed plugin. Leaked once loaded, since [`Provider`] is `Copy`
@@ -88,11 +135,16 @@ pub struct Plugin {
     /// The marketplace commit it was installed from; none for a folder or
     /// a git URL.
     pub listed: Option<String>,
+    pub maker: Option<Maker>,
 }
 
 impl Plugin {
     pub fn has(&self, command: &str) -> bool {
         self.manifest.commands.iter().any(|c| c == command)
+    }
+
+    pub fn tracker(&self) -> bool {
+        self.manifest.kind == ISSUES
     }
 }
 
@@ -103,6 +155,7 @@ impl Plugin {
 pub struct SandboxPlugin {
     pub id: String,
     pub name: String,
+    pub kind: String,
     pub key_url: Option<String>,
     pub version: Option<String>,
     pub commands: Vec<String>,
@@ -116,6 +169,7 @@ impl From<&Plugin> for SandboxPlugin {
         SandboxPlugin {
             id: a.id.into(),
             name: a.label.into(),
+            kind: a.manifest.kind.clone(),
             key_url: a.manifest.key_url.clone(),
             version: a.manifest.version.clone(),
             commands: a.manifest.commands.clone(),
@@ -130,8 +184,17 @@ static LOADED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 #[cfg(test)]
 static PINNED: RwLock<Vec<&'static Plugin>> = RwLock::new(Vec::new());
 
-/// The plugin installed under `id`, once [`ensure_loaded`] has run.
+/// The sandbox plugin installed under `id`, once [`ensure_loaded`] has run.
 pub fn find(id: &str) -> Option<&'static Plugin> {
+    find_any(id).filter(|a| !a.tracker())
+}
+
+/// The issue tracker installed under `id`.
+pub fn find_tracker(id: &str) -> Option<&'static Plugin> {
+    find_any(id).filter(|a| a.tracker())
+}
+
+fn find_any(id: &str) -> Option<&'static Plugin> {
     #[cfg(test)]
     if let Some(a) = PINNED.read().unwrap_or_else(|e| e.into_inner()).iter().find(|a| a.id == id) {
         return Some(a);
@@ -143,13 +206,23 @@ pub fn find(id: &str) -> Option<&'static Plugin> {
 #[cfg(test)]
 pub fn pin(manifest: Manifest, dir: PathBuf) -> Provider {
     check(&manifest).unwrap();
-    let a = leak(manifest, dir, None);
+    let a = leak(manifest, dir, Origin::default());
     PINNED.write().unwrap_or_else(|e| e.into_inner()).push(a);
     Provider::Plugin(a.id)
 }
 
-/// Every installed plugin, by id.
+/// Every installed sandbox plugin, by id.
 pub fn installed() -> Vec<&'static Plugin> {
+    every().into_iter().filter(|a| !a.tracker()).collect()
+}
+
+/// Every installed issue tracker, by id.
+pub fn trackers() -> Vec<&'static Plugin> {
+    every().into_iter().filter(|a| a.tracker()).collect()
+}
+
+/// Every installed plugin of any kind, by id.
+pub fn every() -> Vec<&'static Plugin> {
     REGISTRY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
@@ -199,8 +272,8 @@ pub async fn reload() {
             }
             match read(&entry.path()).await {
                 Ok(manifest) => {
-                    let listed = listed_commit(&entry.path()).await;
-                    found.push(leak(manifest, entry.path(), listed))
+                    let origin = origin(&entry.path()).await;
+                    found.push(leak(manifest, entry.path(), origin))
                 }
                 Err(e) => eprintln!("[plugin] skipping {}: {e}", entry.path().display()),
             }
@@ -210,9 +283,18 @@ pub async fn reload() {
     *REGISTRY.write().unwrap_or_else(|e| e.into_inner()) = found;
 }
 
-fn leak(manifest: Manifest, dir: PathBuf, listed: Option<String>) -> &'static Plugin {
+/// The plugin in `dir` without installing it, for a check.
+pub async fn load(dir: &Path) -> Result<&'static Plugin, String> {
+    let manifest = read(dir).await?;
+    let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+    Ok(leak(manifest, dir, Origin::default()))
+}
+
+fn leak(manifest: Manifest, dir: PathBuf, origin: Origin) -> &'static Plugin {
+    let said = manifest.author.as_deref().map(str::trim).filter(|a| !a.is_empty() && a.len() <= 40);
+    let maker = origin.maker.or_else(|| said.map(|a| Maker { author: a.into(), source: None }));
     let sizes: Vec<Size> = manifest.sizes.iter().map(|s| (intern(&s.id), s.vcpu, s.memory_gb)).collect();
-    let default_size = manifest.default_size.as_deref().map(intern).unwrap_or(sizes[0].0);
+    let default_size = manifest.default_size.as_deref().map(intern).unwrap_or(sizes.first().map_or("", |s| s.0));
     Box::leak(Box::new(Plugin {
         id: intern(&manifest.id),
         label: intern(&manifest.name),
@@ -220,17 +302,45 @@ fn leak(manifest: Manifest, dir: PathBuf, listed: Option<String>) -> &'static Pl
         default_size,
         manifest,
         dir,
-        listed,
+        listed: origin.commit,
+        maker,
     }))
 }
 
-/// Written beside the manifest by a marketplace install, saying which
-/// listing and commit it came from.
+/// Written beside the manifest on install, saying where it came from: a
+/// listing and its commit, or a git address's owner. A folder's has none.
 const LISTED: &str = ".listing.json";
 
-async fn listed_commit(dir: &Path) -> Option<String> {
-    let text = tokio::fs::read_to_string(dir.join(LISTED)).await.ok()?;
-    serde_json::from_str::<Value>(&text).ok()?["commit"].as_str().map(str::to_string)
+#[derive(Debug, Default, Deserialize)]
+struct Origin {
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    maker: Option<Maker>,
+}
+
+async fn origin(dir: &Path) -> Origin {
+    let text = tokio::fs::read_to_string(dir.join(LISTED)).await.unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Who a git address belongs to and the page it opens, read off the address
+/// alone. A sign-in written into it is left out.
+fn git_maker(source: &str) -> Option<Maker> {
+    let (scheme, rest) = source.trim().split_once("://").unwrap_or(("", source.trim()));
+    if !["https", "ssh", ""].contains(&scheme) {
+        return None;
+    }
+    let (host, path) = match scheme {
+        "" => rest.split_once(':')?,
+        _ => rest.split_once('/')?,
+    };
+    let host = host.rsplit('@').next()?;
+    let host = if scheme == "ssh" { host.split(':').next()? } else { host };
+    let path = path.split(['?', '#']).next()?.trim_matches('/').trim_end_matches(".git");
+    let (author, name) = path.rsplit_once('/')?;
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b));
+    (plain(host) && host.contains('.') && plain(author) && plain(name)).then(|| Maker { author: author.into(), source: Some(format!("https://{host}/{path}")) })
 }
 
 /// The manifest in `dir`, checked.
@@ -241,12 +351,12 @@ pub async fn read(dir: &Path) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
-fn check(m: &Manifest) -> Result<(), String> {
+pub fn check(m: &Manifest) -> Result<(), String> {
     if m.protocol != PROTOCOL {
         return Err(format!("it speaks protocol {}, and this Dray speaks {PROTOCOL}", m.protocol));
     }
-    if m.kind != "sandbox" {
-        return Err(format!("it is a {} plugin, and only sandbox plugins are taken", m.kind));
+    if m.kind != "sandbox" && m.kind != ISSUES {
+        return Err(format!("it is a {} plugin, and only sandbox and issues plugins are taken", m.kind));
     }
     if !valid_id(&m.id) {
         return Err(format!(
@@ -259,6 +369,9 @@ fn check(m: &Manifest) -> Result<(), String> {
     }
     if m.run.is_empty() || m.run[0].trim().is_empty() {
         return Err("its run line is empty".into());
+    }
+    if m.kind == ISSUES {
+        return check_tracker(m);
     }
     if m.image.trim().is_empty() {
         return Err("it names no image".into());
@@ -274,6 +387,49 @@ fn check(m: &Manifest) -> Result<(), String> {
     }
     if m.key_url.as_deref().is_some_and(|u| !u.starts_with("https://")) {
         return Err("its keyUrl must be an https address".into());
+    }
+    Ok(())
+}
+
+/// The rules a tracker's manifest has of its own.
+fn check_tracker(m: &Manifest) -> Result<(), String> {
+    if TRACKERS.contains(&m.id.as_str()) {
+        return Err(format!("its id {:?} is a tracker Dray builds in", m.id));
+    }
+    if m.fields.is_empty() {
+        return Err("it names no fields, so there is nothing to sign in with".into());
+    }
+    let id_ok = |s: &str| (1..=32).contains(&s.len()) && s.as_bytes()[0].is_ascii_lowercase() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    for (i, f) in m.fields.iter().enumerate() {
+        if !id_ok(&f.id) {
+            return Err(format!("its field id {:?} must be 1 to 32 letters, digits or _, starting with a lowercase letter", f.id));
+        }
+        if m.fields[..i].iter().any(|seen| seen.id == f.id) {
+            return Err(format!("two of its fields are named {}", f.id));
+        }
+        if f.label.trim().is_empty() || f.label.len() > 60 {
+            return Err(format!("its field {} needs a label of 1 to 60 characters", f.id));
+        }
+        let Some(url) = &f.url else { continue };
+        let mut names = Vec::new();
+        let mut rest = url.as_str();
+        while let Some((_, after)) = rest.split_once('{') {
+            let Some((name, tail)) = after.split_once('}') else { return Err(format!("the url of its field {} has an open {{", f.id)) };
+            names.push(name);
+            rest = tail;
+        }
+        if let Some(name) = names.iter().find(|n| !m.fields.iter().any(|o| o.id == **n && o.id != f.id && !o.secret)) {
+            return Err(format!("the url of its field {} names {{{name}}}, which isn't another field that is shown", f.id));
+        }
+        if !url.starts_with("https://") && !names.first().is_some_and(|n| url.starts_with(&format!("{{{n}}}"))) {
+            return Err(format!("the url of its field {} must be an https address, or start with a field holding one", f.id));
+        }
+    }
+    if let Some(s) = m.scopes.iter().find(|s| !["assigned", "created", "all"].contains(&s.as_str())) {
+        return Err(format!("its scope {s:?} isn't assigned, created or all"));
+    }
+    if m.icon.as_deref().is_some_and(|i| i.starts_with('/') || i.split('/').any(|p| p == "..") || !(i.ends_with(".svg") || i.ends_with(".png"))) {
+        return Err("its icon must be an .svg or .png file in its folder".into());
     }
     Ok(())
 }
@@ -307,12 +463,18 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
             if manifest.id != l.name {
                 return Err(format!("its manifest's id is {}, not {}", manifest.id, l.name));
             }
-            let pin = json!({ "name": l.name, "repo": l.repo, "commit": l.commit });
+            let maker = Maker { author: l.author.clone(), source: Some(l.source()) };
+            let pin = json!({ "name": l.name, "repo": l.repo, "commit": l.commit, "maker": maker });
             tokio::fs::write(staging.join(LISTED), pin.to_string()).await.map_err(|e| e.to_string())?;
+        } else if let Some(maker) = dray_proto::plugin_source_is_git(source).then(|| git_maker(source)).flatten() {
+            tokio::fs::write(staging.join(LISTED), json!({ "maker": maker }).to_string()).await.map_err(|e| e.to_string())?;
         }
         let program = &manifest.run[0];
         if program.contains('/') && !staging.join(program).is_file() {
             return Err(format!("its run line names {program}, which isn't in the folder"));
+        }
+        if let Some(held) = find_any(&manifest.id).filter(|a| a.manifest.kind != manifest.kind) {
+            return Err(format!("{} already names an installed {} plugin. `dray plugin rm {}` first", held.id, held.manifest.kind, held.id));
         }
         let at = root.join(&manifest.id);
         let _ = tokio::fs::remove_dir_all(&at).await;
@@ -323,7 +485,7 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
     let _ = tokio::fs::remove_dir_all(&staging).await;
     let id = installed.map_err(|e| format!("Couldn't add the plugin: {e}."))?;
     reload().await;
-    let added = find(&id).ok_or_else(|| "The plugin was copied but didn't load.".to_string())?;
+    let added = find_any(&id).ok_or_else(|| "The plugin was copied but didn't load.".to_string())?;
     // Its kind alone: `check` takes only known kinds, and the id is the
     // reader's to name, so it never leaves the machine.
     crate::analytics::track("feature_used", json!({ "feature": "plugin_added", "kind": added.manifest.kind }));
@@ -365,13 +527,18 @@ async fn fetch(source: &str, to: &Path) -> Result<(), String> {
     tokio::task::spawn_blocking(move || copy_dir(&from, &to)).await.map_err(|e| e.to_string())?
 }
 
-/// Copies a folder, its executable bits kept and `.git` and `node_modules` left.
+/// Where a tracker keeps what it would otherwise read again on every run.
+/// Dray makes it, and empties it when the account changes.
+pub const CACHE: &str = ".cache";
+
+/// Copies a folder, its executable bits kept and `.git`, `node_modules` and
+/// a tracker's cache left.
 pub(super) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
-        if name == ".git" || name == "node_modules" {
+        if name == ".git" || name == "node_modules" || name == CACHE {
             continue;
         }
         let kind = entry.file_type().map_err(|e| e.to_string())?;
@@ -387,7 +554,10 @@ pub(super) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 /// Takes plugin `id` out. A connected account on it is refused, since its
 /// machines would be left with nothing that can reach them.
 pub async fn remove(id: &str, connected: bool) -> Result<(), String> {
-    let a = find(id).ok_or_else(|| format!("No plugin {id} is installed."))?;
+    let a = find_any(id).ok_or_else(|| format!("No plugin {id} is installed."))?;
+    if connected && a.tracker() {
+        return Err(format!("{} is still connected. `dray issue disconnect {id}` first.", a.label));
+    }
     if connected {
         return Err(format!("{} is still connected. `dray sandbox disconnect {id}` first.", a.label));
     }
@@ -405,19 +575,57 @@ fn plugin(id: &'static str) -> Result<&'static Plugin, Refusal> {
 pub async fn call(id: &'static str, key: &str, command: &str, args: Value, wait: Duration) -> Result<Value, Refusal> {
     let a = plugin(id)?;
     let who = a.label;
+    let request = json!({ "protocol": PROTOCOL, "command": command, "key": key, "args": args });
+    // Boxed: a base build's own future is deep enough to need the room.
+    match Box::pin(run(a, &request, wait, usize::MAX)).await {
+        Ok(out) => answer(who, key, &out.stdout, &out.stderr),
+        Err(Stopped::Start(e)) => Err(Refusal::new(who, &format!("plugin didn't start: {e}"))),
+        Err(Stopped::Failed(e)) => Err(Refusal::new(who, &format!("plugin failed: {e}"))),
+        Err(Stopped::Late | Stopped::TooMuch) => {
+            Err(Refusal { unreached: true, ..Refusal::new(who, &format!("plugin didn't answer {command} in time.")) })
+        }
+    }
+}
+
+/// What a plugin's process printed.
+pub struct Printed {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Why a plugin's process gave no output to read.
+#[derive(Debug)]
+pub enum Stopped {
+    Start(String),
+    Failed(String),
+    Late,
+    /// More on stdout than the caller takes.
+    TooMuch,
+}
+
+/// Runs plugin `a` once with `request` as its stdin line, reading at most
+/// `cap` bytes of stdout. A capped run is a tracker's, and gets a process
+/// group of its own, so giving up on one stops what it started too.
+pub async fn run(a: &Plugin, request: &Value, wait: Duration, cap: usize) -> Result<Printed, Stopped> {
+    use tokio::io::AsyncReadExt;
     let program = &a.manifest.run[0];
     let program = if program.contains('/') { a.dir.join(program) } else { PathBuf::from(program) };
-    let mut child = tokio::process::Command::new(&program)
+    let mut command = tokio::process::Command::new(&program);
+    command
         .args(&a.manifest.run[1..])
         .current_dir(&a.dir)
         .env("PATH", crate::binpath::child_path(crate::binpath::resolved_bin_dirs()))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| Refusal::new(who, &format!("plugin didn't start: {e}")))?;
-    let request = json!({ "protocol": PROTOCOL, "command": command, "key": key, "args": args });
+        .kill_on_drop(true);
+    let grouped = cap != usize::MAX;
+    #[cfg(unix)]
+    if grouped {
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|e| Stopped::Start(e.to_string()))?;
+    let pid = child.id();
     // Written beside the reads and under the same deadline: a plugin that
     // logs before reading a large request, or never reads it, can't hang us.
     let stdin = child.stdin.take();
@@ -427,19 +635,71 @@ pub async fn call(id: &'static str, key: &str, command: &str, args: Value, wait:
             let _ = stdin.write_all(line.as_bytes()).await;
         }
     };
-    let run = async { tokio::join!(write, child.wait_with_output()).1 };
-    let out = match tokio::time::timeout(wait, run).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return Err(Refusal::new(who, &format!("plugin failed: {e}"))),
-        Err(_) => return Err(Refusal { unreached: true, ..Refusal::new(who, &format!("plugin didn't answer {command} in time.")) }),
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(Stopped::Failed("it has no output".into()));
     };
-    answer(who, key, &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+    let read = async move {
+        let mut out = Vec::new();
+        let limit = (cap as u64).saturating_add(1);
+        match (&mut stdout).take(limit).read_to_end(&mut out).await {
+            // Ends the run at once: a program still printing never exits.
+            Ok(_) if out.len() > cap => Err(Stopped::TooMuch),
+            Ok(_) => Ok(out),
+            Err(e) => Err(Stopped::Failed(e.to_string())),
+        }
+    };
+    // Its last words are all that is kept, so a chatty one costs no memory.
+    let log = async move {
+        let (mut kept, mut buf) = (Vec::new(), vec![0u8; 8192]);
+        while let Ok(n @ 1..) = stderr.read(&mut buf).await {
+            kept.extend_from_slice(&buf[..n]);
+            if kept.len() > 64 * 1024 {
+                kept.drain(..kept.len() - 32 * 1024);
+            }
+        }
+        Ok(kept)
+    };
+    let run = async {
+        let exit = async { child.wait().await.map_err(|e| Stopped::Failed(e.to_string())) };
+        tokio::try_join!(async { write.await; Ok(()) }, read, log, exit)
+    };
+    let ended = match tokio::time::timeout(wait, run).await {
+        Err(_) => Err(Stopped::Late),
+        Ok(Err(e)) => Err(e),
+        Ok(Ok((_, out, log, _))) => {
+            Ok(Printed { stdout: String::from_utf8_lossy(&out).into_owned(), stderr: String::from_utf8_lossy(&log).into_owned() })
+        }
+    };
+    if ended.is_err() && grouped {
+        stop_group(pid).await;
+    }
+    ended
+}
+
+async fn stop_group(pid: Option<u32>) {
+    let Some(pid) = pid else { return };
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = tokio::task::spawn_blocking(move || crate::platform::kill_tree(pid)).await;
+}
+
+/// The last JSON object a plugin printed.
+pub fn last_json(stdout: &str) -> Option<Value> {
+    let line = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{'))?;
+    serde_json::from_str(line).ok()
+}
+
+/// A plugin's last words on stderr, short enough to show.
+pub fn last_words(stderr: &str) -> String {
+    stderr.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect()
 }
 
 /// The last JSON line a plugin printed, as a value or a refusal.
 fn answer(who: &'static str, key: &str, stdout: &str, stderr: &str) -> Result<Value, Refusal> {
-    let line = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{'));
-    let parsed = line.and_then(|l| serde_json::from_str::<Value>(l).ok());
+    let parsed = last_json(stdout);
     if let Some(ok) = parsed.as_ref().and_then(|v| v.get("ok")) {
         return Ok(ok.clone());
     }
@@ -450,12 +710,12 @@ fn answer(who: &'static str, key: &str, stdout: &str, stderr: &str) -> Result<Va
         return Err(Refusal { code, unreached, ..Refusal::new(who, &redact(said, key)) });
     }
     // Its own words, short, and never the key even where it echoed it.
-    let tail: String = stderr.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail = last_words(stderr);
     let said = if tail.is_empty() { "plugin answered nothing Dray reads.".to_string() } else { format!("plugin answered nothing Dray reads: {tail}") };
     Err(Refusal::new(who, &redact(&said, key)))
 }
 
-fn redact(text: &str, key: &str) -> String {
+pub fn redact(text: &str, key: &str) -> String {
     if key.len() < 6 {
         return text.to_string();
     }
@@ -662,6 +922,24 @@ pub async fn keep_awake(id: &'static str, key: &str, box_id: &str) -> Result<(),
 pub mod tests {
     use super::*;
 
+    #[test]
+    fn a_git_address_names_its_owner_and_page_and_never_a_sign_in() {
+        for source in [
+            "https://github.com/acme/dray-plugin-jira",
+            "https://github.com/acme/dray-plugin-jira.git",
+            "https://ada:secret@github.com/acme/dray-plugin-jira.git",
+            "git@github.com:acme/dray-plugin-jira.git",
+            "ssh://git@github.com:22/acme/dray-plugin-jira.git",
+        ] {
+            let page = "https://github.com/acme/dray-plugin-jira".to_string();
+            assert_eq!(git_maker(source), Some(Maker { author: "acme".into(), source: Some(page) }), "{source}");
+        }
+        assert_eq!(git_maker("https://gitlab.com/acme/tools/jira").unwrap().author, "acme/tools");
+        for source in ["/srv/plugins/jira.git", "file:///srv/acme/jira.git", "https://github.com/jira", "https://a:b/c@github.com/acme/jira"] {
+            assert_eq!(git_maker(source), None, "{source}");
+        }
+    }
+
     pub fn manifest(id: &str) -> Manifest {
         Manifest {
             protocol: PROTOCOL,
@@ -678,6 +956,10 @@ pub mod tests {
             key_url: None,
             commands: vec![],
             version: None,
+            author: None,
+            fields: vec![],
+            scopes: vec![],
+            icon: None,
         }
     }
 
@@ -697,7 +979,7 @@ pub mod tests {
         m.protocol = 2;
         assert!(check(&m).unwrap_err().contains("protocol 2"));
         let mut m = manifest("fake");
-        m.kind = "issues".into();
+        m.kind = "calendar".into();
         assert!(check(&m).is_err());
         let mut m = manifest("fake");
         m.default_size = Some("huge".into());
@@ -708,6 +990,30 @@ pub mod tests {
         let mut m = manifest("fake");
         m.commands = vec!["snapshot".into(), "teleport".into()];
         assert!(check(&m).is_ok(), "a command from a newer Dray is ignored, not refused");
+    }
+
+    #[test]
+    fn a_trackers_manifest_has_rules_of_its_own() {
+        let ok = || serde_json::from_str::<Manifest>(include_str!("../issues/fake_tracker/plugin.json")).unwrap();
+        assert!(check(&ok()).is_ok(), "no image or size is asked of a tracker");
+        let refused = |edit: &dyn Fn(&mut Manifest), says: &str| {
+            let mut m = ok();
+            edit(&mut m);
+            let e = check(&m).unwrap_err();
+            assert!(e.contains(says), "{e}");
+        };
+        refused(&|m| m.id = "linear".into(), "builds in");
+        refused(&|m| m.fields.clear(), "no fields");
+        refused(&|m| m.fields[1].id = "token".into(), "two of its fields");
+        refused(&|m| m.fields[1].id = "The mode".into(), "must be 1 to 32");
+        refused(&|m| m.fields[0].url = Some("http://x.dev".into()), "https");
+        refused(&|m| m.fields[0].url = Some("https://x.dev/{nope}".into()), "{nope}");
+        refused(&|m| m.fields[1].url = Some("https://x.dev/{token}".into()), "{token}");
+        refused(&|m| m.scopes = vec!["mine".into()], "mine");
+        refused(&|m| m.icon = Some("../x.svg".into()), "icon");
+        let mut m = ok();
+        m.fields[0].url = Some("{mode}/keys?a={mode}".into());
+        assert!(check(&m).is_ok());
     }
 
     /// The fake plugin, installed in a temp folder under `id` with `commands`

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CHUNK_ROWS, cutChunks, newCut, type Cut } from "./liveChunks";
+import { CHUNK_ROWS, cutChunks, heldRow, newCut, type Cut } from "./liveChunks";
 
 const names = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `r${from + i}`);
 
@@ -94,5 +94,37 @@ describe("cutChunks", () => {
 
   it("answers nothing for no rows", () => {
     expect(cutChunks(newCut(), [], 0)).toEqual([]);
+  });
+});
+
+describe("heldRow", () => {
+  const keys = names(0, 8);
+  const sat = new Map(keys.map((key, i) => [key, i * 36]));
+
+  it("is the first row that was on screen, not one above it", () => {
+    expect(heldRow(keys, 0, sat, 3 * 36)).toBe(3);
+  });
+
+  it("is still that row once newer ones have pushed it out", () => {
+    expect(heldRow([...keys, "new1", "new2"], 0, sat, 3 * 36)).toBe(3);
+  });
+
+  it("takes the window's top as rounded", () => {
+    const half = new Map(keys.map((key, i) => [key, i * 36.5]));
+    expect(heldRow(keys, 0, half, Math.round(3 * 36.5))).toBe(3);
+  });
+
+  it("is the next one on screen where the first joined a group", () => {
+    expect(heldRow(["r0", "r1", "group-r2", "r5", "r6"], 0, sat, 3 * 36)).toBe(3);
+  });
+
+  it("falls back to a row above where a group took every one on screen", () => {
+    expect(heldRow(["r0", "r1", "group-r2"], 0, sat, 3 * 36)).toBe(0);
+  });
+
+  it("is never a row out of layout, nor one never measured", () => {
+    expect(heldRow(["r0", "r1", "new"], 1, sat, 3 * 36)).toBe(1);
+    expect(heldRow(["r0", "new"], 1, sat, 3 * 36)).toBe(-1);
+    expect(heldRow([], 0, new Map(), 0)).toBe(-1);
   });
 });

@@ -9,7 +9,7 @@ The [marketplace](/plugins/marketplace) lists plugins people have built for Dray
 
 ## Make a plugin
 
-Today the marketplace takes [sandbox plugins](/plugins/sandboxes): a sandbox provider Dray doesn't build in. That page is the whole guide, written so an AI can follow it. In Settings → Sandboxes, **List yours** beside the Marketplace heading copies a prompt that sends your AI to this page to make a plugin and list it, and [Cubicle's plugin](https://github.com/monorepo-labs/dray-plugin-cubicle) is a working example.
+The marketplace takes two kinds: [sandbox plugins](/plugins/sandboxes), for a sandbox provider Dray doesn't build in, and [issue tracker plugins](/plugins/issue-trackers). Each page is the whole guide to its kind, written so an AI can follow it. **List yours**, beside the Marketplace heading in Settings → Sandboxes, copies a prompt that sends your AI to this page to make a plugin and list it. The plugins for [Cubicle](https://github.com/monorepo-labs/dray-plugin-cubicle), [Jira](https://github.com/monorepo-labs/dray-plugin-jira) and [Trello](https://github.com/monorepo-labs/dray-plugin-trello) are working examples.
 
 Get it working on your own machine first, with `dray plugin add <your plugin folder>`.
 
@@ -27,7 +27,7 @@ Fork [dray-plugins](https://github.com/monorepo-labs/dray-plugins) and add `plug
   "name": "cubicle",
   "kind": "sandbox",
   "description": "Run tasks on Cubicle boxes.",
-  "author": "yogesharc",
+  "author": "your-github-login",
   "repo": "monorepo-labs/dray-plugin-cubicle",
   "commit": "c079a88c6508cbe655cf83fbd69bbaec79856595",
   "icon": "icon.svg"
@@ -51,7 +51,7 @@ Open it against dray-plugins' `main`. The check runs on it, then a maintainer re
 | Field | |
 |---|---|
 | `name` | What people type after `dray plugin add`. It must equal your manifest's `id` and the file's name: 2 to 32 lowercase letters and digits, starting with a letter. First come, first served. |
-| `kind` | Your manifest's `kind`: `sandbox`. |
+| `kind` | Your manifest's `kind`: `sandbox` or `issues`. |
 | `description` | One line, up to 100 characters. Say what it does. |
 | `author` | Your GitHub login. It must be the account opening the pull request. |
 | `repo` | The public repo holding the plugin, as `owner/name`. |

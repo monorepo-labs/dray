@@ -19,9 +19,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 
 use super::{
-    Issue, IssueAsset, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePerson,
+    Issue, IssueAsset, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePage, IssuePerson,
     IssuePriority, IssueQuery, IssueScope, IssueState, IssueStateKind, IssueTracker,
-    IssueUnavailable, TrackerAccount, optional, pr_numbers, text,
+    IssueUnavailable, NewIssue, TrackerAccount, optional, pr_numbers, text,
 };
 
 const API: &str = "https://api.linear.app/graphql";
@@ -53,14 +53,8 @@ async fn query(key: &str, document: &str, variables: Value) -> Result<Value, Iss
         return Err(IssueUnavailable::Unauthorized);
     }
 
-    if let Some(message) = first_error(&body) {
-        // Linear reports a bad key as an ordinary GraphQL error too, so the
-        // sentence is what tells the two apart at 200.
-        let lower = message.to_lowercase();
-        if lower.contains("authentication") || lower.contains("unauthorized") {
-            return Err(IssueUnavailable::Unauthorized);
-        }
-        return Err(IssueUnavailable::Other(message));
+    if let Some(refused) = first_error(&body) {
+        return Err(refused);
     }
 
     if !status.is_success() {
@@ -70,17 +64,20 @@ async fn query(key: &str, document: &str, variables: Value) -> Result<Value, Iss
     Ok(body.get("data").cloned().unwrap_or(Value::Null))
 }
 
-fn first_error(body: &Value) -> Option<String> {
-    let errors = body.get("errors")?.as_array()?;
-    let first = errors.first()?;
+fn first_error(body: &Value) -> Option<IssueUnavailable> {
+    let first = body.get("errors")?.as_array()?.first()?;
+    // A code in words, "usage limit exceeded". What Linear wrote for a person
+    // sits beside it.
+    let message = first.get("message").and_then(Value::as_str).unwrap_or("Linear rejected the query");
 
-    Some(
-        first
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("Linear rejected the query")
-            .to_string(),
-    )
+    // Linear reports a bad key as an ordinary GraphQL error too, so the
+    // message is what tells the two apart at 200.
+    let lower = message.to_lowercase();
+    if lower.contains("authentication") || lower.contains("unauthorized") {
+        return Some(IssueUnavailable::Unauthorized);
+    }
+    let said = first.pointer("/extensions/userPresentableMessage").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+    Some(IssueUnavailable::Other(said.unwrap_or(message).to_string()))
 }
 
 // ── queries ──────────────────────────────────────────────────────────────────
@@ -94,8 +91,8 @@ query{viewer{id name organization{name}}}
 /// Every field a row draws, and none it doesn't — no description and no
 /// comments, which are [`ISSUE`]'s and cost the better part of the payload.
 const ISSUES: &str = r#"
-query($filter:IssueFilter,$first:Int!){
- issues(filter:$filter,first:$first,orderBy:createdAt){nodes{
+query($filter:IssueFilter,$first:Int!,$after:String){
+ issues(filter:$filter,first:$first,after:$after,orderBy:createdAt){pageInfo{hasNextPage endCursor} nodes{
   id identifier title url priority createdAt updatedAt
   state{id name type color}
   assignee{name avatarUrl}
@@ -285,7 +282,7 @@ pub async fn verify(key: &str) -> Result<TrackerAccount, IssueUnavailable> {
 }
 
 /// Issues matching `filters`: the unfinished half most urgent first, the
-/// settled half newest filed first.
+/// settled half newest filed first, one page from `after`.
 ///
 /// Sorted here rather than by the API. Linear orders by `createdAt` or
 /// `updatedAt` and nothing else, and "what should I pick up" is a priority
@@ -294,12 +291,13 @@ pub async fn verify(key: &str) -> Result<TrackerAccount, IssueUnavailable> {
 pub async fn list_issues(
     key: &str,
     filters: &IssueQuery,
+    after: Option<&str>,
     limit: usize,
-) -> Result<Vec<Issue>, IssueUnavailable> {
+) -> Result<IssuePage, IssueUnavailable> {
     let data = query(
         key,
         ISSUES,
-        json!({ "filter": build_filter(filters), "first": limit.clamp(1, 250) }),
+        json!({ "filter": build_filter(filters), "first": limit.clamp(1, 250), "after": after }),
     )
     .await?;
 
@@ -318,7 +316,13 @@ pub async fn list_issues(
         issues.sort_by_key(|issue| issue.priority);
     }
 
-    Ok(issues)
+    Ok(IssuePage { issues, next: next_page(&data, "/issues/pageInfo"), missing: Vec::new() })
+}
+
+/// The cursor of the page after this one, or `None` at the end.
+fn next_page(data: &Value, at: &str) -> Option<String> {
+    let info = data.pointer(at)?;
+    (info.get("hasNextPage").and_then(Value::as_bool) == Some(true)).then(|| optional(info, "endCursor")).flatten()
 }
 
 /// One issue, with its description and comments.
@@ -445,6 +449,136 @@ pub async fn update_issue(
     match data.pointer("/issueUpdate/success").and_then(Value::as_bool) {
         Some(true) => Ok(()),
         _ => Err(IssueUnavailable::Other("Linear refused the change".into())),
+    }
+}
+
+/// Where a new issue can go: each team, and the teams a project sits in,
+/// since an issue there needs one.
+const PLACES: &str = r#"
+query{
+ teams(first:100){nodes{id key name}}
+ projects(first:100){nodes{id name teams(first:1){nodes{id}}}}}
+"#;
+
+const LABELS: &str = r#"
+query($filter:IssueLabelFilter){issueLabels(filter:$filter,first:100){nodes{id name team{id}}}}
+"#;
+
+const CREATE: &str = r#"
+mutation($input:IssueCreateInput!){
+ issueCreate(input:$input){success issue{
+  id identifier title url priority createdAt updatedAt
+  state{id name type color}
+  assignee{name avatarUrl}
+  creator{name avatarUrl}
+  labels(first:10){nodes{name color}}
+  attachments(first:20){nodes{url}}
+  team{key}
+  project{name}
+ }}}
+"#;
+
+const COMMENT: &str = r#"
+mutation($input:CommentCreateInput!){
+ commentCreate(input:$input){success}}
+"#;
+
+/// The team and project a new issue goes to, read off what was named: a team
+/// by id, key or name, or a project by id or name, which brings its first team.
+/// Nothing named is the only team, where there is just one.
+fn place(places: &Value, team: Option<&str>, project: Option<&str>) -> Result<(String, Option<String>), String> {
+    let is = |node: &Value, said: &str| {
+        optional(node, "id").as_deref() == Some(said)
+            || ["key", "name"].iter().any(|f| optional(node, f).is_some_and(|v| v.eq_ignore_ascii_case(said)))
+    };
+    let teams = nodes(places, "teams");
+    let find_team = |said: &str| teams.iter().find(|t| is(t, said)).map(|t| text(t, "id"));
+    let names = || teams.iter().map(|t| text(t, "key")).collect::<Vec<_>>().join(", ");
+
+    let mut team = match team {
+        Some(said) => Some(find_team(said).ok_or_else(|| format!("Linear has no team {said:?}. It has: {}.", names()))?),
+        None => None,
+    };
+    let mut in_project = None;
+    if let Some(said) = project {
+        match nodes(places, "projects").iter().find(|p| is(p, said)) {
+            Some(found) => {
+                in_project = optional(found, "id");
+                team = team.or_else(|| nodes(found, "teams").first().and_then(|t| optional(t, "id")));
+            }
+            None if team.is_none() && find_team(said).is_some() => team = find_team(said),
+            None => return Err(format!("Linear has no project or team {said:?}.")),
+        }
+    }
+    match (team, teams) {
+        (Some(team), _) => Ok((team, in_project)),
+        (None, [only]) => Ok((text(only, "id"), in_project)),
+        _ => Err(format!("Name the team the issue goes to: {}.", names())),
+    }
+}
+
+/// The ids of the labels `wanted` names, `team`'s own ahead of the
+/// workspace's.
+fn label_ids(found: &Value, wanted: &[String], team: &str) -> Result<Vec<String>, String> {
+    let all = nodes(found, "issueLabels");
+    let owner = |l: &Value| l.pointer("/team/id").and_then(Value::as_str).map(str::to_string);
+    wanted
+        .iter()
+        .map(|name| {
+            let named = || all.iter().filter(|l| text(l, "name").eq_ignore_ascii_case(name));
+            let label = named().find(|l| owner(l).as_deref() == Some(team)).or_else(|| named().find(|l| owner(l).is_none()));
+            label.and_then(|l| optional(l, "id")).ok_or_else(|| format!("Linear has no label {name:?} there."))
+        })
+        .collect()
+}
+
+/// Files an issue and answers with it. Sent once, never again on a failure:
+/// a second try could file a second one.
+pub async fn create_issue(key: &str, new: &NewIssue) -> Result<Issue, IssueUnavailable> {
+    if new.kind().is_some() {
+        return Err(IssueUnavailable::Other("Linear issues have no type.".into()));
+    }
+    let priority = new.level()?;
+    let places = query(key, PLACES, json!({})).await?;
+    let (team, project) = place(&places, new.team(), new.project()).map_err(IssueUnavailable::Other)?;
+    let labels = if new.labels.is_empty() {
+        Vec::new()
+    } else {
+        let any: Vec<Value> = new.labels.iter().map(|l| json!({ "name": { "eqIgnoreCase": l } })).collect();
+        let found = query(key, LABELS, json!({ "filter": { "or": any } })).await?;
+        label_ids(&found, &new.labels, &team).map_err(IssueUnavailable::Other)?
+    };
+
+    let mut input = json!({ "teamId": team, "title": new.title.trim() });
+    for (field, value) in [("description", new.body()), ("projectId", project.as_deref())] {
+        if let Some(value) = value {
+            input[field] = value.into();
+        }
+    }
+    if let Some(priority) = priority {
+        input["priority"] = priority.to_wire().into();
+    }
+    if !labels.is_empty() {
+        input["labelIds"] = json!(labels);
+    }
+
+    let data = query(key, CREATE, json!({ "input": input })).await?;
+    if data.pointer("/issueCreate/success").and_then(Value::as_bool) != Some(true) {
+        return Err(IssueUnavailable::Other("Linear refused the issue.".into()));
+    }
+    data.pointer("/issueCreate/issue").and_then(map_issue).ok_or_else(|| super::made_unread("Linear"))
+}
+
+/// Comments on an issue, found by its own id where a link holds one.
+pub async fn comment_issue(key: &str, identifier: &str, id: Option<&str>, body: &str) -> Result<(), IssueUnavailable> {
+    let id = match id.filter(|id| is_stable_id(id)) {
+        Some(id) => id.to_string(),
+        None => get_issue(key, identifier, None).await?.issue.id,
+    };
+    let data = query(key, COMMENT, json!({ "input": { "issueId": id, "body": body } })).await?;
+    match data.pointer("/commentCreate/success").and_then(Value::as_bool) {
+        Some(true) => Ok(()),
+        _ => Err(IssueUnavailable::Other("Linear refused the comment.".into())),
     }
 }
 
@@ -780,7 +914,7 @@ mod tests {
             "updatedAt": "2026-08-27T06:11:15.154Z",
             "description": "Long body the prompt never sees.",
             "state": { "name": "In Progress", "type": "started", "color": "#f2c94c" },
-            "assignee": { "name": "Yogesh Dhakal", "avatarUrl": "https://x/y.png" },
+            "assignee": { "name": "Maya Kowalski", "avatarUrl": "https://x/y.png" },
             "labels": { "nodes": [{ "name": "Feature", "color": "#bb87fc" }] },
             "attachments": { "nodes": [
                 { "url": "https://github.com/monorepo-labs/dray/pull/143" },
@@ -796,6 +930,43 @@ mod tests {
                   "user": { "name": "B", "avatarUrl": null } }
             ]}
         })
+    }
+
+    #[test]
+    fn a_page_goes_on_only_while_linear_says_there_is_more() {
+        let page = |more: bool| next_page(&json!({ "issues": { "pageInfo": { "hasNextPage": more, "endCursor": "3fa1" } } }), "/issues/pageInfo");
+        assert_eq!((page(true).as_deref(), page(false)), (Some("3fa1"), None));
+        assert_eq!(next_page(&json!({ "issues": { "nodes": [] } }), "/issues/pageInfo"), None);
+    }
+
+    #[test]
+    fn a_new_issue_finds_its_team() {
+        let team = |id: &str, key: &str, name: &str| json!({ "id": id, "key": key, "name": name });
+        let places = json!({
+            "teams": { "nodes": [team("t1", "DRA", "Dray"), team("t2", "OPS", "Operations")] },
+            "projects": { "nodes": [{ "id": "p1", "name": "Launch", "teams": { "nodes": [{ "id": "t2" }] } }] }
+        });
+        let to = |team: &str, project| Ok((team.to_string(), project));
+        assert_eq!(place(&places, Some("dra"), None), to("t1", None));
+        assert_eq!(place(&places, None, Some("operations")), to("t2", None), "a person names a team as a project too");
+        assert_eq!(place(&places, None, Some("launch")), to("t2", Some("p1".into())));
+        assert_eq!(place(&places, Some("t1"), Some("p1")), to("t1", Some("p1".into())));
+        assert!(place(&places, None, None).unwrap_err().contains("DRA, OPS"));
+        assert!(place(&places, Some("nope"), None).is_err() && place(&places, None, Some("nope")).is_err());
+        let one = json!({ "teams": { "nodes": [team("t1", "DRA", "Dray")] } });
+        assert_eq!(place(&one, None, None), to("t1", None));
+    }
+
+    #[test]
+    fn a_label_is_the_teams_own_before_the_workspaces() {
+        let found = json!({ "issueLabels": { "nodes": [
+            { "id": "w", "name": "Bug", "team": null },
+            { "id": "mine", "name": "bug", "team": { "id": "t1" } },
+            { "id": "theirs", "name": "Chore", "team": { "id": "t2" } }
+        ] } });
+        assert_eq!(label_ids(&found, &["bug".into()], "t1"), Ok(vec!["mine".to_string()]));
+        assert_eq!(label_ids(&found, &["bug".into()], "t9"), Ok(vec!["w".to_string()]));
+        assert!(label_ids(&found, &["Chore".into()], "t1").unwrap_err().contains("Chore"), "another team's label can't go on it");
     }
 
     /// The one thing standing between an attachment list and a PR chip, and it
@@ -838,7 +1009,7 @@ mod tests {
         // Sorted, and the document among them is no pull request.
         assert_eq!(issue.pull_requests, vec![12, 143]);
         assert_eq!(issue.labels.len(), 1);
-        assert_eq!(issue.assignee.unwrap().name, "Yogesh Dhakal");
+        assert_eq!(issue.assignee.unwrap().name, "Maya Kowalski");
     }
 
     /// The point of reading fields out of a `Value`: a node stripped to almost
@@ -1010,12 +1181,23 @@ mod tests {
     /// about it — the one wire fact this module is most likely to be broken by.
     #[test]
     fn errors_are_read_before_data() {
-        let body = json!({ "data": null, "errors": [{ "message": "Entity not found" }] });
-        assert_eq!(first_error(&body).as_deref(), Some("Entity not found"));
-
-        assert!(first_error(&json!({ "data": { "viewer": {} } })).is_none());
+        let said = |body: Value| match first_error(&body) {
+            Some(IssueUnavailable::Other(said)) => Some(said),
+            Some(IssueUnavailable::Unauthorized) => Some("unauthorized".into()),
+            _ => None,
+        };
+        assert_eq!(said(json!({ "data": null, "errors": [{ "message": "Entity not found" }] })).as_deref(), Some("Entity not found"));
+        assert!(said(json!({ "data": { "viewer": {} } })).is_none());
         // An error array with an unfamiliar shape still reads as an error.
-        assert!(first_error(&json!({ "errors": [{}] })).is_some());
+        assert!(said(json!({ "errors": [{}] })).is_some());
+
+        // Both as captured: a workspace at its plan's limit, and a bad key.
+        let full = json!({ "data": null, "errors": [{ "message": "usage limit exceeded", "extensions": {
+            "code": "USAGE_LIMIT_EXCEEDED", "userPresentableMessage": "You've exceeded the free issue limit for this workspace." } }] });
+        assert_eq!(said(full).as_deref(), Some("You've exceeded the free issue limit for this workspace."));
+        let key = json!({ "errors": [{ "message": "Authentication required, not authenticated", "extensions": {
+            "code": "AUTHENTICATION_ERROR", "userPresentableMessage": "You need to authenticate to access this operation." } }] });
+        assert_eq!(said(key).as_deref(), Some("unauthorized"));
     }
 
     /// `position` alone is not an ordering across a workflow — Linear only

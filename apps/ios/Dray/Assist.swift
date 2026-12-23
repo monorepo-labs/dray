@@ -26,7 +26,7 @@ struct Assist: View {
 
     var body: some View {
         let slash = slashQuery(text)
-        let mention = slash == nil && scope.files ? mentionQuery(text) : nil
+        let mention = slash == nil && scope.files ? mentionSpan(text)?.query : nil
         let shownCommands = slash.map { filterCommands(commands ?? [], $0) } ?? []
         let shownFiles = mention == nil ? [] : files
         // A stack rather than a Group, so it stands there empty and its reads still run.
@@ -110,16 +110,30 @@ func slashQuery(_ text: String) -> String? {
     return String(text.dropFirst())
 }
 
-/// The `@` mention the text ends in. A word, so the `@` in an email address opens nothing.
-func mentionQuery(_ text: String) -> String? {
-    let word = text.split(omittingEmptySubsequences: false, whereSeparator: \.isWhitespace).last ?? ""
-    return word.hasPrefix("@") ? String(word.dropFirst()) : nil
+/// The `@` mention the text ends in, and where it starts: `mentionSpan` in the desktop's
+/// `mention.ts`. A word, so the `@` in an email address opens nothing, or a quoted path, closed
+/// or still being typed. A curly quote opens one too, since that is what the keyboard types.
+func mentionSpan(_ text: String) -> (start: String.Index, query: String)? {
+    let line = text[(text.lastIndex(where: \.isNewline).map(text.index(after:)) ?? text.startIndex)...]
+    if let m = line.firstMatch(of: /(?:^|\s)(@["“]((?:\\"|[^"“”])*)["”]?)$/) {
+        return (m.1.startIndex, m.2.replacingOccurrences(of: "\\\"", with: "\""))
+    }
+    let start = line.lastIndex(where: \.isWhitespace).map(line.index(after:)) ?? line.startIndex
+    guard line[start...].hasPrefix("@") else { return nil }
+    return (start, String(line[start...].dropFirst()))
+}
+
+/// `path` as a mention, quoted where a bare one would stop short of its end: `mentionOf` in the
+/// desktop's `mention.ts`.
+func mentionOf(_ path: String) -> String {
+    let whole = path.last.map { $0 == "_" || $0 == "/" || $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false
+    if whole, !path.hasPrefix("\""), !path.contains(where: \.isWhitespace) { return "@" + path }
+    return "@\"" + path.replacingOccurrences(of: "\"", with: "\\\"") + "\""
 }
 
 /// The mention the text ends in, swapped for `path`, with the space a next word needs.
 func applyMention(_ text: String, _ path: String) -> String {
-    let start = text.lastIndex(where: \.isWhitespace).map { text.index(after: $0) } ?? text.startIndex
-    return text[..<start] + "@" + path + " "
+    text[..<(mentionSpan(text)?.start ?? text.endIndex)] + mentionOf(path) + " "
 }
 
 /// Commands matching `query`, best first: `slash.ts`' ranking, so a typed prefix beats a word in a description.
