@@ -65,10 +65,18 @@ const reportedFailures = new Set<string>();
 
 /// Reports an onboarding step shown, done or failed, each distinct failure
 /// once per run. Always to this machine's own server, which is the one
-/// onboarding sets up. Swallows failures like [`trackFeature`].
-export function trackOnboarding(step: OnboardingStep, outcome: "shown" | "done" | "failed", detail?: OnboardingDetail) {
+/// onboarding sets up, and which adds what it knows of a failed install: the
+/// step it stopped at and the kind of error. `error` only tells one failure
+/// from another here and is never sent. Swallows failures like
+/// [`trackFeature`].
+export function trackOnboarding(
+  step: OnboardingStep,
+  outcome: "shown" | "done" | "failed",
+  detail?: OnboardingDetail,
+  error?: unknown,
+) {
   if (outcome === "failed") {
-    const key = `${step}/${detail?.harness ?? ""}/${detail?.reason ?? "error"}`;
+    const key = `${step}/${detail?.harness ?? ""}/${detail?.reason ?? "error"}/${error ?? ""}`;
     if (reportedFailures.has(key)) return;
     reportedFailures.add(key);
   }
