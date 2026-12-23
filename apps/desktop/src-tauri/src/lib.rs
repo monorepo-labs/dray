@@ -131,6 +131,8 @@ pub mod cloud_setup;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod machines;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod wire;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud_machine;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 #[path = "byo_boat/byo_boat.rs"]
