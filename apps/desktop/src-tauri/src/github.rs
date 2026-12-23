@@ -807,6 +807,11 @@ impl PrUnavailable {
 
 // ── running it ────────────────────────────────────────────────────────────────
 
+/// Whether gh says GitHub refused the login itself: revoked, or expired.
+pub(crate) fn dead_login(said: &str) -> bool {
+    said.to_ascii_lowercase().contains("bad credentials")
+}
+
 /// Whether git or gh, cloning or fetching, says GitHub won't show the repo to
 /// this login or to none. GitHub answers a private repo and one that doesn't
 /// exist alike, so this can't tell them apart.

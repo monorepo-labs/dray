@@ -1113,7 +1113,7 @@ pub(crate) mod elsewhere {
         let p = crate::byo_boat::held_account(p).await;
         let id = Box::pin(crate::byo_boat::start_sized_machine(slug.to_string(), p, size))
             .await
-            .map_err(|e| anyhow!("couldn't start a {label} machine: {e}"))?;
+            .map_err(|e| anyhow!("couldn't start a machine on {label}: {e}"))?;
         let cloned = async {
             let saved = machines::on(&id).await?;
             machines::call(&saved, "clone_github_repo", json!({ "slug": slug })).await

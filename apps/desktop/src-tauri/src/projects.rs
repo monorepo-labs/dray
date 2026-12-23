@@ -578,6 +578,7 @@ pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>,
     };
     let (command, signed_in) = command.map_err(|e| anyhow!(e))?;
     clone(command, &slug, &sink).await.map_err(|said| match gitlab {
+        None if github::dead_login(&said) => anyhow!("GitHub no longer accepts that machine's sign-in. Sign in to GitHub again."),
         None if github::unreadable(&said) => anyhow!(unreadable_repo(&slug, signed_in)),
         _ => anyhow!(said),
     })?;

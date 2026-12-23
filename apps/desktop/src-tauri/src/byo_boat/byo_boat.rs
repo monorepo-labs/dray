@@ -857,7 +857,7 @@ async fn prepare_image(c: &Conn) -> Result<(), String> {
             return Err("Couldn't ready Dray's image to save.".into());
         }
         c.delete_snapshot(IMAGE_NAME).await?;
-        c.save_snapshot(&id, IMAGE_NAME).await?;
+        ask_to_save(c, &id, IMAGE_NAME).await?;
         saved_snapshot(c, IMAGE_NAME).await
     }
     .await;
@@ -3613,7 +3613,7 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> 
     let mut snapshot = None;
     if c.keeps_snapshots().await {
         let name = p.snapshot_name(repo, &snapshot_tag());
-        if c.save_snapshot(id, &name).await.inspect_err(|e| because(refusal_reason(e)))? {
+        if ask_to_save(c, id, &name).await.inspect_err(|e| because(refusal_reason(e)))? {
             if let Err(e) = saved_snapshot(c, &name).await {
                 let _ = c.delete_snapshot(&name).await;
                 return Err(e);
@@ -3690,6 +3690,37 @@ async fn drop_snapshot(c: &Conn, repo: &str, name: &str) -> Result<(), String> {
         return Ok(());
     }
     c.delete_snapshot(name).await.map_err(String::from)
+}
+
+/// How often a save left unanswered is looked for, and how many times.
+const SAVE_LOOK: (Duration, usize) = (Duration::from_secs(5), 24);
+
+/// Asks for sandbox `id` to be saved as `name`. An ask that got no answer may
+/// have been taken all the same, a large disk outlasting the wait, so the
+/// snapshot is looked for before it is asked for again: a build once failed
+/// here with its base saved, and left it on the reader's bill (#2413). `name`
+/// is this save's alone, so one found under it is this one.
+async fn ask_to_save(c: &Conn, id: &str, name: &str) -> Result<bool, Refusal> {
+    let mut asked = 0;
+    loop {
+        asked += 1;
+        let e = match c.save_snapshot(id, name).await {
+            Err(e) if e.unreached => e,
+            answered => return answered,
+        };
+        eprintln!("[byo {}] saving {name} got no answer, looking for it: {e}", c.account.id());
+        for _ in 0..SAVE_LOOK.1 {
+            tokio::time::sleep(SAVE_LOOK.0).await;
+            if c.snapshot_state(name).await.is_ok_and(|s| s != Snap::Missing) {
+                return Ok(true);
+            }
+        }
+        if asked == 3 {
+            // One that lands after this belongs to no base.
+            let _ = c.delete_snapshot(name).await;
+            return Err(e);
+        }
+    }
 }
 
 /// Waits for the provider to finish saving snapshot `name`, up to 20 minutes.
@@ -3845,7 +3876,7 @@ impl CloneRefusal {
             CloneRefusal::NoBranch(branch.to_string())
         } else if said.contains("saml") {
             CloneRefusal::Sso
-        } else if said.contains("bad credentials") {
+        } else if crate::github::dead_login(&said) {
             CloneRefusal::DeadLogin
         } else if crate::github::unreadable(&said) {
             CloneRefusal::Unreadable { signed_in }
@@ -4222,7 +4253,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
                     if matches!(e.why, CloneRefusal::Unreadable { .. }) {
                         told = true;
                         return Err(format!(
-                            "{repo} is private or doesn't exist, and a machine with no base has no GitHub sign-in. Build its base in Settings › Sandboxes, then try again."
+                            "{repo} is private or doesn't exist, and only a base carries your GitHub sign-in to a task. Build its base in Settings › Sandboxes, then try again."
                         ));
                     }
                 }
@@ -5640,7 +5671,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
 
             let name = p.snapshot_name("o/r", &snapshot_tag());
             assert!(c.keeps_snapshots().await, "{who}");
-            assert!(c.save_snapshot(&id, &name).await.unwrap_or_else(|e| panic!("{who}: {e}")), "{who}");
+            assert!(ask_to_save(&c, &id, &name).await.unwrap_or_else(|e| panic!("{who}: {e}")), "{who}");
             saved_snapshot(&c, &name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             let copy = create(&c, Source::Snapshot(&name), "o/r task", &mint_token(), size, true).await.unwrap();
             c.wait_running(&copy, START).await.unwrap();

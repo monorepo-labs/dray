@@ -62,7 +62,13 @@ pub async fn start() -> Fake {
             tokio::spawn(async move {
                 let service = hyper::service::service_fn(move |req| {
                     let world = world.clone();
-                    async move { Ok::<_, std::convert::Infallible>(handle(&world, req).await) }
+                    async move {
+                        let said = handle(&world, req).await;
+                        match said.status().as_u16() {
+                            NO_ANSWER => Err(std::io::Error::other("hung up")),
+                            _ => Ok(said),
+                        }
+                    }
                 });
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
@@ -72,6 +78,9 @@ pub async fn start() -> Fake {
     });
     Fake { world, url }
 }
+
+/// A status that hangs up on the caller instead: the call done, its answer lost.
+const NO_ANSWER: u16 = 599;
 
 fn answer(status: u16, body: Value) -> Response<http_body_util::Full<Bytes>> {
     Response::builder()
@@ -537,6 +546,9 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                         return answer(400, json!({ "error": { "code": "invalid_request", "message": "name" } }));
                     }
                     snapshot(&mut world.lock().unwrap(), id, name);
+                    if name.starts_with("dray-base-") && first(world, "agent37's first base save".into()) {
+                        return answer(NO_ANSWER, json!({}));
+                    }
                     answer(201, json!({ "name": name, "status": "saving" }))
                 }
                 ("GET", ["templates", name]) => match world.lock().unwrap().snapshots.contains_key(*name) {
