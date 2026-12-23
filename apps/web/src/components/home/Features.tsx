@@ -16,7 +16,7 @@ export function Features() {
           title="Start from a ticket."
           body={
             <>
-              Pick up an issue from <Mark>any tracker</Mark>. It stays linked to the chat.
+              Pick up issues from GitHub, GitLab, Linear, Trello, Jira or <Mark>any tracker</Mark>.
             </>
           }
         />
