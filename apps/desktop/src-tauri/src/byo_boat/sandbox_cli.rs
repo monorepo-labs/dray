@@ -565,7 +565,7 @@ mod tests {
     }
 
     fn held(provider: Provider, slot: u32, org: Option<&str>) -> (Account, BoatAccount) {
-        let checked = BoatAccount { connected: true, login: Some("yogesh".into()), org: org.map(str::to_string), error: None };
+        let checked = BoatAccount { connected: true, login: Some("maya".into()), org: org.map(str::to_string), error: None };
         (Account { provider, slot }, checked)
     }
 
@@ -580,7 +580,7 @@ mod tests {
             held(Provider::E2b, 0, None),
         ]);
         let got: Vec<(&str, &str)> = all.iter().map(|n| (n.name.as_str(), n.label.as_str())).collect();
-        assert_eq!(got, [("Dray", "Boat · Dray"), ("Dray 2", "Boat · Dray 2"), ("yogesh", "Boat · yogesh"), ("yogesh", "E2B")]);
+        assert_eq!(got, [("Dray", "Boat · Dray"), ("Dray 2", "Boat · Dray 2"), ("maya", "Boat · maya"), ("maya", "E2B")]);
         assert_eq!(listing(&all.iter().take(2).collect::<Vec<_>>()), "Boat · Dray (boat) and Boat · Dray 2 (boat-00000007)");
     }
 

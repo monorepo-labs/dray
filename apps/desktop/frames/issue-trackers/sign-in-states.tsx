@@ -5,7 +5,7 @@ import { Board, Shot } from "../_issue-trackers/shell";
 export const frame = { id: "rjIw5", title: "3 Sign in / Jira and Trello, every state", width: 1400 };
 
 const { jira, trello } = TRACKERS;
-const MAYA = { site: "pennant.atlassian.net", email: "maya@pennant.dev", token: "ATATT3xFfGF0" };
+const MAYA = { site: "pennant.example", email: "maya@pennant.example", token: "ATATT3xFfGF0" };
 
 export default function SignInStates() {
   return (

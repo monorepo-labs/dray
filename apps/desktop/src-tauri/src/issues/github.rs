@@ -1182,10 +1182,10 @@ mod tests {
         let assigned = rows().into_iter().find(|i| i.assignee.is_some()).unwrap();
         let person = assigned.assignee.unwrap();
 
-        assert_eq!(person.name, "Babak K. Shandiz");
+        assert_eq!(person.name, "Maya Kowalski");
         assert_eq!(
             person.avatar.as_deref(),
-            Some("https://github.com/babakks.png")
+            Some("https://github.com/mkowalski.png")
         );
     }
 
@@ -1206,7 +1206,7 @@ mod tests {
 
         assert_eq!(issue.identifier, "cli/cli#14449");
         assert_eq!(issue.labels.len(), 2);
-        assert_eq!(issue.assignee.unwrap().name, "Babak K. Shandiz");
+        assert_eq!(issue.assignee.unwrap().name, "Maya Kowalski");
 
         let comments = map_comments(&node);
         assert_eq!(comments.len(), 2);
@@ -1406,7 +1406,7 @@ mod tests {
         assert_eq!(rows[0].identifier, "monorepo-labs/dray#2048");
         assert_eq!(rows[0].team.as_deref(), Some("monorepo-labs/dray"));
         assert_eq!(rows[0].state.id, OPEN_ID);
-        assert_eq!(rows[0].assignee.as_ref().map(|p| p.name.as_str()), Some("Yogesh"));
+        assert_eq!(rows[0].assignee.as_ref().map(|p| p.name.as_str()), Some("Maya"));
         assert!(rows[0].author.as_ref().is_some_and(|p| p.avatar.is_some()));
     }
 

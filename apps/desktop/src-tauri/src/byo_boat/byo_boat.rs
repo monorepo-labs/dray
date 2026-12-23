@@ -701,7 +701,7 @@ impl SignIns {
     }
 
     /// Whether a base can be set up: GitHub to clone with, and an agent to
-    /// run its tasks (Yogesh: "connect gh and at least one agent").
+    /// run its tasks ("connect gh and at least one agent").
     fn ready_for_bases(&self) -> bool {
         let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.omp, &self.opencode, &self.antigravity];
         self.github.is_some() && (agent.iter().any(|a| a.is_some()) || !self.acp.is_empty())
@@ -2356,7 +2356,7 @@ pub struct BoatBase {
     /// What runs on it now, while `status` is building.
     #[serde(default)]
     pub job: Option<BaseJob>,
-    /// When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+    /// When [`watch`] rebuilds it on its own, none for never ("I
     /// might even want to rebuild it every day. At a certain time").
     #[serde(default)]
     pub auto: Option<AutoRebuild>,

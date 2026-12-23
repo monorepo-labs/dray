@@ -5106,14 +5106,14 @@ mod tests {
         let from = MessageSender {
             session_id: "abc-123".into(),
             title: "Fan out".into(),
-            machine: Some("Yogesh's Mac".into()),
+            machine: Some("Maya's Mac".into()),
             bot_id: None,
             routine: None,
             ..Default::default()
         };
         assert_eq!(
             attribute("go", Some(&from)),
-            "[message from the Dray session \"Fan out\" (abc-123) on Yogesh's Mac]\n\ngo"
+            "[message from the Dray session \"Fan out\" (abc-123) on Maya's Mac]\n\ngo"
         );
     }
 

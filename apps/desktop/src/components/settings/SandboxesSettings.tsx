@@ -700,7 +700,7 @@ const BASE_AGENTS: AgentLook[] = [
 const lookOf = (agent: BoatAgent) => [...BASE_AGENTS, ...MORE_AGENTS].find((a) => a.id === agent) ?? BASE_AGENTS[0];
 
 /// What a base still waits on, in a line, or null once GitHub and an agent
-/// are signed in (Yogesh: "connect gh and at least one agent").
+/// are signed in ("connect gh and at least one agent").
 function basesNeed(signIns: SignIns | null): string | null {
   const agents: (SignedIn | null | undefined)[] = signIns
     ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.omp, signIns.opencode, signIns.antigravity, ...Object.values(signIns.acp ?? {})]
