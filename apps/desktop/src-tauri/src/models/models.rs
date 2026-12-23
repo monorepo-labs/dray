@@ -88,10 +88,14 @@ pub struct ModelId(String);
 /// apart.
 const UNSET: &str = "";
 
+/// What pi's `provider/id` spells while no provider is signed in. An older
+/// build recorded it as a task's model, and pi refuses to start on it (#2398).
+const PI_NO_MODEL: &str = "unknown/unknown";
+
 impl ModelId {
     pub fn new(id: impl Into<String>) -> Self {
         let id = id.into();
-        if id == "unknown" {
+        if id == "unknown" || id == PI_NO_MODEL {
             return Self(UNSET.to_string());
         }
         Self(id)
@@ -818,8 +822,10 @@ mod tests {
     fn unknown_and_empty_are_one_sentinel() {
         let from_old_enum: ModelId = serde_json::from_str("\"unknown\"").unwrap();
         let from_a_fresh_entry: ModelId = serde_json::from_str("\"\"").unwrap();
+        let from_a_signed_out_pi: ModelId = serde_json::from_str("\"unknown/unknown\"").unwrap();
 
         assert_eq!(from_old_enum, from_a_fresh_entry);
+        assert_eq!(from_a_signed_out_pi, from_a_fresh_entry);
         assert_eq!(from_old_enum, ModelId::default());
         assert!(from_old_enum.is_unset());
         assert!(find_model(&from_old_enum).is_none());

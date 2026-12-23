@@ -42,7 +42,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -51,7 +51,7 @@ use tokio::{
 use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Request, Response},
     http::StatusCode,
-    Message,
+    Message, Utf8Bytes,
 };
 
 /// The serve wire's version, checked in the first frame before anything else
@@ -70,20 +70,25 @@ pub const WRONG_TOKEN: &str = "wrong token";
 /// both went out whole, a cut page larger on the wire than the uncut one.
 const DEFLATE_FLOOR: usize = 4 * 1024;
 
+/// Half the default level's time on a long session list (3.8ms against 7.1ms
+/// for 470KB) for about 6% more bytes, now that every phone asks too.
+const DEFLATE_LEVEL: Compression = Compression::new(3);
+
 /// One outgoing frame. A transcript page is 0.6–1.3MB of JSON and deflates
 /// about 4.7×, which on a slow link is most of the wait — and tungstenite
 /// has no permessage-deflate to do it for us.
-pub fn frame_out(text: String, deflate: bool) -> Message {
+pub fn frame_out(text: impl Into<Utf8Bytes>, deflate: bool) -> Message {
     // Scoped here: `std::io::Read` at module level collides with tokio's
     // `AsyncReadExt::chain` in the upload path.
     use std::io::Write;
+    let text = text.into();
     if !deflate || text.len() < DEFLATE_FLOOR {
-        return Message::text(text);
+        return Message::Text(text);
     }
-    let mut encoder = DeflateEncoder::new(Vec::with_capacity(text.len() / 4), Compression::default());
+    let mut encoder = DeflateEncoder::new(Vec::with_capacity(text.len() / 4), DEFLATE_LEVEL);
     match encoder.write_all(text.as_bytes()).and_then(|()| encoder.finish()) {
         Ok(bytes) => Message::binary(bytes),
-        Err(_) => Message::text(text),
+        Err(_) => Message::Text(text),
     }
 }
 
@@ -792,8 +797,11 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
         );
     }
 
-    if let Err(e) = store::reset_in_progress_sessions().await {
-        eprintln!("[status reset err] {e}");
+    // Only on a task's own sandbox: elsewhere a turn is mostly ended by the
+    // reader quitting, which is no failure to report.
+    match store::reset_in_progress_sessions(crate::cloud_machine::is_task_machine().await).await {
+        Ok(cut) => crate::session::close_cut_off(cut, &sink).await,
+        Err(e) => eprintln!("[status reset err] {e}"),
     }
     if let Err(e) = store::backfill_removed_worktrees().await {
         eprintln!("[worktree backfill err] {e}");
@@ -832,13 +840,45 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
 /// `dray-serve` and the Mac's `dray --serve`, build their `Sink` on [`HUB`].
 #[derive(Clone)]
 pub struct Hub {
-    events: broadcast::Sender<Arc<str>>,
+    events: broadcast::Sender<Event>,
     /// Terminal output, by terminal id, apart from `events`: a connection
     /// forwards only the terminals it opened (#1988). Broadcast whole, a
     /// `seq` flood in one terminal held every client's webview at full CPU
     /// throwing it away, and could push a client past `EVENT_BACKLOG`.
     terminals: broadcast::Sender<Arc<TerminalChunk>>,
     live: Arc<Mutex<Live>>,
+}
+
+/// One event as every client is sent it.
+#[derive(Clone, Debug)]
+struct Event {
+    frame: Utf8Bytes,
+    /// A streamed word, which a client that draws none is not sent.
+    delta: bool,
+    /// The frame deflated by the first client to ask for it so, for the rest
+    /// to send as it is.
+    packed: Arc<OnceLock<Message>>,
+}
+
+impl From<String> for Event {
+    fn from(frame: String) -> Self {
+        Self { frame: frame.into(), delta: false, packed: Default::default() }
+    }
+}
+
+impl Event {
+    fn message(&self, deflate: bool) -> Message {
+        if !deflate || self.frame.len() < DEFLATE_FLOOR {
+            return Message::Text(self.frame.clone());
+        }
+        self.packed.get_or_init(|| frame_out(self.frame.clone(), true)).clone()
+    }
+}
+
+/// Whether an event is one of a reply's streamed words. The committed event
+/// carries the same text, so a client without them misses nothing.
+fn is_delta(event: &str, payload: &Value) -> bool {
+    event == "agent_event" && payload["payload"]["type"] == "delta"
 }
 
 impl Default for Hub {
@@ -876,7 +916,7 @@ impl Hub {
         // No receivers is ordinary — nobody connected, or the app not
         // serving — and the frame would be built for nobody.
         if self.events.receiver_count() > 0 {
-            let _ = self.events.send(event_frame(event, payload).into());
+            let _ = self.events.send(Event { delta: is_delta(event, payload), ..event_frame(event, payload).into() });
         }
     }
 }
@@ -1074,6 +1114,12 @@ struct Hello {
     /// The client inflates binary frames: see [`frame_out`].
     #[serde(default)]
     deflate: bool,
+    /// `false` from a client that draws no streamed words (the phones, Dray
+    /// Island, another server), which are then not sent: they are most of what
+    /// a running turn puts on the wire. Said by no client from before it, so
+    /// absent means they are wanted.
+    #[serde(default = "wanted")]
+    deltas: bool,
     /// This socket carries one connection to a port on this machine, rather
     /// than being a client: see [`pipe`].
     #[serde(default)]
@@ -1082,6 +1128,10 @@ struct Hello {
     /// relayed through here. See [`relay`].
     #[serde(default)]
     via: Option<String>,
+}
+
+fn wanted() -> bool {
+    true
 }
 
 /// What the app can answer when it connects as the host.
@@ -1459,7 +1509,7 @@ where
     W: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
-    let mut theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts });
+    let mut theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts, "deltas": hello.deltas });
     if let Some(kind) = crate::analytics::Client::of_hello(hello.client.as_deref(), hello.counts) {
         theirs["client"] = json!(kind);
     }
@@ -2039,6 +2089,7 @@ async fn connection(
     // knows whether this server understood `deflate` at all.
     let hello = serde_json::from_str::<Hello>(&hello).ok();
     let deflate = hello.as_ref().is_some_and(|h| h.deflate);
+    let deltas = hello.as_ref().is_none_or(|h| h.deltas);
     write.send(Message::text(welcome.to_string())).await?;
     write.send(frame_out(snapshot, deflate)).await?;
 
@@ -2046,13 +2097,14 @@ async fn connection(
     let (replies, mut outgoing) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
         loop {
-            let frame: String = tokio::select! {
+            let frame: Event = tokio::select! {
                 reply = outgoing.recv() => match reply {
-                    Some(reply) => reply,
+                    Some(reply) => reply.into(),
                     None => break,
                 },
                 event = events.recv() => match event {
-                    Ok(event) => event.to_string(),
+                    Ok(event) if event.delta && !deltas => continue,
+                    Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         eprintln!("[serve] client fell {n} events behind; dropping it");
                         break;
@@ -2063,10 +2115,10 @@ async fn connection(
                     Ok(chunk) => {
                         let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
                         match watched.get_mut(&chunk.id) {
-                            Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone(),
+                            Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone().into(),
                             Some(watch) if !watch.gapped => {
                                 watch.gapped = true;
-                                gap_frame(&[&chunk.id])
+                                gap_frame(&[&chunk.id]).into()
                             }
                             _ => continue,
                         }
@@ -2081,16 +2133,15 @@ async fn connection(
                         for watch in watched.values_mut() {
                             watch.gapped = true;
                         }
-                        gap_frame(&ids.iter().map(String::as_str).collect::<Vec<_>>())
+                        gap_frame(&ids.iter().map(String::as_str).collect::<Vec<_>>()).into()
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
-            let len = frame.len();
-            if write.send(frame_out(frame, deflate)).await.is_err() {
+            if write.send(frame.message(deflate)).await.is_err() {
                 break;
             }
-            crate::heap::sent(len);
+            crate::heap::sent(frame.frame.len());
         }
         write.close().await.ok();
     });
@@ -2207,6 +2258,14 @@ async fn connection(
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
                 "island_links" => island_links(island).await.into_reply(),
+                "watch_docs" => {
+                    let answer = watch_docs(connection, args, sink).await;
+                    // Armed after the client left, so nothing else drops it.
+                    if replies.is_closed() {
+                        let _ = tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection)).await;
+                    }
+                    answer
+                }
                 _ => dispatch(&call.cmd, args, sink).await,
             };
             if island && answer.is_ok() {
@@ -2232,6 +2291,7 @@ async fn connection(
     }
 
     crate::push::connection_closed(connection);
+    tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection));
     // Dropping its waiters answers every call still out on it.
     let left = host_list().leave(connection);
     if left != Left::Unseen {
@@ -2268,6 +2328,23 @@ fn viewing(connection: u64, args: Value) -> Answer {
         serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_viewing: {e}")))?;
     crate::push::set_viewing(connection, sessions);
     Ok(Json::from(Value::Null))
+}
+
+/// `watch_docs {scope, paths}`: the files this client has open, watched until
+/// it names others or leaves. Off the runtime's workers, since replacing a
+/// watcher joins its thread.
+async fn watch_docs(connection: u64, args: Value, sink: Sink) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        scope: String,
+        paths: Vec<String>,
+    }
+    let Args { scope, paths } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to watch_docs: {e}")))?;
+    tokio::task::spawn_blocking(move || crate::docs::watch_docs(sink, connection, scope, paths))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .into_reply()
 }
 
 /// `set_present {present}`: whether this client's reader used their computer
@@ -2552,11 +2629,13 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
             branch: Option<String>, use_worktree: bool, worktree_name: Option<String>,
             base_ref: Option<String>, is_new_session: bool, issue_ids: Option<Vec<String>>,
             device: Option<crate::session::Device>, sent_at: Option<String>,
-            reply_to: Option<crate::events::ReplyRef>,
+            reply_to: Option<crate::events::ReplyRef>, first_pick_shown: Option<bool>,
+            from_draft: Option<bool>,
         ) => crate::send_msg(
             &session_id, &prompt, attachment_paths, harness, model, effort,
             permission_mode, fast, &cwd, branch.as_deref(), use_worktree,
-            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, reply_to, sink,
+            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, reply_to,
+            first_pick_shown, from_draft, sink,
         ).await;
         // Open questions (#1937): every session's on this server, and the
         // reader putting one away for good.
@@ -2913,14 +2992,6 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
-        watch_docs(scope: String, paths: Vec<String>) => {
-            let sink = sink.clone();
-            // Synchronous and it joins a watcher thread on replace, so off
-            // the runtime's workers — the desktop's `(async)` for the same reason.
-            tokio::task::spawn_blocking(move || crate::docs::watch_docs(sink, scope, paths))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-        };
 
         // GitHub and issues.
         prs_for_branch(cwd: String, branch: String) => github::prs_for_branch(cwd, branch).await;
@@ -3340,13 +3411,29 @@ mod tests {
         assert!(bytes.len() * 10 < big.len(), "{} of {}", bytes.len(), big.len());
         assert_eq!(frame_in(Message::binary(bytes)).as_deref(), Some(big.as_str()));
         assert!(matches!(frame_out(big, false), Message::Text(_)));
-        assert!(matches!(frame_out(r#"{"id":1,"ok":null}"#.into(), true), Message::Text(_)));
+        assert!(matches!(frame_out(r#"{"id":1,"ok":null}"#, true), Message::Text(_)));
         assert_eq!(frame_in(Message::binary(b"not deflate".to_vec())), None);
 
         // A bomb: ~65KB that inflates past the cap is refused, not expanded.
         let Message::Binary(bomb) = frame_out("0".repeat(INFLATED_CAP as usize + 1), true) else { panic!() };
         assert!(bomb.len() < 1 << 20, "{}", bomb.len());
         assert_eq!(frame_in(Message::binary(bomb)), None);
+    }
+
+    /// Every client that asks shares one deflated copy, made for the first.
+    #[test]
+    fn an_event_is_deflated_once_for_every_client() {
+        let big = json!({ "event": "agent_event", "payload": "x".repeat(DEFLATE_FLOOR * 2) }).to_string();
+        let event = Event::from(big.clone());
+        let (first, second) = (event.message(true), event.clone().message(true));
+        let (Message::Binary(a), Message::Binary(b)) = (&first, &second) else { panic!("a large event stayed text") };
+        assert_eq!(a.as_ptr(), b.as_ptr());
+        assert_eq!(frame_in(first).as_deref(), Some(big.as_str()));
+        assert_eq!(event.message(false), Message::text(big));
+
+        let small = Event::from(r#"{"event":"session_status"}"#.to_string());
+        assert!(matches!(small.message(true), Message::Text(_)));
+        assert!(small.packed.get().is_none());
     }
 
     /// The whole path: a client's hello asks, the writer compresses an event
@@ -3372,10 +3459,47 @@ mod tests {
             assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))), "a small snapshot");
 
             let big = json!({ "event": "agent_event", "payload": "x".repeat(DEFLATE_FLOOR * 2) }).to_string();
-            hub.events.send(big.as_str().into()).unwrap();
+            hub.events.send(big.clone().into()).unwrap();
             let frame = ws.next().await.unwrap().unwrap();
             assert_eq!(matches!(frame, Message::Binary(_)), deflate);
             assert_eq!(frame_in(frame).as_deref(), Some(big.as_str()));
+        }
+    }
+
+    /// Streamed words go to every client but one that says it draws none, so
+    /// an app from before the flag still gets them.
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn only_a_client_that_draws_none_misses_streamed_words() {
+        use crate::events::{AgentEventPayload, BlockRef, DeltaEvent};
+        let delta = serde_json::to_value(AgentEventPayload::Delta(DeltaEvent::TextDelta {
+            block: BlockRef { message_id: "m".into(), index: 0 },
+            text: "word".into(),
+        }))
+        .unwrap();
+        for (asked, wanted) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let hub = Hub::default();
+            let served = hub.clone();
+            tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                connection(tcp, Sink::new(|_, _| {}), served, "tok", Path::new("/nonexistent"), false).await.ok();
+            });
+            let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            let mut hello = json!({ "v": PROTOCOL, "token": "tok" });
+            if let Some(asked) = asked {
+                hello["deltas"] = asked.into();
+            }
+            ws.send(Message::text(hello.to_string())).await.unwrap();
+            for _ in ["welcome", "snapshot"] {
+                ws.next().await.unwrap().unwrap();
+            }
+
+            hub.publish("agent_event", &json!({ "id": "1", "payload": delta }));
+            hub.publish("agent_event", &json!({ "id": "2", "payload": { "type": "assistant_text", "text": "word" } }));
+            let frame: Value = serde_json::from_str(&frame_in(ws.next().await.unwrap().unwrap()).unwrap()).unwrap();
+            assert_eq!(frame["payload"]["id"], if wanted { "1" } else { "2" }, "{asked:?}");
         }
     }
 

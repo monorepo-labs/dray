@@ -16,7 +16,7 @@
 //! copy for both. See HEADLESS-PLAN.md.
 
 use super::{
-    activate_tab, active_id, awake, browser_dir, close_tab, cover, emit, nav, open_url, relayout,
+    activate_tab, active_id, asleep, awake, browser_dir, close_tab, cover, emit, nav, open_url, relayout,
     reveal_for_input, send_cdp, set_zoom, tab_state, tabs_of, touch, uncover,
 };
 use base64::Engine;
@@ -859,7 +859,9 @@ pub async fn run(session: &str, action: BrowserAction) -> Answer {
         // be whichever the reader clicked meanwhile.
         drive(session, tab);
         touch(tab);
-        if wakes {
+        // `open` wakes a discarded tab on the new address, never the old one.
+        let opening = matches!(action, BrowserAction::Open { .. }) && asleep(tab);
+        if wakes && !opening {
             awake(tab).await?;
         }
     }

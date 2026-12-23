@@ -53,6 +53,10 @@ type AppShellProps = {
   /// go on the empty state opens the session whole and the zone has to say so
   /// where the pointer is.
   overlay?: ReactNode;
+  /// Behind everything on the centered page, out to its card's rounded edge.
+  backdrop?: ReactNode;
+  /// At the foot of the centered page, or under a composer that fills it.
+  foot?: ReactNode;
   /// Split panes, cards right of the main one at full height, so the
   /// composer stays under the view it sends from. Draws its own cards.
   beside?: ReactNode;
@@ -80,6 +84,8 @@ export default function AppShell({
   crewStacked = false,
   centered = false,
   overlay,
+  backdrop,
+  foot,
   beside,
   mainCard,
   children,
@@ -167,6 +173,7 @@ export default function AppShell({
               }
               {...(mainCard && { [SPLIT_CARD]: mainCard.key })}
               data-main-sheet=""
+              backdrop={centered && backdrop}
               // Leftmost, so the first view tab sits on its edge (App.css).
               {...(mainLeftmost && { "data-flush-left": "" })}
             >
@@ -190,6 +197,7 @@ export default function AppShell({
               {/* `children` is deliberately dropped: there is no transcript to
                 show, and the composer is the whole state. */}
               <div className="w-full shrink-0 pt-[13vh]">{footer}</div>
+              {foot}
               {overlay}
             </div>
           ) : (
@@ -236,11 +244,15 @@ export function Sheet({
   className,
   tall = false,
   pageTab = null,
+  backdrop,
   style,
   children,
   ...attrs
 }: {
   className?: string;
+  /// Drawn behind the contents and clipped with them. It places itself, with a
+  /// negative `z-index`, so it comes last and never leads the Tab order.
+  backdrop?: ReactNode;
   style?: React.CSSProperties;
   /// `data-*` attributes, put on the card's outer box.
   [attr: `data-${string}`]: string;
@@ -300,9 +312,11 @@ export function Sheet({
           // Grows by what the sheet rose, so the contents hold still.
           "flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-[8px] rounded-tl-[var(--sheet-tl,8px)] rounded-tr-[var(--sheet-tr,8px)] bg-(--surface-sheet) transition-[padding]",
           tall ? "pt-[calc(var(--titlebar-h)-0.5rem)] duration-125 ease-in" : "duration-200 ease-out",
+          backdrop && "relative isolate",
         )}
       >
         {children}
+        {backdrop}
       </div>
     </div>
   );

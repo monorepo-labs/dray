@@ -315,9 +315,8 @@ pub async fn fx() -> PathBuf {
 static GROK_PATH: Slot = Slot::new();
 
 /// Where `grok` is, or the bare name as a last resort — [`claude`]'s shape.
-/// xAI's installer puts it in `~/.local/bin` and symlinks `~/.grok/bin/grok`
-/// onto the same binary, so the known-dirs pass finds it before the login
-/// shell is ever asked.
+/// xAI's installer puts it in `~/.grok/bin`, and links it into `~/.local/bin`
+/// only where that is on `PATH`; both are known dirs.
 pub async fn grok() -> PathBuf {
     cached(&GROK_PATH, or_bare("grok")).await
 }
@@ -660,6 +659,8 @@ fn known_dirs() -> Vec<PathBuf> {
         // Git for Windows installed for this user alone, for its `sh` as below.
         local.map(|l| l.join("Programs").join("Git").join("bin")),
         std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("nodejs")),
+        // Node.js unpacked for pi, by its installer or Dray's.
+        crate::tool_install::pi_node_dir(),
         std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Git").join("cmd")),
         // Git's `sh`, which a routine's check runs through: the installer puts
         // only `Git\cmd` on `PATH`. Beside whichever `git` is found, else
@@ -674,6 +675,12 @@ fn known_dirs() -> Vec<PathBuf> {
         Some(home.join(".opencode").join("bin")),
         // pi's own installer.
         Some(home.join(".pi").join("agent").join("bin")),
+        // Grok's, Antigravity's, omp's and Codex's. Each adds itself to the
+        // user's `PATH` last, a step that can fail with the agent in place.
+        Some(home.join(".grok").join("bin")),
+        std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("agy").join("bin")),
+        std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("omp")),
+        std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Programs").join("OpenAI").join("Codex").join("bin")),
     ]
     .into_iter()
     .flatten()
@@ -722,6 +729,8 @@ fn known_dirs() -> Vec<PathBuf> {
         home.join(".npm-global/bin"),
         // OpenCode's own installer, which adds it to `PATH` from `.zshrc` alone.
         home.join(".opencode/bin"),
+        // Grok's, which adds it to `.bashrc` or `.zshrc` alone.
+        home.join(".grok/bin"),
         // pi's own installer, where no home bin folder is on `PATH` yet, as on
         // a new Linux account whose `~/.local/bin` does not exist.
         home.join(".pi/agent/bin"),
@@ -934,28 +943,7 @@ static LOGIN_PATH_STALE: AtomicBool = AtomicBool::new(false);
 /// there, not in what this process inherited.
 #[cfg(windows)]
 async fn login_shell_path() -> Option<OsString> {
-    // PowerShell 7 installs as `pwsh` and need not leave `powershell` on PATH.
-    for shell in ["powershell", "pwsh"] {
-        let output = Command::new(shell)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + \
-                 [Environment]::GetEnvironmentVariable('Path','User')",
-            ])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(crate::platform::CREATE_NO_WINDOW)
-            .output()
-            .await;
-        if let Ok(output) = output {
-            if output.status.success() {
-                return Some(String::from_utf8_lossy(&output.stdout).trim().into());
-            }
-        }
-    }
-    None
+    crate::platform::user_path::stored().map(Into::into)
 }
 
 /// `-l` matters more than it looks: without it zsh reads `.zshrc` only, and a

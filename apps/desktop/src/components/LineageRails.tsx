@@ -21,7 +21,7 @@ export default function LineageRails({
   depth: number;
   /// Per level above this row, whether that ancestor's line carries on below
   /// it. The last one is the parent's.
-  guides: boolean[];
+  guides: readonly boolean[];
   /// Rows of its own follow it, so its own rail starts at its centre.
   opens: boolean;
   /// The top level's rail, in px from the row's left edge.

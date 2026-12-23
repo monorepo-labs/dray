@@ -12,4 +12,7 @@ interface ImportMetaEnv {
   /// A changelog.json to read in place of drayhq.com's, for trying the
   /// what's-new card and dialog against a hand-written feed in a dev build.
   readonly VITE_DRAY_CHANGELOG_URL?: string;
+  /// Has a dev build act as if today were a holiday: `1`, or `moves` or `still`
+  /// to force how the scene is drawn; see `holidayNow`.
+  readonly VITE_DRAY_HOLIDAY?: string;
 }

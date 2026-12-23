@@ -25,7 +25,12 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.Buffer
+import okio.ByteString
+import okio.InflaterSource
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.zip.Inflater
 
 /** One HTTP client for every socket and file read, so connections and their pools are shared. */
 val http: OkHttpClient = OkHttpClient.Builder()
@@ -171,9 +176,16 @@ class Connection(
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             // `client` names the kind alone, so a server can tell a phone's use from the desktop's.
-            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via, "client" to "android")
+            // `deltas`: this app draws no streamed words, so the server need not send them.
+            // `deflate`: large frames may come back as binary ones, packed. A server from before it sends text, as always.
+            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via, "client" to "android", "deltas" to false, "deflate" to true)
             val fields = hello.filterValues { it != JsonNull }
             webSocket.send(JsonObject(fields).toString())
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            // One that can't be read is skipped, as the desktop does: the call it answers times out and says so.
+            onMessage(webSocket, inflate(bytes) ?: return)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -312,6 +324,25 @@ class Connection(
     val httpBase: String? get() = socketUrl(url)?.let { httpOf(it) }
 }
 
+/** A binary frame's JSON, or null where it is not raw deflate or passes [limit]: `frame_in` in serve.rs. */
+internal fun inflate(bytes: ByteString, limit: Long = INFLATED_CAP): String? {
+    val inflater = Inflater(true)
+    return try {
+        InflaterSource(Buffer().write(bytes), inflater).use { from ->
+            val out = Buffer()
+            while (from.read(out, 64 * 1024) != -1L) if (out.size > limit) return null
+            out.readUtf8()
+        }
+    } catch (_: IOException) {
+        null
+    } finally {
+        inflater.end()
+    }
+}
+
+/** The server's own `INFLATED_CAP`: a frame claiming more is broken or hostile. */
+private const val INFLATED_CAP = 64L shl 20
+
 /** An address as a reader types it — `host:port`, `http(s)://`, `ws(s)://` — as the URL the socket opens. */
 fun socketUrl(text: String): String? {
     val s = text.trim()
@@ -323,6 +354,23 @@ fun socketUrl(text: String): String? {
     }
     return if (httpOf(url).toHttpUrlOrNull()?.host.isNullOrEmpty()) null else url
 }
+
+/**
+ * Whether `url` carries a call in plain text across a network: `ws://` to a host that is neither
+ * this phone nor a Tailscale peer, whose link is encrypted. `servers.rs`'s `in_the_clear`.
+ */
+fun inTheClear(url: String): Boolean {
+    val socket = socketUrl(url) ?: return true
+    if (!socket.startsWith("ws://")) return false
+    val host = httpOf(socket).toHttpUrlOrNull()?.host ?: return true
+    if (host == "localhost" || host.endsWith(".ts.net")) return false
+    if (':' in host) return !(host == "::1" || host.startsWith("fd7a:115c:a1e0:"))
+    val ip = host.split('.').map { it.toIntOrNull() ?: return true }
+    return !(ip.size == 4 && (ip[0] == 127 || (ip[0] == 100 && ip[1] in 64..127)))
+}
+
+/** Whether sending `passphrase` to `url` shows it to the network. An empty one only asks a keystore again, so it goes. */
+fun exposesPassphrase(url: String, passphrase: String?): Boolean = !passphrase.isNullOrEmpty() && inTheClear(url)
 
 /** `ws` → `http`, `wss` → `https`, trailing slash dropped. */
 fun httpOf(socket: String): String = when {

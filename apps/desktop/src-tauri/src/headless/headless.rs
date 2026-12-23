@@ -206,6 +206,15 @@ fn touch(tab: i32) {
     }
 }
 
+/// Whether a tab holds no page: discarded, or its Chromium exited.
+fn asleep(tab: i32) -> bool {
+    TABS.lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.id == tab)
+        .is_some_and(|t| !(t.cdp.is_some() || t.loading) || !alive(&t.session))
+}
+
 /// Reopens a discarded tab on its url under the same id, launching the
 /// session's Chromium first where the discard took it, and waits for the page.
 async fn awake(tab: i32) -> Result<(), String> {
@@ -245,7 +254,7 @@ async fn open_url(session: &str, url: String, tab: Option<i32>) -> Result<(), St
         automation::cdp(tab, "Page.navigate", json!({ "url": url })).await?;
         return Ok(());
     }
-    let id = create_tab(session, &url, None).await?;
+    let id = create_tab(session, &url, tab.filter(|&t| asleep(t))).await?;
     set_active(session, Some(id));
     Ok(())
 }
@@ -389,6 +398,7 @@ async fn create_tab(session: &str, url: &str, id: Option<i32>) -> Result<i32, St
         let mut tabs = TABS.lock().unwrap();
         match tabs.iter_mut().find(|t| t.id == id) {
             Some(t) => {
+                t.url = url.to_string();
                 t.loading = true;
                 t.target = None;
                 t.cdp = None;

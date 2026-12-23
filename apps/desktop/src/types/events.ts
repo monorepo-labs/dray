@@ -1042,7 +1042,12 @@ order?: number | null,
  * `list_bots` from its agent's own settings and never saved. Absent where
  * its agent takes no such permission. See [`auto_merge`].
  */
-autoMerge?: boolean, };
+autoMerge?: boolean, 
+/**
+ * What `dray bot new` was told to run its first chat on, kept until there
+ * is one: from then on the chat's own index entry says (#2358).
+ */
+firstPick?: FirstPick, };
 
 /**
  * A bot's face: which shape and which colour, by name. `hue` is the colour as
@@ -1429,6 +1434,11 @@ newText: string | null,
  * reason instead of drawing an empty diff and looking broken.
  */
 unreadable: Unreadable | null, };
+
+/**
+ * The agent, model and effort a bot's first chat starts on.
+ */
+export type FirstPick = { harness: Harness, model: ModelId, effort: Effort | null, };
 
 /**
  * What the reader can do about a failure, drawn beside its sentence.
@@ -1857,18 +1867,22 @@ export type IssuesChangedEvent = { sessionId: string, issues: Array<IssueRef>, }
 export type Keeper = "keychain" | "credential_manager" | "secret_service" | "file" | "passphrase";
 
 /**
- * One file of a "Learned" row, before and after, for View diff.
+ * What a "Learned" row changed, before and after, for View diff: one file, or
+ * every changed file of a skill joined, each under a line naming it.
  */
 export type LearnedDiff = { path: string, before: string, after: string, };
 
 /**
- * One file a bot's turn changed under its instructions, skills or memory.
+ * One lesson a bot's turn changed: its instructions, a memory, or a skill with
+ * everything in its folder.
+ *
  * `kind` and `change` are plain strings, never enums, so a kind a later build
  * adds cannot fail an older reader's whole line.
  */
 export type LearnedFile = { 
 /**
- * Relative to the bot's folder.
+ * Relative to the bot's folder: a file, or a skill's folder. A skill logged
+ * before #2416 names one of its files instead.
  */
 path: string, 
 /**

@@ -1361,13 +1361,16 @@ name = "dray-island"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "cpal",
  "futures",
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "log",
+ "polling",
  "ptts",
  "raw-window-handle",
  "regex",

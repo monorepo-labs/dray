@@ -369,7 +369,9 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
 /// final: sent anyway, the prompt would resume an agent behind a row the
 /// reader closed, working where nobody looks (#2124).
 fn refuse_send(row: Option<&SessionIndexItem>, harness: Harness) -> Result<()> {
-    let Some(row) = row else { return Ok(()) };
+    // A start that failed or a task since deleted. Resumed anyway, it would run
+    // an agent in the project's own checkout behind no row at all.
+    let Some(row) = row else { bail!("This task didn't start or was deleted, so the message wasn't sent.") };
     if row.harness != harness {
         bail!("This task just moved to {}. Send again.", row.harness.label());
     }
@@ -501,12 +503,14 @@ pub async fn prewarm(
     cwd: &str,
     worktree: bool,
 ) -> Result<()> {
-    if !warm::warms(harness) || !crate::binpath::agent_available(harness).await {
+    // A task wanting a tree is warmed only where it will take the checkout in
+    // place instead: a tree is made at spawn, after any spare. What it can have
+    // ready is the commit it starts from.
+    if worktree && !crate::cloud_machine::is_task_machine().await {
+        git::fetch_ahead(cwd);
         return Ok(());
     }
-    // A task wanting a tree is warmed only where it will take the checkout in
-    // place instead: a tree is made at spawn, after any spare.
-    if worktree && !crate::cloud_machine::is_task_machine().await {
+    if !warm::warms(harness) || !crate::binpath::agent_available(harness).await {
         return Ok(());
     }
     let model_spec = runnable_model_spec(harness, model).await?;
@@ -516,6 +520,37 @@ pub async fn prewarm(
         warm::want(picks);
     }
     Ok(())
+}
+
+/// How lately a checkout must have been fetched for Claude Code to start on it
+/// before its own fetch has answered.
+const JUST_FETCHED: Duration = Duration::from_secs(120);
+
+/// The commit a new task's tree starts from: the default branch as its remote
+/// has it now. With it comes the fetch itself where the tree can be made while
+/// it runs, to be moved should the fetch find a newer commit.
+async fn default_start(cwd: &str, harness: Harness) -> (Option<String>, Option<git::Start>) {
+    // A newer commit makes the tree over, and a hook of the reader's must not
+    // run for a tree that is then thrown away.
+    let beside = !crate::cloud_machine::is_task_machine().await
+        && match harness.caps().creates_own_worktree {
+            // `-w` takes the ref as it stands and no commit, so a newer one
+            // costs that child: only where a fetch moments ago, made while the
+            // reader typed, leaves that unlikely. Claude Code runs its own git
+            // with `core.hooksPath=/dev/null`, so git's hooks never see its tree.
+            true => {
+                cfg!(unix)
+                    && git::fetched_within(cwd, JUST_FETCHED)
+                    && !crate::harness::claude_code::hooks_worktree(cwd).await
+            }
+            false => !git::hooks_checkout(cwd).await,
+        };
+    if beside {
+        if let Some(start) = git::Start::at(cwd).await {
+            return (Some(start.commit.clone()), Some(start));
+        }
+    }
+    (git::fetched_default_base(cwd).await, None)
 }
 
 /// Whether a send has to replace the child rather than write to it.
@@ -645,6 +680,9 @@ pub struct StatusTracker {
     /// `init` never sets it, which is how [`Self::prompt_waiting`] tells the
     /// two kinds of turn apart.
     prompt_waiting: bool,
+    /// The child has opened a turn of its own, so whatever it does first, its
+    /// worktree included, is done. See [`making_tree`].
+    announced: bool,
     /// The outstanding background tasks. Only whether the set is empty is read
     /// in anger — by `has_outstanding_work` and by the stranded-task sweep a
     /// dying child runs — and the ids are kept rather than a count because the
@@ -715,6 +753,7 @@ impl StatusTracker {
             // must be able to go straight back to in-progress here.
             AgentEventPayload::TurnStarted(_) => {
                 self.model_call_open = true;
+                self.announced = true;
                 self.epoch += 1;
                 self.quiet_since = Some(Instant::now());
                 self.limit_reset = None;
@@ -733,7 +772,12 @@ impl StatusTracker {
             // a `local_bash` task that never ends: a dev server, a Monitor, a
             // poll loop kept the Stop button, the indicator and the completion
             // notice hanging until the reader clicked Stop.
-            AgentEventPayload::TurnCompleted { auth_failed, .. } => {
+            AgentEventPayload::TurnCompleted { auth_failed, status, .. } => {
+                // The turn got through, so the limit reported in it stopped
+                // nothing and there is nothing to pick up again.
+                if *status == TurnStatus::Success {
+                    self.limit_reset = None;
+                }
                 self.model_call_open = false;
                 self.prompt_waiting = false;
                 self.epoch += 1;
@@ -1017,26 +1061,79 @@ fn closing_turn(stop_reason: &str, final_text: Option<&str>) -> AgentEventPayloa
     }
 }
 
-/// Closes the turn Stop was pressed on, where nothing has moved it since.
+/// `stop_reason` of a turn that ended because its sandbox did.
+pub const MACHINE_STOPPED: &str = "machine_stopped";
+
+/// How a cut-off turn's report opens, for [`is_cut_off`].
+const CUT_OFF: &str = "(this task was cut off:";
+
+/// Whether a report says its task was cut off, not something the task wrote.
+pub fn is_cut_off(text: &str) -> bool {
+    text.starts_with(CUT_OFF)
+}
+
+/// The report for a task whose sandbox stopped under it and won't wake, which
+/// the bot's server sends in its place.
+pub fn unwoken_report(provider: &str, why: &str) -> String {
+    format!(
+        "{CUT_OFF} its {provider} sandbox stopped while it was last seen working, and it could not be woken: \
+         {why} It is not waiting on the user. Messaging it tries the wake again.)"
+    )
+}
+
+/// Closes the turns that were running when this sandbox stopped, and tells
+/// each one's parent. Left open, a task read as idle on the reader and its bot
+/// waited on a report that was never coming (#2396).
+///
+/// The log is written before this server listens, so no send can number its
+/// own events alongside; the reports go after, since one may start a turn.
+pub async fn close_cut_off(cut: Vec<SessionIndexItem>, app: &Sink) {
+    for item in cut {
+        let id = item.session_id;
+        let said = "Cut off: the sandbox stopped while this turn was running.";
+        let logged = match next_seq_by_session_id(&id).await {
+            Ok(seq) => {
+                let payload = closing_turn(MACHINE_STOPPED, Some(said));
+                append_session_event(&id, AgentEvent::mint(id.clone(), item.harness, seq, None, None, payload)).await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = logged {
+            eprintln!("[cut off write err] {id}: {e:#}");
+        }
+        report(
+            &id,
+            format!(
+                "{CUT_OFF} its sandbox stopped while it was working. The turn never finished and whatever it was running \
+                 is gone; its files are as it left them. It is not waiting on the user: message it to carry on.)"
+            ),
+            app,
+        );
+    }
+}
+
+/// Closes the turn `epoch` names with `closing`, where nothing has moved it
+/// since, and answers whether it did.
 ///
 /// Through [`ingest`] like a real `result`, so the closing snapshot is taken
 /// and a prompt queued behind the stuck turn goes out rather than waiting on a
 /// boundary that is never coming.
-async fn close_unanswered_stop(
+async fn close_open_turn(
     slot: &Slot,
     session_id: &str,
     status: &Arc<Mutex<StatusTracker>>,
     epoch: u64,
+    closing: AgentEventPayload,
     app: &Sink,
-) {
+) -> bool {
     let guard = slot.lock().await;
     // A respawn put a new tracker in the slot; that child has a turn of its own.
     let Some(s) = guard.as_ref().filter(|s| Arc::ptr_eq(&s.status, status)) else {
-        return;
+        return false;
     };
     let session_cwd = match get_session_index_item(session_id).await {
         Ok(Some(item)) => item.cwd,
-        _ => return,
+        _ => return false,
     };
 
     // Checked and closed under one lock. Released between the two, the read
@@ -1044,7 +1141,7 @@ async fn close_unanswered_stop(
     let (closed, next) = {
         let mut tracker = status.lock().await;
         if !tracker.turn_in_flight() || tracker.epoch() != epoch {
-            return;
+            return false;
         }
         let closed = AgentEvent::mint(
             session_id.to_string(),
@@ -1052,7 +1149,7 @@ async fn close_unanswered_stop(
             s.seq.fetch_add(1, Relaxed),
             None,
             None,
-            closing_turn("aborted", None),
+            closing,
         );
         tracker.note_tool_call(&closed.payload);
         let next = tracker.on_event(&closed.payload);
@@ -1072,6 +1169,7 @@ async fn close_unanswered_stop(
         flush_transport: &s.stdin,
     };
     ingest_event(&ctx, closed, app, false).await;
+    true
 }
 
 /// What a child that exited leaves behind: its background tasks, which died
@@ -1184,6 +1282,10 @@ fn report_turn_failure(
 /// keeps its task working, which is today's reading.
 const SHELL_TASKS: &[&str] = &["local_bash", "bash", "shell"];
 
+pub fn is_shell_task(kind: &str) -> bool {
+    SHELL_TASKS.contains(&kind)
+}
+
 /// One question the serving sweep asks: how many background shells must be
 /// found listening, and which turn and task set that was asked of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1265,6 +1367,17 @@ async fn require_dir(dir: &str, what: &str) -> Result<()> {
         return Ok(());
     }
     bail!("{what} {dir} no longer exists. Restore it, or remove the project from Dray.")
+}
+
+/// Whether a live child is still making the worktree `item` records, as Claude
+/// Code's `-w` does after its first prompt is already out. The folder is missing
+/// then because it is on its way, not because it is gone (#2399).
+async fn making_tree(session: Option<&Session>, item: Option<&SessionIndexItem>) -> bool {
+    let (Some(s), Some(item)) = (session, item) else { return false };
+    s.harness.caps().creates_own_worktree
+        && item.worktree_name.is_some()
+        && !s.status.lock().await.announced
+        && !tokio::fs::try_exists(&item.cwd).await.unwrap_or(false)
 }
 
 /// The live session in a locked slot, or the error every caller answers a dead
@@ -1703,9 +1816,9 @@ impl SessionManager {
                 Some(git::Base::Branch(b)) if git::is_default_branch(cwd, b).await => None,
                 other => other,
             };
-            let default_base = match (use_worktree, base) {
-                (true, None) => git::fetched_default_base(cwd).await,
-                _ => None,
+            let (default_base, mut start) = match (use_worktree, base) {
+                (true, None) => default_start(cwd, harness).await,
+                _ => (None, None),
             };
             let resolved_base = match (harness.caps().creates_own_worktree, use_worktree, base) {
                 (false, true, None) => Some(git::Base::Fork(default_base.clone().unwrap_or_else(|| "HEAD".into()))),
@@ -1825,6 +1938,17 @@ impl SessionManager {
                 }
                 (Some(git::Base::Fork(base)), Some(name)) => {
                     git::create_worktree(cwd, name, base).await?;
+                    let moved = match start.take() {
+                        Some(start) => start.moved().await,
+                        None => None,
+                    };
+                    if let Some(now) = moved {
+                        if let Err(e) = git::restart_worktree(&session_cwd, name, &now).await {
+                            eprintln!("[worktree] making {session_cwd} again at {now}: {e:#}");
+                            git::remove_worktree(cwd, &session_cwd, Some(&git::worktree_branch(name))).await?;
+                            git::create_worktree(cwd, name, &now).await?;
+                        }
+                    }
                     Some((None, None))
                 }
                 (Some(_), None) => bail!("a base needs a worktree to check it out into"),
@@ -1894,6 +2018,12 @@ impl SessionManager {
             };
             item.claude_id = spare.as_ref().and_then(|s| s.claude_id());
 
+            // Held from before the row exists until the child is in the slot: a
+            // send arriving off that row would find the slot empty and start a
+            // second child on the same id.
+            let slot = self.slot(session_id).await;
+            let mut slot_guard = slot.lock().await;
+
             // The one failure that has to undo the tree, and the row that just
             // failed to be written is exactly why: removal is offered from a
             // session's own row, so an orphan here is one nothing in the app can
@@ -1928,6 +2058,9 @@ impl SessionManager {
                 return Err(e);
             }
             drop(in_place_lock);
+            if let Err(e) = crate::bots::spend_first_pick(session_id, cwd, app).await {
+                eprintln!("[bot first pick] {e:#}");
+            }
 
             // Reported here rather than at the top of this block, where the
             // harness is already known: everything between the two can still
@@ -1956,9 +2089,13 @@ impl SessionManager {
             // fetches `origin/<default>` again and an upstream commit landing
             // since the fetch above would read as this turn's work. A tree created above has
             // none of that: it is on disk and clean, so its snapshot is exact.
+            // With the fetch still running, the fork point is read after it.
+            let fetching = start.is_some();
             let baseline = async {
                 match (owned_worktree, worktree_name.is_some()) {
+                    (false, true) if fetching => None,
                     (false, true) => git::base_ref_tree(cwd).await,
+                    (true, _) => git::fresh_tree(&session_cwd).await,
                     _ => git::snapshot_tree(&session_cwd).await,
                 }
             };
@@ -2005,12 +2142,17 @@ impl SessionManager {
                         spawn_cwd,
                         &session_cwd,
                         spawn_worktree,
+                        start,
                         is_new_session,
                         None,
                         app,
                     )
                     .await?
                 }
+            };
+            let baseline = match fetching {
+                true => git::base_ref_tree(cwd).await,
+                false => baseline,
             };
             // After the title and the index's first-prompt reading, which
             // describe the reader's words, not how the tree pushes.
@@ -2022,7 +2164,7 @@ impl SessionManager {
                 .send_msg(&sent, attachment_paths, issues, baseline, from, origin, app)
                 .await
             {
-                // Nothing has this session yet — it is inserted below — so
+                // Nothing has this session yet — the slot is filled below — so
                 // returning here is the last anything can reach that child, and
                 // a `Child` is not reaped on drop. Reachable with the child
                 // alive and well on Codex, where the send is a request the
@@ -2039,13 +2181,20 @@ impl SessionManager {
             // The prompt event is synthesized by `send_msg`, so read the log
             // back rather than returning empty — otherwise the frontend's first
             // render drops the user's own message.
-            let events = list_session_events(session_id).await?;
+            let events = match list_session_events(session_id).await {
+                Ok(events) => events,
+                Err(error) => {
+                    // As above: nothing has this session yet.
+                    let _ = session.kill_tree().await;
+                    return Err(error);
+                }
+            };
             // pi and omp started on no model have recorded the one they run,
             // and the snapshot must not put the unset pick back over it.
             if item.model.is_unset() && matches!(harness, Harness::Pi | Harness::Omp) {
                 item.model = session.model.clone();
             }
-            *self.slot(session_id).await.lock().await = Some(session);
+            *slot_guard = Some(session);
 
             // Returned so the frontend learns the resolved worktree name and
             // the backend-truncated title rather than guessing either.
@@ -2137,6 +2286,11 @@ impl SessionManager {
                 None => (false, false, false, false),
             };
 
+        // Stop can close the turn with the tree still half made, and replacing
+        // the child then would leave it that way.
+        let making_tree = making_tree(slot_guard.as_ref(), get_session_index_item(session_id).await?.as_ref()).await;
+        let busy = busy || making_tree;
+
         // Effort is fixed at spawn — the CLI has no `set_effort` control request
         // — so changing it means replacing the child. Resuming by id keeps the
         // conversation, and the log continues from the persisted seq.
@@ -2199,8 +2353,9 @@ impl SessionManager {
             None => cwd.to_string(),
         };
         // A fork into a new worktree has no folder until this send makes one,
-        // further down; only its project has to be there already.
-        match indexed.as_ref().filter(|i| i.fork_from.is_some() && i.worktree_name.is_some()) {
+        // further down, nor has a task whose child is still making it; only
+        // the project has to be there already.
+        match indexed.as_ref().filter(|i| i.worktree_name.is_some() && (i.fork_from.is_some() || making_tree)) {
             Some(unmade) => require_dir(&unmade.project_path, "The project folder").await?,
             None => require_dir(&session_cwd, "This session's folder").await?,
         }
@@ -2385,7 +2540,10 @@ impl SessionManager {
             // Last thing before the prompt goes down the pipe: the child is idle
             // but alive, so the narrower the gap the less of the user's own
             // editing lands on the turn's side of the diff.
-            let baseline = git::snapshot_tree(&session_cwd).await;
+            let baseline = match (making_tree, &indexed) {
+                (true, Some(item)) => git::base_ref_tree(&item.project_path).await,
+                _ => git::snapshot_tree(&session_cwd).await,
+            };
             s.send_msg(prompt, attachment_paths, issues, baseline, from, origin, app)
                 .await?;
             return Ok(SendOutcome {
@@ -2486,6 +2644,7 @@ impl SessionManager {
             &spawn_cwd,
             &session_cwd,
             pending_worktree.as_deref(),
+            None,
             is_new_session || fresh,
             cli_fork,
             app,
@@ -2783,7 +2942,7 @@ impl SessionManager {
             let (slot, session_id, app) = (slot.clone(), session_id.to_string(), app.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(STOP_GRACE).await;
-                close_unanswered_stop(&slot, &session_id, &status, epoch, &app).await;
+                close_open_turn(&slot, &session_id, &status, epoch, closing_turn("aborted", None), &app).await;
             });
         }
         Ok(())
@@ -3092,6 +3251,47 @@ impl SessionManager {
     }
 }
 
+impl SessionManager {
+    /// Takes back what a failed start left behind: the row written ahead of the
+    /// spawn, its log and its worktree. Only for a start from a draft, which
+    /// holds the task itself; any other keeps its row, the one trace of it.
+    ///
+    /// Not [`delete`](Self::delete): the app's browser and a retry both go on
+    /// under this id, and the worktree is waited for, or a retry on the same
+    /// base branch finds it still checked out. Answers whether a row went.
+    ///
+    /// Nothing goes where a send that waited out the failed start has since
+    /// started a child: the row and worktree are that one's. The slot is held
+    /// throughout, so none starts in the middle either.
+    pub async fn undo_start(&self, session_id: &str) -> bool {
+        let slot = self.slot(session_id).await;
+        let running = slot.lock().await;
+        if running.is_some() {
+            return false;
+        }
+        let item = match get_session_index_item(session_id).await {
+            Ok(Some(item)) => item,
+            Ok(None) => return false,
+            Err(e) => {
+                eprintln!("could not read {session_id} to undo its start: {e:#}");
+                return false;
+            }
+        };
+        if let Err(e) = delete_session(session_id).await {
+            eprintln!("could not undo the start of {session_id}: {e:#}");
+            return false;
+        }
+        let _one_at_a_time = SWEEPS.lock().await;
+        if let Err(e) = remove_session_worktree(&item).await {
+            eprintln!("could not remove worktree for {session_id}: {e:#}");
+        }
+        if let Err(e) = attachments::delete_session_attachments(session_id).await {
+            eprintln!("could not delete attachments for {session_id}: {e:#}");
+        }
+        true
+    }
+}
+
 /// One deleted session's leftovers at a time: two `git worktree remove`s in one
 /// repo race on its worktree list, and a parent's delete sweeps its children's.
 static SWEEPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -3359,6 +3559,7 @@ impl Session {
         // on a worktree creation, where the child spawns at the project root.
         session_cwd: &str,
         worktree_name: Option<&str>,
+        start: Option<git::Start>,
         is_new_session: bool,
         fork_from: Option<&str>,
         app: &Sink,
@@ -3373,6 +3574,7 @@ impl Session {
             cwd,
             session_cwd,
             worktree_name,
+            start,
             is_new_session,
             fork_from,
             app,
@@ -3402,6 +3604,7 @@ impl Session {
         // on a worktree creation, where the child spawns at the project root.
         session_cwd: &str,
         worktree_name: Option<&str>,
+        start: Option<git::Start>,
         is_new_session: bool,
         fork_from: Option<&str>,
         app: &Sink,
@@ -3419,6 +3622,7 @@ impl Session {
                     cwd,
                     session_cwd,
                     worktree_name,
+                    start,
                     is_new_session,
                     fork_from,
                     app,
@@ -3648,7 +3852,7 @@ impl Session {
             }
         }
         let since = self.status.lock().await.epoch();
-        let (_, runs) = deliver_prompt(
+        let (_, sent) = deliver_prompt(
             &self.id,
             self.harness,
             prompt,
@@ -3664,7 +3868,8 @@ impl Session {
             &self.stdin,
             app,
         )
-        .await?;
+        .await
+        .map_err(undelivered_reason)?;
 
         // After the write: a prompt that never reached the child starts
         // nothing, and the command's error is what the frontend acts on.
@@ -3676,7 +3881,7 @@ impl Session {
         // `on_send`, since doing it before would be reopened by it. The head is
         // the baseline: nothing ran, so the changes panel reads the turn as
         // having changed nothing rather than diffing it against "now".
-        if !runs {
+        if matches!(sent, Delivered::Handled) {
             let closed = AgentEvent::mint(
                 self.id.clone(),
                 self.harness,
@@ -3703,8 +3908,18 @@ impl Session {
         if let Some(next) = next {
             publish_status(&self.id, next, app).await;
         }
+        if let Delivered::Held(held) = sent {
+            self.settle_later(held, true, app).await;
+        }
 
         Ok(())
+    }
+
+    /// Leaves a held prompt to [`settle_held`], so its send can let go of the
+    /// session's lock.
+    async fn settle_later(&self, held: HeldPrompt, opened: bool, app: &Sink) {
+        let epoch = self.status.lock().await.epoch();
+        tokio::spawn(settle_held(self.id.clone(), self.status.clone(), epoch, opened, held, app.clone()));
     }
 
     /// Holds a prompt typed during a running turn. Nothing is written or
@@ -3852,7 +4067,12 @@ impl Session {
             }
             // Nothing logged yet — an attachment that could not be read — so the
             // composer keeps the draft and says why.
-            other => other.map(|_| ()),
+            Err(err) => Err(err),
+            Ok((_, Delivered::Held(held))) => {
+                self.settle_later(held, false, app).await;
+                Ok(())
+            }
+            Ok(_) => Ok(()),
         }
     }
 
@@ -4601,30 +4821,116 @@ impl std::fmt::Display for Undelivered {
     }
 }
 
+/// `err` as the agent's own reason, where it refused a send marked
+/// [`Undelivered`]. A command's error shows its outermost message alone, so
+/// the marker hid a signed-out pi's "No API key found" (#2398). An agent that
+/// died gave no reason, and keeps the marker over a bare "Broken pipe".
+fn undelivered_reason(err: anyhow::Error) -> anyhow::Error {
+    match crate::harness::rpc::refusal(&err) {
+        Some(reason) if err.is::<Undelivered>() => anyhow::anyhow!(reason),
+        _ => err,
+    }
+}
+
 /// A bot chat's hand-over, taken for one send and put back unless that send
 /// reached the agent, so a retry still carries the conversation. An ask the
 /// prompt armed is taken back the same way, or the next turn would answer it.
-struct HandoverGuard<'a> {
-    session_id: &'a str,
+struct HandoverGuard {
+    session_id: String,
     text: Option<String>,
     ask: bool,
 }
 
-impl HandoverGuard<'_> {
+impl HandoverGuard {
     fn sent(&mut self) {
         self.text = None;
         self.ask = false;
     }
 }
 
-impl Drop for HandoverGuard<'_> {
+impl Drop for HandoverGuard {
     fn drop(&mut self) {
         if let Some(text) = self.text.take() {
-            crate::bots::restore_handover(self.session_id, text);
+            crate::bots::restore_handover(&self.session_id, text);
         }
         if self.ask {
-            crate::bots::talk::undo_ask(self.session_id);
+            crate::bots::talk::undo_ask(&self.session_id);
         }
+    }
+}
+
+/// What the child made of a prompt.
+enum Delivered {
+    Runs,
+    /// Taken with no run to follow, so nothing will close its turn.
+    Handled,
+    Held(HeldPrompt),
+}
+
+/// A prompt pi has not accepted yet, one of its extensions asking the reader
+/// first. [`settle_held`] sees it through, off the session's lock.
+struct HeldPrompt {
+    runs: tokio::task::JoinHandle<Result<bool>>,
+    client: crate::harness::pi::rpc::PiClient,
+    handover: HandoverGuard,
+}
+
+/// Waits out a [`HeldPrompt`] and does what its send would have: closes the
+/// turn it `opened` where no run follows, and says why where pi refused it.
+/// `epoch` is that turn's, so one stopped or taken over since is left alone.
+async fn settle_held(
+    session_id: String,
+    status: Arc<Mutex<StatusTracker>>,
+    epoch: u64,
+    opened: bool,
+    held: HeldPrompt,
+    app: Sink,
+) {
+    let HeldPrompt { runs, client, mut handover } = held;
+    let refused = match runs.await.unwrap_or_else(|err| Err(err.into())) {
+        Ok(true) => return handover.sent(),
+        Ok(false) => {
+            handover.sent();
+            None
+        }
+        Err(err) => {
+            // Asks are taken by the turn that ends, so past it the last one
+            // armed is another prompt's.
+            handover.ask &= status.lock().await.epoch() == epoch;
+            Some(format!("{err:#}"))
+        }
+    };
+    drop(handover);
+
+    let Some(slot) = manager().existing(&session_id).await else { return };
+    // The reader's own Stop draws nothing, and is no success whatever pi
+    // answers: a routine's run would count its input as looked at.
+    let stopped = client.stopping();
+    let refused = refused.filter(|_| !stopped);
+    if opened {
+        let closing = match &refused {
+            _ if stopped => closing_turn("aborted", None),
+            Some(why) => closing_turn("error", Some(&format!("This message could not be sent: {why}"))),
+            None => AgentEventPayload::TurnCompleted {
+                status: TurnStatus::Success,
+                stop_reason: None,
+                final_text: None,
+                usage: None,
+                duration_ms: None,
+                head: None,
+                auth_failed: false,
+            },
+        };
+        if close_open_turn(&slot, &session_id, &status, epoch, closing, &app).await {
+            return;
+        }
+    }
+    let Some(why) = refused else { return };
+    // Under the lock, and only on the child it was sent to: past a delete the
+    // write would bring the log back.
+    let guard = slot.lock().await;
+    if let Some(s) = guard.as_ref().filter(|s| Arc::ptr_eq(&s.status, &status)) {
+        report_send_failure(&session_id, s.harness, &why, &s.seq, &app).await;
     }
 }
 
@@ -4687,7 +4993,7 @@ async fn deliver_prompt(
     seq: &Arc<AtomicU64>,
     transport: &Transport,
     app: &Sink,
-) -> Result<(String, bool)> {
+) -> Result<(String, Delivered)> {
     // Ahead of the event, because it is what decides the event's own text:
     // a non-image attachment becomes an `@path` mention on the prompt, and
     // the transcript has to show what the model was actually given.
@@ -4712,7 +5018,7 @@ async fn deliver_prompt(
             || (send && matches!(transport, Transport::Fx(session) if session.compacts())));
     let lead_in = send && !compact && (!slash || fx || matches!(transport, Transport::Rpc(_)));
     let mut handover =
-        HandoverGuard { session_id, text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
+        HandoverGuard { session_id: session_id.to_string(), text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
     // Here, where the prompt reaches the child, not at send: a queued message
     // joins whichever turn takes it, and that turn is the one that answers.
     handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
@@ -4836,7 +5142,7 @@ async fn deliver_prompt(
     // Logged, not sent: the caller holds the text and opens the turn itself.
     if !send {
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
 
     // Codex's and fx's compactions open a turn of their own, closed as any
@@ -4846,18 +5152,18 @@ async fn deliver_prompt(
             Transport::Rpc(thread) => {
                 crate::harness::codex::compact(thread).await?;
                 handover.sent();
-                return Ok((given, true));
+                return Ok((given, Delivered::Runs));
             }
             Transport::Pi(client) => {
                 crate::harness::pi::compact(client).await?;
                 handover.sent();
-                return Ok((given, false));
+                return Ok((given, Delivered::Handled));
             }
             Transport::Fx(session) => {
                 let before = crate::bots::compact::occupancy(session_id).await;
                 crate::harness::fx::compact(session, before).await?;
                 handover.sent();
-                return Ok((given, true));
+                return Ok((given, Delivered::Runs));
             }
             _ => {}
         }
@@ -4869,17 +5175,24 @@ async fn deliver_prompt(
     if let Some((thread, input)) = codex {
         crate::harness::codex::start_turn(thread, input).await?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // pi takes a prompt as a command whose answer says it was accepted, so the
     // write is the send rather than a line the child picks up on its own
     // schedule.
     if let Transport::Pi(client) = transport {
-        let runs = crate::harness::pi::send_prompt(client, &given, delivery, &prepared.images)
+        let accepted = crate::harness::pi::send_prompt(session_id, client, &given, delivery, &prepared.images)
             .await
             .context(Undelivered)?;
+        let runs = match accepted {
+            crate::harness::pi::Accepted::Now { runs } => runs,
+            crate::harness::pi::Accepted::Held(runs) => {
+                let held = HeldPrompt { runs, client: client.clone(), handover };
+                return Ok((given, Delivered::Held(held)));
+            }
+        };
         handover.sent();
-        return Ok((given, runs));
+        return Ok((given, if runs { Delivered::Runs } else { Delivered::Handled }));
     }
     // grok takes a prompt into the running turn through a method of its own;
     // a second `session/prompt` would take over the id the turn settles on.
@@ -4888,21 +5201,19 @@ async fn deliver_prompt(
             .await
             .context(Undelivered)?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
-    // OpenCode 2 takes a prompt into the running turn through
-    // `_session/steering`. A turn that ended under the caller's check answers
-    // "promptRequired", and the prompt opens the next turn instead: written
-    // before the last turn's answer was read, it takes over the id that
-    // closes the turn, so the two read as one.
     // agy takes a second `session/prompt` into the running turn.
     if let (Transport::Antigravity(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
         crate::harness::antigravity::steer(session, &given, &prepared.images)
             .await
             .context(Undelivered)?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
+    // OpenCode 2 takes a prompt into the running turn through
+    // `_session/steering`. Where that turn ended under the caller's check, the
+    // prompt opens the next one instead.
     if let (Transport::OpenCode(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
         let injected = crate::harness::opencode::steer(session, &given, &prepared.images)
             .await
@@ -4913,7 +5224,7 @@ async fn deliver_prompt(
                 .context(Undelivered)?;
         }
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // An added agent's `_session/steering`, OpenCode 2's shape.
     if let (Transport::Acp(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
@@ -4926,14 +5237,14 @@ async fn deliver_prompt(
                 .context(Undelivered)?;
         }
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     // fx and grok take a prompt as a request that blocks for the turn, so the
     // write is the send and the reader settles the answer.
     if let Some(sent) = transport.open_turn(&given, &prepared.images).await {
         sent?;
         handover.sent();
-        return Ok((given, true));
+        return Ok((given, Delivered::Runs));
     }
     let stdin = transport.lines()?;
 
@@ -4963,7 +5274,7 @@ async fn deliver_prompt(
     let line = json!({"type":"user","message":{"role":"user","content": content}});
     write_line(stdin, &line).await?;
     handover.sent();
-    Ok((given, true))
+    Ok((given, Delivered::Runs))
 }
 
 /// The handles a read loop needs once its harness has stopped being relevant.
@@ -5026,6 +5337,86 @@ static REACTED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, String>>> =
 static CLOSED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, std::collections::HashSet<String>>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// Each bot session's streaming reply while it could still be only a silent
+/// tool's name written out as text (#2311): its opening event and its text so
+/// far. Kept back, or the name flashes as a bubble before it is dropped.
+static HELD_NAMES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (AgentEvent, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// What a stream event does to a reply held as a possible tool name.
+enum HeldName {
+    /// Kept back, or part of one that was: nothing to send.
+    Kept,
+    /// The reply says more than a name. This opening goes out first, then the
+    /// event itself, now carrying all the text held.
+    Opens(Box<AgentEvent>),
+    /// Not a held block's.
+    Passes,
+}
+
+/// Holds a bot's reply back while it streams as a possible tool name. The
+/// committed text still draws whatever was held to the end, unless it is one.
+fn hold_name(event: &mut AgentEvent) -> HeldName {
+    use crate::events::{BlockType, DeltaEvent};
+    use crate::harness::claude_code::no_reply::may_name;
+    let session_id = event.session_id.clone();
+    let AgentEventPayload::Delta(delta) = &mut event.payload else { return HeldName::Passes };
+    let mut held = HELD_NAMES.lock().unwrap();
+    if matches!(delta, DeltaEvent::BlockStart { block_type: BlockType::Text, .. }) {
+        held.insert(session_id, (event.clone(), String::new()));
+        return HeldName::Kept;
+    }
+    let same = |block: &crate::events::BlockRef| {
+        held.get(&session_id).is_some_and(|(opening, _)| {
+            matches!(&opening.payload, AgentEventPayload::Delta(DeltaEvent::BlockStart { block: b, .. }) if b == block)
+        })
+    };
+    match delta {
+        DeltaEvent::TextDelta { block, text } if same(block) => {
+            let so_far = &mut held.get_mut(&session_id).expect("matched above").1;
+            so_far.push_str(text);
+            if may_name(so_far) {
+                return HeldName::Kept;
+            }
+            let (opening, so_far) = held.remove(&session_id).expect("matched above");
+            *text = so_far;
+            HeldName::Opens(Box::new(opening))
+        }
+        DeltaEvent::BlockStop { block } if same(block) => {
+            held.remove(&session_id);
+            HeldName::Kept
+        }
+        _ => HeldName::Passes,
+    }
+}
+
+/// Whether `payload` could be a bot writing a silent tool's name as its reply,
+/// so whose session it is matters. Everything else skips the look-up.
+fn could_name(payload: &AgentEventPayload) -> bool {
+    use crate::events::{BlockType, DeltaEvent};
+    use crate::harness::claude_code::no_reply::names_only;
+    match payload {
+        AgentEventPayload::Delta(DeltaEvent::BlockStart { block_type: BlockType::Text, .. }) => true,
+        AgentEventPayload::AssistantText { text, .. } => names_only(text),
+        AgentEventPayload::TurnCompleted { final_text: Some(text), .. } => names_only(text),
+        _ => false,
+    }
+}
+
+/// Drops a bot's reply that is only a silent tool's name, as if it had made the
+/// call: no text event, and no `final_text` for the turn's close to report.
+fn drops_name(payload: &mut AgentEventPayload) -> bool {
+    use crate::harness::claude_code::no_reply::names_only;
+    match payload {
+        AgentEventPayload::AssistantText { text, .. } => names_only(text),
+        AgentEventPayload::TurnCompleted { final_text, .. } => {
+            final_text.take_if(|t| names_only(t));
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Drops what `session_id`'s turn noted for its close, for a turn that closes
 /// without a `TurnCompleted` reaching `ingest_event`: kept, it would count
 /// against the next turn.
@@ -5034,6 +5425,7 @@ fn forget_turn(session_id: &str) {
     POSTED.lock().unwrap().remove(session_id);
     REACTED.lock().unwrap().remove(session_id);
     CLOSED.lock().unwrap().remove(session_id);
+    HELD_NAMES.lock().unwrap().remove(session_id);
 }
 
 /// Records a reaction landing in `session_id`, for [`REACTED`].
@@ -5140,6 +5532,22 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // Never logged or drawn: the `block_stop` behind it retires its preview.
     if agent_event.subagent.is_none() && drops_echo(ctx.session_id, &mut agent_event.payload) {
         return;
+    }
+    if agent_event.subagent.is_none() {
+        let of_bot = could_name(&agent_event.payload) && crate::bots::bot_at(ctx.session_cwd).await.is_some();
+        if of_bot && drops_name(&mut agent_event.payload) {
+            return;
+        }
+        let opens = matches!(agent_event.payload, AgentEventPayload::Delta(crate::events::DeltaEvent::BlockStart { .. }));
+        if of_bot || !opens {
+            match hold_name(&mut agent_event) {
+                HeldName::Kept => return,
+                HeldName::Opens(opening) => {
+                    app.emit("agent_event", &*opening).ok();
+                }
+                HeldName::Passes => {}
+            }
+        }
     }
     if agent_event.subagent.is_none() {
         if let AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } = &agent_event.payload {
@@ -5870,6 +6278,7 @@ async fn flush_one_per_turn(
             {
                 Ok((text, _)) => texts.push(text),
                 Err(err) => {
+                    let err = undelivered_reason(err);
                     eprintln!("[queued flush err] {err}");
                     report_send_failure(session_id, harness, &err.to_string(), seq, app)
                         .await;
@@ -5882,7 +6291,7 @@ async fn flush_one_per_turn(
         // success the reservation stands as `InProgress` and the turn is this
         // batch's; on failure every message is already on screen and in the log,
         // so the sentence saying why is the only thing still owing.
-        let mut handover = HandoverGuard { session_id, text: None, ask: false };
+        let mut handover = HandoverGuard { session_id: session_id.to_string(), text: None, ask: false };
         if !texts.is_empty() {
             handover.text = take_hidden(session_id).await;
         }
@@ -5948,6 +6357,7 @@ async fn deliver_batch(
         {
             Ok(_) => *delivered += 1,
             Err(err) => {
+                let err = undelivered_reason(err);
                 eprintln!("[queued flush err] {err}");
                 // Drawn, not only logged. The prompt is already on screen and in
                 // the log — `deliver_prompt` writes the user's own event before
@@ -6155,6 +6565,53 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_name_written_as_the_reply_counts_as_none() {
+        let text = |t: &str| drops_name(&mut AgentEventPayload::AssistantText { block: None, text: t.into() });
+        assert!(text("mcp__dray__no_reply_needed"));
+        assert!(!text("I used mcp__dray__no_reply_needed there."));
+        let close = |t: &str| {
+            let mut payload: AgentEventPayload = serde_json::from_value(
+                serde_json::json!({"type": "turn_completed", "status": "success", "finalText": t}),
+            )
+            .unwrap();
+            assert!(!drops_name(&mut payload), "the turn still closes");
+            match payload {
+                AgentEventPayload::TurnCompleted { final_text, .. } => final_text,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(close("`mcp__dray__react`"), None);
+        assert_eq!(close("Merged it.").as_deref(), Some("Merged it."));
+    }
+
+    #[test]
+    fn a_reply_streaming_as_a_tool_name_is_held_until_it_says_more() {
+        use crate::events::{BlockRef, BlockType, DeltaEvent};
+        let block = |index| BlockRef { message_id: "m".into(), index };
+        let event = |delta| {
+            AgentEvent::mint("held-name".into(), Harness::ClaudeCode, 0, None, None, AgentEventPayload::Delta(delta))
+        };
+        let open = |index| event(DeltaEvent::BlockStart { block: block(index), block_type: BlockType::Text });
+        let more = |index, text: &str| event(DeltaEvent::TextDelta { block: block(index), text: text.into() });
+
+        assert!(matches!(hold_name(&mut open(0)), HeldName::Kept));
+        for part in ["mcp", "__dray__", "no_reply_needed"] {
+            assert!(matches!(hold_name(&mut more(0, part)), HeldName::Kept), "{part}");
+        }
+        assert!(matches!(hold_name(&mut event(DeltaEvent::BlockStop { block: block(0) })), HeldName::Kept));
+
+        assert!(matches!(hold_name(&mut open(1)), HeldName::Kept));
+        assert!(matches!(hold_name(&mut more(1, "mcp")), HeldName::Kept));
+        let mut said = more(1, " is a protocol");
+        assert!(matches!(hold_name(&mut said), HeldName::Opens(_)));
+        assert!(matches!(
+            said.payload,
+            AgentEventPayload::Delta(DeltaEvent::TextDelta { text, .. }) if text == "mcp is a protocol"
+        ));
+        assert!(matches!(hold_name(&mut more(1, " for")), HeldName::Passes));
+    }
+
+    #[test]
     fn nothing_written_after_a_silent_tool_closed_the_turn_is_drawn() {
         let session = "closed-test";
         let text = |t: &str| AgentEventPayload::AssistantText { block: None, text: t.into() };
@@ -6282,6 +6739,28 @@ mod tests {
         assert!(sent.is::<Undelivered>());
         assert_eq!(format!("{sent:#}"), "couldn't hand the prompt to the agent: broken pipe");
         assert!(!anyhow::anyhow!("attachment unreadable").is::<Undelivered>());
+    }
+
+    /// Only a refusal is the agent's own words: one that died left an io error
+    /// or an unanswered request, and the reader keeps the plain sentence.
+    #[tokio::test]
+    async fn a_failed_send_shows_the_agents_reason_only_where_it_gave_one() {
+        let pending = crate::harness::rpc::Pending::<u8, String>::new();
+        let wait = |rx| pending.wait(&1, rx, Duration::from_secs(30), "prompt", "pi");
+        let shown = |sent: Result<serde_json::Value>| {
+            undelivered_reason(sent.context(Undelivered).unwrap_err()).to_string()
+        };
+
+        let rx = pending.register(1);
+        pending.settle(&1, Err("No API key found".into()));
+        assert_eq!(shown(wait(rx).await), "prompt failed: No API key found");
+
+        let rx = pending.register(1);
+        pending.fail_all();
+        assert_eq!(shown(wait(rx).await), "couldn't hand the prompt to the agent");
+
+        let broken = std::io::Error::from_raw_os_error(32);
+        assert_eq!(shown(Err(broken.into())), "couldn't hand the prompt to the agent");
     }
 
     /// A send holding one session's lock across a respawn — seconds of kill,
@@ -6714,7 +7193,7 @@ mod tests {
     }
 
     /// A settled row refuses the send read under the session's lock, as a
-    /// moved one does; an open one, or none, sends (#2124).
+    /// moved one does and one never written; an open one sends (#2124).
     #[test]
     fn a_settled_task_takes_no_send() {
         let row = |archived: bool, harness: &str| -> SessionIndexItem {
@@ -6729,7 +7208,44 @@ mod tests {
         assert_eq!(settled.to_string(), "This task is settled. Unsettle it to send.");
         assert!(refuse_send(Some(&row(false, "codex")), Harness::ClaudeCode).unwrap_err().to_string().contains("moved"));
         assert!(refuse_send(Some(&row(false, "claude_code")), Harness::ClaudeCode).is_ok());
-        assert!(refuse_send(None, Harness::ClaudeCode).is_ok());
+        assert!(refuse_send(None, Harness::ClaudeCode).unwrap_err().to_string().contains("didn't start"));
+    }
+
+    /// A send right after a start finds the folder `-w` has yet to make, and
+    /// only then is a missing folder not a missing one (#2399).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_worktree_on_its_way_is_not_a_missing_one() {
+        let row = |worktree: Option<&str>, cwd: &str| -> SessionIndexItem {
+            serde_json::from_value(json!({
+                "sessionId": "s", "harness": "claude_code", "cwd": cwd, "projectPath": "/p",
+                "title": "s", "status": "idle", "created": "2026-01-01T00:00:00Z",
+                "modified": "2026-01-01T00:00:00Z", "worktreeName": worktree, "archived": false, "pinned": false,
+            }))
+            .unwrap()
+        };
+        let coming = row(Some("w"), "/nowhere/w");
+        let manager = SessionManager::default();
+        let mut tracker = StatusTracker::default();
+        tracker.on_send();
+        let slot = child_with(&manager, "s", tracker).await;
+        let mut guard = slot.lock().await;
+
+        assert!(making_tree(guard.as_ref(), Some(&coming)).await);
+        // Stop can close the turn first.
+        let status = guard.as_ref().unwrap().status.clone();
+        status.lock().await.on_event(&turn_completed());
+        assert!(making_tree(guard.as_ref(), Some(&coming)).await);
+
+        assert!(!making_tree(guard.as_ref(), Some(&row(None, "/nowhere"))).await, "a folder no child makes");
+        assert!(!making_tree(guard.as_ref(), Some(&row(Some("w"), "/"))).await, "a tree already there");
+        assert!(!making_tree(None, Some(&coming)).await, "no child to make it");
+        guard.as_mut().unwrap().harness = Harness::Codex;
+        assert!(!making_tree(guard.as_ref(), Some(&coming)).await, "Dray makes Codex's before the row");
+        guard.as_mut().unwrap().harness = Harness::ClaudeCode;
+
+        status.lock().await.on_event(&AgentEventPayload::TurnStarted(Default::default()));
+        assert!(!making_tree(guard.as_ref(), Some(&coming)).await, "made, then deleted");
     }
 
     /// Only a child with nothing running and nothing waiting on it is stopped,
@@ -7042,8 +7558,9 @@ mod tests {
         turn_completed_auth(false)
     }
 
-    /// A limit with nothing to fall back on schedules the auto-continue, once;
-    /// overage in use carried the turn on and schedules nothing.
+    /// A limit that refused the turn schedules the auto-continue, once. Overage
+    /// in use, or a turn that finished under the report, schedules nothing: with
+    /// v2.1.340 against a stand-in API, a surfaced limit can precede either end.
     #[test]
     fn only_a_blocking_limit_schedules_a_continue() {
         let limited = |using_overage| AgentEventPayload::RateLimited {
@@ -7062,8 +7579,20 @@ mod tests {
 
         tracker.on_event(&limited(false));
         tracker.on_event(&turn_completed());
+        assert_eq!(tracker.take_limit_reset(), None, "the turn finished anyway");
+
+        tracker.on_event(&limited(false));
+        tracker.on_event(&turn_refused());
         assert_eq!(tracker.take_limit_reset().as_deref(), Some("2026-10-12T20:00:00.000Z"));
         assert_eq!(tracker.take_limit_reset(), None, "taken once");
+    }
+
+    fn turn_refused() -> AgentEventPayload {
+        let mut refused = turn_completed();
+        if let AgentEventPayload::TurnCompleted { status, .. } = &mut refused {
+            *status = TurnStatus::Error;
+        }
+        refused
     }
 
     fn turn_completed_auth(auth_failed: bool) -> AgentEventPayload {

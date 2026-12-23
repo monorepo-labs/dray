@@ -327,7 +327,7 @@ function Demo() {
 
   return (
     <TooltipProvider>
-      <div className="flex h-full">
+      <div className="flex h-screen">
         <div className="flex min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-10">
           <h1 className="mb-4 text-lg font-medium">More panel — todos beside subagents</h1>
 

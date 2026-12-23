@@ -1,5 +1,5 @@
 import { Cog6ToothIcon, FolderIcon, SignalSlashIcon, Square3Stack3DIcon } from "@heroicons/react/16/solid";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -59,6 +59,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { draftTitle, type Draft } from "@/hooks/useDrafts";
+import { useClock } from "@/hooks/useClock";
+import { useHandlers } from "@/hooks/useHandlers";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import { burstConfetti } from "@/lib/confetti";
 import type { ManualCheck } from "@/hooks/useUpdater";
@@ -70,7 +72,7 @@ import { sessionBranch } from "@/lib/pr";
 import { checkoutsOf, groupProjects, keyOfPath, leadPath, soleServer } from "@/lib/projectGroups";
 import { NO_PROJECT_KEY, NO_PROJECT_LABEL } from "@/lib/scratch";
 import { offlineLine, projectLabel, serverName, shownOffline, useServers } from "@/lib/servers";
-import { LOCAL, serverOfPath } from "@/lib/transport";
+import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { useResizable } from "@/components/ResizeHandle";
 import { useJumpDigit } from "@/lib/digitChords";
 import type { ShortcutId } from "@/lib/shortcuts";
@@ -237,10 +239,20 @@ type SessionListRow = {
   /// carries on below it. The last entry is this row's own parent — false there
   /// closes the line at the elbow, so a rail never runs on into an unrelated
   /// session.
-  guides: boolean[];
+  guides: readonly boolean[];
   /// This row opens a rail of its own for the rows under it.
   opens: boolean;
 };
+
+const NO_GUIDES: readonly boolean[] = [];
+/// One array per run of flags, off the array it extends: the walk runs again on
+/// every move in the list, and a fresh array each time redrew every nested row.
+const guidesBelow = new WeakMap<readonly boolean[], { true: readonly boolean[]; false: readonly boolean[] }>();
+function guidesUnder(guides: readonly boolean[], carriesOn: boolean): readonly boolean[] {
+  let below = guidesBelow.get(guides);
+  if (!below) guidesBelow.set(guides, (below = { true: [...guides, true], false: [...guides, false] }));
+  return below[`${carriesOn}`];
+}
 
 /// The order the list is drawn in, with a session spawned by an agent sitting
 /// directly under the one that spawned it — and the depth and guide flags each
@@ -284,7 +296,7 @@ export function sessionRows(items: SessionIndexItem[]): SessionListRow[] {
   const rows: SessionListRow[] = [];
   const seen = new Set<string>();
 
-  const walk = (item: SessionIndexItem, depth: number, guides: boolean[]) => {
+  const walk = (item: SessionIndexItem, depth: number, guides: readonly boolean[]) => {
     if (seen.has(item.sessionId)) return;
     seen.add(item.sessionId);
     const row: SessionListRow = { item, depth, guides, opens: false };
@@ -298,20 +310,20 @@ export function sessionRows(items: SessionIndexItem[]): SessionListRow[] {
       .sort(byRecency);
     const before = rows.length;
     kids.forEach((child, i) => {
-      walk(child, depth + 1, [...guides, i < kids.length - 1]);
+      walk(child, depth + 1, guidesUnder(guides, i < kids.length - 1));
     });
     row.opens = rows.length > before;
   };
 
   for (const root of [...items].filter((i) => !parentOf(i)).sort(byRecency)) {
-    walk(root, 0, []);
+    walk(root, 0, NO_GUIDES);
   }
 
   // A cycle in the index reaches no root, so its rows are still unemitted here.
   // Appended rather than dropped: the sidebar losing a session is worse than
   // drawing a strange order, and `seen` is what stops the walk itself hanging.
   for (const stranded of [...items].sort(byRecency)) {
-    walk(stranded, 0, []);
+    walk(stranded, 0, NO_GUIDES);
   }
 
   return rows;
@@ -378,10 +390,13 @@ const ASIDE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 
 /// Untouched long enough to count as set aside. Unsetting restamps
 /// `modified`, which is what lets an old one come back.
-// ponytail: read against the clock at render, so a row crosses the line on
-// the next re-render rather than on the minute; a timer if that ever shows.
 const stale = (item: SessionIndexItem) =>
   Date.now() - Date.parse(item.modified) > ASIDE_AFTER_MS;
+
+/// How many of `items` have gone stale: what a memo over [`sessionGroups`]
+/// takes as a dep, since time passing moves a row and no write says so.
+export const useStaleCount = (items: SessionIndexItem[]): number =>
+  useClock(() => items.reduce((n, item) => n + (stale(item) ? 1 : 0), 0));
 
 /// The rows drawn in their project's aside run, and everything else.
 ///
@@ -571,7 +586,7 @@ export function sessionGroups(
     const rows = members(g)
       .map((id) => byId.get(id))
       .filter((i): i is SessionIndexItem => Boolean(i))
-      .map((item) => ({ item, depth: 0, guides: [], opens: false }));
+      .map((item) => ({ item, depth: 0, guides: NO_GUIDES, opens: false }));
     return rows.length ? [{ kind: "group" as const, id: g.id, rows }] : [];
   });
   const ungrouped = items.filter((i) => !inSplit.has(i.sessionId));
@@ -786,30 +801,33 @@ export function filterSessions(
 /// [`sessionRows`] places it — a parent that isn't on screen means the row is
 /// drawn at the top level, so the menu item can never offer to cut a link the
 /// list doesn't draw.
-export function isNested(item: SessionIndexItem, items: SessionIndexItem[]): boolean {
-  return Boolean(
-    item.parentSessionId && items.some((i) => i.sessionId === item.parentSessionId),
-  );
+export function isNested(item: SessionIndexItem, drawn: ReadonlySet<string>): boolean {
+  return Boolean(item.parentSessionId && drawn.has(item.parentSessionId));
 }
 
 /// A bot a row can be handed to, and its machine where that is not the row's.
-export type AttachTarget = { bot: Bot; where: string | null };
+export type AttachTarget = { bot: Bot; where: ServerId | null };
 
-/// The bots a row can be handed to: every bot with a chat to hang it under,
-/// which its server refuses without, on any server. A bot on another machine
+/// `next`, or the last render's list where it holds the very same elements.
+function useKeptList<T>(next: readonly T[]): readonly T[] {
+  const kept = useRef(next);
+  if (kept.current.length !== next.length || next.some((v, i) => v !== kept.current[i])) kept.current = next;
+  return kept.current;
+}
+
+/// The bots a row can be handed to, out of `bots`: every bot with a chat to hang
+/// it under, which its server refuses without, on any server. A bot on another machine
 /// collects the task's reports from there, so the attach is refused where that
 /// machine cannot reach the row's, and says so. The row's own server's come
 /// first. None for a settled row or a bot's own chat; a bot's tasks never
 /// reach the sidebar.
-export function attachTargets(bots: readonly BotEntry[], item: SessionIndexItem): AttachTarget[] {
-  if (item.archived || botAt(bots.map((b) => b.bot), item.cwd)) return [];
+export function attachTargets(bots: readonly Bot[], item: SessionIndexItem): AttachTarget[] {
+  if (item.archived || botAt(bots, item.cwd)) return [];
   const server = serverOfPath(item.cwd);
-  const targets = bots
-    .filter((b) => b.session)
-    .map((b) => {
-      const at = serverOfPath(b.bot.path);
-      return { bot: b.bot, where: at === server ? null : serverName(at) };
-    });
+  const targets = bots.map((bot) => {
+    const at = serverOfPath(bot.path);
+    return { bot, where: at === server ? null : at };
+  });
   return [...targets.filter((t) => !t.where), ...targets.filter((t) => t.where)];
 }
 
@@ -1115,7 +1133,7 @@ function RailTip({
 const STRIP =
   "w-full justify-start pr-[calc(6px-6px*var(--rail,0))] pl-[calc(6px+5px*var(--rail,0))] transition-[color,background-color] [&_svg:not([class*='size-'])]:size-4 [&_svg]:opacity-[calc(0.8+0.2*var(--rail,0))] text-ui text-sidebar-foreground/80 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/80 dark:hover:bg-sidebar-accent/50";
 
-export default function Sidebar({
+function Sidebar({
   items,
   bots = [],
   newBotId,
@@ -1225,10 +1243,17 @@ export default function Sidebar({
     [archivedShown, statusBySession, askingSessions, prFor],
   );
   // No split runs in the settled list, for the reason it draws no Pinned group.
+  const staleCount = useStaleCount(items);
   const groups = useMemo(
     () => sessionGroups(items, projects, live, archivedShown, archivedShown ? [] : splits),
-    [items, projects, live, archivedShown, splits],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `staleCount` is the clock's part of the answer
+    [items, projects, live, archivedShown, splits, staleCount],
   );
+  const listed = useMemo(() => new Set(items.map((i) => i.sessionId)), [items]);
+  // The bots alone, off `bots`, which is made again on every move in any chat.
+  const attachBots = useKeptList(bots.flatMap((b) => (b.session ? [b.bot] : [])));
+  // For the re-render at midnight, which is what `isToday` below turns on.
+  useClock(() => new Date().toDateString());
   const rowCount = useMemo(
     () => groups.reduce((n, group) => n + group.rows.length, 0),
     [groups],
@@ -1391,6 +1416,54 @@ export default function Sidebar({
   // "No tasks yet." is a line about nothing.
   const filterShown =
     projects.length > 0 || projectFilter !== null || draftsShown || archivedRequested || archivedShown;
+
+  /// One row's props, for the list and the rail alike. Every one is a plain
+  /// value or keeps its identity until what it says moves, or the memo on the
+  /// row holds nothing back.
+  const rowProps = (group: SessionGroup, { item, depth, guides, opens }: SessionListRow) => ({
+    item,
+    depth,
+    guides,
+    opens,
+    status: statusBySession[item.sessionId] ?? item.status,
+    asking: askingSessions.has(item.sessionId),
+    kidsWorking: !archivedShown && !!subtasks?.get(item.sessionId)?.working,
+    pr: prFor(item.projectPath, sessionBranch(item)),
+    active: item.sessionId === selectedSessionId,
+    // The settled list is a history, and the question asked of it is "what did
+    // I finish today" — so everything older is held back rather than filtered
+    // out. Only there: the active list is a worklist, where an older row is
+    // still open work.
+    faded: archivedShown && !isToday(item.modified),
+    // A row on a server that dropped stays listed — its agent is still running
+    // there — and fades with its heading.
+    gone: offline(item.cwd),
+    offline: offlineLine(serverOfPath(item.cwd)),
+    // The flag too, for a row drawn in a split group or under a pinned
+    // ancestor, where no aside run holds it.
+    aside: !archivedShown && ((group.kind === "stage" && group.state === "aside") || item.aside),
+    // Nothing refreshes marks in the settled list: it asks for no repos, so its
+    // rows draw from a cache nothing will update. A stale glyph is the accepted
+    // trade; a stale *spinner* is not, since it animates a claim that something
+    // is happening now.
+    marksLive: !archivedShown,
+    nested: isNested(item, listed),
+    // A row drawn under Pinned below the top is there because its parent is —
+    // `splitPinned` only carries a nest whole. Unless it holds a pin of its own
+    // as well: that flag is real and outlives the ancestor's, so hiding the
+    // action there would strand it, and the row would come back pinned for no
+    // reason the reader could see once the ancestor was unpinned.
+    inheritsPin: group.kind === "pinned" && depth > 0 && !item.pinned,
+    onSelect,
+    onDropSession: archivedShown ? undefined : onDropSession,
+    onSetFlags,
+    onFork,
+    onDelete,
+    onDetach,
+    attachBots,
+    onAttach,
+    onMarkUnread,
+  });
 
   const asideRef = useRef<HTMLElement>(null);
   // The step ticks for itself, in `App`, where the chords land too.
@@ -1557,52 +1630,15 @@ export default function Sidebar({
             index > 0 && <div key={`gap ${groupKeys[index]}`} aria-hidden className="h-4 shrink-0" />,
             ...(group.kind === "drafts"
               ? group.drafts.map((draft) => (
-                  <RailTask
+                  <RailDraft
                     key={draft.id}
-                    label={draftTitle(draft)}
+                    draft={draft}
                     active={draft.id === openDraftId}
-                    onOpen={() => onOpenDraft(draft.id)}
-                    menu={(trigger) => <DraftMenu onDelete={() => onDeleteDraft(draft.id)}>{trigger}</DraftMenu>}
+                    onOpen={onOpenDraft}
+                    onDelete={onDeleteDraft}
                   />
                 ))
-              : group.rows.map(({ item, depth }) => {
-                  const status = statusBySession[item.sessionId] ?? item.status;
-                  const aside = !archivedShown && ((group.kind === "stage" && group.state === "aside") || item.aside);
-                  const gone = offline(item.cwd);
-                  return (
-                    <RailTask
-                      key={item.sessionId}
-                      sessionId={item.sessionId}
-                      label={item.title}
-                      // Its last status is all a dropped server left, so the
-                      // dot claims no work, as the row's orb does not.
-                      status={gone && status === "in_progress" ? "idle" : status}
-                      asking={askingSessions.has(item.sessionId)}
-                      active={item.sessionId === selectedSessionId}
-                      dim={aside ? "opacity-30" : ((archivedShown && !isToday(item.modified)) || gone) ? "opacity-50" : undefined}
-                      onOpen={() => void onSelect(item.sessionId)}
-                      menu={(trigger) => (
-                        <SessionMenu
-                          item={item}
-                          status={status}
-                          aside={aside}
-                          nested={isNested(item, items)}
-                          inheritsPin={group.kind === "pinned" && depth > 0 && !item.pinned}
-                          onSetFlags={onSetFlags}
-                          onFork={onFork}
-                          onDelete={onDelete}
-                          onDetach={onDetach}
-                          attachBots={onAttach && attachTargets(bots, item)}
-                          onAttach={onAttach}
-                          onMarkUnread={onMarkUnread}
-                          rail
-                        >
-                          {trigger}
-                        </SessionMenu>
-                      )}
-                    />
-                  );
-                })),
+              : group.rows.map((row) => <RailSession key={row.item.sessionId} {...rowProps(group, row)} />)),
           ])}
         </div>
       </> : <>
@@ -1782,11 +1818,8 @@ export default function Sidebar({
                   // not — it spans projects, so there is nothing to point at.
                   <HeadingRow
                     key={`heading ${key}`}
-                    onClick={
-                      underProject
-                        ? () => onNewSessionInProject(group.projectPath)
-                        : undefined
-                    }
+                    projectPath={underProject ? group.projectPath : undefined}
+                    onNewTask={onNewSessionInProject}
                     label={heading}
                     server={underProject ? headingServer(group.projectPath) : null}
                     offline={underProject && headingOffline(group.projectPath)}
@@ -1803,62 +1836,8 @@ export default function Sidebar({
                   />
                 )) : []),
 
-                ...(group.kind !== "drafts" ? group.rows.map(({ item, depth, guides, opens }) => (
-                  <SessionRow
-                    key={item.sessionId}
-                    item={item}
-                    depth={depth}
-                    guides={guides}
-                    opens={opens}
-                    status={statusBySession[item.sessionId] ?? item.status}
-                    asking={askingSessions.has(item.sessionId)}
-                    kids={archivedShown ? undefined : subtasks?.get(item.sessionId)}
-                    pr={prFor(item.projectPath, sessionBranch(item))}
-                    active={item.sessionId === selectedSessionId}
-                    // The settled list is a history, and the question asked of it is
-                    // "what did I finish today" — so everything older is held back
-                    // rather than filtered out. Only there: the active list is a
-                    // worklist, where an older row is still open work.
-                    // A row on a server that dropped stays listed — its agent
-                    // is still running there — and fades with its heading.
-                    faded={(archivedShown && !isToday(item.modified)) || offline(item.cwd)}
-                    offline={offlineLine(serverOfPath(item.cwd))}
-                    // The flag too, for a row drawn in a split group or under a
-                    // pinned ancestor, where no aside run holds it.
-                    aside={
-                      !archivedShown &&
-                      ((group.kind === "stage" && group.state === "aside") || item.aside)
-                    }
-                    // Nothing refreshes marks over here: the archived view asks for
-                    // no repos, so its rows draw from a cache nothing will update.
-                    // A stale glyph is the accepted trade; a stale *spinner* is not,
-                    // since it animates a claim that something is happening now.
-                    marksLive={!archivedShown}
-                    nested={isNested(item, items)}
-                    // A row drawn under Pinned below the top is there because
-                    // its parent is — `splitPinned` only carries a nest whole.
-                    // Unless it holds a pin of its own as well: that flag is
-                    // real and outlives the ancestor's, so hiding the action
-                    // there would strand it, and the row would come back pinned
-                    // for no reason the reader could see once the ancestor was
-                    // unpinned.
-                    inheritsPin={
-                      group.kind === "pinned" && depth > 0 && !item.pinned
-                    }
-                    onSelect={onSelect}
-                    onDragStart={
-                      !archivedShown
-                        ? (e) => startSessionDrag(e, item.sessionId, item.title, onDropSession)
-                        : undefined
-                    }
-                    onSetFlags={onSetFlags}
-                    onFork={onFork}
-                    onDelete={onDelete}
-                    onDetach={onDetach}
-                    attachBots={onAttach && attachTargets(bots, item)}
-                    onAttach={onAttach}
-                    onMarkUnread={onMarkUnread}
-                  />
+                ...(group.kind !== "drafts" ? group.rows.map((row) => (
+                  <SessionRow key={row.item.sessionId} {...rowProps(group, row)} />
                 )) : []),
             ];
           })
@@ -2058,6 +2037,8 @@ function BotList({
     undefined,
     true,
   );
+  // The drag hook makes `start` again every render; a row holds one for good.
+  const { onDragStart } = useHandlers({ onDragStart: start });
   return (
     <div ref={list} data-rail-keep className="mt-4 flex flex-col gap-px px-2">
       {shown.map(({ bot, session, preview }, i) => {
@@ -2072,11 +2053,13 @@ function BotList({
           unread={status === "completed" || (!!session && unreadWorking.has(session.sessionId))}
           asking={!!session && askingSessions.has(session.sessionId)}
           active={(!!session && session.sessionId === selectedSessionId) || bot.id === newBotId}
-          onOpen={() => onOpenBot?.(bot)}
-          onDelete={() => onDeleteBot?.(bot)}
-          onEdit={() => onEditBot?.(bot)}
+          offline={offlineLine(serverOfPath(bot.path))}
+          onOpen={onOpenBot}
+          onDelete={onDeleteBot}
+          onEdit={onEditBot}
           iconOnly={iconOnly}
-          onDragStart={(e) => start(e, i)}
+          index={i}
+          onDragStart={onDragStart}
           transform={offset(i)}
           held={drag?.from === i}
           gliding={!!drag && drag.from !== i}
@@ -2086,7 +2069,7 @@ function BotList({
   );
 }
 
-function BotRow({
+const BotRow = memo(function BotRow({
   bot,
   preview,
   sessionId,
@@ -2095,10 +2078,12 @@ function BotRow({
   unread,
   asking,
   active,
+  offline,
   onOpen,
   onDelete,
   onEdit,
   iconOnly = false,
+  index,
   onDragStart,
   transform,
   held = false,
@@ -2107,8 +2092,10 @@ function BotRow({
   bot: Bot;
   /// The rail: the face alone, the name in a tooltip.
   iconOnly?: boolean;
+  /// Its place in the list, which the reorder starts from.
+  index: number;
   /// The list's reorder: a press dragged past the dead zone.
-  onDragStart?: (e: React.PointerEvent<HTMLElement>) => void;
+  onDragStart: (e: React.PointerEvent<HTMLElement>, index: number) => void;
   transform?: string;
   /// The row in hand, lifted over the rest.
   held?: boolean;
@@ -2125,9 +2112,11 @@ function BotRow({
   unread: boolean;
   asking: boolean;
   active: boolean;
-  onOpen: () => void;
-  onDelete: () => void;
-  onEdit: () => void;
+  /// Its server is not connected, and why; see [`offlineLine`].
+  offline: string | null;
+  onOpen?: (bot: Bot) => void;
+  onDelete?: (bot: Bot) => void;
+  onEdit?: (bot: Bot) => void;
 }) {
   const digit = useJumpDigit(sessionId ?? "");
   const badge = botBadge(asking, unread, preview?.replies);
@@ -2137,7 +2126,6 @@ function BotRow({
   // the reader's own `*`. An older one sends the raw reply.
   const last = preview?.text || (!sessionId && greetingOf(bot).at(-1));
   const glimpse = last && (preview?.plain && preview.text ? last : previewLine(last));
-  const offline = offlineLine(serverOfPath(bot.path));
   const prefetch = useHoverPrefetch(offline ? null : sessionId);
 
   // StalledTasks' row layout, so a bot and its stalled tasks read alike.
@@ -2150,12 +2138,12 @@ function BotRow({
         <TooltipTrigger asChild>
         <button
           type="button"
-          onClick={onOpen}
+          onClick={() => onOpen?.(bot)}
           onPointerEnter={prefetch.onPointerEnter}
           onPointerLeave={prefetch.onPointerLeave}
           onPointerDown={(e) => {
             prefetch.onPointerDown();
-            onDragStart?.(e);
+            onDragStart(e, index);
           }}
           style={transform ? { transform } : undefined}
           aria-label={iconOnly ? bot.name : undefined}
@@ -2237,7 +2225,7 @@ function BotRow({
                   <span
                     className={cn("shrink-0 text-[11px] text-muted-foreground/70 tabular-nums", digit && "invisible")}
                   >
-                    {relativeTime(modified)}
+                    <Ago at={modified} />
                   </span>
                 )
               )}
@@ -2252,10 +2240,10 @@ function BotRow({
         </TooltipTrigger>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-44">
-        <ContextMenuItem className="text-ui" onSelect={onEdit}>
+        <ContextMenuItem className="text-ui" onSelect={() => onEdit?.(bot)}>
           Edit…
         </ContextMenuItem>
-        <ContextMenuItem className="text-ui text-destructive" onSelect={onDelete}>
+        <ContextMenuItem className="text-ui text-destructive" onSelect={() => onDelete?.(bot)}>
           Delete bot…
         </ContextMenuItem>
       </ContextMenuContent>
@@ -2263,7 +2251,7 @@ function BotRow({
     <TooltipContent side="right">{bot.name}</TooltipContent>
     </Tooltip>
   );
-}
+});
 
 /// A filter's pick on the rail, where its name has no room: the first letter
 /// or digit knocked out of a filled square, a 16px glyph like the icons beside it.
@@ -2362,13 +2350,54 @@ function RailTask({
   );
 }
 
-function HeadingRow({
-  onClick,
+const RailSession = memo(function RailSession(row: SessionRowProps) {
+  const { item, status, asking, active, faded, gone, aside, onSelect } = row;
+  return (
+    <RailTask
+      sessionId={item.sessionId}
+      label={item.title}
+      // Its last status is all a dropped server left, so the dot claims no
+      // work, as the row's orb does not.
+      status={gone && status === "in_progress" ? "idle" : status}
+      asking={asking}
+      active={active}
+      dim={aside ? "opacity-30" : faded || gone ? "opacity-50" : undefined}
+      onOpen={() => onSelect(item.sessionId)}
+      menu={(trigger) => (
+        <SessionMenu {...row} rail>
+          {trigger}
+        </SessionMenu>
+      )}
+    />
+  );
+});
+
+const RailDraft = memo(function RailDraft({
+  draft,
+  active,
+  onOpen,
+  onDelete,
+}: React.ComponentProps<typeof DraftRow>) {
+  return (
+    <RailTask
+      label={draftTitle(draft)}
+      active={active}
+      onOpen={() => onOpen(draft.id)}
+      menu={(trigger) => <DraftMenu onDelete={() => onDelete(draft.id)}>{trigger}</DraftMenu>}
+    />
+  );
+});
+
+const HeadingRow = memo(function HeadingRow({
+  projectPath,
+  onNewTask,
   label,
   server = null,
   offline = false,
 }: {
-  onClick?: () => void;
+  /// The project a click starts a task in; absent on a heading that is not one.
+  projectPath?: string;
+  onNewTask: (projectPath: string) => void;
   label: string;
   /// A remote project's server, drawn as a dimmer `-name` suffix so a
   /// hyphenated project still reads as two parts. Null for this Mac's.
@@ -2389,7 +2418,7 @@ function HeadingRow({
   );
   const mark = offline && <span className="ml-2 shrink-0 text-muted-foreground/60">disconnected</span>;
 
-  if (!onClick) {
+  if (projectPath === undefined) {
     return (
       <div className={shared}>
         {text}
@@ -2401,7 +2430,7 @@ function HeadingRow({
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={() => onNewTask(projectPath)}
       aria-label={`New task in ${label}`}
       // Hover stops short of `--foreground`: at full strength the heading became
       // the brightest text in the pane, louder than the sessions it labels.
@@ -2415,7 +2444,7 @@ function HeadingRow({
       <Plus className="ml-auto size-3.5 shrink-0 opacity-0 transition-opacity duration-150 group-hover/heading:opacity-100" />
     </button>
   );
-}
+});
 
 /// Hover-to-open for a filter's menu whose click does something else (steps to
 /// the next pick). Radix only opens on a press, and a pass-by must not open
@@ -2572,7 +2601,7 @@ function RailSpaces({
 ///
 /// Switching is a tap anywhere over the band, which becomes a menu once there
 /// are enough projects to pick from.
-function ProjectFilter({
+const ProjectFilter = memo(function ProjectFilter({
   projects,
   value,
   onChange,
@@ -2777,7 +2806,7 @@ function ProjectFilter({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
 
 /// One hover control on a session row. Stops the click from reaching the row's
 /// own handler, so acting on a session never also selects it.
@@ -3081,11 +3110,13 @@ export function RowMenu({
 /// A bot in the Attach menu: its face and name, and its machine after them
 /// where that is not the row's, so two bots of one name tell apart.
 function AttachBotName({ target: { bot, where } }: { target: AttachTarget }) {
+  // For the re-render: the row under the menu holds still when a machine is renamed.
+  useServers();
   return (
     <>
       <BotAvatar seed={bot.id} avatar={bot.avatar} still className="size-4 shrink-0" />
       <span className="truncate">{bot.name}</span>
-      {where && <span className="ml-auto shrink-0 pl-2 text-muted-foreground">{where}</span>}
+      {where && <span className="ml-auto shrink-0 pl-2 text-muted-foreground">{serverName(where)}</span>}
     </>
   );
 }
@@ -3101,7 +3132,7 @@ const ELBOW = 10;
 /// "draft": the drafts view is the only place one is drawn. No rail and no
 /// hover controls, since nothing has run. Delete sits on right-click, asking
 /// first the way a session row's does, since the text is the reader's own.
-function DraftRow({
+const DraftRow = memo(function DraftRow({
   draft,
   active,
   onOpen,
@@ -3141,12 +3172,12 @@ function DraftRow({
       >
         <span className="min-w-0 flex-1 truncate text-ui">{draftTitle(draft)}</span>
         <span className="shrink-0 pl-2 text-ui text-muted-foreground">
-          {relativeTime(draft.created)}
+          <Ago at={draft.created} />
         </span>
       </div>
     </DraftMenu>
   );
-}
+});
 
 /// A draft's right-click menu: Delete, asking first. Shared by the drafts
 /// view's row and the rail's dot.
@@ -3201,13 +3232,13 @@ function SessionMenu({
   onFork,
   onDelete,
   onDetach,
-  attachBots,
+  attachBots: bots,
   onAttach,
   onMarkUnread,
   rail = false,
   children,
 }: Pick<
-  React.ComponentProps<typeof SessionRow>,
+  SessionRowProps,
   | "item"
   | "status"
   | "aside"
@@ -3231,7 +3262,7 @@ function SessionMenu({
       forkDisabled={status === "in_progress"}
       onDelete={() => void onDelete(item.sessionId)}
       onDetach={nested ? () => void onDetach(item.sessionId) : undefined}
-      attachBots={attachBots}
+      attachBots={onAttach && attachTargets(bots, item)}
       onAttach={onAttach && ((bot) => void onAttach(item.sessionId, bot))}
       // Never on a settled row, whose list draws no aside run.
       aside={item.archived ? undefined : aside}
@@ -3285,73 +3316,54 @@ function SessionMenu({
   );
 }
 
-function SessionRow({
-  item,
-  depth,
-  guides,
-  opens,
-  status,
-  asking,
-  kids,
-  pr,
-  active,
-  faded = false,
-  offline = null,
-  aside = false,
-  marksLive = true,
-  onSelect,
-  onDragStart,
-  nested = false,
-  inheritsPin = false,
-  onSetFlags,
-  onFork,
-  onDelete,
-  onDetach,
-  attachBots,
-  onAttach,
-  onMarkUnread,
-}: {
+/// One session as a row draws it, the list's and the rail's dot alike. Both
+/// redraw on these and nothing else, so a value read any other way (a module
+/// store, the clock) wants its own subscription in the row or it goes stale.
+type SessionRowProps = {
   item: SessionIndexItem;
   /// Levels below the top; 0 draws no connector at all. See [`sessionRows`] —
   /// these three come out of the same walk that ordered the list.
   depth: number;
-  guides: boolean[];
+  guides: readonly boolean[];
   opens: boolean;
   status: SessionStatus;
   asking: boolean;
-  /// Its hidden subtasks, drawn as a spinner while any works.
-  kids?: Kids;
+  /// A hidden subtask of its own is at work, drawn as a spinner.
+  kidsWorking: boolean;
   /// The pull request this row is marked with, already narrowed to one where
   /// the branch carries several. Undefined covers both "no PR" and "we couldn't
   /// ask" — the mark is decoration, so the two read the same.
   pr?: PrMark;
   active: boolean;
-  faded?: boolean;
+  faded: boolean;
+  /// Its server is not answering, so the row fades and claims no work.
+  gone: boolean;
   /// Its server is not connected, said as the mark's tooltip. The row is what
   /// the server last answered, so nothing on it is live.
-  offline?: string | null;
+  offline: string | null;
   /// Drawn in its project's set-aside run, or flagged aside itself. Faded
   /// further than `faded`, since the reader asked for it out of the way.
-  aside?: boolean;
+  aside: boolean;
   /// Something is still refreshing this row's mark. False in the archived view,
   /// which asks for no repos — see the call site.
-  marksLive?: boolean;
+  marksLive: boolean;
   onSelect: (sessionId: string) => void;
   /// Warms the row's transcript once the pointer has rested on it, so the click
   /// finds it loaded. Loads without selecting.
-  /// Wires the row for dragging onto the transcript column. See `startSessionDrag`.
-  onDragStart?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  /// Where a row dragged onto the transcript column lands. See
+  /// `startSessionDrag`; absent where nothing is dragged.
+  onDropSession?: (target: DropTarget, dropped: string) => void;
   /// This row has a parent in the same list, so 'Detach from parent' is a real
   /// offer. Kept apart from `depth` only because a cyclic index draws a row at
   /// the top level that still has a link worth cutting.
-  nested?: boolean;
+  nested: boolean;
   /// This row is in the Pinned group through an ancestor *and* carries no pin
   /// of its own. Pinning it would then decide nothing on screen — the row stays
   /// where it is either way — so the action is dropped rather than left
   /// offering a verb that moves nothing and leaves a flag behind. A row holding
   /// its own pin keeps the action whatever its ancestor does: that flag is the
   /// one thing there the reader can still be surprised by later.
-  inheritsPin?: boolean;
+  inheritsPin: boolean;
   onSetFlags: (
     sessionId: string,
     flags: { archived?: boolean; pinned?: boolean; aside?: boolean },
@@ -3359,10 +3371,39 @@ function SessionRow({
   onFork: (sessionId: string, worktree: boolean) => Promise<void>;
   onDelete: (sessionId: string) => Promise<void>;
   onDetach: (sessionId: string) => Promise<void>;
-  attachBots?: AttachTarget[];
+  /// See [`attachTargets`].
+  attachBots: readonly Bot[];
   onAttach?: (sessionId: string, bot: Bot) => Promise<void>;
   onMarkUnread: (sessionId: string) => void;
-}) {
+};
+
+const SessionRow = memo(function SessionRow({
+  item,
+  depth,
+  guides,
+  opens,
+  status,
+  asking,
+  kidsWorking,
+  pr,
+  active,
+  faded,
+  gone,
+  offline,
+  aside,
+  marksLive,
+  onSelect,
+  onDropSession,
+  nested,
+  inheritsPin,
+  onSetFlags,
+  onFork,
+  onDelete,
+  onDetach,
+  attachBots,
+  onAttach,
+  onMarkUnread,
+}: SessionRowProps) {
   // The keyboard shortcut can walk the selection past the fold, and `nearest`
   // means a row selected by click — already in view — doesn't scroll at all.
   const ref = useRef<HTMLDivElement>(null);
@@ -3378,6 +3419,7 @@ function SessionRow({
   // The trailing slot is drawing a spinner or an orb rather than a timestamp.
   // An offline row's mark stays under the cursor like the orb does, since its
   // tooltip is the only place the reason is said.
+  const dimmed = faded || gone;
   const live = !!offline || (marksLive && pr?.checksState === "RUNNING") || status === "in_progress";
   // While the jump modifier is held, this row's digit takes the slot.
   const digit = useJumpDigit(item.sessionId);
@@ -3408,7 +3450,7 @@ function SessionRow({
         onPointerLeave={prefetch.onPointerLeave}
         onPointerDown={(e) => {
           prefetch.onPointerDown();
-          onDragStart?.(e);
+          if (onDropSession) startSessionDrag(e, item.sessionId, item.title, onDropSession);
         }}
         onKeyDown={(e) => {
           // Keys bubbling up from the hover buttons are theirs: taking Enter
@@ -3439,10 +3481,10 @@ function SessionRow({
           // moment the row is reached for — the fade sorts the list at a glance
           // and must not make an old row harder to read once it's the one being
           // used.
-          (faded || aside) &&
+          (dimmed || aside) &&
             !active &&
             "hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100",
-          !active && (aside ? "opacity-30" : faded && "opacity-50"),
+          !active && (aside ? "opacity-30" : dimmed && "opacity-50"),
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
           // `data-state` is the trigger's, set on this element by
           // `ContextMenuTrigger asChild` — an open menu holds the row lit, since
@@ -3527,7 +3569,7 @@ function SessionRow({
 
         {/* Its hidden subtasks at work, beside the PR's mark for the same
             reason: taking no room where there is nothing to say. */}
-        {kids?.working && <SubtaskSpinner className="mr-1" />}
+        {kidsWorking && <SubtaskSpinner className="mr-1" />}
 
         {/* The hover buttons float over this title's tail, and a mask fades
             the text out under them. A mask rather than a filled backdrop: the
@@ -3592,7 +3634,7 @@ function SessionRow({
               ) : status === "in_progress" ? (
                 <Orb state="working" label="Working" />
               ) : (
-                relativeTime(item.modified)
+                <Ago at={item.modified} />
               )}
             </span>
             {/* Over the slot rather than in it, so the slot keeps its width and
@@ -3658,4 +3700,14 @@ function SessionRow({
       </div>
     </SessionMenu>
   );
+});
+
+/// A row's time. Kept to a component of its own, on the clock: the row around
+/// it holds still while minutes pass.
+function Ago({ at }: { at: string }) {
+  // Past a week it is a date, which no tick moves.
+  useClock(() => (Date.now() - Date.parse(at) < 7 * 86_400_000 ? relativeTime(at) : ""));
+  return relativeTime(at);
 }
+
+export default memo(Sidebar);

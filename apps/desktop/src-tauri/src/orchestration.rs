@@ -784,6 +784,7 @@ async fn reach(machine: &str, mut request: Request, app: &Sink) -> Result<Respon
     };
     let carries = match &request {
         Request::CreateSession(create) => create.harness.clone(),
+        Request::CreateBot(create) => create.harness.clone(),
         _ => None,
     };
     // On a sandbox `--project` may name the GitHub repo itself: the machine
@@ -1004,6 +1005,7 @@ pub async fn answer_forward(forward: Forward, app: Sink) -> Response {
             Request::CreateSession(create) => job(move || create_session(create, caller, app)),
             Request::CreateDraft(create) => job(move || create_draft(create, caller, app)),
             Request::StartDraft(start) => job(move || start_draft(start, caller, app)),
+            Request::CreateBot(create) => job(move || create_bot(create, caller, app)),
             Request::SendMessage(send) => job(move || send_message(send, forward.sender, app)),
             Request::SendToBot(send) => job(move || send_to_bot(send, forward.sender, forward.ask, app)),
             // A bot's machine handing it a task that runs here (`attach_from_afar`).
@@ -1062,6 +1064,7 @@ pub(crate) mod elsewhere {
     use super::*;
     use crate::machines;
     use anyhow::anyhow;
+    use futures_util::StreamExt;
     use serde_json::json;
 
     /// `--machine cloud`: a fresh Dray Cloud machine for one task, as the
@@ -1110,7 +1113,7 @@ pub(crate) mod elsewhere {
         let p = crate::byo_boat::held_account(p).await;
         let id = Box::pin(crate::byo_boat::start_sized_machine(slug.to_string(), p, size))
             .await
-            .map_err(|e| anyhow!("couldn't start a {label} machine: {e}"))?;
+            .map_err(|e| anyhow!("couldn't start a machine on {label}: {e}"))?;
         let cloned = async {
             let saved = machines::on(&id).await?;
             machines::call(&saved, "clone_github_repo", json!({ "slug": slug })).await
@@ -1195,18 +1198,21 @@ pub(crate) mod elsewhere {
         Missing(Vec<(String, String)>),
     }
 
-    /// The machine holding session `id`, where one does. Every machine is
-    /// asked at once, each given [`machines::SWEEP`].
+    /// The machine holding session `id`, where one does: every machine is
+    /// asked at once ([`machines::sweep`]) and the first that has it answers,
+    /// so one asleep holds up only an id nobody has.
     pub async fn locate(id: &str) -> Located {
-        let list: Vec<_> = machines::load().await.into_iter().filter(|m| !m.off).collect();
-        let asks = list.iter().map(|m| async move {
-            let row =
-                tokio::time::timeout(machines::SWEEP, machines::call(m, "session_index_item", json!({ "sessionId": id })))
-                    .await
-                    .unwrap_or_else(|_| Err(format!("{} did not answer in time", m.name)));
-            (m.id.clone(), m.name.clone(), row)
-        });
-        located(futures_util::future::join_all(asks).await)
+        let mut asked = machines::sweep("session_index_item", json!({ "sessionId": id })).await;
+        let mut answers = Vec::new();
+        while let Some((at, machine, row)) = asked.next().await {
+            if matches!(&row, Ok(row) if !row.is_null()) {
+                return Located::On(machine.id);
+            }
+            answers.push((at, machine, row));
+        }
+        // In the list's order, so the note names machines the same way each time.
+        answers.sort_by_key(|(at, ..)| *at);
+        located(answers.into_iter().map(|(_, m, row)| (m.id, m.name, row)).collect())
     }
 
     /// Sorts a sweep's answers: a row is the session, `null` a machine
@@ -1241,17 +1247,13 @@ pub(crate) mod elsewhere {
     /// Session `id`'s row on the machine holding it, with that machine's id and
     /// name. Asked the way [`locate`] asks.
     pub async fn session_row(id: &str) -> Option<((String, String), SessionIndexItem)> {
-        let list: Vec<_> = machines::load().await.into_iter().filter(|m| !m.off).collect();
-        let asks = list.iter().map(|m| async move {
-            let row = tokio::time::timeout(
-                machines::SWEEP,
-                machines::call(m, "session_index_item", json!({ "sessionId": id })),
-            )
-            .await;
-            let row: SessionIndexItem = serde_json::from_value(row.ok()?.ok()?).ok()?;
-            Some(((m.id.clone(), m.name.clone()), row))
-        });
-        futures_util::future::join_all(asks).await.into_iter().flatten().next()
+        let mut asked = machines::sweep("session_index_item", json!({ "sessionId": id })).await;
+        while let Some((_, machine, row)) = asked.next().await {
+            if let Some(row) = row.ok().and_then(|row| serde_json::from_value(row).ok()) {
+                return Some(((machine.id, machine.name), row));
+            }
+        }
+        None
     }
 
     /// The branch checked out at `cwd` on machine `id`, or `None` where it
@@ -1282,6 +1284,13 @@ pub(crate) mod elsewhere {
     /// session it answers with as that machine's.
     pub async fn forward(machine: &str, forward: &Forward) -> Result<Response> {
         forward_to(&machines::on(machine).await.map_err(anyhow::Error::msg)?, forward).await
+    }
+
+    /// [`forward_to`] as one of every machine asked at once: one lately silent
+    /// is not waited out again ([`machines::swept`]).
+    async fn forward_swept(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
+        let answer = machines::swept(saved, "orchestrate", serde_json::to_value(forward)?).await;
+        forwarded(saved, forward, answer).await
     }
 
     /// How often a settle waiting on a task machine looks for it gone.
@@ -1383,10 +1392,21 @@ pub(crate) mod elsewhere {
     }
 
     async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
-        let args = serde_json::to_value(forward)?;
-        let answer = match machines::call(saved, "orchestrate", args.clone()).await {
+        let answer = machines::call(saved, "orchestrate", serde_json::to_value(forward)?).await;
+        forwarded(saved, forward, answer).await
+    }
+
+    /// What `forward` came to on `saved`, whose first `answer` this is.
+    async fn forwarded(
+        saved: &machines::Saved,
+        forward: &Forward,
+        answer: Result<serde_json::Value, String>,
+    ) -> Result<Response> {
+        let answer = match answer {
             // A Boat task machine stopped for idleness is woken by what is sent to it.
-            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => machines::call(saved, "orchestrate", args).await,
+            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => {
+                machines::call(saved, "orchestrate", serde_json::to_value(forward)?).await
+            }
             answer => answer,
         };
         let answer = answer.map_err(|e| {
@@ -1491,6 +1511,9 @@ pub(crate) mod elsewhere {
             }
             Request::StartDraft(start) => {
                 forward.caller = caller(parent_of(start.parent_session_id.as_deref()).await?.as_ref()).await?;
+            }
+            Request::CreateBot(create) => {
+                forward.caller = caller(parent_of(create.parent_session_id.as_deref()).await?.as_ref()).await?;
             }
             Request::SendMessage(SendMessage { from_session_id, .. })
             | Request::SendToBot(SendToBot { from_session_id, .. }) => {
@@ -1601,7 +1624,7 @@ pub(crate) mod elsewhere {
         else {
             return (Vec::new(), unasked);
         };
-        let asks = on.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_to(m, &forward)));
+        let asks = on.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_swept(m, &forward)));
         let answers = futures_util::future::join_all(asks).await;
         let mut tabs = Vec::new();
         for (m, answer) in on.iter().zip(answers) {
@@ -1635,7 +1658,7 @@ pub(crate) mod elsewhere {
             bail!("listing this machine's sessions answered something else");
         };
         let list: Vec<_> = machines::load().await.into_iter().filter(|m| !m.off).collect();
-        let asks = list.iter().map(|m| tokio::time::timeout(machines::SWEEP, self::forward(&m.id, &forward)));
+        let asks = list.iter().map(|m| tokio::time::timeout(machines::SWEEP, forward_swept(m, &forward)));
         let mut unanswered = Vec::new();
         for (machine, answer) in list.iter().zip(futures_util::future::join_all(asks).await) {
             match answer {
@@ -1833,13 +1856,7 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
                 Attached::There(session) => Ok(Response::Session { session, note: None }),
             }
         }),
-        Request::CreateBot(create) => job(move || async move {
-            let avatar = bots::face(create.shape.as_deref(), create.hue, create.colour.as_deref())?;
-            let bot = bots::create_bot(create.name, Some(avatar)).await?;
-            crate::analytics::bot_created(None, "cli");
-            app.emit(bots::BOTS_CHANGED, ()).ok();
-            Ok(Response::Bot { bot: bots::summary(bot).await })
-        }),
+        Request::CreateBot(create) => job(move || create_bot(create, None, app)),
         Request::ListBots => job(move || async move {
             let items = store::read_index().await?;
             let mut summaries = Vec::new();
@@ -3391,6 +3408,8 @@ async fn start_draft(start: StartDraft, caller: Option<&Caller>, app: &Sink) -> 
     Err(error)
 }
 
+/// Starts `draft` as a session. A start that fails leaves no row: the draft goes
+/// back on the list, and starting it again would list the task twice.
 async fn start_session(
     draft: &StoredDraft,
     parent: Option<&str>,
@@ -3446,7 +3465,16 @@ async fn start_session(
             None,
             app,
         )
-        .await?;
+        .await;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if manager().undo_start(&session_id).await {
+                app.emit(SESSION_DELETED, &SessionDeletedEvent { session_id }).ok();
+            }
+            return Err(error);
+        }
+    };
     let item = outcome
         .snapshot
         .map(|s| s.index_item)
@@ -3813,6 +3841,54 @@ async fn send_message(send: SendMessage, carried: Option<MessageSender>, app: &S
     })
 }
 
+/// `dray bot new`: the bot alone, its chat starting on the first message to
+/// it. A pick is checked here, while whoever named it can still fix it, and
+/// kept on the bot for that chat.
+async fn create_bot(create: dray_proto::CreateBot, caller: Option<&Caller>, app: &Sink) -> Result<Response> {
+    let avatar = bots::face(create.shape.as_deref(), create.hue, create.colour.as_deref())?;
+    let first_pick = match create.picks() {
+        true => {
+            let parent = calling(create.parent_session_id.as_deref(), caller).await?.map(|c| c.0);
+            Some(first_pick(&create, parent.as_ref()).await?)
+        }
+        false => None,
+    };
+    let harness = first_pick.as_ref().map(|p| p.harness);
+    let bot = bots::create_bot_on(create.name, Some(avatar), first_pick).await?;
+    crate::analytics::bot_created(harness, "cli");
+    app.emit(bots::BOTS_CHANGED, ()).ok();
+    Ok(Response::Bot { bot: bots::summary(bot).await })
+}
+
+/// What a new bot's flags come to, read as `dray session new` reads its own:
+/// what is not named comes from the calling session.
+async fn first_pick(create: &dray_proto::CreateBot, parent: Option<&SessionIndexItem>) -> Result<bots::FirstPick> {
+    let harness = resolve_harness(create.harness.as_deref(), parent, &added_agent_ids().await)?;
+    if !crate::binpath::agent_available(harness).await {
+        bail!("{} isn't installed. {}, then make the bot again.", harness.label(), harness.install_advice());
+    }
+    let model = resolve_model(create.model.as_deref(), parent, harness).await?;
+    let spec = crate::session::runnable_model_spec(harness, &model).await?;
+    if let (Some(named), None) = (&create.model, &spec) {
+        bail!("{}", unlisted_model(named, harness, lists_models(harness).await));
+    }
+    let label = spec.as_ref().map_or_else(|| model.to_string(), |m| m.label.clone());
+    let asked = resolve_effort(create.effort.as_deref(), None, harness)?;
+    let inherited = resolve_effort(None, parent, harness)?;
+    let effort = effort_for(spec.as_ref(), asked, inherited, &label, harness)?;
+    Ok(bots::FirstPick { harness, model, effort })
+}
+
+/// Why a named model `harness` has no row for is refused: its spawn would drop
+/// the name and run the agent's own default. `listed`: the agent gave a list.
+fn unlisted_model(named: &str, harness: Harness, listed: bool) -> String {
+    let label = harness.label();
+    match listed {
+        true => format!("{label} has no model {named:?}"),
+        false => format!("couldn't check {named:?}: {label} listed no models. Is it signed in on this machine?"),
+    }
+}
+
 /// `dray bot send`: a message into a bot's chat, by the bot's name.
 ///
 /// Nothing reports back, unlike a task's turns: the bot answers, if it wants
@@ -3924,7 +4000,7 @@ async fn send_into_bot_chat(
 }
 
 /// Starts `bot`'s chat on `prompt`, for a bot with none yet: on the agent its
-/// last chat ran, else `calling`'s, else Claude Code. `hidden` marks the
+/// last chat ran, else the pick it was made with, else `calling`'s, else Claude Code. `hidden` marks the
 /// prompt as Dray's own, drawn as nothing, as a kickoff is. The caller holds
 /// the bot's first-chat lock.
 pub(crate) async fn open_bot_chat(
@@ -3936,14 +4012,20 @@ pub(crate) async fn open_bot_chat(
     app: &Sink,
 ) -> Result<SessionIndexItem> {
     let own = bots::last_session_of(bot).await;
-    let like = own.clone().or(calling);
-    let harness = like.as_ref().map_or(Harness::ClaudeCode, |l| l.harness);
-    let model = resolve_model(None, like.as_ref(), harness).await?;
-    let effort = resolve_effort(None, like.as_ref(), harness)?;
+    let (harness, model, effort, fast) = match bot.first_pick.clone().filter(|_| own.is_none()) {
+        // Never the sender's fast mode, a paid tier the pick did not name.
+        Some(pick) => (pick.harness, pick.model, pick.effort, false),
+        None => {
+            let like = own.clone().or(calling);
+            let harness = like.as_ref().map_or(Harness::ClaudeCode, |l| l.harness);
+            let model = resolve_model(None, like.as_ref(), harness).await?;
+            let effort = resolve_effort(None, like.as_ref(), harness)?;
+            (harness, model, effort, resolve_fast(None, like.as_ref(), harness))
+        }
+    };
     // The bot's own stance, never the sender's: a Plan or bypass sender would
     // put the bot on a stance the reader never picked for it.
     let permission_mode = own.map_or(ApprovalPolicy::Auto, |o| o.permission_mode);
-    let fast = resolve_fast(None, like.as_ref(), harness);
     let session_id = uuid::Uuid::now_v7().to_string();
     if hidden {
         bots::mark_dray_prompt(&session_id, prompt);
@@ -4111,6 +4193,11 @@ async fn send_nudge(
         (Some(problem), _) => format!("Stall nudge: this task has sat untouched for {idle}. {problem}"),
         (None, Some(n)) => format!(
             "Stall nudge: this task's PR #{n} is ready to merge and has sat for {idle}; the user merges it from the card. Its last message:\n\n{}",
+            last_message_tail(&session_id).await?
+        ),
+        (None, None) if store::was_cut_off(&session_id).await? => format!(
+            "Stall nudge: this task has sat idle for {idle}. Its sandbox stopped while it was working, which cut its \
+             turn off: it is not waiting on the user. Message it to carry on. The last it wrote:\n\n{}",
             last_message_tail(&session_id).await?
         ),
         (None, None) => format!(
@@ -4824,6 +4911,13 @@ mod tests {
         assert_eq!(pick(Some(&flat), Some(Effort::Low), None).unwrap_err().to_string(), "M takes no effort level");
         assert!(pick(None, Some(Effort::Low), None).is_err());
         assert_eq!(pick(None, None, Some(Effort::Low)).unwrap(), Some(Effort::Low));
+    }
+
+    /// fx resolves any name, so only its list tells a typo from a model (#2358).
+    #[test]
+    fn a_bots_unlisted_model_is_refused_by_name() {
+        assert_eq!(unlisted_model("typo", Harness::Fx, true), format!("{} has no model \"typo\"", Harness::Fx.label()));
+        assert!(unlisted_model("typo", Harness::Fx, false).contains("signed in"));
     }
 
     /// The two harnesses' ladders share their names and not their scale —

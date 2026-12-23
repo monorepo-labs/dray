@@ -3,6 +3,8 @@ package com.yogesh.dray.model
 import com.yogesh.dray.wire.AgentEvent
 import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.SecretRequest
+import com.yogesh.dray.wire.SecretTask
+import com.yogesh.dray.wire.VaultStatus
 
 /** More saved secrets than this and the card's picker opens with a search. The desktop and iOS pickers use the same number. */
 const val SECRET_SEARCH_AFTER = 6
@@ -67,6 +69,41 @@ fun secretCardReady(fields: List<SecretField>): Boolean {
     val open = fields.filter { !it.declined }
     return open.isNotEmpty() && open.all { !it.pasting || it.filled }
 }
+
+/** The fewest characters a new passphrase takes, as the server checks it. */
+const val MIN_PASSPHRASE = 8
+
+/** Why a new passphrase and its repeat cannot be set yet, or null where they can. The desktop's `passphraseProblem`. */
+fun passphraseProblem(passphrase: String, repeat: String): String? = when {
+    passphrase.codePointCount(0, passphrase.length) < MIN_PASSPHRASE -> "At least $MIN_PASSPHRASE characters"
+    passphrase != repeat -> "Passphrases differ"
+    else -> null
+}
+
+/** What an answer needs of the vault it reads or saves in: nothing, a first passphrase, or the one that opens it. */
+enum class VaultNeed { None, New, Unlock }
+
+/**
+ * A row's need, as the desktop card works it out. A saved one is read where the card says it is, the
+ * task's machine or `vault`'s; a pasted one is kept in `vault`, and touches none where it isn't kept.
+ */
+fun vaultNeed(vault: VaultStatus?, task: SecretTask?, field: SecretField): VaultNeed {
+    if (field.declined) return VaultNeed.None
+    if (!field.pasting && task?.savedThere == true) return if (task.locked) VaultNeed.Unlock else VaultNeed.None
+    if (field.pasting && !field.keep && !field.auto) return VaultNeed.None
+    return when {
+        vault == null -> VaultNeed.None
+        vault.locked && vault.takesPassphrase -> VaultNeed.Unlock
+        vault.unset -> VaultNeed.New
+        else -> VaultNeed.None
+    }
+}
+
+/** A whole card's need: a locked vault's passphrase over a first one, since an answer carries one. */
+fun vaultNeed(needs: List<VaultNeed>): VaultNeed = needs.maxOrNull() ?: VaultNeed.None
+
+/** Whether a refused answer was the passphrase's fault, which reddens its field in place of the words. */
+fun wrongPassphrase(message: String?): Boolean = message?.contains("wrong passphrase") == true
 
 /**
  * A sign-in card's `answer_secret_requests` entry: a pasted code goes as `value`, Done as `done`,

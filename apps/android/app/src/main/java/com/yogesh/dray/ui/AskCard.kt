@@ -49,13 +49,14 @@ private val itemShape = RoundedCornerShape(Dray.Radius.md)
 private fun itemFill(picked: Boolean) = Color.White.copy(alpha = if (picked) 0.2f else 0.08f)
 
 /**
- * A card the agent is stopped on, answered in place: a permission, questions, a secret or a sign-in. `asker`
+ * A card the agent is stopped on, answered in place: a permission, questions, a secret, a sign-in or a locked vault. `asker`
  * names the task where a secret card sits in its bot's chat rather than its own.
  */
 @Composable
 fun AskCard(key: SessionKey, event: AgentEvent, modifier: Modifier = Modifier, asker: SecretParty? = null) {
     val store = LocalStore.current
     val secret = event.payload as? Payload.SecretRequested
+    val unlock = event.payload as? Payload.VaultUnlockRequested
     // Keyed by the event, so a card's picks never carry over to the next one.
     key(event.id) {
         if (secret != null) {
@@ -66,7 +67,8 @@ fun AskCard(key: SessionKey, event: AgentEvent, modifier: Modifier = Modifier, a
                 card.size > 1 -> SecretGroupCard(key, card, party, modifier)
                 card.isNotEmpty() -> SecretCard(key, card.first(), party, modifier)
             }
-        } else Box(modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).background(Dray.well).padding(12.dp)) {
+        } else if (unlock != null) VaultUnlockCard(key, unlock.request, modifier)
+        else Box(modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).background(Dray.well).padding(12.dp)) {
             when (val p = event.payload) {
                 is Payload.PermissionRequested -> PermissionCard(key, p.request)
                 is Payload.QuestionsAsked -> QuestionsCard(key, p.request)

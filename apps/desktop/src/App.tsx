@@ -10,6 +10,7 @@ import "./App.css";
 import Chat from "@/components/Chat";
 import ChatInput from "@/components/ChatInput";
 import DiffWorkerPool from "@/components/DiffWorkerPool";
+import { HolidayBackdrop, HolidayFoot, HolidayWordmark } from "@/components/Holiday";
 import NoticeStack from "@/components/NoticeStack";
 import BreakOverlay from "@/components/BreakOverlay";
 import { useBreakDue } from "@/lib/breaks";
@@ -59,6 +60,7 @@ import { openLink, setLinkOpener } from "@/lib/openLink";
 import { repoChanged } from "@/lib/prSync";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useChanges } from "@/hooks/useChanges";
+import { useHolidayDays } from "@/hooks/useHoliday";
 import { setTranscriptPrefetch } from "@/hooks/useHoverPrefetch";
 import { keptPrMark, knownRepo, knownSlug, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
 import { usePrReady } from "@/hooks/usePrReady";
@@ -91,6 +93,7 @@ import Sidebar, {
   SEARCH_INPUT_ID,
   SettingsButton,
   SidebarToggle,
+  useStaleCount,
   SpaceSwitcher,
   filterSessions,
   placeDrafts,
@@ -125,6 +128,7 @@ import {
   pruneGroups,
   type SplitGroup,
 } from "@/lib/groups";
+import { keepValues } from "@/lib/keep";
 import ComposerToolbar from "@/components/composer/ComposerToolbar";
 import DictateControl from "@/components/composer/DictateControl";
 import AgentBeam from "@/components/browser/AgentBeam";
@@ -141,7 +145,7 @@ import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@
 import { lightNewTaskBrowser, useNewTaskBrowser } from "@/lib/newTaskBrowser";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { attachmentKey, clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
+import { clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
 import { useCodeTheme } from "@/hooks/useCodeTheme";
 import { docsFor, filesDocKey, isDirty, refreshActiveDoc, saveActiveDoc, saveDoc, useDocs } from "@/hooks/useDocs";
 import { isMarkdownPath } from "@/lib/markdown";
@@ -294,6 +298,7 @@ import {
 import { worktreeNoticeDetail } from "@/lib/worktree";
 import { useEnabledAgents, useOff, usePickerAgents } from "@/hooks/useEnabledAgents";
 import { isAcpHarness } from "@/lib/acpAgents";
+import { useHandlers } from "@/hooks/useHandlers";
 import { useHandoffConfig } from "@/hooks/useHandoffConfig";
 import { buildTranscript, canOpenTab, hiddenInBotChat, opensTab, runningRuns, sessionMedia } from "@/lib/transcript";
 import SubagentView from "@/components/SubagentView";
@@ -515,7 +520,6 @@ function App() {
     }
     const id = openDraftRef.current;
     if (!id || selectedSessionId) {
-      const trayKey = attachmentKey(selectedSessionId, composerCwd);
       // Taken with the text, and put back with it if the send fails.
       const reply = readReply(selectedSessionId);
       clearReply(selectedSessionId);
@@ -525,7 +529,7 @@ function App() {
       // is no reason to type the message or pick the files again.
       if (!(await sending) && nav === navGen.current) {
         if (!readDraft(selectedSessionId)) writeDraft(selectedSessionId, message);
-        restoreAttachments(trayKey, attachments);
+        restoreAttachments(selectedSessionId, attachments);
         if (reply && selectedSessionId && !readReply(selectedSessionId)) setReply(selectedSessionId, reply);
       }
       return;
@@ -537,7 +541,7 @@ function App() {
     // empty-draft sweep would delete a draft whose send may yet fail.
     leftDraft.current = null;
     setOpenDraftId(null);
-    const sending = handleSendMsg(message, attachments, base);
+    const sending = handleSendMsg(message, attachments, base, null, true);
     // Taken after the send's own bump, so only a move the reader makes while
     // it is out counts as leaving.
     const nav = navGen.current;
@@ -554,13 +558,12 @@ function App() {
 
   /// Sends what a failed cloud step left in the composer, as Enter would.
   const retryCloud = () => {
-    const trayKey = attachmentKey(selectedSessionId, composerCwd);
     const text = readDraft(composerKey).trim();
-    const attachments = readAttachments(trayKey);
+    const attachments = readAttachments(composerKey);
     setCloudFailure(null);
     if (!text && !attachments.length) return;
     writeDraft(composerKey, "");
-    clearAttachments(trayKey);
+    clearAttachments(composerKey);
     void sendFromComposer(text, attachments);
   };
 
@@ -1477,7 +1480,7 @@ function App() {
   useEffect(() => {
     const sessionIds = botChats.map((c) => c.sessionId);
     if (sessionIds.length === 0) return;
-    void readPreviews(sessionIds).then(setBotPreviews);
+    void readPreviews(sessionIds).then((next) => setBotPreviews((prev) => keepValues(prev, next)));
     // The key carries everything that moves a preview.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewKey]);
@@ -1506,7 +1509,7 @@ function App() {
       chat && (statusBySession[chat.sessionId] ?? chat.status) === "completed" ? chat.sessionId : null,
     );
     goToSession(() =>
-      chat ? void handleSelectSessionIndexItem(chat.sessionId) : handleNewBotSession(bot.path),
+      chat ? void handleSelectSessionIndexItem(chat.sessionId) : handleNewBotSession(bot),
     );
   };
   const [openedUnread, setOpenedUnread] = useState<string | null>(null);
@@ -2765,6 +2768,7 @@ function App() {
   // Same order the sidebar draws, so the walk matches the list even when the
   // sidebar is collapsed and there is nothing on screen to follow — project
   // list included, since that is what orders the groups it steps through.
+  const staleCount = useStaleCount(searchedSessions);
   const sidebarOrder = useMemo(
     () =>
       sortSessions(
@@ -2776,7 +2780,8 @@ function App() {
         archivedShown,
         archivedShown ? [] : spaceGroups,
       ),
-    [searchedSessions, projects, archivedShown, statusBySession, sidebarAsking, prMarks.prFor, spaceGroups],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `staleCount` is the clock's part of the answer
+    [searchedSessions, projects, archivedShown, statusBySession, sidebarAsking, prMarks.prFor, spaceGroups, staleCount],
   );
   // What ⌘⇧↑/↓ and the jump digits walk: the bots' chats first, as the sidebar
   // draws them above every project, then the sidebar's own order.
@@ -2983,7 +2988,8 @@ function App() {
         archivedShown,
         archivedShown ? [] : spaceGroups,
       ),
-    [searchedSessions, projects, archivedShown, statusBySession, sidebarAsking, prMarks.prFor, spaceGroups],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `staleCount` is the clock's part of the answer
+    [searchedSessions, projects, archivedShown, statusBySession, sidebarAsking, prMarks.prFor, spaceGroups, staleCount],
   );
   const stepGroup = (delta: number) => stepThrough(units, delta);
 
@@ -3999,6 +4005,7 @@ function App() {
   // The New task page carries a row of its own: the page, then terminals at
   // a machine's home folder (#1988). One lit puts the composer away.
   const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
+  const holidayDays = useHolidayDays();
   const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
   const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
   // Its browser too: the pages the coming task will hold (`newTaskBrowser.ts`).
@@ -4442,6 +4449,66 @@ function App() {
     return pick && strip ? pickBody(pick, strip.bot, key as `pick:${string}`, shown) : null;
   };
 
+  // Written against this render and held steady for the sidebar, whose rows
+  // skip every redraw that says nothing new to them.
+  const sidebarHandlers = useHandlers({
+    onOpenBot: openBot,
+    // The new-task composer first: the dialog shares its picker, which on
+    // an open chat would change that chat's model instead.
+    onNewBot: () => {
+      goToSession(handleNewSession);
+      setBotServer(LOCAL);
+      setBotToEdit(null);
+      setNewBotOpen(true);
+    },
+    // Left where it is: Edit changes only the name and face, never the
+    // picker the composer shares with New bot.
+    onEditBot: (bot: Bot) => {
+      setBotToEdit(bot);
+      setNewBotOpen(true);
+    },
+    onDeleteBot: (bot: Bot) => setBotToDelete(bot),
+    onSearchChange: (query: string) => setSearch(query),
+    onSearchOpenChange: (open: boolean) => setSearchOpen(open),
+    onSpaceChange: changeSpace,
+    onProjectFilterChange: changeProjectFilter,
+    onStepProjectFilter: stepProjectFilter,
+    onSelect: (sessionId: string) => goToSession(() => void handleSelectSessionIndexItem(sessionId)),
+    onDropSession: dropSession,
+    onNewSession: () => goToSession(handleNewSession),
+    onNewSessionInProject: (path: string) =>
+      goToSession(() => {
+        selectLastUsed(path);
+        handleNewSession();
+      }),
+    onOpenIssues: () => setPage("issues"),
+    onOpenPulls: () => setPage("pulls"),
+    onOpenDraft: openDraft,
+    onDeleteDraft: (id: string) => {
+      writeDraft(draftKey(id), "");
+      clearAttachments(draftKey(id));
+      removeDraft(id);
+    },
+    onDetach: detachSession,
+    onAttach: attachSession,
+    onSetFlags: handleSetSessionFlags,
+    onFork: forkSession,
+    onDelete: deleteTask,
+    onMarkUnread: markSessionUnread,
+    onToggleArchived: () => {
+      if (draftsShown) setOpenDraftId(null);
+      setDraftsShown(false);
+      setShowArchived((v) => draftsShown || !v);
+    },
+    onToggleDrafts: () => {
+      if (draftsShown) setOpenDraftId(null);
+      else setShowArchived(false);
+      setDraftsShown(!draftsShown);
+    },
+    onInstallUpdate: () => void installUpdate(),
+    onOpenSettings: () => setSettingsOpen(true),
+  });
+
   // Pages with no tabs for the strip: the sheet reaches up behind the header.
   const tallSheet = pageOpen || (!shownSession && !newTaskPage);
 
@@ -4488,6 +4555,8 @@ function App() {
       centered={newTaskPage && !newTaskViewLit}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen ? !!pickedIssue : pullsOpen ? !!pickedRow : !!shownSession && panelShown}
+      backdrop={holidayDays && <HolidayBackdrop />}
+      foot={holidayDays && <HolidayFoot />}
       overlay={singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}
       beside={<SplitPanes sessionId={pageOpen ? null : (rowSession?.sessionId ?? null)} body={splitBody} />}
       mainCard={
@@ -4521,36 +4590,16 @@ function App() {
       }
       sidebar={
         <Sidebar
+          {...sidebarHandlers}
           items={searchedSessions}
           bots={botList}
           newBotId={pageOpen ? undefined : newBot?.id}
-          onOpenBot={openBot}
-          // The new-task composer first: the dialog shares its picker, which on
-          // an open chat would change that chat's model instead.
-          onNewBot={() => {
-            goToSession(handleNewSession);
-            setBotServer(LOCAL);
-            setBotToEdit(null);
-            setNewBotOpen(true);
-          }}
-          // Left where it is: Edit changes only the name and face, never the
-          // picker the composer shares with New bot.
-          onEditBot={(bot) => {
-            setBotToEdit(bot);
-            setNewBotOpen(true);
-          }}
-          onDeleteBot={setBotToDelete}
           search={search}
-          onSearchChange={setSearch}
           searchOpen={searchOpen}
-          onSearchOpenChange={setSearchOpen}
           projects={spaceProjects}
           space={space}
           spaces={spaces}
-          onSpaceChange={changeSpace}
           projectFilter={projectFilter}
-          onProjectFilterChange={changeProjectFilter}
-          onStepProjectFilter={stepProjectFilter}
           statusBySession={statusBySession}
           unreadWorking={unreadWorking}
           askingSessions={sidebarAsking}
@@ -4563,53 +4612,18 @@ function App() {
           // has none, and the bot's chat is one tab away.
           selectedSessionId={pageOpen ? null : strip?.owner ?? selectedSessionId}
           collapsed={collapsed}
-          onSelect={(sessionId) => goToSession(() => void handleSelectSessionIndexItem(sessionId))}
           groups={spaceGroups}
-          onDropSession={dropSession}
           splitLearned={splitLearned}
-          onNewSession={() => goToSession(handleNewSession)}
-          onNewSessionInProject={(path) =>
-            goToSession(() => {
-              selectLastUsed(path);
-              handleNewSession();
-            })
-          }
-          onOpenIssues={() => setPage("issues")}
           issuesOpen={issuesOpen}
-          onOpenPulls={() => setPage("pulls")}
           pullsOpen={pullsOpen}
           drafts={sidebarDrafts}
           openDraftId={pageOpen ? null : openDraftId}
-          onOpenDraft={openDraft}
-          onDeleteDraft={(id) => {
-            writeDraft(draftKey(id), "");
-            clearAttachments(draftKey(id));
-            removeDraft(id);
-          }}
-          onDetach={detachSession}
-          onAttach={attachSession}
-          onSetFlags={handleSetSessionFlags}
-          onFork={forkSession}
-          onDelete={deleteTask}
-          onMarkUnread={markSessionUnread}
           archivedShown={archivedShown}
           archivedRequested={archivedRequested}
-          onToggleArchived={() => {
-            if (draftsShown) setOpenDraftId(null);
-            setDraftsShown(false);
-            setShowArchived((v) => draftsShown || !v);
-          }}
           draftsShown={draftsShown}
-          onToggleDrafts={() => {
-            if (draftsShown) setOpenDraftId(null);
-            else setShowArchived(false);
-            setDraftsShown(!draftsShown);
-          }}
           updateStatus={updateStatus}
           updateBlocked={anyRunning}
           updateManual={updateManual}
-          onInstallUpdate={() => void installUpdate()}
-          onOpenSettings={() => setSettingsOpen(true)}
         />
       }
       header={
@@ -5157,6 +5171,7 @@ function App() {
           busy={busy}
           sessionId={composerKey}
           isNewTask={!shownSession && !welcomeBot}
+          onWordmark={holidayDays && <HolidayWordmark />}
           target={composerTarget}
           issuesConnected={issuesConnected}
           issueTrackers={integrations.connected}
@@ -5326,7 +5341,7 @@ function App() {
               worktreeBranch={worktreeBranch}
               onSelectWorktreeBranch={(branch) => setWorktreeBranch(branch)}
               onOpenWorktreeBranches={refreshBranches}
-              onAttach={() => void pickAttachments(attachmentKey(composerKey, composerCwd))}
+              onAttach={() => void pickAttachments(composerKey)}
               contextUsage={contextUsage}
               tasks={selectedBot ? { counts: taskCount, onOpen: () => showPanel("tasks") } : undefined}
               isNewSession={!selectedSessionId}

@@ -117,7 +117,8 @@ export function usableModel(models: Model[], picked: ModelId, harness: Harness):
 /// says nothing about it. pi and omp name no default, so repairing it there
 /// drew "Select Model", and a later full read listed it unticked.
 ///
-/// `started` is the open task's model where it runs on `harness`, else null.
+/// `started` is the open task's model, or the pick a new bot opened on, where it
+/// runs on `harness`, else null.
 export function openTaskModel(models: Model[], picked: ModelId, harness: Harness, started: ModelId | null): ModelId {
   if (started !== null && !isUnsetModel(started) && picked === started) return picked;
   return usableModel(models, picked, harness);

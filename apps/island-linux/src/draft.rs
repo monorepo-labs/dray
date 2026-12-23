@@ -1,7 +1,6 @@
 //! The message being built and where it goes: a session to reply to or a
 //! new task, the rows typed so far, and the switcher over the sessions. The
-//! Mac island's `Composer` draft, its rules kept and its dictation, captures
-//! and drafts left for later stages.
+//! Mac island's `Composer` draft, its rules kept.
 
 use crate::input::TextInput;
 use crate::newtask::Picks;
@@ -75,6 +74,8 @@ pub struct Draft {
     /// The rows' scroll, held at the newest as each lands, as the Mac's is.
     pub rows_scroll: ScrollHandle,
     pub sending: bool,
+    /// Ctrl+S's draft is on its way to the server, so neither it nor ⏎ takes the text twice.
+    pub saving: bool,
     pub menu: Option<Menu>,
     /// The model row the pointer is on, whose effort levels fly out beside it.
     pub hovered_model: Option<String>,
@@ -135,6 +136,7 @@ impl Draft {
             list_scroll: ScrollHandle::new(),
             rows_scroll: ScrollHandle::new(),
             sending: false,
+            saving: false,
             menu: None,
             hovered_model: None,
             picks: Picks::load(),
@@ -253,6 +255,11 @@ impl Draft {
         }
     }
 
+    /// Moves the row dragged to where the one it was dropped on sat.
+    pub fn move_row(&mut self, id: u64, before: u64) {
+        shift(&mut self.rows, |r| r.id == id, |r| r.id == before);
+    }
+
     /// An image row's label: its place among the draft's images, the order
     /// its block reaches the model in.
     pub fn label(&self, id: u64) -> String {
@@ -288,6 +295,71 @@ impl Draft {
 /// The box's prompt, naming the reader's key, which Dray's Settings can move.
 pub fn placeholder() -> String {
     format!("{} to speak, Ctrl+⏎ Queue, ⏎ Send", crate::prefs::read().key.label())
+}
+
+/// Takes the item `from` matches out and puts it at the place `to` held, so
+/// one dragged down lands after it and one dragged up before it.
+fn shift<T>(list: &mut Vec<T>, from: impl Fn(&T) -> bool, to: impl Fn(&T) -> bool) {
+    let (Some(from), Some(to)) = (list.iter().position(from), list.iter().position(to)) else { return };
+    if from != to {
+        let item = list.remove(from);
+        list.insert(to, item);
+    }
+}
+
+/// Where Ctrl+S's draft will run and on what: the bar's picks, or the pinned
+/// session's own settings.
+pub struct Settings {
+    pub project: String,
+    pub harness: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub stance: String,
+    pub fast: bool,
+    pub worktree: bool,
+}
+
+impl Settings {
+    pub fn of(s: &Session) -> Self {
+        Self {
+            project: s.project_path.clone(),
+            harness: s.harness.clone(),
+            model: s.model.clone(),
+            effort: s.effort.clone(),
+            stance: s.permission_mode.clone(),
+            fast: s.fast.unwrap_or(false),
+            worktree: s.worktree_name.is_some() || s.worktree_removed == Some(true),
+        }
+    }
+
+    /// `None` with no project picked.
+    pub fn picked(p: &Picks) -> Option<Self> {
+        Some(Self {
+            project: p.project.clone()?,
+            harness: p.harness.clone(),
+            model: p.model_id(),
+            effort: p.effort(),
+            stance: p.stance(),
+            fast: false,
+            worktree: p.worktree(),
+        })
+    }
+
+    /// `create_draft`'s argument, `useDrafts.ts`'s `Draft`.
+    pub fn draft(self, text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": new_session_id(),
+            "prompt": text,
+            "created": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "projectPath": self.project,
+            "harness": self.harness,
+            "model": self.model,
+            "effort": self.effort,
+            "permissionMode": self.stance,
+            "fast": self.fast,
+            "useWorktree": self.worktree,
+        })
+    }
 }
 
 /// The message as sent and its attachments. Each file stands in the text
@@ -398,6 +470,33 @@ mod tests {
         assert_eq!(text, "look at [Image 1] and [notes.txt] [big.png] [Image 2] thanks");
         assert_eq!(files, [a, notes, big, b]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dragged_row_takes_the_place_it_is_dropped_on() {
+        let moved = |from: u8, to: u8| {
+            let mut list = vec![1u8, 2, 3, 4];
+            shift(&mut list, |r| *r == from, |r| *r == to);
+            list
+        };
+        assert_eq!(moved(1, 3), [2, 3, 1, 4]);
+        assert_eq!(moved(4, 2), [1, 4, 2, 3]);
+        assert_eq!(moved(2, 2), [1, 2, 3, 4]);
+        // Its row removed while it was being dragged.
+        assert_eq!(moved(9, 2), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_saved_draft_carries_the_sessions_own_settings() {
+        let mut s = session("a", "A", "2026-11-09T09:00:00Z");
+        s.harness = "codex".into();
+        s.worktree_removed = Some(true);
+        let d = Settings::of(&s).draft("do it");
+        assert_eq!((&d["prompt"], &d["projectPath"], &d["harness"]), (&"do it".into(), &"/p/dray".into(), &"codex".into()));
+        assert_eq!((&d["effort"], &d["fast"], &d["useWorktree"]), (&serde_json::Value::Null, &false.into(), &true.into()));
+        // The frontend's `toISOString`, which orders beside its own.
+        let created = d["created"].as_str().unwrap();
+        assert!(created.len() == 24 && created.ends_with('Z'), "{created}");
     }
 
     #[test]

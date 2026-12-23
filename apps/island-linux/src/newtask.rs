@@ -118,6 +118,12 @@ pub fn usable_effort(model: &Model, remembered: Option<&str>) -> Option<String> 
         .or_else(|| model.efforts.last().cloned())
 }
 
+/// The one past `current`, round the end; an unknown `current` steps to the first.
+fn after<'a, T: PartialEq + ?Sized>(list: &[&'a T], current: Option<&T>) -> Option<&'a T> {
+    let at = current.and_then(|c| list.iter().position(|x| *x == c)).map_or(0, |i| i + 1);
+    list.get(at % list.len().max(1)).copied()
+}
+
 /// What the bar holds: lists read from the server, picks kept in prefs.
 #[derive(Default)]
 pub struct Picks {
@@ -225,6 +231,38 @@ impl Picks {
         crate::prefs::set("stance", &self.stance);
     }
 
+    /// Ctrl+Shift+A: the next installed agent.
+    pub fn next_harness(&mut self) {
+        let list: Vec<&str> = self.agents.iter().filter(|a| a.available).map(|a| a.harness.as_str()).collect();
+        if let Some(next) = after(&list, Some(&self.harness)).map(str::to_string) {
+            self.pick_harness(&next);
+        }
+    }
+
+    /// Shift+Tab: the next model on the shortlist.
+    pub fn next_model(&mut self) {
+        let list: Vec<&str> = self.shortlist().iter().map(|m| m.id.as_str()).collect();
+        if let Some(next) = after(&list, Some(&self.model_id())).map(str::to_string) {
+            self.pick_model(&next);
+        }
+    }
+
+    /// Ctrl+Shift+E: the picked model's next effort level.
+    pub fn next_effort(&mut self) {
+        let Some(model) = self.model() else { return };
+        let list: Vec<&str> = model.efforts.iter().map(String::as_str).collect();
+        let next = after(&list, self.effort().as_deref()).map(|level| (model.id.clone(), level.to_string()));
+        if let Some((id, level)) = next {
+            self.pick_effort(&id, &level);
+        }
+    }
+
+    /// Ctrl+Shift+P: the next project's path, which `pick_project` takes.
+    pub fn next_project(&self) -> Option<String> {
+        let list: Vec<&str> = self.projects.iter().map(|p| p.path.as_str()).collect();
+        after(&list, self.project.as_deref()).map(str::to_string)
+    }
+
     pub fn toggle_worktree(&mut self) {
         let Some(project) = self.project.clone() else { return };
         let on = !self.worktree();
@@ -277,6 +315,15 @@ mod tests {
         assert_eq!(stance_for("pi", "auto"), "bypassPermissions");
         assert!(offers_stances("claude_code"));
         assert!(!offers_stances("pi"));
+    }
+
+    #[test]
+    fn stepping_goes_round_the_end() {
+        assert_eq!(after(&["a", "b"], Some("a")), Some("b"));
+        assert_eq!(after(&["a", "b"], Some("b")), Some("a"));
+        assert_eq!(after(&["a", "b"], Some("gone")), Some("a"));
+        assert_eq!(after(&["a", "b"], None), Some("a"));
+        assert_eq!(after::<str>(&[], Some("a")), None);
     }
 
     #[test]

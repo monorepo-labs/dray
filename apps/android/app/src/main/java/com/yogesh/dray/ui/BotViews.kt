@@ -595,9 +595,9 @@ private fun AutoMergeStrip(server: String, bot: Bot) {
 }
 
 /**
- * What a turn taught the bot, one file a line: the kind in grey, then the summary. A tap opens the
+ * What a turn taught the bot, one lesson a line: the kind in grey, then the summary. A tap opens the
  * change beneath (`bot_learned_diff`), and Undo lives only there, under it (`bot_undo_learned`),
- * which reverts that one file and tells the bot. The desktop's `LearnedLine`.
+ * which reverts that file or skill and tells the bot. The desktop's `LearnedLine`.
  */
 @Composable
 private fun LearnedRow(key: SessionKey, item: BotItem.Learned) {
@@ -647,7 +647,6 @@ private fun LearnedRow(key: SessionKey, item: BotItem.Learned) {
             if (reading) CircularProgressIndicator(Modifier.size(12.dp), color = Dray.tertiary, strokeWidth = 1.5.dp)
             else Chevron(open)
         }
-        error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
         val r = rows
         if (open && r != null) {
             LearnedDiff(item.lesson.path, r)
@@ -669,6 +668,7 @@ private fun LearnedRow(key: SessionKey, item: BotItem.Learned) {
                 Text(if (busy) "Undoing…" else "Undo", style = Dray.Font.footnote.copy(color = if (busy) Dray.tertiary else Dray.secondary))
             }
         }
+        error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
     }
 }
 

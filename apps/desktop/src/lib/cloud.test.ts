@@ -51,7 +51,7 @@ describe("placeTask", () => {
     const machines = io({ start: async () => Promise.reject("Couldn't reach Dray Cloud: connection refused") });
     const err = await placeTask(REMOTE, machines).catch((e) => e);
     expect(err).toBeInstanceOf(CloudError);
-    expect(err.message).toBe("Couldn't start a cloud machine: Couldn't reach Dray Cloud: connection refused");
+    expect(err.message).toBe("Couldn't start the cloud machine: Couldn't reach Dray Cloud: connection refused");
     expect(machines.clones).toEqual([]);
   });
 

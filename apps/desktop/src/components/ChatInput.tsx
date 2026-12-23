@@ -24,7 +24,6 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import {
   addAttachmentPaths,
-  attachmentKey,
   readAttachments,
   clearAttachments,
   pasteAttachments,
@@ -49,7 +48,7 @@ import { filterPrs, prEmptyNote, prIdentifier } from "@/lib/prMention";
 import { usePromptSuggestion } from "@/lib/promptSuggestions";
 import { placeSegments } from "@/lib/richText";
 import { LOCAL, serverOfPath } from "@/lib/transport";
-import { forget, keepUploading, MAX_UPLOAD_BYTES } from "@/lib/uploads";
+import { forget, keepUploading, MAX_UPLOAD_BYTES, UPLOAD_DWELL_MS } from "@/lib/uploads";
 import {
   canSwitchTracker,
   effectiveTracker,
@@ -209,6 +208,8 @@ type ChatInputProps = {
   /// padding, the toolbar moves above — reading order runs settings first, then
   /// the box they apply to — and the send button gives way to a keyboard hint.
   isNewTask?: boolean;
+  /// Laid over the new-task page's wordmark, in its 120 × 40 box.
+  onWordmark?: ReactNode;
   /// The title of the session this box sends into, named in the placeholder.
   /// Only while a split view is up: one composer under several transcripts is
   /// one box that can send into the wrong session, so the box says where
@@ -307,6 +308,7 @@ export default function ChatInput({
   busy = false,
   sessionId = null,
   isNewTask = false,
+  onWordmark,
   target = null,
   error = null,
   onDismissError,
@@ -383,19 +385,23 @@ export default function ChatInput({
 
   const [recent, recordCommand] = useRecentCommands();
 
-  const attachKey = attachmentKey(sessionId, cwd);
-  const attachments = useAttachments(attachKey);
+  const attachments = useAttachments(sessionId);
   const server = serverOfPath(cwd ?? "");
   // Dictating into a new task warms its agent the way typing does.
   useEffect(() => prewarmDictating(isNewTask && dictating), [isNewTask, dictating]);
   // A remote session cannot read a path on this Mac, so whatever is pinned
   // goes over at once, however it arrived — drop, paste, picker, a draft
-  // reopened or a cancelled prompt handed back.
-  useEffect(
-    () => (server === LOCAL ? undefined : keepUploading(server, () => readAttachments(attachKey))),
+  // reopened or a cancelled prompt handed back. Before a session exists the
+  // files follow the reader from project to project, so they wait until the
+  // reader has settled on one.
+  const arrived = useRef({ server, at: performance.now() });
+  useEffect(() => {
+    if (arrived.current.server !== server) arrived.current = { server, at: performance.now() };
+    if (server === LOCAL) return;
+    const wait = isNewTask || !sessionId ? arrived.current.at + UPLOAD_DWELL_MS - performance.now() : 0;
+    return keepUploading(server, () => readAttachments(sessionId), wait);
     // `attachments` only to start what was just pinned; the list is read live.
-    [server, attachKey, attachments],
-  );
+  }, [server, sessionId, isNewTask, attachments]);
   // Set while the OS is dragging files over the window. Tauri intercepts the
   // native drop before the webview sees it, so there are no HTML drag events to
   // read here — `onDragDropEvent` is the only source, and it reports paths
@@ -700,7 +706,9 @@ export default function ChatInput({
     if (command) pickCommand(command);
   };
 
-  useEffect(() => {
+  // Layout, so a question card mounting in the same commit focuses itself after
+  // this and keeps the keys: the agent is blocked on it.
+  useLayoutEffect(() => {
     editorRef.current?.focus();
     // The draft that just came back is text this composer has never had a caret
     // in, so the picker state left over from the session being switched away
@@ -711,7 +719,7 @@ export default function ChatInput({
   }, [sessionId]);
 
   // ⌥ as well as ⌘, so the chord can't collide with the webview's own ⌘O.
-  useHotkey("attach", () => void pickAttachments(attachKey));
+  useHotkey("attach", () => void pickAttachments(sessionId));
 
   // What Esc does, wherever focus is. Held in a ref so the listener below can
   // register once and still read current state. Returns whether it consumed the
@@ -807,7 +815,7 @@ export default function ChatInput({
           setDragging(true);
         } else if (event.payload.type === "drop") {
           setDragging(false);
-          void addAttachmentPaths(attachKey, event.payload.paths);
+          void addAttachmentPaths(sessionId, event.payload.paths);
         } else {
           setDragging(false);
         }
@@ -824,7 +832,7 @@ export default function ChatInput({
       live = false;
       unlisten?.();
     };
-  }, [attachKey, archived]);
+  }, [sessionId, archived]);
 
   // `busy` no longer gates this: a prompt typed into a running turn is queued
   // rather than refused, and the CLI folds it into that turn on its own.
@@ -895,7 +903,7 @@ export default function ChatInput({
     // The box is empty, so the caret has nowhere else to be — and left where it
     // was it would name a position past the end of whatever is typed next.
     setCaret(0);
-    clearAttachments(attachKey);
+    clearAttachments(sessionId);
   };
 
   // Returns before the form, so there is no disabled editor to focus and no
@@ -955,11 +963,10 @@ export default function ChatInput({
             mark scales with the layout rather than with a viewBox nobody
             reading this file should have to hold in their head. */}
         {isNewTask && (
-          <div
-            aria-hidden
-            style={WORDMARK_MASK}
-            className="mb-4 h-10 w-full max-w-30 bg-current text-foreground/10"
-          />
+          <div aria-hidden data-wordmark="" className="relative mb-4 h-10 w-full max-w-30">
+            <div style={WORDMARK_MASK} className="size-full bg-current text-foreground/10" />
+            {onWordmark}
+          </div>
         )}
 
         {notice ?? pending}
@@ -1141,8 +1148,8 @@ export default function ChatInput({
                   attachments={attachments}
                   server={server}
                   onRemove={(path) => {
-                    removeAttachment(attachKey, path);
-                    forget(server, [path]);
+                    removeAttachment(sessionId, path);
+                    forget([path]);
                   }}
                   modelTakesImages={modelTakesImages}
                   onViewerClosed={() => editorRef.current?.focus()}
@@ -1184,7 +1191,7 @@ export default function ChatInput({
                     if (isNewTask) prewarmTyped();
                   }}
                   onCaretChange={setCaret}
-                  onPasteFiles={() => pasteAttachments(attachKey)}
+                  onPasteFiles={() => pasteAttachments(sessionId)}
                   maxRows={isNewTask ? NEW_TASK_MAX_ROWS : MAX_ROWS}
                   // The two that are always there lead, and the two that come
                   // and go trail — so the line grows and shrinks at its end

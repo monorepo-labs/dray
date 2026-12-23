@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, Snowflake, SquareCheck, Star, Trash2 } from "lucide-react";
 
 import {
   AlertDialog,
@@ -73,6 +73,7 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { setHolidayMode, useHolidayDays, useHolidayMode } from "@/hooks/useHoliday";
 import type { useIntegrations } from "@/hooks/useIntegrations";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { chordFor, useShortcutOverrides } from "@/hooks/useShortcuts";
@@ -254,6 +255,7 @@ export default function SettingsPage({
             <Section>
               <ModeRow />
               <ZoomRow />
+              <HolidayRow />
             </Section>
             <Section>
               <AutoHideRow
@@ -389,6 +391,19 @@ function ZoomRow() {
           </span>
         ))}
       </span>
+    </SettingRow>
+  );
+}
+
+/// The new task page's Christmas scene, on the holiday days and gone after.
+function HolidayRow() {
+  const id = useId();
+  const days = useHolidayDays();
+  const on = useHolidayMode();
+  if (!days) return null;
+  return (
+    <SettingRow id={id} icon={<Snowflake />} label="Holiday mode">
+      <Switch id={id} checked={on} onCheckedChange={setHolidayMode} />
     </SettingRow>
   );
 }
@@ -1491,15 +1506,21 @@ function IslandSettings() {
   const [on, setOn] = useLocalStorage<boolean>(ISLAND_ENABLED, true);
   const [key, setKey] = useLocalStorage<IslandKey>(ISLAND_KEY, "control");
   const [prefs, setPrefs] = useState<Record<string, string>>({});
+  const saves = useRef(0);
   const focused = useWindowFocused();
   useEffect(() => {
     if (!focused) return;
-    const read = () => void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
+    // A click that also focuses the window races this read, whose older answer would undo the pick.
+    const read = () => {
+      const at = saves.current;
+      void invoke<Record<string, string>>("island_prefs").then((p) => at === saves.current && setPrefs(p)).catch(() => {});
+    };
     read();
     const timer = setInterval(read, 3000);
     return () => clearInterval(timer);
   }, [focused]);
   const save = (name: string, value: string) => {
+    saves.current += 1;
     setPrefs((p) => ({ ...p, [name]: value }));
     invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
   };
@@ -1596,16 +1617,13 @@ function IslandSettings() {
           onPick={(v) => save("island.mode", v)}
           labelledBy={layoutId}
         />
-        {/* The Linux and Windows island draws no transcript above the draft yet. */}
-        {IS_MAC && (
-          <SettingRow id={messagesId} icon={<ChatIcon />} label="Messages">
-            <Switch
-              id={messagesId}
-              checked={prefs["island.transcript"] !== "hidden"}
-              onCheckedChange={(next) => save("island.transcript", next ? "shown" : "hidden")}
-            />
-          </SettingRow>
-        )}
+        <SettingRow id={messagesId} icon={<ChatIcon />} label="Messages">
+          <Switch
+            id={messagesId}
+            checked={prefs["island.transcript"] !== "hidden"}
+            onCheckedChange={(next) => save("island.transcript", next ? "shown" : "hidden")}
+          />
+        </SettingRow>
       </Section>
       <Notes>
         <Note icon={<MousePointer2 />}>Right-click the island to change these from the island itself</Note>

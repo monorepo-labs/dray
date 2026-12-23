@@ -148,23 +148,22 @@ async fn look_elsewhere(ask: &BotMemory, exclude: Option<&str>, sink: &Sink) -> 
     let args = json!({
         "org": org, "query": ask.query, "bots": ask.bots, "file": ask.file, "exclude": exclude,
     });
-    let asks = list.iter().map(|m| tokio::time::timeout(machines::SWEEP, machines::call(m, COMMAND, args.clone())));
+    let asks = list.iter().map(|m| machines::swept(m, COMMAND, args.clone()));
     let mut found = Vec::new();
     let mut skipped = Vec::new();
     for (machine, answer) in list.iter().zip(futures_util::future::join_all(asks).await) {
         match answer {
-            Ok(Ok(answer)) => match their_bots(answer, &org) {
+            Ok(answer) => match their_bots(answer, &org) {
                 Some(bots) => found.extend(bots.into_iter().map(|mut b| {
                     b.machine = Some(machine.name.clone());
                     b
                 })),
                 None => skipped.push(format!("{}: answered for another org", machine.name)),
             },
-            Ok(Err(e)) if e.contains(&format!("unknown command {COMMAND}")) => {
+            Err(e) if e.contains(&format!("unknown command {COMMAND}")) => {
                 skipped.push(format!("{}: its Dray is too old to search", machine.name))
             }
-            Ok(Err(e)) => skipped.push(format!("{}: {}", machine.name, e.trim_start_matches(&format!("{}: ", machine.name)))),
-            Err(_) => skipped.push(format!("{}: did not answer in time", machine.name)),
+            Err(e) => skipped.push(format!("{}: {}", machine.name, e.trim_start_matches(&format!("{}: ", machine.name)))),
         }
     }
     (found, skipped)
@@ -303,6 +302,7 @@ mod tests {
             greeting: Vec::new(),
             order: None,
             auto_merge: None,
+            first_pick: None,
         }
     }
 

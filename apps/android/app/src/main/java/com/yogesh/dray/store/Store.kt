@@ -23,9 +23,11 @@ import com.yogesh.dray.model.stageRuns
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.net.Connection
 import com.yogesh.dray.net.http
+import com.yogesh.dray.net.exposesPassphrase
 import com.yogesh.dray.net.Network
 import com.yogesh.dray.net.connectionFailure
 import com.yogesh.dray.net.socketUrl
+import com.yogesh.dray.push.Push
 import com.yogesh.dray.wire.AgentEvent
 import com.yogesh.dray.wire.BackgroundTask
 import com.yogesh.dray.wire.Bot
@@ -44,12 +46,14 @@ import com.yogesh.dray.wire.Sharing
 import com.yogesh.dray.wire.Snapshot
 import com.yogesh.dray.wire.StatusEvent
 import com.yogesh.dray.wire.TitleEvent
+import com.yogesh.dray.wire.VaultStatus
 import com.yogesh.dray.wire.WakeRoute
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.get
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.sentFrom
+import com.yogesh.dray.wire.str
 import com.yogesh.dray.wire.wireJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -129,6 +133,10 @@ internal fun drawnShares(shared: Map<String, List<Sharing.Machine>>, servers: Li
 
 /** One address however it was typed: `http`, a missing scheme, case or a trailing slash. */
 private fun address(url: String) = (socketUrl(url) ?: url).lowercase().trim('/')
+
+/** The order held transcripts are read again in after a drop: the chat on screen, then the newest moved. */
+internal fun catchUpOrder(keys: Set<SessionKey>, viewing: SessionKey?, modified: (SessionKey) -> String?): List<SessionKey> =
+    keys.sortedWith(compareByDescending<SessionKey> { it == viewing }.thenByDescending { modified(it).orEmpty() })
 
 /** One folder however it was written: a bot's path and its chat's cwd differ by a trailing slash at most. */
 fun samePath(a: String, b: String) = a.trim('/') == b.trim('/')
@@ -240,6 +248,8 @@ class Store(private val context: Context) {
     private val reading = mutableSetOf<String>()
     /** Transcripts opened while their server was down, read once it connects. */
     private val waiting = mutableSetOf<SessionKey>()
+    /** Held transcripts not yet read again since their server came back. */
+    private val stale = mutableSetOf<SessionKey>()
     private val callAsks = mutableMapOf<SessionKey, MutableSet<String>>()
     private val callBatch = mutableMapOf<SessionKey, MutableSet<String>>()
     private var listSaving = false
@@ -409,6 +419,7 @@ class Store(private val context: Context) {
         }
         connections.remove(id)?.stop()
         serverState.remove(id)
+        vaults.remove(id)
         items = items.filterKeys { it.server != id }
         asks.keys.filter { it.server == id }.forEach { asks.remove(it) }
         marks.keys.filter { it.server == id }.forEach { marks.remove(it) }
@@ -487,6 +498,9 @@ class Store(private val context: Context) {
     /** A command on one server, for a screen reading what the store does not hold. */
     suspend fun call(server: String, cmd: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 60_000): JsonElement {
         val c = connections[server] ?: throw DrayError("Not connected")
+        if (exposesPassphrase(c.url, args["passphrase"].str)) throw DrayError(
+            "${name(server)} is reached over an unencrypted address, so its vault passphrase can't be sent. Connect over Tailscale or Remote access.",
+        )
         return c.call(cmd, args, timeoutMs).ok
     }
 
@@ -658,14 +672,26 @@ class Store(private val context: Context) {
         onConnected.forEach { it(server) }
         // Heard on the old socket, so older than the read below; a read never moves `modified`, so a stale `completed` would win.
         statuses.keys.removeAll { it.server == server }
-        loadIndex(server)
         val opened = waiting.filter { it.server == server }
         waiting.removeAll(opened.toSet())
-        for (key in (transcripts.keys + transcriptErrors.keys + opened).toSet()) if (key.server == server) reload(key)
-        // After the transcripts: a mark costs a `gh` call per repo, missed messages must not wait on it.
+        val behind = (transcripts.keys + transcriptErrors.keys + opened).filter { it.server == server }.toSet()
+        stale += behind
+        // The chat on screen first, ahead of the index, where what is held already says how to read it.
+        val front = Push.viewing?.takeIf { it in behind && known(server) && items[it] != null }?.let { scope.launch { catchUp(it) } }
+        loadIndex(server)
+        front?.join()
+        for (key in catchUpOrder(behind, Push.viewing) { items[it]?.modified }) catchUp(key)
         loadProjects(server)
+        // Once per connection: the Settled button and the day's count want them, and events keep them current after.
+        readSettled(server)
+        // After the transcripts: a mark costs a `gh` call per repo, missed messages must not wait on it.
         loadMarks(server, force = false)
         keepBotChats(server)
+    }
+
+    /** Reads a held transcript again unless something already has since its server came back. */
+    private suspend fun catchUp(key: SessionKey) {
+        if (stale.remove(key)) reload(key)
     }
 
     /** Saves a welcome's wake route; null forgets it, with the server. */
@@ -802,39 +828,42 @@ class Store(private val context: Context) {
         }
     }
 
-    /** Settled sessions, read only when the settled view asks: the live read leaves them out. */
+    /** Every connected server's settled sessions, which the live read leaves out: the settled view's opening, pull and Retry. */
     suspend fun loadSettled() {
-        var failed: String? = null
-        for (s in servers.filter { serverState[it.id] == ConnState.Connected }) {
-            val held = items.filter { it.key.server == s.id && it.value.archived == true }.mapValues { it.value.modified }
-            val read = runCatching { decodeList<SessionItem>(call(s.id, "list_session_index_items", jsonOf("archived" to true))) }
-            val list = read.getOrNull() ?: run {
-                failed = read.exceptionOrNull()?.message ?: "The server didn't answer."
-                null
-            } ?: continue
-            val listedIds = list.map { it.sessionId }.toSet()
-            val next = items.toMutableMap()
-            // A row the reply leaves out was deleted, unless an event moved it meanwhile.
-            for ((key, modified) in held) if (key.id !in listedIds) {
-                val now = next[key]
-                if (now != null && now.archived == true && now.modified == modified) next.remove(key)
-            }
-            for (item in list) next[SessionKey(s.id, item.sessionId)] = merged(SessionKey(s.id, item.sessionId), item)
-            putItems(next)
-        }
-        settledError = failed
+        for (s in servers.filter { serverState[it.id] == ConnState.Connected }) readSettled(s.id)
     }
 
-    /** Why the last settled read failed on a server, so the settled view offers Retry rather than "Nothing settled." */
+    private suspend fun readSettled(server: String) {
+        val held = items.filter { it.key.server == server && it.value.archived == true }.mapValues { it.value.modified }
+        val read = runCatching { decodeList<SessionItem>(call(server, "list_session_index_items", jsonOf("archived" to true))) }
+        val list = read.getOrNull() ?: run {
+            settledErrors[server] = read.exceptionOrNull()?.message ?: "The server didn't answer."
+            return
+        }
+        val listedIds = list.map { it.sessionId }.toSet()
+        val next = items.toMutableMap()
+        // A row the reply leaves out was deleted, unless an event moved it meanwhile.
+        for ((key, modified) in held) if (key.id !in listedIds) {
+            val now = next[key]
+            if (now != null && now.archived == true && now.modified == modified) next.remove(key)
+        }
+        for (item in list) next[SessionKey(server, item.sessionId)] = merged(SessionKey(server, item.sessionId), item)
+        putItems(next)
+        settledErrors.remove(server)
+    }
+
     /** Moves when any client saves a draft or this one drops one: the drafts view reads again. */
     var draftsRevision by mutableIntStateOf(0)
     /** Per server, moves on each `secrets_changed`. */
     val secretsRevision = mutableStateMapOf<String, Int>()
+    /** Each server's vault as it last said. Absent from one too old to have a vault. */
+    val vaults = mutableStateMapOf<String, VaultStatus>()
     /** Per server, moves on each `boat_bases_changed`: a build started or moved on, from any client or an auto rebuild. */
     val basesRevision = mutableStateMapOf<String, Int>()
 
-    var settledError by mutableStateOf<String?>(null)
-        private set
+    private val settledErrors = mutableStateMapOf<String, String>()
+    /** Why the last settled read failed on a server, so the settled view offers Retry rather than "Nothing settled." */
+    val settledError: String? get() = live.firstNotNullOfOrNull { s -> settledErrors[s.id]?.takeIf { serverState[s.id] == ConnState.Connected } }
 
     /** A status event that arrived while a read was out is newer than the read, so it wins. */
     internal fun merged(key: SessionKey, read: SessionItem): SessionItem {
@@ -899,7 +928,11 @@ class Store(private val context: Context) {
 
     /** Starts following a transcript: what was read last time draws at once, and the read lays the newest turns over it. */
     suspend fun load(key: SessionKey) {
-        if (transcripts[key] != null) return
+        if (transcripts[key] != null) {
+            // Opened while the others are still catching up: this one goes next.
+            if (key in stale && serverState[key.server] == ConnState.Connected) scope.launch { catchUp(key) }
+            return
+        }
         val held = withContext(Dispatchers.IO) { cache.readTranscript(key)?.let { Snapshot.decode(it) } }
         if (held != null && transcripts[key] == null) transcripts[key] = Transcript.of(held.events, held.olderBefore)
         // Down, the connect reads it: a read now only fails.
@@ -1161,25 +1194,36 @@ class Store(private val context: Context) {
 
     /**
      * Answers `dray secret request`: a pasted `value`, the saved one named `from`, or neither to
-     * decline. The value goes to the session's own server and nowhere else on the phone.
+     * decline. The value goes to the session's own server and nowhere else on the phone. `passphrase`
+     * sets the vault's on its first save, or opens a locked one for this answer.
      */
     suspend fun answerSecret(
         key: SessionKey, requestId: String, value: String?, keep: Boolean, useSaved: Boolean, always: Boolean, from: String?,
+        passphrase: String? = null,
     ) {
         val args = jsonOf(
             "sessionId" to key.id, "requestId" to requestId, "value" to value, "keep" to keep,
             "useSaved" to useSaved, "always" to always, "from" to from,
+            "passphrase" to passphrase,
         )
         answerSecretCard(key, "answer_secret_request", args, listOf(requestId), declined = value == null && !useSaved)
         retire(key, requestId)
     }
 
     /** Answers a grouped secret card whole, one `secretReply` per field, so the agent gets one prompt. */
-    suspend fun answerSecrets(key: SessionKey, answers: List<Map<String, Any>>) {
+    suspend fun answerSecrets(key: SessionKey, answers: List<Map<String, Any>>, passphrase: String? = null) {
         val ids = answers.map { it["requestId"] as String }
-        val args = jsonOf("sessionId" to key.id, "answers" to answers)
+        val args = jsonOf("sessionId" to key.id, "answers" to answers, "passphrase" to passphrase)
         answerSecretCard(key, "answer_secret_requests", args, ids, declined = answers.all { it.size == 1 })
         ids.forEach { retire(key, it) }
+    }
+
+    /**
+     * Unlocks `server`'s vault, or sets its passphrase where it has none; empty asks a keystore again.
+     * Every Unlock vault card on it closes and the asks behind them go ahead.
+     */
+    suspend fun unlockVault(server: String, passphrase: String) {
+        decodeOrNull<VaultStatus>(call(server, "unlock_vault", jsonOf("passphrase" to passphrase)))?.let { vaults[server] = it }
     }
 
     private val heldAnswers = HeldAnswers()
@@ -1234,6 +1278,8 @@ class Store(private val context: Context) {
             "agent_event" -> AgentEvent.decode(payload)?.let { apply(SessionKey(server, it.sessionId), it) }
             "live_state" -> {
                 val live = payload ?: return
+                val vault = decodeOrNull<VaultStatus>(live["vault"])
+                if (vault != null) vaults[server] = vault else vaults.remove(server)
                 // Replaces what is held: a card answered while the socket was down goes.
                 asks.keys.filter { it.server == server }.forEach { asks.remove(it) }
                 tasks.keys.filter { it.server == server }.forEach { tasks.remove(it) }
@@ -1288,6 +1334,7 @@ class Store(private val context: Context) {
             "drafts_changed" -> draftsRevision++
             // Saved secrets moved on that server, from any client or a card: Settings › Secrets reads again.
             "secrets_changed" -> secretsRevision[server] = (secretsRevision[server] ?: 0) + 1
+            "vault_changed" -> decodeOrNull<VaultStatus>(payload)?.let { vaults[server] = it }
             "boat_bases_changed" -> basesRevision[server] = (basesRevision[server] ?: 0) + 1
             "clone_progress" -> decodeOrNull<com.yogesh.dray.model.CloneProgress>(payload)?.let { p ->
                 cloneProgress[server] = cloneProgress[server].orEmpty() + (p.slug to p.line)
@@ -1318,7 +1365,7 @@ class Store(private val context: Context) {
     private fun apply(key: SessionKey, e: AgentEvent) {
         notice(key)
         when (val p = e.payload) {
-            is Payload.PermissionRequested, is Payload.QuestionsAsked ->
+            is Payload.PermissionRequested, is Payload.QuestionsAsked, is Payload.VaultUnlockRequested ->
                 if (asks[key].orEmpty().none { it.payload.askId == p.askId }) asks[key] = asks[key].orEmpty() + e
             is Payload.PermissionDecided -> retire(key, p.requestId)
             // A task's ask of its bot on another machine is that chat's card, never this one's.
@@ -1352,11 +1399,11 @@ class Store(private val context: Context) {
 
     /**
      * Drops a session's cards once nothing could answer them: no turn running and no task left — the
-     * server's own rule. A secret card stays: its answer goes to a file and a fresh prompt, not the child.
+     * server's own rule. Secret and Unlock vault cards stay: neither is answered to the child.
      */
     private fun strand(key: SessionKey) {
         if (items[key]?.busy == true || !tasks[key].isNullOrEmpty()) return
-        val kept = asks[key].orEmpty().filter { it.payload is Payload.SecretRequested }
+        val kept = asks[key].orEmpty().filter { it.payload is Payload.SecretRequested || it.payload is Payload.VaultUnlockRequested }
         if (kept.isEmpty()) asks.remove(key) else asks[key] = kept
     }
 

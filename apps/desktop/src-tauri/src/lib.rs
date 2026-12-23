@@ -72,6 +72,7 @@ pub mod files;
 pub mod git;
 pub mod idle;
 pub mod github;
+pub mod install_error;
 pub mod tool_install;
 pub mod gitlab;
 #[path = "harness/harness.rs"]
@@ -130,6 +131,8 @@ pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod machines;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod wire;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud_machine;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -301,6 +304,13 @@ async fn send_msg(
     sent_at: Option<String>,
     // The message or open question this replies to, from the composer's quote.
     reply_to: Option<events::ReplyRef>,
+    // The client's composer opened a bot on its `firstPick`, so what it sends
+    // is the reader's own. Absent from a phone or an older app, which send
+    // their defaults with the bot's pick never shown.
+    first_pick_shown: Option<bool>,
+    // A new session started from a saved draft, which stays on the list if the
+    // start fails.
+    from_draft: Option<bool>,
     sink: Sink,
 ) -> Result<SendOutcome, Fail> {
     // The tolerant `Deserialize` reads a name this build doesn't know as
@@ -328,6 +338,15 @@ async fn send_msg(
     if !analytics::client_counts() {
         analytics::active_day_from(client);
     }
+
+    let kept = match is_new_session && first_pick_shown != Some(true) {
+        true => bots::bot_at(cwd).await.and_then(|b| b.first_pick),
+        false => None,
+    };
+    let (harness, model, effort, permission_mode, fast) = match kept {
+        Some(p) => (p.harness, p.model, p.effort, orchestration::stance_on(p.harness, permission_mode), false),
+        None => (harness, model, effort, permission_mode, fast),
+    };
 
     // A draft keeps its base as written, a session id among the spellings, so
     // it is resolved here the way `dray draft start` resolves it. The worktree
@@ -391,7 +410,17 @@ async fn send_msg(
             None,
             &sink,
         );
-    let outcome = analytics::CLIENT.scope(client, sending).await?;
+    let outcome = match analytics::CLIENT.scope(client, sending).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            // No `session_deleted`: the app reads the row's absence off this
+            // error, and may retry under the same id.
+            if is_new_session && from_draft == Some(true) {
+                manager().undo_start(session_id).await;
+            }
+            return Err(e.into());
+        }
+    };
     if !analytics::client_counts() {
         analytics::message_sent(session_id.to_string());
     }
@@ -1313,7 +1342,6 @@ async fn mark_session_read(
 }
 
 #[cfg(feature = "desktop")]
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Before the builder, so a panic while the app is still coming up — the
     // window nobody could report from — is covered like any other.
@@ -1526,6 +1554,7 @@ pub fn run() {
             servers::set_server_on,
             network::network_offline,
             network::network_hint,
+            platform::draws_in_software,
             servers::rename_server,
             servers::set_server_address,
             servers::trust_host_key,

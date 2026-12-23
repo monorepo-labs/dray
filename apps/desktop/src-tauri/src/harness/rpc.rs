@@ -80,6 +80,13 @@ impl<E> Display for Refused<E> {
 
 impl<E: std::fmt::Debug> std::error::Error for Refused<E> {}
 
+/// What the child itself said on refusing a request, on either framing. `None`
+/// for a child that never answered, or a line that never reached it.
+pub fn refusal(err: &anyhow::Error) -> Option<String> {
+    let json_rpc = || err.downcast_ref::<Refused<super::codex::rpc::RpcError>>().map(Refused::to_string);
+    err.downcast_ref::<Refused<String>>().map(Refused::to_string).or_else(json_rpc)
+}
+
 /// The requests waiting on an answer, keyed by whatever id the harness mints.
 ///
 /// A std mutex: nothing awaits under it, and the read loop settling an answer
@@ -148,7 +155,27 @@ impl<K: Eq + Hash, E: Display + std::fmt::Debug + Send + Sync + 'static> Pending
         what: &str,
         who: &str,
     ) -> Result<Value> {
-        match tokio::time::timeout(timeout, rx).await {
+        self.wait_while(id, rx, timeout, what, who, || false).await
+    }
+
+    /// [`Self::wait`], starting `timeout` over where `held` says the child is
+    /// waiting on the reader rather than silent.
+    pub async fn wait_while(
+        &self,
+        id: &K,
+        mut rx: oneshot::Receiver<Result<Value, E>>,
+        timeout: Duration,
+        what: &str,
+        who: &str,
+        held: impl Fn() -> bool,
+    ) -> Result<Value> {
+        let answer = loop {
+            match tokio::time::timeout(timeout, &mut rx).await {
+                Err(_) if held() => continue,
+                answer => break answer,
+            }
+        };
+        match answer {
             Ok(Ok(Ok(value))) => Ok(value),
             Ok(Ok(Err(error))) => Err(Refused { text: format!("{what} failed: {error}"), error }.into()),
             // The sender was dropped without answering: the read loop reached
