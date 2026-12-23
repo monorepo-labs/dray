@@ -696,6 +696,11 @@ export default function Chat({
       });
       return () => cancelAnimationFrame(frame);
     }
+    // Loaded but behind a turn's fold: reading further back would not draw it.
+    if (drawFrom === 0 && segments.some((s) => s.events.some((e) => e.id === jumping.eventId))) {
+      setJumping(null);
+      return;
+    }
     if (more || drawFrom > 0) {
       followRef.current = false;
       holdWindow(ALL_HELD);

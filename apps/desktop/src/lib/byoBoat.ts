@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
-import { resumeBoat } from "@/lib/boat";
+import { boatAsleep, resumeBoat } from "@/lib/boat";
 import { compareVersions } from "@/lib/changelog";
 import type { BoatTarget } from "@/lib/boatWarm";
 import { channel } from "@/lib/channel";
@@ -370,31 +370,51 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /// share list moving, then the relay's first welcome.
 const RELAY_WAIT = 90_000;
 
-/// Machine `id` of `parent`, once its relayed connection here is up.
-function relayedMachine(parent: ServerId, id: string): Promise<ServerId> {
-  const find = () => remoteServers().find((s) => s.via === parent && s.viaMachine === id && s.status === "connected");
-  return new Promise((resolve, reject) => {
+/// How long This Mac's own connection to a machine it was just handed may take
+/// to come up before the machine is woken instead.
+const DIAL_WAIT = 5_000;
+
+/// What `read` makes of the server list once it answers, or its last word after `ms`.
+function onceServers<T>(read: () => T | undefined, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
     let stop = () => {};
-    const timer = setTimeout(() => finish(), RELAY_WAIT);
     const finish = () => {
       clearTimeout(timer);
       stop();
-      const found = find();
-      if (found) resolve(found.id);
-      else reject(new Error("its machine never answered here"));
+      resolve(read());
     };
+    const timer = setTimeout(finish, ms);
     stop = subscribeServers(() => {
-      if (find()) finish();
+      if (read() !== undefined) finish();
     });
-    if (find()) finish();
+    if (read() !== undefined) finish();
   });
+}
+
+/// Machine `id` of `parent`, once its relayed connection here is up.
+async function relayedMachine(parent: ServerId, id: string): Promise<ServerId> {
+  const found = await onceServers(
+    () => remoteServers().find((s) => s.via === parent && s.viaMachine === id && s.status === "connected"),
+    RELAY_WAIT,
+  );
+  if (!found) throw new Error("its machine never answered here");
+  return found.id;
 }
 
 /// Machine `id`, saved by `server`, as this app reaches it: relayed from a
 /// remote server, or for This Mac's own once the app has read the row and
-/// connected, which `resume_boat` waits on.
+/// connected. A machine just handed over is up, and the connection to it comes
+/// up by itself: `resume_boat` would drop that one and dial again, so it is
+/// only for a machine that reads asleep, refused the dial, or never answered.
 export async function machineHere(server: ServerId, id: string): Promise<ServerId> {
   if (server !== LOCAL) return relayedMachine(server, id);
+  const up = await onceServers(() => {
+    const row = remoteServers().find((s) => s.id === id);
+    if (!row) return undefined;
+    if (boatAsleep(row) || row.status === "disconnected") return false;
+    return row.status === "connected" || undefined;
+  }, DIAL_WAIT);
+  if (up) return id;
   for (let i = 0; ; i++) {
     try {
       await resumeBoat(id);

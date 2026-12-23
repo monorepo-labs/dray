@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
@@ -274,6 +274,18 @@ const LIVE_ROWS = 5;
 /// still on its way out.
 const PARK_AFTER_MS = 2000;
 
+/// How many parked rows are kept ready behind the fold, so it opens at once.
+/// Not all of them: WebKit restyles every row each time one comes or goes
+/// beside them, which froze the window on a turn of a thousand calls. They are
+/// mounted a few at a time, so opening a chat does not wait on them.
+const READY_ROWS = 200;
+const READY_STEP = 6;
+const READY_EVERY_MS = 80;
+
+/// How many rows an opening fold draws under its summary at once, then at the
+/// least each time after: all of a long turn's would hold the window still.
+const FILL_ROWS = 40;
+
 const rowKey = (item: WorkItem) => (isToolGroup(item) ? item.key : item.id);
 
 /// Whether a row would lose something by leaving layout: a scroll position, or
@@ -284,11 +296,14 @@ function holdsScroll(row: Element): boolean {
 
 type LiveView = {
   offset: number;
-  height: number;
-  /// The rows out of layout, as how many and the first one past them, and where
-  /// that one sits. Out of the browser's hands, or it lays out and paints every
-  /// clipped row again for each new one.
-  parked: { count: number; next: string; top: number } | null;
+  /// Unset until the first measure, before anything has painted.
+  height?: number;
+  /// The rows above `next` are parked: out of layout, or the browser lays out
+  /// and paints every clipped row again for each new one, with the rest moved
+  /// down by `top`, the height they had. By key, since rows joining a group and
+  /// older ones read in above move every index. `next` is the first row where
+  /// nothing is parked.
+  parked: { next?: string; top: number };
 };
 
 /// The stretch of a running turn being worked on. Until it holds more than
@@ -297,9 +312,10 @@ type LiveView = {
 /// summary line and fades out. Rows vary in height, so the window is measured:
 /// its top is the oldest row still shown, its height everything below that.
 ///
-/// Rows long past the window are parked: still mounted, so what the reader
-/// opened in one is there when the fold opens, but out of layout, with the rest
-/// moved down by the height they had. Nothing on screen moves for it.
+/// Rows long past the window are parked, and so are those already past it when
+/// they arrive: the turn opened mid-run, or older rows read in above. Only the
+/// newest `READY_ROWS` of them stay mounted, and any the reader clicked in, or
+/// what they opened would be shut. Nothing on screen moves for any of it.
 function LiveWork({
   items,
   open,
@@ -311,33 +327,73 @@ function LiveWork({
   onToggle: () => void;
   renderItem: (item: WorkItem) => ReactNode;
 }) {
-  const [view, setView] = useState<LiveView | null>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const rows = items.filter(rendersRow);
+  const keys = rows.map(rowKey);
   const hidden = rows.slice(0, Math.max(0, rows.length - LIVE_ROWS));
+  const [view, setView] = useState<LiveView>(() => ({ offset: 0, parked: { next: keys[hidden.length], top: 0 } }));
+  const [touched] = useState(() => new Set<string>());
 
-  const windowed = !open && hidden.length > 0 && view !== null;
-  // Checked by key: rows joining a group, or older ones read in above, move
-  // every index, and the heights held no longer belong to what is parked.
-  const held = windowed ? view.parked : null;
-  const parked = held && held.count <= hidden.length && rowKey(rows[held.count]) === held.next ? held : null;
+  const windowed = !open && hidden.length > 0;
+  const next = keys.findIndex((key) => key === view.parked.next);
+  // Short of the row held, or that row gone: rows joined a group, and one
+  // parked is back in the window.
+  const regrouped = windowed && (next < 0 || next > hidden.length);
 
-  const drawn = useRef({ windowed, parked, keys: [] as string[] });
+  const [ready, setReady] = useState(hidden.length ? 0 : READY_ROWS);
+  // Open, the rows kept ready follow on from a gap still being filled. Its far
+  // edge is held by key: rows landing below must not move it.
+  const [fill, setFill] = useState<{ rows: number; to?: string } | null>(null);
+  if (open !== !!fill) setFill(open ? { rows: FILL_ROWS, to: keys[Math.max(0, hidden.length - ready)] } : null);
+  const filled = fill?.rows ?? 0;
+  const edge = fill ? keys.findIndex((key) => key === fill.to) : 0;
+  const tail = edge > filled ? edge : 0;
+  const gap = tail > 0;
+  useEffect(() => {
+    if (!gap) return;
+    const timer = setTimeout(() =>
+      startTransition(() => setFill((f) => f && { ...f, rows: f.rows + Math.max(FILL_ROWS, f.rows >> 2) })),
+    );
+    return () => clearTimeout(timer);
+  }, [gap, filled]);
+
+  const parked = !windowed ? tail : regrouped ? hidden.length : next;
+  const filling = windowed && ready < Math.min(parked, READY_ROWS);
+  useEffect(() => {
+    if (!filling) return;
+    const timer = setTimeout(
+      () => startTransition(() => setReady((n) => (n + READY_STEP < drawn.current.parked ? n + READY_STEP : READY_ROWS))),
+      READY_EVERY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [filling, ready]);
+
+  const drawn = useRef({ windowed, regrouped, parked, keys, filled, top: 0 });
   // How many rows were out of the window, and since when.
   const left = useRef<{ at: number; count: number }[]>([]);
+  // Where the newest rows last sat, which a regrouping has to keep them at.
+  const sat = useRef(new Map<string, number>());
+  // The first row past the gap, and where it sat as of the last fill.
+  const seam = useRef<{ key: string; at: number; filled: number } | null>(null);
 
   const measure = useCallback(() => {
     const inner = innerRef.current;
     if (!inner) return;
-    const { windowed, parked, keys } = drawn.current;
-    const count = Math.max(0, inner.children.length - LIVE_ROWS);
-    // Where a row sits with nothing parked. Off its rect and not `offsetTop`,
-    // which rounds: half a pixel lost here shifts every row still on screen.
+    const { windowed, regrouped, parked, keys, filled } = drawn.current;
+    const count = Math.max(0, keys.length - LIVE_ROWS);
+    // Off the end, since the parked rows kept mounted sit ahead of the rest.
+    const rowAt = (i: number) => inner.children[inner.children.length - keys.length + i];
+    // Off its rect and not `offsetTop`, which rounds: half a pixel lost here
+    // shifts every row still on screen.
     const box = inner.getBoundingClientRect();
-    const above = parked?.top ?? 0;
-    const topOf = (row: Element) => above + row.getBoundingClientRect().top - box.top;
-    const first = inner.children[count];
-    const offset = first ? Math.round(topOf(first)) : 0;
+    const inFlow = (i: number) => rowAt(i).getBoundingClientRect().top - box.top;
+
+    let above = windowed ? drawn.current.top : 0;
+    if (regrouped && box.height > 0) {
+      const i = keys.findIndex((key, i) => i >= parked && sat.current.has(key));
+      if (i >= 0) above = sat.current.get(keys[i])! - inFlow(i);
+    }
+    const offset = keys.length ? Math.round(above + inFlow(count)) : 0;
     const height = Math.round(above + box.height) - offset;
 
     const now = performance.now();
@@ -346,22 +402,35 @@ function LiveWork({
     else if (left.current[left.current.length - 1]?.count !== count) left.current.push({ at: now, count });
     while (left.current.length > 1 && left.current[1].at <= now - PARK_AFTER_MS) left.current.shift();
 
-    let next = parked;
+    let to = parked;
+    sat.current.clear();
     // In a pane that is hidden nothing has a height or a scroll to read.
     if (windowed && box.height > 0) {
-      const from = parked?.count ?? 0;
-      const gone = left.current[0]?.at <= now - PARK_AFTER_MS ? Math.min(left.current[0].count, count) : 0;
-      let to = from;
-      while (to < gone && !holdsScroll(inner.children[to])) to++;
-      if (to > from) next = { count: to, next: keys[to], top: topOf(inner.children[to]) };
+      const gone = left.current[0].at <= now - PARK_AFTER_MS ? Math.min(left.current[0].count, count) : 0;
+      while (to < gone && !holdsScroll(rowAt(to))) to++;
+      for (let i = Math.max(parked, count - LIVE_ROWS); i < keys.length; i++) sat.current.set(keys[i], above + inFlow(i));
     }
+    const top = to > parked || (!windowed && to > 0) ? above + inFlow(to) : above;
+    const last = seam.current;
+    seam.current = !windowed && parked > 0 ? { key: keys[parked], at: inFlow(parked), filled } : null;
+    // Rows filled in above a reader who is past the gap must not move the view.
+    // After every read above, since it moves what they are read off.
+    if (!windowed && last && last.filled !== filled) {
+      const i = keys.indexOf(last.key);
+      const scroller = inner.closest(".overflow-y-auto");
+      const grown = i >= parked ? inFlow(i) - last.at : 0;
+      if (scroller && box.top + last.at < scroller.getBoundingClientRect().top) scroller.scrollTop += grown;
+    }
+
     setView((v) =>
-      v && v.offset === offset && v.height === height && v.parked === next ? v : { offset, height, parked: next },
+      v.offset === offset && v.height === height && v.parked.next === keys[to] && v.parked.top === top
+        ? v
+        : { offset, height, parked: { next: keys[to], top } },
     );
   }, []);
 
   useLayoutEffect(() => {
-    drawn.current = { windowed, parked, keys: rows.map(rowKey) };
+    drawn.current = { windowed, regrouped, parked, keys, filled, top: view.parked.top };
     measure();
   });
   // A window going up on a mount or a closing fold has no earlier position to
@@ -369,7 +438,7 @@ function LiveWork({
   // animate from the top, replaying every row each time a session opens.
   const slides = useRef(false);
   useLayoutEffect(() => {
-    slides.current = view !== null && !open;
+    slides.current = !open;
   });
   // A row growing on its own — expanded, or a message wrapping as the pane
   // narrows — moves the window too, and no render of this one says so.
@@ -412,15 +481,23 @@ function LiveWork({
           // at once, and rows still sliding back down would spill over the
           // summary above for the length of it.
           className={cn("relative flex flex-col gap-3", windowed && slides.current && "transition-transform duration-300 ease-out")}
-          style={windowed ? { top: parked?.top, transform: `translateY(${-view.offset}px)` } : undefined}
+          style={windowed ? { top: view.parked.top, transform: `translateY(${-view.offset}px)` } : undefined}
         >
-          {rows.map((item, i) => (
-            // A row above the window is clipped, not gone: `inert` keeps focus
-            // out of it, or tabbing in would scroll this box under the transform.
-            <div key={rowKey(item)} inert={windowed && i < hidden.length} hidden={!!parked && i < parked.count}>
-              {renderItem(item)}
-            </div>
-          ))}
+          {rows.map(
+            (item, i) =>
+              (i >= parked - (windowed ? ready : 0) || (open && i < filled) || touched.has(keys[i])) && (
+                // A row above the window is clipped, not gone: `inert` keeps focus
+                // out of it, or tabbing in would scroll this box under the transform.
+                <div
+                  key={keys[i]}
+                  inert={windowed && i < hidden.length}
+                  hidden={windowed && i < parked}
+                  onClickCapture={() => touched.add(keys[i])}
+                >
+                  {renderItem(item)}
+                </div>
+              ),
+          )}
         </div>
       </div>
     </>
