@@ -1,0 +1,233 @@
+import { useState, type ReactNode } from "react";
+import { Copy, ExternalLink } from "lucide-react";
+
+import { DownloadIcon } from "@/components/DrayIcons";
+import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import Spinner from "@/components/ui/spinner";
+
+import type { Field, Tracker } from "./data";
+import Mark from "./marks";
+
+/// Who made a plugin and how many use it, as the marketplace's rows say it.
+function Maker({ tracker }: { tracker: Tracker }) {
+  return (
+    <span className="flex items-center gap-3">
+      <span>Plugin by {tracker.by}</span>
+      <span className="flex items-center gap-1 [&>svg]:size-3.5" aria-label={`${tracker.installs} installs`}>
+        <DownloadIcon />
+        {tracker.installs}
+      </span>
+    </span>
+  );
+}
+
+/// One tracker to connect, the same row on the first screen and in Settings.
+export function TrackerRow({ tracker, onConnect, ready = false }: { tracker: Tracker; onConnect?: () => void; ready?: boolean }) {
+  return (
+    <CardRow
+      icon={
+        <IconTile>
+          <Mark id={tracker.id} />
+        </IconTile>
+      }
+      title={tracker.name}
+      detail={tracker.by ? <Maker tracker={tracker} /> : tracker.signedIn}
+    >
+      <Button size="sm" variant="outline" onClick={onConnect} aria-label={`${ready ? "Use" : "Connect"} ${tracker.name}`}>
+        {ready ? "Use" : "Connect"}
+      </Button>
+    </CardRow>
+  );
+}
+
+export function TrackerCard({ trackers, ready = [], onConnect }: { trackers: Tracker[]; ready?: string[]; onConnect?: (t: Tracker) => void }) {
+  return (
+    <SettingsCard>
+      {trackers.map((t) => (
+        <TrackerRow key={t.id} tracker={t} ready={ready.includes(t.id)} onConnect={() => onConnect?.(t)} />
+      ))}
+    </SettingsCard>
+  );
+}
+
+/// For a tracker nobody has made a plugin for: a prompt for the reader's own AI.
+export function MakeYourOwn() {
+  return (
+    <Button variant="ghost" size="sm" className="-ml-2.5 self-start text-muted-foreground">
+      Copy prompt to build a tracker integration
+      <Copy />
+    </Button>
+  );
+}
+
+export type FormState = "idle" | "checking" | "refused";
+
+/// What a tracker asks for, one field each, with a link to the page it is found on.
+export function SignInForm({
+  tracker,
+  start = {},
+  state = "idle",
+  error,
+  onCancel,
+  onConnect,
+}: {
+  tracker: Tracker;
+  start?: Record<string, string>;
+  state?: FormState;
+  error?: string;
+  onCancel?: () => void;
+  onConnect?: () => void;
+}) {
+  const [given, setGiven] = useState(start);
+  const fields = tracker.fields ?? [];
+  const missing = fields.some((f) => !given[f.id]?.trim());
+  const checking = state === "checking";
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onConnect?.();
+      }}
+    >
+      {fields.map((field) => (
+        <FieldRow
+          key={field.id}
+          field={field}
+          waits={!!field.after && !given[field.after]?.trim()}
+          value={given[field.id] ?? ""}
+          disabled={checking}
+          onChange={(value) => setGiven((g) => ({ ...g, [field.id]: value }))}
+        />
+      ))}
+      {state === "refused" && <p className="text-ui text-destructive">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={missing || checking}>
+          {checking && <Spinner />}
+          {checking ? "Checking…" : "Connect"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function FieldRow({ field, waits, value, disabled, onChange }: { field: Field; waits: boolean; value: string; disabled: boolean; onChange: (value: string) => void }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex h-5 items-center justify-between gap-3 text-ui">
+        <span id={`f-${field.id}`}>{field.label}</span>
+        {field.link && (
+          <Button type="button" variant="ghost" size="xs" disabled={waits} className="-mr-2 text-ui text-muted-foreground">
+            Get it
+            <ExternalLink />
+          </Button>
+        )}
+      </div>
+      <Input
+        aria-labelledby={`f-${field.id}`}
+        type={field.secret ? "password" : "text"}
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        disabled={disabled || waits}
+        onChange={(e) => onChange(e.currentTarget.value)}
+      />
+    </div>
+  );
+}
+
+/// Before a plugin is added. Who made it is said under the title.
+export function AddPlugin({ onCancel, onAdd }: { onCancel?: () => void; onAdd?: () => void }) {
+  return (
+    <div className="flex justify-end gap-2">
+      <Button variant="ghost" onClick={onCancel}>
+        Cancel
+      </Button>
+      <Button onClick={onAdd}>Add and continue</Button>
+    </div>
+  );
+}
+
+function Title({ tracker, maker = false }: { tracker: Tracker; maker?: boolean }) {
+  return (
+    <span className="flex items-center gap-2">
+      <IconTile>
+        <Mark id={tracker.id} />
+      </IconTile>
+      <span className="flex flex-col">
+        Connect {tracker.name}
+        {maker && (
+          <span className="flex h-4 items-center gap-0.5 text-xs font-normal text-muted-foreground">
+            by {tracker.by}
+            <Button variant="ghost" size="icon-xs" aria-label={`Open the source of the ${tracker.name} plugin`} className="-my-1 text-muted-foreground">
+              <ExternalLink />
+            </Button>
+          </span>
+        )}
+      </span>
+    </span>
+  );
+}
+
+/// The one place a tracker is signed in to, raised over whichever page asked.
+/// A plugin shows who made it first.
+export function ConnectDialog({
+  tracker,
+  step = "sign-in",
+  onClose,
+  ...form
+}: {
+  tracker: Tracker | null;
+  step?: "add" | "sign-in";
+  onClose?: () => void;
+  start?: Record<string, string>;
+  state?: FormState;
+  error?: string;
+}) {
+  const [added, setAdded] = useState<string | null>(null);
+  if (!tracker) return null;
+  const adding = step === "add" && added !== tracker.id;
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose?.()}>
+      <DialogContent
+        aria-describedby={undefined}
+        // On the first field still empty, so a paste lands where it is wanted.
+        onOpenAutoFocus={(e) => {
+          const fields = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLInputElement>("[data-slot=input]")];
+          const next = fields.find((f) => !f.value && !f.disabled);
+          e.preventDefault();
+          (next ?? (e.currentTarget as HTMLElement)).focus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>
+            <Title tracker={tracker} maker={adding} />
+          </DialogTitle>
+        </DialogHeader>
+        {adding ? (
+          <AddPlugin onCancel={onClose} onAdd={() => setAdded(tracker.id)} />
+        ) : (
+          <SignInForm tracker={tracker} onCancel={onClose} onConnect={onClose} {...form} />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/// The dialog's own look, laid flat on a board.
+export function FlatDialog({ tracker, children }: { tracker: Tracker; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-lg">
+      <p className="text-ui font-medium">
+        <Title tracker={tracker} />
+      </p>
+      {children}
+    </div>
+  );
+}
