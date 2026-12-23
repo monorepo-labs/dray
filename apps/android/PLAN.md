@@ -316,6 +316,19 @@ The properties file, `*.jks` and `*.keystore` are gitignored. Play App Signing
 holds the real app key; a lost upload key is reset from Play Console, not
 fatal. Bump `versionCode` for every upload.
 
+**`app/src/main/baseline-prof.txt` is what a phone compiles as an update
+installs** (#2411), so the first runs after it are not the slow ones. AGP packs
+it into the bundle and Play hands it over. Compose and AndroidX ship their own
+rules; it names whole packages for the rest, so there is nothing to record
+again as the code changes, and it measured the same as compiling the whole app.
+To install as Play does, with the profile beside the app:
+
+```bash
+cd app/build/outputs/apk/release   # after a signed assembleRelease
+adb install-multiple app-release.apk baselineProfiles/0/app-release.dm
+adb shell dumpsys package dexopt | grep -A2 com.dray.app   # speed-profile, install-dm
+```
+
 ## Layout
 
 ```
