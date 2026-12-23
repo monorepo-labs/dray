@@ -68,6 +68,10 @@ pub struct Manifest {
     pub commands: Vec<String>,
     #[serde(default)]
     pub version: Option<String>,
+    /// Who made it, for one added from a folder: a listing and a git address
+    /// name somebody themselves.
+    #[serde(default)]
+    pub author: Option<String>,
     /// What a tracker asks for to sign in, in the order the form asks.
     #[serde(default)]
     pub fields: Vec<Field>,
@@ -91,11 +95,6 @@ pub struct Field {
     pub secret: bool,
     #[serde(default)]
     pub optional: bool,
-    #[serde(default)]
-    pub placeholder: Option<String>,
-    /// One sentence on what it is, under the field.
-    #[serde(default)]
-    pub help: Option<String>,
     /// The page where the reader finds it. `{id}` stands for another field's
     /// answer, so a page on the reader's own site can be named.
     #[serde(default)]
@@ -114,6 +113,15 @@ pub struct ManifestSize {
     pub memory_gb: u32,
 }
 
+/// Who made a plugin, and the page its code is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts", rename = "PluginMaker")]
+pub struct Maker {
+    pub author: String,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
 /// One installed plugin. Leaked once loaded, since [`Provider`] is `Copy`
 /// and hands out `&'static` names; a reload leaks a few hundred bytes.
 #[derive(Debug)]
@@ -127,6 +135,7 @@ pub struct Plugin {
     /// The marketplace commit it was installed from; none for a folder or
     /// a git URL.
     pub listed: Option<String>,
+    pub maker: Option<Maker>,
 }
 
 impl Plugin {
@@ -197,7 +206,7 @@ fn find_any(id: &str) -> Option<&'static Plugin> {
 #[cfg(test)]
 pub fn pin(manifest: Manifest, dir: PathBuf) -> Provider {
     check(&manifest).unwrap();
-    let a = leak(manifest, dir, None);
+    let a = leak(manifest, dir, Origin::default());
     PINNED.write().unwrap_or_else(|e| e.into_inner()).push(a);
     Provider::Plugin(a.id)
 }
@@ -263,8 +272,8 @@ pub async fn reload() {
             }
             match read(&entry.path()).await {
                 Ok(manifest) => {
-                    let listed = listed_commit(&entry.path()).await;
-                    found.push(leak(manifest, entry.path(), listed))
+                    let origin = origin(&entry.path()).await;
+                    found.push(leak(manifest, entry.path(), origin))
                 }
                 Err(e) => eprintln!("[plugin] skipping {}: {e}", entry.path().display()),
             }
@@ -278,10 +287,12 @@ pub async fn reload() {
 pub async fn load(dir: &Path) -> Result<&'static Plugin, String> {
     let manifest = read(dir).await?;
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
-    Ok(leak(manifest, dir, None))
+    Ok(leak(manifest, dir, Origin::default()))
 }
 
-fn leak(manifest: Manifest, dir: PathBuf, listed: Option<String>) -> &'static Plugin {
+fn leak(manifest: Manifest, dir: PathBuf, origin: Origin) -> &'static Plugin {
+    let said = manifest.author.as_deref().map(str::trim).filter(|a| !a.is_empty() && a.len() <= 40);
+    let maker = origin.maker.or_else(|| said.map(|a| Maker { author: a.into(), source: None }));
     let sizes: Vec<Size> = manifest.sizes.iter().map(|s| (intern(&s.id), s.vcpu, s.memory_gb)).collect();
     let default_size = manifest.default_size.as_deref().map(intern).unwrap_or(sizes.first().map_or("", |s| s.0));
     Box::leak(Box::new(Plugin {
@@ -291,17 +302,45 @@ fn leak(manifest: Manifest, dir: PathBuf, listed: Option<String>) -> &'static Pl
         default_size,
         manifest,
         dir,
-        listed,
+        listed: origin.commit,
+        maker,
     }))
 }
 
-/// Written beside the manifest by a marketplace install, saying which
-/// listing and commit it came from.
+/// Written beside the manifest on install, saying where it came from: a
+/// listing and its commit, or a git address's owner. A folder's has none.
 const LISTED: &str = ".listing.json";
 
-async fn listed_commit(dir: &Path) -> Option<String> {
-    let text = tokio::fs::read_to_string(dir.join(LISTED)).await.ok()?;
-    serde_json::from_str::<Value>(&text).ok()?["commit"].as_str().map(str::to_string)
+#[derive(Debug, Default, Deserialize)]
+struct Origin {
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    maker: Option<Maker>,
+}
+
+async fn origin(dir: &Path) -> Origin {
+    let text = tokio::fs::read_to_string(dir.join(LISTED)).await.unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Who a git address belongs to and the page it opens, read off the address
+/// alone. A sign-in written into it is left out.
+fn git_maker(source: &str) -> Option<Maker> {
+    let (scheme, rest) = source.trim().split_once("://").unwrap_or(("", source.trim()));
+    if !["https", "ssh", ""].contains(&scheme) {
+        return None;
+    }
+    let (host, path) = match scheme {
+        "" => rest.split_once(':')?,
+        _ => rest.split_once('/')?,
+    };
+    let host = host.rsplit('@').next()?;
+    let host = if scheme == "ssh" { host.split(':').next()? } else { host };
+    let path = path.split(['?', '#']).next()?.trim_matches('/').trim_end_matches(".git");
+    let (author, name) = path.rsplit_once('/')?;
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b));
+    (plain(host) && host.contains('.') && plain(author) && plain(name)).then(|| Maker { author: author.into(), source: Some(format!("https://{host}/{path}")) })
 }
 
 /// The manifest in `dir`, checked.
@@ -424,8 +463,11 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
             if manifest.id != l.name {
                 return Err(format!("its manifest's id is {}, not {}", manifest.id, l.name));
             }
-            let pin = json!({ "name": l.name, "repo": l.repo, "commit": l.commit });
+            let maker = Maker { author: l.author.clone(), source: Some(l.source()) };
+            let pin = json!({ "name": l.name, "repo": l.repo, "commit": l.commit, "maker": maker });
             tokio::fs::write(staging.join(LISTED), pin.to_string()).await.map_err(|e| e.to_string())?;
+        } else if let Some(maker) = dray_proto::plugin_source_is_git(source).then(|| git_maker(source)).flatten() {
+            tokio::fs::write(staging.join(LISTED), json!({ "maker": maker }).to_string()).await.map_err(|e| e.to_string())?;
         }
         let program = &manifest.run[0];
         if program.contains('/') && !staging.join(program).is_file() {
@@ -880,6 +922,24 @@ pub async fn keep_awake(id: &'static str, key: &str, box_id: &str) -> Result<(),
 pub mod tests {
     use super::*;
 
+    #[test]
+    fn a_git_address_names_its_owner_and_page_and_never_a_sign_in() {
+        for source in [
+            "https://github.com/acme/dray-plugin-jira",
+            "https://github.com/acme/dray-plugin-jira.git",
+            "https://ada:secret@github.com/acme/dray-plugin-jira.git",
+            "git@github.com:acme/dray-plugin-jira.git",
+            "ssh://git@github.com:22/acme/dray-plugin-jira.git",
+        ] {
+            let page = "https://github.com/acme/dray-plugin-jira".to_string();
+            assert_eq!(git_maker(source), Some(Maker { author: "acme".into(), source: Some(page) }), "{source}");
+        }
+        assert_eq!(git_maker("https://gitlab.com/acme/tools/jira").unwrap().author, "acme/tools");
+        for source in ["/srv/plugins/jira.git", "file:///srv/acme/jira.git", "https://github.com/jira", "https://a:b/c@github.com/acme/jira"] {
+            assert_eq!(git_maker(source), None, "{source}");
+        }
+    }
+
     pub fn manifest(id: &str) -> Manifest {
         Manifest {
             protocol: PROTOCOL,
@@ -896,6 +956,7 @@ pub mod tests {
             key_url: None,
             commands: vec![],
             version: None,
+            author: None,
             fields: vec![],
             scopes: vec![],
             icon: None,

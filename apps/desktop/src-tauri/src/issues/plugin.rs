@@ -21,7 +21,7 @@ use super::{
     markup, Issue, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePage, IssuePerson, IssuePriority, IssueQuery, IssueRef,
     IssueScope, IssueState, IssueStateKind, IssueTracker, IssueUnavailable, NewIssue, TrackerAccount,
 };
-use crate::byo_boat::plugin::{self as envelope, Field, Plugin, Stopped};
+use crate::byo_boat::plugin::{self as envelope, Field, Maker, Plugin, Stopped};
 
 /// How long a read may take before Dray gives up on it, and a write.
 pub const READ: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 20 });
@@ -249,6 +249,7 @@ pub struct TrackerPlugin {
     pub icon: Option<String>,
     /// The commit it was installed at, where the marketplace listed it.
     pub listed: Option<String>,
+    pub maker: Option<Maker>,
     /// `None` where it is installed and not connected.
     pub account: Option<TrackerAccount>,
     pub fields: Vec<Field>,
@@ -304,6 +305,7 @@ pub async fn installed() -> Vec<TrackerPlugin> {
             name: a.label.into(),
             icon: icon(a),
             listed: a.listed.clone(),
+            maker: a.maker.clone(),
             account: connected.then(|| TrackerAccount {
                 tracker: IssueTracker::Plugin(a.id),
                 user_id: String::new(),

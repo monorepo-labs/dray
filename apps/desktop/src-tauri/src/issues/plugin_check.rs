@@ -108,6 +108,9 @@ fn folder(a: &Plugin, report: &mut Report) {
     if a.has("priority") && !a.has("update") {
         report.say(Verdict::Fail, "manifest", "commands names priority without update, which is the command that sets one.");
     }
+    if m.author.is_none() {
+        report.say(Verdict::Warn, "manifest", "It has no author, so nobody sees who made it.");
+    }
     for f in &m.fields {
         if f.url.is_none() && f.secret {
             report.say(Verdict::Warn, "manifest", format!("The field {} has no url, so nobody is told where to find it.", f.label));

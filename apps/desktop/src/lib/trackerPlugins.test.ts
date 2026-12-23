@@ -18,6 +18,7 @@ const plugin = (id: string, more: Partial<TrackerPlugin> = {}): TrackerPlugin =>
   name: id.toUpperCase(),
   icon: null,
   listed: null,
+  maker: null,
   account: { tracker: id, userId: "", userName: "ada", orgName: "Org" },
   fields: [],
   scopes: ["assigned", "all"],
@@ -77,7 +78,7 @@ describe("what a tracker is and does", () => {
 });
 
 describe("where a field is found", () => {
-  const field = (url: string): TrackerField => ({ id: "token", label: "Token", secret: true, optional: false, placeholder: null, help: null, url });
+  const field = (url: string): TrackerField => ({ id: "token", label: "Token", secret: true, optional: false, url });
 
   // The same cases as `a_field_names_its_page_with_what_is_filled_in`.
   it("puts another field's answer in the address", () => {

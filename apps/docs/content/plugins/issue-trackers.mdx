@@ -58,11 +58,12 @@ A plugin is a folder holding two things:
   "id": "mytracker",
   "name": "My Tracker",
   "version": "1.0.0",
+  "author": "your-github-login",
   "run": ["node", "plugin.mjs"],
   "icon": "icon.svg",
   "fields": [
-    { "id": "site", "label": "Site address", "placeholder": "acme.example.com", "help": "The address you open the tracker at." },
-    { "id": "token", "label": "API token", "secret": true, "url": "{site}/settings/tokens", "help": "Make one named Dray." }
+    { "id": "site", "label": "Site" },
+    { "id": "token", "label": "API token", "secret": true, "url": "{site}/settings/tokens" }
   ],
   "scopes": ["assigned", "created", "all"],
   "commands": ["filters", "search", "create", "comment", "update", "priority"]
@@ -76,6 +77,7 @@ A plugin is a folder holding two things:
 | `id` | 2–32 lowercase letters and digits, starting with a letter. No `-`. It begins every issue's address (`mytracker:WEB-12`), so keep it short. Not `github`, `gitlab` or `linear`. |
 | `name` | What the app shows, up to 40 characters. |
 | `version` | The plugin's own version. |
+| `author` | Who made it, a GitHub login or a name, up to 40 characters. Shown as "by …" where the tracker is picked and connected. Added from the marketplace or a git address, the listing's author or the repo's owner is shown instead, with a link to the code. |
 | `run` | The command line, run in the plugin's folder. A first word with a `/` is a file in the folder (`./plugin`). Otherwise it is looked up on `PATH` (`node`, `python3`). |
 | `icon` | Optional. A square `.svg` or `.png` in the folder, up to 100 KB. It is drawn at about 16 px on light and dark, so give it a colour of its own. |
 | `fields` | What to ask for to sign in, in order. At least one. |
@@ -92,8 +94,9 @@ Ask for everything the tracker needs, as one field each: a site address, an emai
 | `label` | What the tracker itself calls it, so people recognise it on the tracker's page. |
 | `secret` | `true` for a token or password. It is typed masked, kept with Dray's other credentials, and never shown again. Leave it off for what isn't secret, so people can see what they typed. |
 | `optional` | `true` where it can be left empty. |
-| `placeholder`, `help` | An example, and one sentence on what it is or which kind to make. |
 | `url` | **The exact page where the value is found**, never a docs page or the site's front page. These are hard to find, so link straight to it. |
+
+**The form shows labels and links, nothing more.** There is nowhere for a hint, an example or instructions, so don't write any: `help` and `placeholder` aren't read. What someone has to know to get it right goes in the error they see when it goes wrong ([whoami](#whoami)).
 
 A `url` can hold another field's value in braces. `{site}/settings/tokens` opens the reader's own site, `https://` added where they left it off. Elsewhere in the address the value is escaped: `https://example.com/authorize?key={apiKey}` builds a sign-in link from a key already typed. The field named can't be secret, and the link stays off until it is filled in.
 
@@ -147,6 +150,12 @@ Every plugin answers `whoami`, `list` and `get`. They aren't named in `commands`
 Runs when someone connects. Ask the tracker who the sign-in belongs to, never answer from the fields. `login` is the person's name or handle and `org` the site or workspace. Leave a private email out where there is a name.
 
 **Its error is what people see when connecting fails**, so say which field is wrong and how to fix it. Catch the mix-ups people make: an address with a path on the end, a token of the wrong kind, one value pasted in the other's box. Tolerate what can be tolerated, such as a trailing `/`.
+
+The form gives no hints, so this sentence is also where people learn what the tracker wants. Name the field by its label and say what fixes it:
+
+- a site that isn't one: `There is no Acme site at acme.example. Site looks like yourteam.acme.example.`
+- a token that works and lacks a scope, answered as `no_access`: `This API token is missing a scope. Make one with read:issues and write:issues.`
+- a value of the wrong kind: `That is the app's secret. The API token starts with acme_.`
 
 ### list
 

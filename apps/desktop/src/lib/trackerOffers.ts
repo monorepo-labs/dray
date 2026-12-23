@@ -2,10 +2,10 @@
 /// itself, every plugin installed here, and the marketplace's.
 import { useEffect } from "react";
 
-import { loadPluginMarket, usePluginMarket } from "@/lib/pluginMarket";
+import { listingSource, loadPluginMarket, usePluginMarket } from "@/lib/pluginMarket";
 import { trackersOnIssues } from "@/lib/issueTracker";
 import { trackerName } from "@/lib/trackerPlugins";
-import type { IntegrationsView, IssueTracker, PluginListing, TrackerPlugin } from "@/types/events";
+import type { IntegrationsView, IssueTracker, PluginListing, PluginMaker, TrackerPlugin } from "@/types/events";
 
 export type TrackerOffer = {
   id: IssueTracker;
@@ -17,6 +17,12 @@ export type TrackerOffer = {
   plugin?: TrackerPlugin;
   listing?: PluginListing;
 };
+
+/// Who made a plugin: its own install says for one here, its listing for the rest.
+export function pluginMaker(plugin: TrackerPlugin | null | undefined, listing: PluginListing | undefined): PluginMaker | null {
+  if (plugin) return plugin.maker ?? null;
+  return listing ? { author: listing.author, source: listingSource(listing) } : null;
+}
 
 /// What is left to add, built-in ones first, then plugins: installed here,
 /// then the rest of the marketplace in its own order.

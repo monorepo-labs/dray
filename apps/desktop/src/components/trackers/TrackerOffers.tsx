@@ -13,7 +13,7 @@ import { useCopied } from "@/hooks/useCopied";
 import type { Integrations } from "@/hooks/useIntegrations";
 import { LIST_TRACKER_PROMPT } from "@/lib/copyPrompts";
 import { installListing, removePlugin } from "@/lib/pluginMarket";
-import { useTrackerOffers, type TrackerOffer } from "@/lib/trackerOffers";
+import { pluginMaker, useTrackerOffers, type TrackerOffer } from "@/lib/trackerOffers";
 import { LOCAL } from "@/lib/transport";
 import type { PluginListing, TrackerPlugin } from "@/types/events";
 
@@ -92,11 +92,13 @@ function OfferRow({ offer, integrations, onAsk, onConnected }: { offer: TrackerO
 
 function OfferDetail({ offer: { signedIn, listing, plugin } }: { offer: TrackerOffer }) {
   if (signedIn) return <>Signed in as {signedIn}</>;
-  if (!listing) return plugin ? <>Plugin</> : null;
-  const installs = listing.installs ?? 0;
+  if (!listing && !plugin) return null;
+  const maker = pluginMaker(plugin, listing);
+  // A folder's copy isn't the one the listing counts.
+  const installs = (plugin && !plugin.listed ? 0 : listing?.installs) ?? 0;
   return (
     <span className="flex items-center gap-3">
-      <span>Plugin by {listing.author}</span>
+      <span>{maker ? `Plugin by ${maker.author}` : "Plugin"}</span>
       {installs > 0 && (
         <span className="flex items-center gap-1 [&>svg]:size-3.5" aria-label={`${installs} ${installs === 1 ? "install" : "installs"}`}>
           <DownloadIcon />

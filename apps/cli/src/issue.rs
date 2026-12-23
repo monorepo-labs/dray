@@ -310,10 +310,9 @@ fn field_line(f: &Value) -> String {
     let how = if f["secret"] == true { format!("--file {id}=<path>") } else { format!("--set {id}=<value>") };
     let optional = if f["optional"] == true { ", optional" } else { "" };
     let mut line = format!("  {how}  {}{optional}", text(&f["label"]));
-    for more in [text(&f["help"]), text(&f["url"])] {
-        if !more.is_empty() {
-            line.push_str(&format!("\n      {more}"));
-        }
+    let url = text(&f["url"]);
+    if !url.is_empty() {
+        line.push_str(&format!("\n      {url}"));
     }
     line
 }

@@ -55,8 +55,8 @@ describe("connectedTrackers", () => {
   it("reads each account independently", () => {
     const account = {
       tracker: "github" as const,
-      userId: "yogesharc",
-      userName: "Yogesh",
+      userId: "maya-k",
+      userName: "Maya",
       orgName: "github.com",
     };
 
@@ -74,7 +74,7 @@ describe("connectedTrackers", () => {
   });
 
   it("keys a plugin's by its id, connected only with an account", () => {
-    const plugin = { id: "jira", name: "Jira", icon: null, listed: null, fields: [], scopes: [], commands: [] };
+    const plugin = { id: "jira", name: "Jira", icon: null, listed: null, maker: null, fields: [], scopes: [], commands: [] };
     const account = { tracker: "jira", userId: "", userName: "Ada", orgName: "acme" };
     const read = (account_: typeof account | null) =>
       connectedTrackers({ linear: null, github: null, plugins: [{ ...plugin, account: account_ }] });

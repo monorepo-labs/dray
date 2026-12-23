@@ -207,7 +207,7 @@ async fn a_cursor_that_never_moves_ends_the_read() {
 
 #[test]
 fn a_field_names_its_page_with_what_is_filled_in() {
-    let field = |url: &str| Field { id: "token".into(), label: "Token".into(), secret: true, optional: false, placeholder: None, help: None, url: Some(url.into()) };
+    let field = |url: &str| Field { id: "token".into(), label: "Token".into(), secret: true, optional: false, url: Some(url.into()) };
     let given: Auth = [("site", "acme.example.com/"), ("key", "a b&c")].map(|(k, v)| (k.to_string(), v.to_string())).into();
     assert_eq!(field_url(&field("{site}/keys"), &given).as_deref(), Some("https://acme.example.com/keys"));
     assert_eq!(field_url(&field("https://t.co/a?key={key}"), &given).as_deref(), Some("https://t.co/a?key=a%20b%26c"));

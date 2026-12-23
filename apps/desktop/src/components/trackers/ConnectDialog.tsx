@@ -11,15 +11,15 @@ import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Integrations } from "@/hooks/useIntegrations";
-import { installListing, listingSource } from "@/lib/pluginMarket";
-import type { TrackerOffer } from "@/lib/trackerOffers";
+import { installListing } from "@/lib/pluginMarket";
+import { pluginMaker, type TrackerOffer } from "@/lib/trackerOffers";
 import { fieldUrl, trackerPlugin, useTrackerPlugins } from "@/lib/trackerPlugins";
 import { LOCAL } from "@/lib/transport";
-import type { PluginListing, TrackerField } from "@/types/events";
+import type { PluginListing, PluginMaker, TrackerField } from "@/types/events";
 
 /// Linear's sign-in in a plugin's shape, so one form serves both.
 const LINEAR: TrackerField[] = [
-  { id: "key", label: "API key", secret: true, optional: false, placeholder: null, help: null, url: "https://linear.app/settings/account/security" },
+  { id: "key", label: "API key", secret: true, optional: false, url: "https://linear.app/settings/account/security" },
 ];
 
 const CLIS = {
@@ -30,8 +30,8 @@ type Cli = keyof typeof CLIS;
 const isCli = (id: string): id is Cli => id in CLIS;
 
 /// The one place a tracker is signed in to, raised over whichever page asked.
-/// A marketplace plugin says who made it first, and is added before it asks
-/// for anything.
+/// A plugin says who made it, and one not here yet is added before it asks for
+/// anything.
 export default function ConnectDialog({
   offer,
   integrations,
@@ -47,7 +47,8 @@ export default function ConnectDialog({
   const [adding, setAdding] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const body = useRef<HTMLDivElement>(null);
-  const fields = !offer ? null : offer.id === "linear" ? LINEAR : (trackerPlugin(offer.id)?.fields ?? null);
+  const plugin = offer && trackerPlugin(offer.id);
+  const fields = !offer ? null : offer.id === "linear" ? LINEAR : (plugin?.fields ?? null);
   const busy = adding || integrations.busy;
   // The plugin's fields arrive while the dialog is already open, and every
   // field drops its focus while it is off.
@@ -93,7 +94,7 @@ export default function ConnectDialog({
             </IconTile>
             <span className="flex flex-col">
               Connect {offer.name}
-              {step === "add" && offer.listing && <Maker listing={offer.listing} />}
+              {(plugin || offer.listing) && <Maker name={offer.name} maker={pluginMaker(plugin, offer.listing)} />}
             </span>
           </DialogTitle>
         </DialogHeader>
@@ -128,24 +129,27 @@ function focusEmpty(dialog: HTMLElement | null) {
   (inputs.find((f) => !f.value) ?? inputs.at(-1) ?? dialog?.querySelector<HTMLElement>("[data-main]") ?? dialog)?.focus();
 }
 
-function Maker({ listing }: { listing: PluginListing }) {
+function Maker({ name, maker }: { name: string; maker: PluginMaker | null }) {
+  const source = maker?.source;
   return (
     <span className="flex h-4 items-center gap-0.5 text-xs font-normal text-muted-foreground">
-      by {listing.author}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`Open the source of the ${listing.title} plugin`}
-            className="-my-1 text-muted-foreground"
-            onClick={() => void openUrl(listingSource(listing))}
-          >
-            <ExternalLink />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>View source</TooltipContent>
-      </Tooltip>
+      {maker ? `by ${maker.author}` : "Plugin from a folder"}
+      {source && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Open the source of the ${name} plugin`}
+              className="-my-1 text-muted-foreground"
+              onClick={() => void openUrl(source)}
+            >
+              <ExternalLink />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>View source</TooltipContent>
+        </Tooltip>
+      )}
     </span>
   );
 }
@@ -278,11 +282,9 @@ function Field({
         autoComplete="off"
         autoCapitalize="off"
         spellCheck={false}
-        placeholder={field.placeholder ?? undefined}
         disabled={disabled || waits}
         onChange={(e) => onChange(e.currentTarget.value)}
       />
-      {field.help && <p className="text-xs text-muted-foreground">{field.help}</p>}
     </div>
   );
 }

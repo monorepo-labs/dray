@@ -141,8 +141,6 @@ const field = (id: string, label: string, url: string | null = null, secret = fa
   label,
   secret,
   optional: false,
-  placeholder: null,
-  help: null,
   url,
 });
 
@@ -151,6 +149,7 @@ const plugin = (id: string, name: string, fields: TrackerField[], on: TrackerAcc
   name,
   icon: null,
   listed: null,
+  maker: { author: "monorepo-labs", source: "https://github.com/monorepo-labs/dray-plugins" },
   account: on,
   fields,
   scopes: ["assigned", "all"],

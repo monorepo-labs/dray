@@ -4,10 +4,11 @@
   "id": "faketracker",
   "name": "Fake Tracker",
   "version": "0.1.0",
+  "author": "acme",
   "run": ["python3", "plugin.py"],
   "fields": [
-    { "id": "token", "label": "Token", "secret": true, "help": "It is fake-token.", "url": "https://example.com/token" },
-    { "id": "mode", "label": "How it misbehaves", "optional": true, "placeholder": "good" }
+    { "id": "token", "label": "Token", "secret": true, "url": "https://example.com/token" },
+    { "id": "mode", "label": "How it misbehaves", "optional": true }
   ],
   "scopes": ["assigned", "created", "all"],
   "commands": ["filters", "search", "create", "comment", "update", "priority"]

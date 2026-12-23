@@ -34,8 +34,7 @@ there is something to say:
 > Plugin by <monorepo-labs>
 > Plugin
 
-The last is one added from a folder or a git address, whose author nothing
-names. The button is **Use** where there is nothing to fill in, `gh` or `glab`
+The last is one added from a folder, with nobody named in it. The button is **Use** where there is nothing to fill in, `gh` or `glab`
 being signed in already, and **Connect** everywhere else.
 
 > Use
@@ -62,15 +61,21 @@ One dialog, from the first screen, Settings and a signed-out tracker alike.
 
 > Connect <Jira>
 
-**A marketplace plugin not added yet** says who made it, and nothing more: no
-warning and no "Reviewed by Dray". The mark beside the name opens its code.
+**A plugin** says who made it under the title, added yet or not, and nothing
+more: no warning and no "Reviewed by Dray". The mark beside the name opens its
+code, where there is an address for it.
 
 > by <monorepo-labs>
 > View source
+> Plugin from a folder
+
+**One not added yet** asks first:
+
 > Cancel / Add and continue
 > Adding…
 
-**Its fields**, the plugin's own words. Linear's one field is **API key**.
+**Its fields**, a label each and nothing under it, in the plugin's own words.
+Linear's one field is **API key**.
 
 > <Site>
 > <Field> (optional)
@@ -80,7 +85,8 @@ warning and no "Reviewed by Dray". The mark beside the name opens its code.
 
 **Get it** and the field are both off while the page they need is built from
 another field still empty. A refusal is the plugin's own sentence, since it alone
-knows which value is the wrong one. Linear's:
+knows which value is the wrong one, and it carries what a hint would have said.
+Linear's:
 
 > Paste a Linear API key first.
 > Linear rejected that key. Check it was copied whole and has not been revoked.
@@ -101,7 +107,7 @@ knows which value is the wrong one. Linear's:
 another. It lists only what is connected, each with whose account it is:
 
 > Jira
-> <pennant.atlassian.net>, as <Maya Kowalski>
+> <pennant.example>, as <Maya Kowalski>
 > Signed out. Connect it again
 > Add a tracker
 
@@ -519,7 +525,7 @@ because it is the one that always has an answer. A GitHub issue is assigned to
 nobody far more often than not, so a line opening with the assignee opens with a
 blank on most rows.
 
-> {yogesh} opened this
+> {maya-k} opened this
 
 **Priority is absent on a GitHub row**, not drawn as "no priority". GitHub has
 no priority field at all, so a glyph there would say the work is unprioritized

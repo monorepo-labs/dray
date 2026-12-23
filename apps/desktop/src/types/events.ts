@@ -938,7 +938,7 @@ agents: BaseAgents | null,
  */
 job: BaseJob | null, 
 /**
- * When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+ * When [`watch`] rebuilds it on its own, none for never ("I
  * might even want to rebuild it every day. At a certain time").
  */
 auto: AutoRebuild | null, 
@@ -2335,6 +2335,11 @@ archive: string | null,
  * That file's SHA-256, lowercase hex.
  */
 sha256: string | null, };
+
+/**
+ * Who made a plugin, and the page its code is on.
+ */
+export type PluginMaker = { author: string, source: string | null, };
 
 export type PrCheck = { name: string, state: CheckState, 
 /**
@@ -3792,11 +3797,7 @@ export type TrackerField = { id: string, label: string,
 /**
  * Drawn masked and never shown again.
  */
-secret: boolean, optional: boolean, placeholder: string | null, 
-/**
- * One sentence on what it is, under the field.
- */
-help: string | null, 
+secret: boolean, optional: boolean, 
 /**
  * The page where the reader finds it. `{id}` stands for another field's
  * answer, so a page on the reader's own site can be named.
@@ -3814,7 +3815,7 @@ icon: string | null,
 /**
  * The commit it was installed at, where the marketplace listed it.
  */
-listed: string | null, 
+listed: string | null, maker: PluginMaker | null, 
 /**
  * `None` where it is installed and not connected.
  */

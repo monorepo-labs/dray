@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { trackerOffers } from "@/lib/trackerOffers";
+import { pluginMaker, trackerOffers } from "@/lib/trackerOffers";
 import type { IntegrationsView, PluginListing, TrackerPlugin } from "@/types/events";
 
 const login = (tracker: string) => ({ tracker, userId: "maya-k", userName: "Maya", orgName: "" });
@@ -26,5 +26,14 @@ describe("trackerOffers", () => {
     const { plugins } = trackerOffers(view({ plugins: [trello, jira] }), [listing("asana"), listing("jira"), listing("trello"), listing("nimbus", "sandbox")]);
     expect(ids(plugins)).toEqual(["trello", "asana"]);
     expect([!!plugins[0].plugin, !!plugins[0].listing, !!plugins[1].plugin]).toEqual([true, true, false]);
+  });
+
+  it("says who made one by its own install, never a listing of the same name", () => {
+    const made = { author: "ada", source: null };
+    const listed = listing("jira");
+    expect(pluginMaker({ id: "jira", maker: made } as TrackerPlugin, listed)).toEqual(made);
+    expect(pluginMaker({ id: "jira", maker: null } as TrackerPlugin, listed)).toBeNull();
+    expect(pluginMaker(null, listed)?.author).toBe(listed.author);
+    expect(pluginMaker(null, undefined)).toBeNull();
   });
 });
