@@ -397,11 +397,26 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     }
   });
 
-  test("a code allowed on two pages at once is one connection", async () => {
-    const { body } = await post("/api/mcp/device", form({ client_name: "Twice agent" }));
-    await Promise.allSettled([0, 1].map(() => lib.answerCode(body.user_code, true, { readOnly: false, servers: "any" }, as(USER))));
-    const { rowCount } = await db.query(`select 1 from "oauthConsent" k join "oauthClient" c on c."clientId" = k."clientId" where c.name = 'Twice agent'`);
-    assert.equal(rowCount, 1);
+  test("a code allowed on two pages at once takes one page's choices whole", async () => {
+    const picks = [{ readOnly: true, servers: [HOME] }, { readOnly: false, servers: "any" }];
+    for (let n = 0; n < 5; n++) {
+      const name = `Twice agent ${n}`;
+      const { body } = await post("/api/mcp/device", form({ client_name: name }));
+      const said = await Promise.all(picks.map((pick) => lib.answerCode(body.user_code, true, pick, as(USER))));
+      assert.equal(said.filter(Boolean).length, 1, "one page is told it was already answered");
+      const { rows } = await db.query(
+        `select k.id, k.scopes, d.scope, d.status from "oauthConsent" k
+           join "oauthClient" c on c."clientId" = k."clientId" join "deviceCode" d on d."oauthClientId" = c."clientId" where c.name = $1`,
+        [name],
+      );
+      assert.equal(rows.length, 1);
+      const won = picks[said.indexOf(true)];
+      assert.equal(rows[0].status, "approved");
+      assert.equal(!rows[0].scope.includes("full"), won.readOnly);
+      assert.equal(!JSON.stringify(rows[0].scopes).includes("full"), won.readOnly);
+      const reached = await db.query(`select "serverId" as id from connection_server where "connectionId" = $1`, [rows[0].id]);
+      assert.deepEqual(reached.rows.map((r) => r.id), won.servers === "any" ? [null] : won.servers);
+    }
   });
 
   test("signing out of the site leaves an assistant signed in", async () => {

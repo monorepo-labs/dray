@@ -286,25 +286,28 @@ function asServers(ids: (string | null)[]): Servers {
 /// from comes back with them.
 export async function pickServers(userId: string, connectionId: string, servers: Servers): Promise<boolean> {
   const reachable = (await serversFor(userId)).map((s) => s.id);
-  const any = servers === "any";
-  const keep = any ? [null] : reachable.filter((id) => servers.includes(id));
   return inTransaction(async (db) => {
     // Locked, or two picks at once each miss the other's rows and both stay.
     const mine = await db.query(`select 1 from "oauthConsent" where id = $1 and "userId" = $2 for update`, [connectionId, userId]);
-    if (!mine.rowCount) return false;
-    await db.query(
-      `with dropped as (
-         delete from connection_server
-          where "connectionId" = $1
-            and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
-       )
-       insert into connection_server (id, "connectionId", "serverId")
-       select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
-        where $4 or not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x)`,
-      [connectionId, reachable, keep, any],
-    );
-    return true;
+    if (mine.rowCount) await writePick(db, connectionId, reachable, servers);
+    return !!mine.rowCount;
   });
+}
+
+async function writePick(db: PoolClient, connectionId: string, reachable: string[], servers: Servers) {
+  const any = servers === "any";
+  const keep = any ? [null] : reachable.filter((id) => servers.includes(id));
+  await db.query(
+    `with dropped as (
+       delete from connection_server
+        where "connectionId" = $1
+          and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
+     )
+     insert into connection_server (id, "connectionId", "serverId")
+     select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
+      where $4 or not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x)`,
+    [connectionId, reachable, keep, any],
+  );
 }
 
 /// What someone who opened a code's link is asked to allow, and null for a
@@ -340,31 +343,26 @@ export async function answerCode(
     return true;
   }
   const scopes = readOnly ? [READ] : [READ, FULL];
-  const id = await inTransaction(async (db) => {
-    // Locks the code, so one allowed on two pages at once is one connection.
+  const reachable = (await serversFor(session.user.id)).map((s) => s.id);
+  return inTransaction(async (db) => {
+    // The code is approved here, not by the plugin, so one allowed on two
+    // pages at once takes one page's choices whole.
     const { rows } = await db.query<{ clientId: string }>(
-      `update "deviceCode" set scope = $3
-        where "userCode" = $1 and "userId" = $2 and status = 'pending' returning "oauthClientId" as "clientId"`,
+      `update "deviceCode" set scope = $3, status = 'approved'
+        where "userCode" = $1 and "userId" = $2 and status = 'pending' and "expiresAt" > now()
+        returning "oauthClientId" as "clientId"`,
       [userCode, session.user.id, scopes.join(" ")],
     );
-    if (!rows[0]) return null;
-    const allowed = await db.query<{ id: string }>(
-      `update "oauthConsent" set scopes = $3 where "clientId" = $1 and "userId" = $2 returning id`,
-      [rows[0].clientId, session.user.id, JSON.stringify(scopes)],
-    );
-    if (allowed.rows[0]) return allowed.rows[0].id;
+    if (!rows[0]) return false;
     const id = crypto.randomUUID();
     await db.query(
       `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
        values ($1, $2, $3, $4, now(), now())`,
       [id, rows[0].clientId, session.user.id, JSON.stringify(scopes)],
     );
-    return id;
+    await writePick(db, id, reachable, servers);
+    return true;
   });
-  if (!id) return false;
-  await pickServers(session.user.id, id, servers);
-  await auth.api.deviceApprove({ headers, body: { userCode } });
-  return true;
 }
 
 /// A client as the allow page shows it.
