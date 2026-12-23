@@ -23,9 +23,7 @@ import type { Issue, IssueFilters, IssueTracker } from "@/types/events";
 /// the page can drop the form without closing it, when its tracker answers
 /// signed out.
 let kept: IssueDraft | null = null;
-const keep = (draft: IssueDraft) => {
-  kept = draft.title.trim() || draft.body.trim() ? draft : null;
-};
+const written = (draft: IssueDraft) => !!(draft.title.trim() || draft.body.trim());
 
 const blank = (tracker: IssueTracker, place: string | null): IssueDraft => ({
   tracker,
@@ -75,14 +73,14 @@ export default function NewIssueDialog({
 
   const set = (patch: Partial<IssueDraft>) => {
     const next = { ...draft, ...patch };
-    keep(next);
+    kept = written(next) ? next : null;
     setDraft(next);
     setFailed(null);
   };
   const close = (cancel: boolean) => {
     if (busy) return;
-    if (cancel) kept = null;
-    else keep(draft);
+    // A blank form leaves alone what a failed create put back behind it.
+    if (written(draft)) kept = cancel ? null : draft;
     onClose();
   };
   const submit = async () => {
@@ -97,7 +95,7 @@ export default function NewIssueDialog({
       onCreated(made);
       onClose();
     } catch (e) {
-      if (!kept) keep(draft);
+      kept ??= draft;
       const error = asUnavailable(e);
       setFailed(unanswered(error, draft.tracker, "created") ?? issueErrorText(error, draft.tracker));
       setBusy(false);

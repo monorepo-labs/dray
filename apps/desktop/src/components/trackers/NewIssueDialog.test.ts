@@ -68,9 +68,11 @@ test("an issue being filed is not offered again, and comes back if it fails", as
 
   const during = await open();
   expect(title(during.now()).value).toBe("");
+  await act(async () => fail({ kind: "other", detail: "No." }));
+  // Cancelling the blank form is not cancelling the one that failed.
+  await press(during.now(), "Cancel");
   await during.unmount();
 
-  await act(async () => fail({ kind: "other", detail: "No." }));
   const back = await open();
   expect(title(back.now()).value).toBe("Broken login");
   await back.unmount();
