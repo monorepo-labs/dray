@@ -31,10 +31,10 @@ export const NEXT_RELEASE: Highlight[] = [
   ),
   // Needs #2395 in the release, and both plugins listed in the marketplace.
   card(
-    "Bring in Jira, Trello or your own issue tracker",
-    "Add Jira or Trello as a plugin, or build one for the tracker you use, and work from its issues in Dray.",
+    "Connect Jira, Trello or any issue tracker",
+    "Add Jira or Trello as a plugin, or build one for any other tracker, and work from its issues in Dray.",
     site("trackers"),
-    "Jira, Trello and an empty slot named Custom",
+    "Jira, Trello and an open slot named Any",
     { label: "Open Integrations settings", target: "settings/integrations" },
   ),
 ];

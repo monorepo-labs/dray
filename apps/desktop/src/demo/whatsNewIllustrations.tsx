@@ -1778,10 +1778,10 @@ function McpAddress() {
   );
 }
 
-/// Issue trackers: Jira and Trello, and an open slot for the one you build.
+/// Issue trackers: Jira and Trello, and an open slot for any other.
 function Trackers() {
   const name = (text: string) => (
-    <span className="text-[26px] leading-8" style={HEAD}>
+    <span className="text-[34px] leading-9" style={HEAD}>
       {text}
     </span>
   );
@@ -1797,7 +1797,7 @@ function Trackers() {
         <svg viewBox="0 0 44 44" className="size-11">
           <path d="M22 0v44M0 22h44" stroke="currentColor" strokeWidth="3" />
         </svg>
-        {name("Custom")}
+        {name("Any")}
       </span>
     </div>
   );
@@ -1808,7 +1808,7 @@ const ROWS: {
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
   { title: "MCP", takes: { "mcp-address": { name: "Claude, ChatGPT and Grok Bot on the one address", Art: McpAddress, pad: true } } },
-  { title: "Issue trackers", takes: { trackers: { name: "Jira, Trello and a slot for your own", Art: Trackers, pad: true } } },
+  { title: "Issue trackers", takes: { trackers: { name: "Jira, Trello and a slot for any other", Art: Trackers, pad: true } } },
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
   { title: "The vault", takes: { "vault-key": { name: "One key, its value hidden as dots, a blue lock", Art: VaultKey, pad: true } } },
   { title: "omp built in", takes: { "omp-logo": { name: "omp's brand mark alone, from omp.sh", Art: OmpLogo, pad: true } } },
