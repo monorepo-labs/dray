@@ -1,9 +1,10 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpFromLine, Bot, Check, ChevronDown, Copy, Lock, MoreHorizontal, Plus, RotateCw, Sparkle } from "lucide-react";
+import { ArrowUpFromLine, Check, ChevronDown, Copy, Lock, MoreHorizontal, Plus, RotateCw, Sparkle } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import Segmented from "@/components/Segmented";
+import AssistantsSettings from "@/components/settings/AssistantsSettings";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
@@ -49,8 +50,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useCopied } from "@/hooks/useCopied";
 import { useRemoteAccess, useServerOrgs, useSharing } from "@/hooks/useServerOrgs";
 import { agentRunsSaid } from "@/lib/agentUpdates";
+import { REMOTE_MCP } from "@/lib/assistants";
 import { boatAsleep, resumeBoat } from "@/lib/boat";
-import { relativeTime } from "@/lib/format";
 import { MACHINE } from "@/lib/platform";
 import { connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
 import { serverName, useLocalServer, useServers } from "@/lib/servers";
@@ -61,23 +62,16 @@ import { unfinishedWarning } from "@/lib/serverCache";
 import { cn } from "@/lib/utils";
 import type {
   AgentRun,
-  AssistantSummary,
-  DrayAccountState,
   Failure,
   Fix,
   LinkedOrg,
   LinkState,
-  Pairing,
   RemoteAccess,
   ServerInfo,
   Stage,
 } from "@/types/events";
 
 type TrustHost = Extract<Fix, { kind: "trust_host" }>;
-
-/// Remote MCP's UI, dev builds only until Dray accounts land (#900).
-/// `dray_proto::REMOTE_MCP` is the server's half; flip both together.
-const REMOTE_MCP = import.meta.env.DEV;
 
 /// Where a link page opens before any server has said which site holds it.
 const DEFAULT_SITE = "https://www.drayhq.com";
@@ -216,7 +210,6 @@ export default function ServersSettings() {
     });
   // The host-key question for a saved row, whose loop parked on it.
   const [trusting, setTrusting] = useState<{ server: ServerInfo; fix: TrustHost } | null>(null);
-  const [pairing, setPairing] = useState<{ id: ServerId; name: string } | null>(null);
   // A server with no Dray on it, being set up: from its row, or from Add.
   const [installing, setInstalling] = useState<{
     line: string;
@@ -246,7 +239,6 @@ export default function ServersSettings() {
             setConfirming(null);
             unlink(id);
           }}
-          onAssistant={REMOTE_MCP ? () => setPairing({ id: LOCAL, name: serverName(LOCAL) }) : undefined}
         />
       );
     const server = servers.find((s) => s.id === id)!;
@@ -311,7 +303,6 @@ export default function ServersSettings() {
               ? () => updateAgents(server.id)
               : undefined
           }
-          onAssistant={REMOTE_MCP && connected ? () => setPairing({ id: server.id, name: server.name }) : undefined}
           confirming={confirming === server.id || confirming === `unlink:${server.id}` ? (confirming === server.id ? "Remove" : "Unlink") : null}
           warning={confirming === server.id ? unfinishedWarning(unfinished[server.id]) : null}
           reading={confirming === server.id && !unfinished[server.id]}
@@ -351,6 +342,8 @@ export default function ServersSettings() {
           </SettingsSection>
         ))}
         <PageNotes />
+        {/* After the notes: "End-to-end encrypted" is true of servers, not of these. */}
+        {REMOTE_MCP && <AssistantsSettings connected={local?.status === "connected"} />}
       </div>
 
       <AddServerDialog
@@ -374,7 +367,6 @@ export default function ServersSettings() {
         }}
       />
       {installing && <ServerSetupDialog {...installing} onClose={() => setInstalling(null)} />}
-      {pairing && <ConnectAssistantDialog server={pairing.id} name={pairing.name} onClose={() => setPairing(null)} />}
       {trusting?.server.ssh && (
         <HostKeyDialog
           line={trusting.server.ssh}
@@ -853,7 +845,6 @@ function ThisMacRow({
   confirming,
   onCancel,
   onConfirm,
-  onAssistant,
 }: {
   link: LinkState | undefined;
   linkError: string | null;
@@ -862,7 +853,6 @@ function ThisMacRow({
   confirming: boolean;
   onCancel: () => void;
   onConfirm: () => void;
-  onAssistant?: () => void;
 }) {
   const server = useLocalServer();
   const connected = server?.status === "connected";
@@ -898,21 +888,11 @@ function ThisMacRow({
         </>
       }
       menu={
-        connected ? (
-          <>
-            <OrgItems menu={menu} />
-            {onAssistant && (
-              <DropdownMenuItem className="whitespace-nowrap" onSelect={onAssistant}>
-                Connect an assistant…
-              </DropdownMenuItem>
-            )}
-          </>
-        ) : null
+        connected ? <OrgItems menu={menu} /> : null
       }
     >
       <TailnetNeed server={LOCAL} connected={connected} />
       <VaultUnlockLine server={LOCAL} open={unlocking} />
-      {REMOTE_MCP && !down && <Assistants server={LOCAL} />}
     </Row>
   );
 }
@@ -932,7 +912,6 @@ function RemoteRow({
   onRename,
   onCheckUpdate,
   onUpdateAgents,
-  onAssistant,
   confirming,
   warning,
   reading,
@@ -954,7 +933,6 @@ function RemoteRow({
   onRename: () => void;
   onCheckUpdate?: () => void;
   onUpdateAgents?: () => void;
-  onAssistant?: () => void;
   confirming: "Remove" | "Unlink" | null;
   warning: string | null;
   reading: boolean;
@@ -1029,11 +1007,6 @@ function RemoteRow({
         <>
           <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
           {connected && <OrgItems menu={menu} />}
-          {onAssistant && (
-            <DropdownMenuItem className="whitespace-nowrap" onSelect={onAssistant}>
-              Connect an assistant…
-            </DropdownMenuItem>
-          )}
           {onCheckUpdate && <DropdownMenuItem onSelect={onCheckUpdate}>Check for updates</DropdownMenuItem>}
           {onUpdateAgents && <DropdownMenuItem onSelect={onUpdateAgents}>Update agents</DropdownMenuItem>}
           <DropdownMenuItem
@@ -1056,7 +1029,6 @@ function RemoteRow({
       <TailnetNeed server={server.id} connected={connected} />
       <VaultUnlockLine server={server.id} open={unlocking} />
       {showsUpdate(server, update) && <UpdateLine server={server} state={update} onChange={onUpdateLine} />}
-      {REMOTE_MCP && connected && <Assistants server={server.id} />}
     </Row>
   );
 }
@@ -1244,189 +1216,6 @@ function UpdateLine({
   }
 
   return <div className="flex min-h-7 items-center gap-1.5">{line}</div>;
-}
-
-/// The assistants signed in to one server's `/mcp` (#858), each with Sign
-/// out. Draws nothing while there are none, and nothing for a server from
-/// before MCP, which answers `unknown command`.
-function Assistants({ server }: { server: string }) {
-  const [list, setList] = useState<AssistantSummary[]>([]);
-  const [confirming, setConfirming] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    let unlisten: (() => void) | undefined;
-    const load = () =>
-      void invoke<AssistantSummary[]>("mcp_assistants", {}, server)
-        .then((now) => live && setList(now))
-        .catch(() => live && setList([]));
-    void listen("mcp_assistants_changed", ({ server: from }) => {
-      if (from === server) load();
-    }).then((off) => {
-      if (!live) return off();
-      unlisten = off;
-      load();
-    });
-    return () => {
-      live = false;
-      unlisten?.();
-    };
-  }, [server]);
-
-  if (list.length === 0) return null;
-  return (
-    <div className="flex flex-col">
-      {list.map((assistant) => (
-        <div key={assistant.id} className="flex min-h-7 items-center gap-2">
-          <Bot aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate text-ui">
-            {assistant.name}
-            <span className="text-muted-foreground">
-              {assistant.access === "read" ? " · Read only" : ""} · Used {relativeTime(assistant.lastUsed)}
-            </span>
-          </span>
-          {confirming === assistant.id ? (
-            <CancelOrConfirm
-              verb="Sign out"
-              autoFocus
-              onCancel={() => setConfirming(null)}
-              onConfirm={() => {
-                setConfirming(null);
-                void invoke<AssistantSummary[]>("mcp_revoke", { id: assistant.id }, server)
-                  .then(setList)
-                  .catch(console.error);
-              }}
-            />
-          ) : (
-            <Button variant="ghost" size="sm" onClick={() => setConfirming(assistant.id)}>
-              Sign out
-            </Button>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/// An assistant's way in: the MCP URL to add as a custom connector and a
-/// one-time code for its sign-in page. The code is minted by the server and
-/// held only while this is open. Asking turns Remote access on, since an
-/// assistant's cloud reaches nothing else.
-function ConnectAssistantDialog({ server, name, onClose }: { server: string; name: string; onClose: () => void }) {
-  const [readOnly, setReadOnly] = useState(false);
-  const [pairing, setPairing] = useState<Pairing | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // Who signed in while this was open: the code on screen is spent by then.
-  const [connected, setConnected] = useState<string | null>(null);
-  const [copied, copy] = useCopied<"url" | "code">();
-  // The code on screen, which a re-mint for the other access retires: a
-  // full-access code left good after switching to read-only is a way round it.
-  const shown = useRef<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    setPairing(null);
-    setError(null);
-    // The code is this app's person's, so it asks as the account signed in here.
-    void invoke<DrayAccountState>("account_state", {}, LOCAL)
-      .then((me) =>
-        invoke<Pairing>("mcp_pair", { readOnly, replaces: shown.current, account: me.user?.id ?? null }, server),
-      )
-      .then((next) => {
-        if (!live) return;
-        shown.current = next.code;
-        setPairing(next);
-      })
-      .catch((e) => live && setError(String(e)));
-    return () => {
-      live = false;
-    };
-  }, [server, readOnly]);
-
-  useEffect(() => {
-    let live = true;
-    let unlisten: (() => void) | undefined;
-    let before: Set<string> | null = null;
-    const list = () => invoke<AssistantSummary[]>("mcp_assistants", {}, server).catch(() => []);
-    void list().then((now) => (before = new Set(now.map((a) => a.id))));
-    void listen("mcp_assistants_changed", ({ server: from }) => {
-      if (from !== server || !before) return;
-      const known = before;
-      void list().then((now) => {
-        const fresh = now.find((a) => !known.has(a.id));
-        if (live && fresh) setConnected(fresh.name);
-      });
-    }).then((off) => {
-      if (!live) return off();
-      unlisten = off;
-    });
-    return () => {
-      live = false;
-      unlisten?.();
-    };
-  }, [server]);
-
-  if (connected) {
-    return (
-      <Dialog open onOpenChange={(next) => !next && onClose()}>
-        <DialogContent className="grid-cols-[minmax(0,1fr)]">
-          <DialogHeader>
-            <DialogTitle>{connected} is connected</DialogTitle>
-            <DialogDescription>
-              It can work with sessions on {name} now. Sign it out from the server's row any time.
-            </DialogDescription>
-          </DialogHeader>
-          <Button className="justify-self-end" onClick={onClose}>
-            Done
-          </Button>
-        </DialogContent>
-      </Dialog>
-    );
-  }
-
-  return (
-    <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="grid-cols-[minmax(0,1fr)]">
-        <DialogHeader>
-          <DialogTitle>Connect an assistant</DialogTitle>
-          <DialogDescription>
-            Start and follow sessions on {name} from Grok, Claude or ChatGPT. Add a custom connector with this URL, and
-            enter the code when it asks you to sign in.
-          </DialogDescription>
-        </DialogHeader>
-        {pairing ? (
-          <div className="flex min-w-0 flex-col gap-3">
-            <div className="flex h-8 w-full min-w-0 items-center rounded-md border border-border dark:border-input">
-              <code className="flex-1 truncate pl-3 font-mono text-code text-foreground">{pairing.url}</code>
-              <CopyIcon label="Copy URL" done={copied === "url"} onClick={() => void copy(pairing.url, "url")} />
-            </div>
-            <div className="flex items-center justify-between rounded-md border border-border px-3 py-2 dark:border-input">
-              <code className="font-mono text-lg font-semibold tracking-widest">{pairing.code}</code>
-              <CopyIcon label="Copy code" done={copied === "code"} onClick={() => void copy(pairing.code, "code")} />
-            </div>
-            <p className="text-ui text-muted-foreground">
-              Good once, for {Math.round(pairing.expiresInSecs / 60)} minutes. Stopping remote access cuts every
-              assistant off.
-            </p>
-          </div>
-        ) : error ? (
-          <p className="text-ui text-destructive">{error}</p>
-        ) : (
-          <span className="flex items-center gap-2 text-ui text-muted-foreground">
-            <Spinner className="size-3" />
-            Getting a code. Turning on remote access takes about 30 seconds the first time.
-          </span>
-        )}
-        <div className="flex items-center gap-3">
-          <div className="flex min-w-0 flex-1 flex-col">
-            <span className="text-ui font-medium">Read only</span>
-            <span className="text-ui text-muted-foreground">It can list and read sessions, never start or change them.</span>
-          </div>
-          <Switch aria-label="Read only" checked={readOnly} onCheckedChange={setReadOnly} />
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 /// `dray tunnel` prints the address and the token as one line, so a paste of

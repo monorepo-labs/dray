@@ -229,7 +229,7 @@ async fn recheck(sink: &Sink) -> Option<Held> {
     Some(held)
 }
 
-/// What this server signs in to drayhq.com with, for MCP sign-in's calls.
+/// What this server signs in to drayhq.com with, for the MCP service's line.
 #[derive(Debug, Clone)]
 pub struct Credential {
     pub site: String,

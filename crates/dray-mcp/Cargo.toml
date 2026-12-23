@@ -3,12 +3,11 @@ name = "dray-mcp"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "What dray-serve and the MCP service share: the protocol, the tool list, the line between them and its permits."
+description = "What dray-serve and the MCP service share: the tool list, the line between them and its permits."
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-http = "1"
 base64 = "0.23"
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 tokio = { version = "1", features = ["sync"] }

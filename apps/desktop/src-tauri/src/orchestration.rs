@@ -684,9 +684,6 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::SetServerOn(_)
             | Request::SetRemoteAccess(_)
             | Request::ShareMachines(_)
-            | Request::PairAssistant(_)
-            | Request::ListAssistants
-            | Request::RevokeAssistant(_)
             | Request::Login
             | Request::LinkStatus
             | Request::Logout
@@ -1756,22 +1753,6 @@ fn linked_org(org: crate::org_link::LinkedOrg, site: String) -> dray_proto::Link
     dray_proto::LinkedOrg { name: org.name, slug: org.slug, site }
 }
 
-#[cfg(any(feature = "serve", feature = "desktop"))]
-fn assistants(list: Result<Vec<crate::mcp::AssistantSummary>, String>) -> Result<Response> {
-    let assistants = list
-        .map_err(anyhow::Error::msg)?
-        .into_iter()
-        .map(|a| dray_proto::AssistantSummary {
-            id: a.id,
-            name: a.name,
-            access: serde_json::to_value(a.access).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
-            created: a.created,
-            last_used: a.last_used,
-        })
-        .collect();
-    Ok(Response::Assistants { assistants })
-}
-
 /// A request's answer on the heap, so whatever awaits it holds a pointer.
 type Job<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Response>> + Send + 'a>>;
 
@@ -1788,11 +1769,6 @@ fn job<'a, F: std::future::Future<Output = Result<Response>> + Send + 'a>(make: 
 /// Answers a request on this machine. Each arm is a [`job`], so the match
 /// costs its caller a pointer, whichever arm runs.
 fn dispatch(request: Request, app: &Sink) -> Job<'_> {
-    if !dray_proto::REMOTE_MCP
-        && matches!(request, Request::PairAssistant(_) | Request::ListAssistants | Request::RevokeAssistant(_))
-    {
-        return job(|| async { bail!("Assistants are not available in this build yet.") });
-    }
     match request {
         Request::CreateSession(create) => job(move || create_session(create, None, app)),
         Request::ListSessions(list) => job(move || list_sessions(list)),
@@ -2030,29 +2006,6 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
             let machines = names.filter_map(|m| m["name"].as_str().map(str::to_string)).collect();
             Ok(Response::MachinesShared { on: share.on, machines })
         }),
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::PairAssistant(pair) => job(move || async move {
-            // Made at the machine, so it is the signed-in account's where the
-            // app is here, else whoever linked this server.
-            let owner = match crate::dray_account::signed_in_user().await {
-                Some(user) => crate::mcp::Owner::Account(user.id),
-                None => crate::mcp::Owner::Linker,
-            };
-            let pairing = crate::mcp::pair(app.clone(), pair.read_only, None, owner).await.map_err(anyhow::Error::msg)?;
-            Ok(Response::AssistantPairing {
-                url: pairing.url,
-                code: pairing.code,
-                expires_in_secs: pairing.expires_in_secs,
-                read_only: pair.read_only,
-                user: Some(pairing.user),
-            })
-        }),
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::ListAssistants => job(move || async move { assistants(crate::mcp::assistants().await) }),
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::RevokeAssistant(revoke) => {
-            job(move || async move { assistants(crate::mcp::revoke(app.clone(), revoke.id).await) })
-        }
         #[cfg(any(feature = "serve", feature = "desktop"))]
         Request::Login => job(move || async move {
             let pending = crate::org_link::start(app.clone()).await.map_err(anyhow::Error::msg)?;

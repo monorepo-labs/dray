@@ -90,9 +90,6 @@ reqwest = { version = "0.13", default-features = false, features = [
 # post-quantum key exchange; ring has no ML-KEM. `prefer-post-quantum` offers
 # X25519MLKEM768 first, or a server taking the X25519 share never sees it.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
-# Ed25519, for the assertion drayhq.com signs at the end of an MCP sign-in.
-# Already built for rustls above, so naming it costs nothing.
-aws-lc-rs = { version = "1", default-features = false }
 
 # Local speech-to-text. The engine is `transcribe-cpp` (MIT, "The transcribe.cpp
 # authors") — its own repo, not the Handy app's; `cpal` captures the microphone
@@ -126,8 +123,6 @@ x509-parser = "0.18"
 # tree under `reqwest`.
 hyper = { version = "1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-# Whole-body requests and answers for `/mcp` and its OAuth routes. Already in
-# the tree under `reqwest`.
 http-body-util = "0.1"
 tauri-plugin-window-state = { version = "2", optional = true }
 # `dray-serve`'s WebSocket. The server half alone, and no TLS: it binds localhost.

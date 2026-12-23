@@ -9,11 +9,9 @@ the list to undo; the order it goes out in is the plan's *Order*.
 Two lines, flipped together:
 
 - `REMOTE_MCP` in [crates/dray-proto/src/lib.rs](../../crates/dray-proto/src/lib.rs):
-  the server's line to the service, and until they are deleted its `/mcp`, `/oauth/*` and `/.well-known/oauth-*` routes, the
-  `mcp_*` serve commands, the socket's assistant verbs, and
-  `dray server assistant` in the CLI's help.
-- `REMOTE_MCP` in [ServersSettings.tsx](src/components/settings/ServersSettings.tsx):
-  Connect an assistant… and the assistant list under each server.
+  a server's line to the service, and the `mcp_*` serve commands.
+- `REMOTE_MCP` in [assistants.ts](src/lib/assistants.ts): the assistants in
+  Settings → Servers, and the dialog that connects one.
 
 Set both to `true`, or delete them and the conditions they guard.
 
@@ -67,7 +65,8 @@ orders 2 and 3; give `remote-access.mdx` and the pages after it the next ones
 up. The allow page and the no servers page link to
 `/docs/reference/missing-server`, and so does the service.
 
-**The `dray` skill and the CLI docs.** Nothing to restore: `dray server
-assistant` goes with the per-server sign-in.
+**The app links to both pages**: Copy prompt to
+`/docs/reference/assistants#ask-an-agent-to-connect-itself`, and "Don't see a
+server?" to `/docs/reference/missing-server`.
 
 **Changelog.** No entry was written. Add one under the release that ships it.

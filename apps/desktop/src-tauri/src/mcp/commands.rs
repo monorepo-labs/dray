@@ -271,7 +271,7 @@ async fn browser(args: &Value, sink: &Sink) -> Result<Value, String> {
     if shot {
         let path = data["path"].as_str().unwrap_or(output.trim()).to_string();
         if let Some(image) = picture(&path).await {
-            said[dray_mcp::protocol::IMAGE] = image;
+            said[dray_mcp::wire::IMAGE] = image;
         }
     }
     Ok(said)

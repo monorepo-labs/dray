@@ -8,12 +8,11 @@
 use std::time::{Duration, Instant};
 
 use dray_mcp::{
-    catalog::{self, Reach, HERE_ONLY, MAX_WAIT},
-    protocol::{self, Tools},
+    catalog::{HERE_ONLY, MAX_WAIT},
     wire::What,
     Access,
 };
-use dray_proto::{CreateSession, ListSessions, OnMachine, Request, Response, SendMessage, SendToBot, SessionRef};
+use dray_proto::{CreateSession, OnMachine, Request, Response, SendMessage, SendToBot, SessionRef};
 use serde_json::{json, Value};
 
 use super::commands;
@@ -25,58 +24,12 @@ use crate::{orchestration, questions, serve, sink::Sink, store};
 const REPLY_CHARS: usize = 6000;
 const LIST_LIMIT: usize = 30;
 
-/// Read by the assistant's model.
-const INSTRUCTIONS: &str = "Dray runs coding agents on this machine. start_session gives one a task and returns at once; \
-    follow it with wait_for_session, calling again while timed_out is true.";
-const BOTS: &str = "A bot is one ongoing chat that can start tasks of its own: message it with send_to_bot and follow it with wait_for_bot.";
-
-/// This server's tools behind its own `/mcp`.
-pub struct Here {
-    pub access: super::auth::Access,
-    pub sink: Sink,
-}
-
-impl Tools for Here {
-    fn instructions(&self) -> String {
-        format!("{INSTRUCTIONS} {} {BOTS}", protocol::CARDS)
-    }
-
-    fn version(&self) -> &str {
-        env!("CARGO_PKG_VERSION")
-    }
-
-    fn list(&self) -> Vec<Value> {
-        catalog::list(self.access.into(), Reach::OneServer)
-    }
-
-    async fn call(&self, params: &Value) -> Option<Value> {
-        let name = params["name"].as_str().unwrap_or_default();
-        let read = catalog::reads(name)?;
-        if !read && self.access != super::auth::Access::Full {
-            return Some(protocol::result(Err(READ_ONLY.into())));
-        }
-        Some(protocol::result(place(name, &params["arguments"], self.access.into(), Asker::Itself, &self.sink).await))
-    }
-}
-
 pub(super) const READ_ONLY: &str = "This assistant was connected read-only. Connect it again with full access to change anything.";
 
-/// Who is asking, which decides how far a call may go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Asker {
-    /// An assistant signed in to this server alone.
-    Itself,
-    /// The MCP service. It reaches every linked server on its own, checked
-    /// against that server's Access list, so going through this one to
-    /// another would step round it.
-    Service,
-}
-
-/// Refuses a machine that is linked itself, for a call from the service.
-async fn may_cross(machine: &str, from: Asker) -> Result<(), String> {
-    if from == Asker::Itself {
-        return Ok(());
-    }
+/// Refuses a machine that is linked itself. The service reaches every linked
+/// server on its own, checked against that server's Access list, so going
+/// through this one to another would step round it.
+async fn may_cross(machine: &str) -> Result<(), String> {
     // A sandbox provider is no machine until it starts one.
     let Ok(saved) = crate::machines::on(machine).await else { return Ok(()) };
     match crate::machines::call(&saved, "org_link_state", json!({})).await {
@@ -110,28 +63,25 @@ pub(super) async fn find(what: &What) -> (bool, Vec<String>) {
 
 /// Runs a tool on the machine it is about: the one named, else the one its
 /// session is on, else here.
-pub(super) async fn place(name: &str, args: &Value, access: Access, from: Asker, sink: &Sink) -> Result<Value, String> {
+pub(super) async fn place(name: &str, args: &Value, access: Access, sink: &Sink) -> Result<Value, String> {
     let named = given(args, "machine").filter(|_| !HERE_ONLY.contains(&name));
     if named.is_some() && access != Access::Full {
         return Err("This assistant was connected read-only, which covers this machine alone.".into());
     }
-    if from == Asker::Service {
-        match (name, named.as_deref()) {
-            ("list_sessions", Some("all")) => return Err("Leave machine out to list every server's sessions.".into()),
-            // Its bots' alone: the verb would read those of every machine in
-            // the org, past each one's own Access list.
-            ("bot_memory", _) => return bots::recall::here(commands::bot_memory(args)).await.map(commands::answer).map_err(|e| format!("{e:#}")),
-            _ => {}
-        }
-        if let Some(machine) = &named {
-            may_cross(machine, from).await?;
-        }
+    match (name, named.as_deref()) {
+        ("list_sessions", Some("all")) => return Err("Leave machine out to list every server's sessions.".into()),
+        // Its bots' alone: the verb would read those of every machine in
+        // the org, past each one's own Access list.
+        ("bot_memory", _) => return bots::recall::here(commands::bot_memory(args)).await.map(commands::answer).map_err(|e| format!("{e:#}")),
+        _ => {}
+    }
+    if let Some(machine) = &named {
+        may_cross(machine).await?;
     }
     let machine = match named {
         Some(m) if m == crate::projects::RUNS_HERE || m == dray_proto::machine_name() => None,
         // Placed by the CLI's own path, which starts sandboxes too.
         Some(m) if name == "start_session" => return start_session(args, Some(m), sink).await,
-        Some(m) if name == "list_sessions" && m == "all" => return everywhere(sink).await,
         Some(m) => Some(m),
         None => match args["session_id"].as_str().filter(|_| access == Access::Full) {
             Some(id) if store::get_session_index_item(id).await.ok().flatten().is_none() => orchestration::holder_of(id).await,
@@ -139,7 +89,7 @@ pub(super) async fn place(name: &str, args: &Value, access: Access, from: Asker,
         },
     };
     let Some(machine) = machine else { return run(name, args, sink).await };
-    may_cross(&machine, from).await?;
+    may_cross(&machine).await?;
     let saved = crate::machines::on(&machine).await?;
     let mut args = args.clone();
     args.as_object_mut().map(|a| a.remove("machine"));
@@ -158,12 +108,6 @@ pub async fn for_machine(name: String, args: Value, sink: Sink) -> Result<Value,
         return Err(format!("{name} is about the machine it is asked on."));
     }
     run(&name, &args, &sink).await
-}
-
-async fn everywhere(sink: &Sink) -> Result<Value, String> {
-    let all = Request::ListSessions(ListSessions { all: true, ..Default::default() });
-    let on = OnMachine { machine: "all".into(), request: Box::new(all) };
-    orchestrate(Request::OnMachine(on), sink).await.map(commands::answer)
 }
 
 async fn run(name: &str, args: &Value, sink: &Sink) -> Result<Value, String> {
@@ -667,21 +611,14 @@ mod tests {
     #[test]
     fn the_shared_list_names_every_agent() {
         let ours: Vec<_> = crate::harness::Harness::ALL.into_iter().map(|h| h.wire_name()).collect();
-        assert_eq!(catalog::AGENTS.to_vec(), ours);
-    }
-
-    #[test]
-    fn the_rule_about_cards_survives_a_cut_at_512() {
-        let here = Here { access: crate::mcp::auth::Access::Full, sink: Sink::new(|_, _| {}) };
-        let head: String = here.instructions().chars().take(512).collect();
-        assert!(head.contains("Never answer a card yourself."));
+        assert_eq!(dray_mcp::catalog::AGENTS.to_vec(), ours);
     }
 
     #[tokio::test]
     async fn the_service_never_lists_another_machines_sessions_through_this_one() {
         let sink = Sink::new(|_, _| {});
         let args = json!({ "machine": "all" });
-        assert!(place("list_sessions", &args, Access::Full, Asker::Service, &sink).await.unwrap_err().contains("Leave machine out"));
+        assert!(place("list_sessions", &args, Access::Full, &sink).await.unwrap_err().contains("Leave machine out"));
     }
 
     #[test]
@@ -703,9 +640,6 @@ mod tests {
         assert_eq!(find("one"), Some("/a/one"));
         assert_eq!(find("two"), None);
     }
-
-
-
 
     #[tokio::test]
     async fn a_card_is_never_answered_without_the_users_words() {

@@ -416,37 +416,18 @@ pub const BROWSER_ACTIONS: [&str; 34] = [
     "zoom", "record_start", "record_stop",
 ];
 
-
-/// Whom a tool list is for, which decides what its `machine` argument says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
-    /// One server's own `/mcp`: the machine asked, and the others it holds.
-    OneServer,
-    /// The service: every server the person picked.
-    EveryServer,
-}
-
-/// The tools a grant sees. A read-only one is never shown what it cannot
-/// call, nor, on one server's own `/mcp`, any other machine.
-pub fn list(access: Access, reach: Reach) -> Vec<Value> {
+/// The tools a grant sees, each able to name the server it is about. A
+/// read-only one is never shown what it cannot call.
+pub fn list(access: Access) -> Vec<Value> {
     catalog()
         .into_iter()
         .filter(|(read, _)| *read || access == Access::Full)
         .map(|(_, mut tool)| {
-            let name = tool["name"].as_str().unwrap_or_default().to_string();
-            let about = match reach {
-                Reach::OneServer if access == Access::Full && !HERE_ONLY.contains(&name.as_str()) => match name.as_str() {
-                    "start_session" => "Where it runs: a machine from list_machines, or boat, instabox, agent37 or e2b for a fresh sandbox of its own. This machine when left out.",
-                    "list_sessions" => "Another machine, from list_machines, or all. This one when left out.",
-                    _ => "Another machine, from list_machines. This one when left out.",
-                },
-                Reach::OneServer => return tool,
-                Reach::EveryServer => match name.as_str() {
-                    "list_machines" => return tool,
-                    "start_session" => "Where it runs: a server from list_machines, or server/machine for one it reaches, or server/boat (instabox, agent37, e2b) for a fresh sandbox. Leave it out when the user has one server or only one has the project.",
-                    n if n.starts_with("list_") => "Only this server, from list_machines. All of them when left out.",
-                    _ => "The server it is about, from list_machines, or server/machine for one it reaches. Leave it out when there is only one, or a session, bot or project here is on only one.",
-                },
+            let about = match tool["name"].as_str().unwrap_or_default() {
+                "list_machines" => return tool,
+                "start_session" => "Where it runs: a server from list_machines, or server/machine for one it reaches, or server/boat (instabox, agent37, e2b) for a fresh sandbox. Leave it out when the user has one server or only one has the project.",
+                n if n.starts_with("list_") => "Only this server, from list_machines. All of them when left out.",
+                _ => "The server it is about, from list_machines, or server/machine for one it reaches. Leave it out when there is only one, or a session, bot or project here is on only one.",
             };
             tool["inputSchema"]["properties"]["machine"] = json!({ "type": "string", "description": about });
             tool
@@ -469,7 +450,7 @@ mod tests {
     use super::*;
 
     fn names(access: Access) -> Vec<String> {
-        list(access, Reach::EveryServer).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+        list(access).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     }
 
     #[test]
@@ -482,11 +463,9 @@ mod tests {
 
     #[test]
     fn a_read_only_grant_is_never_shown_a_tool_that_changes_anything() {
-        for reach in [Reach::OneServer, Reach::EveryServer] {
-            let read = list(Access::Read, reach);
-            assert!(read.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
-            assert!(list(Access::Full, reach).len() > read.len());
-        }
+        let read = list(Access::Read);
+        assert!(read.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
+        assert!(list(Access::Full).len() > read.len());
     }
 
     #[test]
@@ -508,13 +487,12 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_grant_on_one_server_stays_there_and_on_the_service_covers_them_all() {
-        let machine = |access, reach, name: &str| {
-            list(access, reach).iter().any(|t| t["name"] == name && t["inputSchema"]["properties"]["machine"].is_object())
-        };
-        assert!(!machine(Access::Read, Reach::OneServer, "read_session"));
-        assert!(machine(Access::Full, Reach::OneServer, "read_session"));
-        assert!(machine(Access::Read, Reach::EveryServer, "read_session"));
-        assert!(machine(Access::Full, Reach::EveryServer, "list_secrets"), "each server has its own");
+    fn every_tool_but_the_list_of_machines_can_name_one() {
+        for access in [Access::Read, Access::Full] {
+            for tool in list(access) {
+                let named = tool["inputSchema"]["properties"]["machine"].is_object();
+                assert_eq!(named, tool["name"] != "list_machines", "{}", tool["name"]);
+            }
+        }
     }
 }

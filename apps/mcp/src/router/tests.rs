@@ -172,10 +172,10 @@ async fn two_that_fit_are_asked_about_never_guessed() {
     server(&world.lines, "s2", linux).await;
     let at = world.of(&TWO, "full");
     for args in [json!({ "prompt": "x" }), json!({ "prompt": "x", "project": "shared" }), json!({ "prompt": "x", "no_project": true })] {
-        assert_eq!(call(&at, "start_session", args).await.unwrap_err(), "Which server? Pass one as machine: Mac, Box.");
+        assert_eq!(call(&at, "start_session", args).await.unwrap_err(), "Which server: Mac, Box? Ask your user if they haven't said, then pass it as machine.");
     }
     assert!(call(&at, "send_to_bot", json!({ "bot": "ops", "message": "x" })).await.is_err());
-    assert!(call(&at, "send_to_bot", json!({ "bot": "Ops", "message": "x" })).await.unwrap_err().starts_with("Which server?"));
+    assert!(call(&at, "send_to_bot", json!({ "bot": "Ops", "message": "x" })).await.unwrap_err().starts_with("Which server: "));
     assert!(call(&at, "start_session", json!({ "prompt": "x", "machine": "boat" })).await.unwrap_err().contains("Mac/boat"));
     assert!(call(&at, "read_session", json!({ "session_id": "nope" })).await.unwrap_err().starts_with("There is no session nope"));
 }

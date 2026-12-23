@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dray_mcp::{protocol, wire, ASSISTANT_ORIGINS};
+use dray_mcp::wire;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -29,6 +29,7 @@ use crate::{
     guide,
     health::Health,
     lines::Lines,
+    protocol,
     router::{Everywhere, Found},
     site::{No, Site},
 };
@@ -42,6 +43,17 @@ const BAD_TOKENS: u32 = 30;
 const MINUTE: Duration = Duration::from_secs(60);
 /// Connections open at once.
 const AT_ONCE: usize = 8192;
+/// The assistants that run in a browser tab or say which site they act for.
+/// Any other page's `Origin` is refused, against DNS rebinding; most clients
+/// are servers and send none.
+const ASSISTANT_ORIGINS: [&str; 6] = [
+    "https://claude.ai",
+    "https://claude.com",
+    "https://chatgpt.com",
+    "https://grok.com",
+    "https://www.cursor.com",
+    "https://cursor.com",
+];
 
 pub struct Service {
     /// This service's own address, which every token and ticket names.

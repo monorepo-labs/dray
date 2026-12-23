@@ -7,7 +7,8 @@
 use std::future::Future;
 
 use base64::Engine as _;
-use http::{HeaderMap, StatusCode};
+use dray_mcp::wire::IMAGE;
+use hyper::{HeaderMap, StatusCode};
 use serde_json::{json, Value};
 
 const MODERN: &str = "2026-07-28";
@@ -28,13 +29,12 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 /// How long a client may keep the tool list: it moves only with an update.
 const LIST_TTL_MS: u64 = 5 * 60 * 1000;
 
-/// What must not be missed about cards, for every `instructions`: ChatGPT may
-/// show a model only the first 512 characters, so it goes early.
+/// What must not be missed about cards. ChatGPT may show a model only the
+/// first 512 characters of the instructions, so it goes early.
 pub const CARDS: &str = "An open card means the agent is blocked on the user: ask them, then use answer_card. \
     Never answer a card yourself.";
 
-/// What answers behind the protocol: one server's own tools, or the service's,
-/// which passes each call to the right server.
+/// What answers behind the protocol.
 pub trait Tools: Sync {
     /// Read by the assistant's model.
     fn instructions(&self) -> String;
@@ -45,9 +45,6 @@ pub trait Tools: Sync {
     /// ([`result`]), so the model reads it and can try again.
     fn call(&self, params: &Value) -> impl Future<Output = Option<Value>> + Send;
 }
-
-/// Where a tool's answer carries a picture, sent as one rather than as text.
-pub const IMAGE: &str = "_image";
 
 /// A tool's answer or failure as `tools/call` gives it.
 pub fn result(answer: Result<Value, String>) -> Value {
@@ -276,7 +273,7 @@ mod tests {
     }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
-        pairs.iter().map(|(k, v)| (http::HeaderName::from_static(k), v.parse().unwrap())).collect()
+        pairs.iter().map(|(k, v)| (hyper::header::HeaderName::from_static(k), v.parse().unwrap())).collect()
     }
 
     fn call(version: &str) -> Value {

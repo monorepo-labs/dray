@@ -15,6 +15,9 @@ pub const HEARTBEAT: Duration = Duration::from_secs(10);
 pub const IDLE: Duration = Duration::from_secs(30);
 /// The largest message: a screenshot in base64, with room.
 pub const MAX_MESSAGE: usize = 16 << 20;
+/// Where a tool's answer carries a picture, given to the assistant as one
+/// rather than as text.
+pub const IMAGE: &str = "_image";
 
 /// What the service sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

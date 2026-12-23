@@ -7,7 +7,11 @@
 //! this server, for the next minute. The service can't write one, so this
 //! checks it here rather than taking the service's word.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
 use dray_mcp::{
     catalog, jwt,
@@ -19,7 +23,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message};
 
-use super::{account, tools};
+use super::tools;
 use crate::{
     org_link::{self, Credential},
     sink::Sink,
@@ -149,7 +153,7 @@ async fn hold(cred: &Credential, first: Ticket, sink: &Sink, network: &mut mpsc:
             }
         }
     });
-    let room = std::sync::Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
+    let room = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
     let mut skew = first.skew;
     let mut ping = tokio::time::interval(wire::HEARTBEAT);
     let mut deadline = tokio::time::Instant::now() + wire::IDLE;
@@ -238,7 +242,7 @@ async fn call(tool: &str, args: &Value, access: Access, sink: &Sink) -> Reply {
         None => Reply::UnknownTool,
         // The service hides these already; this is the server's own word.
         Some(false) if access == Access::Read => Reply::Failed(tools::READ_ONLY.into()),
-        Some(_) => match tools::place(tool, args, access, tools::Asker::Service, sink).await {
+        Some(_) => match tools::place(tool, args, access, sink).await {
             Ok(value) => Reply::Ok(value),
             Err(why) => Reply::Failed(why),
         },
@@ -248,8 +252,17 @@ async fn call(tool: &str, args: &Value, access: Access, sink: &Sink) -> Reply {
 /// What a permit allows here, or why it allows nothing.
 async fn permitted(permit: &str, cred: &Credential, skew: i64) -> Result<Access, &'static str> {
     let kid = jwt::kid(permit).ok_or("not a permit")?;
-    let key = account::key(&cred.site, &kid).await.ok_or("no key to check it with")?;
+    let key = key(&cred.site, &kid).await.ok_or("no key to check it with")?;
     read_permit(permit, &key, &cred.server_id, chrono::Utc::now().timestamp() + skew)
+}
+
+/// The site's public key `kid`. One key set per site this process has met: a
+/// server moved to another by `DRAY_ACCOUNT_URL` must not use the last one's.
+async fn key(site: &str, kid: &str) -> Option<Vec<u8>> {
+    static SITES: LazyLock<Mutex<HashMap<String, Arc<jwt::Keys>>>> = LazyLock::new(Default::default);
+    let keys = SITES.lock().unwrap_or_else(|e| e.into_inner()).entry(site.to_string()).or_default().clone();
+    let url = format!("{site}/api/auth/jwks");
+    keys.get(kid, || async move { crate::http().get(url).timeout(TIMEOUT).send().await.ok()?.json().await.ok() }).await
 }
 
 fn read_permit(permit: &str, key: &[u8], server: &str, now: i64) -> Result<Access, &'static str> {
@@ -291,7 +304,7 @@ mod tests {
         assert_eq!(read_permit(&other.sign(&permit(json!({}))), &signer.key(), "s1", 990), Err("signature"));
     }
 
-    /// The site's old sign-in assertion is also signed for this server.
+    /// A ticket is signed with the same key.
     #[test]
     fn nothing_else_the_site_signs_passes_for_a_permit() {
         let signer = jwt::Signer::new();

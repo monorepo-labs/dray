@@ -1,12 +1,11 @@
 # Remote MCP — a chat front door to every Dray server
 
-monorepo-labs/dray#858. Every Dray server — the Mac's background server, a
-Linux `dray-serve` — answers the Model Context Protocol at `/mcp`, so Grok Bot,
-Claude or ChatGPT, or an agent in a terminal somewhere else, can do what the
-`dray` command does: start, message, follow and stop sessions, pass on the
-user's answers to their cards, and work with bots, routines, drafts, browsers
-and other machines. The apps stay the place to watch and steer; MCP is for
-firing work off and checking on it.
+monorepo-labs/dray#858. Claude, ChatGPT, Grok, or an agent in a terminal
+somewhere else can do what the `dray` command does on every server a person
+has: start, message, follow and stop sessions, pass on the user's answers to
+their cards, and work with bots, routines, drafts, browsers and other machines.
+The apps stay the place to watch and steer; MCP is for firing work off and
+checking on it.
 
 **MCP sits on top of the server, never in place of it.** Something on the
 machine still spawns the agents and owns `~/.dray`; MCP only replaces the
@@ -14,12 +13,16 @@ client.
 
 ## One address for everyone
 
-**Decided and approved 2026-12-23.** Everyone connects to
-`https://mcp.drayhq.com/mcp` and signs in to their Dray account. That one
-connection reaches any of their servers, or only the ones they pick. It replaces an address per
-server, which is what the rest of this file, from *Where it is reached* on,
-describes and what the branch holds today. The screens are being redrawn in
-Mirror and are not covered here.
+**Approved 2026-12-23. Steps 1 and 2 of the [order](#order) are built**, on one
+machine: sign-in and the screens on the site ([assistants.ts](../web/src/lib/assistants.ts)),
+the service ([apps/mcp](../mcp/README.md)), a server's line to it
+([link.rs](src-tauri/src/mcp/link.rs)) and the app's list of assistants
+([AssistantsSettings.tsx](src/components/settings/AssistantsSettings.tsx)).
+Nothing is deployed and no real database has the tables.
+
+Everyone connects to `https://mcp.drayhq.com/mcp` and signs in to their Dray
+account. That one connection reaches any of their servers, or only the ones
+they pick.
 
 ```
 Claude, ChatGPT, Grok, Codex
@@ -217,20 +220,15 @@ The connect pages don't, so that text is live before anyone can connect.
   phones carry on. If drayhq.com is down, calls fail within a minute, since no
   permit can be renewed.
 
-### 6. What stays, changes and goes
+### 6. What it replaced
 
-Nothing here has shipped, so nobody has to be moved over.
-
-| | What |
-|---|---|
-| **Stays on the server** | All the tools and what they do, what is left out and why, the rules for cards, the request allow list. |
-| **Moves to the service** | The MCP protocol code, the connect guide and its one-sentence prompt. The tool list becomes a shared crate, so both sides read one copy. |
-| **Moves to drayhq.com** | Assistant sign-in, client documents, registration, link and code, the list of connected assistants and signing one out. |
-| **Changes** | A server checks a signed permit in place of asking the site on each call. Read only covers every server, not one. The held docs are rewritten for one address. |
-| **Goes** | `/mcp` and `/oauth/*` on each server, loopback included, where agents have `dray`. `mcp.json`. Pairing codes, `dray server assistant`, and the assistant list per server. Turning Remote access on to connect, and the refusal on Tailscale. The relay limits work under *Before it goes out*. |
-
-Pairing codes go because link and code does their job: the agent shows a link,
-the person approves it on any device, and access is theirs from the start.
+The first build put `/mcp` and an OAuth server of its own on every Dray server,
+reached through Remote access and signed in to with a pairing code or a trip
+through drayhq.com. It never shipped, and all of it is gone: `/mcp` and
+`/oauth/*` on a server, `mcp.json`, pairing codes, `dray server assistant`, and
+the assistants under each server in Settings. Link and code does the pairing
+code's job: the agent shows a link, the person approves it on any device, and
+access is theirs from the start.
 
 ### 7. What it needs
 
@@ -274,40 +272,14 @@ Each of these waits for a yes.
 4. Real Claude, ChatGPT and Grok, which only reach a public address, against a
    dev build's server. Then `REMOTE_MCP`, and a release.
 
-## Where it is reached
-
-**On the serve listener, beside `/file` and `/upload`** ([serve.rs](src-tauri/src/serve.rs)
-routes by request line, [mcp.rs](src-tauri/src/mcp/mcp.rs) takes `/mcp`,
-`/oauth/*` and `/.well-known/oauth-*`). So it is at Remote access's public
-address, which is the only way in that counts: the MCP client lives in xAI's,
-Anthropic's or OpenAI's cloud, never on the phone, and Grok's docs say outright
-that the server "must be reachable over the public internet".
-
-**That address is the relay's, and only the relay's.** Dray's relay passes the
-TLS through to this process unread, so a cloud reaches `/mcp` there like any
-page. Remote access over Tailscale (#1713) can't be used: its address answers
-only on the reader's own tailnet. Asking for a pairing code there is refused
-with that sentence rather than switched, since a new address signs out every
-paired phone. On a Mac `/mcp` is also on the local listener, so Claude Code on the same machine can use
-`http://127.0.0.1:<port>/mcp`.
-
-**Cloud machines are not covered.** They are linked to no org, so nobody can
-sign in to one. A bot's task on one is still followed through its bot.
-
-**One connector reaches the user's other machines**, with full access: a tool
-takes `machine`, and a session id this server lacks is looked for on the
-others, as `dray` does. A start goes the CLI's way (`OnMachine`), which also
-makes sandboxes; everything else runs as the same tool over there (`mcp_tool`
-on the serve wire, under the token this machine holds). A read-only grant reads
-the machine it signed in to and no other.
+## The protocol
 
 **Streamable HTTP at its plainest**: every POST answered with one JSON body, no
 `Mcp-Session-Id`, no SSE stream (a GET after one, and DELETE, answer 405, which
-the spec allows). Nothing here is pushed, and a stateless server survives a restart
-mid-conversation. Connections are not kept alive, so an idle client holds no
-task in the listener's set.
+the spec allows). Nothing here is pushed, and a stateless service survives a
+restart mid-conversation.
 
-**Both of the protocol's eras are answered** ([protocol.rs](src-tauri/src/mcp/protocol.rs)).
+**Both of the protocol's eras are answered** ([protocol.rs](../mcp/src/protocol.rs)).
 `2026-07-28` dropped the `initialize` handshake: each request names its version
 and capabilities in `_meta` and repeats the version, method and tool in
 headers, which must match the body (`-32020`). `server/discover`, `resultType`,
@@ -316,179 +288,42 @@ headers, which must match the body (`-32020`). `server/discover`, `resultType`,
 The request's own `_meta` says which it is, so nothing is remembered between
 calls.
 
-**A browser's `Origin` is checked** (403): this server's own address, loopback,
-or an assistant's site. Its own comes off Remote access, never off `Host`,
-which a rebinding page controls. Most clients are servers and send none.
+**A browser's `Origin` is checked** (403): the service's own address, loopback,
+or an assistant's site. Most clients are servers and send none.
 
-**The origin is read off each request's `Host`**, never stored. Behind Remote
-access the tunnel ends TLS in this process and passes the public `Host`
-through, and OAuth's `resource` must equal the URL the reader pasted. Loopback
-hosts read as `http`, everything else as `https`.
+**Sign-in is OAuth because it is what all three take.** Grok Bot's connectors
+are OAuth only. Claude and ChatGPT take it by CIMD, a client naming itself by
+its own document, then DCR, registering. A token in the URL is forbidden by the
+spec and can't be revoked per client. Claude looks for the sign-in only on a
+401 with `WWW-Authenticate`.
 
 ## Connecting by asking for it
 
-"Run `curl -s <url>` and follow what it prints to connect yourself" is all a
-user has to say. **`GET /mcp` answers it**: plain text for a model
-([guide.rs](src-tauri/src/mcp/guide.rs)), the shell steps first and then how the
-apps without one sign in, and a 401 on `/mcp` points there. Claude takes a
-prefilled link; ChatGPT and Grok take the URL in their settings.
+"Run `curl -s https://mcp.drayhq.com/mcp` and follow what it prints to connect
+yourself" is all a user has to say. **`GET /mcp` answers it**: plain text for a
+model ([guide.rs](../mcp/src/guide.rs)), the shell steps first and then how the
+apps without a shell sign in.
 
 **The sentence says `curl` because opening the page fails.** Claude Code's
 `WebFetch` hands its model a summary: given the guide that way, small agents
 lost the commands and guessed or gave up. So a page reader, told by its `Accept`
 (`text/html`, `text/markdown`), gets a short page naming the `curl` command
 alone. Asked only to "open" the address, an agent still tends to stop and ask
-before running what a web page says, which is right of it. With the `curl`
-sentence, five Haiku agents of five did their part unaided. The answer to an ask
-for a code says the next step too, in `next`.
+before running what a web page says, which is right of it.
 
-**An agent with a shell and no browser signs in by link and code** (RFC 8628,
-[device.rs](src-tauri/src/mcp/device.rs)). `POST /oauth/device_authorization`
-answers a link and a code to show its user, who opens the link on whatever they
-have, checks the code and signs in as anyone else does; the agent asks
-`/oauth/token` until they have. Sent with a pairing code, the first ask is
-settled at once and no browser is needed at all. One way for Claude Code, Codex
-and whatever takes a header, since none of them can finish a browser sign-in
-from inside a run: `claude -p` can't at all, and `codex mcp login` waits at a
-terminal for a pasted address.
+**An agent with a shell and no browser signs in by link and code** (RFC 8628).
+It asks the site for a code, shows its user the link, and asks again until they
+have pressed Allow. One way for Claude Code, Codex and whatever takes a header,
+since none of them can finish a browser sign-in from inside a run: `claude -p`
+can't at all, and `codex mcp login` waits at a terminal for a pasted address.
+What it gets is one token rather than a pair, since it lives in a line of the
+agent's own config, which nothing would refresh. **The code is shown on both
+sides**, with the advice to close the page if it isn't the one your assistant
+shows: that is the defence a device flow has against a link sent by someone
+else.
 
-- **What it gets is one token, not a pair**: it lives in a line of the agent's
-  own config, which nothing would refresh. Kept as a hash in `mcp.json`, good
-  for 30 days after its last use, checked with the site on every call like any
-  other, listed and signed out like any other.
-- **The code is shown on both pages**, the server's and drayhq.com's, with the
-  advice to close the page if it isn't the one your assistant shows. That is
-  the defence a device flow has against a link sent by someone else.
-- **A sign-in finishes only in the browser that began it.** Continue sets a
-  cookie, hashed off the flow's nonce, and `/oauth/dray` wants it back. Without
-  it a drayhq.com link sent to someone on the allow list would connect the
-  sender's assistant as them. `__Host-`, so no other machine under the relay's
-  domain can plant one.
-- Twenty asks a minute, ten minutes a code, 250 waiting.
-
-## Auth: OAuth, signed in at drayhq.com or with a pairing code
-
-What each client can send decided this:
-
-| Client | Auth it takes |
-|---|---|
-| Grok Bot | OAuth. Cursor staff: "Connectors in Grok Bot authenticate only via OAuth." |
-| Claude (web, desktop, mobile, Claude Code) | OAuth (CIMD, then DCR), static headers, or none. |
-| ChatGPT | OAuth (CIMD, then DCR) or none. A tool without `readOnlyHint` asks for confirmation. |
-
-OAuth is the one all three take. A token in the URL works through "no auth",
-but Claude's docs and the MCP spec both forbid tokens in URLs, and it cannot
-be revoked per client. **The serve token is never accepted on `/mcp`**: an
-assistant's cloud must not hold the key to every other door.
-
-**T3 Code ships the same shape** — OAuth whose sign-in page asks for a pairing
-code — and [auth.rs](src-tauri/src/mcp/auth.rs) copies it:
-
-- **Discovery**: `/.well-known/oauth-protected-resource[/mcp]` names this
-  origin as its own authorization server; a `/mcp` call with no good token
-  answers `401` with `WWW-Authenticate: Bearer resource_metadata=…` — Claude
-  ignores the header on anything but a 401.
-- **A client names itself by its own document** (CIMD,
-  [client_doc.rs](src-tauri/src/mcp/client_doc.rs)): its `client_id` is an
-  `https` URL this server fetches. Claude and ChatGPT prefer it, and the spec
-  has deprecated DCR for it. Whoever reaches the page picks the URL, so the
-  fetch goes to public addresses on 443 alone, checked on the very addresses
-  the connection uses, follows no redirect, and is bounded in size, time and
-  rate. The page names the host beside the name, `Claude (claude.ai)`, since
-  the name is only what the document's author typed.
-- **Open DCR stays for the rest**, Grok Bot first. Every client is public
-  (`none` at the token endpoint) and held to S256 PKCE. **A client is kept a
-  month unused and half a year after its last sign-in**, since ChatGPT
-  registers once per connector and reuses that id: forgetting it after a day
-  left a connector that could only be deleted and added again. Open to anyone
-  who reaches the address, so what it stores is bounded: ten redirects of 2KB
-  a client, a hundred clients never signed in (the oldest make room), twenty
-  registrations a minute.
-- **Every answer carries `iss`** (RFC 9207), errors too. ChatGPT gives a server
-  that sends it one fixed redirect for all its connectors.
-- **Redirects accepted**: `https:`, loopback `http:` matched on any port (RFC
-  8252; Claude Code's port changes per run), and an app's own scheme —
-  Grok Bot registers `cursor://anysphere.cursor-mcp/oauth/callback`, and
-  servers refusing it refuse its whole registration.
-- **`/oauth/authorize` is a page asking for the code.** An unknown client or
-  unregistered redirect is answered on the page, never redirected to. The page
-  names the client and where it sends you back, may not be framed, and carries
-  no CSP `form-action`: Chrome applies it to the redirect after the post, and
-  `*` does not cover `cursor://` or a loopback port.
-- **A pairing code is a person's, and so is what it connects.** Made in an app,
-  it is the account signed in there; made with `dray server assistant add`, the
-  account signed in on that machine, else whoever linked the server
-  (`server.linkedBy`). The site must allow that person when the code is made,
-  when it is used, and on every call after, so taking them out of the org ends
-  what their code connected like any other sign-in. A signed-out app is
-  refused a code. Handed to someone else, it connects them as its maker.
-- **Codes**: 8 characters from an alphabet with no 0/O/1/I/L/U, shown
-  `ABCD-EFGH`, read case- and dash-blind. Good once, for 10 minutes. Ten wrong
-  codes throw every outstanding code away.
-- **Tokens**: access tokens last an hour and live in memory alone, so a
-  restart costs a client one refresh, which every client does on a 401.
-  Refresh tokens rotate on every use and roll 30 days forward, so an assistant
-  in use never signs out. What is stored is hashes.
-- **Someone who lost access loses the grant** at the next call or refresh, not
-  just the answer: restoring them must not revive a grant no list showed.
-- **Grants** — client, name, whose, access, created, last used — are kept in
-  `<home>/mcp.json`, `0600`. One process owns a home, so a process mutex is the
-  only lock. An unreadable file reads as empty: every assistant signs in again,
-  which beats `/mcp` failing outright.
-
-## Signing in through drayhq.com
-
-#874 stage 3, [account.rs](src-tauri/src/mcp/account.rs). The server keeps
-its own OAuth; drayhq.com only answers "who is this, and may they".
-
-- **Linked servers only.** An unlinked server's sign-in page says how to
-  link, a code is refused there too, and `/mcp` answers 401 for every grant.
-  The pairing code stays as a fallback under **Use a
-  pairing code** (a `<details>`, since the page runs no script).
-- **The server pushes the flow before the browser goes.** Continue posts the
-  return address (`<origin>/oauth/dray`), a nonce, the client's name and its
-  redirect host to `/api/mcp/sign-in` under the server's link credential,
-  and gets back `/connect/<id>`. The site never takes a return address from
-  the browser, which is what keeps an assertion for this server from being
-  sent anywhere else. **Nor does the server take it from `Host`**: the return
-  address is Remote access's own, or loopback on the port this listener is
-  really on, and anything else is refused. A spoofed `Host` would send the
-  assertion to an attacker who replays it here and reads the code off the
-  302. Continue is held to ten a minute, and the site keeps fifty waiting a
-  server, dropping the oldest, so a flood can't lock anyone out.
-- **`/connect/<id>`** signs the reader in with Google, checks
-  `server_access` joined to `member`, and shows Allow with Full or Read only.
-  Anyone else sees one sentence naming neither server nor org, and **Use
-  another account**. Cancel sends `error=access_denied` back, which the
-  server hands on to the assistant.
-- **The assertion is an Ed25519 JWT** from Better Auth's `jwt` plugin, keys in
-  the site's `jwks` table: `aud` the server's row id, `nonce` the pushed flow's,
-  `access`, `sub` the user, two minutes' life. The server checks it against
-  `<site>/api/auth/jwks` with `aws-lc-rs`, refetching on an unknown `kid` at most
-  every 30s, and pins `EdDSA`. `iss` is not read: the key came from the site
-  this server is linked to.
-- **Every `/mcp` call asks again** (`/api/mcp/access`), so removal from the
-  allow list or the org cuts an assistant off at once. Answers are cached 10s,
-  keyed by the link credential as well as the user, so none outlives a relink;
-  an unreachable site leans on the last yes for 10 minutes, then answers 503,
-  not 401, since a sign-in would need the site too. A refresh asks the same
-  question.
-- **A grant remembers the account** (`user` in `mcp.json`, its email on
-  `AssistantSummary`). One with none, from before codes had an owner, admits
-  nobody.
-
-## Making a code
-
-- **Settings → Servers**: each connected row's `⋯` → **Connect an
-  assistant…**, This Mac included. The dialog asks that row's server
-  (`mcp_pair`), so a code for a Linux box is minted on that box. The row lists
-  its assistants with **Sign out** (`mcp_assistants`, `mcp_revoke`, refreshed
-  on `mcp_assistants_changed`).
-- **`dray server assistant add [--read-only] | ls | revoke <id>`** on a
-  headless box, over the socket (protocol v15). Not `dray server pair`, which
-  already prints the phone's QR.
-- **Asking for a code turns Remote access on** and waits for its address, up
-  to 150s: a first start provisions a certificate.
+**The app's Copy prompt names the docs page**, not these steps, so they can
+change without an app release.
 
 ## Tools
 
@@ -521,8 +356,8 @@ changes: a read-only grant sees the first and a client may run those unasked.
   signin code`, a base's environment values, `machine add` with a token.
   `secret request` and `cancel` too: the card and its answer are the agent's in
   that session, which asks for itself.
-- **Decides who gets in**: `server pair`, `server assistant`, `server tunnel`,
-  `login`, `logout`, `machine share`. An assistant could invite another, or
+- **Decides who gets in**: `server pair`, `server tunnel`, `login`, `logout`,
+  `machine share`. An assistant could invite another, or
   widen or cut its own way in.
 - **Runs the server itself**: `server install`, `start`, `run`, `stop`,
   `status`, `update`. It could only stop the thing answering it.
@@ -561,8 +396,8 @@ wall against an assistant that means harm.
 - **`list_sessions` leaves out bots' chats and routine runs**, which sit in a
   bot's folder: `list_bots` has them, with each bot's role and open tasks.
 - **A read-only grant is never shown a tool it cannot call**, and is refused
-  one it names anyway. Access is chosen when the code is made and carried by
-  the grant for its life.
+  one it names anyway, by the service and again by the server. Access is chosen
+  on the allow page and kept for the connection's life.
 - **`wait_for_session` returns within 50s**, under the ~100s at which edges and
   clients drop a silent request — T3 Code splits its waits at the same mark.
   `timed_out: true` says to call again.
@@ -590,30 +425,17 @@ wall against an assistant that means harm.
 
 ## Not built
 
-- **A `scope` vocabulary**: access is the sign-in's or the pairing's, not a
-  scope.
+- **Finer scopes**: a connection has full access or reads, nothing between.
 - **Push.** No SSE stream, no notifications: a client polls with `wait`.
-- **Per-project grants**, or per-machine ones.
+- **Per-project grants.** Servers are picked, projects aren't.
+- **Dray Cloud machines.** They are linked to no org, so no assistant reaches
+  one. A bot's task on one is still followed through its bot.
 - **Telling agents an assistant wrote to them.** Its messages land as the
   user's own.
 
 ## Before it goes out
 
-- **The relay's limits are one visitor address's across every server**: 64
-  streams at once, 2 new a second after 60
-  ([limits.rs](../relay/src/limits.rs)). An assistant's cloud calls from
-  addresses its users share, a call is a connection, and a `wait` holds one for 50s,
-  so 64 waits at once from one address would lock out the rest. `Proven` doesn't
-  help: it needs a stream over 60s, and only lifts a server's own limits. What
-  it takes: a list of the assistants' published ranges (OpenAI's is
-  https://openai.com/chatgpt-connectors-oauth.json, Anthropic's
-  https://platform.claude.com/docs/en/api/ip-addresses) held to limits per address **and server**, with a far higher
-  total. It ships with a relay deploy.
-- **drayhq.com's database needs `jwks` and `mcp_sign_in`** before the site
-  deploys. Production had both on 2026-12-22. `Postgres-dev` is unchecked: run
-  `pnpm db:migrate` there first.
-- **The new screens are undesigned**: the link-and-code pages reuse the sign-in
-  page's own styles, and the Connect dialog still speaks of connectors alone.
+- Everything under [What it needs](#7-what-it-needs), in the [order](#order) above.
 - **The switch and the held text** are in [MCP-HELD.md](MCP-HELD.md).
 
 ## Sources

@@ -10,8 +10,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use dray_mcp::{
-    catalog::{self, Reach, HERE_ONLY},
-    protocol::{self, Tools},
+    catalog::{self, HERE_ONLY},
     wire::{Ask, Reply, What},
     Access,
 };
@@ -20,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     lines::{Lines, Lost},
+    protocol::{self, Tools},
     site::{Server, Session},
 };
 
@@ -89,7 +89,7 @@ impl Tools for Everywhere<'_> {
     }
 
     fn list(&self) -> Vec<Value> {
-        catalog::list(self.session.access, Reach::EveryServer)
+        catalog::list(self.session.access)
     }
 
     async fn call(&self, params: &Value) -> Option<Value> {
@@ -141,7 +141,7 @@ impl Everywhere<'_> {
         match servers.as_slice() {
             [only] => self.send(name, args, Place { server: only, machine: None }).await,
             many if lists => self.join(name, &args, many).await,
-            many => Err(format!("Which server? Pass one as machine: {}.", self.names(many))),
+            many => Err(format!("Which server: {}? Ask your user if they haven't said, then pass it as machine.", self.names(many))),
         }
     }
 

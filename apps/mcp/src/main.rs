@@ -8,6 +8,7 @@ mod guide;
 mod health;
 mod http;
 mod lines;
+mod protocol;
 mod router;
 mod site;
 

@@ -1510,7 +1510,6 @@ version = "0.51.3"
 dependencies = [
  "anyhow",
  "argon2",
- "aws-lc-rs",
  "base64 0.23.1",
  "block2",
  "bzip2",
@@ -1586,7 +1585,6 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
- "http",
  "serde",
  "serde_json",
  "tokio",

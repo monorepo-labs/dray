@@ -208,7 +208,6 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
- "http",
  "serde",
  "serde_json",
  "tokio",
@@ -218,6 +217,7 @@ dependencies = [
 name = "dray-mcp-server"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chrono",
  "dray-mcp",
  "form_urlencoded",
