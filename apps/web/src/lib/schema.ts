@@ -5,7 +5,8 @@ import type { BetterAuthPlugin } from "better-auth";
 /// whole. Nothing here adds endpoints; the rows are read and written with SQL.
 ///
 /// `server` is a Dray server linked to an org. `serverAccess` is its allow
-/// list: who may connect an assistant to it. A row there says nothing about
+/// list: who may connect an assistant to it, checked at sign-in and again by
+/// the server on every MCP call. A row there says nothing about
 /// membership, so a check must also find the user in `member` — removing
 /// someone from an org leaves their rows behind on purpose.
 export const drayTables = {

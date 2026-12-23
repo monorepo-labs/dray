@@ -10,6 +10,7 @@ description = "Tear model tests for the Dray relay: the stream pump and the rela
 
 [dependencies]
 tear-host = { git = "https://github.com/anomalyco/tear", tag = "v0.3.1" }
+dray-certs = { path = "../../crates/dray-certs" }
 dray-relay = { path = "../../crates/dray-relay" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,9 +22,5 @@ bytes = "1"
 ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
 x509-parser = "0.18"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-instant-acme = { version = "0.8.5", default-features = false, features = ["aws-lc-rs", "hyper-rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 time = "0.3"
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-data-encoding = "2"

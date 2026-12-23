@@ -1,68 +1,72 @@
 # Remote MCP, held back
 
 Remote MCP ([MCP-PLAN.md](MCP-PLAN.md), #863) is off in release builds until
-Dray accounts (#874) land, so its sign-in can go through drayhq.com (#900).
-Dev builds keep all of it. Nothing was deleted; this is the list to undo.
+its one address, `mcp.drayhq.com`, is up. Dev builds keep all of it. This is
+the list to undo; the order it goes out in is the plan's *Going live*.
 
 ## The switch
 
 Two lines, flipped together:
 
 - `REMOTE_MCP` in [crates/dray-proto/src/lib.rs](../../crates/dray-proto/src/lib.rs):
-  the server's `/mcp`, `/oauth/*` and `/.well-known/oauth-*` routes, the
-  `mcp_*` serve commands, the socket's assistant verbs, and
-  `dray server assistant` in the CLI's help.
-- `REMOTE_MCP` in [ServersSettings.tsx](src/components/settings/ServersSettings.tsx):
-  Connect an assistant… and the assistant list under each server.
+  a server's line to the service, and the `mcp_*` serve commands.
+- `REMOTE_MCP` in [assistants.ts](src/lib/assistants.ts): the assistants in
+  Settings → Servers, and the dialog that connects one.
 
 Set both to `true`, or delete them and the conditions they guard.
 
 ## Text to put back
 
-**Docs page.** Move `apps/docs/held/reference/assistants.mdx` back to
-`apps/docs/content/reference/`. The pages after it kept their sidebar order,
-so it slots back in at 2.
+The privacy text goes live before the switch, never after it: the connect
+pages don't say what passes through Dray's service, so this page is the only
+place that does.
 
-**CLI docs.** In `apps/docs/content/cli/servers.mdx`, the table row after
-`dray login` / `dray logout`:
+**Privacy page**, `apps/docs/content/reference/privacy.mdx`. Move its date.
 
-```md
-| `assistant add` / `ls` / `revoke <id>` | Connects Grok, Claude or ChatGPT to the server, lists the ones connected, or signs one out. See [Connect an assistant](/reference/assistants). |
-```
-
-and this section before `### Link to an org`:
-
-````md
-### Assistants
-
-```bash
-dray server assistant add
-dray server assistant add --read-only
-dray server assistant ls
-dray server assistant revoke <id>
-```
-
-`add` prints the URL to add as a custom connector in Grok, Claude or ChatGPT, and a code the connector's sign-in asks for. The code works once, for 10 minutes. It turns on the public address first if it is off, and waits for it. `--read-only` makes an assistant that can list and read sessions but not change them.
-
-`ls` lists the assistants signed in, with their id, name, access and when each was last used. `revoke` signs one out at once. See [Connect an assistant](/reference/assistants).
-````
-
-**The `dray` skill.** In `apps/cli/skill/SKILL.md`, under "This machine's
-server", after `dray server pair`:
-
-```bash
-dray server assistant add   # a URL and one-time code to connect Grok, Claude or ChatGPT over MCP; --read-only
-dray server assistant ls    # the assistants signed in; revoke <id> signs one out
-```
-
-and the paragraph below it ends:
+The first line under "In short" becomes:
 
 ```md
-apart from `tunnel`, which is the Remote access button in Settings → Servers,
-and `assistant`, which is Connect an assistant there. The code `assistant add`
-prints is a sign-in for the user's own assistant: hand it to the user, never
-to a service yourself.
+- Your prompts, code, transcripts and files stay on your own machines. The one exception is an [assistant you connect](#assistants), such as Claude or ChatGPT: what it sends and gets back passes through our service, which stores none of it.
 ```
 
-**Changelog.** Nothing to restore: no entry was written. Add one under the
-release that ships it.
+A section after "Your Dray account":
+
+```md
+## Assistants
+
+You can connect an AI assistant, such as Claude, ChatGPT or Grok, to your servers. This is off until you connect one.
+
+What a connected assistant sends and gets back passes through Dray's service at mcp.drayhq.com. **That service can read it**: your requests, agents' replies, file names, the commands an agent asks to run, terminal output and screenshots. It has to read a request to know which of your servers it is for.
+
+**It stores none of it.** Not what was asked or answered, and not which server or tool was used. It counts its own errors by kind, with nothing about you in the count.
+
+Your account keeps the connection itself, until you sign the assistant out: its name, what it may do, which servers you chose, when you connected it, and when it was last used, to the hour. Sign it out on your account page.
+
+The assistant's maker also sees everything you say to it and everything it reads, under its own privacy policy.
+
+The Dray apps, your phone and share links don't go through this service. They use [Dray's relay](#other-connections-dray-makes), which can't read what passes.
+```
+
+A row in the table under "Your Dray account":
+
+```md
+| The assistants you connected: each one's name, access, servers, and when it was connected and last used (to the hour) | So you can see them, change them and sign them out. See [Assistants](#assistants). |
+```
+
+A bullet under "Other connections Dray makes":
+
+```md
+- **Dray's service for assistants** (`mcp.drayhq.com`), from every server linked to your account, whether or not you use an assistant. Without one connected, nothing but a heartbeat passes. See [Assistants](#assistants).
+```
+
+**Docs pages.** Move `apps/docs/held/reference/assistants.mdx`, the *MCP
+Servers* page, and `missing-server.mdx` to `apps/docs/content/reference/`. They take sidebar
+orders 2 and 3; give `remote-access.mdx` and the pages after it the next ones
+up. The allow page and the no servers page link to
+`/docs/reference/missing-server`, and so does the service.
+
+**The app links to both pages**: Copy prompt to
+`/docs/reference/assistants#ask-an-agent-to-connect-itself`, and "Don't see a
+server?" to `/docs/reference/missing-server`.
+
+**Changelog.** No entry was written. Add one under the release that ships it.

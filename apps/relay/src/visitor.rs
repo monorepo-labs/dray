@@ -5,14 +5,14 @@
 //! certificate: the bridge's WebSocket and the health check.
 
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use dray_certs::read_head;
 use dray_relay::{Control, Opened};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -22,14 +22,9 @@ use crate::guard::{self, Activity, Cut, Watched};
 use crate::{bridge, limits, log, sni, Relay};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// The most an HTTP request head to the relay's own name may hold.
-const HEAD_LIMIT: usize = 16 * 1024;
 /// The largest bridge message: a data frame is at most 32 KiB and its id, and
 /// the biggest control, a CSR, is a few KiB.
 const MAX_MESSAGE: usize = 64 * 1024;
-
-/// The relay's own TLS, swapped in when its certificate is issued or renewed.
-pub type Own = Arc<RwLock<Option<TlsAcceptor>>>;
 
 /// Port 443 for the life of the process, one task per connection under the caps.
 pub async fn listen(relay: Arc<Relay>, listener: TcpListener) {
@@ -183,25 +178,6 @@ async fn own(relay: Arc<Relay>, io: Prefixed<TcpStream>, peer: String, ip: Strin
         Ok(ws) => bridge::serve(relay, ws, key, peer, ip).await,
         Err(e) => log!("bridge.handshake_failed", peer = peer, reason = e),
     }
-}
-
-/// An HTTP request head, through its blank line, or `None` past
-/// [`HEAD_LIMIT`] or a close. Read whole so the path can be routed on, then
-/// replayed to the WebSocket handshake.
-pub async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> Option<Vec<u8>> {
-    let mut head = Vec::with_capacity(1024);
-    let mut buf = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        if head.len() > HEAD_LIMIT {
-            return None;
-        }
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        head.extend_from_slice(&buf[..n]);
-    }
-    Some(head)
 }
 
 /// A stream with bytes already read put back in front of it.

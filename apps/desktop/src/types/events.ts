@@ -2,12 +2,6 @@
 import type { JsonValue } from "./serde_json/JsonValue";
 
 /**
- * What an assistant may do. Chosen when the code is made, carried by the
- * grant for its life.
- */
-export type Access = "full" | "read";
-
-/**
  * One credential a harness holds, which for two of them is one of several.
  */
 export type Account = { 
@@ -693,20 +687,6 @@ autoUpdateAgents: boolean, };
  * sends — see [`PermissionMode`] for the wider set the CLI reports.
  */
 export type ApprovalPolicy = "plan" | "manual" | "auto" | "dontAsk" | "bypassPermissions";
-
-/**
- * One connected assistant, as Settings → Servers and `dray server assistant
- * ls` list it.
- */
-export type AssistantSummary = { id: string, 
-/**
- * What the client called itself when it registered: "Claude", "Grok".
- */
-name: string, access: Access, created: string, 
-/**
- * Moves on each token refresh, so it is right to the hour.
- */
-lastUsed: string, };
 
 /**
  * One thing the user attached, as the composer needs to draw it.
@@ -2148,19 +2128,6 @@ eventId: string | null,
  * card answers it, so the row stays hidden until the card is gone.
  */
 requestId: string | null, source: QuestionSource, askedAt: string, };
-
-/**
- * A code waiting to be typed into an assistant's sign-in page.
- */
-export type Pairing = { 
-/**
- * The MCP URL to paste into the assistant.
- */
-url: string, 
-/**
- * `ABCD-EFGH`.
- */
-code: string, expiresInSecs: number, access: Access, };
 
 /**
  * A code waiting for approval.

@@ -2,9 +2,12 @@
 
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
+import { notFound } from "next/navigation";
 
+import { pickServers, type Servers, signOutAssistant } from "@/lib/assistants";
 import { auth, isTaken } from "@/lib/auth";
 import { pool } from "@/lib/db";
+import { MCP_ORIGIN } from "@/lib/mcp-oauth";
 import { usernameProblem } from "@/lib/slug";
 
 /// Saves the reader's name and username. Email stays as Google gave it.
@@ -48,6 +51,26 @@ export async function signOutEverywhere(): Promise<string | null> {
   if (!session) return "Sign in again.";
   await pool.query(`delete from app_session where "userId" = $1`, [session.user.id]);
   await auth.api.revokeOtherSessions({ headers: h });
+  revalidatePath("/app/account");
+  return null;
+}
+
+/// Sets which servers one of the account's assistants reaches.
+export async function setAssistantServers(id: string, servers: Servers): Promise<string | null> {
+  if (!MCP_ORIGIN) notFound();
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session) return "Sign in again.";
+  if (!(await pickServers(session.user.id, id, servers))) return "That assistant is signed out.";
+  revalidatePath("/app/account");
+  return null;
+}
+
+/// Signs one assistant out, on its next call.
+export async function signOutAssistantHere(id: string): Promise<string | null> {
+  if (!MCP_ORIGIN) notFound();
+  const session = await auth.api.getSession({ headers: await headers() });
+  if (!session) return "Sign in again.";
+  await signOutAssistant(session.user.id, id);
   revalidatePath("/app/account");
   return null;
 }

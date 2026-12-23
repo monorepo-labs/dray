@@ -1,0 +1,208 @@
+//! Over real sockets, with a made-up drayhq.com and a server dialling in.
+
+use dray_mcp::{
+    jwt::Signer,
+    wire::{Ask, Reply, Tell},
+};
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+use super::*;
+
+const ORIGIN: &str = "https://mcp.example";
+
+/// What the made-up site says, changed as a test goes.
+struct Site_ {
+    signer: Signer,
+    /// The status and body for any token.
+    session: Mutex<(u16, Value)>,
+    asked: std::sync::atomic::AtomicU32,
+}
+
+async fn site() -> (String, Arc<Site_>) {
+    let state = Arc::new(Site_ {
+        signer: Signer::new(),
+        session: Mutex::new((200, json!({ "access": "full", "servers": [{ "id": "s1", "name": "Mac", "org": "Home", "seenAt": null, "permit": "p" }], "permitFor": 60 }))),
+        asked: Default::default(),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let shared = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let shared = shared.clone();
+            let handler = hyper::service::service_fn(move |req: Request<Incoming>| {
+                let shared = shared.clone();
+                async move {
+                    Ok::<_, Infallible>(match req.uri().path() {
+                        "/api/auth/jwks" => json_reply(StatusCode::OK, &shared.signer.jwks()),
+                        "/api/mcp/session" => {
+                            assert_eq!(req.headers()["authorization"], "Bearer secret");
+                            shared.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let (status, body) = shared.session.lock().unwrap().clone();
+                            json_reply(StatusCode::from_u16(status).unwrap(), &body)
+                        }
+                        _ => reply(StatusCode::NOT_FOUND, "", ""),
+                    })
+                }
+            });
+            tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), handler));
+        }
+    });
+    (base, state)
+}
+
+async fn service(site: &str) -> (String, Arc<Service>) {
+    serve(Service::new(ORIGIN.into(), Site::new(site.into(), "secret".into()))).await
+}
+
+async fn serve(service: Service) -> (String, Arc<Service>) {
+    let service = Arc::new(service);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap().to_string();
+    tokio::spawn(listen(listener, service.clone(), None));
+    (at, service)
+}
+
+fn ticket(state: &Site_, over: Value) -> String {
+    let mut claims = json!({ "use": "mcp-link", "sub": "s1", "aud": ORIGIN, "exp": chrono::Utc::now().timestamp() + 600 });
+    claims.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+    state.signer.sign(&claims)
+}
+
+async fn dial_in(at: &str, ticket: &str) -> Result<WebSocketStream<TcpStream>, u16> {
+    let mut request = format!("ws://{at}{}", wire::PATH).into_client_request().unwrap();
+    request.headers_mut().insert("authorization", format!("Bearer {ticket}").parse().unwrap());
+    let stream = TcpStream::connect(at).await.unwrap();
+    match tokio_tungstenite::client_async(request, stream).await {
+        Ok((ws, _)) => Ok(ws),
+        Err(tokio_tungstenite::tungstenite::Error::Http(no)) => Err(no.status().as_u16()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+async fn post(at: &str, token: Option<&str>, origin: Option<&str>, body: Value) -> reqwest::Response {
+    let mut req = reqwest::Client::new().post(format!("http://{at}/mcp")).json(&body);
+    if let Some(token) = token {
+        req = req.bearer_auth(token);
+    }
+    if let Some(origin) = origin {
+        req = req.header("origin", origin);
+    }
+    req.send().await.unwrap()
+}
+
+fn tool(name: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": {} } })
+}
+
+#[tokio::test]
+async fn a_call_crosses_from_the_assistant_to_the_server_and_back() {
+    let (base, state) = site().await;
+    let (at, service) = service(&base).await;
+    let mut line = dial_in(&at, &ticket(&state, json!({}))).await.unwrap();
+    let server = tokio::spawn(async move {
+        while let Some(Ok(message)) = line.next().await {
+            let Message::Text(text) = message else { continue };
+            let Ask::Call { id, permit, tool, .. } = serde_json::from_str(&text).unwrap() else { panic!("no find with one server") };
+            assert_eq!((permit.as_str(), tool.as_str()), ("p", "list_projects"));
+            // Far past what is read at a time.
+            let tell = Tell::Answer { id, reply: Reply::Ok(json!({ "projects": [], "text": "x".repeat(2 << 20) })) };
+            line.send(Message::Text(serde_json::to_string(&tell).unwrap().into())).await.unwrap();
+        }
+    });
+    let answer: Value = post(&at, Some("dma_a"), None, tool("list_projects")).await.json().await.unwrap();
+    let content = &answer["result"]["structuredContent"];
+    assert_eq!((&content["projects"], &content["machine"]), (&json!([]), &json!("Mac")));
+    assert_eq!(content["text"].as_str().map(str::len), Some(2 << 20));
+    assert!(service.lines.online("s1"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn only_a_good_ticket_opens_a_line() {
+    let (base, state) = site().await;
+    let (at, service) = service(&base).await;
+    for bad in [json!({ "use": "mcp-permit" }), json!({ "aud": "https://other.example" }), json!({ "exp": 1000 })] {
+        assert_eq!(dial_in(&at, &ticket(&state, bad)).await.err(), Some(401));
+    }
+    let forged = Signer::new().sign(&json!({ "use": "mcp-link", "sub": "s1", "aud": ORIGIN, "exp": i64::MAX }));
+    assert_eq!(dial_in(&at, &forged).await.err(), Some(401));
+    assert!(!service.lines.online("s1"));
+
+    // One that renews as another server is hung up on.
+    let mut line = dial_in(&at, &ticket(&state, json!({}))).await.unwrap();
+    assert!(service.lines.wait_for("s1", Duration::from_secs(2)).await);
+    let other = Tell::Ticket { ticket: ticket(&state, json!({ "sub": "s2" })) };
+    line.send(Message::Text(serde_json::to_string(&other).unwrap().into())).await.unwrap();
+    while let Some(Ok(message)) = line.next().await {
+        if message.is_close() {
+            break;
+        }
+    }
+    assert!(!service.lines.online("s1") && !service.lines.online("s2"));
+}
+
+#[tokio::test]
+async fn a_caller_with_no_good_token_is_sent_to_sign_in() {
+    let (base, state) = site().await;
+    let (at, _) = service(&base).await;
+    let none = post(&at, None, None, tool("list_projects")).await;
+    assert_eq!(none.status(), 401);
+    let how = none.headers()["www-authenticate"].to_str().unwrap().to_string();
+    assert!(how.contains("resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource/mcp\""), "{how}");
+    let meta: Value = reqwest::get(format!("http://{at}/.well-known/oauth-protected-resource/mcp")).await.unwrap().json().await.unwrap();
+    assert_eq!(meta["resource"], "https://mcp.example/mcp");
+    assert_eq!(meta["authorization_servers"], json!([format!("{base}/api/auth")]));
+
+    assert_eq!(post(&at, Some("dma_a"), Some("https://evil.example"), tool("x")).await.status(), 403);
+    // Never a question to the site: it isn't one of ours.
+    assert_eq!(post(&at, Some("sk-other"), None, tool("x")).await.status(), 401);
+    assert_eq!(state.asked.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    *state.session.lock().unwrap() = (401, json!({}));
+    for n in 0..BAD_TOKENS + 5 {
+        let status = post(&at, Some(&format!("dma_{n}")), None, tool("x")).await.status();
+        assert!(status == 401 || status == 429);
+    }
+    assert_eq!(post(&at, Some("dma_last"), None, tool("x")).await.status(), 429);
+    assert!(state.asked.load(std::sync::atomic::Ordering::Relaxed) <= BAD_TOKENS);
+}
+
+#[tokio::test]
+async fn the_site_being_down_is_not_a_sign_out() {
+    let (base, state) = site().await;
+    let (at, _) = service(&base).await;
+    *state.session.lock().unwrap() = (503, json!({}));
+    assert_eq!(post(&at, Some("dma_a"), None, tool("list_projects")).await.status(), 503);
+    // A secret of ours that is wrong is ours to mend, not a sign-in's end.
+    *state.session.lock().unwrap() = (403, json!({}));
+    assert_eq!(post(&at, Some("dma_b"), None, tool("list_projects")).await.status(), 503);
+}
+
+#[tokio::test]
+async fn the_address_says_how_to_connect() {
+    let (base, _) = site().await;
+    let (at, _) = service(&base).await;
+    let get = |accept: &'static str| {
+        let at = at.clone();
+        async move { reqwest::Client::new().get(format!("http://{at}/mcp")).header("accept", accept).send().await.unwrap() }
+    };
+    assert!(get("*/*").await.text().await.unwrap().contains(&format!("{base}/api/mcp/device")));
+    assert!(!get("text/html").await.text().await.unwrap().contains("/api/mcp/device"));
+    assert_eq!(get("text/event-stream").await.status(), 405);
+}
+
+#[tokio::test]
+async fn a_full_service_turns_new_servers_away_and_keeps_its_own() {
+    let (base, state) = site().await;
+    let mut small = Service::new(ORIGIN.into(), Site::new(base, "secret".into()));
+    small.most = 1;
+    let (at, service) = serve(small).await;
+    let _line = dial_in(&at, &ticket(&state, json!({}))).await.unwrap();
+    assert!(service.lines.wait_for("s1", Duration::from_secs(5)).await);
+    assert_eq!(dial_in(&at, &ticket(&state, json!({ "sub": "s2" }))).await.err(), Some(503));
+    assert!(dial_in(&at, &ticket(&state, json!({}))).await.is_ok());
+}
