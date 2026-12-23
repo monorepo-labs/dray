@@ -45,6 +45,7 @@ import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
+import { keepRows, patchRow, withEntry } from "@/lib/keep";
 import { lineUp } from "@/lib/sendLine";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
@@ -1187,7 +1188,7 @@ const handleSendMsg = async (
   setError(null);
   // Optimistic: the backend publishes the same transition once the prompt
   // reaches the child, but the composer must read busy the moment Enter lands.
-  setStatusBySession((prev) => ({ ...prev, [sessionId]: "in_progress" }));
+  setStatusBySession((prev) => withEntry(prev, sessionId, "in_progress"));
   // Optimistic for the same reason, and it covers a window the CLI cannot: a
   // new session has to spawn a process before it can announce anything, so the
   // first `model_request_started` is a cold start away.
@@ -1372,9 +1373,7 @@ const handleSendMsg = async (
     // is now about. The backend answers with the list *as written*, because
     // re-tagging replaces an entry rather than appending one.
     const applySentIssues = () => {
-      setSessionIndexItems((prev) =>
-        prev.map((i) => (i.sessionId === sessionId ? { ...i, issues: outcome.issues } : i)),
-      );
+      setSessionIndexItems((prev) => patchRow(prev, sessionId, (i) => ({ ...i, issues: outcome.issues })));
       setSessions((prev) =>
         prev.map((s) => (s.sessionId === sessionId ? { ...s, issues: outcome.issues } : s)),
       );
@@ -1462,7 +1461,7 @@ const handleSendMsg = async (
     // is not in the rendered one yet, and an earlier failed send's optimistic
     // write still is.
     if (serverStatusOf(sessionId) !== "in_progress") {
-      setStatusBySession((prev) => ({ ...prev, [sessionId]: "idle" }));
+      setStatusBySession((prev) => withEntry(prev, sessionId, "idle"));
       setWorkingBySession((prev) => ({ ...prev, [sessionId]: null }));
     }
     // The shell described a session the backend never made, so it goes with the
@@ -1899,9 +1898,7 @@ const detachSession = async (sessionId: string) => {
       sessionId,
     });
     if (!updated) return;
-    setSessionIndexItems((prev) =>
-      prev.map((i) => (i.sessionId === sessionId ? updated : i)),
-    );
+    setSessionIndexItems((prev) => patchRow(prev, sessionId, () => updated));
   } catch (e) {
     fail(e);
   }
@@ -1922,7 +1919,7 @@ const attachSession = async (sessionId: string, bot: Bot) => {
       serverOfPath(bot.path),
     );
     if (!updated) return;
-    setSessionIndexItems((prev) => prev.map((i) => (i.sessionId === sessionId ? updated : i)));
+    setSessionIndexItems((prev) => patchRow(prev, sessionId, () => updated));
   } catch (e) {
     fail(e);
   }
@@ -1959,13 +1956,12 @@ const applyIndexItem = (updated: SessionIndexItem) => {
       return [...prev, updated];
     }
 
-    return prev.flatMap((i) => {
-      if (i.sessionId !== sessionId) return [i];
-      // Archiving from the active list — or unarchiving from the archived one —
-      // moves the row to the other view, so it leaves this one rather than
-      // sitting there contradicting the filter that produced the list.
-      return belongsHere ? [updated] : [];
-    });
+    // Archiving from the active list — or unarchiving from the archived one —
+    // moves the row to the other view, so it leaves this one rather than
+    // sitting there contradicting the filter that produced the list.
+    return belongsHere
+      ? patchRow(prev, sessionId, () => updated)
+      : prev.filter((i) => i.sessionId !== sessionId);
   });
   // The open transcript keeps its own copy of the index fields, and it's what
   // the composer reads `archived` from — left alone, settling the session on
@@ -2162,9 +2158,7 @@ const setSessionFlags = async (
 // and its tab are drawn from. Leaving either behind shows an issue that is no
 // longer linked, or hides one that is.
 const applyIssues = (sessionId: string, issues: IssueRef[]) => {
-  setSessionIndexItems((prev) =>
-    prev.map((i) => (i.sessionId === sessionId ? { ...i, issues } : i)),
-  );
+  setSessionIndexItems((prev) => patchRow(prev, sessionId, (i) => ({ ...i, issues })));
   setSessions((prev) =>
     prev.map((s) => (s.sessionId === sessionId ? { ...s, issues } : s)),
   );
@@ -2191,9 +2185,7 @@ const applyWorktreeRemoval = (sessionId: string, updated: SessionIndexItem) => {
   // the cleanup failed.
   dismissNotice(sessionId, "worktree-failed");
 
-  setSessionIndexItems((prev) =>
-    prev.map((i) => (i.sessionId === sessionId ? updated : i)),
-  );
+  setSessionIndexItems((prev) => patchRow(prev, sessionId, () => updated));
   // The open transcript holds its own copy of these fields, and `cwd` is the
   // one that matters: the changes panel and the PR tab both read it, and left
   // pointing into the deleted tree they would read a directory that is gone.
@@ -2216,7 +2208,7 @@ const applyWorktreeRemoval = (sessionId: string, updated: SessionIndexItem) => {
   );
   // A killed child leaves no `session_status`, so the sidebar would sit on
   // whatever it last saw — `in_progress` for a session that was mid-turn.
-  setStatusBySession((prev) => ({ ...prev, [sessionId]: "idle" }));
+  setStatusBySession((prev) => withEntry(prev, sessionId, "idle"));
   evictSessions({ sessionId, status: "idle" });
 };
 
@@ -2638,7 +2630,7 @@ const readServer = (server: ServerId) => {
         const was = known.get(item.sessionId);
         if (was && (was.model !== item.model || was.effort !== item.effort)) followModelPickRef.current(item);
       }
-      setSessionIndexItems((prev) => mergeFrom(prev, server, items, (i) => i.cwd));
+      setSessionIndexItems((prev) => mergeFrom(prev, server, keepRows(prev, items), (i) => i.cwd));
       if (server === LOCAL) setIndexSide(archived);
     })
     .catch((e) => {
@@ -2794,10 +2786,10 @@ useEffect(() => {
         // reconnect's catch-up carries it too.
         if (agentEvent.payload.type === "agent_switched") {
           const { to } = agentEvent.payload;
-          const moved = <T extends { sessionId: string; harness: Harness }>(s: T): T =>
-            s.sessionId === agentEvent.sessionId && s.harness !== to ? { ...s, harness: to } : s;
-          setSessions((prev) => prev.map(moved));
-          setSessionIndexItems((prev) => prev.map(moved));
+          const { sessionId } = agentEvent;
+          const moved = <T extends { harness: Harness }>(s: T): T => (s.harness !== to ? { ...s, harness: to } : s);
+          setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? moved(s) : s)));
+          setSessionIndexItems((prev) => patchRow(prev, sessionId, moved));
         }
 
         if (agentEvent.payload.type != "delta") {
@@ -2904,11 +2896,13 @@ useEffect(() => {
             if (agentEvent.payload.type === "user_message") {
               const modified = new Date().toISOString();
               setSessionIndexItems((prev) =>
-                prev.map((i) =>
-                  i.sessionId === agentEvent.sessionId
-                    ? { ...i, aside: false, continueAt: undefined, continueOff: false, modified }
-                    : i,
-                ),
+                patchRow(prev, agentEvent.sessionId, (i) => ({
+                  ...i,
+                  aside: false,
+                  continueAt: undefined,
+                  continueOff: false,
+                  modified,
+                })),
               );
             }
 
@@ -3908,7 +3902,7 @@ useEffect(() => {
 /// turn that started since keeps its `in_progress` rather than reading idle.
 const markSessionRead = (sessionId: string, ending = false) => {
   setStatusBySession((prev) =>
-    !ending && prev[sessionId] === "in_progress" ? prev : { ...prev, [sessionId]: "idle" },
+    !ending && prev[sessionId] === "in_progress" ? prev : withEntry(prev, sessionId, "idle"),
   );
   forgetUnreadWorking(sessionId);
   // The notice and the unread dot report the same thing, so the read that
@@ -3936,7 +3930,7 @@ const forgetUnreadWorking = (sessionId: string) =>
 const keptUnreadRef = useRef<string | null>(null);
 const markSessionUnread = (sessionId: string) => {
   keptUnreadRef.current = sessionId;
-  setStatusBySession((prev) => ({ ...prev, [sessionId]: "completed" }));
+  setStatusBySession((prev) => withEntry(prev, sessionId, "completed"));
   void invoke("mark_session_read", { sessionId, read: false }).catch(() => {});
 };
 
@@ -4133,9 +4127,7 @@ useEffect(() => {
     // than sitting wherever its last send left it until the next refetch.
     // Applied before the read branch below, which returns.
     if (modified) {
-      setSessionIndexItems((prev) =>
-        prev.map((i) => (i.sessionId === sessionId ? { ...i, modified } : i)),
-      );
+      setSessionIndexItems((prev) => patchRow(prev, sessionId, (i) => ({ ...i, modified })));
     }
 
     // Whatever ended the turn — a result, an interrupt, a dead child — the
@@ -4164,9 +4156,9 @@ useEffect(() => {
     }
 
     if (status === "in_progress" && statusOf(sessionId) === "completed") {
-      setUnreadWorking((prev) => new Set(prev).add(sessionId));
+      setUnreadWorking((prev) => (prev.has(sessionId) ? prev : new Set(prev).add(sessionId)));
     }
-    setStatusBySession((prev) => ({ ...prev, [sessionId]: status }));
+    setStatusBySession((prev) => withEntry(prev, sessionId, status));
   });
 
   return () => {
@@ -4206,7 +4198,7 @@ useEffect(() => {
 
     setSessionIndexItems((prev) =>
       prev.some((i) => i.sessionId === item.sessionId)
-        ? prev.map((i) => (i.sessionId === item.sessionId ? item : i))
+        ? patchRow(prev, item.sessionId, () => item)
         : [...prev, item],
     );
   });
@@ -4245,7 +4237,7 @@ const followReadMarkRef = useRef((_: SessionIndexItem) => {});
 followReadMarkRef.current = ({ sessionId, status }: SessionIndexItem) => {
   const now = statusOf(sessionId);
   if ((now === "idle" && status === "completed") || (now === "completed" && status === "idle")) {
-    setStatusBySession((prev) => ({ ...prev, [sessionId]: status }));
+    setStatusBySession((prev) => withEntry(prev, sessionId, status));
   }
 };
 
@@ -4350,7 +4342,7 @@ useEffect(() => {
       s.sessionId === sessionId && (titleLocked || !s.titleLocked);
 
     setSessionIndexItems((prev) =>
-      prev.map((i) => (takes(i) ? { ...i, title, titleLocked } : i)),
+      patchRow(prev, sessionId, (i) => (takes(i) ? { ...i, title, titleLocked } : i)),
     );
     setSessions((prev) =>
       prev.map((s) => (takes(s) ? { ...s, title, titleLocked } : s)),
