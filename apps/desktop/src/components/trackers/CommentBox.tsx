@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { asUnavailable, commentIssue, issueErrorText } from "@/hooks/useIssues";
 import { channel } from "@/lib/channel";
+import { issueKey, type IssueName } from "@/lib/issue";
 import { unanswered } from "@/lib/newIssue";
 import type { IssueTracker } from "@/types/events";
 
@@ -16,11 +17,12 @@ const drafts = new Map<string, Draft>();
 const drafted = channel<void>();
 
 /// The comment field, one line until it is used, under the last comment.
-export default function CommentBox({ issue, tracker }: { issue: { identifier: string; id: string }; tracker: IssueTracker }) {
-  const { body, posting, failed } = useSyncExternalStore(drafted.subscribe, () => drafts.get(issue.id) ?? EMPTY);
+export default function CommentBox({ issue, tracker }: { issue: IssueName; tracker: IssueTracker }) {
+  const key = issueKey(issue);
+  const { body, posting, failed } = useSyncExternalStore(drafted.subscribe, () => drafts.get(key) ?? EMPTY);
 
   const write = (patch: Partial<Draft>) => {
-    drafts.set(issue.id, { ...(drafts.get(issue.id) ?? EMPTY), ...patch });
+    drafts.set(key, { ...(drafts.get(key) ?? EMPTY), ...patch });
     drafted.emit();
   };
   const post = async () => {

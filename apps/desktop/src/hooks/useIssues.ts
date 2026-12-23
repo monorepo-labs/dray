@@ -7,9 +7,10 @@ import { channel } from "@/lib/channel";
 import {
   isSettled,
   issueGeneration,
+  issueKey,
   newIssueGeneration,
   subscribeIssueGeneration,
-  trackerOf,
+  type IssueName,
 } from "@/lib/issue";
 import { ISSUE_PAGE, readIssues, readMore } from "@/lib/issuePages";
 import { invokeIssues } from "@/lib/issueServer";
@@ -207,7 +208,7 @@ export type IssuePatch = { state?: IssueState; priority?: IssuePriority };
 /// caches hold only what the tracker said, so a read landing mid-write (another
 /// issue's write settling, a refresh) can't take a pick off the screen, and a
 /// write that fails has the tracker's own answer to go back to.
-type Pick = { id: string; patch: IssuePatch; landed: boolean };
+type Pick = { key: string; patch: IssuePatch; landed: boolean };
 
 let picks: Pick[] = [];
 const picksChanged = channel<void>();
@@ -221,7 +222,7 @@ const usePicks = () => useSyncExternalStore(picksChanged.subscribe, () => picks)
 
 /// Writes in flight per issue, chained so one lands before the next is sent.
 ///
-/// **Keyed by the tracker's stable id, never the identifier.** One issue can be
+/// **Keyed by [`issueKey`], never the identifier.** One issue can be
 /// two spellings at once — a session linked to `DRA-53` reading a body that now
 /// calls itself `ENG-12` — and two surfaces writing under two aliases would take
 /// two independent places in the queue and race each other again.
@@ -233,20 +234,20 @@ const outstanding = new Map<string, number>();
 
 /// Whether this completion is the last one for its issue, and so the one that
 /// reconciles. Read *before* [`released`] takes this write off the count.
-function settles(id: string): boolean {
-  return (outstanding.get(id) ?? 1) === 1;
+function settles(key: string): boolean {
+  return (outstanding.get(key) ?? 1) === 1;
 }
 
-function released(id: string) {
-  const left = (outstanding.get(id) ?? 1) - 1;
+function released(key: string) {
+  const left = (outstanding.get(key) ?? 1) - 1;
   if (left > 0) {
-    outstanding.set(id, left);
+    outstanding.set(key, left);
     return;
   }
   // Nothing else is waiting, so no later write is chained off this queue entry
   // and dropping it cannot orphan one.
-  outstanding.delete(id);
-  queues.delete(id);
+  outstanding.delete(key);
+  queues.delete(key);
 }
 
 /// One issue with the patch applied. Serves `Issue` and `IssueDetail` alike,
@@ -264,8 +265,10 @@ function patched<T extends { state: IssueState; priority: IssuePriority }>(
 
 /// `issue` with every pick made on it. **Matched on the stable id**: after a
 /// team move one issue can be held under two identifiers.
-function withPicks<T extends { id: string; state: IssueState; priority: IssuePriority }>(issue: T, over: Pick[]): T {
-  return over.reduce((at, pick) => (pick.id === issue.id ? patched(at, pick.patch) : at), issue);
+function withPicks<T extends Issue>(issue: T, over: Pick[]): T {
+  if (over.length === 0) return issue;
+  const key = issueKey(issue);
+  return over.reduce((at, pick) => (pick.key === key ? patched(at, pick.patch) : at), issue);
 }
 
 /// A list with the picks laid over it. A row whose new status belongs to the
@@ -289,11 +292,11 @@ function staleIssues() {
 
 /// Takes an issue's picks off the screen once its last write has answered. What
 /// landed goes into the caches, so the old status doesn't show until the re-read.
-function settlePicks(id: string) {
-  const landed = picks.filter((pick) => pick.id === id && pick.landed);
+function settlePicks(key: string) {
+  const landed = picks.filter((pick) => pick.key === key && pick.landed);
   for (const [slot, detail] of detailCache) detailCache.set(slot, withPicks(detail, landed));
-  for (const [key, issues] of cache) cache.set(key, listWithPicks(issues, landed, settledOfKey(key)));
-  setPicks(picks.filter((pick) => pick.id !== id));
+  for (const [list, issues] of cache) cache.set(list, listWithPicks(issues, landed, settledOfKey(list)));
+  setPicks(picks.filter((pick) => pick.key !== key));
   staleIssues();
 }
 
@@ -307,11 +310,11 @@ export async function createIssue(tracker: IssueTracker, issue: NewIssue): Promi
 
 /// Comments on an issue, then reads it again before answering, so the comment
 /// is on screen when its box clears. A failed re-read is not a failed comment.
-export async function commentIssue(issue: { identifier: string; id: string }, body: string): Promise<void> {
+export async function commentIssue(issue: IssueName, body: string): Promise<void> {
   await invokeIssues("comment_issue", { identifier: issue.identifier, id: issue.id, body });
   const stale = () => {
     for (const [slot, detail] of detailCache) {
-      if (detail.id === issue.id) detailFetchedAt.delete(slot);
+      if (issueKey(detail) === issueKey(issue)) detailFetchedAt.delete(slot);
     }
     detailFetchedAt.delete(issue.identifier);
   };
@@ -361,26 +364,27 @@ export function heldIssueUrl(tracker: IssueTracker): string | null {
 /// the response would patch an entry nobody reads and file the answer where
 /// nobody asks. The wire gets `issue.id`, the stable half, which is what Rust
 /// looks up first anyway.
-export async function updateIssue(issue: { identifier: string; id: string }, patch: IssuePatch) {
-  outstanding.set(issue.id, (outstanding.get(issue.id) ?? 0) + 1);
+export async function updateIssue(issue: IssueName, patch: IssuePatch) {
+  const key = issueKey(issue);
+  outstanding.set(key, (outstanding.get(key) ?? 0) + 1);
 
-  const pick: Pick = { id: issue.id, patch, landed: false };
+  const pick: Pick = { key, patch, landed: false };
   setPicks([...picks, pick]);
-  const prior = queues.get(issue.id) ?? Promise.resolve();
+  const prior = queues.get(key) ?? Promise.resolve();
   const run = prior.then(() => send(issue, pick));
 
   // Swallowed on the *stored* handle only: a rejection left on the chain would
   // take down every write queued behind it, while `run` itself still carries the
   // failure to the caller.
-  queues.set(issue.id, run.catch(() => {}));
+  queues.set(key, run.catch(() => {}));
 
   await run;
 }
 
 /// The request half, run in turn. Split out so the queueing above reads as
 /// queueing and nothing else.
-async function send(issue: { identifier: string; id: string }, pick: Pick) {
-  const { patch } = pick;
+async function send(issue: IssueName, pick: Pick) {
+  const { key, patch } = pick;
   try {
     const next = await invoke<IssueDetail>("update_issue", {
       identifier: issue.identifier,
@@ -392,18 +396,18 @@ async function send(issue: { identifier: string; id: string }, pick: Pick) {
     });
 
     setPicks(picks.map((held) => (held === pick ? { ...held, landed: true } : held)));
-    if (!settles(issue.id)) return;
+    if (!settles(key)) return;
 
-    settlePicks(issue.id);
+    settlePicks(key);
     rememberDetail(issue.identifier, next, issueGeneration());
   } catch (e) {
     const replaced = picks
       .slice(picks.indexOf(pick) + 1)
-      .some((later) => later.id === pick.id && Object.keys(patch).every((field) => field in later.patch));
+      .some((later) => later.key === key && Object.keys(patch).every((field) => field in later.patch));
     setPicks(picks.filter((held) => held !== pick));
     // Read again even though it failed: `update_issue` writes and then reads
     // back, so a write that landed can still answer with an error.
-    if (settles(issue.id)) settlePicks(issue.id);
+    if (settles(key)) settlePicks(key);
     if (replaced) return;
 
     pushNotice({
@@ -414,12 +418,10 @@ async function send(issue: { identifier: string; id: string }, pick: Pick) {
       // The tracker's own words. A rejected key, an unreachable workspace and a
       // state belonging to another team each need a different thing done about
       // them, and only the sentence tells them apart.
-      // By shape, since a write names one issue and nothing here was told which
-      // tracker it belongs to.
-      detail: issueErrorText(asUnavailable(e), trackerOf(issue.identifier)),
+      detail: issueErrorText(asUnavailable(e), issue.tracker),
     });
   } finally {
-    released(issue.id);
+    released(key);
   }
 }
 

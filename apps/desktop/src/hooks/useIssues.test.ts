@@ -229,3 +229,19 @@ test("one issue's failure is not said under the next", async () => {
   await hook.rerender(2);
   expect(hook.now().unavailable).toBeNull();
 });
+
+test("a pick leaves another tracker's issue with the same id alone", async () => {
+  const jira = { ...issue(1), tracker: "jira", identifier: "jira:WEB-1" } as Issue;
+  const trello = { ...issue(1), tracker: "trello", identifier: "trello:1" } as Issue;
+  const hook = await issuesPage("trello");
+  await (await list()).ok(page([trello]));
+
+  await act(async () => void updateIssue(jira, { state: DOING }));
+  await act(async () => void updateIssue(trello, { priority: "high" }));
+  expect(states(hook.now().issues)).toEqual(["trello:1 Todo"]);
+
+  // Neither waits for the other.
+  await (await next("update_issue", (a) => a.identifier === "trello:1")).ok({ ...detail(1), ...trello, priority: "high" });
+  await (await next("update_issue")).ok({ ...detail(1, DOING), ...jira, state: DOING });
+  expect(states(hook.now().issues)).toEqual(["trello:1 Todo"]);
+});

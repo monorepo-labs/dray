@@ -16,8 +16,8 @@ vi.mock("@/hooks/useIssues", () => ({
 type Box = { value: string; disabled: boolean; onChange: (e: unknown) => void };
 type Post = { onClick: () => void };
 
-const open = (id: string) =>
-  renderHook(() => CommentBox({ issue: { identifier: id, id }, tracker: "jira" }), undefined);
+const open = (id: string, tracker = "jira") =>
+  renderHook(() => CommentBox({ issue: { tracker, identifier: `${tracker}:${id}`, id }, tracker }), undefined);
 const box = (tree: unknown) => find(tree, (p) => p["aria-label"] === "Comment") as Box;
 const button = (tree: unknown) => find(tree, (p) => p.size === "sm") as Post | null;
 
@@ -49,4 +49,12 @@ test("a comment that failed while the reader was away keeps its text and says wh
   expect(box(back.now())).toMatchObject({ value: "Hello", disabled: false });
   expect(find(back.now(), (p) => p.children === "No.")).not.toBeNull();
   await back.unmount();
+});
+
+test("another tracker's issue with the same id has its own box", async () => {
+  const answer = await postAndLeave("1");
+  const other = await open("1", "trello");
+  expect(box(other.now())).toMatchObject({ value: "", disabled: false });
+  await act(async () => answer.ok());
+  await other.unmount();
 });
