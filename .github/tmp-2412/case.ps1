@@ -42,6 +42,23 @@ switch ($Case) {
   'no-winget' {
     Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WindowsApps" -Filter winget.exe -Force -ErrorAction SilentlyContinue | Remove-Item -Force
   }
+  'gnu-tar' {
+    # Git with its Unix tools on PATH, which Git's installer offers.
+    New-Item -ItemType Directory -Force C:\gnu | Out-Null
+    Invoke-WebRequest -UseBasicParsing 'https://github.com/git-for-windows/git/releases/download/v2.52.0.windows.1/PortableGit-2.52.0-64-bit.7z.exe' -OutFile C:\gnu\g.exe
+    & C:\gnu\g.exe -y -oC:\gnu\git | Out-Null; Start-Sleep 20
+    $path = "C:\gnu\git\usr\bin;C:\gnu\git\cmd;$path"
+    [Environment]::SetEnvironmentVariable('Path', "C:\gnu\git\usr\bin;C:\gnu\git\cmd;$min", 'Machine')
+    $env:Path = $path; Write-Host "tar: $((Get-Command tar).Source)"
+    $Only = 'claude_code,codex,grok,opencode,antigravity,omp,pi'
+  }
+  'old-node' {
+    Invoke-WebRequest -UseBasicParsing 'https://nodejs.org/dist/v20.19.0/node-v20.19.0-x64.msi' -OutFile C:\t\n.msi
+    Start-Process msiexec.exe -ArgumentList '/i','C:\t\n.msi','/qn','/norestart' -Wait
+    $path = "$path;$env:ProgramFiles\nodejs"
+    & "$env:ProgramFiles\nodejs\node.exe" --version
+    $Only = 'pi'
+  }
   'policy' {
     New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell' | Out-Null
     Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell' EnableScripts 0 -Type DWord
@@ -60,7 +77,8 @@ if ($Only) { $steps = $Only -split ',' }
 $run = @'
 param([string]$Exe, [string]$Path, [string]$Steps)
 $env:Path = $Path
-if ($env:USERNAME -like 'Jo*') {
+if ((whoami) -like '*\jo smith') {
+  $env:USERNAME = 'Jo Smith'; $env:HOMEDRIVE = 'C:'
   $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile'); $env:HOMEPATH = '\Users\Jo Smith'
   $env:LOCALAPPDATA = "$env:USERPROFILE\AppData\Local"; $env:APPDATA = "$env:USERPROFILE\AppData\Roaming"
   $s = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:LOCALAPPDATA).ShortPath
