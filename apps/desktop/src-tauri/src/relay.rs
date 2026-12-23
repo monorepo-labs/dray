@@ -385,7 +385,7 @@ struct BridgeState {
 }
 
 /// Never, for `None`.
-async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+pub async fn sleep_until_some(at: Option<tokio::time::Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
@@ -401,7 +401,9 @@ impl BridgeState {
         use ring::signature::KeyPair;
         let started = Instant::now();
         let retry = |reason: String| End::Retry { reason, lasted: started.elapsed(), now: false };
-        let connect = tokio::time::timeout(dray_relay::ATTACH_TIMEOUT, tokio_tungstenite::connect_async_tls_with_config(url, None, false, crate::machines::tls())).await;
+        // `true` is TCP_NODELAY: without it a reply's words wait for the relay's
+        // ACK of the last ones, and reach the reader in clumps.
+        let connect = tokio::time::timeout(dray_relay::ATTACH_TIMEOUT, tokio_tungstenite::connect_async_tls_with_config(url, None, true, crate::machines::tls())).await;
         let mut ws = match connect {
             Ok(Ok((ws, _))) => ws,
             Ok(Err(e)) => return retry(format!("connect: {e}")),
