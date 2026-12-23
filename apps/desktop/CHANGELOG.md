@@ -34,12 +34,6 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
-## 0.52.0 · 2026-12-23
-
-### New
-
-- **Use Dray from Claude, ChatGPT, Grok or Codex.** Connect one in Settings › Servers, then start tasks and follow them from a chat.
-
 ## 0.51.3 · 2026-12-21
 
 ### Improved
