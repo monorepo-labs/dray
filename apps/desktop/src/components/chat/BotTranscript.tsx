@@ -496,7 +496,7 @@ function StartedLine({ party, onOpen }: { party: Party; onOpen: (alone: boolean)
   );
 }
 
-/// What a turn taught the bot, one file a line: the kind in grey, then the
+/// What a turn taught the bot, one lesson a line: the kind in grey, then the
 /// summary, plain in the chat. A click opens the diff beneath, and Undo lives
 /// only there, under it. The bot says so in its reply too; this is the part it
 /// cannot forget to say. Picked on [learned-chip.html](../../../demo/learned-chip.html).

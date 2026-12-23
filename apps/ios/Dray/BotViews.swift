@@ -453,7 +453,7 @@ func lessonKind(_ l: Lesson) -> String {
     }
 }
 
-/// What a turn taught the bot, one file a line: the kind in grey, then the summary. A tap opens
+/// What a turn taught the bot, one lesson a line: the kind in grey, then the summary. A tap opens
 /// the change beneath, and Undo lives only there, under it. The desktop's `LearnedLine`.
 private struct LearnedLine: View {
     @Environment(Store.self) private var store

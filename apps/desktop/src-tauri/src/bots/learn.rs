@@ -7,7 +7,7 @@
 //! facts in `memory/`, which it greps. A lesson filed in memory alone never
 //! fires, which is the failure this exists for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -255,6 +255,13 @@ pub fn is_lesson(path: &str) -> bool {
     is_instructions(path) || path.starts_with(&format!("{SKILLS}/")) || path.starts_with(&format!("{MEMORY}/"))
 }
 
+/// The skill folder `path` sits in, which is what a skill's row names. `None`
+/// for a file loose in the skills folder, a lesson of its own.
+fn skill_folder(path: &str) -> Option<&str> {
+    let (name, _) = path.strip_prefix(SKILLS)?.strip_prefix('/')?.split_once('/')?;
+    Some(&path[..SKILLS.len() + 1 + name.len()])
+}
+
 fn is_instructions(path: &str) -> bool {
     path == INSTRUCTIONS || path == LEGACY_INSTRUCTIONS
 }
@@ -300,14 +307,29 @@ pub async fn keep_rules(dir: &Path, tidying: bool) -> Result<bool> {
     Ok(kept)
 }
 
-/// The lessons `commit` changed, and which of them are now over their cap.
+/// The lessons `commit` changed, and which files of them are now over their
+/// cap. A skill is one lesson however many of its files changed (#2416).
 pub async fn read_commit(dir: &Path, commit: &str) -> Result<(Vec<LearnedFile>, Vec<String>)> {
     let status = git(dir, &["show", "--format=", "--no-renames", "--name-status", "-z", commit]).await?;
     let mut parts = status.split('\0').filter(|p| !p.is_empty());
-    let mut files = Vec::new();
+    let parent = format!("{commit}^");
+    let mut files: Vec<LearnedFile> = Vec::new();
+    let mut skills = HashSet::new();
     let mut oversize = Vec::new();
     while let (Some(code), Some(path)) = (parts.next(), parts.next()) {
         if !is_lesson(path) {
+            continue;
+        }
+        if let Some(cap) = cap(path).filter(|_| !code.starts_with('D')) {
+            let size = show(dir, commit, path).await.chars().count();
+            if size > cap {
+                oversize.push(format!("`{path}` is {size} characters, over its {cap} cap: trim it."));
+            }
+        }
+        if let Some(folder) = skill_folder(path) {
+            if skills.insert(folder) {
+                files.push(read_skill(dir, commit, &parent, folder).await);
+            }
             continue;
         }
         let change = match code.chars().next() {
@@ -321,15 +343,29 @@ pub async fn read_commit(dir: &Path, commit: &str) -> Result<(Vec<LearnedFile>, 
         };
         let before = match change {
             "added" => String::new(),
-            _ => show(dir, &format!("{commit}^"), path).await,
+            _ => show(dir, &parent, path).await,
         };
         let (kind, summary) = describe(dir, commit, path, change, &before, &now).await;
-        if let Some(cap) = cap(path).filter(|cap| now.chars().count() > *cap) {
-            oversize.push(format!("`{path}` is {} characters, over its {cap} cap: trim it.", now.chars().count()));
-        }
         files.push(LearnedFile { path: path.to_string(), kind: kind.into(), change: change.into(), summary });
     }
     Ok((files, oversize))
+}
+
+/// The row for the skill at `folder`. New or removed is the folder's own
+/// state, never its files': a script added to an old skill changes that skill.
+async fn read_skill(dir: &Path, commit: &str, parent: &str, folder: &str) -> LearnedFile {
+    let (change, rev) = match (holds(dir, parent, folder).await, holds(dir, commit, folder).await) {
+        (_, false) => ("removed", parent),
+        (false, true) => ("added", commit),
+        (true, true) => ("changed", commit),
+    };
+    let text = show(dir, rev, &format!("{folder}/SKILL.md")).await;
+    LearnedFile { path: folder.to_string(), kind: "skill".into(), change: change.into(), summary: skill_summary(folder, &text) }
+}
+
+fn skill_summary(path: &str, text: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    one_line(&description(text).unwrap_or_else(|| format!("The {name} skill")))
 }
 
 /// Whether the bot's instructions are over their cap after a turn, checked
@@ -391,13 +427,8 @@ async fn describe(dir: &Path, commit: &str, path: &str, change: &str, before: &s
         let summary = rule.map_or_else(|| "Removed a rule from its instructions".into(), |l| clean(l));
         return ("instructions", one_line(&summary));
     }
-    if let Some(rest) = path.strip_prefix(&format!("{SKILLS}/")) {
-        let (name, file) = rest.split_once('/').unwrap_or((rest, ""));
-        let summary = match file {
-            "SKILL.md" => description(text).unwrap_or_else(|| format!("The {name} skill")),
-            _ => format!("{file} in the {name} skill"),
-        };
-        return ("skill", one_line(&summary));
+    if path.starts_with(&format!("{SKILLS}/")) {
+        return ("skill", skill_summary(path, text));
     }
     let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     ("memory", one_line(&description(text).unwrap_or(stem)))
@@ -443,7 +474,13 @@ async fn show(dir: &Path, rev: &str, path: &str) -> String {
     git(dir, &["show", &format!("{rev}:{path}")]).await.unwrap_or_default()
 }
 
-/// One file of a "Learned" row, before and after, for View diff.
+/// Whether `rev` holds a file or folder at `path`.
+async fn holds(dir: &Path, rev: &str, path: &str) -> bool {
+    git(dir, &["cat-file", "-e", &format!("{rev}:{path}")]).await.is_ok()
+}
+
+/// What a "Learned" row changed, before and after, for View diff: one file, or
+/// every changed file of a skill joined, each under a line naming it.
 #[derive(Debug, Serialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
@@ -467,6 +504,15 @@ fn checked<'a>(commit: &'a str, path: &'a str) -> Result<(&'a str, &'a str)> {
 pub async fn diff(bot: &Bot, commit: &str, path: &str) -> Result<LearnedDiff> {
     let (commit, path) = checked(commit, path)?;
     let dir = Path::new(&bot.path);
+    let names = git(dir, &["show", "--format=", "--no-renames", "--name-only", "-z", commit, "--", path]).await?;
+    let names: Vec<&str> = names.split('\0').filter(|n| !n.is_empty()).collect();
+    if names.len() > 1 {
+        let patch = git(dir, &["show", "--format=", "--no-renames", WHOLE_FILE, commit, "--", path]).await?;
+        let (before, after) = joined(&patch, &names, path);
+        return Ok(LearnedDiff { path: path.to_string(), before, after });
+    }
+    // A skill with one file changed reads as that file, highlighted by its name.
+    let path = names.first().copied().unwrap_or(path);
     Ok(LearnedDiff {
         path: path.to_string(),
         before: show(dir, &format!("{commit}^"), path).await,
@@ -474,11 +520,65 @@ pub async fn diff(bot: &Bot, commit: &str, path: &str) -> Result<LearnedDiff> {
     })
 }
 
-/// Reverts what `commit` did to `path` and commits that alone. The commit says
+/// Context past any file's length, so a patch carries both sides whole and one
+/// `git` reads a skill however many files it holds.
+const WHOLE_FILE: &str = "-U1000000000";
+/// Past this much text the rest of a skill's files are only counted, so one
+/// holding a dependency folder still opens, on a phone too.
+const DIFF_CAP: usize = 500_000;
+
+/// Both sides of a whole-file patch over `names`, its files in order. Each file
+/// opens with `---` before and `+++` after, as git writes them: the two differ,
+/// so the name always draws, even where the lines around it are folded away.
+fn joined(patch: &str, names: &[&str], folder: &str) -> (String, String) {
+    let (mut before, mut after) = (String::new(), String::new());
+    // A hunk's lines all open with a sign, so none can be read as a header.
+    let bodies = patch.split("\ndiff --git ");
+    for (at, (body, name)) in bodies.zip(names).enumerate() {
+        if before.len() + after.len() > DIFF_CAP {
+            let left = names.len() - at;
+            let more = format!("\n… and {left} more file{}\n", if left == 1 { "" } else { "s" });
+            for side in [&mut before, &mut after] {
+                if !side.is_empty() {
+                    side.push_str(&more);
+                }
+            }
+            break;
+        }
+        let name = name.strip_prefix(folder).unwrap_or(name).trim_start_matches('/');
+        let header = body.split("\n@@").next().unwrap_or(body);
+        let sides = [
+            (&mut before, "---", '-', !header.contains("\nnew file mode ")),
+            (&mut after, "+++", '+', !header.contains("\ndeleted file mode ")),
+        ];
+        for (side, mark, sign, held) in sides {
+            if !held {
+                continue;
+            }
+            if !side.is_empty() {
+                side.push('\n');
+            }
+            side.push_str(&format!("{mark} {name}\n"));
+            if header.contains("\nBinary files ") {
+                side.push_str("(binary file)\n");
+            }
+            let lines = body[header.len()..].split_inclusive('\n').skip_while(|l| !l.starts_with("@@")).skip(1);
+            for line in lines.filter(|l| l.starts_with([' ', sign])) {
+                side.push_str(line[1..].trim_end_matches('\n'));
+                side.push('\n');
+            }
+        }
+    }
+    (before, after)
+}
+
+/// Reverts what `commit` did to `path`, a file or a whole skill, and commits
+/// that alone. The commit says
 /// the user undid it, which the prompt tells the bot never to add back.
 ///
 /// Reverted as a patch rather than restored from the commit's parent, so a
-/// later change to the same file survives; one that overlaps refuses instead.
+/// later change to the same file survives; one that overlaps refuses instead,
+/// a skill whole, since `git apply` takes every file or none.
 ///
 /// Answers the file it changed, which for a row from before #1118 is
 /// `AGENTS.md`, where that row's rule now lives.
@@ -490,15 +590,22 @@ pub async fn undo(bot: &Bot, commit: &str, path: &str) -> Result<String> {
     // Uncommitted means a turn is writing it: an undo now would be committed
     // under the bot's half-made edit.
     if !git(dir, &["status", "--porcelain", "--", live]).await?.trim().is_empty() {
-        bail!("the bot is changing this file now; try again once its turn ends");
+        bail!("the bot is changing this now; try again once its turn ends");
     }
-    let patch = git(dir, &["show", "--format=", "--no-renames", "--binary", commit, "--", path]).await?;
-    if patch.trim().is_empty() {
+    let file = dir.join(".git").join("dray-undo.patch");
+    // Written by git itself: read back as a string, a file that is not UTF-8
+    // would make a patch that no longer applies, and take its skill's with it.
+    let output = format!("--output={}", file.to_string_lossy());
+    git(dir, &["show", "--format=", "--no-renames", "--binary", &output, commit, "--", path]).await?;
+    let patch = tokio::fs::read(&file).await.unwrap_or_default();
+    if patch.iter().all(u8::is_ascii_whitespace) {
+        tokio::fs::remove_file(&file).await.ok();
         bail!("that change is not in this bot's history");
     }
-    let patch = if live == path { patch } else { retarget(&patch, path, live) };
-    let file = dir.join(".git").join("dray-undo.patch");
-    tokio::fs::write(&file, patch).await.context("could not write the undo")?;
+    if live != path {
+        let patch = retarget(&String::from_utf8_lossy(&patch), path, live);
+        tokio::fs::write(&file, patch).await.context("could not write the undo")?;
+    }
     let applied = git(dir, &["apply", "-R", &file.to_string_lossy()]).await;
     tokio::fs::remove_file(&file).await.ok();
     if applied.is_err() {
@@ -717,6 +824,93 @@ mod tests {
         assert!(log.starts_with("Undone by the user"), "{log}");
         assert!(undo(&bot, &commit, ".claude/skills/fork-box/SKILL.md").await.is_err(), "twice refuses");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_skill_is_one_lesson_however_many_files_it_holds() {
+        let (bot, dir) = scratch_bot();
+        super::super::start_history(&bot).await.unwrap();
+        let folder = ".claude/skills/report";
+        let skill = dir.join(folder);
+        let write = |name: &str, text: &[u8]| {
+            let path = skill.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let turn = || super::super::commit_bot_turn(&bot, TurnNotes::default());
+        let rows = |t: &Turn| t.files.iter().map(|f| format!("{} {} {}", f.change, f.path, f.summary)).collect::<Vec<_>>();
+        let count = || std::fs::read_dir(skill.join("scripts")).map_or(0, |d| d.count());
+
+        write("SKILL.md", b"---\ndescription: Write the weekly report\n---\n");
+        for i in 0..30 {
+            write(&format!("scripts/{i:02}.sh"), format!("echo {i}\n").as_bytes());
+        }
+        // Text git diffs as text, but not UTF-8; and a file with no newline.
+        write("scripts/latin.txt", b"caf\xe9\n");
+        write("scripts/bare.txt", b"diff --git a/x b/x");
+        write("scripts/logo.bin", &[0, 1, 2, 255]);
+        // The files a memory and the instructions hold stay one row each.
+        std::fs::create_dir_all(dir.join(MEMORY)).unwrap();
+        std::fs::write(dir.join(MEMORY).join("a.md"), "a").unwrap();
+        std::fs::write(dir.join(MEMORY).join("b.md"), "b").unwrap();
+        let added = turn().await;
+        assert_eq!(
+            rows(&added),
+            vec![format!("added {folder} Write the weekly report"), "added memory/a.md a".into(), "added memory/b.md b".into()]
+        );
+        let first = added.commit.unwrap();
+        let shown = diff(&bot, &first, folder).await.unwrap();
+        assert_eq!((shown.path.as_str(), shown.before.as_str()), (folder, ""));
+        assert_eq!(shown.after.lines().filter(|l| l.starts_with("+++ ")).count(), 34);
+        assert!(shown.after.starts_with("+++ SKILL.md\n---\ndescription: Write"), "{}", shown.after);
+        assert!(shown.after.contains("\n\n+++ scripts/29.sh\necho 29\n"));
+        assert!(shown.after.contains("+++ scripts/bare.txt\ndiff --git a/x b/x\n"));
+        assert!(shown.after.contains("+++ scripts/logo.bin\n(binary file)\n"));
+        // A row logged before #2416 names one file.
+        let old = diff(&bot, &first, ".claude/skills/report/scripts/03.sh").await.unwrap();
+        assert_eq!((old.before.as_str(), old.after.as_str()), ("", "echo 3\n"));
+
+        // One changed and one new file: the skill changed, and is not new.
+        write("scripts/00.sh", b"echo zero\n");
+        write("scripts/new.sh", b"echo new\n");
+        let changed = turn().await;
+        assert_eq!(rows(&changed), vec![format!("changed {folder} Write the weekly report")]);
+        let second = changed.commit.unwrap();
+        let shown = diff(&bot, &second, folder).await.unwrap();
+        assert_eq!(shown.before, "--- scripts/00.sh\necho 0\n");
+        assert_eq!(shown.after, "+++ scripts/00.sh\necho zero\n\n+++ scripts/new.sh\necho new\n");
+        assert!(undo(&bot, &first, folder).await.is_err(), "a later change overlaps");
+        assert_eq!(count(), 34, "and nothing of it was undone");
+        undo(&bot, &second, folder).await.unwrap();
+        assert_eq!(count(), 33);
+
+        std::fs::remove_dir_all(&skill).unwrap();
+        let removed = turn().await;
+        assert_eq!(rows(&removed), vec![format!("removed {folder} Write the weekly report")]);
+        undo(&bot, &removed.commit.unwrap(), folder).await.unwrap();
+        assert_eq!(count(), 33);
+        assert_eq!(std::fs::read(skill.join("scripts/latin.txt")).unwrap(), b"caf\xe9\n");
+
+        // An old row's Undo takes its one file.
+        undo(&bot, &first, ".claude/skills/report/scripts/03.sh").await.unwrap();
+        assert_eq!(count(), 32);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_skill_s_folder_is_read_off_any_file_in_it() {
+        assert_eq!(skill_folder(".claude/skills/a/SKILL.md"), Some(".claude/skills/a"));
+        assert_eq!(skill_folder(".claude/skills/a/b/c.sh"), Some(".claude/skills/a"));
+        assert_eq!(skill_folder(".claude/skills/loose.md"), None);
+        assert_eq!(skill_folder("memory/a/b.md"), None);
+    }
+
+    #[test]
+    fn a_huge_skill_s_diff_says_how_many_files_it_left_out() {
+        let body = "x".repeat(DIFF_CAP);
+        let patch = format!("diff --git a/s/1 b/s/1\nnew file mode 100644\n--- /dev/null\n+++ b/s/1\n@@ -0,0 +1 @@\n+{body}\ndiff --git a/s/2 b/s/2\n");
+        let (_, after) = joined(&patch, &["s/1", "s/2"], "s");
+        assert!(after.ends_with("\n… and 1 more file\n"));
     }
 
     #[tokio::test]

@@ -595,9 +595,9 @@ private fun AutoMergeStrip(server: String, bot: Bot) {
 }
 
 /**
- * What a turn taught the bot, one file a line: the kind in grey, then the summary. A tap opens the
+ * What a turn taught the bot, one lesson a line: the kind in grey, then the summary. A tap opens the
  * change beneath (`bot_learned_diff`), and Undo lives only there, under it (`bot_undo_learned`),
- * which reverts that one file and tells the bot. The desktop's `LearnedLine`.
+ * which reverts that file or skill and tells the bot. The desktop's `LearnedLine`.
  */
 @Composable
 private fun LearnedRow(key: SessionKey, item: BotItem.Learned) {

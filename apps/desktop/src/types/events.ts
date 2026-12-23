@@ -1867,18 +1867,22 @@ export type IssuesChangedEvent = { sessionId: string, issues: Array<IssueRef>, }
 export type Keeper = "keychain" | "credential_manager" | "secret_service" | "file" | "passphrase";
 
 /**
- * One file of a "Learned" row, before and after, for View diff.
+ * What a "Learned" row changed, before and after, for View diff: one file, or
+ * every changed file of a skill joined, each under a line naming it.
  */
 export type LearnedDiff = { path: string, before: string, after: string, };
 
 /**
- * One file a bot's turn changed under its instructions, skills or memory.
+ * One lesson a bot's turn changed: its instructions, a memory, or a skill with
+ * everything in its folder.
+ *
  * `kind` and `change` are plain strings, never enums, so a kind a later build
  * adds cannot fail an older reader's whole line.
  */
 export type LearnedFile = { 
 /**
- * Relative to the bot's folder.
+ * Relative to the bot's folder: a file, or a skill's folder. A skill logged
+ * before #2416 names one of its files instead.
  */
 path: string, 
 /**
