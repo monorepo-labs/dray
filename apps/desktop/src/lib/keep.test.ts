@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { keep, keepRows, keepValues, patchRow, withEntry } from "@/lib/keep";
+import { keep, keepRows, keepValues, overtaken, patchRow, stillRunning, withEntry } from "@/lib/keep";
 
 type Row = { sessionId: string; title: string; issues: { id: string }[]; continueAt?: string };
 const row = (sessionId: string, title = "one", issues: { id: string }[] = []): Row => ({ sessionId, title, issues });
@@ -64,5 +64,29 @@ describe("fresh reads", () => {
     const statuses = { a: "idle" };
     expect(withEntry(statuses, "a", "idle")).toBe(statuses);
     expect(withEntry(statuses, "a", "in_progress")).toEqual({ a: "in_progress" });
+  });
+});
+
+describe("a read its server's newer events overtook", () => {
+  const ids = (rows: Row[]) => rows.map((r) => r.sessionId).sort();
+
+  it("keeps a task made since, and never brings back one that left", () => {
+    const moved = (id: string) => id === "made" || id === "gone";
+    expect(ids(overtaken([row("a"), row("made")], [row("a"), row("gone")], moved))).toEqual(["a", "made"]);
+  });
+
+  it("keeps the newer row of one that moved since, and the read's of the rest", () => {
+    const kept = overtaken([row("a", "old"), row("b", "new")], [row("a", "read"), row("b", "read")], (id) => id === "b");
+    expect(kept.map((r) => r.title)).toEqual(["read", "new"]);
+  });
+
+  it("lets a running task outrank a read mark made on its older row", () => {
+    const read = [{ sessionId: "a", status: "in_progress" }, { sessionId: "b", status: "idle" }];
+    expect(stillRunning({ a: "idle", b: "idle" }, read, {})).toEqual({ a: "in_progress", b: "idle" });
+  });
+
+  it("leaves a status with a live word since, and the same record where none moved", () => {
+    const status = { a: "idle" };
+    expect(stillRunning(status, [{ sessionId: "a", status: "in_progress" }], { a: "idle" })).toBe(status);
   });
 });

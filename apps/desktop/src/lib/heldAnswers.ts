@@ -29,7 +29,7 @@ export const answerHeld = (requestId: string): boolean => held.some((h) => h.req
 
 /// The server failed to carry the call, as opposed to refusing it.
 export function unreached(error: unknown): boolean {
-  return /is not connected|connection closed before the server answered/.test(String(error));
+  return /is not connected|lost the connection to|connection closed before the server answered/.test(String(error));
 }
 
 /// Answers a card on its session's server. Where that server can't be

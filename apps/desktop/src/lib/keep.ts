@@ -36,6 +36,33 @@ export function keepRows<T extends { sessionId: string }>(prev: readonly T[], ne
   return next.map((i) => keep(held.get(i.sessionId), i));
 }
 
+/// A server's `read` list of its rows, with each one that moved here since the
+/// read was asked for left as `held` has it. A server's replies and events
+/// leave on separate queues, so the list can land after a newer event: taken
+/// whole, a task made elsewhere went missing and one settled or deleted came back.
+export function overtaken<T extends { sessionId: string }>(
+  held: readonly T[],
+  read: readonly T[],
+  moved: (sessionId: string) => boolean,
+): T[] {
+  return [...read.filter((i) => !moved(i.sessionId)), ...held.filter((i) => moved(i.sessionId))];
+}
+
+/// `status` once a server's rows are read: a task its server says is running,
+/// with no live word since, is not idle because it was marked read here on an
+/// older row. That mark would outrank the row for the whole turn.
+export function stillRunning<S extends string>(
+  status: Record<string, S>,
+  read: readonly { sessionId: string; status: S }[],
+  heard: Readonly<Record<string, S>>,
+): Record<string, S> {
+  return read.reduce(
+    (now, { sessionId, status }) =>
+      status === "in_progress" && now[sessionId] === "idle" && !heard[sessionId] ? withEntry(now, sessionId, status) : now,
+    status,
+  );
+}
+
 /// `record` with `key` set: the same object where it already says so.
 export const withEntry = <V>(record: Record<string, V>, key: string, value: V): Record<string, V> =>
   record[key] === value ? record : { ...record, [key]: value };
