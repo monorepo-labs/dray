@@ -202,9 +202,23 @@ async fn list_rows(list: IssueList) -> Result<Value, String> {
         }
     }
     let limit = list.limit.unwrap_or(LIMIT).clamp(1, MOST);
-    let (mut rows, mut after) = (Vec::<Issue>::new(), None);
+    let rows = gather(&query, limit, |after, size| super::list_issues_page(query.clone(), after, size)).await;
+    rows.map(|rows| data(&rows)).map_err(|e| said(tracker, e))
+}
+
+/// The first `limit` rows, a page at a time. One GitLab page is a page from
+/// each host and scope, so enough rows is not enough read: one of them may
+/// hold newer ones still, until `limit` have been asked of each.
+async fn gather<F, Page>(query: &IssueQuery, limit: usize, read: F) -> Result<Vec<Issue>, super::IssueUnavailable>
+where
+    F: Fn(Option<String>, usize) -> Page,
+    Page: std::future::Future<Output = Result<super::IssuePage, super::IssueUnavailable>>,
+{
+    let size = PAGE.min(limit);
+    let (mut rows, mut after, mut asked) = (Vec::<Issue>::new(), None, 0);
     loop {
-        let page = super::list_issues_page(query.clone(), after, PAGE.min(limit)).await.map_err(|e| said(tracker, e))?;
+        let page = read(after, size).await?;
+        asked += size;
         for issue in page.issues {
             // An issue filed between two reads moves the rest down a row.
             if !rows.iter().any(|r| r.identifier == issue.identifier) {
@@ -212,19 +226,57 @@ async fn list_rows(list: IssueList) -> Result<Value, String> {
             }
         }
         after = page.next;
-        if after.is_none() || rows.len() >= limit {
+        if after.is_none() || (rows.len() >= limit && asked >= limit) {
             break;
         }
     }
-    if tracker == IssueTracker::Linear && !query.settled {
-        rows.sort_by_key(|i| i.priority);
+    match query.tracker {
+        IssueTracker::Gitlab => super::newest_first(&mut rows),
+        IssueTracker::Linear if !query.settled => rows.sort_by_key(|i| i.priority),
+        _ => {}
     }
     rows.truncate(limit);
-    Ok(data(&rows))
+    Ok(rows)
 }
 
 async fn create(new: IssueCreate) -> Result<Value, String> {
     let tracker = pick(new.tracker.as_deref()).await?;
     let new = NewIssue { title: new.title, body: new.body, team: None, project: new.project, kind: new.kind, priority: new.priority, labels: new.labels };
     super::create_issue(tracker, new).await.map(|i| data(&i)).map_err(|e| said(tracker, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::issues::IssuePage;
+
+    fn row(host: &str, n: usize, day: &str) -> Issue {
+        serde_json::from_value(serde_json::json!({
+            "tracker": "gitlab", "id": format!("{host}-{n}"), "identifier": format!("{host}/g/p#{n}"), "title": "t", "url": "",
+            "state": { "id": "opened", "name": "Open", "kind": "unstarted", "color": "#fff" }, "priority": "none",
+            "assignee": null, "author": null, "labels": [], "team": null, "project": null,
+            "createdAt": format!("{day}T{:02}:{:02}:00Z", (999 - n) / 60, (999 - n) % 60), "updatedAt": "", "pullRequests": [], "issueType": null,
+        }))
+        .unwrap()
+    }
+
+    /// Two hosts of 180 issues, every one of the first host's the newer.
+    async fn two_hosts(after: Option<String>, size: usize) -> Result<IssuePage, crate::issues::IssueUnavailable> {
+        let from: usize = after.map_or(0, |a| a.parse().unwrap());
+        let till = (from + size).min(180);
+        let of = |host, day| (from..till).map(move |n| row(host, n, day));
+        Ok(IssuePage { issues: of("a.io", "2026-02-02").chain(of("b.io", "2026-01-01")).collect(), next: (till < 180).then(|| till.to_string()), missing: vec![] })
+    }
+
+    #[tokio::test]
+    async fn a_list_over_two_hosts_reads_each_as_far_as_its_limit() {
+        let query = IssueQuery { tracker: IssueTracker::Gitlab, ..Default::default() };
+        for limit in [30, 150] {
+            let rows = gather(&query, limit, two_hosts).await.unwrap();
+            let expected: Vec<String> = (0..limit).map(|n| format!("a.io/g/p#{n}")).collect();
+            assert_eq!(rows.iter().map(|r| r.identifier.clone()).collect::<Vec<_>>(), expected);
+        }
+        let rows = gather(&query, 200, two_hosts).await.unwrap();
+        assert_eq!((rows.len(), rows[179].identifier.as_str(), rows[180].identifier.as_str()), (200, "a.io/g/p#179", "b.io/g/p#0"));
+    }
 }
