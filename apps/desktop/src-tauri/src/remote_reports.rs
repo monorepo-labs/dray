@@ -678,6 +678,7 @@ mod collect {
         }
         let children: Vec<String> = open.iter().map(|(r, _)| r.child.clone()).collect();
         let asked = WAKES.load(Ordering::SeqCst);
+        let read_at = Instant::now();
         let (answer, identity) = ask(saved, &children, &[], &closed).await?;
         let taken = match answer {
             Ok(taken) => taken,
@@ -719,10 +720,10 @@ mod collect {
         let declined = crate::secrets::flush_held(saved).await;
         for ask in taken.secrets.iter().filter(|a| !declined.contains(&a.request_id)) {
             if let Some((_, to)) = open.iter().find(|(r, _)| r.child == ask.child) {
-                crate::secrets::relay(saved, ask.clone(), to, app).await;
+                crate::secrets::relay(saved, ask.clone(), read_at, to, app).await;
             }
         }
-        crate::secrets::withdraw_relayed(saved, &taken.secrets, app).await;
+        crate::secrets::withdraw_relayed(saved, &taken.secrets, read_at, app).await;
         untrack(&closed).await;
         // Only this machine's own tasks: an answer naming another
         // machine's is not its to close.
