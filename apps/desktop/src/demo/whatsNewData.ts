@@ -21,28 +21,21 @@ const site = (file: string) => new URL(`../../../web/public/changelog/${file}.pn
 /// the theme, and captured at 2560×1440 straight into
 /// apps/web/public/changelog/.
 export const NEXT_RELEASE: Highlight[] = [
-  // Needs remote MCP switched on and its service up (MCP-HELD.md), or its
-  // button opens a page with nothing about it.
+  // Needs `REMOTE_MCP` on in the release (MCP-HELD.md): off, no server answers
+  // an assistant and Settings has nothing about them.
   card(
-    "Use Dray from Claude, ChatGPT, Grok or any agent",
-    "Add one MCP address, https://mcp.drayhq.com/mcp, and start tasks, check on them and pass on your answers from there.",
+    "Use Dray from any agent with its MCP",
+    "Add https://mcp.drayhq.com/mcp to Claude, ChatGPT, Grok Bot or any agent that takes MCP servers, and start tasks, check on them and pass on your answers from there.",
     site("mcp-address"),
-    "Claude, ChatGPT and Grok, side by side on one address: mcp.drayhq.com/mcp",
+    "Claude, ChatGPT and Grok Bot, side by side on one address: mcp.drayhq.com/mcp",
     { label: "Open Servers settings", target: "settings/servers" },
   ),
   // Needs #2395 in the release, and both plugins listed in the marketplace.
   card(
-    "Bring your Jira and Trello issues into Dray",
-    "Add them as plugins beside Linear, GitHub and GitLab, and make new issues in any of the five without leaving Dray.",
-    site("trackers-join"),
-    "Linear, GitHub and GitLab, with Jira and Trello in blue beside them",
+    "Bring in Jira, Trello or your own issue tracker",
+    "Add Jira or Trello as a plugin, or build one for the tracker you use, and work from its issues in Dray.",
+    site("trackers"),
+    "Jira, Trello and an empty slot named Custom",
     { label: "Open Integrations settings", target: "settings/integrations" },
-  ),
-  // No button: speed is no one place.
-  card(
-    "Dray stays quick with many projects and long chats",
-    "In our test with 777 chats and five agents working, a chat opens in half a second, down from two.",
-    site("speed-chats"),
-    "777 chats as small grey bars, the one being opened in blue: 2s before, 0.5s now",
   ),
 ];
