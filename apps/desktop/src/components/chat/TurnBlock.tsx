@@ -311,7 +311,8 @@ function rowOf(inner: Element, back: number): Element {
 
 type LiveView = {
   offset: number;
-  /// Whether the height eases to this one, which only a row arriving does.
+  /// Whether the window moves to this over time, which it does for a row
+  /// arriving and nothing else.
   eases?: boolean;
   /// Unset until the first measure, before anything has painted.
   height?: number;
@@ -421,16 +422,19 @@ function LiveWork({
   const sat = useRef(new Map<string, number>());
   const satTop = useRef(0);
   // The newest row as last measured, and when it arrived: never, for one there
-  // from the start.
+  // as the chat was opened or shown.
   const arrival = useRef<{ key?: string; at: number }>({ at: -Infinity });
   // The first row past the gap, and where it sat as of the last fill.
   const seam = useRef<{ key: string; at: number; veiled: ReadonlySet<number> } | null>(null);
 
   const measure = useCallback(() => {
     const inner = innerRef.current;
-    // In a pane that is hidden nothing has a height or a scroll to read, and a
-    // window set to none rolls back out when the pane is shown.
-    if (!inner?.getClientRects().length) return;
+    // In a pane that is hidden nothing has a height or a scroll to read. What
+    // lands meanwhile is there when the pane is shown, not arriving then.
+    if (!inner?.getClientRects().length) {
+      arrival.current = { at: -Infinity };
+      return;
+    }
     const { windowed, parked, keys, veiled } = drawn.current;
     const count = Math.max(0, keys.length - LIVE_ROWS);
     const rowAt = (i: number) => rowOf(inner, keys.length - i);
@@ -552,7 +556,7 @@ function LiveWork({
           // The slide runs only while windowed: opening the fold drops the clip
           // at once, and rows still sliding back down would spill over the
           // summary above for the length of it.
-          className={cn("relative flex flex-col gap-3", windowed && slides.current && "transition-transform duration-300 ease-out")}
+          className={cn("relative flex flex-col gap-3", windowed && slides.current && view.eases && "transition-transform duration-300 ease-out")}
           style={windowed ? { top: view.parked.top, transform: `translateY(${-view.offset}px)` } : undefined}
         >
           {chunks.filter(isDrawn).map((c) => (
