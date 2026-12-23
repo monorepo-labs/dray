@@ -288,11 +288,17 @@ impl InstallError {
         Self::saying(InstallStep::Prepare, ErrorKind::NeedsAdmin, NO_PRIVILEGE)
     }
 
-    /// The one of two failed routes worth telling: this one, unless it says
-    /// nothing or had nothing to run.
+    /// The one of two failed routes worth telling: the later, which got past
+    /// what stopped the first, unless it says less. winget's broken package
+    /// list says less than why a tool's own installer failed.
     pub fn or(self, then: Self) -> Self {
-        let empty = |err: &Self| matches!(err.kind, ErrorKind::Unknown | ErrorKind::NoInstaller);
-        if empty(&self) && (then.kind != ErrorKind::NoInstaller) {
+        let says = |err: &Self| match err.kind {
+            ErrorKind::NoInstaller => 0,
+            ErrorKind::Unknown => 1,
+            ErrorKind::PackageList => 2,
+            _ => 3,
+        };
+        if says(&then) >= says(&self) {
             then
         } else {
             self
@@ -386,6 +392,11 @@ mod tests {
         assert_eq!(offline().or(InstallError::no_installer()), offline());
         assert_eq!(vague().or(offline()), offline());
         assert_eq!(vague().or(InstallError::no_installer()), vague());
+        let known = |kind| InstallError::known(InstallStep::RunInstaller, kind, "Git");
+        for past in [ErrorKind::BlockedByPolicy, ErrorKind::Cancelled] {
+            assert_eq!(known(past).or(known(ErrorKind::DiskFull)), known(ErrorKind::DiskFull));
+        }
+        assert_eq!(offline().or(known(ErrorKind::PackageList)), offline());
     }
 
     /// What an agent needed first is named once, and a sentinel onboarding

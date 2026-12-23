@@ -678,7 +678,8 @@ async fn fetch(what: &str, download: &Download, file: &std::path::Path) -> Resul
 
 /// Unpacks `what` with `command` into a folder beside `target`, then moves
 /// `inner` of it into place whole, so a cut-short unpack never reads as an
-/// install.
+/// install. Only then does `replace` take away what was there; without it, a
+/// folder with files in it is not Dray's to clear, and the move fails.
 #[cfg(windows)]
 async fn unpack(
     what: &str,
@@ -686,6 +687,7 @@ async fn unpack(
     file_name: &str,
     target: &std::path::Path,
     inner: &str,
+    replace: bool,
     command: impl FnOnce(&std::path::Path, &std::path::Path) -> Command,
 ) -> Result<(), InstallError> {
     let failed = |err: std::io::Error| InstallError::known(InstallStep::RunInstaller, ErrorKind::from_io(&err), what);
@@ -694,20 +696,44 @@ async fn unpack(
         tokio::fs::create_dir_all(&staging).await.map_err(failed)?;
         install_downloaded(what, download, file_name, |file| command(file, &staging)).await?;
         let from = if inner.is_empty() { staging.clone() } else { staging.join(inner) };
-        let mut tries = 0;
-        // Antivirus holds files just written open for a moment.
-        while let Err(err) = tokio::fs::rename(&from, target).await {
-            tries += 1;
-            if tries > 20 {
-                return Err(failed(err));
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        Ok(())
+        swap_in(&from, target, replace).await.map_err(failed)
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&staging).await;
     result
+}
+
+/// Moves the folder `from` to `target`. With `replace`, one already there is
+/// moved aside first, put back if the new one cannot land, and deleted after.
+#[cfg_attr(not(windows), allow(dead_code))]
+async fn swap_in(from: &std::path::Path, target: &std::path::Path, replace: bool) -> std::io::Result<()> {
+    // Goes only where empty.
+    let _ = tokio::fs::remove_dir(target).await;
+    if !replace || !target.exists() {
+        return rename_patiently(from, target).await;
+    }
+    let old = target.with_file_name(format!(".dray-old-{}", uuid::Uuid::new_v4()));
+    rename_patiently(target, &old).await?;
+    if let Err(err) = rename_patiently(from, target).await {
+        let _ = rename_patiently(&old, target).await;
+        return Err(err);
+    }
+    let _ = tokio::fs::remove_dir_all(&old).await;
+    Ok(())
+}
+
+/// Antivirus holds files just written open for a moment.
+#[cfg_attr(not(windows), allow(dead_code))]
+async fn rename_patiently(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    while let Err(err) = tokio::fs::rename(from, to).await {
+        tries += 1;
+        if tries > 20 || !cfg!(windows) {
+            return Err(err);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Ok(())
 }
 
 /// `%LOCALAPPDATA%\Programs\Git`, where Git's own installer puts a copy for
@@ -716,9 +742,7 @@ async fn unpack(
 async fn unpack_git(repo: &str) -> Result<(), InstallError> {
     let target = local_app_data("Git")?.join("Programs").join("Git");
     let download = release_download(repo, "Git", portable_git_asset).await?;
-    // Only an empty one goes: a folder with files in it is not Dray's to clear.
-    let _ = tokio::fs::remove_dir(&target).await;
-    unpack("Git", download, "git-portable.exe", &target, "", |exe, into| {
+    unpack("Git", download, "git-portable.exe", &target, "", false, |exe, into| {
         let mut out = std::ffi::OsString::from("-o");
         out.push(into);
         let mut command = Command::new(exe);
@@ -736,8 +760,7 @@ async fn unpack_git(repo: &str) -> Result<(), InstallError> {
 async fn unpack_gh(repo: &str) -> Result<(), InstallError> {
     let target = local_app_data("GitHub CLI")?.join("Programs").join("GitHub CLI");
     let download = release_download(repo, "GitHub CLI", gh_zip_asset).await?;
-    let _ = tokio::fs::remove_dir(&target).await;
-    unpack("GitHub CLI", download, "gh.zip", &target, "bin", unzip).await?;
+    unpack("GitHub CLI", download, "gh.zip", &target, "bin", false, unzip).await?;
     add_to_user_path(&target);
     Ok(())
 }
@@ -822,10 +845,9 @@ async fn unpack_node() -> Result<(), InstallError> {
     let target = pi_node_dir().ok_or_else(|| InstallError::known(InstallStep::RunInstaller, ErrorKind::Unknown, "Node.js"))?;
     let download = node_download(NodeFile::Zip).await?;
     let folder = download.url.rsplit('/').next().unwrap_or_default().trim_end_matches(".zip").to_string();
-    // Too old for pi, or `adopt_node` had taken it. Nothing but pi's Node is
-    // ever here.
-    let _ = tokio::fs::remove_dir_all(&target).await;
-    unpack("Node.js", download, "node.zip", &target, &folder, unzip).await?;
+    // Replaced: any here is too old for pi, or `adopt_node` had taken it, and
+    // nothing but pi's Node is ever here.
+    unpack("Node.js", download, "node.zip", &target, &folder, true, unzip).await?;
     add_to_user_path(&target);
     Ok(())
 }
@@ -1044,6 +1066,28 @@ mod tests {
         assert_eq!(name(gh_asset(&gh, "x86")), None);
         assert_eq!(name(gh_zip_asset(&gh, "x86_64")).as_deref(), Some("gh_2.83.0_windows_amd64.zip"));
         assert_eq!(name(gh_zip_asset(&gh, "aarch64")), None);
+    }
+
+    /// What was there goes only once the new folder is in its place.
+    #[tokio::test]
+    async fn an_old_folder_stays_until_the_new_one_lands() {
+        let dir = std::env::temp_dir().join(format!("dray-swap-{}", uuid::Uuid::new_v4()));
+        let (new, target) = (dir.join("new"), dir.join("current"));
+        let write = |at: &std::path::Path, text: &str| {
+            std::fs::create_dir_all(at).unwrap();
+            std::fs::write(at.join("v"), text).unwrap();
+        };
+        let here = || std::fs::read_to_string(target.join("v")).unwrap();
+        write(&target, "old");
+        assert!(swap_in(&dir.join("missing"), &target, true).await.is_err());
+        assert_eq!(here(), "old");
+        write(&new, "new");
+        assert!(swap_in(&new, &target, false).await.is_err());
+        assert_eq!(here(), "old");
+        swap_in(&new, &target, true).await.unwrap();
+        assert_eq!(here(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// As github.com draws a release, each hash written three times over.
