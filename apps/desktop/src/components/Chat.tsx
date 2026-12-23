@@ -748,7 +748,9 @@ export default function Chat({
   // outside. Observing both boxes is the only signal that covers all of it; the
   // callback runs after layout but before paint, so re-pinning here never
   // flickers. Re-armed per session because the empty state unmounts these nodes.
-  useEffect(() => {
+  // Before the first paint: a code block counts as 200px until it is near the
+  // view, so a chat pinned off those heights paints short of its end once.
+  useLayoutEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!scroller || !content) return;
