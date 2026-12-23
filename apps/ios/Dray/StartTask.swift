@@ -43,6 +43,8 @@ struct StartTaskSheet: View {
     @State private var starting = false
     @State private var cloning: (server: UUID, slug: String)?
     @State private var failure: String?
+    /// The last start while nothing has said it landed: the same one again asks first (`NewTask.unsure`).
+    @State private var unsure: (key: SessionKey, start: String)?
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -362,7 +364,13 @@ struct StartTaskSheet: View {
         do {
             let item: SessionItem
             let id = UUID().uuidString.lowercased()
+            let start = "\(cwd)|\(harness)|\(text)"
+            var landed: SessionItem?
+            if let last = unsure, last.key.server == at.server, last.start == start { landed = try await store.landed(last.key) }
+            if landed == nil { unsure = (SessionKey(server: at.server, id: id), start) }
             switch subject {
+            case _ where landed != nil:
+                item = landed!
             case .pr(let row, let pr):
                 item = try await store.call(at.server, "start_pr_session", [
                     "sessionId": .string(id),
@@ -388,6 +396,7 @@ struct StartTaskSheet: View {
                 item = snap
             }
             store.created(at.server, item)
+            unsure = nil
             text = ""
             Haptic.success()
             started(SessionKey(server: at.server, id: item.sessionId))

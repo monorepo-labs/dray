@@ -836,6 +836,12 @@ enum Payload: Decodable {
         return false
     }
 
+    /// The words of a message sent, whoever sent it.
+    var prompt: String? {
+        if case .userMessage(let text, _, _, _, _, _, _, _, _, _) = self { return text }
+        return nil
+    }
+
     var askId: String? {
         switch self {
         case .permissionRequested(let r): r.requestId

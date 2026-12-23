@@ -470,8 +470,7 @@ struct ReplyDock: View {
             if let to {
                 // Only the one sent: a new pick made while the send was out stays.
                 if store.replies[key] == reply { store.replies[key] = nil }
-                // Only if untouched meanwhile: words added while the send was out were never sent.
-                if store.drafts[key]?.trimmingCharacters(in: .whitespacesAndNewlines) == words { store.drafts[key] = nil }
+                store.clearSent(key, words)
                 model = nil
                 effort = nil
                 stance = nil
