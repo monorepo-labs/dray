@@ -84,7 +84,11 @@ async fn dial_in(at: &str, ticket: &str) -> Result<WebSocketStream<TcpStream>, u
 }
 
 async fn post(at: &str, token: Option<&str>, origin: Option<&str>, body: Value) -> reqwest::Response {
-    let mut req = reqwest::Client::new().post(format!("http://{at}/mcp")).json(&body);
+    post_to(&format!("{at}/mcp"), token, origin, body).await
+}
+
+async fn post_to(url: &str, token: Option<&str>, origin: Option<&str>, body: Value) -> reqwest::Response {
+    let mut req = reqwest::Client::new().post(format!("http://{url}")).json(&body);
     if let Some(token) = token {
         req = req.bearer_auth(token);
     }
@@ -149,17 +153,24 @@ async fn only_a_good_ticket_opens_a_line() {
 async fn a_caller_with_no_good_token_is_sent_to_sign_in() {
     let (base, state) = site().await;
     let (at, _) = service(&base).await;
-    let none = post(&at, None, None, tool("list_projects")).await;
-    assert_eq!(none.status(), 401);
-    let how = none.headers()["www-authenticate"].to_str().unwrap().to_string();
-    assert!(how.contains("resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource/mcp\""), "{how}");
-    let meta: Value = reqwest::get(format!("http://{at}/.well-known/oauth-protected-resource/mcp")).await.unwrap().json().await.unwrap();
-    assert_eq!(meta["resource"], "https://mcp.example/mcp");
-    assert_eq!(meta["authorization_servers"], json!([format!("{base}/api/auth")]));
+    // Each address names itself, since a client compares the two.
+    for address in ["", "/mcp"] {
+        let url = format!("{at}{address}");
+        let none = post_to(&url, None, None, tool("list_projects")).await;
+        assert_eq!(none.status(), 401);
+        let how = none.headers()["www-authenticate"].to_str().unwrap().to_string();
+        let path = format!("/.well-known/oauth-protected-resource{address}");
+        assert!(how.contains(&format!("resource_metadata=\"{ORIGIN}{path}\"")), "{how}");
+        let said: Value = none.json().await.unwrap();
+        assert!(said["error_description"].as_str().unwrap().contains(&format!("GET {ORIGIN}{address} says")), "{said}");
+        let meta: Value = reqwest::get(format!("http://{at}{path}")).await.unwrap().json().await.unwrap();
+        assert_eq!(meta["resource"], format!("{ORIGIN}{address}"));
+        assert_eq!(meta["authorization_servers"], json!([format!("{base}/api/auth")]));
 
-    assert_eq!(post(&at, Some("dma_a"), Some("https://evil.example"), tool("x")).await.status(), 403);
-    // Never a question to the site: it isn't one of ours.
-    assert_eq!(post(&at, Some("sk-other"), None, tool("x")).await.status(), 401);
+        assert_eq!(post_to(&url, Some("dma_a"), Some("https://evil.example"), tool("x")).await.status(), 403);
+        // Never a question to the site: it isn't one of ours.
+        assert_eq!(post_to(&url, Some("sk-other"), None, tool("x")).await.status(), 401);
+    }
     assert_eq!(state.asked.load(std::sync::atomic::Ordering::Relaxed), 0);
 
     *state.session.lock().unwrap() = (401, json!({}));
@@ -183,16 +194,32 @@ async fn the_site_being_down_is_not_a_sign_out() {
 }
 
 #[tokio::test]
-async fn the_address_says_how_to_connect() {
+async fn both_addresses_answer_alike() {
     let (base, _) = site().await;
     let (at, _) = service(&base).await;
-    let get = |accept: &'static str| {
-        let at = at.clone();
-        async move { reqwest::Client::new().get(format!("http://{at}/mcp")).header("accept", accept).send().await.unwrap() }
-    };
-    assert!(get("*/*").await.text().await.unwrap().contains(&format!("{base}/api/mcp/device")));
-    assert!(!get("text/html").await.text().await.unwrap().contains("/api/mcp/device"));
-    assert_eq!(get("text/event-stream").await.status(), 405);
+    let http = reqwest::Client::new();
+    for address in ["", "/", "/mcp"] {
+        let url = format!("http://{at}{address}");
+        let get = |accept: &'static str| http.get(&url).header("accept", accept).send();
+        let guide = get("*/*").await.unwrap().text().await.unwrap();
+        assert!(guide.contains(&format!("{base}/api/mcp/device")));
+        assert!(guide.contains(&format!("remote MCP server: {ORIGIN}{}\n", address.trim_end_matches('/'))), "{guide}");
+        assert!(!get("text/html").await.unwrap().text().await.unwrap().contains("/api/mcp/device"));
+        assert_eq!(get("text/event-stream").await.unwrap().status(), 405);
+        assert_eq!(http.get(&url).bearer_auth("dma_a").send().await.unwrap().status(), 405);
+        let delete = http.delete(&url).send().await.unwrap();
+        assert_eq!((delete.status().as_u16(), &delete.headers()["allow"]), (405, &"POST".parse().unwrap()));
+
+        let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } });
+        let answer: Value = http.post(&url).bearer_auth("dma_a").json(&hello).send().await.unwrap().json().await.unwrap();
+        assert_eq!(answer["result"]["protocolVersion"], "2025-11-25", "{answer}");
+    }
+    let status = |path: &str| http.get(format!("http://{at}{path}")).send();
+    assert_eq!(status("/health").await.unwrap().text().await.unwrap(), "ok");
+    assert_eq!(status(wire::PATH).await.unwrap().status(), 426);
+    for path in ["/other", "/mcp/", "/.well-known/oauth-protected-resource/other", "/.well-known/oauth-authorization-server"] {
+        assert_eq!(status(path).await.unwrap().status(), 404, "{path}");
+    }
 }
 
 #[tokio::test]

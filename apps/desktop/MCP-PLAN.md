@@ -19,7 +19,7 @@ the service ([apps/mcp](../mcp/README.md)), a server's line to it
 ([AssistantsSettings.tsx](src/components/settings/AssistantsSettings.tsx)).
 What is live, and what isn't yet, is under [Going live](#going-live).
 
-Everyone connects to `https://mcp.drayhq.com/mcp` and signs in to their Dray
+Everyone connects to `https://mcp.drayhq.com` and signs in to their Dray
 account. That one connection reaches any of their servers, or only the ones
 they pick.
 
@@ -38,8 +38,9 @@ mcp.drayhq.com ───────► www.drayhq.com
 **A small Rust program, always running, on a box of its own.** It does four
 things:
 
-- Answers MCP at `/mcp`, both protocol eras, and the connect guide at the same
-  address.
+- Answers MCP at its root, both protocol eras, and the connect guide at the same
+  address. `/mcp` does the same: it was the address first, and people stay
+  connected through it ([Two addresses](#two-addresses)).
 - Asks drayhq.com who a token belongs to and which servers they may use.
 - Passes each tool call to the right server and hands back its answer. A list,
   such as `list_sessions`, asks all of them and joins the answers.
@@ -319,10 +320,10 @@ curl -s $S/api/mcp/device --data-urlencode "client_name=Switch check" | grep -o 
 
 ```bash
 code "200, up, on its own certificate" $M/health
-code "401, no token"                   -X POST $M/mcp -d '{}'
-code "401, a token nobody has"         -X POST $M/mcp -H 'authorization: Bearer dma_x' -d '{}'
-curl -s $M/mcp | grep "$S/api/mcp/device"                                             # the real site
-curl -s $M/.well-known/oauth-protected-resource/mcp | grep -o "$S/api/auth"           # the same
+code "401, no token"                   -X POST $M -d '{}'
+code "401, a token nobody has"         -X POST $M -H 'authorization: Bearer dma_x' -d '{}'
+curl -s $M | grep "$S/api/mcp/device"                                                 # the real site
+curl -s $M/.well-known/oauth-protected-resource | grep -o "$S/api/auth"               # the same
 ssh <box> sudo journalctl -u dray-mcp -n 20 --no-pager
 ```
 
@@ -337,7 +338,7 @@ the site is still off**. The service can't tell anyone apart until it says 401.
    service up`, and Settings → Servers has **Assistants on** your address. It is a
    server of its own, with the same name as the released app's on that Mac: rename
    it on the site's Servers page, and unlink it there when done.
-2. In Claude Code on Haiku, say "Run `curl -s https://mcp.drayhq.com/mcp` and
+2. In Claude Code on Haiku, say "Run `curl -s https://mcp.drayhq.com` and
    follow what it prints to connect yourself." The page shows the code it shows.
    Pick **Only selected servers** and that one.
 3. In a new session of it: list machines (that server is online, and no other is
@@ -395,6 +396,25 @@ calls.
 **A browser's `Origin` is checked** (403): the service's own address, loopback,
 or an assistant's site. Most clients are servers and send none.
 
+### Two addresses
+
+`https://mcp.drayhq.com` is the one to show. `https://mcp.drayhq.com/mcp` came
+first, is in a released app and changelog, and works for good (#2449).
+
+**Each names itself**, in its guide, its 401 and its metadata, because a client
+refuses metadata naming another address than the one it was given. The root's is
+`/.well-known/oauth-protected-resource`, the other's has `/mcp` after it.
+
+**On the site they are one resource**, stored as `/mcp`. Clients write the root
+with and without a slash, so `nameResource`
+([mcp-oauth.ts](../web/src/lib/mcp-oauth.ts)) reads both as `/mcp` before the
+sign-in plugin sees them. Every token looks as it always did: nothing to migrate,
+and a connection carries on if its owner changes one address for the other.
+
+**The service goes live before the site.** The site shows the root, which an older
+service answers 404. The other way round nothing breaks: `/mcp` still names
+`/mcp`, and nobody has been shown the root yet.
+
 **Sign-in is OAuth because it is what all three take.** Grok Bot's connectors
 are OAuth only. Claude and ChatGPT take it by CIMD, a client naming itself by
 its own document, then DCR, registering. A token in the URL is forbidden by the
@@ -403,8 +423,8 @@ spec and can't be revoked per client. Claude looks for the sign-in only on a
 
 ## Connecting by asking for it
 
-"Run `curl -s https://mcp.drayhq.com/mcp` and follow what it prints to connect
-yourself" is all a user has to say. **`GET /mcp` answers it**: plain text for a
+"Run `curl -s https://mcp.drayhq.com` and follow what it prints to connect
+yourself" is all a user has to say. **A plain GET answers it**: plain text for a
 model ([guide.rs](../mcp/src/guide.rs)), the shell steps first and then how the
 apps without a shell sign in.
 

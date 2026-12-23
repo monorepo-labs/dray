@@ -9,8 +9,12 @@ import { jwt } from "better-auth/plugins/jwt";
 /// every sign-in, not only an assistant's, while a table they list is missing.
 export const MCP_ORIGIN = process.env.MCP_ORIGIN?.replace(/\/+$/, "") || null;
 
-/// The one thing a token is for (RFC 8707).
+/// The one thing a token is for (RFC 8707). People add `MCP_ORIGIN` itself;
+/// every token keeps this name, the one they were first given, so those from
+/// before the root was an address go on working.
 export const MCP_RESOURCE = `${MCP_ORIGIN}/mcp`;
+/// The root as clients write it: some put a slash after it.
+const ROOTS = [MCP_ORIGIN, `${MCP_ORIGIN}/`];
 
 export const READ = "dray:read";
 export const FULL = "dray:full";
@@ -95,6 +99,31 @@ export function mcpPlugins() {
     oauthDeviceAuthorization({ verificationUri: "/connect/code", expiresIn: "15m" }),
     connectionServers,
   ];
+}
+
+/// The same request with the root read as `MCP_RESOURCE`. Done to the request
+/// itself, since the plugin reads a form's `resource` again from its text.
+export async function nameResource(req: Request): Promise<Request> {
+  if (!MCP_ORIGIN) return req;
+  if (req.method === "GET") {
+    const url = new URL(req.url);
+    return renamed(url.searchParams) ? new Request(url, { headers: req.headers }) : req;
+  }
+  if (!req.headers.get("content-type")?.toLowerCase().includes("application/x-www-form-urlencoded")) return req;
+  const form = new URLSearchParams(await req.clone().text());
+  if (!renamed(form)) return req;
+  const headers = new Headers(req.headers);
+  headers.delete("content-length");
+  return new Request(req.url, { method: req.method, headers, body: form.toString() });
+}
+
+/// Whether `params` named the root, which now read `MCP_RESOURCE`.
+function renamed(params: URLSearchParams): boolean {
+  const asked = params.getAll("resource");
+  if (!asked.some((r) => ROOTS.includes(r))) return false;
+  params.delete("resource");
+  for (const r of new Set(asked.map((r) => (ROOTS.includes(r) ? MCP_RESOURCE : r)))) params.append("resource", r);
+  return true;
 }
 
 type Asked = { path?: string; query?: Record<string, unknown>; body?: unknown; authorizeSettings?: unknown };
