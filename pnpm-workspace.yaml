@@ -36,6 +36,9 @@ patchedDependencies:
   # It also stills Idle · Blink between blinks and says how long, so the idle
   # task orb sleeps on one timer instead of drawing ~20 frames a second (#2140).
   '@yogesharc/thinking-orbs@0.1.2': patches/@yogesharc__thinking-orbs@0.1.2.patch
+  # A code block draws its colours the first time, where the highlighter already
+  # has them, instead of drawing plain and again coloured (#2426).
+  streamdown@2.8.0: patches/streamdown@2.8.0.patch
 
 peerDependencyRules:
   allowedVersions:

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef } from "react";
 
 import { invoke } from "@/lib/transport";
 
@@ -129,7 +129,37 @@ type State = {
   /// Distinct from an empty `prs`, which means we asked and there is none.
   error: PrUnavailable | null;
   loading: boolean;
+  acting: PrActing | null;
 };
+
+type Held = State & { key: string | null };
+
+const NONE: PullRequest[] = [];
+
+const isFresh = (key: string) => cache.has(key) && Date.now() - (fetchedAt.get(key) ?? 0) < FRESH_MS;
+
+/// What a branch draws as the reader arrives on it: what it showed last, and
+/// whether the read about to start will have it loading.
+const arrive = (key: string | null): Held => ({
+  key,
+  prs: (key && cache.get(key)) || NONE,
+  error: null,
+  loading: !!key && !isFresh(key),
+  acting: null,
+});
+
+/// Whether a move from `a` to `b` changes what is on screen. Most branches have
+/// no pull request, and saying so again redrew the whole window: an error shows
+/// only where the tab does, and loading only where something draws it.
+export function drawsDifferently(a: State, b: State, drawsLoading: boolean): boolean {
+  const said = (s: State) => (prTabVisible(s.prs, s.error) ? s.error : null);
+  return (
+    (a.prs !== b.prs && (a.prs.length > 0 || b.prs.length > 0)) ||
+    said(a) !== said(b) ||
+    a.acting !== b.acting ||
+    (a.loading !== b.loading && drawsLoading)
+  );
+}
 
 /// A session's pull requests, and the things that can be done to the selected
 /// one.
@@ -155,15 +185,20 @@ export function usePullRequest(
   /// its own per-repo cache with a two-minute window. This hook refetches its
   /// own list either way; the callback is for the readers it doesn't own.
   onChanged?: () => void,
+  /// Whether a read starting or ending shows anywhere. Where it doesn't, it is
+  /// kept for the next render rather than drawing one.
+  drawsLoading = true,
 ) {
   const key = branch ? keyOf(cwd, branch) : null;
 
-  const [state, setState] = useState<State>(() => ({
-    prs: key ? (cache.get(key) ?? []) : [],
-    error: null,
-    loading: false,
-  }));
-  const [acting, setActing] = useState<PrActing | null>(null);
+  // Adopted in the render that arrives, so a switch back paints before the
+  // read it also kicks off lands, and by a render rather than an effect: that
+  // redrew the whole window once to blank the last branch and again to say
+  // this one was loading. A write in flight belongs to the branch being left,
+  // and its flag would disable the arriving one's buttons.
+  const held = useRef<Held | null>(null);
+  if (held.current?.key !== key) held.current = arrive(key);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
 
   // Read inside async work that outlives the render it started in, so a write
   // landing after a session switch can tell it is answering the wrong branch.
@@ -181,24 +216,29 @@ export function usePullRequest(
   /// only the *completions* was not enough — the visible cost was `loading`
   /// stuck true forever, because a stale refresh set it on the way in and its
   /// guarded completion then dropped the write that would have cleared it.
-  const commit = useCallback((k: string | null, update: (prev: State) => State) => {
-    if (keyRef.current === k) setState(update);
+  const loadingDrawn = useRef(drawsLoading);
+  loadingDrawn.current = drawsLoading;
+  const commit = useCallback((k: string | null, update: (prev: State) => Partial<State>) => {
+    const prev = held.current;
+    if (keyRef.current !== k || prev?.key !== k) return;
+    const next = { ...prev, ...update(prev) };
+    held.current = next;
+    if (drawsDifferently(prev, next, loadingDrawn.current)) redraw();
   }, []);
 
   const load = useCallback(
     async (force: boolean) => {
       if (!branch || !key) return;
 
-      const fresh = Date.now() - (fetchedAt.get(key) ?? 0) < FRESH_MS;
-      if (!force && fresh && cache.has(key)) {
-        commit(key, () => ({ prs: cache.get(key) ?? [], error: null, loading: false }));
+      if (!force && isFresh(key)) {
+        commit(key, () => ({ prs: cache.get(key) ?? NONE, error: null, loading: false }));
         return;
       }
       // A switch runs two effects that both ask, and each started a `gh` of
       // its own for the one answer — out of a budget every agent shares.
       if (!force && reading.get(key) && issuedSeq.get(key) === latest.get(key)) return;
 
-      commit(key, (prev) => ({ ...prev, loading: true }));
+      commit(key, () => ({ loading: true }));
       reading.set(key, (reading.get(key) ?? 0) + 1);
 
       const seq = (latest.get(key) ?? 0) + 1;
@@ -222,22 +262,13 @@ export function usePullRequest(
         if (latest.get(key) !== seq) return;
         // The previous answer stays up: a failed refresh is a refresh that
         // failed, not the PR going away.
-        commit(key, (prev) => ({ ...prev, error: asUnavailable(e), loading: false }));
+        commit(key, () => ({ error: asUnavailable(e), loading: false }));
       } finally {
         reading.set(key, (reading.get(key) ?? 1) - 1);
       }
     },
     [cwd, branch, key, commit],
   );
-
-  // Adopt whatever the cache already holds on the way in, so a switch back
-  // paints before the fetch it also kicks off lands. `acting` resets with it:
-  // a write still in flight belongs to the branch being left, and leaving the
-  // flag set would disable the arriving session's buttons.
-  useEffect(() => {
-    setState({ prs: key ? (cache.get(key) ?? []) : [], error: null, loading: false });
-    setActing(null);
-  }, [key]);
 
   useEffect(() => {
     void load(false);
@@ -269,8 +300,9 @@ export function usePullRequest(
   //
   // Both watch the whole list, not one row: a check on a PR further down it is
   // still a check the reader is waiting on.
-  const settling = state.prs.some(isSettling);
-  const anyOpen = state.prs.some(isOpen);
+  const { prs, error, loading, acting } = held.current;
+  const settling = prs.some(isSettling);
+  const anyOpen = prs.some(isOpen);
   // Paused while the window is in the background: nobody is reading the tab,
   // and the refetch above catches up on return.
   useEffect(() => {
@@ -293,10 +325,10 @@ export function usePullRequest(
   /// down the list, so the panel reads the new state back rather than guessing.
   const act = useCallback(
     async (number: number, action: PrAction) => {
-      if (acting) return;
+      if (held.current?.acting) return;
       const k = key;
 
-      setActing({ number, kind: action.kind });
+      commit(k, () => ({ acting: { number, kind: action.kind } }));
       try {
         if (action.kind === "merge") {
           await invoke("merge_pr", { cwd, number, method: action.method });
@@ -307,27 +339,29 @@ export function usePullRequest(
           const command = action.kind === "reopen" ? "reopen_pr" : "mark_pr_ready";
           await invoke(command, { cwd, number });
         }
-        commit(k, (prev) => ({ ...prev, error: null }));
+        commit(k, () => ({ error: null }));
         // Not key-guarded, and that is the difference from every other write
         // here: this one refreshes a *repo-wide* read that is true of the
         // branch whether or not the reader is still looking at it.
         onChangedRef.current?.();
       } catch (e) {
-        commit(k, (prev) => ({ ...prev, error: asUnavailable(e) }));
+        commit(k, () => ({ error: asUnavailable(e) }));
       } finally {
         // Both guarded together: the arriving session owns `acting` now, and
         // refreshing a branch the reader has left would overwrite its rows.
         if (keyRef.current === k) {
-          setActing(null);
+          commit(k, () => ({ acting: null }));
           await load(true);
         }
       }
     },
-    [cwd, key, acting, load, commit],
+    [cwd, key, load, commit],
   );
 
   return {
-    ...state,
+    prs,
+    error,
+    loading,
     acting,
     refresh: useCallback(() => void load(true), [load]),
     act,

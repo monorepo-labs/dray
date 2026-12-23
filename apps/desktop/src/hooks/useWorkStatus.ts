@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { invoke } from "@/lib/transport";
 
@@ -25,7 +25,13 @@ const cache = new Map<string, WorkStatus>();
 /// `session` is what makes arriving count where two sessions share a checkout
 /// (a task machine's tasks, #1927): the directory alone would not change.
 export function useWorkStatus(cwd: string, busy: boolean, session?: string) {
-  const [status, setStatus] = useState<WorkStatus | null>(() => cache.get(cwd) ?? null);
+  // Read off the cache in the render that arrives. An effect copying it into
+  // state redrew the whole window twice more per session opened.
+  const [failed, setFailed] = useState<string | null>(null);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const status = failed === cwd ? null : (cache.get(cwd) ?? null);
+  const drawn = useRef(status);
+  drawn.current = status;
 
   // Guards a read that outlives the session it started in, so a slow answer
   // can't write one checkout's state under another's name.
@@ -38,20 +44,21 @@ export function useWorkStatus(cwd: string, busy: boolean, session?: string) {
     if (!at) return;
     void invoke<WorkStatus>("work_status", { cwd: at })
       .then((next) => {
-        cache.set(at, next);
-        if (issued.current === token) setStatus(next);
+        // The same answer keeps its object, so it redraws nothing.
+        const held = cache.get(at);
+        if (!held || JSON.stringify(held) !== JSON.stringify(next)) cache.set(at, next);
+        if (issued.current !== token) return;
+        setFailed(null);
+        if (drawn.current !== cache.get(at)) redraw();
       })
       // Infallible on the Rust side, so anything landing here is the bridge
       // itself. The row draws nothing and that is the honest answer.
-      .catch(() => issued.current === token && setStatus(null));
+      .catch(() => issued.current === token && setFailed(at));
   }).current;
 
-  // Adopt the cache on the way in, then read. Both, because the cached answer
-  // is what the reader saw last time and the fresh one is what is true now.
-  useEffect(() => {
-    setStatus(cache.get(cwd) ?? null);
-    read(cwd);
-  }, [cwd, session, read]);
+  // Read on the way in even with the cached answer drawn: that is what the
+  // reader saw last time, and the fresh one is what is true now.
+  useEffect(() => read(cwd), [cwd, session, read]);
 
   // The falling edge alone: a turn *starting* changes nothing yet, and reading
   // on every render of a running turn would spawn `git` through the whole of it.

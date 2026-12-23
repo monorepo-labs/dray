@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
@@ -44,6 +44,7 @@ import { dropOlder, loadOlder } from "@/lib/olderPages";
 import { PictureRootContext, resyncPictures, type PictureRoot } from "@/lib/pictureRoot";
 import { readerReactions } from "@/lib/reactions";
 import { issueStarts, startsKey } from "@/lib/issueCard";
+import { FIRST_DRAWN } from "@/lib/turnWindow";
 import { invoke } from "@/lib/transport";
 import type { Bot, ReplyRef, SessionSnapshot } from "@/types/events";
 
@@ -215,9 +216,8 @@ function useLingeringCards(sessionId: string | null, pending: PendingAsk[]): Pen
 
     const timer = setTimeout(
       () =>
-        setShown((prev) =>
-          prev.sessionId === sessionId && prev.cards.length === 0 ? prev : { sessionId, cards: [] },
-        ),
+        // Nothing held draws the same whichever session it was held for.
+        setShown((prev) => (prev.cards.length === 0 ? prev : { sessionId, cards: [] })),
       CARD_EXIT_MS,
     );
     return () => clearTimeout(timer);
@@ -336,7 +336,18 @@ export default function Chat({
   // switch's own commit, so the rows the spot counts are there to restore it.
   const spot = !mine && session ? spots.get(session.sessionId) : undefined;
   const held = mine ? drawn.from : spot?.from ?? null;
-  const slideTurns = mine ? drawn.turns : spot?.turns ?? WINDOW_TURNS;
+  // How many turns this visit opens on, settled as it starts: read off the
+  // events each time, a turn landing would cut a short chat down. A bot's chat
+  // draws its window at once: its rows are cheap, and its NEW divider is placed
+  // once, off what the first draw holds.
+  const openOn = useRef({ sessionId: null as string | null, turns: WINDOW_TURNS });
+  if (openOn.current.sessionId !== (session?.sessionId ?? null)) {
+    const more = !bot && !!session && lastTurns(session.events, FIRST_DRAWN) > 0;
+    openOn.current = { sessionId: session?.sessionId ?? null, turns: more ? FIRST_DRAWN : WINDOW_TURNS };
+  }
+  const slideTurns = mine ? drawn.turns : spot?.turns ?? openOn.current.turns;
+  // Still on its first few turns, with the rest of the window to come.
+  const opening = held === null && slideTurns < WINDOW_TURNS;
   const holdWindow = (from: string | null) => {
     if (held !== from) setDrawn({ sessionId: session?.sessionId ?? null, from, turns: WINDOW_TURNS });
   };
@@ -348,7 +359,7 @@ export default function Chat({
   // Pages read above a sliding window are let go, so a chat read back and left
   // holds its tail again. Turns that landed live stay held, since only a page
   // read says where in the log it began.
-  const keepFrom = held === null && drawFrom > 0 ? session?.events[drawFrom]?.id : undefined;
+  const keepFrom = held === null && !opening && drawFrom > 0 ? session?.events[drawFrom]?.id : undefined;
   useEffect(() => {
     if (session && keepFrom) dropOlder(session.sessionId, keepFrom);
   }, [session?.sessionId, keepFrom]);
@@ -587,7 +598,7 @@ export default function Chat({
     // `followRef` as well: a scroll up holds the window in this same event,
     // and `held` here is from before it.
     if (held === null && followRef.current && (drawFrom > 0 || oldest?.olderBefore != null)) {
-      setDrawn({ sessionId: session.sessionId, from: null, turns: slideTurns + OLDER_TURNS });
+      setDrawn({ sessionId: session.sessionId, from: null, turns: opening ? WINDOW_TURNS : slideTurns + OLDER_TURNS });
       if (drawFrom === 0) loadOlder(oldest!.sessionId);
     } else if (drawFrom > 0) {
       const from = earlierTurns(session.events, drawFrom, OLDER_TURNS);
@@ -632,6 +643,28 @@ export default function Chat({
     noteAnchor();
     askOlder();
   }, [oldestKey]);
+
+  // The rest of the window, once the first few turns are on screen. They land
+  // above a pinned bottom, so nothing the reader sees moves. A transition, or
+  // a key pressed meanwhile waits on them, and set only on a window still as it
+  // opened: one the reader has scrolled holds where they are.
+  useEffect(() => {
+    if (!opening || !sessionId) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() =>
+        startTransition(() =>
+          setDrawn((prev) =>
+            prev.sessionId === sessionId ? (prev.from === null && prev.turns < WINDOW_TURNS ? { ...prev, turns: WINDOW_TURNS } : prev) : { sessionId, from: null, turns: WINDOW_TURNS },
+          ),
+        ),
+      );
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [opening, sessionId]);
 
   // A task picked from the bot's "Waiting on you" card: the bot's reply about
   // it, at the top of the pane, once the lit block is laid out. The pin drops
@@ -762,6 +795,9 @@ export default function Chat({
       if (!n || n.scrollTop > 0) return;
     }
     followRef.current = false;
+    // Held now, not on the scroll it causes: the rest of the window landing in
+    // between would push what they are reading down.
+    if (opening && session && drawFrom > 0) holdWindow(session.events[drawFrom].id);
   };
 
   const onScroll = () => {
