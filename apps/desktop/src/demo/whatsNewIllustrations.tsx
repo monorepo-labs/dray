@@ -10,6 +10,8 @@ import { PROVIDERS, providerLabel, type SandboxProvider } from "@/lib/byoBoat";
 import { TERMINAL_FONT } from "@/lib/terminalEngine";
 import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, KeyIcon, LaptopIcon, VaultIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
+import GitLabIcon from "@/components/GitLabIcon";
+import LinearIcon from "@/components/LinearIcon";
 import type { Harness } from "@/types/events";
 import type { BuiltinHarness } from "@/lib/acpAgents";
 import BotAvatar from "@/components/BotAvatar";
@@ -1722,10 +1724,200 @@ function OmpLogo() {
   );
 }
 
+/// Jira's and Trello's current marks, their one-colour cuts from Atlassian's
+/// own `@atlaskit/logo` (Apache 2.0): the glyph is a hole in the tile, so it
+/// takes whatever is behind it.
+function AtlassianMark({ of, className }: { of: "jira" | "trello"; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden className={cn("shrink-0", className)}>
+      <path
+        d={
+          of === "jira"
+            ? "M18 0a6 6 0 0 1 6 6v12a6 6 0 0 1-6 6H6a6 6 0 0 1-6-6V6a6 6 0 0 1 6-6zM4.321 12.434c0 1.782 1.425 3 3.412 3h1.319v1.326c0 2 1.188 3.433 2.959 3.433v-7.129c0-.369-.238-.63-.605-.63zm3.5-3.52c0 1.781 1.425 2.977 3.412 2.977h1.318v1.326c0 2 1.21 3.433 2.98 3.433V9.521c0-.369-.259-.608-.626-.608zm3.52-3.544c0 1.782 1.426 3 3.413 3h1.317v1.304c0 2 1.188 3.433 2.96 3.433V5.98c0-.348-.238-.609-.605-.609z"
+            : "M18 0a6 6 0 0 1 6 6v12a6 6 0 0 1-6 6H6a6 6 0 0 1-6-6V6a6 6 0 0 1 6-6zM5.379 4.43a.95.95 0 0 0-.948.949v11.907c0 .523.424.948.948.948H9.39a.95.95 0 0 0 .947-.948V5.38a.95.95 0 0 0-.947-.948zm9.23 0a.95.95 0 0 0-.947.949v6.44c0 .523.423.948.947.949h4.012a.95.95 0 0 0 .948-.949V5.38a.95.95 0 0 0-.948-.948z"
+        }
+      />
+    </svg>
+  );
+}
+
+/// Atlassian's blue, off Jira's tile.
+const ATLASSIAN = "#1868DB";
+
+const ASSISTANTS: [Harness, string][] = [
+  ["claude_code", "Claude"],
+  ["codex", "ChatGPT"],
+  ["grok", "Grok"],
+];
+
+/// MCP, the address: three assistants side by side on the one blue address
+/// they all connect to.
+function McpAddress() {
+  const { card, ink } = INK;
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", PAD_BOX)}>
+      <div className="grid flex-1 grid-cols-3 gap-[2px]">
+        {ASSISTANTS.map(([h, name]) => (
+          <span key={h} className={cn("flex flex-col justify-between p-3", card, ink)}>
+            <Mark harness={h} className="size-6" />
+            <span className="text-[22px] leading-6" style={HEAD}>
+              {name}
+            </span>
+          </span>
+        ))}
+      </div>
+      <span className="flex h-[76px] items-center justify-center text-white" style={BLUE_FILL}>
+        <span className="text-[34px] leading-10" style={HEAD}>
+          mcp.drayhq.com/mcp
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/// MCP, the ask: what you say, under the assistants you can say it to.
+function McpAsk() {
+  return (
+    <div aria-hidden className={cn("flex flex-col justify-between", PAD_BOX, INK.ink)}>
+      <span className="flex gap-5">
+        {ASSISTANTS.map(([h]) => (
+          <span key={h} style={{ color: h === "claude_code" ? CLAUDE : "#0A0A0A" }}>
+            <Mark harness={h} className="size-10" />
+          </span>
+        ))}
+      </span>
+      {/* Set by its ink: the lines start and the descenders end on the frame's edges. */}
+      <span className="mb-0.5 -ml-[0.5px] text-[56px] leading-[60px] whitespace-nowrap" style={HEAD}>
+        Ask Dray to fix
+        <br />
+        the login loop.
+      </span>
+    </div>
+  );
+}
+
+const BUILT_IN_TRACKERS: [string, (p: { className?: string }) => ReactNode][] = [
+  ["Linear", LinearIcon],
+  ["GitHub", GitHubIcon],
+  ["GitLab", GitLabIcon],
+];
+
+/// Issue trackers, who joins: the three built in as a list, Jira and Trello
+/// tall and blue beside them.
+function TrackersJoin() {
+  const { card, ink, dim } = INK;
+  return (
+    <div aria-hidden className={cn("flex gap-[2px]", PAD_BOX)}>
+      <div className="flex w-[116px] shrink-0 flex-col gap-[2px]">
+        {BUILT_IN_TRACKERS.map(([name, Icon]) => (
+          <span key={name} className={cn("flex flex-1 items-center gap-3 px-3", card, ink)}>
+            <Icon className={cn("size-4", dim)} />
+            <span className="text-[18px] leading-6" style={HEAD}>
+              {name}
+            </span>
+          </span>
+        ))}
+      </div>
+      {(["jira", "trello"] as const).map((of) => (
+        <span key={of} className="flex flex-1 flex-col justify-between p-3 text-white" style={{ background: ATLASSIAN }}>
+          <AtlassianMark of={of} className="size-11" />
+          <span className="text-[34px] leading-9" style={HEAD}>
+            {of === "jira" ? "Jira" : "Trello"}
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/// Issue trackers, a new issue: the words, and the five it can go to.
+function TrackersNewIssue() {
+  const { card, ink } = INK;
+  return (
+    <div aria-hidden className={cn("flex flex-col justify-between", PAD_BOX, ink)}>
+      {/* Up by the line's own space over its capitals, so the ink starts at the frame's edge. */}
+      <span className="-mt-3 flex items-center justify-between">
+        <svg viewBox="0 0 48 48" className="size-12 shrink-0" style={{ color: ATLASSIAN }}>
+          <path d="M24 0v48M0 24h48" stroke="currentColor" strokeWidth="5" />
+        </svg>
+        <span className="text-[64px] leading-[72px] whitespace-nowrap" style={HEAD}>
+          New issue
+        </span>
+      </span>
+      <span className="grid grid-cols-5 gap-[2px]">
+        {BUILT_IN_TRACKERS.map(([name, Icon]) => (
+          <span key={name} className={cn("flex h-24 items-center justify-center", card)}>
+            <Icon className="size-8" />
+          </span>
+        ))}
+        {(["jira", "trello"] as const).map((of) => (
+          <span key={of} className={cn("flex h-24 items-center justify-center", card)} style={{ color: ATLASSIAN }}>
+            <AtlassianMark of={of} className="size-8" />
+          </span>
+        ))}
+      </span>
+    </div>
+  );
+}
+
+/// Speed: every one of the 777 chats in #2407's test, the one being opened in
+/// blue, and how long that takes, 1,958 ms before and 452 after at the median.
+function SpeedChats() {
+  const { ink, dim } = INK;
+  const COLS = 37;
+  const ROWS_DOWN = 21;
+  const x = 352 / (COLS + (COLS - 1) * 0.28);
+  const y = 120 / (ROWS_DOWN + (ROWS_DOWN - 1) * 0.6);
+  const OPENED = 13 * COLS + 25;
+  return (
+    <div aria-hidden className={cn("flex flex-col justify-between", PAD_BOX, ink)}>
+      <svg viewBox="0 0 352 120" className="block h-[120px] w-[352px]">
+        {Array.from({ length: COLS * ROWS_DOWN }, (_, i) => (
+          <rect
+            key={i}
+            x={(i % COLS) * x * 1.28}
+            y={Math.floor(i / COLS) * y * 1.6}
+            width={x}
+            height={y}
+            fill={i === OPENED ? DRAY_BLUE : "#DCDCE0"}
+          />
+        ))}
+      </svg>
+      {/* Down by the line's own space under its baseline, so the figures stand on the frame's edge. */}
+      <span className="-mb-[10px] flex items-baseline-last justify-between">
+        <span className="text-[24px] leading-[28px]" style={HEAD}>
+          Open one of
+          <br />
+          777 chats
+        </span>
+        <span className="flex items-baseline gap-3 leading-[40px]" style={HEAD}>
+          <span className={cn("text-[26px] line-through decoration-1", dim)}>2s</span>
+          <span className="text-[56px]">0.5s</span>
+        </span>
+      </span>
+    </div>
+  );
+}
+
 const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
+  {
+    title: "MCP",
+    takes: {
+      "mcp-address": { name: "A · Claude, ChatGPT and Grok on the one address", Art: McpAddress, pad: true },
+      "mcp-ask": { name: "B · What you ask, under who you ask", Art: McpAsk, pad: true },
+    },
+  },
+  {
+    title: "Issue trackers",
+    takes: {
+      "trackers-join": { name: "A · Jira and Trello beside the three built in", Art: TrackersJoin, pad: true },
+      "trackers-new-issue": { name: "B · New issue, in any of the five", Art: TrackersNewIssue, pad: true },
+    },
+  },
+  { title: "Speed", takes: { "speed-chats": { name: "777 chats, the one being opened in blue, 2s to 0.5s", Art: SpeedChats, pad: true } } },
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
   { title: "The vault", takes: { "vault-key": { name: "One key, its value hidden as dots, a blue lock", Art: VaultKey, pad: true } } },
   { title: "omp built in", takes: { "omp-logo": { name: "omp's brand mark alone, from omp.sh", Art: OmpLogo, pad: true } } },
