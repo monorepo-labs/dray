@@ -59,8 +59,8 @@ A bullet under "Other connections Dray makes":
 - **Dray's service for assistants** (`mcp.drayhq.com`), from every server linked to your account, whether or not you use an assistant. Without one connected, nothing but a heartbeat passes. See [Assistants](#assistants).
 ```
 
-**Docs pages.** Move `apps/docs/held/reference/assistants.mdx` and
-`missing-server.mdx` to `apps/docs/content/reference/`. They take sidebar
+**Docs pages.** Move `apps/docs/held/reference/assistants.mdx`, the *MCP
+Servers* page, and `missing-server.mdx` to `apps/docs/content/reference/`. They take sidebar
 orders 2 and 3; give `remote-access.mdx` and the pages after it the next ones
 up. The allow page and the no servers page link to
 `/docs/reference/missing-server`, and so does the service.
