@@ -36,8 +36,15 @@ export default async function ConnectPage({
         {...(await offeredServers(session.user.id, query.get("client_id")))}
         offersFull={(query.get("scope") ?? "").split(" ").includes(FULL)}
         query={query.toString()}
-        returnsTo={back.protocol.startsWith("http") ? back.host : `${back.protocol}//${back.host}`}
+        returnsTo={returnsTo(back)}
       />
     </ConnectShell>
   );
+}
+
+/// A loopback address is an app on the reader's own machine, and its port
+/// means nothing to them.
+function returnsTo(back: URL): string {
+  if (/^(localhost|127(\.\d+){3}|\[::1\])$/.test(back.hostname)) return "This computer";
+  return back.protocol.startsWith("http") ? back.host : `${back.protocol}//${back.host}`;
 }

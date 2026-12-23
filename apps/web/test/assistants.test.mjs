@@ -193,6 +193,8 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     const client = await register({ client_name: "Codex", redirect_uris: ["http://127.0.0.1:1455/callback"] });
     const got = await signIn({ clientId: client.body.client_id, redirect: "http://127.0.0.1:60123/callback" });
     assert.equal(got.back.port, "60123");
+    assert.match(got.shown, />This computer</);
+    assert.doesNotMatch(got.shown, />127\.0\.0\.1/);
     assert.equal(got.status, 200, JSON.stringify(got.body));
     // Any port, but no other path and no other host.
     for (const redirect of ["http://127.0.0.1:1455/other", "https://evil.example/callback"]) {
