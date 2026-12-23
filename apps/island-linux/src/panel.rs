@@ -1578,12 +1578,36 @@ fn model_menu(state: &Entity<Island>, island: &Island) -> impl IntoElement {
         .children(flyout)
 }
 
+/// A switcher row and the gap under it, and the list's height at its tallest.
+const ROW: f32 = 34.;
+const LIST: f32 = 5. * 32. + 14.;
+
+/// The switcher's rows in view at a scroll `offset`, out of `count`. Clamped
+/// as the scroll box clamps, so a search that shortens the list never draws a
+/// frame of rows that are gone.
+fn in_view(count: usize, offset: f32) -> std::ops::Range<usize> {
+    let most = (count as f32 * ROW + 4. - LIST).max(0.);
+    let top = (-offset).clamp(0., most);
+    let first = (top / ROW) as usize;
+    first..(((top + LIST) / ROW).ceil() as usize).min(count)
+}
+
+/// The least scroll that puts row `n` in view, from `offset`.
+pub fn scroll_to_row(n: usize, offset: f32) -> f32 {
+    let top = n as f32 * ROW;
+    offset.min(LIST - (top + ROW - 2.)).max(-top).min(0.)
+}
+
 /// The switcher: a search over the sessions, newest first, five rows in view.
+/// Rows out of view are left out: a working bot's dots redraw it every frame.
 fn switcher(state: &Entity<Island>, island: &Island, glass: bool, cx: &App) -> SwitcherCard {
     let d = island.draft();
     let current = d.session().map(str::to_string);
-    let rows: Vec<SwitcherRow> = island
-        .listed(cx)
+    let listed = island.listed(cx);
+    let count = listed.len();
+    let shown = in_view(count, d.list_scroll.offset().y.as_f32());
+    let first = shown.start;
+    let rows: Vec<SwitcherRow> = listed[shown]
         .iter()
         .map(|s| {
             let bot = island.bot(&s.session_id);
@@ -1598,13 +1622,12 @@ fn switcher(state: &Entity<Island>, island: &Island, glass: bool, cx: &App) -> S
             }
         })
         .collect();
-    let empty = rows.is_empty();
     let state = state.clone();
     let search = d.search.clone();
     let scroll = d.list_scroll.clone();
     let mark = icons::icon(Icon::Search, 14., white(0.4), cx);
     let hint = hints("↑↓ navigate   ⏎ select", cx).into_any_element();
-    SwitcherCard { state, search, current, rows, empty, glass, scroll, mark, hint }
+    SwitcherCard { state, search, current, rows, first, count, glass, scroll, mark, hint }
 }
 
 struct SwitcherRow {
@@ -1622,8 +1645,10 @@ struct SwitcherCard {
     state: Entity<Island>,
     search: Entity<crate::input::TextInput>,
     current: Option<String>,
+    /// The rows in view, the first of them `first` of `count`.
     rows: Vec<SwitcherRow>,
-    empty: bool,
+    first: usize,
+    count: usize,
     glass: bool,
     scroll: gpui::ScrollHandle,
     /// The search's magnifier and the keys' hint, drawn where the app is at hand.
@@ -1657,39 +1682,49 @@ impl IntoElement for SwitcherCard {
             .child(
                 div()
                     .id("switcher")
-                    .max_h(px(5. * 32. + 14.))
+                    .max_h(px(LIST))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
                     .px(px(6.))
                     .pb(px(6.))
-                    .children(self.rows.into_iter().enumerate().map(|(n, SwitcherRow { id, title, project, mark, face, working })| {
-                        let on = self.current.as_deref() == Some(id.as_str());
-                        let state = self.state.clone();
-                        div()
-                            .id(("task", n))
-                            .flex_none()
-                            .h(px(32.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(px(8.))
-                            .when(on, |d| d.bg(white(0.1)))
-                            .hover(|s| s.bg(white(0.08)))
-                            .children(mark.map(dot))
-                            .children(face.map(|f| div().flex_none().mr(px(2.)).child(f)))
-                            .child(div().flex_1().truncate().text_color(white(if on { 0.95 } else { 0.8 })).child(if title.is_empty() { "Untitled".to_string() } else { title }))
-                            .when(working, |d| d.child(typing_dots(&id)))
-                            .child(div().flex_none().text_size(px(ASIDE)).text_color(white(0.35)).child(project))
-                            .on_click(move |_, _, cx| {
-                                let id = id.clone();
-                                later(&state, cx, move |i, cx| crate::choose(i, Some(id), cx))
-                            })
-                    }))
-                    .when(self.empty, |d| d.child(div().h(px(64.)).flex().items_center().justify_center().text_color(white(0.4)).child("No tasks"))),
+                    .when(self.count > 0, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .h(px(self.count as f32 * ROW - 2.))
+                                .pt(px(self.first as f32 * ROW))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .children(self.rows.into_iter().zip(self.first..).map(|(SwitcherRow { id, title, project, mark, face, working }, n)| {
+                                    let on = self.current.as_deref() == Some(id.as_str());
+                                    let state = self.state.clone();
+                                    div()
+                                        .id(("task", n))
+                                        .flex_none()
+                                        .h(px(32.))
+                                        .px(px(10.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .rounded(px(8.))
+                                        .when(on, |d| d.bg(white(0.1)))
+                                        .hover(|s| s.bg(white(0.08)))
+                                        .children(mark.map(dot))
+                                        .children(face.map(|f| div().flex_none().mr(px(2.)).child(f)))
+                                        .child(div().flex_1().truncate().text_color(white(if on { 0.95 } else { 0.8 })).child(if title.is_empty() { "Untitled".to_string() } else { title }))
+                                        .when(working, |d| d.child(typing_dots(&id)))
+                                        .child(div().flex_none().text_size(px(ASIDE)).text_color(white(0.35)).child(project))
+                                        .on_click(move |_, _, cx| {
+                                            let id = id.clone();
+                                            later(&state, cx, move |i, cx| crate::choose(i, Some(id), cx))
+                                        })
+                                })),
+                        )
+                    })
+                    .when(self.count == 0, |d| d.child(div().h(px(64.)).flex().items_center().justify_center().text_color(white(0.4)).child("No tasks"))),
             )
             .into_any_element()
     }
@@ -2234,4 +2269,31 @@ fn typing_dots(key: &str) -> impl IntoElement {
             },
         )
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_switcher_builds_only_the_rows_in_view() {
+        assert_eq!(in_view(0, 0.), 0..0);
+        assert_eq!(in_view(3, 0.), 0..3);
+        assert_eq!(in_view(800, 0.), 0..6);
+        assert_eq!(in_view(800, -340.), 10..16);
+        // Scrolled further than a shortened list reaches: its last rows, not none.
+        assert_eq!(in_view(10, -9000.), 5..10);
+        assert_eq!(in_view(800, -9e9).end, 800);
+    }
+
+    #[test]
+    fn arrowing_scrolls_only_as_far_as_the_row() {
+        assert_eq!(scroll_to_row(0, 0.), 0.);
+        assert_eq!(scroll_to_row(4, 0.), 0.);
+        // The sixth row's foot on the list's.
+        assert_eq!(scroll_to_row(5, 0.), LIST - (6. * ROW - 2.));
+        // Back up to a row above: its top on the list's.
+        assert_eq!(scroll_to_row(2, -340.), -68.);
+        assert_eq!(scroll_to_row(11, -340.), -340.);
+    }
 }

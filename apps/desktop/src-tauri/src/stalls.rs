@@ -49,8 +49,9 @@ fn stall_ms() -> i64 {
 
 /// How often the judge runs with nothing poking it: rows ripen with time alone.
 const TICK: Duration = Duration::from_secs(15);
-/// How long a repo's PR marks stand before they are asked for again.
-const MARKS_FRESH: i64 = 30_000;
+/// How long a repo's PR marks stand before they are asked for again. A second
+/// short of 30, since one read of several repos answers later than one alone.
+const MARKS_FRESH: i64 = 29_000;
 /// The wait after a read `gh` can never mend (no CLI, no GitHub remote).
 const MARKS_GAVE_UP: i64 = 10 * 60_000;
 /// The wait after any other failed read: a spent rate limit is not hammered.
@@ -773,6 +774,18 @@ pub async fn last_known(id: &str) -> Option<SessionIndexItem> {
     state.remote.values().flat_map(|r| &r.facts).find(|f| f.item.session_id == id).map(|f| f.item.clone())
 }
 
+/// The tasks machine `id` last said were mid-turn.
+pub async fn last_working(id: &str) -> Vec<SessionIndexItem> {
+    let mut state = STATE.lock().await;
+    load_remote(&mut state).await;
+    let facts = state.remote.get(id).map(|r| r.facts.as_slice()).unwrap_or_default();
+    facts
+        .iter()
+        .filter(|f| f.machine.is_none() && !f.item.archived && f.item.status == SessionStatus::InProgress)
+        .map(|f| f.item.clone())
+        .collect()
+}
+
 /// Bot tasks on other machines whose PR is `number` in the repo `cwd` names
 /// as a `github:` key, as their machines last described them: merged through
 /// that key, they are in no index here to match by branch.
@@ -1231,7 +1244,8 @@ async fn nudge(due: Vec<(Stall, Option<Remote>)>, tried: HashMap<String, i64>, n
             // this server holds the task's last report and PR already.
             Some(machine) => {
                 let last = if problem.is_none() { said_of(&item.session_id).await } else { None };
-                let spared = match last {
+                // One cut off waits on its bot, so there is nothing to triage.
+                let spared = match last.filter(|l| !crate::session::is_cut_off(l)) {
                     Some(last) => crate::orchestration::spared_remote(item, &last, stall.row.pr.as_ref(), ready, sink).await,
                     None => false,
                 };

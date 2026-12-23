@@ -102,6 +102,14 @@ to do it. The app offers it to remote servers only, never to loopback. A server
 that never heard of the field ignores it, so no version moved, and the iOS app
 and the browser transport simply never ask.
 
+**A hello carrying `"deltas":false` is sent no streamed words** (#2394): the
+`agent_event`s whose payload is a `delta`, most of what a running turn puts on
+the wire (11 KB/s a writing task). The committed event carries the same text, so
+a client that draws none misses nothing. The phones, Dray Island and a server
+calling another say it; the desktop, the browser and the GPUI app draw them and
+don't. A hello without the field gets them, a server from before it ignores it,
+and a relay passes it on.
+
 **The version is checked before anything else in the first frame**, and the
 refusal names which side is behind — `update the Dray app` or
 `update dray-serve` — the rule `dray_proto::PROTOCOL_VERSION` already follows.

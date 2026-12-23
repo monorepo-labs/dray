@@ -490,6 +490,13 @@ impl Island {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // Two heaps, not one per thread: each keeps what it freed, so memory grew
+    // with every reply read aloud. One made the threads wait on each other.
+    // SAFETY: first in `main`, before any other thread.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     if log::set_logger(&StderrLog).is_ok() {
         log::set_max_level(log::LevelFilter::Warn);
     }
@@ -1566,7 +1573,9 @@ pub fn move_list(island: &Entity<Island>, delta: isize, cx: &mut App) {
             let opening = !i.draft().list_shown;
             let at = (!opening).then(|| i.draft().session().and_then(|id| list.iter().position(|s| s.session_id == id))).flatten();
             let next = at.map_or(0, |at| at.saturating_add_signed(delta).min(list.len() - 1));
-            i.draft().list_scroll.scroll_to_item(next);
+            let scroll = &i.draft().list_scroll;
+            let at = scroll.offset();
+            scroll.set_offset(gpui::point(at.x, px(panel::scroll_to_row(next, at.y.as_f32()))));
             Some(list[next].session_id.clone())
         }
     };

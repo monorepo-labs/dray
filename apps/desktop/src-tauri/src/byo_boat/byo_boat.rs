@@ -1929,7 +1929,8 @@ pub async fn boat_home_connect(provider: Option<String>) -> Result<String, Strin
         seed(&c, &id, &token, false).await?;
         let row = machines::add_unfinished_byo(&mark, p.provider.id(), &token).await?;
         let saved = Saved { url: machines::normalize(&url)?, off: false, ..row.clone() };
-        let deadline = tokio::time::Instant::now() + START;
+        let started = tokio::time::Instant::now();
+        let deadline = started + START;
         loop {
             match ask(saved.clone()).await {
                 Ok(_) => break,
@@ -1937,7 +1938,7 @@ pub async fn boat_home_connect(provider: Option<String>) -> Result<String, Strin
                     let _ = machines::remove(&row.id).await;
                     return Err(format!("The sign-ins sandbox started, but Dray never answered on it. Last try: {e}"));
                 }
-                Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+                Err(_) => tokio::time::sleep(sandbox::look_again(started)).await,
             }
         }
         machines::finish_byo(&row.id, &url).await.map(|s| s.id)
@@ -4418,7 +4419,8 @@ async fn drop_cut_off_agents(c: &Conn) {
 /// writing the files. Waiting never cures that, so the token is written
 /// again and the server restarted onto it.
 async fn answers(c: &Conn, sandbox: &str, saved: &Saved, token: &str) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + START;
+    let started = tokio::time::Instant::now();
+    let deadline = started + START;
     let ask = || machines::call(saved, "list_session_index_items", json!({ "archived": false }));
     let mut reseated = None;
     loop {
@@ -4444,7 +4446,7 @@ async fn answers(c: &Conn, sandbox: &str, saved: &Saved, token: &str) -> Result<
                     Err(_) => {}
                 }
             }
-            Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+            Err(_) => tokio::time::sleep(sandbox::look_again(started)).await,
         }
     }
 }
@@ -4576,12 +4578,27 @@ pub async fn resume(mark: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A machine's idle seconds as `tend` acts on them: busy while a wake here
-/// still brings it back, whatever its server says. A `tend` tick inside the
-/// wake reads the report from before the stop where memory was kept, stops
-/// it again, and leaves the wake polling to its six-minute limit.
-fn unless_waking(sandbox: &str, idle: Option<u64>) -> Option<u64> {
-    idle.filter(|_| !holds(&WAKES, sandbox))
+/// How busy a machine is, as [`tend`] acts on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Load {
+    /// A turn or a subagent runs, which a stop would cut off.
+    Working,
+    /// Up for something else: a card waiting on the reader, a dev server, a
+    /// terminal. Nothing worth the longer hold.
+    Held,
+    /// Nothing runs, for this many seconds.
+    Idle(u64),
+}
+
+/// A machine's load as `tend` acts on it: held while a wake here still brings
+/// it back, whatever its server says. A `tend` tick inside the wake reads the
+/// report from before the stop where memory was kept, stops it again, and
+/// leaves the wake polling to its six-minute limit.
+fn unless_waking(sandbox: &str, load: Load) -> Load {
+    match load {
+        Load::Idle(_) if holds(&WAKES, sandbox) => Load::Held,
+        load => load,
+    }
 }
 
 /// Deletes a task machine's sandbox by its `byo` mark, for the app dropping
@@ -4627,26 +4644,31 @@ pub async fn boat_drop(id: String) -> Result<(), String> {
 /// What [`watch`] does to one machine, read off its idle report and sessions.
 #[derive(Debug, PartialEq)]
 enum Step {
+    /// A turn runs: the provider's own stop moved hours out, so it outlasts
+    /// this server losing the machine or going down itself.
+    Hold,
     /// Busy: the provider's own idle stop moved on.
     KeepAwake,
+    /// Quiet, not yet for long: the long hold a turn left is taken back.
+    Rest,
     Stop,
     /// Every session it held is settled.
     Delete,
-    Nothing,
 }
 
-/// `live` and `settled` count its sessions; `idle_seconds` is `None` while busy.
-/// One that never got a task — its placement failed or was cut off — holds
-/// nothing to keep, so it goes at the idle mark rather than stopping for good.
-fn step(idle_seconds: Option<u64>, live: usize, settled: usize) -> Step {
-    let idle_out = idle_seconds.is_some_and(|s| s >= IDLE_STOP);
+/// `live` and `settled` count its sessions. One that never got a task — its
+/// placement failed or was cut off — holds nothing to keep, so it goes at the
+/// idle mark rather than stopping for good.
+fn step(load: Load, live: usize, settled: usize) -> Step {
+    let idle_out = matches!(load, Load::Idle(s) if s >= IDLE_STOP);
     if live == 0 && (settled > 0 || idle_out) {
         return Step::Delete;
     }
-    match idle_seconds {
-        None => Step::KeepAwake,
-        Some(s) if s >= IDLE_STOP => Step::Stop,
-        Some(_) => Step::Nothing,
+    match load {
+        Load::Working => Step::Hold,
+        Load::Held => Step::KeepAwake,
+        Load::Idle(_) if idle_out => Step::Stop,
+        Load::Idle(_) => Step::Rest,
     }
 }
 
@@ -4669,20 +4691,72 @@ fn forget_quiet(sandbox: &str) {
     quiet().retain(|(s, _)| s != sandbox);
 }
 
-/// Seconds idle, or `None` while busy. The machine's own report where its
-/// server has one; a released server has none yet, so it is read off the
-/// sessions there — a turn running is busy — and timed here.
-async fn idle_seconds(saved: &Saved, sandbox: &str, live: &[Value]) -> Option<u64> {
-    if let Ok(report) = machines::call(saved, "machine_idle", Value::Null).await {
-        let idle = report.get("idle").and_then(Value::as_bool).unwrap_or(false);
-        let seconds = report.get("idleSeconds").and_then(Value::as_u64).unwrap_or(0);
-        return unless_waking(sandbox, idle.then_some(seconds));
+/// A machine's load off its own idle report. A turn held by a card waits on
+/// the reader, and a shell left behind by a finished turn is mostly a dev
+/// server, so neither counts as work.
+fn load_of(report: &Value) -> Load {
+    if report.get("idle").and_then(Value::as_bool) == Some(true) {
+        return Load::Idle(report.get("idleSeconds").and_then(Value::as_u64).unwrap_or(0));
     }
-    let busy = live.iter().any(|row| row.get("status").and_then(Value::as_str) == Some("in_progress"));
+    let works = |b: &Value| match b.get("kind").and_then(Value::as_str) {
+        Some("turn") => b.get("waiting").and_then(Value::as_bool) != Some(true),
+        Some("task") => !b.get("taskType").and_then(Value::as_str).is_some_and(crate::session::is_shell_task),
+        _ => false,
+    };
+    match report.get("busy").and_then(Value::as_array).is_some_and(|busy| busy.iter().any(works)) {
+        true => Load::Working,
+        false => Load::Held,
+    }
+}
+
+fn in_progress(row: &Value) -> bool {
+    row.get("status").and_then(Value::as_str) == Some("in_progress")
+}
+
+/// What a machine's server says of itself.
+#[derive(Deserialize)]
+struct Told {
+    live: Vec<Value>,
+    settled: usize,
+    /// `machine_idle`'s answer. None from a server older than it.
+    report: Option<Value>,
+}
+
+/// Asks a machine's server at its address. None where any answer is missing:
+/// a session's status alone hides a subagent running past its turn, and calls
+/// a turn waiting on the reader work.
+async fn told_there(saved: &Saved) -> Option<Told> {
+    let live = rows(saved, false).await?;
+    let settled = rows(saved, true).await?.len();
+    let report = match machines::call(saved, "machine_idle", Value::Null).await {
+        Ok(report) => Some(report),
+        Err(e) if e.contains("unknown command") => None,
+        Err(_) => return None,
+    };
+    Some(Told { live, settled, report })
+}
+
+const LOAD_PY: &str = include_str!("load.py");
+
+/// Asks the same from inside the machine, through the provider's exec, which
+/// often answers where the address doesn't. None where its server doesn't
+/// answer there either.
+async fn told_inside(c: &Conn, sandbox: &str, port: u16) -> Result<Option<Told>, Refusal> {
+    let env = json!({ "DRAY_LOAD_PY": LOAD_PY, "DRAY_PORT": port.to_string(), "DRAY_PROTOCOL": crate::serve::PROTOCOL.to_string() });
+    let ran = c.exec(sandbox, r#"timeout 25 python3 -I -c "$DRAY_LOAD_PY" 2>/dev/null"#, &env, 30).await?;
+    Ok(serde_json::from_str(ran.stdout.trim()).ok())
+}
+
+/// A machine's load: its own report where its server has one, else read off
+/// the sessions there — a turn running is work — and timed here.
+fn load(sandbox: &str, told: &Told) -> Load {
+    if let Some(report) = &told.report {
+        return unless_waking(sandbox, load_of(report));
+    }
     let mut quiet = quiet();
-    if busy {
+    if told.live.iter().any(in_progress) {
         quiet.retain(|(s, _)| s != sandbox);
-        return None;
+        return Load::Working;
     }
     let since = match quiet.iter().find(|(s, _)| s == sandbox) {
         Some((_, at)) => *at,
@@ -4691,7 +4765,73 @@ async fn idle_seconds(saved: &Saved, sandbox: &str, live: &[Value]) -> Option<u6
             std::time::Instant::now()
         }
     };
-    unless_waking(sandbox, Some(since.elapsed().as_secs()))
+    unless_waking(sandbox, Load::Idle(since.elapsed().as_secs()))
+}
+
+/// Sandboxes whose long hold was taken back since a turn last ran there.
+static RESTED: Held = std::sync::Mutex::new(Vec::new());
+
+fn forget(set: &'static Held, sandbox: &str) {
+    set.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s != sandbox);
+}
+
+fn note(set: &'static Held, sandbox: &str) {
+    if !holds(set, sandbox) {
+        set.lock().unwrap_or_else(|e| e.into_inner()).push(sandbox.to_string());
+    }
+}
+
+/// Takes back a long hold, once: a second push would only move the stop on.
+async fn rest(c: &Conn, sandbox: &str) -> Result<(), Refusal> {
+    if holds(&RESTED, sandbox) {
+        return Ok(());
+    }
+    c.keep_awake(sandbox).await.inspect(|()| note(&RESTED, sandbox))
+}
+
+async fn hold(c: &Conn, sandbox: &str) -> Result<(), Refusal> {
+    forget(&RESTED, sandbox);
+    c.hold_awake(sandbox).await
+}
+
+/// Wakes tried for one stop before the bot is told it won't come back.
+const WAKE_TRIES: usize = 3;
+
+/// Wakes a machine that stopped while a task was last seen working on it,
+/// once per stop. Only its own disk knows how the turn ended: its server
+/// closes a turn cut off and reports it, or hands over the report of one that
+/// finished unreached, and with nothing sent it idles out again. One that
+/// won't wake can't speak for itself, so the bot is told from here.
+async fn rescue(c: &Conn, saved: &Saved, sandbox: &str) {
+    static TRIED: Held = std::sync::Mutex::new(Vec::new());
+    let tasks = crate::stalls::last_working(&saved.id).await;
+    let Some(newest) = tasks.iter().map(|t| t.modified.as_str()).max() else { return };
+    let mark = format!("{}:cut:{newest}", saved.id);
+    if holds(&WAKES, sandbox) || !crate::stalls::claim_nudge(&mark).await {
+        return;
+    }
+    let (saved, label) = (saved.clone(), c.label());
+    crate::spawn(async move {
+        let Err(e) = boat_wake(saved.id.clone()).await else {
+            return crate::stalls::note_nudged(mark).await;
+        };
+        eprintln!("[byo] {} stopped mid-turn and didn't wake: {e}", saved.name);
+        let tries = {
+            let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+            tried.push(mark.clone());
+            tried.iter().filter(|m| **m == mark).count()
+        };
+        if tries < WAKE_TRIES {
+            return crate::stalls::release_nudge(&mark).await;
+        }
+        if let Some(sink) = SINK.get() {
+            for task in &tasks {
+                let text = crate::session::unwoken_report(label, &e);
+                crate::remote_reports::tell(task, &saved.name, text, sink).await;
+            }
+        }
+        crate::stalls::note_nudged(mark).await;
+    });
 }
 
 /// One pass over this server's task machines on `c`'s provider.
@@ -4702,39 +4842,62 @@ async fn tend(c: &Conn) {
         if home.as_deref() == Some(sandbox.as_str()) {
             continue;
         }
-        // A start that failed, or this server stopping mid-start, left it.
-        if saved.unfinished_byo() {
-            // The list was read before this pass's earlier calls, so a start
-            // may have finished since. Read again once no start holds it: a
-            // start lets go only after finishing its row or abandoning it.
-            if !holds(&STARTS, &sandbox) {
-                if let Some(now) = machines::load().await.into_iter().find(|s| s.id == saved.id && s.unfinished_byo()) {
-                    abandon(c, &now).await;
-                }
-            }
-            continue;
-        }
-        // A stopped one is left alone until a send wakes it or its task
-        // settles, and its quiet clock starts again once it is woken.
-        if !c.get(&sandbox).await.is_ok_and(|s| s.running()) {
-            forget_quiet(&sandbox);
-            continue;
-        }
-        let (Some(live), Some(settled)) = (rows(&saved, false).await, rows(&saved, true).await) else { continue };
-        let idle = idle_seconds(&saved, &sandbox, &live).await;
-        let result = match step(idle, live.len(), settled.len()) {
-            Step::KeepAwake => c.keep_awake(&sandbox).await,
-            // Its quiet clock goes with it, or a wake before the next pass
-            // sees it stopped would bring it back already ten minutes idle.
-            Step::Stop => c.stop(&sandbox).await.inspect(|()| forget_quiet(&sandbox)),
-            Step::Delete => match c.delete(&sandbox).await {
-                Ok(()) => machines::remove(&saved.id).await.map(drop).map_err(|e| Refusal::new(c.label(), &e)),
-                Err(e) => Err(e),
-            },
-            Step::Nothing => Ok(()),
-        };
-        if let Err(e) = result {
+        if let Err(e) = tend_one(c, &saved, &sandbox).await {
             eprintln!("[byo {}] {}: {e}", c.account.id(), saved.name);
+        }
+    }
+}
+
+async fn tend_one(c: &Conn, saved: &Saved, sandbox: &str) -> Result<(), Refusal> {
+    // A start that failed, or this server stopping mid-start, left it.
+    if saved.unfinished_byo() {
+        // The list was read before this pass's earlier calls, so a start
+        // may have finished since. Read again once no start holds it: a
+        // start lets go only after finishing its row or abandoning it.
+        if !holds(&STARTS, sandbox) {
+            if let Some(now) = machines::load().await.into_iter().find(|s| s.id == saved.id && s.unfinished_byo()) {
+                abandon(c, &now).await;
+            }
+        }
+        return Ok(());
+    }
+    // A stopped one is left alone until a send wakes it or its task settles,
+    // bar one stopped under a turn, and its quiet clock starts again once it
+    // is woken.
+    let at = c.get(sandbox).await;
+    if !at.as_ref().is_ok_and(|s| s.running()) {
+        forget_quiet(sandbox);
+        if at.is_ok_and(|s| s.stopped()) {
+            forget(&RESTED, sandbox);
+            rescue(c, saved, sandbox).await;
+        }
+        return Ok(());
+    }
+    // Skipped where the address didn't answer, its timer ran out under a
+    // working turn (#2396). With no answer inside either, the hold it already
+    // has is left to run down.
+    let told = match told_there(saved).await {
+        Some(told) => told,
+        None => match told_inside(c, sandbox, sandbox::PORT).await? {
+            Some(told) => told,
+            None => return Ok(()),
+        },
+    };
+    follow(c, saved, sandbox, &told).await
+}
+
+/// Does what [`step`] says of a machine that `told` its state.
+async fn follow(c: &Conn, saved: &Saved, sandbox: &str, told: &Told) -> Result<(), Refusal> {
+    match step(load(sandbox, told), told.live.len(), told.settled) {
+        Step::Hold => hold(c, sandbox).await,
+        Step::KeepAwake => c.keep_awake(sandbox).await,
+        Step::Rest => rest(c, sandbox).await,
+        // Its quiet clock goes with it, or a wake before the next pass
+        // sees it stopped would bring it back already ten minutes idle.
+        Step::Stop => c.stop(sandbox).await.inspect(|()| forget_quiet(sandbox)),
+        Step::Delete => {
+            c.delete(sandbox).await?;
+            machines::remove(&saved.id).await.map(drop).map_err(|e| Refusal::new(c.label(), &e))
         }
     }
 }
@@ -4848,7 +5011,7 @@ mod tests {
     fn a_sandbox_just_woken_is_not_idle_whatever_its_server_says() {
         // Instabox, Agent37 and E2B keep memory across a stop, so a woken
         // server still reports the idle time it had before it (#2127).
-        let reported = Some(IDLE_STOP + 100);
+        let reported = Load::Idle(IDLE_STOP + 100);
         let waking = Hold::on(&WAKES, "sb_woken_test");
         let again = Hold::on(&WAKES, "sb_woken_test");
         assert_eq!(step(unless_waking("sb_woken_test", reported), 1, 0), Step::KeepAwake);
@@ -4861,16 +5024,30 @@ mod tests {
 
     #[test]
     fn steps_follow_idle_and_settled_sessions() {
-        assert_eq!(step(None, 1, 0), Step::KeepAwake);
-        assert_eq!(step(Some(30), 1, 0), Step::Nothing);
-        assert_eq!(step(Some(IDLE_STOP), 1, 0), Step::Stop);
+        assert_eq!(step(Load::Working, 1, 0), Step::Hold);
+        assert_eq!(step(Load::Held, 1, 0), Step::KeepAwake);
+        assert_eq!(step(Load::Idle(30), 1, 0), Step::Rest);
+        assert_eq!(step(Load::Idle(IDLE_STOP), 1, 0), Step::Stop);
         // A machine still being set up holds nothing yet, and is no settled one.
-        assert_eq!(step(Some(IDLE_STOP - 1), 0, 0), Step::Nothing);
-        assert_eq!(step(None, 0, 0), Step::KeepAwake);
+        assert_eq!(step(Load::Idle(IDLE_STOP - 1), 0, 0), Step::Rest);
+        assert_eq!(step(Load::Held, 0, 0), Step::KeepAwake);
         // One that never got a task goes at the idle mark.
-        assert_eq!(step(Some(IDLE_STOP), 0, 0), Step::Delete);
-        assert_eq!(step(None, 0, 2), Step::Delete);
-        assert_eq!(step(Some(5), 0, 1), Step::Delete);
+        assert_eq!(step(Load::Idle(IDLE_STOP), 0, 0), Step::Delete);
+        assert_eq!(step(Load::Working, 0, 2), Step::Delete);
+        assert_eq!(step(Load::Idle(5), 0, 1), Step::Delete);
+    }
+
+    /// Only work earns the hold of hours: a card waiting on the reader and a
+    /// dev server a finished turn left would be billed for it.
+    #[test]
+    fn only_a_turn_or_a_subagent_reads_as_working() {
+        let report = |busy: Value| load_of(&json!({ "idle": false, "idleSeconds": 0, "busy": busy }));
+        assert_eq!(report(json!([{ "kind": "turn", "sessionId": "a", "waiting": false }])), Load::Working);
+        assert_eq!(report(json!([{ "kind": "turn", "sessionId": "a", "waiting": true }])), Load::Held);
+        assert_eq!(report(json!([{ "kind": "task", "sessionId": "a", "taskId": "t", "taskType": "local_bash" }])), Load::Held);
+        assert_eq!(report(json!([{ "kind": "task", "sessionId": "a", "taskId": "t", "taskType": "local_agent" }])), Load::Working);
+        assert_eq!(report(json!([{ "kind": "terminal", "tty": "pts/0", "command": "vim" }])), Load::Held);
+        assert_eq!(load_of(&json!({ "idle": true, "idleSeconds": 42, "busy": [] })), Load::Idle(42));
     }
 
     #[test]
@@ -5298,6 +5475,11 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             }
             assert!(landed, "{who}: a detached command runs");
 
+            #[cfg(target_os = "linux")]
+            if p == Provider::Boat {
+                unreached_is_tended_through_the_provider(&fake, &c, &id).await;
+            }
+
             c.keep_awake(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             c.stop(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             assert!(c.get(&id).await.unwrap().stopped(), "{who}");
@@ -5364,6 +5546,73 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
                 assert!(c.get(gone).await.map_or_else(|e| e.not_found(), |s| s.failed()), "{who}: gone");
             }
         }
+    }
+
+    /// A dray-serve on a local port, as [`LOAD_PY`] finds one inside a
+    /// machine, answering with the rows and idle report it is given.
+    #[cfg(target_os = "linux")]
+    async fn inside_server(says: std::sync::Arc<std::sync::Mutex<Value>>) -> u16 {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let read = |m: Option<Result<Message, _>>| m.and_then(Result::ok).and_then(|m: Message| serde_json::from_str::<Value>(m.to_text().ok()?).ok());
+                let hello = read(ws.next().await).unwrap();
+                assert_eq!((&hello["v"], &hello["token"]), (&json!(crate::serve::PROTOCOL), &json!("tok")));
+                ws.send(Message::text("{}")).await.unwrap();
+                while let Some(ask) = read(ws.next().await) {
+                    let says = says.lock().unwrap().clone();
+                    let ok = match (ask["cmd"].as_str().unwrap(), ask["args"]["archived"].as_bool()) {
+                        ("list_session_index_items", Some(archived)) => says[if archived { "settled" } else { "live" }].clone(),
+                        _ => says["report"].clone(),
+                    };
+                    // An event ahead of the answer, long enough for each frame size.
+                    ws.send(Message::text(json!({ "event": "x".repeat(70_000) }).to_string())).await.unwrap();
+                    ws.send(Message::text(json!({ "id": ask["id"], "ok": ok }).to_string())).await.unwrap();
+                }
+            }
+        });
+        port
+    }
+
+    /// A machine whose address doesn't answer is asked from inside, and held
+    /// or let go by the same rules: a subagent past its turn's end is work, a
+    /// card waiting on the reader isn't, and a quiet one is set back once.
+    #[cfg(target_os = "linux")]
+    async fn unreached_is_tended_through_the_provider(fake: &fakes::Fake, c: &Conn, id: &str) {
+        let says = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
+        let port = inside_server(says.clone()).await;
+        let saved: Saved = serde_json::from_value(json!({ "id": "unreached", "name": "unreached" })).unwrap();
+        let token = fake.home(id).join(".dray/serve-token");
+        let was = std::fs::read(&token).ok();
+        std::fs::remove_file(&token).ok();
+        assert!(told_inside(c, id, port).await.unwrap().is_none(), "no answer inside is no answer");
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        std::fs::write(&token, "tok\n").unwrap();
+
+        let pass = async |status: &str, report: Value| {
+            *says.lock().unwrap() = json!({ "live": [{ "sessionId": "a", "status": status }], "settled": [{}, {}], "report": report });
+            let told = told_inside(c, id, port).await.unwrap().expect("it answers inside");
+            assert_eq!((told.live.len(), told.settled), (1, 2));
+            follow(c, &saved, id, &told).await.unwrap();
+            fake.take_ttls(id)
+        };
+        let busy = |busy: Value| json!({ "idle": false, "idleSeconds": 0, "busy": [busy] });
+        let turn = |waiting: bool| busy(json!({ "kind": "turn", "sessionId": "a", "waiting": waiting }));
+        let subagent = busy(json!({ "kind": "task", "sessionId": "a", "taskId": "t", "taskType": "local_agent" }));
+        let quiet = json!({ "idle": true, "idleSeconds": 5, "busy": [] });
+        assert_eq!(pass("in_progress", turn(false)).await, [sandbox::WORK_TTL]);
+        assert_eq!(pass("completed", subagent).await, [sandbox::WORK_TTL], "a subagent runs on past its turn");
+        assert_eq!(pass("in_progress", turn(true)).await, [sandbox::AWAKE_TTL], "a card isn't work");
+        assert_eq!(pass("completed", quiet.clone()).await, [sandbox::AWAKE_TTL]);
+        assert!(pass("completed", quiet.clone()).await.is_empty(), "set back once");
+        assert_eq!(pass("in_progress", turn(false)).await, [sandbox::WORK_TTL]);
+        assert_eq!(pass("completed", quiet).await, [sandbox::AWAKE_TTL], "and once more after more work");
+        assert_eq!(pass("in_progress", Value::Null).await, [sandbox::WORK_TTL], "a server with no report is read off its rows");
+        std::fs::write(token, was.unwrap_or_default()).unwrap();
     }
 
     /// The seam against a real account: `DRAY_LIVE_PROVIDER` names it and

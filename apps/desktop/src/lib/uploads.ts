@@ -7,6 +7,10 @@ import { invoke, listen, LOCAL, splitPath, type ServerId } from "@/lib/transport
 /// attachments.rs, stated again so a tile refuses before a byte moves.
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
+/// How long a new task stays on a remote server before its files go over, so
+/// switching past several projects sends them to none of the ones passed.
+export const UPLOAD_DWELL_MS = 1000;
+
 /// One file on its way to a remote server. A remote session cannot read a path
 /// on this Mac, so a pinned attachment is sent over at once and the send names
 /// the server's copy, `path`, instead.
@@ -20,8 +24,11 @@ export type Upload = {
 type Entry = Upload & { id: string; done: Promise<string> };
 
 /// Keyed on server and local path, so a tile and the send that carries it find
-/// one upload, and the same file pinned twice goes over once.
+/// one upload.
 const uploads = new Map<string, Entry>();
+/// Server and the path a copy landed at → the file here it was made from. Paths
+/// alone, so kept for good.
+const originals = new Map<string, string>();
 /// Provisional prompt id → the uploads its send is waiting on.
 const waiting = new Map<string, string[]>();
 const { emit, subscribe } = channel<void>();
@@ -75,6 +82,7 @@ export function upload(server: ServerId, path: string, size: number): Promise<st
       : invoke<string>("upload_attachment", { server, path, id }, LOCAL);
   const settled = done.then(
     (landed) => {
+      originals.set(keyOf(server, landed), path);
       patch(id, { sent: size, path: landed });
       return landed;
     },
@@ -96,24 +104,50 @@ export function upload(server: ServerId, path: string, size: number): Promise<st
 /// cannot go over would be retried on every emit. `files` is read at each
 /// start rather than captured, since a tile taken off forgets its upload before
 /// the tray re-renders, and a captured list would start it straight back up.
-/// Answers the unsubscribe.
-export function keepUploading(server: ServerId, files: () => { path: string; size: number }[]): () => void {
+/// Nothing is sent for the first `wait` ms, bar a file over the cap, which moves
+/// no bytes and whose tile must say why Send does nothing. Answers the stop.
+export function keepUploading(
+  server: ServerId,
+  files: () => { path: string; size: number }[],
+  wait = 0,
+): () => void {
+  let holding = wait > 0;
   const start = () => {
     for (const file of files()) {
+      if (holding && file.size <= MAX_UPLOAD_BYTES) continue;
       if (!uploads.has(keyOf(server, file.path))) void upload(server, file.path, file.size);
     }
   };
   start();
-  return subscribe(start);
+  const timer = holding
+    ? setTimeout(() => {
+        holding = false;
+        start();
+      }, wait)
+    : undefined;
+  const unsubscribe = subscribe(start);
+  return () => {
+    clearTimeout(timer);
+    unsubscribe();
+  };
 }
 
-/// Drops these uploads, so the file is read and sent again the next time it is
-/// pinned — after a send has used it, or a tile was taken off. Kept, a file
-/// edited and attached again would go over as it was the first time.
-export function forget(server: ServerId, paths: string[]) {
-  for (const path of paths) uploads.delete(keyOf(server, path));
+/// Drops these files' uploads, so each is read and sent again the next time it
+/// is pinned — as it is attached, after a send has used it, or once a tile is
+/// taken off. Kept, a file edited and attached again would go over as it was the
+/// first time. On every server, since a new task's files follow it from project to project and can
+/// have gone to several.
+export function forget(paths: string[]) {
+  const gone = new Set(paths);
+  for (const key of uploads.keys()) {
+    if (gone.has(key.slice(key.indexOf("\n") + 1))) uploads.delete(key);
+  }
   emit();
 }
+
+/// The file on this machine that `path`, a copy on `server`, was uploaded from,
+/// or `undefined` for a copy this app did not make.
+export const originalOf = (server: ServerId, path: string): string | undefined => originals.get(keyOf(server, path));
 
 /// Draws `eventId`'s bubble as waiting on these uploads until `stopWaiting`.
 export function waitFor(eventId: string, server: ServerId, paths: string[]) {

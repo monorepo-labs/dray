@@ -201,6 +201,11 @@ impl Desk {
         super::interrupt(&self.client).await
     }
 
+    /// Whether a question is still waiting on the reader.
+    pub fn asking(&self) -> bool {
+        !self.pending.lock().expect("pending permissions poisoned").is_empty()
+    }
+
     /// Retires a card the CLI took back itself: omp's `cancel`, sent when a
     /// dialog times out or the run that raised it is aborted. Its answer would
     /// be ignored, so the card goes and nothing is written.

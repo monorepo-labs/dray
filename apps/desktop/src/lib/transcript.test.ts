@@ -56,6 +56,33 @@ function completed(seq: number, finalText: string | null = null): AgentEvent {
   } as AgentEventPayload);
 }
 
+/// Codex opens a web search with no query and starts it again once it has one.
+describe("a call started twice", () => {
+  const search = (seq: number, query: string) =>
+    event(seq, {
+      type: "tool_call_started",
+      callId: "s1",
+      name: "web_search",
+      toolType: "web",
+      input: { query },
+      rawInput: null,
+      title: query || null,
+    } as AgentEventPayload);
+
+  it("draws one row, on the newest input, where the first stood", () => {
+    const { turns } = buildTranscript(
+      [prompt(0, "look it up", false), search(1, ""), callStarted(2, "b1"), search(3, "codex rpc")],
+      true,
+    );
+
+    expect(turns[0].toolCalls).toBe(2);
+    expect(turns[0].work.map((item) => (isToolGroup(item) ? "group" : item.payload))).toMatchObject([
+      { callId: "s1", input: { query: "codex rpc" } },
+      { callId: "b1" },
+    ]);
+  });
+});
+
 /// A turn that ended badly. `stopReason` is what tells a real failure from the
 /// reader's own Stop, which closes as an error too and draws no row for it.
 function failed(
@@ -1056,6 +1083,13 @@ describe("drawsSameItem", () => {
   it("redraws an old row its edits land on", () => {
     const edits = event(5, { type: "file_edits", callId: "a", edits: [] } as AgentEventPayload);
     expect(redrawn(log, edits)).toContain(0);
+  });
+
+  it("counts edits as a row only where no call draws them", () => {
+    const edits = (callId: string | null) => event(5, { type: "file_edits", callId, edits: [] } as AgentEventPayload);
+    expect([rendersRow(edits(null)), rendersRow(edits("a"))]).toEqual([true, false]);
+    const rows = (callId: string | null) => buildTranscript([...log, edits(callId)], true).turns[0].rows;
+    expect(rows(null)).toBe(rows("a") + 1);
   });
 
   it("redraws a subagent's row as the subagent moves", () => {
