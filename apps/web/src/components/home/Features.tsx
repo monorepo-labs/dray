@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 import { GitHubGlyph } from "@/components/GitHubGlyph";
+import { JiraGlyph } from "@/components/JiraGlyph";
 import { LinearGlyph } from "@/components/LinearGlyph";
 import { Section, Title } from "@/components/home/Section";
 
@@ -15,7 +16,7 @@ export function Features() {
           title="Start from a ticket."
           body={
             <>
-              Pick up a <Mark>GitHub</Mark> or <Mark>Linear</Mark> issue. It stays linked to the chat.
+              Pick up an issue from GitHub, Linear, Jira, Trello or <Mark>any other tracker</Mark>. It stays linked to the chat.
             </>
           }
         />
@@ -29,10 +30,11 @@ export function Features() {
 function Column({ art, title, body }: { art: ReactNode; title: string; body: ReactNode }) {
   return (
     <div className="flex flex-col">
-      <div className="flex h-[220px] shrink-0 flex-col justify-center overflow-clip bg-[#FFFFFF1A] p-6 light:bg-[#F4F4F5]">{art}</div>
+      <div className="flex h-[198px] shrink-0 flex-col justify-center overflow-clip bg-[#FFFFFF1A] p-6 light:bg-[#F4F4F5]">{art}</div>
       <div className="flex flex-col gap-2 border-t border-[#FFFFFF26] p-6 light:border-black/10">
         <h3 className="text-xl leading-[26px] tracking-[-0.02em] text-white light:text-[#0A0A0A]">{title}</h3>
-        <p className="text-[15px] leading-[22px] text-[#8A8A8A] light:text-[#6B6B6B]">{body}</p>
+        {/* Room for the longest body, so stacked cards match in height too. */}
+        <p className="min-h-[66px] text-[15px] leading-[22px] text-[#8A8A8A] sm:max-lg:min-h-[44px] light:text-[#6B6B6B]">{body}</p>
       </div>
     </div>
   );
@@ -42,10 +44,10 @@ function Mark({ children }: { children: ReactNode }) {
   return <mark className="bg-[#FFE14D] px-[3px] text-[#0B0B0F]">{children}</mark>;
 }
 
-function IssueRow({ id, title, selected }: { id: string; title: string; selected?: boolean }) {
+function IssueRow({ glyph: Glyph, id, title, selected }: { glyph: ComponentType<{ className?: string }>; id: string; title: string; selected?: boolean }) {
   return (
     <div className={`flex h-[34px] shrink-0 items-center gap-2.5 px-2.5 ${selected ? "bg-[#1612F8]" : ""}`}>
-      {selected ? <GitHubGlyph className="size-3 shrink-0 text-white" /> : <LinearGlyph className="size-3 shrink-0 text-[#8A8A8A]" />}
+      <Glyph className={`size-3 shrink-0 ${selected ? "text-white" : "text-[#8A8A8A]"}`} />
       <span className={`w-12 shrink-0 font-mono text-[10px] leading-3 tracking-[-0.04em] ${selected ? "text-[#FFFFFFB3]" : "text-[#8A8A8A]"}`}>
         {id}
       </span>
@@ -57,9 +59,9 @@ function IssueRow({ id, title, selected }: { id: string; title: string; selected
 function Issues() {
   return (
     <div aria-hidden className="flex flex-col bg-[#0A0A0A] light:bg-white light:shadow-[0_0_0_1px_#0000000F]">
-      <IssueRow id="DRA-53" title="Add issue tracker" />
-      <IssueRow id="dray#255" title="Paste images" selected />
-      <IssueRow id="DRA-61" title="Retry uploads" />
+      <IssueRow glyph={LinearGlyph} id="DRA-53" title="Add issue tracker" />
+      <IssueRow glyph={GitHubGlyph} id="dray#255" title="Paste images" selected />
+      <IssueRow glyph={JiraGlyph} id="WEB-12" title="Retry uploads" />
     </div>
   );
 }
@@ -90,7 +92,7 @@ function PullRequest() {
 
 function Browser() {
   return (
-    <div aria-hidden className="flex h-[172px] shrink-0 flex-col bg-[#0A0A0A] light:bg-white light:shadow-[0_0_0_1px_#0000000F]">
+    <div aria-hidden className="flex h-[150px] shrink-0 flex-col bg-[#0A0A0A] light:bg-white light:shadow-[0_0_0_1px_#0000000F]">
       <div className="flex h-6 shrink-0 items-center gap-1.5 bg-[#161616] px-2 light:bg-[#EDEDF0]">
         <span className="size-[5px] shrink-0 rounded-[3px] bg-[#3D3D3D] light:bg-[#C7C7CD]" />
         <span className="size-[5px] shrink-0 rounded-[3px] bg-[#3D3D3D] light:bg-[#C7C7CD]" />
