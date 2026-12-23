@@ -1,8 +1,8 @@
 //! The issue a session is working on, whoever tracks it.
 //!
-//! Two trackers now, and neither is a word a reader sees: everything on screen
+//! Several trackers, and none is a word a reader sees: everything on screen
 //! is an *issue*, and everything below this file's vocabulary lives in
-//! `linear.rs` and `github.rs`. That was the promise this file's header made
+//! `linear.rs`, `github.rs`, `gitlab.rs` and `plugin.rs`. That was the promise this file's header made
 //! while there was one — a second tracker is a module and a variant, not a
 //! rename of every surface — and it is why [`IssueRef`] has always carried its
 //! own [`IssueTracker`].
@@ -13,7 +13,8 @@
 //! `#123` is deliberately refused — a number alone means nothing without a
 //! repository beside it, and a prompt is full of them. GitLab's reference,
 //! `group/subgroup/project#123`, is told from GitHub's by its depth: see
-//! [`gitlab`].
+//! [`gitlab`]. A plugin's is `<plugin id>:<key>`, a `:` neither holds: see
+//! [`plugin`].
 //!
 //! Two halves, and they answer different questions. The **connection** is the
 //! account: Linear's is a personal API key in `credentials.json`, GitHub's is
@@ -25,12 +26,18 @@
 
 #[path = "card.rs"]
 pub mod card;
+#[path = "cli.rs"]
+pub mod cli;
 #[path = "github.rs"]
 pub mod github;
 #[path = "gitlab.rs"]
 pub mod gitlab;
 #[path = "linear.rs"]
 pub mod linear;
+#[path = "markup.rs"]
+mod markup;
+#[path = "plugin.rs"]
+pub mod plugin;
 
 use std::{collections::HashMap, path::PathBuf};
 
@@ -42,20 +49,55 @@ use crate::{settings, store};
 
 /// Who tracks the issue. On the wire and on disk, which is what kept a session
 /// linked to a Linear issue readable when the second variant landed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "events.ts")]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, TS)]
+#[ts(export, export_to = "events.ts", type = "\"linear\" | \"github\" | \"gitlab\" | (string & {})")]
 pub enum IssueTracker {
     /// The default, and it has to stay so: an [`IssueQuery`] written before the
     /// field existed carries no tracker, and every one of those meant Linear.
     #[default]
     Linear,
     Github,
-    /// Read only: issue cards, tags and the opened issue's pane (#2007).
+    /// Read, filed and commented on through `glab` (#2007); no status is
+    /// written there.
     Gitlab,
+    /// One the reader plugged in, by its plugin's id, which is also how it is
+    /// spelled on the wire.
+    Plugin(&'static str),
+}
+
+impl Serialize for IssueTracker {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for IssueTracker {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let said = String::deserialize(from)?;
+        Ok(match said.as_str() {
+            "linear" => Self::Linear,
+            "github" => Self::Github,
+            "gitlab" => Self::Gitlab,
+            id if crate::byo_boat::plugin::valid_id(id) => Self::Plugin(crate::byo_boat::plugin::intern(id)),
+            _ => return Err(serde::de::Error::custom(format!("{said:?} is not an issue tracker"))),
+        })
+    }
 }
 
 impl IssueTracker {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Github => "github",
+            Self::Gitlab => "gitlab",
+            Self::Plugin(id) => id,
+        }
+    }
+
+    fn spelled(&self) -> String {
+        self.name().to_string()
+    }
+
     /// Which tracker an identifier belongs to, read off its shape alone.
     ///
     /// `owner/repo#123` is GitHub's own cross-repo spelling and a Linear
@@ -69,6 +111,9 @@ impl IssueTracker {
     /// not know is better tried against the tracker it might belong to than
     /// refused outright.
     pub fn of(identifier: &str) -> Self {
+        if let Some((id, _)) = plugin::split_address(identifier) {
+            return Self::Plugin(crate::byo_boat::plugin::intern(id));
+        }
         match identifier.rsplit_once('#') {
             Some((repo, _)) if gitlab::is_gitlab_repo(repo) => Self::Gitlab,
             Some(_) => Self::Github,
@@ -90,7 +135,8 @@ impl IssueTracker {
 /// identifier's shape. It lands in `index.json` and every log's prompts, and a
 /// build from before GitLab fails a variant it cannot spell — the session, or
 /// the whole index, with it. Written as GitHub, an older build draws the tag
-/// and fails only on opening it.
+/// and fails only on opening it. A plugin's is written as Linear, whose shape
+/// it is closest to, for the same reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase", from = "StoredIssueRef")]
@@ -109,6 +155,7 @@ pub struct IssueRef {
 fn tracker_older_builds_read<S: serde::Serializer>(tracker: &IssueTracker, out: S) -> Result<S::Ok, S::Error> {
     match tracker {
         IssueTracker::Gitlab => IssueTracker::Github.serialize(out),
+        IssueTracker::Plugin(_) => IssueTracker::Linear.serialize(out),
         other => other.serialize(out),
     }
 }
@@ -126,9 +173,10 @@ struct StoredIssueRef {
 
 impl From<StoredIssueRef> for IssueRef {
     fn from(r: StoredIssueRef) -> Self {
-        let tracker = match r.tracker {
-            IssueTracker::Github if IssueTracker::of(&r.identifier) == IssueTracker::Gitlab => IssueTracker::Gitlab,
-            other => other,
+        let tracker = match (r.tracker, IssueTracker::of(&r.identifier)) {
+            (IssueTracker::Github, IssueTracker::Gitlab) => IssueTracker::Gitlab,
+            (IssueTracker::Linear, plugin @ IssueTracker::Plugin(_)) => plugin,
+            (other, _) => other,
         };
         IssueRef { tracker, id: r.id, identifier: r.identifier, title: r.title, url: r.url }
     }
@@ -333,7 +381,7 @@ pub struct IssueDetail {
 /// The tracker's own two answers to "my issues", and a third for looking past
 /// them. Deliberately not a pair of booleans: assigned *and* created is a
 /// question nobody asks, and two flags can express it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum IssueScope {
@@ -383,6 +431,87 @@ pub struct IssueQuery {
     /// makes that possible: a read that never happens costs nothing, and the
     /// two answers cache under separate keys.
     pub settled: bool,
+}
+
+/// One page of a list, and where the next one starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct IssuePage {
+    pub issues: Vec<Issue>,
+    /// The tracker's own cursor, handed back as it came with the same query.
+    /// `None` at the end.
+    pub next: Option<String>,
+    /// Why part of the list isn't here, a sentence each: one GitLab of several
+    /// that could not be reached.
+    pub missing: Vec<String>,
+}
+
+/// What a new issue is made of. Only the title is always needed, and each
+/// tracker refuses what it has no field for rather than dropping it.
+#[derive(Debug, Clone, Default, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase", default)]
+pub struct NewIssue {
+    pub title: String,
+    pub body: Option<String>,
+    /// Which bucket it goes in, as [`IssueQuery::team_id`] names one: a Linear
+    /// team, a GitHub repository, a GitLab project.
+    pub team: Option<String>,
+    /// A Linear or a plugin's project, by id, key or name. Under Linear it
+    /// brings its own team, and under GitHub and GitLab it reads as `team`.
+    pub project: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub priority: Option<String>,
+    pub labels: Vec<String>,
+}
+
+fn given(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty())
+}
+
+impl NewIssue {
+    fn body(&self) -> Option<&str> {
+        self.body.as_deref().filter(|b| !b.trim().is_empty())
+    }
+
+    fn team(&self) -> Option<&str> {
+        given(&self.team)
+    }
+
+    fn project(&self) -> Option<&str> {
+        given(&self.project)
+    }
+
+    fn kind(&self) -> Option<&str> {
+        given(&self.kind)
+    }
+
+    /// The priority asked for. None at all where it is "none", which is what
+    /// an issue filed without one already has.
+    fn level(&self) -> Result<Option<IssuePriority>, IssueUnavailable> {
+        let Some(said) = given(&self.priority) else { return Ok(None) };
+        priority_named(said).map(|p| Some(p).filter(|p| *p != IssuePriority::None)).map_err(IssueUnavailable::Other)
+    }
+}
+
+/// A priority by its name.
+fn priority_named(said: &str) -> Result<IssuePriority, String> {
+    let said = said.trim().to_ascii_lowercase();
+    serde_json::from_value(said.as_str().into()).map_err(|_| format!("{said:?} isn't urgent, high, medium, low or none"))
+}
+
+/// What a write that went through and couldn't be read back says: asking
+/// again would make a second one.
+fn made_unread(who: &str) -> IssueUnavailable {
+    IssueUnavailable::Other(format!("The issue was sent, but {who} answered nothing Dray can read back. Look in {who} before trying again."))
+}
+
+/// Newest filed first. RFC 3339 in one zone sorts as text; in several it does
+/// not.
+fn newest_first(rows: &mut [Issue]) {
+    rows.sort_by_key(|i| std::cmp::Reverse(chrono::DateTime::parse_from_rfc3339(&i.created_at).map(|t| t.timestamp_millis()).unwrap_or(i64::MIN)));
 }
 
 /// The filter row's options, read once per connection rather than per keystroke.
@@ -579,7 +708,6 @@ async fn delete_key() -> Result<(), String> {
 
 /// A credential stored under `name`, or `None` where nothing is. The Linear
 /// key and each remote server's token (`servers.rs`) share this one file.
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) async fn credential(name: &str) -> Option<String> {
     read_credentials().await.remove(name).filter(|v| !v.trim().is_empty())
 }
@@ -702,12 +830,17 @@ pub fn issue_tags(prompt: &str) -> Vec<String> {
 /// reach the same answer today and would stop doing so the day either rule
 /// widens.
 ///
+/// A plugin's address holds a `:`, which neither of the others does here.
+///
 /// A bare `#123` is refused, deliberately. A number alone is meaningful only
 /// relative to a repository and a prompt is full of them — `#1` in prose would
 /// file a session under whichever repo happened to be nearest.
 pub fn parse_identifier(text: &str) -> Option<String> {
     if let Some(id) = parse_github_identifier(text) {
         return Some(id);
+    }
+    if text.contains(':') {
+        return plugin::parse_address(text);
     }
 
     let (key, number) = text.split_once('-')?;
@@ -842,10 +975,34 @@ pub async fn expand_tags(prompt: &str, named: &[String]) -> ExpandedTags {
     // still have to reach the prompt, so this is not a return — and a GitHub
     // tag in the same prompt does not need it at all.
     let key = read_key().await;
+    crate::byo_boat::plugin::ensure_loaded().await;
 
     let resolved = resolve_tags(&wanted, |tag| look_up_tag(key.as_deref(), tag)).await;
 
     apply_tags(prompt, &wanted, resolved)
+}
+
+/// The plugin tracker holding a bare `WEB-12`'s project, with its key.
+async fn claimed(tag: &str) -> Option<(&'static str, &str)> {
+    if IssueTracker::of(tag) != IssueTracker::Linear {
+        return None;
+    }
+    let (project, _) = tag.rsplit_once('-')?;
+    Some((plugin::claiming(project).await?, tag))
+}
+
+/// What a person typed, as Dray names the issue: a tracker's own spelling
+/// kept, and a bare `WEB-12` a plugin's address where Linear isn't connected
+/// and that plugin holds project `WEB`.
+pub async fn address(text: &str) -> Option<String> {
+    crate::byo_boat::plugin::ensure_loaded().await;
+    let identifier = parse_identifier(text.trim().trim_start_matches('#'))?;
+    if read_key().await.is_none() {
+        if let Some((id, key)) = claimed(&identifier).await {
+            return Some(format!("{id}:{key}"));
+        }
+    }
+    Some(identifier)
 }
 
 /// Looks every tag up at once, answering in the order they were written.
@@ -867,15 +1024,30 @@ async fn look_up_tag(key: Option<&str>, tag: &str) -> Option<IssueRef> {
         // No id to try: a tag is a spelling, and the whole point of this
         // call is to find out what it names.
         IssueTracker::Linear => match key {
-            Some(key) => linear::get_issue(key, tag, None).await,
+            Some(key) => linear::get_issue(key, tag, None).await.map(|d| d.issue.to_ref()),
             None => Err(IssueUnavailable::NotConnected),
         },
-        IssueTracker::Github => github::get_issue(tag).await,
-        IssueTracker::Gitlab => gitlab::get_issue(tag).await,
+        IssueTracker::Github => github::get_issue(tag).await.map(|d| d.issue.to_ref()),
+        IssueTracker::Gitlab => gitlab::get_issue(tag).await.map(|d| d.issue.to_ref()),
+        IssueTracker::Plugin(id) => match plugin::split_address(tag) {
+            Some((_, key)) => plugin::resolve(id, key).await.map_err(Into::into),
+            None => Err(IssueUnavailable::NotConnected),
+        },
+    };
+    // Linear first, since `WEB-12` is its spelling; a plugin only where
+    // Linear has no such issue and the plugin holds that project.
+    let found = match found {
+        Err(IssueUnavailable::NotConnected | IssueUnavailable::Other(_)) => match claimed(tag).await {
+            Some((id, key)) => plugin::resolve(id, key).await.map_err(Into::into),
+            None => found,
+        },
+        found => found,
     };
 
     match found {
-        Ok(detail) => Some(detail.issue.to_ref()),
+        Ok(found) => Some(found),
+        // Best effort, always: a send must never fail because a tracker is
+        // unreachable, so the tag stays as text and nothing is said.
         Err(IssueUnavailable::NotConnected) => None,
         Err(e) => {
             eprintln!("[issue tag {tag}] {e:?}");
@@ -993,6 +1165,18 @@ fn apply_tags(
 pub struct IntegrationsView {
     pub linear: Option<TrackerAccount>,
     pub github: Option<TrackerAccount>,
+    /// `glab`'s sign-ins, their hosts in `org_name`.
+    pub gitlab: Option<TrackerAccount>,
+    /// `gitlab` is still being read, so its absence says nothing yet.
+    pub gitlab_reading: bool,
+    /// Trackers the reader took off Issues. Their account stays above, since
+    /// pull requests, tags and the rest of Dray go on using it.
+    pub off: Vec<IssueTracker>,
+    /// GitHub and GitLab where the reader put them on Issues. One in neither
+    /// list is signed in and never picked.
+    pub on: Vec<IssueTracker>,
+    /// Every tracker plugin installed here, connected or not.
+    pub plugins: Vec<plugin::TrackerPlugin>,
 }
 
 /// The connected accounts.
@@ -1009,18 +1193,87 @@ pub struct IntegrationsView {
 /// spawns nothing to find out it has not.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_integrations() -> IntegrationsView {
-    let cached = settings::read().await.linear_account;
+    let mut settings = settings::read().await;
     let connected = read_key().await.is_some();
-
-    let github = match crate::binpath::gh().await {
-        Some(_) => github::account().await.ok(),
-        None => None,
+    let github = async {
+        match crate::binpath::gh().await {
+            Some(_) => github::account().await.ok(),
+            None => None,
+        }
     };
+    let (github, gitlab) = tokio::join!(github, crate::gitlab::account());
+    let gitlab_reading = gitlab.is_err();
+    if settings.issues_on.is_none() {
+        settings = adopt_used(settings, connected, github.is_some()).await;
+    }
 
     IntegrationsView {
-        linear: connected.then_some(cached).flatten(),
+        linear: connected.then_some(settings.linear_account).flatten(),
         github,
+        gitlab: gitlab.ok().flatten().map(|(user, hosts)| TrackerAccount {
+            tracker: IssueTracker::Gitlab,
+            user_id: user.clone(),
+            user_name: user,
+            org_name: hosts,
+        }),
+        gitlab_reading,
+        off: offable_in(&settings.issues_off),
+        on: offable_in(settings.issues_on.as_deref().unwrap_or_default()),
+        plugins: plugin::installed().await,
     }
+}
+
+/// The trackers with a switch of their own: their sign-in is a CLI's and
+/// serves pull requests too. Linear and a plugin are disconnected instead.
+const OFFABLE: [IssueTracker; 2] = [IssueTracker::Github, IssueTracker::Gitlab];
+
+fn offable_in(names: &[String]) -> Vec<IssueTracker> {
+    OFFABLE.into_iter().filter(|t| names.contains(&t.spelled())).collect()
+}
+
+/// Which of GitHub and GitLab were in use before Issues asked: one a session
+/// is linked to, and a signed-in GitHub beside Linear, whose page offered it.
+fn used_before<'a>(beside_linear: bool, linked: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let linked: Vec<IssueTracker> = linked.map(IssueTracker::of).collect();
+    OFFABLE
+        .into_iter()
+        .filter(|t| linked.contains(t) || (beside_linear && *t == IssueTracker::Github))
+        .map(|t| t.spelled())
+        .collect()
+}
+
+/// Puts [`used_before`] on Issues, once: a link made after this is no pick.
+async fn adopt_used(settings: settings::AppSettings, linear: bool, github: bool) -> settings::AppSettings {
+    // Unreadable is not unused, so it is asked again next time.
+    let Ok(index) = crate::store::read_index().await else { return settings };
+    let used = used_before(linear && github, index.iter().flat_map(|s| &s.issues).map(|i| i.identifier.as_str()));
+    // Offline looks like signed out, so it isn't settled by one launch.
+    if linear && !github {
+        return settings::AppSettings { issues_on: Some(used), ..settings };
+    }
+    let kept = settings::update(|next| {
+        next.issues_on.get_or_insert(used);
+    })
+    .await;
+    kept.unwrap_or(settings)
+}
+
+/// Puts a tracker on Issues or takes it off, its sign-in untouched.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_issue_tracker(tracker: IssueTracker, on: bool) -> Result<IntegrationsView, String> {
+    if !OFFABLE.contains(&tracker) {
+        return Err("Only GitHub and GitLab are turned off here. Disconnect any other tracker.".into());
+    }
+    settings::update(|next| {
+        let name = tracker.spelled();
+        let picked = next.issues_on.get_or_insert_default();
+        picked.retain(|t| *t != name);
+        next.issues_off.retain(|t| *t != name);
+        if on { picked } else { &mut next.issues_off }.push(name);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(get_integrations().await)
 }
 
 /// `owner/repo` for the session's own checkout, or `None`.
@@ -1097,16 +1350,67 @@ pub async fn list_issues(query: IssueQuery, limit: usize) -> Result<Vec<Issue>, 
         IssueTracker::Linear => {
             let key = linear_key().await?;
 
-            linear::list_issues(&key, &query, limit).await
+            linear::list_issues(&key, &query, None, limit).await.map(|page| page.issues)
         }
         // No repository is every repository: one search, the way the pull
         // requests page reads, so a machine with no project attached still
         // lists the reader's issues (#2048).
         IssueTracker::Github => match query.team_id.as_deref().filter(|id| !id.is_empty()) {
             Some(repo) => github::list_issues(repo, &query, limit).await,
-            None => github::search_issues(&query, limit).await,
+            None => github::search_issues(&query, None, limit).await.map(|page| page.issues),
         },
-        IssueTracker::Gitlab => Err(IssueUnavailable::Other("GitLab issues are not listed here".into())),
+        IssueTracker::Gitlab => gitlab::list_issues(&query, None, limit).await.map(|page| page.issues),
+        IssueTracker::Plugin(id) => {
+            let mut rows = plugin::list(id, &query, None, limit).await?.issues;
+            rows.truncate(limit);
+            Ok(rows)
+        }
+    }
+}
+
+/// One page of `query`'s issues, from `after` or the start.
+///
+/// Beside [`list_issues`] rather than in place of it: the phones and older
+/// apps still ask that one.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn list_issues_page(query: IssueQuery, after: Option<String>, limit: usize) -> Result<IssuePage, IssueUnavailable> {
+    let after = after.as_deref().filter(|a| !a.is_empty());
+    match query.tracker {
+        IssueTracker::Linear => linear::list_issues(&linear_key().await?, &query, after, limit).await,
+        IssueTracker::Github => github::search_issues(&query, after, limit).await,
+        IssueTracker::Gitlab => gitlab::list_issues(&query, after, limit).await,
+        IssueTracker::Plugin(id) => Ok(plugin::list(id, &query, after, limit).await?),
+    }
+}
+
+/// Files an issue on `tracker` and answers with it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn create_issue(tracker: IssueTracker, issue: NewIssue) -> Result<Issue, IssueUnavailable> {
+    if issue.title.trim().is_empty() {
+        return Err(IssueUnavailable::Other("Give the issue a title.".into()));
+    }
+    match tracker {
+        IssueTracker::Linear => linear::create_issue(&linear_key().await?, &issue).await,
+        IssueTracker::Github => github::create_issue(&issue).await,
+        IssueTracker::Gitlab => gitlab::create_issue(&issue).await,
+        IssueTracker::Plugin(id) => Ok(plugin::create(id, issue).await?),
+    }
+}
+
+/// Comments on an issue, `id` its tracker's own where the caller holds one.
+///
+/// Answers nothing: a re-read here that failed would report a comment that
+/// went through as one that didn't, and invite a second.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn comment_issue(identifier: String, id: Option<String>, body: String) -> Result<(), IssueUnavailable> {
+    if body.trim().is_empty() {
+        return Err(IssueUnavailable::Other("The comment is empty.".into()));
+    }
+    match IssueTracker::of(&identifier) {
+        IssueTracker::Linear => linear::comment_issue(&linear_key().await?, &identifier, id.as_deref(), &body).await,
+        IssueTracker::Github => github::comment_issue(&identifier, &body).await,
+        IssueTracker::Gitlab => gitlab::comment_issue(&identifier, &body).await,
+        IssueTracker::Plugin(tracker) => Ok(plugin::comment(tracker, plugin_key(&identifier)?, id.as_deref(), &body).await?),
     }
 }
 
@@ -1129,19 +1433,40 @@ pub async fn get_issue(
         }
         // `id` goes unread: GitHub redirects a transferred issue on its own
         // side, so the identifier keeps working where a Linear one renumbers.
-        IssueTracker::Github => github::get_issue(&identifier).await,
+        IssueTracker::Github => match plugin_card_row(&identifier).await {
+            Some(name) => Err(IssueUnavailable::Other(format!("Update Dray on this device to open {name} issues."))),
+            None => github::get_issue(&identifier).await,
+        },
         IssueTracker::Gitlab => gitlab::get_issue(&identifier).await,
+        IssueTracker::Plugin(tracker) => {
+            let key = plugin_key(&identifier)?;
+            Ok(plugin::get(tracker, key, id.as_deref()).await?)
+        }
     }
+}
+
+/// The plugin whose card an app from before plugins opened a row of: it reads
+/// every card as a repository's, so it asks for `jira#1`, the row's place.
+async fn plugin_card_row(identifier: &str) -> Option<String> {
+    let (repo, _) = identifier.rsplit_once('#')?;
+    if repo.contains('/') {
+        return None;
+    }
+    crate::byo_boat::plugin::ensure_loaded().await;
+    crate::byo_boat::plugin::find_tracker(repo).map(|t| t.manifest.name.clone())
+}
+
+/// The tracker's own key in a plugin's address.
+fn plugin_key(identifier: &str) -> Result<&str, IssueUnavailable> {
+    plugin::split_address(identifier).map(|(_, key)| key).ok_or_else(|| IssueUnavailable::Other(format!("{identifier} is not an issue")))
 }
 
 /// Moves an issue's status or priority, and answers with the issue as it now
 /// stands.
 ///
-/// **The only write this app makes to a tracker.** Everything else here reads:
-/// a link is a fact about the session, and status and priority are the two
-/// things a reader otherwise leaves the app to change. Assignee, labels and
-/// comments stay out — the agent has the tracker's own MCP server for those,
-/// and each is a picker over a workspace-wide list this panel has no room for.
+/// The one change made to an issue that is already there, beside
+/// [`comment_issue`]. Assignee and labels stay out: the agent has the
+/// tracker's own MCP server or CLI for those.
 ///
 /// Both fields are optional and `None` means *leave it*, which is why priority
 /// arrives as an `Option<IssuePriority>` rather than as a number: "no priority"
@@ -1158,7 +1483,7 @@ pub async fn update_issue(
     state_id: Option<String>,
     priority: Option<IssuePriority>,
 ) -> Result<IssueDetail, IssueUnavailable> {
-    // Read only: the pane draws no status menu for one, as `states` is empty.
+    // The pane draws no status menu for one, as `states` is empty.
     if let IssueTracker::Gitlab = IssueTracker::of(&identifier) {
         return Err(IssueUnavailable::Other("Dray does not change GitLab issues".into()));
     }
@@ -1178,6 +1503,14 @@ pub async fn update_issue(
         }
 
         return github::get_issue(&identifier).await;
+    }
+
+    if let IssueTracker::Plugin(tracker) = IssueTracker::of(&identifier) {
+        let key = plugin_key(&identifier)?;
+        if state_id.is_some() || priority.is_some() {
+            plugin::update(tracker, key, &id, state_id.as_deref(), priority).await?;
+        }
+        return Ok(plugin::get(tracker, key, Some(&id)).await?);
     }
 
     let key = linear_key().await?;
@@ -1236,13 +1569,31 @@ pub async fn list_issue_filters(
         // The repository decides the labels, so this read moves with the pick
         // rather than being made once per connection the way Linear's is.
         IssueTracker::Github => github::list_filters(repo.as_deref()).await,
-        IssueTracker::Gitlab => Err(IssueUnavailable::Other("GitLab issues are not listed here".into())),
+        IssueTracker::Gitlab => gitlab::list_filters(repo.as_deref()).await,
+        // A project's id here, for the trackers whose labels and statuses are
+        // a project's own.
+        IssueTracker::Plugin(id) => Ok(plugin::filters(id, repo.as_deref()).await?),
     }
 }
 
+/// Signs a tracker plugin in with what its fields ask for, checked with the
+/// tracker before any of it is kept.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn connect_tracker(id: String, fields: plugin::Auth) -> Result<IntegrationsView, String> {
+    crate::byo_boat::plugin::ensure_loaded().await;
+    plugin::connect(&id, fields).await?;
+    Ok(get_integrations().await)
+}
+
+/// Forgets a tracker plugin's sign-in. Sessions keep their links, as Linear's do.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn disconnect_tracker(id: String) -> Result<IntegrationsView, String> {
+    plugin::disconnect(&id).await?;
+    Ok(get_integrations().await)
+}
+
 /// Untags a session. The issue itself is untouched: a link is a fact about the
-/// session, and the only write this app makes to a tracker is [`update_issue`],
-/// which a reader has to ask for by name.
+/// session, never a write to its tracker.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn unlink_issue(
     session_id: String,
@@ -1378,6 +1729,22 @@ mod tests {
         // holding the same key.
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(left.len(), 1, "only the credentials file should remain");
+    }
+
+    /// An older build fails a tracker it cannot spell, and the whole index with
+    /// it, so a plugin's ref is written as Linear and read back by its shape.
+    #[test]
+    fn a_plugins_ref_is_written_so_older_builds_read_it() {
+        let r = bare_ref("plane:WEB-12".into());
+        assert_eq!(r.tracker, IssueTracker::Plugin("plane"));
+        let written = serde_json::to_value(&r).unwrap();
+        assert_eq!(written["tracker"], "linear");
+        assert_eq!(serde_json::from_value::<IssueRef>(written).unwrap(), r);
+        assert_eq!(serde_json::to_value(IssueTracker::Plugin("plane")).unwrap(), "plane");
+        assert_eq!(serde_json::from_str::<IssueTracker>("\"plane\"").unwrap(), IssueTracker::Plugin("plane"));
+        assert!(serde_json::from_str::<IssueTracker>("\"No Such\"").is_err());
+        // A GitLab host's port is no plugin.
+        assert_eq!(IssueTracker::of("localhost:8929/group/project#12"), IssueTracker::Gitlab);
     }
 
     #[test]
@@ -1554,5 +1921,15 @@ mod tests {
                 IssuePriority::None
             ]
         );
+    }
+
+    /// Someone already reading GitHub issues must not meet the first screen,
+    /// and a sign-in nobody used for issues must.
+    #[test]
+    fn a_tracker_in_use_before_the_choice_is_on_issues() {
+        assert_eq!(used_before(false, [].into_iter()), Vec::<String>::new());
+        assert_eq!(used_before(true, [].into_iter()), ["github"]);
+        assert_eq!(used_before(false, ["o/r#4", "jira:WEB-1"].into_iter()), ["github"]);
+        assert_eq!(used_before(false, ["g/s/p#4", "DRA-5"].into_iter()), ["gitlab"]);
     }
 }

@@ -5,23 +5,23 @@ sidebar:
   order: 0
 ---
 
-The marketplace lists plugins people have built for Dray. Today they are [sandbox plugins](/plugins/sandboxes): providers Dray doesn't build in. Browse them on their kind's page in Settings, sandbox plugins under Marketplace in Settings → Sandboxes, or at [drayhq.com/plugins](https://drayhq.com/plugins).
+The marketplace lists plugins people have built for Dray. There are two kinds: [sandbox plugins](/plugins/sandboxes), providers Dray doesn't build in, and [issue tracker plugins](/plugins/issue-trackers). Browse them on their kind's page in Settings, sandboxes in Settings → Sandboxes and trackers in Settings → Integrations, or at [drayhq.com/plugins](https://drayhq.com/plugins).
 
 ## Install one
 
-In Settings → Sandboxes, find a plugin under **Marketplace** and press **Install**. Or from the command line:
+For a sandbox, go to Settings → Sandboxes, find it under **Marketplace** and press **Install**. For an issue tracker, go to the Issues page or Settings → Integrations and press **Connect** on its row. Or from the command line:
 
 ```bash
 dray plugin add cubicle
 ```
 
-Before anything installs, Dray shows who made the plugin and its source repo, and asks. **A plugin runs code on your machine**, so install only what you trust. Dray installs the exact commit the listing names, the one that was reviewed, never the repo's latest. It downloads that commit as a file from a GitHub release of dray-plugins and checks its hash before installing. Each plugin shows how many times it has been installed: GitHub's public download count for those files, updated daily.
+Before anything installs, Dray shows who made the plugin, links its source, and asks. Dray installs the exact commit the listing names, the one that was reviewed, never the repo's latest. It downloads that commit as a file from a GitHub release of dray-plugins and checks its hash before installing. Each plugin shows how many times it has been installed: GitHub's public download count for those files, updated daily.
 
-A plugin installs on one Dray server. With more than one, pick the server beside the Marketplace heading. Once a sandbox plugin is installed, press **Connect** on its row and give it your provider's API key.
+A plugin installs on one Dray server. With more than one, pick the server beside the Marketplace heading. Once a sandbox plugin is installed, press **Connect** on its row and give it your provider's API key. A tracker goes straight on to its sign-in. Trackers install on your own machine's server, the one the Issues page reads.
 
 ## Update and remove
 
-When a listing moves to a newer commit, its Marketplace row shows an update button. **Remove** takes it out; disconnect its account first. From the command line, `dray plugin add <name>` again updates it and `dray plugin rm <name>` removes it.
+When a listing moves to a newer commit, its Marketplace row shows an update button. A tracker's is in the menu on its row in Settings → Integrations, with **Remove plugin**. **Remove** takes it out; disconnect its account first. From the command line, `dray plugin add <name>` again updates it and `dray plugin rm <name>` removes it.
 
 ## List yours
 

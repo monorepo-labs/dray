@@ -23,7 +23,7 @@ const COMPACT = new Intl.NumberFormat("en", { notation: "compact" });
 /// "12", "1.2K"; nothing for none.
 export const installs = (n?: number) => (typeof n === "number" && Number.isInteger(n) && n > 0 ? COMPACT.format(n) : null);
 
-const KINDS: Record<string, string> = { sandbox: "Sandbox" };
+const KINDS: Record<string, string> = { sandbox: "Sandbox", issues: "Issue tracker" };
 export const kindLabel = (kind: string) => KINDS[kind] ?? kind;
 
 /// Every listing, read again at most every ten minutes. A failed read is an

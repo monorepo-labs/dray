@@ -60,15 +60,19 @@ export function Tick({ on, small = false }: { on: boolean; small?: boolean }) {
 
 /// Which servers a connection may use. The list is there only while it is one
 /// to tick, by name alone: whether a server is up has nothing to do with it.
+/// `startsEmpty` is for a page that waits for a button: where a change saves
+/// at once, an empty start would cut the assistant off.
 export function ServerAccess({
   servers,
   value,
   onChange,
+  startsEmpty = false,
   inset = "px-6",
 }: {
   servers: Server[];
   value: Servers;
   onChange: (value: Servers) => void;
+  startsEmpty?: boolean;
   inset?: string;
 }) {
   // Two servers with one name are told apart by org.
@@ -80,7 +84,7 @@ export function ServerAccess({
         <select
           aria-label="Servers it can use"
           value={value === "any" ? "any" : "only"}
-          onChange={(e) => onChange(e.target.value === "any" ? "any" : servers.map((s) => s.id))}
+          onChange={(e) => onChange(e.target.value === "any" ? "any" : startsEmpty ? [] : servers.map((s) => s.id))}
           className="h-11 w-full cursor-pointer appearance-none rounded-none border border-white/20 bg-transparent pr-10 pl-3 text-[15px] outline-none focus-visible:border-white/60 light:border-black/15 light:focus-visible:border-black/50 [&>option]:bg-white [&>option]:text-black"
         >
           <option value="any">Any of my servers</option>

@@ -1,9 +1,9 @@
 import { relativeTime } from "@/lib/format";
 import type { Harness } from "@/types/events";
 
-/// Remote MCP's UI, dev builds only until it goes live (#900).
-/// `dray_proto::REMOTE_MCP` is the server's half; flip both together.
-export const REMOTE_MCP = import.meta.env.DEV;
+/// Remote MCP's UI. `dray_proto::REMOTE_MCP` is the server's half; flip both
+/// together.
+export const REMOTE_MCP = true;
 
 /// Which servers an assistant reaches: any the account may use, now and
 /// later, or the ids ticked.

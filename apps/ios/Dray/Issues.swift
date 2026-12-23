@@ -41,8 +41,11 @@ struct Issue: Codable, Hashable, Identifiable {
     let pullRequests: [Int]
     let issueType: IssueLabel?
 
-    /// `#12`, the repository named beside it where rows span several; Linear's is already short.
-    var short: String { identifier.lastIndex(of: "#").map { String(identifier[$0...]) } ?? identifier }
+    /// `#12`, the repository named beside it where rows span several; a plugin's key without
+    /// its tracker; Linear's is already short.
+    var short: String {
+        pluginKey(identifier) ?? identifier.lastIndex(of: "#").map { String(identifier[$0...]) } ?? identifier
+    }
 }
 
 struct IssueComment: Decodable, Hashable {
@@ -83,9 +86,43 @@ struct TrackerAccount: Codable {
     let orgName: String
 }
 
+/// A tracker plugged into the server. `account` is nil where nobody has signed in to it.
+struct TrackerPlugin: Codable {
+    let id: String
+    let name: String
+    let account: TrackerAccount?
+    /// Whose issues it lists, its default first: `assigned`, `created`, `all`.
+    let scopes: [String]
+    /// What it can do past reading: `update`, `priority`.
+    let commands: [String]
+}
+
 struct Integrations: Codable {
     let linear: TrackerAccount?
     let github: TrackerAccount?
+    /// Nil on a server from before plugins.
+    let plugins: [TrackerPlugin]?
+
+    func plugin(_ tracker: String) -> TrackerPlugin? { plugins?.first { $0.id == tracker } }
+
+    func connected(_ tracker: String) -> Bool {
+        switch tracker {
+        case "github": return github != nil
+        case "linear": return linear != nil
+        default: return plugin(tracker)?.account != nil
+        }
+    }
+
+    /// The plugins the tracker picker offers: one joins it once signed in, which happens on the desktop.
+    var signedIn: [TrackerPlugin] { plugins?.filter { $0.account != nil } ?? [] }
+
+    /// Whether `tracker` needs no read to know: built in, or a plugin already listed.
+    func knows(_ tracker: String) -> Bool { ["linear", "github", "gitlab"].contains(tracker) || plugin(tracker) != nil }
+
+    /// Whether issues there have a priority to set.
+    func priority(_ tracker: String) -> Bool {
+        tracker == "linear" || plugin(tracker)?.commands.contains("priority") == true
+    }
 }
 
 /// Why a tracker read failed: `{"kind":…,"detail":…}`.
@@ -99,8 +136,17 @@ struct IssueUnavailable: Decodable {
     }
 
     /// `issueErrorText`.
-    func sentence(_ tracker: String) -> String {
+    func sentence(_ tracker: String, plugin: String? = nil) -> String {
         let linear = tracker == "linear"
+        if !linear && tracker != "github" {
+            let name = plugin ?? tracker
+            switch kind {
+            case "unauthorized": return "\(name) refused the saved sign-in. Connect it again on the desktop app."
+            case "not_connected": return "\(name) is not connected."
+            case "offline": return detail ?? "Could not reach \(name)."
+            default: return detail ?? kind
+            }
+        }
         switch kind {
         case "unauthorized": return linear ? "Linear rejected the saved key. Disconnect it in Settings, then paste a new one."
             : "GitHub refused that read. Sign in again with `gh auth login`."
@@ -113,7 +159,7 @@ struct IssueUnavailable: Decodable {
 
 // MARK: Rules
 
-/// The status buckets Linear's half draws, in workflow order: `GROUPS` in `issue.ts`.
+/// The status buckets every tracker but GitHub draws, in workflow order: `GROUPS` in `issue.ts`.
 let issueGroups: [(kind: String, label: String)] = [
     ("started", "In Progress"), ("triage", "Triage"), ("unstarted", "Todo"), ("backlog", "Backlog"),
     ("completed", "Done"), ("canceled", "Cancelled"), ("other", "Other"),
@@ -201,6 +247,14 @@ final class IssuesModel {
         integrations = integrations.filter { !servers.contains($0.key) }
     }
 
+    /// Reads which trackers `server` holds; nil where it didn't answer, keeping what is held.
+    @discardableResult
+    func learn(_ server: UUID, _ store: Store) async -> Integrations? {
+        guard let next: Integrations = try? await store.call(server, "get_integrations") else { return nil }
+        integrations[server] = next
+        return next
+    }
+
     func fresh(_ key: String) -> Bool { Date().timeIntervalSince(listedAt[key] ?? .distantPast) < 60 }
 
     func put(filters: IssueFilters, _ key: String) {
@@ -231,6 +285,8 @@ struct IssuesView: View {
     @AppStorage("issues.repo") private var repo = ""
     @AppStorage("issues.linearScope") private var linearScope = "assigned"
     @AppStorage("issues.githubScope") private var githubScope = "involved"
+    /// A plugin's, whichever is up.
+    @AppStorage("issues.pluginScope") private var pluginScope = "assigned"
     @State private var closed = false
     @State private var team: String?
     @State private var project: String?
@@ -248,23 +304,31 @@ struct IssuesView: View {
     @State private var unavailable: IssueUnavailable?
     @State private var settled: [Issue]?
     @State private var settledOpen = false
-    /// The repository whose filters this page has read; a kept copy draws until then.
+    /// The repository or project whose filters this page has read; a kept copy draws until then.
     @State private var filtersFor: String?
     @State private var picked: Issue?
     /// Servers from before GitHub issues could be read across every repository (#2048).
     @State private var oldServers: Set<UUID> = []
 
     private var github: Bool { tracker == "github" }
+    private var isPlugin: Bool { !github && tracker != "linear" }
+    /// Nil while the server's trackers are being read, or where it no longer has this one.
+    private var plugin: TrackerPlugin? { integrations?.plugin(tracker) }
     /// Linear's two questions are what is mine and what I filed. GitHub's, in one
     /// repository, mine and everything there; across all of them, what involves me
     /// and what is mine, since "everything" would be everybody's.
     private var scopeOptions: [(String, String)] {
+        if isPlugin {
+            let names = ["assigned": "Assigned to me", "created": "Created", "all": "All"]
+            let offered = (plugin?.scopes ?? []).compactMap { s in names[s].map { (s, $0) } }
+            return offered.isEmpty ? [("assigned", "Assigned to me")] : offered
+        }
         if !github { return [("assigned", "Assigned to me"), ("created", "Created")] }
         return allRepos ? [("involved", "Involves me"), ("assigned", "Assigned to me")] : [("assigned", "Assigned to me"), ("all", "All")]
     }
     /// The stored pick where the chips offer it, else their first.
     private var scope: String {
-        let pick = github ? githubScope : linearScope
+        let pick = github ? githubScope : isPlugin ? pluginScope : linearScope
         return scopeOptions.contains { $0.0 == pick } ? pick : scopeOptions[0].0
     }
     private var oldServer: Bool { server.map(oldServers.contains) ?? false }
@@ -278,13 +342,21 @@ struct IssuesView: View {
     private var online: Bool { server.map { store.serverState[$0] == .connected } ?? false }
     private var integrations: Integrations? { server.flatMap { model.integrations[$0] } }
     private var connected: Bool? {
-        integrations.map { github ? $0.github != nil : $0.linear != nil }
+        integrations.map { $0.connected(tracker) }
     }
     /// The picked repository while this server lists it: a pick made through another server,
     /// one since switched off maybe, is no pick here, or its issues read on through this one.
     private var shownRepo: String { filters?.teams.contains { $0.id == repo } == true ? repo : "" }
-    private var filtersKey: String { "\(server?.uuidString ?? "")|\(tracker)|\(repo)" }
-    private var filters: IssueFilters? { model.filters[filtersKey] }
+    /// What the labels and types belong to: a repository, or a plugin's project.
+    private var place: String { github ? repo : isPlugin ? project ?? "" : "" }
+    private func filtersKey(_ place: String) -> String { "\(server?.uuidString ?? "")|\(tracker)|\(place)" }
+    private var filtersKey: String { filtersKey(place) }
+    /// Until a project's own land, the projects alone draw: another one's labels and types are not its.
+    private var filters: IssueFilters? {
+        if let own = model.filters[filtersKey] { return own }
+        guard isPlugin, let all = model.filters[filtersKey("")] else { return nil }
+        return IssueFilters(teams: all.teams, projects: all.projects, labels: [], issueTypes: [])
+    }
     private var issues: [Issue] { model.lists[queryKey] ?? stale }
     private var listed: Bool { model.lists[queryKey] != nil || failedFor == queryKey }
 
@@ -295,7 +367,7 @@ struct IssuesView: View {
             }
             if server == nil {
                 note("Connect a server to read its issue trackers.")
-            } else if connected == false {
+            } else if connected == false && !isPlugin {
                 ConnectTracker(tracker: tracker, server: server!) { model.integrations[server!] = $0 }
                     .plainRow()
             } else if connected == nil {
@@ -345,7 +417,7 @@ struct IssuesView: View {
         ChipRow {
             ForEach(scopeOptions, id: \.0) { value, title in
                 PickChip(label: title, selected: scope == value) {
-                    if github { githubScope = value } else { linearScope = value }
+                    if github { githubScope = value } else if isPlugin { pluginScope = value } else { linearScope = value }
                 }
             }
             if github {
@@ -359,7 +431,7 @@ struct IssuesView: View {
 
     @ViewBuilder private var content: some View {
         if let unavailable {
-            Text(.init(unavailable.sentence(tracker))).font(Theme.Font.footnote).foregroundStyle(Theme.destructive).plainRow()
+            Text(.init(unavailable.sentence(tracker, plugin: plugin?.name))).font(Theme.Font.footnote).foregroundStyle(Theme.destructive).plainRow()
         }
         if github && shownRepo.isEmpty && oldServer {
             // An older server reads nothing until a repository is picked: the repositories are the empty state.
@@ -400,7 +472,7 @@ struct IssuesView: View {
                 ForEach(issues.filter { $0.state.kind == g.kind }) { row($0) }
             }
         }
-        // Done and Cancelled are Linear's, start closed, and are read only once opened.
+        // Done and Cancelled start closed, and are read only once opened.
         if !github && listed {
             Button {
                 settledOpen.toggle()
@@ -453,7 +525,7 @@ struct IssuesView: View {
         switch scope {
         case "involved": return "Nothing open involves you."
         case "created": return "Nothing you filed is open."
-        case "all": return "No open issues in this repository."
+        case "all": return github ? "No open issues in this repository." : "No open issues."
         default: return "Nothing assigned to you."
         }
     }
@@ -478,11 +550,17 @@ struct IssuesView: View {
 
     /// The tracker leads, so it can move with nothing connected; the rest once its filters are read.
     private var filterMenu: some View {
-        let narrowed = github ? (!shownRepo.isEmpty && (label != nil || issueType != nil)) : (team != nil || project != nil)
+        let narrowed = github ? (!shownRepo.isEmpty && (label != nil || issueType != nil))
+            : isPlugin ? (project != nil || label != nil || issueType != nil) : (team != nil || project != nil)
         return Menu {
-            Picker("Tracker", selection: $tracker) {
+            Picker("Tracker", selection: Binding(get: { tracker }, set: {
+                // One tracker's ids and names mean nothing on another.
+                if $0 != tracker { team = nil; project = nil; label = nil; issueType = nil }
+                tracker = $0
+            })) {
                 Text("GitHub").tag("github")
                 Text("Linear").tag("linear")
+                ForEach(integrations?.signedIn ?? [], id: \.id) { Text($0.name).tag($0.id) }
             }
             .pickerStyle(.menu)
             if connected == true, let filters {
@@ -497,20 +575,10 @@ struct IssuesView: View {
                         }
                         .pickerStyle(.menu)
                     }
-                    if !filters.issueTypes.isEmpty {
-                        Picker("Type", selection: $issueType) {
-                            Text("Any type").tag(String?.none)
-                            ForEach(filters.issueTypes, id: \.name) { Text($0.name).tag(String?.some($0.name)) }
-                        }
-                        .pickerStyle(.menu)
-                    }
-                    if !filters.labels.isEmpty {
-                        Picker("Label", selection: $label) {
-                            Text("Any label").tag(String?.none)
-                            ForEach(filters.labels, id: \.name) { Text($0.name).tag(String?.some($0.name)) }
-                        }
-                        .pickerStyle(.menu)
-                    }
+                    typeAndLabel(filters)
+                } else if isPlugin {
+                    if !filters.projects.isEmpty { projectPicker(filters) }
+                    typeAndLabel(filters)
                 } else {
                     if filters.teams.count > 1 {
                         Picker("Team", selection: $team) {
@@ -519,13 +587,7 @@ struct IssuesView: View {
                         }
                         .pickerStyle(.menu)
                     }
-                    if filters.projects.count > 1 {
-                        Picker("Project", selection: $project) {
-                            Text("All projects").tag(String?.none)
-                            ForEach(filters.projects, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
-                        }
-                        .pickerStyle(.menu)
-                    }
+                    if filters.projects.count > 1 { projectPicker(filters) }
                 }
             }
         } label: {
@@ -534,13 +596,39 @@ struct IssuesView: View {
         .accessibilityLabel("Filters")
     }
 
+    private func projectPicker(_ filters: IssueFilters) -> some View {
+        // One project's labels and types mean nothing in another.
+        Picker("Project", selection: Binding(get: { project }, set: { project = $0; label = nil; issueType = nil })) {
+            Text("All projects").tag(String?.none)
+            ForEach(filters.projects, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
+        }
+        .pickerStyle(.menu)
+    }
+
+    @ViewBuilder private func typeAndLabel(_ filters: IssueFilters) -> some View {
+        if !filters.issueTypes.isEmpty {
+            Picker("Type", selection: $issueType) {
+                Text("Any type").tag(String?.none)
+                ForEach(filters.issueTypes, id: \.name) { Text($0.name).tag(String?.some($0.name)) }
+            }
+            .pickerStyle(.menu)
+        }
+        if !filters.labels.isEmpty {
+            Picker("Label", selection: $label) {
+                Text("Any label").tag(String?.none)
+                ForEach(filters.labels, id: \.name) { Text($0.name).tag(String?.some($0.name)) }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
     // MARK: Reads
 
     private func query(settled: Bool) -> JSON {
         .object([
             "tracker": .string(tracker), "text": JSON(text.isEmpty ? nil : text), "scope": .string(scope),
             "teamId": JSON(github ? shownRepo : team), "projectId": JSON(github ? nil : project),
-            "label": JSON(github ? label : nil), "issueType": JSON(github ? issueType : nil), "settled": .bool(settled),
+            "label": JSON(tracker == "linear" ? nil : label), "issueType": JSON(tracker == "linear" ? nil : issueType), "settled": .bool(settled),
         ])
     }
 
@@ -550,12 +638,10 @@ struct IssuesView: View {
 
     private func readIntegrations() async {
         guard let server, online else { return }
-        do {
-            model.integrations[server] = try await store.call(server, "get_integrations")
-            integrationsFailed = false
-        } catch {
-            integrationsFailed = true
-        }
+        let next = await model.learn(server, store)
+        // A plugin removed or signed out on the desktop: its pick has nothing to draw.
+        if let next, isPlugin && !next.connected(tracker) { tracker = "linear" }
+        integrationsFailed = next == nil
     }
 
     private func readFilters() async {
@@ -563,7 +649,7 @@ struct IssuesView: View {
         let key = filtersKey
         guard filtersFor != key else { return }
         if let read: IssueFilters = try? await store.call(server, "list_issue_filters",
-                                                          ["tracker": .string(tracker), "repo": JSON(github && !repo.isEmpty ? repo : nil)]) {
+                                                          ["tracker": .string(tracker), "repo": JSON(place.isEmpty ? nil : place)]) {
             model.put(filters: read, key)
             if key == filtersKey { filtersFor = key }
         }
@@ -642,7 +728,7 @@ private struct IssueRowView: View {
                 HStack(spacing: 6) {
                     Text(issue.short).monospacedDigit()
                     if showRepo, let repo = issue.team?.split(separator: "/").last { Text(repo) }
-                    if issue.tracker == "linear" && issue.priority != "none" { PriorityGlyph(priority: issue.priority) }
+                    if issue.priority != "none" { PriorityGlyph(priority: issue.priority) }
                     if let type = issue.issueType { LabelDot(label: type) }
                     ForEach(issue.labels.prefix(2), id: \.name) { LabelDot(label: $0) }
                     if !issue.pullRequests.isEmpty {
@@ -897,7 +983,8 @@ struct IssueDetailView: View {
                     Text(shown.title).font(Theme.Font.title).foregroundStyle(Theme.text)
                     HStack(spacing: Theme.Space.s) {
                         statusMenu(shown)
-                        if shown.tracker == "linear" { priorityMenu(shown) }
+                        // A card's row carries no priority, nor an id: its menu waits for the read.
+                        if !shown.id.isEmpty, IssuesModel.shared.integrations[server]?.priority(shown.tracker) ?? (shown.tracker == "linear") { priorityMenu(shown) }
                         if saving { ProgressView().controlSize(.small) }
                     }
                 }
@@ -943,6 +1030,10 @@ struct IssueDetailView: View {
         .navigationDestination(item: $opening) { TranscriptView(key: $0).id($0) }
         .refreshable { await read() }
         .task { await read() }
+        // A plugin added since this server connected.
+        .task {
+            if IssuesModel.shared.integrations[server]?.knows(issue.tracker) != true { await IssuesModel.shared.learn(server, store) }
+        }
     }
 
     private func meta(_ i: Issue) -> some View {
@@ -1035,7 +1126,7 @@ struct IssueDetailView: View {
             detail = try await store.call(server, "get_issue", ["identifier": .string(issue.identifier), "id": .string(issue.id)])
             failure = nil
         } catch {
-            failure = IssueUnavailable.from(error).sentence(issue.tracker)
+            failure = IssueUnavailable.from(error).sentence(issue.tracker, plugin: IssuesModel.shared.integrations[server]?.plugin(issue.tracker)?.name)
         }
     }
 

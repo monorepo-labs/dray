@@ -30,7 +30,6 @@ Other parts in scope:
 - **Headless Chromium runs `--no-sandbox`** when the server runs as root. Known.
 
 ## Components that matter least
-- Remote MCP (`mcp/`) is compiled in but off in release builds (`REMOTE_MCP = cfg!(debug_assertions)`). Report it only if a release build is affected.
 - Out of scope: `apps/gpui` (unshipped), `apps/island*`, `apps/ios`, `apps/android`, `apps/docs`, `apps/brand-video`, `charts/`, `apps/desktop/demo` and `src/demo`, and `apps/relay/test`. Third-party agent CLIs are out of scope.
 
 ## How to exercise it

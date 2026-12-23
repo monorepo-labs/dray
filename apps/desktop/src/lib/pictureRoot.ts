@@ -207,8 +207,16 @@ function rootFor(api: PictureRoot, scroller: HTMLElement): Root {
       for (const item of changed) {
         const pic = root.pics.get(item.target);
         if (!pic) continue;
+        // Out of layout, a running turn's folded row: coming back, it moves
+        // nothing either, since the fold holds the reader's place.
+        if (!item.target.getClientRects().length) {
+          pic.height = null;
+          continue;
+        }
         const box = item.target.getBoundingClientRect();
-        resized.push({ top: box.top, before: pic.height, after: box.height });
+        // Clipped above that turn's window, which holds the rows on screen.
+        const clipped = item.target.closest("[inert]") !== null;
+        resized.push({ top: box.top, before: clipped ? null : pic.height, after: box.height });
         pic.height = box.height;
       }
       if (resized.length === 0) return;

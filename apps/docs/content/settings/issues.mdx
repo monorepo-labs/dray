@@ -1,30 +1,30 @@
 ---
 title: Issues
-description: "Connect Linear with an API key or GitHub through gh, browse and filter issues on the Issues page, start a task on an issue or send it to a bot, see which tasks work on each issue, change status and priority, tag issues in prompts with #, and see the issues linked to a session."
+description: "Connect Linear, GitHub, GitLab, Jira, Trello or another tracker, browse and filter issues on the Issues page, create and comment on them, start a task on an issue or send it to a bot, see which tasks work on each issue, change status and priority, tag issues in prompts with #, and see the issues linked to a session."
 sidebar:
   order: 2
 ---
 
-Dray reads issues from Linear and GitHub. You browse them on the Issues page, tag them into a prompt with `#`, and see the ones a session is working on in its right panel. Dray changes two things on an issue — its status and its priority — and nothing else.
+Dray works with issues from GitHub, Linear, GitLab and any tracker you add as a [plugin](/plugins/issue-trackers), such as Jira or Trello. You browse them on the Issues page, create and comment on them there, tag them into a prompt with `#`, and see the ones a session is working on in its right panel.
 
 ## Connect a tracker
 
-Connecting happens on the Issues page, not in Settings. Click **Issues** in the sidebar, under **New task**, or press `⌘I`.
+Click **Issues** in the sidebar, under **New task**, or press `⌘I`. The first time, the page lists the trackers you can connect. Press **Use** on one you are already signed in to on this machine, or **Connect** on any other, and its issues open.
 
-At the top left of the page are two marks, Linear and GitHub. Click the one you want. If it is not connected yet, the page shows how to connect it.
+To add another later, open the tracker's name at the top left of the page and pick **Add a tracker**, or go to Settings → Integrations. Every tracker you connect joins that menu. **Disconnect** in Settings → Integrations takes one off the page.
 
 ### Linear
 
 <Steps>
   <Step title="Make a key">
-    Click **Create a key in Linear** to open Linear's security settings, and create a personal API key. A key with read and write access lets you change status and priority from Dray. A read-only key works too; you just cannot change a status or priority.
+    Press **Connect** beside Linear, then **Get it** to open Linear's security settings, and create a personal API key with read and write access. A read-only key works too; you just cannot create, comment on or change an issue.
   </Step>
   <Step title="Paste it">
     Paste the key into the field (it starts `lin_api_`) and press **Connect**. Dray checks the key with Linear before saving it.
   </Step>
 </Steps>
 
-The key is saved in `~/.dray/credentials.json`, readable only by your user. To remove it, go to Settings → Integrations → Issue tracker and press **Disconnect**. Sessions keep the issues they are tagged with.
+The key is saved in `~/.dray/credentials.json`, readable only by your user. To remove it, press **Disconnect** in Settings → Integrations. Sessions keep the issues they are tagged with.
 
 The key fills Dray's own screens. It gives your agent nothing. For the agent to read and manage Linear issues in chat, add [Linear's MCP server](https://linear.app/docs/mcp) to your agent CLI.
 
@@ -34,9 +34,23 @@ Dray reads GitHub issues through the `gh` CLI and stores no GitHub credential of
 
 1. If you don't have `gh`, install it: `brew install gh`.
 2. Run `gh auth login` in a terminal. You can also sign in from Settings → Agents → GitHub, which opens Terminal for you.
-3. Back on the Issues page, press **Check again**.
+3. Press **Use** beside GitHub. If you signed in while Dray was open, press **Connect**, then **Check again**.
 
-If `gh` is still missing or signed out, the page stays as it is. Sign out with `gh auth logout` in your own terminal.
+Disconnecting GitHub takes it off the Issues page alone: pull requests go on using it. Sign out with `gh auth logout` in your own terminal.
+
+### GitLab
+
+The same, through the [`glab` CLI](https://gitlab.com/gitlab-org/cli#installation) and `glab auth login`. Self-managed hosts work too; sign `glab` in to each.
+
+### A tracker plugin
+
+1. Press **Connect** beside it. A plugin from the [marketplace](/plugins/marketplace) says who made it, with a link to its source, and is added when you press **Add and continue**. One from a folder or a git URL is added with `dray plugin add` first.
+2. Fill in what the tracker needs. **Get it** opens the page each value is found on.
+3. Press **Connect**. Dray checks the sign-in with the tracker before saving it, and says which value is wrong if it is refused.
+
+The sign-in is saved in `~/.dray/credentials.json` like Linear's key. To remove it, press **Disconnect** in Settings → Integrations.
+
+Priority shows where the tracker has one.
 
 ## The Issues page
 
@@ -46,21 +60,25 @@ The page fills the main column. It is not a session, and the right panel is hidd
 
 ### Pick a tracker
 
-The Linear and GitHub marks at the start of the filter row switch between the two. You see one tracker's issues at a time, never a merged list. The same pick applies to the composer's `#` menu.
+The page's title is the tracker you are looking at. Click it to switch to another connected one. You see one tracker's issues at a time, never a merged list. The same pick applies to the composer's `#` menu.
+
+A tracker whose sign-in stopped working says so there, and the page has a button to connect it again.
 
 ### Filter the list
 
-| Control | Linear | GitHub |
+| Control | Linear and plugins | GitHub and GitLab |
 |---|---|---|
-| Scope chips | **Assigned to me** or **Created** | **Assigned to me** or **All** |
-| Open or closed | Grouped by state: In Progress, Triage, Todo, Backlog, Done, Cancelled. Done and Cancelled start folded and load when you open them. | An **Open** / **Closed** switch. The list is flat, with no headings. |
-| Narrow further | The filters menu (sliders icon): **Team** and **Project**. Shown only when there is more than one of either. | **Choose a repository**, then **Type** and **Label** menus for that repository. |
-| Search | **Search issues**, or `⌘⇧F` to jump to it. `Escape` clears it. | Same. |
+| Scope chips | Such as **Assigned to me**, **Created** or **All** | **Assigned to me** or **All**, and **Created** on GitLab. With every GitHub repository showing, **Involves me** or **Assigned to me**. |
+| Open or closed | Grouped by status: In Progress, Triage, Todo, Backlog, Done, Cancelled. Done and Cancelled start folded and load when you open them. | An **Open** / **Closed** switch. The list is flat, with no headings. |
+| Narrow further | Linear: the filters menu (sliders icon) with **Team** and **Project**. A plugin: **Project**, **Type** and **Label**, where it has them. | The repository or project, then **Type** and **Label**. |
+| Search | The search field, or `⌘⇧F` to jump to it. `Escape` clears it. | Same. |
 | Refresh | The circular arrow, or `⌘R`. | Same. |
 
-GitHub shows one repository at a time. The repositories offered are your attached projects that have a `github.com` remote. Until you pick one, the page lists them for you to click. If none qualify, it asks you to attach a project with a GitHub remote.
+With no repository picked, the page lists issues from every repository your GitHub account can see.
 
-Both lists are ordered newest first by the date the issue was filed. In Linear, priority still sorts within each state group.
+Lists are ordered newest first by the date the issue was filed. In Linear, priority still sorts within each status group.
+
+A long list loads 100 issues at a time. Press **Load 100 more** at the foot of the page for the next, which join their own status groups.
 
 A row shows the identifier, the title, labels, and a pull-request mark with its number (or a count) when a PR is linked to the issue.
 
@@ -89,12 +107,26 @@ The opened issue lists its tasks at the top, newest first, under **Task** or **T
 
 A bot can show GitHub issues as a card in its chat. Click an issue on the card to open it on this page; ⌘-click opens it on GitHub. The card itself is described on [Bots](/using-dray/bots).
 
+## Create an issue
+
+Press **New issue** at the top right of the page. Pick the tracker and the repository, project or team it goes in, write a title and a description, and press **Create issue** or `⌘⏎`. A type, a priority and labels are offered where the tracker has them. The new issue opens beside the list.
+
+Closing the form with `Escape` keeps what you wrote for next time. **Cancel** clears it.
+
+If the tracker wants a field Dray doesn't have, the form says so and has a button that opens the tracker, with your words still there to copy.
+
+## Comment
+
+An opened issue ends its conversation with **Add a comment**. Write one and press **Comment** or `⌘⏎`. What you wrote stays on that issue if you look at another one first, or if the tracker refuses it.
+
 ## Change status and priority
 
 On a row, or in the opened issue's header, the status glyph and the priority glyph are menus. Click one and pick a new value. Press a digit `1`–`9` to pick that row of the menu.
 
 - Linear: status is any state in the issue's team workflow. Priority is Urgent, High priority, Medium priority, Low priority or No priority.
 - GitHub: status is open or closed, set from the opened issue. GitHub has no priority, so there is no priority menu.
+- GitLab: status is changed in GitLab.
+- A plugin: the statuses of the issue's own project, and priority where the tracker has one.
 
 A Linear key without write access cannot change either; Linear's refusal appears as a card.
 
@@ -130,8 +162,10 @@ A GitHub issue is always named `owner/repo#123`; a bare `#123` is refused, becau
 
 ## Limits
 
-- Dray changes status and priority only. Comments, assignees, labels and titles are edited in the tracker.
-- The `dray` CLI never changes an issue. It only records links.
+- Assignees, attachments, and the title, text and labels of an issue that already exists are edited in the tracker.
+- One account per tracker.
+- GitHub's search stops at 1,000 issues, however many match.
+- The [`dray issue` commands](/cli/issues) do the same from a terminal.
 - The connection is workspace-wide. There is no mapping from a project to a Linear team.
 - GitHub Projects are not read, and GitHub has no priority.
 - GitHub Enterprise hosts are not supported.

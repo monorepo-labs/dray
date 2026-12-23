@@ -13,12 +13,11 @@ client.
 
 ## One address for everyone
 
-**Approved 2026-12-23. Steps 1 and 2 of the [order](#order) are built**, on one
-machine: sign-in and the screens on the site ([assistants.ts](../web/src/lib/assistants.ts)),
+**Approved 2026-12-23. Built**: sign-in and the screens on the site ([assistants.ts](../web/src/lib/assistants.ts)),
 the service ([apps/mcp](../mcp/README.md)), a server's line to it
 ([link.rs](src-tauri/src/mcp/link.rs)) and the app's list of assistants
 ([AssistantsSettings.tsx](src/components/settings/AssistantsSettings.tsx)).
-Nothing is deployed and no real database has the tables.
+What is live, and what isn't yet, is under [Going live](#going-live).
 
 Everyone connects to `https://mcp.drayhq.com/mcp` and signs in to their Dray
 account. That one connection reaches any of their servers, or only the ones
@@ -276,11 +275,11 @@ the site is told the address. Prices read 2026-12-23.
 | 3 | **The tables**, on `Postgres-dev`, then production: [2026-12-23-mcp.sql](../web/migrations/2026-12-23-mcp.sql). **In both.** Nine new, none altered: `oauthClient`, `oauthResource`, `oauthClientResource`, `oauthRefreshToken`, `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, `deviceCode`, `connection_server`. **Dev has them, 2026-12-23**, after [2026-12-23-jwks.sql](../web/migrations/2026-12-23-jwks.sql), which production doesn't need. Better Auth refuses every sign-in while a table it lists is missing, and it lists these only with `MCP_ORIGIN` set, so they go in before step 8 and step 2 needs none. | Nothing; a few rows for each assistant | The `drop table` in that file, after step 8 is undone. Every assistant is signed out, nothing else is lost |
 | 4 | **The box. Up**: a VPS of its own in Virginia, 2 vCPU, 4 GB, with a real certificate, tested against dev alone. Loaded from outside it held 20,000 servers' lines and levelled off near 2,300 calls a second ([README](../mcp/README.md)); it stops at 40,000 lines. | From $4.54 a month | Cancelling it. Nothing on it needs keeping |
 | 5 | **The DNS record. In**: `mcp.drayhq.com`, an A record to the box, in Cloudflare, DNS only. Proxied, Cloudflare could read what passes. TTL 300. | Nothing | Deleting it, gone within 5 minutes |
-| 6 | **The service, and its secret. Installed from merged `main`, stopped and disabled, its production secret still to go in**: install.sh, which makes `MCP_SERVICE_SECRET` on the box, in a root-only file. The same value goes in Vercel's Production settings. | Nothing | `systemctl disable --now dray-mcp`, and a new secret in both places. Without it the service is given no permits |
-| 7 | **The privacy text and the two docs pages**, as a small PR. Live before step 8, since the connect pages don't say that the service can read what passes. | Nothing | Reverting it, only after step 8 is undone |
-| 8 | **The site, switched on**: `MCP_ORIGIN=https://mcp.drayhq.com` in Vercel's Production settings beside the secret, and a redeploy, which must build again: the pages read it then. The Servers page's Access lists appear with it. From here anyone can sign an assistant in, but no released server answers one. | Nothing | Unsetting `MCP_ORIGIN` and redeploying. Every call is refused within a minute. **This is the off switch for all of it**; [the quick way](#undoing-it-in-one-step) is a rollback |
+| 6 | **The service, and its secret. Running, from merged `main`**: install.sh, which makes `MCP_SERVICE_SECRET` on the box, in a root-only file. The same value goes in Vercel's Production settings. | Nothing | `systemctl disable --now dray-mcp`, and a new secret in both places. Without it the service is given no permits |
+| 7 | **The privacy text and the two docs pages. Live**, as a small PR. Live before step 8, since the connect pages don't say that the service can read what passes. | Nothing | Reverting it, only after step 8 is undone |
+| 8 | **The site, switched on. Done, 2026-12-23**: `MCP_ORIGIN=https://mcp.drayhq.com` in Vercel's Production settings beside the secret, and a redeploy, which must build again: the pages read it then. The Servers page's Access lists appear with it. From here anyone can sign an assistant in, but no released server answers one. | Nothing | Unsetting `MCP_ORIGIN` and redeploying. Every call is refused within a minute. **This is the off switch for all of it**; [the quick way](#undoing-it-in-one-step) is a rollback |
 | 9 | **Real Claude, ChatGPT and Grok**, against a dev build's server. | Their own plans | Signing them out |
-| 10 | **The releases**: a small PR flips `REMOTE_MCP` in both places and adds the changelog entry. Beta first, then stable; the CLI, which carries `dray-serve`, then the app. | Nothing | A release with it off. An installed one can't be called back, so step 8's switch is the quick way |
+| 10 | **The releases**: a small PR turns `REMOTE_MCP` on in both places. The changelog line comes with the release itself, or the site shows it early. The docs name the release it ships in, 0.52.0 and `dray` 0.36.0, on *MCP Servers* and under *Other connections Dray makes* on Privacy: if another goes out first, move both. Beta first, then stable; the CLI, which carries `dray-serve`, then the app. | Nothing | A release with it off. An installed one can't be called back, so step 8's switch is the quick way |
 
 ### Switching it on, and what to check
 
@@ -541,7 +540,8 @@ wall against an assistant that means harm.
 ## Before it goes out
 
 - Everything under [Going live](#going-live), in that order.
-- **The switch** is in [MCP-HELD.md](MCP-HELD.md).
+- **The switch** is `REMOTE_MCP`, in [dray-proto](../../crates/dray-proto/src/lib.rs)
+  and [assistants.ts](src/lib/assistants.ts), on or off in both together.
 
 ## Sources
 

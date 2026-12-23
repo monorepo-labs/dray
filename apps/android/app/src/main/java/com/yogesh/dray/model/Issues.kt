@@ -47,9 +47,17 @@ data class Issue(
     val pullRequests: List<Int> = emptyList(),
     val issueType: TrackerLabel? = null,
 ) {
-    /** `#12` where every row is one repository's; Linear's is already short. */
-    val short: String get() = identifier.lastIndexOf('#').let { if (it >= 0) identifier.substring(it) else identifier }
+    /** `#12` where every row is one repository's, a plugin's key without its tracker; Linear's is already short. */
+    val short: String get() = shortIdentifier(identifier)
 }
+
+/** A plugin's address, `jira:WEB-12`: `addressTracker` in `trackerPlugins.ts`. */
+private val pluginAddress = Regex("^[a-z][a-z0-9]{1,31}:([A-Za-z0-9][\\w.-]*)$")
+
+/** `shortIdentifier` in `issue.ts`. */
+fun shortIdentifier(identifier: String): String =
+    pluginAddress.find(identifier)?.groupValues?.get(1)
+        ?: identifier.lastIndexOf('#').let { if (it >= 0) identifier.substring(it) else identifier }
 
 @Serializable
 data class IssueComment(val author: IssuePerson = IssuePerson(), val body: String = "", val createdAt: String = "", val url: String? = null)
@@ -85,15 +93,61 @@ data class IssueFilters(
 @Serializable
 data class TrackerAccount(val userName: String = "", val orgName: String = "")
 
+/** A tracker plugged into the server. `account` is null where nobody has signed in to it. */
 @Serializable
-data class Integrations(val linear: TrackerAccount? = null, val github: TrackerAccount? = null)
+data class TrackerPlugin(
+    val id: String,
+    val name: String = "",
+    val account: TrackerAccount? = null,
+    /** Whose issues it lists, its default first: `assigned`, `created`, `all`. */
+    val scopes: List<String> = emptyList(),
+    /** What it can do past reading: `update`, `priority`. */
+    val commands: List<String> = emptyList(),
+)
+
+@Serializable
+data class Integrations(val linear: TrackerAccount? = null, val github: TrackerAccount? = null, val plugins: List<TrackerPlugin> = emptyList()) {
+    fun plugin(tracker: String): TrackerPlugin? = plugins.firstOrNull { it.id == tracker }
+
+    fun connected(tracker: String): Boolean = when (tracker) {
+        "github" -> github != null
+        "linear" -> linear != null
+        else -> plugin(tracker)?.account != null
+    }
+
+    /** The trackers the switch offers. A plugin joins it once signed in, which happens on the desktop. */
+    val trackers: List<Pair<String, String>>
+        get() = listOf("github" to "GitHub", "linear" to "Linear") + plugins.filter { it.account != null }.map { it.id to it.name.ifEmpty { it.id } }
+
+    /** Whether issues there have a priority to set. */
+    fun priority(tracker: String): Boolean = tracker == "linear" || plugin(tracker)?.commands?.contains("priority") == true
+
+    companion object {
+        /** The picks a tracker's chips offer, its default first. */
+        fun scopeTitle(scope: String) = when (scope) {
+            "assigned" -> "Assigned to me"
+            "created" -> "Created"
+            "involved" -> "Involves me"
+            else -> "All"
+        }
+    }
+}
 
 /** Why a tracker read failed: `{"kind":…,"detail":…}`. */
 @Serializable
 data class IssueUnavailable(val kind: String, val detail: String? = null) {
     /** `issueErrorText`. */
-    fun sentence(tracker: String): String {
+    fun sentence(tracker: String, plugin: String? = null): String {
         val linear = tracker == "linear"
+        if (!linear && tracker != "github") {
+            val name = plugin?.ifEmpty { null } ?: tracker
+            return when (kind) {
+                "unauthorized" -> "$name refused the saved sign-in. Connect it again on the desktop app."
+                "not_connected" -> "$name is not connected."
+                "offline" -> detail ?: "Could not reach $name."
+                else -> detail ?: kind
+            }
+        }
         return when (kind) {
             "unauthorized" -> if (linear) "Linear rejected the saved key. Disconnect it in Settings, then paste a new one."
             else "GitHub refused that read. Sign in again with `gh auth login`."
@@ -118,7 +172,7 @@ data class IssueUnavailable(val kind: String, val detail: String? = null) {
     }
 }
 
-/** The status buckets Linear's half draws, in workflow order: `GROUPS` in `issue.ts`. */
+/** The status buckets every tracker but GitHub draws, in workflow order: `GROUPS` in `issue.ts`. */
 val issueGroups = listOf(
     "started" to "In Progress", "triage" to "Triage", "unstarted" to "Todo", "backlog" to "Backlog",
     "completed" to "Done", "canceled" to "Cancelled", "other" to "Other",
