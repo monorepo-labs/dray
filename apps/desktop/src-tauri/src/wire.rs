@@ -174,6 +174,33 @@ mod tests {
         assert!(!gone("[2001:db8::1]:4000".parse().unwrap()), "v6 is left to the ping");
     }
 
+    /// Bytes `tcp` was sent that nobody has read off it yet.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn held(tcp: &TcpStream) -> u64 {
+        let mut bytes: libc::c_int = 0;
+        let answered = unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(tcp), libc::FIONREAD, &mut bytes) };
+        assert_eq!(answered, 0);
+        bytes as u64
+    }
+
+    /// Waits for every byte `far` holds to be heard of. Judged against `far`
+    /// and never for standing still: a kernel may fill the last gap in a full
+    /// buffer long after the write stalled.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn settled(line: &Line, far: &TcpStream) -> u64 {
+        for _ in 0..500 {
+            // In this order, as `far` may take more between the two.
+            let heard = line.heard();
+            let held = held(far);
+            assert!(heard <= held, "heard {heard} bytes where the other end holds {held}");
+            if heard == held {
+                return heard;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("heard {} bytes of the {} the other end holds", line.heard(), held(far));
+    }
+
     /// The other end reads nothing here, so only its TCP can answer.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
@@ -181,21 +208,20 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let tcp = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
-        let _held = listener.accept().await.unwrap();
+        let (far, _) = listener.accept().await.unwrap();
         let line = Line::of(&tcp, true);
         let mut wire = Wire { tcp, line: line.clone() };
         assert!(line.sees_acks());
         wire.write_all(b"ping").await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert_eq!(line.heard(), 4);
+        far.readable().await.unwrap();
+        assert_eq!(settled(&line, &far).await, 4);
 
-        // Full to the brim, so what is written from here is never taken.
+        // Until it takes no more, which leaves bytes written and not arrived.
         let chunk = vec![0; 1 << 20];
         while tokio::time::timeout(std::time::Duration::from_millis(200), wire.write_all(&chunk)).await.is_ok() {}
-        let heard = line.heard();
+        let heard = settled(&line, &far).await;
+        assert!(heard > 4);
         assert!(heard < line.written.load(Ordering::Relaxed));
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert_eq!(line.heard(), heard);
         assert!(!Line::of(&wire.tcp, false).sees_acks());
     }
 }
