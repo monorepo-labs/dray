@@ -375,6 +375,25 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     assert.equal(rows.length, 1);
   });
 
+  test("two pages allowed at once leave one page's choices whole", async () => {
+    const client = await register({ client_name: "Mixed", redirect_uris: ["https://grok.example/cb"] });
+    const how = { clientId: client.body.client_id, redirect: "https://grok.example/cb", scope: "dray:read dray:full offline_access" };
+    await signIn(how);
+    const picks = [{ readOnly: true, servers: "any" }, { readOnly: false, servers: [HOME] }];
+    for (let n = 0; n < 5; n++) {
+      const pages = [await openPage(how), await openPage(how)];
+      await Promise.all(pages.map(({ query }, i) => lib.answerQuery(query, true, picks[i], as(USER))));
+      const { rows } = await db.query(
+        `select k.scopes, array(select "serverId" from connection_server where "connectionId" = k.id) as servers
+           from "oauthConsent" k where "clientId" = $1`,
+        [how.clientId],
+      );
+      assert.equal(rows.length, 1);
+      const won = picks[JSON.stringify(rows[0].scopes).includes("full") ? 1 : 0];
+      assert.deepEqual(rows[0].servers, won.servers === "any" ? [null] : won.servers);
+    }
+  });
+
   test("an allow that fails leaves the next page as it was", async () => {
     const client = await register({ redirect_uris: ["https://grok.example/cb"] });
     const { query } = await openPage({ clientId: client.body.client_id, redirect: "https://grok.example/cb" });

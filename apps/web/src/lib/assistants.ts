@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
+import type { PoolClient } from "pg";
+
 import { auth } from "./auth";
 import { pool } from "./db";
 import { hashSecret, SERVER_LINK_LIVE } from "./link";
@@ -207,7 +209,9 @@ export async function answerQuery(query: string, allow: boolean, { readOnly, ser
   const { url } = await auth.api.oauth2Consent({ headers, body: { accept: allow, scope, oauth_query: query } });
   if (allow && session) {
     const id = await connectionOf(session.user.id, asked.get("client_id") ?? "");
-    if (id) await pickServers(session.user.id, id, servers);
+    // Its scopes again, or two pages allowed at once leave one page's access
+    // with the other's servers.
+    if (id) await pickServers(session.user.id, id, servers, scope.split(" "));
   }
   return url;
 }
@@ -260,31 +264,38 @@ function asServers(ids: (string | null)[]): Servers {
   return ids.includes(null) ? "any" : ids.filter((id) => id !== null);
 }
 
-/// Sets what one of `userId`'s connections reaches, and says whether the
-/// connection is theirs. Bites on its next call. Of ticked servers only ones
-/// they can reach now are touched: a tick behind an org they were dropped
-/// from comes back with them.
-export async function pickServers(userId: string, connectionId: string, servers: Servers): Promise<boolean> {
-  const mine = await pool.query(`select 1 from "oauthConsent" where id = $1 and "userId" = $2`, [connectionId, userId]);
-  if (!mine.rowCount) return false;
+/// Sets what one of `userId`'s connections reaches, and may do where `scopes`
+/// is given, and says whether the connection is theirs. Bites on its next call.
+/// Of ticked servers only ones they can reach now are touched: a tick behind an
+/// org they were dropped from comes back with them.
+export async function pickServers(userId: string, connectionId: string, servers: Servers, scopes?: string[]): Promise<boolean> {
   const reachable = (await serversFor(userId)).map((s) => s.id);
   const any = servers === "any";
   const keep = any ? [null] : reachable.filter((id) => servers.includes(id));
-  await pool.query(
-    `with dropped as (
-       delete from connection_server
-        where "connectionId" = $1
-          and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
-     )
-     insert into connection_server (id, "connectionId", "serverId")
-     select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
-       -- Held, so one unlinked meanwhile is left out rather than failing the rest.
-       left join lateral (select id from server where id = x for key share) s on true
-      where $4 or (s.id is not null
-        and not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x))`,
-    [connectionId, reachable, keep, any],
-  );
-  return true;
+  return inTransaction(async (db) => {
+    // Written first, which locks it: two picks at once would each miss the
+    // other's rows, and both stay.
+    const mine = await db.query(
+      `update "oauthConsent" set scopes = coalesce($3, scopes) where id = $1 and "userId" = $2`,
+      [connectionId, userId, scopes ? JSON.stringify(scopes) : null],
+    );
+    if (!mine.rowCount) return false;
+    await db.query(
+      `with dropped as (
+         delete from connection_server
+          where "connectionId" = $1
+            and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
+       )
+       insert into connection_server (id, "connectionId", "serverId")
+       select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
+         -- Held, so one unlinked meanwhile is left out rather than failing the rest.
+         left join lateral (select id from server where id = x for key share) s on true
+        where $4 or (s.id is not null
+          and not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x))`,
+      [connectionId, reachable, keep, any],
+    );
+    return true;
+  });
 }
 
 /// What someone who opened a code's link is asked to allow, and null for a
@@ -382,9 +393,7 @@ export async function assistantsOf(userId: string) {
 /// Signs one of `userId`'s assistants out: the consent goes with every token
 /// under it, so its next call is refused.
 export async function signOutAssistant(userId: string, id: string): Promise<boolean> {
-  const db = await pool.connect();
-  try {
-    await db.query("begin");
+  return inTransaction(async (db) => {
     const { rows } = await db.query<{ clientId: string }>(
       `delete from "oauthConsent" where id = $1 and "userId" = $2 returning "clientId"`,
       [id, userId],
@@ -394,8 +403,17 @@ export async function signOutAssistant(userId: string, id: string): Promise<bool
       await db.query(`delete from "oauthAccessToken" where "clientId" = $1 and "userId" = $2`, whose);
       await db.query(`delete from "oauthRefreshToken" where "clientId" = $1 and "userId" = $2`, whose);
     }
-    await db.query("commit");
     return rows.length > 0;
+  });
+}
+
+async function inTransaction<T>(run: (db: PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query("begin");
+    const out = await run(db);
+    await db.query("commit");
+    return out;
   } catch (e) {
     await db.query("rollback");
     throw e;
