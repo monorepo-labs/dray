@@ -582,26 +582,34 @@ fn answers(text: &str, typed: &str) -> bool {
     let squash = |s: &str| s.split_whitespace().collect::<String>();
     let typed = squash(typed);
     let tail: String = typed.chars().skip(typed.chars().count().saturating_sub(12)).collect();
-    let (mut echoes, mut drew, mut rows) = (0, false, String::new());
-    for row in text.lines().map(squash).filter(|r| !r.is_empty()) {
-        rows += &row;
-        let echo = match echoes {
-            // Of a line that wrapped, only the end is sure to be left.
-            0 => rows.contains(&tail) || typed.ends_with(&rows),
-            // Typed before the shell was at its prompt, a line is echoed by the
-            // tty and drawn once more after the prompt. A program answering
-            // with its input (`cat`) puts nothing before it.
-            1 => rows != typed && rows.contains(&typed),
-            _ => false,
-        };
-        if echo {
-            echoes += 1;
-            rows.clear();
-        }
-        drew = !echo;
-    }
-    // No echo to find (a program reading without one): any output counts.
-    drew || echoes == 0
+    let rows: Vec<String> = text.lines().map(squash).filter(|r| !r.is_empty()).collect();
+    let drawn = rows.concat();
+    // Of a line that wrapped, only the end is sure to be left.
+    let cut = || rows.first().filter(|r| typed.ends_with(*r)).map(String::len);
+    let Some(echo) = drawn.find(&tail).map(|at| at + tail.len()).or_else(cut) else {
+        // No echo to find (a program reading without one): any output counts.
+        return true;
+    };
+    // fish prints a line it refuses, then puts it back at its prompt.
+    let refused = || rows.iter().filter(|r| **r == typed).count() > 1;
+    echo < drawn.len() && (!redrawn(text, &typed) || refused())
+}
+
+/// Whether `text` ends with `typed` (its whitespace out) at a prompt: typed
+/// before the shell was there, a line is echoed by the tty and drawn once more
+/// after the prompt.
+fn redrawn(text: &str, typed: &str) -> bool {
+    let text = text.trim_end();
+    let row = text.rfind('\n').map_or(0, |at| at + 1);
+    // A right-hand prompt stands off from the line.
+    let left = text[row..].rfind("  ").map_or(text, |at| text[..row + at].trim_end());
+    [text, left].into_iter().any(|text| {
+        let mut chars = text.chars().rev();
+        let found = typed.chars().rev().all(|c| chars.find(|d| !d.is_whitespace()) == Some(c));
+        // At a row's start it is a program's answer (`cat`), and inside a word
+        // the prompt's own: `ls` in `~/tools`.
+        found && chars.next().is_some_and(|c| c != '\n' && !c.is_alphanumeric() && !"/-_.".contains(c))
+    })
 }
 
 /// How long an unnamed step's terminal stays claimed once the step is done:
@@ -894,7 +902,18 @@ mod tests {
         ] {
             assert_eq!(answers(text, typed), done, "{text:?}");
         }
-        assert!(answers("hello\nhello", "hello"), "cat answers with its input");
+        for (text, typed, done) in [
+            ("hello\nhello", "hello", true),
+            // A finished command's name inside the prompt that follows.
+            ("ls\n~/tools$", "ls", true),
+            ("ls\n➜  tools", "ls", true),
+            ("ls\n~/x/ls $", "ls", true),
+            ("make\n~/cmake$ make", "make", false),
+            ("make all\n➜  dray make all", "make all", false),
+            ("make  all\nPS C:\\>make  all", "make  all", false),
+        ] {
+            assert_eq!(answers(text, typed), done, "{text:?}");
+        }
     }
 
     /// What `settle` finds on the screen, `since` answers, sent or not.
