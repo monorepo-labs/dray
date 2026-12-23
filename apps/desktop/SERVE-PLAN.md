@@ -99,8 +99,8 @@ frame from 4KB up (16KB before #1236) arrives as a binary frame of raw-deflated 
 smaller stays text. A transcript page is 0.6–4MB of JSON and deflates about 5×,
 which on a slow link is most of the wait; tungstenite has no permessage-deflate
 to do it. The app offers it to remote servers only, never to loopback. A server
-that never heard of the field ignores it, so no version moved, and the iOS app
-and the browser transport simply never ask.
+that never heard of the field ignores it, so no version moved. The iOS app asks
+the same way (#2417); the browser transport simply never asks.
 
 **A hello carrying `"deltas":false` is sent no streamed words** (#2394): the
 `agent_event`s whose payload is a `delta`, most of what a running turn puts on

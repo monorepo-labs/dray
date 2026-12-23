@@ -207,6 +207,8 @@ final class Store {
     /// `dropTranscripts` calls so far, and the session the last one kept, so a read out across a drop knows.
     @ObservationIgnored private var drops = 0
     @ObservationIgnored private var kept: SessionKey?
+    /// The chat on screen, which a connect reads first.
+    @ObservationIgnored var viewing: SessionKey?
     @ObservationIgnored private var downSince: [UUID: Date] = [:]
     /// Transcripts opened while their server was down, read once it connects.
     @ObservationIgnored private var waiting: Set<SessionKey> = []
@@ -774,6 +776,9 @@ final class Store {
         // A welcome without one forgets nothing: a server too old to name it says nothing either way.
         if let wake = connections[server]?.welcome?.wake { keepWakeRoute(server, wake) }
         onConnected(server)
+        let front = viewing.flatMap { readsFirst($0, on: server) ? $0 : nil }
+        if let front { waiting.remove(front) }
+        let first = front.map { key in Task { await reload(key) } }
         Task { await flushHeld(server) }
         Task { await loadBots(server) }
         Task { await loadHeld(server) }
@@ -787,11 +792,19 @@ final class Store {
         // A failed first read holds no transcript, so its error is what remembers it.
         let opened = waiting.filter { $0.server == server }
         waiting.subtract(opened)
-        for key in Set(transcripts.keys).union(transcriptErrors.keys).union(opened) where key.server == server { await reload(key) }
+        await first?.value
+        for key in Set(transcripts.keys).union(transcriptErrors.keys).union(opened) where key.server == server && key != front { await reload(key) }
         // After the transcripts: a mark costs a `gh` call per repo, missed messages must not wait on it.
         await loadProjects(server)
         await loadMarks(server, force: false)
         await keepBotChats(server)
+    }
+
+    /// Whether a connect reads the chat on screen beside the list, not after it and every other chat.
+    /// Only one a read is due on, and whose row and bots are known: `readAs` needs both.
+    func readsFirst(_ key: SessionKey, on server: UUID) -> Bool {
+        key.server == server && items[key] != nil && bots[server] != nil
+            && (transcripts[key] != nil || transcriptErrors[key] != nil || waiting.contains(key))
     }
 
     // MARK: A sleeping Cloud machine
