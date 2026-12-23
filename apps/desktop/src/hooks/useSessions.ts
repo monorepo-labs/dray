@@ -45,7 +45,7 @@ import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
-import { keepRows, overtaken, patchRow, stillRunning, withEntry } from "@/lib/keep";
+import { keepRows, overtaken, patchRow, retitled, stillRunning, withEntry, withRow } from "@/lib/keep";
 import { lineUp } from "@/lib/sendLine";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
@@ -203,6 +203,10 @@ export const sessionsAnswered = (server: ServerId): boolean => answered.has(`${s
 /// and has to be able to tell.
 const indexWrites = new Map<string, number>();
 const noteWrite = (sessionId: string) => indexWrites.set(sessionId, (indexWrites.get(sessionId) ?? 0) + 1);
+
+/// The last title heard for each session, for the same reason: it arrives on
+/// its own, and the rest of the row is still the read's to say.
+const heardTitles = new Map<string, SessionTitleEvent>();
 
 /// Whether a remote server has been taken off the list since a read began.
 const removed = (server: ServerId): boolean =>
@@ -1964,28 +1968,10 @@ const applyIndexItem = (updated: SessionIndexItem) => {
       ? patchRow(prev, sessionId, () => updated)
       : prev.filter((i) => i.sessionId !== sessionId);
   });
-  // The open transcript keeps its own copy of the index fields, and it's what
-  // the composer reads `archived` from — left alone, settling the session on
-  // screen would swap in the unsettle bar only after a reselect. The location
-  // rides along for `dray session settle --delete-worktree`, which moves `cwd`
-  // out of the deleted tree.
-  setSessions((prev) =>
-    prev.map((s) =>
-      s.sessionId === sessionId
-        ? {
-            ...s,
-            harness: updated.harness,
-            archived: updated.archived,
-            pinned: updated.pinned,
-            hidden: updated.hidden,
-            cwd: updated.cwd,
-            worktreeName: updated.worktreeName,
-            worktreeRemoved: updated.worktreeRemoved,
-            branch: updated.branch,
-          }
-        : s,
-    ),
-  );
+  // Left alone, settling the session on screen would swap in the unsettle bar
+  // only after a reselect, and one renamed while the connection was down would
+  // keep its old name in the titlebar.
+  setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? withRow(s, updated) : s)));
   if (updated.archived) evictSessions({ sessionId });
 };
 
@@ -2615,9 +2601,11 @@ useEffect(() => {
 const readServer = (server: ServerId) => {
   const archived = showArchivedRef.current;
   const writes = new Map(indexWrites);
+  const titles = new Map(heardTitles);
   invoke<SessionIndexItem[]>("list_session_index_items", { archived }, server)
-    .then((items) => {
+    .then((rows) => {
       if (removed(server)) return;
+      const items = rows.map((i) => retitled(i, titles.get(i.sessionId), heardTitles.get(i.sessionId)));
       const moved = (id: string) => indexWrites.get(id) !== writes.get(id);
       lastIndex.set(`${server}:${archived}`, items);
       answered.add(`${server}:sessions`);
@@ -3422,9 +3410,12 @@ useEffect(() => {
       // The list read covers the sidebar alone. An open transcript holds its
       // own flags, and a settle made while the socket was down reached nobody.
       const writes = indexWrites.get(s.sessionId);
+      const title = heardTitles.get(s.sessionId);
       invoke<SessionIndexItem | null>("session_index_item", { sessionId: s.sessionId }, server)
         .then((item) => {
-          if (item && indexWrites.get(s.sessionId) === writes) applyIndexItemRef.current(item);
+          if (item && indexWrites.get(s.sessionId) === writes) {
+            applyIndexItemRef.current(retitled(item, title, heardTitles.get(s.sessionId)));
+          }
         })
         .catch((e) => console.error("could not reread", s.sessionId, e));
     }
@@ -4341,6 +4332,7 @@ useEffect(() => {
 useEffect(() => {
   const listenerPromise = listen<SessionTitleEvent>("session_title", (event) => {
     const { sessionId, title, titleLocked } = event.payload;
+    heardTitles.set(sessionId, event.payload);
     // A generated title can arrive after the rename that locked the row out of
     // order, so an unlocked one never lands on a locked row.
     const takes = (s: { sessionId: string; titleLocked: boolean }) =>

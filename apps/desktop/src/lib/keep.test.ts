@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { keep, keepRows, keepValues, overtaken, patchRow, stillRunning, withEntry } from "@/lib/keep";
+import { keep, keepRows, keepValues, overtaken, patchRow, retitled, stillRunning, withEntry, withRow } from "@/lib/keep";
+import type { SessionIndexItem, SessionSnapshot } from "@/types/events";
 
 type Row = { sessionId: string; title: string; issues: { id: string }[]; continueAt?: string };
 const row = (sessionId: string, title = "one", issues: { id: string }[] = []): Row => ({ sessionId, title, issues });
@@ -88,5 +89,21 @@ describe("a read its server's newer events overtook", () => {
   it("leaves a status with a live word since, and the same record where none moved", () => {
     const status = { a: "idle" };
     expect(stillRunning(status, [{ sessionId: "a", status: "in_progress" }], { a: "idle" })).toBe(status);
+  });
+});
+
+describe("a title given elsewhere", () => {
+  it("reaches the open chat with the rest of its row", () => {
+    const open = { sessionId: "a", title: "old", titleLocked: false, archived: false, events: [] } as unknown as SessionSnapshot;
+    const row = { sessionId: "a", title: "new", titleLocked: true, archived: true } as unknown as SessionIndexItem;
+    expect(withRow(open, row)).toMatchObject({ title: "new", titleLocked: true, archived: true, events: [] });
+  });
+
+  it("stands over a row read before it, and only then", () => {
+    const [was, read] = [{ title: "one", titleLocked: true }, { title: "two", titleLocked: true }];
+    const heard = { title: "three", titleLocked: true };
+    expect(retitled(read, was, heard).title).toBe("three");
+    expect(retitled(read, was, was)).toBe(read);
+    expect(retitled(read, was, { title: "made up", titleLocked: false })).toBe(read);
   });
 });

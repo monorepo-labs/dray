@@ -1,3 +1,5 @@
+import type { SessionIndexItem } from "@/types/events";
+
 /// Holding on to what a list already had, so a write that says nothing new
 /// changes no identity and what draws it is left alone.
 
@@ -47,6 +49,33 @@ export function overtaken<T extends { sessionId: string }>(
 ): T[] {
   return [...read.filter((i) => !moved(i.sessionId)), ...held.filter((i) => moved(i.sessionId))];
 }
+
+/// An open transcript with its own copy of the index fields taken from `row`.
+/// The composer reads `archived` off it and the titlebar `title`; the location
+/// rides along for `dray session settle --delete-worktree`, which moves `cwd`
+/// out of the deleted tree.
+export const withRow = <T extends SessionIndexItem>(open: T, row: SessionIndexItem): T => ({
+  ...open,
+  title: row.title,
+  titleLocked: row.titleLocked,
+  harness: row.harness,
+  archived: row.archived,
+  pinned: row.pinned,
+  hidden: row.hidden,
+  cwd: row.cwd,
+  worktreeName: row.worktreeName,
+  worktreeRemoved: row.worktreeRemoved,
+  branch: row.branch,
+});
+
+type Titled = Pick<SessionIndexItem, "title" | "titleLocked">;
+
+/// `row` as read, under the title `heard` since the read was asked for, `was`
+/// being the last one heard before. One made by Dray never undoes a rename.
+export const retitled = <T extends Titled>(row: T, was: Titled | undefined, heard: Titled | undefined): T =>
+  heard && heard !== was && (heard.titleLocked || !row.titleLocked)
+    ? { ...row, title: heard.title, titleLocked: heard.titleLocked }
+    : row;
 
 /// `status` once a server's rows are read: a task its server says is running,
 /// with no live word since, is not idle because it was marked read here on an
