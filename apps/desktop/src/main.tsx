@@ -11,6 +11,7 @@ import { onFocusChange } from "@/lib/focus";
 import { startScriptErrorReports } from "@/lib/scriptErrors";
 import { cancelsWindow, runUnhandledEscape } from "@/lib/escape";
 import { applyIsland } from "@/lib/island";
+import { markKeyFocus } from "@/lib/keyFocus";
 import { gatesSignIn } from "@/lib/signInGate";
 import { noteUseDay } from "@/lib/signInNudge";
 import { startSurveys } from "@/lib/surveys";
@@ -40,6 +41,7 @@ noteUseDay();
 void startSurveys();
 startAgentUpdateChecks();
 void applyIsland();
+markKeyFocus();
 // A path drawn as an `@name` chip copies as the path, wherever it is selected.
 document.addEventListener("copy", copyChipText);
 // The webview opens at 100% whatever the reader left it at.

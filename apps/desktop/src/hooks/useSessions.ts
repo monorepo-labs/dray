@@ -17,7 +17,6 @@ import { boatTarget, onBoat, sandboxIo, sandboxLabel, useBoatPicks, useSandboxAc
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
 import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from "react";
-import { flushSync } from "react-dom";
 import { restoreAttachments } from "@/hooks/useAttachments";
 import { appendStreamingText, peekStreamingBlock, retireStreamingBlock, startStreamingBlock, type StreamingBlock } from "@/hooks/useStreamingBlock";
 import { useComposerPrefs, type EffortByModel } from "@/hooks/useComposerPrefs";
@@ -2813,12 +2812,10 @@ useEffect(() => {
             const preview = supersedes && peekStreamingBlock(agentEvent.sessionId);
             const retiring = !!preview && supersedes(preview);
 
-            // The preview lives outside React now, so the two writes no longer
-            // batch on their own: its retirement renders synchronously while
-            // this commit waits for the scheduler, which could paint a frame
-            // with neither. `flushSync` puts both in one render again, and only
-            // on the few events a turn that actually retire something.
-            const commit = () => setSessions((prev) => {
+            // A new array and a transcript rebuilt for each of the several a
+            // second a thinking model reports, for a counter no row draws: the
+            // indicator reads it below.
+            if (agentEvent.payload.type !== "usage_update") setSessions((prev) => {
             // Held rather than dropped where the session is not here yet. See
             // `earlyEvents`: its child streams before its row exists.
             if (!prev.some((s) => s.sessionId === agentEvent.sessionId)) {
@@ -2832,17 +2829,9 @@ useEffect(() => {
                 : s,
             );
             });
-            if (retiring) {
-              flushSync(() => {
-                commit();
-                retireStreamingBlock(agentEvent.sessionId);
-              });
-            } else if (agentEvent.payload.type !== "usage_update") {
-              // A running counter the indicator reads below and no row draws.
-              // Several land a second while the model thinks, and each one in
-              // the events was a new array and a transcript rebuilt for nothing.
-              commit();
-            }
+            // Beside the commit above, so one render draws the row and takes
+            // its preview down: see `useShown`.
+            if (retiring) retireStreamingBlock(agentEvent.sessionId);
 
             // A held prompt reached the CLI, so the pending row it was drawn as
             // gives way to the real one now in the transcript. Matched by

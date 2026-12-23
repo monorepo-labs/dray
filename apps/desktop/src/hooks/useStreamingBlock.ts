@@ -1,4 +1,5 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useReducer, useRef } from "react";
+import { flushSync } from "react-dom";
 import { parseMarkdownIntoBlocks } from "streamdown";
 
 import { hasText } from "@/lib/botTranscript";
@@ -97,7 +98,8 @@ export function appendStreamingText(sessionId: string, index: number, text: stri
     if (!frame) shown = live;
     return;
   }
-  if (!frame) frame = requestAnimationFrame(publish);
+  // Drawn in this frame and not the next one. Once a frame at most, so nothing queues.
+  if (!frame) frame = requestAnimationFrame(() => flushSync(publish));
 }
 
 const NONE: string[] = [];
@@ -130,6 +132,32 @@ export function retireStreamingBlock(sessionId: string) {
   publish();
 }
 
+/// `read` off this store, drawn again when it changes. Not `useSyncExternalStore`,
+/// whose render cannot wait: a turn opens and retires a block for every row, so
+/// each event drew the whole window on its own, and events landing faster than
+/// that queued up behind it for minutes. An ordinary update shares its render
+/// with the session commit made beside it, so a row and the preview it replaces
+/// still swap in one frame, and with every other event waiting.
+function useShown<T>(read: () => T, subscribe: (listener: () => void) => () => void): T {
+  const [, draw] = useReducer((n: number) => n + 1, 0);
+  const value = read();
+  const latest = useRef({ read, value });
+  useLayoutEffect(() => {
+    latest.current = { read, value };
+  });
+  useLayoutEffect(() => {
+    const check = () => {
+      const now = latest.current.read();
+      if (Object.is(now, latest.current.value)) return;
+      latest.current.value = now;
+      draw();
+    };
+    check();
+    return subscribe(check);
+  }, [subscribe]);
+  return value;
+}
+
 /// The session's preview block, re-rendering at most once a frame while it
 /// grows. For the row that draws it and nothing else.
 export function useStreamingBlock(sessionId: string | null): StreamingBlock | null {
@@ -147,7 +175,7 @@ export function useStreamingBlock(sessionId: string | null): StreamingBlock | nu
     },
     [sessionId],
   );
-  return useSyncExternalStore(subscribe, () => (sessionId ? (shown[sessionId] ?? null) : null));
+  return useShown(() => (sessionId ? (shown[sessionId] ?? null) : null), subscribe);
 }
 
 /// Which kind of preview the session is drawing, or null when none is — the
@@ -159,11 +187,11 @@ export function useStreamingBlock(sessionId: string | null): StreamingBlock | nu
 export function useStreamingKind(
   sessionId: string | null,
 ): "text" | "thinking" | "tool" | null {
-  return useSyncExternalStore(changed.subscribe, () => {
+  return useShown(() => {
     const block = sessionId ? shown[sessionId] : undefined;
     if (!block) return null;
     if (block.type === "tool_use") return block.name ? "tool" : null;
     if (!block.filled) return null;
     return block.type === "thinking" ? "thinking" : "text";
-  });
+  }, changed.subscribe);
 }
