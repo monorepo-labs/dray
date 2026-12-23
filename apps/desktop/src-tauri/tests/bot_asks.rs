@@ -14,19 +14,28 @@ use std::time::Duration;
 
 /// Answers each message with a turn of its own. HOLD keeps its turn open, a
 /// tool running, until the go file is there; DIE does the same, then exits.
+/// PICTURE takes the next message in with its own, each a block of one echo, as
+/// Claude Code does where one of them holds a picture. MUTE is read unsaid.
 /// Whatever is written meanwhile waits for the next turn, as Claude Code's does
 /// once the turn is on its last words.
 const CLAUDE: &str = r#"#!/bin/bash
 case "$*" in *--input-format*) ;; *) echo "2.1.340 (Claude Code)"; exit ;; esac
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
-  case "$*" in *--replay-user-messages*) echo '{"isReplay":true,"session_id":"x","parent_tool_use_id":null,'"${line#\{}" ;; esac
+  case "$*$line" in *MUTE*|*PICTURE*) ;; *--replay-user-messages*) echo '{"isReplay":true,"session_id":"x","parent_tool_use_id":null,'"${line#\{}" ;; esac
   said="an answer"
   case "$line" in *HOLD*|*DIE*)
     echo '{"type":"assistant","message":{"model":"claude-haiku-4-5","id":"m1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"x"}}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}},"parent_tool_use_id":null,"session_id":"x"}'
     until [ -e "$GO" ]; do sleep 0.05; done
     said="other work"
     case "$line" in *DIE*) exit 1 ;; esac ;;
+  esac
+  case "$line" in *PICTURE*)
+    echo '{"type":"assistant","message":{"model":"claude-haiku-4-5","id":"m1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"x"}}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}},"parent_tool_use_id":null,"session_id":"x"}'
+    IFS= read -r more
+    asked=$(sed 's/.*"content":\("\([^"\\]\|\\.\)*"\).*/\1/' <<< "$more")
+    echo '{"type":"user","isReplay":true,"session_id":"x","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":"what is this?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":""}},{"type":"text","text":'"$asked"'}]}}'
+    said="a cat, and yes" ;;
   esac
   echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"result":"'"$said"'","stop_reason":"end_turn","session_id":"x","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{},"permission_denials":[],"terminal_reason":"completed"}'
 done
@@ -66,7 +75,7 @@ async fn replies(chat: &str) -> Vec<String> {
 }
 
 async fn wait_for_replies(chat: &str, count: usize) -> Vec<String> {
-    for _ in 0..200 {
+    for _ in 0..300 {
         let found = replies(chat).await;
         if found.len() >= count {
             return found;
@@ -150,8 +159,24 @@ async fn whoever_asked_a_bot_hears_back_once_from_the_right_turn() {
     send("worker-chat", "and now?", Some("asker"), &sink).await;
     let told = wait_for_replies("asker-chat", 3).await;
     let closed = closed.load(SeqCst);
+
+    // Read in one go with a picture the user sent.
+    send("worker-chat", "PICTURE", None, &sink).await;
+    running(&tool).await;
+    let sent = std::time::Instant::now();
+    send("worker-chat", "is it a \"cat\"?", Some("asker"), &sink).await;
+    let pictured = wait_for_replies("asker-chat", 4).await;
+    let took = sent.elapsed();
+
+    // Read, but the agent never says so. Its turn over and no other opened, the
+    // asker is not left waiting.
+    send("worker-chat", "MUTE", Some("asker"), &sink).await;
+    let muted = wait_for_replies("asker-chat", 5).await;
     manager().stop_all().await;
     let _ = std::fs::remove_dir_all(&root);
     assert!(!closed, "the server closed with an answer still to pass back");
     assert_eq!(told.len(), 3, "{told:?}");
+    assert_eq!(pictured.last().unwrap(), "a cat, and yes");
+    assert!(took < ade_lib::bots::talk::NEXT_TURN, "only answered once no other turn opened");
+    assert_eq!(muted.len(), 5, "left waiting for good: {muted:?}");
 }

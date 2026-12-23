@@ -5536,6 +5536,22 @@ async fn pass_back(session_id: &str, asks: Vec<crate::bots::talk::Ask>, text: St
     });
 }
 
+/// Answers the asks a turn ended without reading with that turn's words, where
+/// no other turn opens to read them: nothing else ever would.
+async fn answer_passed(session_id: &str, status: Arc<Mutex<StatusTracker>>, text: String, app: &Sink) {
+    let counted = Sending::enter_unless_exiting().await;
+    let (session_id, app) = (session_id.to_string(), app.clone());
+    tokio::spawn(async move {
+        let _counted = counted;
+        tokio::time::sleep(crate::bots::talk::NEXT_TURN).await;
+        // Its own end answers them, or comes back here.
+        if status.lock().await.turn_in_flight() {
+            return;
+        }
+        pass_back(&session_id, crate::bots::talk::take_passed(&session_id), text, &app).await;
+    });
+}
+
 /// Logs what a bot's turn learned and asks for a review where one is owed
 /// (#973). Logged here rather than through `post_event`, whose slot lock a
 /// send can hold while it waits on this read loop.
@@ -5700,7 +5716,11 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
                     crate::push::notify(ctx.session_id, &agent_event.payload, said);
                 }
                 let asks = crate::bots::talk::take_asks(ctx.session_id);
-                pass_back(ctx.session_id, asks, report_text(*status, stop_reason.as_deref(), said), app).await;
+                let text = report_text(*status, stop_reason.as_deref(), said);
+                pass_back(ctx.session_id, asks, text.clone(), app).await;
+                if crate::bots::talk::asked(ctx.session_id) {
+                    answer_passed(ctx.session_id, ctx.status.clone(), text, app).await;
+                }
                 ask_name = crate::bots::take_name_ask(ctx.session_id).filter(|_| *status == TurnStatus::Success);
                 // Awaited, not spawned: the queued flush below would start the
                 // next turn, which could overwrite this one's notes unsaved.

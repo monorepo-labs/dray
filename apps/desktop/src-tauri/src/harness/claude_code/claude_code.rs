@@ -530,9 +530,9 @@ async fn read_stdout(
         }
 
         if let ClaudeCodeEvent::User { is_replay: true, parent_tool_use_id: None, message, .. } = &claude_event {
-            let text = mapper::user_text(message);
-            crate::bots::talk::read(session_id, text);
-            crate::routines::heard(session_id, text);
+            let text = mapper::user_texts(message);
+            crate::bots::talk::read(session_id, &text);
+            crate::routines::heard(session_id, &text);
         }
 
         // A control request the CLI is blocked on, of a subtype this build

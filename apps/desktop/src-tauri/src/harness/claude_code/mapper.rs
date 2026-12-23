@@ -932,7 +932,7 @@ impl Mapper {
 }
 
 /// The first text a `user` line carries, or nothing.
-pub(super) fn user_text(message: &UserMessage) -> &str {
+fn user_text(message: &UserMessage) -> &str {
     match &message.content {
         UserContent::Text(text) => text,
         UserContent::Blocks(blocks) => blocks
@@ -942,6 +942,21 @@ pub(super) fn user_text(message: &UserMessage) -> &str {
                 _ => None,
             })
             .unwrap_or_default(),
+    }
+}
+
+/// Every text a `user` line carries. The CLI takes what it buffered as one
+/// message, and one of those having a picture makes each a block of its own.
+pub(super) fn user_texts(message: &UserMessage) -> String {
+    match &message.content {
+        UserContent::Text(text) => text.clone(),
+        UserContent::Blocks(blocks) => {
+            let texts = blocks.iter().filter_map(|b| match b {
+                UserContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>().join("\n")
+        }
     }
 }
 

@@ -25,6 +25,12 @@ const WINDOW: Duration = Duration::from_secs(5 * 60);
 /// How long a chain's messages are kept for the repeat check.
 const CHAIN_LIFE: Duration = Duration::from_secs(60 * 60);
 
+/// How long after a turn's end an ask it never read waits for another to open.
+/// Claude Code opens the next at once where it holds anything.
+pub const NEXT_TURN: Duration = Duration::from_secs(10);
+/// Turns an unread ask may outlast, for an agent never idle that long.
+const MAX_PASSED: u32 = 5;
+
 /// The chain each session's turn belongs to, and how deep: set as a bot's
 /// message reaches its child, dropped as anyone else's does.
 static CURRENT: LazyLock<Mutex<HashMap<String, (String, u32)>>> = LazyLock::new(Default::default);
@@ -58,6 +64,9 @@ struct Given {
     /// message written too late for the running turn and reads it in the next,
     /// so the turn ending now does not answer it.
     unread: Option<String>,
+    /// Turns that ended without reading it, and when the last did.
+    passed: u32,
+    passed_at: Option<Instant>,
 }
 
 /// Why a bot's message was not sent.
@@ -218,7 +227,7 @@ pub fn delivered(session_id: &str, from: Option<&MessageSender>, unread: Option<
         hop: from.hop,
         remote: from.ask_id.clone(),
     };
-    let given = Given { ask, unread: unread.map(str::to_string) };
+    let given = Given { ask, unread: unread.map(str::to_string), passed: 0, passed_at: None };
     ASKS.lock().unwrap().entry(session_id.to_string()).or_default().push(given);
     true
 }
@@ -241,15 +250,42 @@ pub fn undo_ask(session_id: &str) {
 }
 
 /// The asks `session_id`'s ending turn answers, taken once. One its agent has
-/// not read stays for the turn that will.
+/// not read stays for the turn that will, but not for good: see [`take_passed`].
 pub fn take_asks(session_id: &str) -> Vec<Ask> {
+    take_where(session_id, |given| {
+        given.passed += 1;
+        given.passed_at = Some(Instant::now());
+        given.unread.is_none() || given.passed > MAX_PASSED
+    })
+}
+
+/// The asks still unread [`NEXT_TURN`] after a turn ended. No other opened, so
+/// the agent has nothing left to read and just never said it read them. Left
+/// here, whoever asked would wait for good.
+pub fn take_passed(session_id: &str) -> Vec<Ask> {
+    take_where(session_id, |given| given.passed_at.is_some_and(|at| at.elapsed() >= NEXT_TURN))
+}
+
+/// Whether `session_id` still holds an ask.
+pub fn asked(session_id: &str) -> bool {
+    ASKS.lock().unwrap().get(session_id).is_some_and(|asks| !asks.is_empty())
+}
+
+/// Takes `session_id`'s asks `ready` says yes to.
+fn take_where(session_id: &str, mut ready: impl FnMut(&mut Given) -> bool) -> Vec<Ask> {
     let mut asks = ASKS.lock().unwrap();
-    let (read, unread): (Vec<_>, Vec<_>) =
-        asks.remove(session_id).unwrap_or_default().into_iter().partition(|g| g.unread.is_none());
-    if !unread.is_empty() {
-        asks.insert(session_id.to_string(), unread);
+    let (mut taken, mut left) = (Vec::new(), Vec::new());
+    for mut given in asks.remove(session_id).unwrap_or_default() {
+        if ready(&mut given) {
+            taken.push(given.ask);
+        } else {
+            left.push(given);
+        }
     }
-    read.into_iter().map(|g| g.ask).collect()
+    if !left.is_empty() {
+        asks.insert(session_id.to_string(), left);
+    }
+    taken
 }
 
 /// Every ask `session_id`'s child was given, read or not, once it has died and
@@ -403,6 +439,18 @@ mod tests {
 
         delivered("t-late", Some(&bot_message("c", 1, true)), Some("and now?"));
         assert_eq!(drain_asks("t-late").len(), 1, "a dead child owes every ask, read or not");
+    }
+
+    /// An agent that never says it read an ask, and is never idle long enough
+    /// for [`take_passed`], still answers it in the end.
+    #[test]
+    fn an_ask_never_read_outlasts_only_so_many_turns() {
+        delivered("t-never", Some(&bot_message("c", 1, true)), Some("is it done?"));
+        for _ in 0..MAX_PASSED {
+            assert!(take_asks("t-never").is_empty());
+        }
+        assert!(take_passed("t-never").is_empty(), "a turn just ended, so another may be opening");
+        assert_eq!(take_asks("t-never").len(), 1);
     }
 
     /// A message that never went can be sent again, and answers nothing.
