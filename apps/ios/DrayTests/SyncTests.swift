@@ -189,6 +189,11 @@ final class SyncTests: XCTestCase {
         let first = await store.send(key("one"), "hi")
         XCTAssertNil(first)
         try await until("the reconnect") { self.store.serverState[self.id] == .connected }
+        // A read refused on the way says nothing of the first try.
+        server.refuse = ["get_session_by_id"]
+        let second = await store.send(key("one"), "hi")
+        XCTAssertNil(second)
+        server.refuse = []
         let again = await store.send(key("one"), "hi")
         XCTAssertEqual(again, key("one"))
         XCTAssertEqual(server.sends, 1, "the agent was asked twice")
@@ -313,6 +318,10 @@ final class SyncTests: XCTestCase {
         let first = await task.start()
         XCTAssertNil(first)
         try await until("the reconnect") { self.store.serverState[self.id] == .connected }
+        server.refuse = ["get_session_by_id"]
+        let second = await task.start()
+        XCTAssertNil(second)
+        server.refuse = []
         let again = await task.start()
         XCTAssertNotNil(again)
         XCTAssertEqual(server.sends, 1, "the task was started twice")
@@ -367,6 +376,8 @@ private final class ScriptedServer {
     private var entries = 0
     var hold: Set<String> = []
     var held: [(cmd: String, reply: String)] = []
+    /// Commands answered with an error.
+    var refuse: Set<String> = []
     var status = ["one": "idle", "two": "idle"]
     var logs: [String: [String]] = ["one": [], "two": []]
     /// How many of a log's newest entries a read answers.
@@ -459,6 +470,7 @@ private final class ScriptedServer {
     /// The reply's `ok`; empty for a command this server does not know, nil to say nothing.
     private func answer(_ cmd: String, _ args: [String: Any]) -> String? {
         let session = args["sessionId"] as? String ?? ""
+        if refuse.contains(cmd) { return "" }
         switch cmd {
         case "list_session_index_items":
             if args["archived"] as? Bool == true { return "[]" }

@@ -1590,6 +1590,7 @@ final class Store {
         // can't be woken fails below as any server down does, and the dock keeps the words.
         if serverState[key.server] != .connected { _ = await wake(key.server) }
         guard let c = connections[key.server] else { return nil }
+        var out = false
         do {
             var asked = newsHeard
             let fresh: SessionItem? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 0])
@@ -1680,6 +1681,7 @@ final class Store {
                 unsure[key] = (text, (ids ?? []).union((queued[key] ?? []).map(\.id)))
             }
             asked = newsHeard
+            out = true
             let outcome: SendOutcome = try await c.call("send_msg", picks.merging(args) { $1 })
             unsure[to] = nil
             // Only until the server's own `queue_changed` says it: one heard since may already
@@ -1697,8 +1699,8 @@ final class Store {
             sends[to, default: 0] += 1
             return to
         } catch {
-            // Its log may hold the words all the same: they are written before the agent takes them.
-            if (error as? DrayError)?.answered == true { unsure[key] = nil }
+            // Refused, its log may hold the words all the same: they are written before the agent takes them.
+            if out, (error as? DrayError)?.answered == true { unsure[key] = nil }
             lastError = error.localizedDescription
             return nil
         }

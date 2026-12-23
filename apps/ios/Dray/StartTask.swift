@@ -361,9 +361,9 @@ struct StartTaskSheet: View {
         // A bot's PR task runs in the PR's own checkout, wherever the plain task's picks point.
         guard let at = toBot ? initial : machinePick else { return failure = "No connected machine to start it on." }
         guard let cwd = await checkout(at) else { return }
+        let id = UUID().uuidString.lowercased()
         do {
             let item: SessionItem
-            let id = UUID().uuidString.lowercased()
             let start = "\(cwd)|\(harness)|\(text)"
             var landed: SessionItem?
             if let last = unsure, last.key.server == at.server, last.start == start { landed = try await store.landed(last.key) }
@@ -402,7 +402,7 @@ struct StartTaskSheet: View {
             started(SessionKey(server: at.server, id: item.sessionId))
             dismiss()
         } catch {
-            if (error as? DrayError)?.answered == true { unsure = nil }
+            if unsure?.key.id == id, (error as? DrayError)?.answered == true { unsure = nil }
             Haptic.error()
             let said = error.localizedDescription
             // Asked before anything is made, so nothing is left to tidy up.
