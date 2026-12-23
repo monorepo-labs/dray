@@ -433,6 +433,12 @@ async fn visit(visitor: TcpStream, port: u16, front: Arc<Front>) {
                 return Ok(refusal());
             };
             req.headers_mut().insert(HOST, host);
+            // The key is a bearer secret. Once admitted it must not ride on to
+            // the dev server, whose access log would keep the whole request
+            // line; the cookie carries it from here on. (The browser's address
+            // bar still holds it — the `Referer` that carries is governed by
+            // the policy set below, not by this strip.)
+            *req.uri_mut() = without_key(req.uri());
             let from_link = req.headers().get(ORIGIN).zip(front.origin.get()).is_some_and(|(o, l)| o.as_bytes() == l.as_bytes());
             if from_link {
                 req.headers_mut().insert(ORIGIN, local);
@@ -450,6 +456,23 @@ async fn visit(visitor: TcpStream, port: u16, front: Arc<Front>) {
                         let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(visitor), &mut TokioIo::new(server)).await;
                     }
                 });
+            }
+            // The key sits in the address bar, so a loose referrer policy would
+            // hand it to a third party the page loads. Keep a policy the dev
+            // server set that already withholds the full URL cross-origin;
+            // otherwise set `same-origin`. Not `no-referrer`: that also sends
+            // `Origin: null` on a form POST, which breaks the dev server's own
+            // origin checks.
+            let referrer_policy = HeaderName::from_static("referrer-policy");
+            let dev_policy = res
+                .headers()
+                .get_all(&referrer_policy)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .collect::<Vec<_>>()
+                .join(",");
+            if !referrer_keeps_key(&dev_policy) {
+                res.headers_mut().insert(referrer_policy, HeaderValue::from_static("same-origin"));
             }
             if let Shown::Query { stale } = shown {
                 // Host-only, so no other link or relay address ever sees it.
@@ -470,6 +493,40 @@ async fn visit(visitor: TcpStream, port: u16, front: Arc<Front>) {
         .await;
     let mut tasks = std::mem::take(&mut *tasks.lock().unwrap());
     while tasks.join_next().await.is_some() {}
+}
+
+/// The request target with the link's key dropped, keeping every other query
+/// parameter and the path. A bare `dray` (no `=`) is dropped too.
+fn without_key(uri: &hyper::Uri) -> hyper::Uri {
+    let path = uri.path();
+    let kept: Vec<&str> = uri
+        .query()
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .filter(|p| !p.is_empty() && p.split('=').next().unwrap_or(p) != KEY_PARAM)
+        .collect();
+    let target = if kept.is_empty() { path.to_string() } else { format!("{path}?{}", kept.join("&")) };
+    target.parse().unwrap_or_else(|_| uri.clone())
+}
+
+/// Whether a dev server's own `Referrer-Policy` already keeps a request's full
+/// URL — and so the link's key, which rides the first one — from reaching
+/// another origin. A browser honours the last token it recognises, so that is
+/// the one judged; the two that leak (`unsafe-url`, `no-referrer-when-downgrade`)
+/// send the whole URL cross-site. An empty or unrecognised value is `false`, so
+/// we set `same-origin` ourselves rather than trust the browser's default.
+fn referrer_keeps_key(policy: &str) -> bool {
+    policy
+        .split(',')
+        .rev()
+        .map(str::trim)
+        .find_map(|token| match token {
+            "unsafe-url" | "no-referrer-when-downgrade" => Some(false),
+            "no-referrer" | "origin" | "origin-when-cross-origin" | "same-origin" | "strict-origin"
+            | "strict-origin-when-cross-origin" => Some(true),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 /// A connection to the dev server, its driver held in `tasks`.
@@ -751,6 +808,85 @@ mod tests {
         let (status, _) = reach(link_url(&origin, &new_key)).await;
         assert_eq!(status, 200);
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_key_is_dropped_from_the_forwarded_target() {
+        let at = |t: &str| without_key(&t.parse().unwrap()).to_string();
+        assert_eq!(at("/?dray=k3y"), "/");
+        assert_eq!(at("/app.js?dray=k3y"), "/app.js");
+        assert_eq!(at("/?a=1&dray=k3y&b=2"), "/?a=1&b=2");
+        assert_eq!(at("/?dray=k3y&a=1"), "/?a=1");
+        assert_eq!(at("/?dray"), "/");
+        assert_eq!(at("/x?a=1"), "/x?a=1", "nothing else is touched");
+    }
+
+    #[test]
+    fn a_loose_referrer_policy_is_replaced_and_a_safe_one_kept() {
+        for ok in ["same-origin", "no-referrer", "strict-origin-when-cross-origin", "origin",
+                   "unsafe-url, same-origin", "no-referrer-when-downgrade,strict-origin"] {
+            assert!(referrer_keeps_key(ok), "should keep: {ok:?}");
+        }
+        for bad in ["", "unsafe-url", "no-referrer-when-downgrade", "garbage",
+                    "same-origin, unsafe-url", "strict-origin,no-referrer-when-downgrade"] {
+            assert!(!referrer_keeps_key(bad), "should set ours: {bad:?}");
+        }
+    }
+
+    /// The link's key is a bearer secret. Once a request is admitted the key
+    /// must not travel on to the dev server, whose access log would keep the
+    /// whole request line — a form POST with a body included — and the answer
+    /// must carry a referrer policy that withholds the key from third parties
+    /// without nulling the browser's `Origin` (so `same-origin`, not
+    /// `no-referrer`). A policy the dev server already set safely is kept.
+    #[tokio::test]
+    async fn the_dev_server_never_sees_the_key_and_the_policy_protects_it() {
+        // `send` is the referrer policy the dev server itself answers with, if any.
+        async fn run(method: &str, path: &str, body: &str, send: Option<&str>) -> (String, String) {
+            let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = server.local_addr().unwrap().port();
+            let send = send.map(str::to_string);
+            let seen = tokio::spawn(async move {
+                let (mut s, _) = server.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).await.unwrap();
+                let got = String::from_utf8_lossy(&buf[..n]).to_string();
+                let policy = send.map(|p| format!("referrer-policy: {p}\r\n")).unwrap_or_default();
+                let reply = format!("HTTP/1.1 200 OK\r\n{policy}content-length: 2\r\nconnection: close\r\n\r\nok");
+                s.write_all(reply.as_bytes()).await.unwrap();
+                got
+            });
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(proxy(listener, port, front(None)));
+
+            let mut visitor = TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "{method} {path} HTTP/1.1\r\nhost: abc.relay.drayhq.com\r\nconnection: close\r\n\
+                 content-type: application/x-www-form-urlencoded\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            visitor.write_all(req.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            visitor.read_to_string(&mut answer).await.unwrap();
+            (seen.await.unwrap(), answer)
+        }
+
+        // A form POST: the body reaches the dev server, the key does not, and
+        // the answer is `same-origin`.
+        let (requested, answer) = run("POST", "/submit?a=1&dray=k3y", "name=ok&dray=k3y", None).await;
+        assert!(!requested.lines().next().unwrap_or_default().contains("k3y"), "key in the request line: {requested}");
+        assert!(requested.lines().next().unwrap_or_default().contains("a=1"), "other params kept: {requested}");
+        assert!(requested.contains("name=ok&dray=k3y"), "the body is forwarded whole: {requested}");
+        assert!(answer.to_lowercase().contains("referrer-policy: same-origin"), "{answer}");
+        assert!(!answer.to_lowercase().contains("no-referrer"), "never no-referrer: {answer}");
+
+        // A dev server that already sets a safe policy keeps it; a loose one is replaced.
+        let (_, kept) = run("GET", "/?dray=k3y", "", Some("strict-origin")).await;
+        assert_eq!(kept.to_lowercase().matches("referrer-policy").count(), 1, "{kept}");
+        assert!(kept.to_lowercase().contains("referrer-policy: strict-origin"), "{kept}");
+        let (_, replaced) = run("GET", "/?dray=k3y", "", Some("unsafe-url")).await;
+        assert!(replaced.to_lowercase().contains("referrer-policy: same-origin"), "{replaced}");
     }
 
     /// A WebSocket — Vite's hot reload — is spliced through whole after the

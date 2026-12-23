@@ -300,11 +300,21 @@ async fn call(req: Request<Incoming>, address: &str, bearer: Option<String>, fro
 }
 
 fn origin_ok(origin: &str, own: &str) -> bool {
-    let host = origin.strip_prefix("http://").unwrap_or_default();
-    let local = ["localhost", "127.0.0.1", "[::1]"]
-        .iter()
-        .any(|l| host.strip_prefix(l).is_some_and(|rest| rest.is_empty() || rest.starts_with(':')));
-    local || origin == own || ASSISTANT_ORIGINS.contains(&origin)
+    if origin == own || ASSISTANT_ORIGINS.contains(&origin) {
+        return true;
+    }
+    let Some(rest) = origin.strip_prefix("http://") else { return false };
+    // The whole authority, and never with a userinfo part: `localhost:80@evil`
+    // names `evil`, not localhost, so match the host itself, not a prefix.
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[').and(authority.find(']')) {
+        Some(end) => &authority[..=end],
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 /// No good token. The pointer is what starts a sign-in: Claude ignores it on
