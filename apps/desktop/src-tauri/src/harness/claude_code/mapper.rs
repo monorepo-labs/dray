@@ -932,7 +932,7 @@ impl Mapper {
 }
 
 /// The first text a `user` line carries, or nothing.
-fn user_text(message: &UserMessage) -> &str {
+pub(super) fn user_text(message: &UserMessage) -> &str {
     match &message.content {
         UserContent::Text(text) => text,
         UserContent::Blocks(blocks) => blocks

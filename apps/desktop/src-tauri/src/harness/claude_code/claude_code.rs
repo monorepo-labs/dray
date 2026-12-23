@@ -267,6 +267,8 @@ impl Launch<'_> {
         let mcp_config = no_reply::mcp_config();
         if self.bot {
             args.extend(["--mcp-config", &mcp_config]);
+            // Says which turn read a message, so the right one answers an ask.
+            args.push("--replay-user-messages");
         }
 
         args.extend(["--disallowedTools", if self.bot { BOT_DISALLOWED_TOOLS } else { DISALLOWED_TOOLS }]);
@@ -525,6 +527,12 @@ async fn read_stdout(
                 eprintln!("[claude mcp reply err] {err}");
             }
             continue;
+        }
+
+        if let ClaudeCodeEvent::User { is_replay: true, parent_tool_use_id: None, message, .. } = &claude_event {
+            let text = mapper::user_text(message);
+            crate::bots::talk::read(session_id, text);
+            crate::routines::heard(session_id, text);
         }
 
         // A control request the CLI is blocked on, of a subtype this build
