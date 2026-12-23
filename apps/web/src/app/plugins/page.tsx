@@ -24,7 +24,7 @@ export default async function Plugins() {
     >
       <header className="px-5 pb-[120px] sm:px-8 light:bg-[#F4F4F2]">
         <div className="mx-auto w-full max-w-[960px]">
-          <SiteNav bare />
+          <SiteNav bare current="plugins" />
           <div className="lg:ml-[102px] lg:max-w-[756px]">
             <h1 className={H1}>Plugins</h1>
             <p className={`mt-4 leading-6 tracking-[-0.01em] ${LEDE}`}>
