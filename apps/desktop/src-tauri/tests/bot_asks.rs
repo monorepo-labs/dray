@@ -33,7 +33,7 @@ while IFS= read -r line; do
   case "$line" in *PICTURE*)
     echo '{"type":"assistant","message":{"model":"claude-haiku-4-5","id":"m1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"x"}}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}},"parent_tool_use_id":null,"session_id":"x"}'
     IFS= read -r more
-    asked=$(sed 's/.*"content":\("\([^"\\]\|\\.\)*"\).*/\1/' <<< "$more")
+    asked=$(sed -E 's/.*"content":("([^"\\]|\\.)*").*/\1/' <<< "$more")
     echo '{"type":"user","isReplay":true,"session_id":"x","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":"what is this?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":""}},{"type":"text","text":'"$asked"'}]}}'
     said="a cat, and yes" ;;
   esac
