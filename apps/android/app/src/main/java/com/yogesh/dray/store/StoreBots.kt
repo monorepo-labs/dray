@@ -58,8 +58,8 @@ class BotState {
     val held = mutableStateMapOf<String, Map<String, HeldFlag>>()
     /** A chat's agent and model for its next message, a bot's or a task's: the desktop's `unsentPicks`. */
     val unsent = mutableStateMapOf<SessionKey, AgentPick>()
-    /** The session an agent switch goes to, minted once and kept until it lands, and the words it was last sent with. */
-    internal val switches = mutableMapOf<SessionKey, Pair<SessionKey, String>>()
+    /** The session an agent switch goes to, minted once and kept until it lands. */
+    internal val switches = mutableMapOf<SessionKey, SessionKey>()
     /** Per server, moves on each `routines_changed`: an open routines list reads again. */
     val routinesRevision = mutableStateMapOf<String, Int>()
     /** Per server, moves on each `library_changed`: an open Library reads again. */
@@ -323,7 +323,12 @@ suspend fun Store.approveIssue(key: SessionKey, cardId: String, number: Int): St
 suspend fun Store.botSend(
     key: SessionKey, text: String, harness: String?, model: String?, effort: String?, stance: String?, fast: Boolean?,
     replyTo: ReplyRef? = null,
-): SessionKey? = sending(key) { botSendNow(key, text, harness, model, effort, stance, fast, replyTo).also { if (it != null) wentOut(key, text, replyTo) } }
+): SessionKey? = sending(key) {
+    botSendNow(key, text, harness, model, effort, stance, fast, replyTo).also {
+        // A plain reply's own send emptied the box: twice would take words typed since.
+        if (it != null && it != key) wentOut(key, text, replyTo)
+    }
+}
 
 private suspend fun Store.botSendNow(
     key: SessionKey, text: String, harness: String?, model: String?, effort: String?, stance: String?, fast: Boolean?, replyTo: ReplyRef?,
@@ -339,24 +344,25 @@ private suspend fun Store.botSendNow(
             ?: throw DrayError("Session not found")
         created(key.server, fresh)
         // One id per switch, kept across retries: a switch whose reply was lost already made its session.
-        val tried = botState.switches[key]
-        var to = tried?.first ?: SessionKey(key.server, UUID.randomUUID().toString())
-        botState.switches[key] = to to text
+        var to = botState.switches[key] ?: SessionKey(key.server, UUID.randomUUID().toString())
+        botState.switches[key] = to
         val made = runCatching { decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 0))) }.getOrNull()
         if (made != null) {
             created(key.server, made)
             // The index entry lands before the agent starts: the words landed only if its log holds them.
-            val log = Snapshot.decode(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 1)))
-            if (log?.events?.any { it.payload is Payload.UserMessage } == true) {
+            val log = Snapshot.decode(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 8)))
+            val said = log?.events.orEmpty().mapNotNull { (it.payload as? Payload.UserMessage)?.text?.trim() }
+            if (said.isNotEmpty()) {
+                // Other words than the ones that landed are a message of their own, for the session those made.
+                if (text !in said && !send(to, text, replyTo = replyTo)) return null
                 botState.switches.remove(key)
                 botState.unsent.remove(key)
-                // Other words than that send's are a message of their own, for the session it made.
-                return if (tried?.second == text || send(to, text, replyTo = replyTo)) to else null
+                return to
             }
             if (made.busy) throw DrayError("The switch is still starting. Try again in a moment.")
             // Its agent never started: a new one, rather than resume a thread that was never made.
             to = SessionKey(key.server, UUID.randomUUID().toString())
-            botState.switches[key] = to to text
+            botState.switches[key] = to
         }
         // The desktop's rule: the old agent's turn would be cut off by the switch.
         if (fresh.busy) throw DrayError("Wait for this turn to end to switch agent.")

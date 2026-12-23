@@ -320,4 +320,43 @@ class SyncTest {
         phone.until("the send ends") { second.isCompleted }
     }
 
+    @Test fun `words typed under a bot's reply while it goes out stay, the same ones too`() {
+        store
+        server.held += "send_msg"
+        phone.onMain { store.drafts[chat] = "hello" }
+        val dock = phone.screen { store.botSend(chat, "hello", null, null, null, null, null) }
+        val sent = server.next("send_msg")
+        phone.onMain { store.drafts[chat] = "hello\nhello" }
+        server.answer(sent, jsonOf("queued" to null))
+        phone.until("the send ends") { dock.isCompleted }
+        assertEquals("hello", store.drafts[chat])
+    }
+
+    @Test fun `other words after a lost agent switch are sent though a try at them failed`() {
+        rows = listOf(row("s1", cwd = "/bot"))
+        server.says["get_session_by_id"] = { a -> if (a["sessionId"].str == "s1") row("s1", cwd = "/bot") else null }
+        store
+        server.held += "send_msg"
+        val first = phone.screen { store.botSend(chat, "first", "codex", "gpt", null, null, null) }
+        val made = server.next("send_msg").args["sessionId"].str!!
+        server.drop()
+        phone.until("the drop fails it") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        val landed = row(made, cwd = "/bot", harness = "codex", more = arrayOf("events" to listOf(event("first"))))
+        // The link goes again as the retry reads what the first one did.
+        server.held += "get_session_by_id"
+        val retry = phone.screen { store.botSend(chat, "second", "codex", "gpt", null, null, null) }
+        server.answer(server.next("get_session_by_id"), row("s1", cwd = "/bot"))
+        server.answer(server.next("get_session_by_id"), landed)
+        server.next("get_session_by_id")
+        server.held -= "get_session_by_id"
+        server.says["get_session_by_id"] = { a -> if (a["sessionId"].str == "s1") row("s1", cwd = "/bot") else landed }
+        server.drop()
+        phone.until("the drop fails the retry") { retry.isCompleted && store.serverState["box"] == ConnState.Connected }
+        val again = phone.screen { store.botSend(chat, "second", "codex", "gpt", null, null, null) }
+        val sent = server.next("send_msg")
+        assertEquals("second", sent.args["prompt"].str)
+        assertEquals(made, sent.args["sessionId"].str)
+        server.answer(sent, jsonOf("queued" to null))
+        phone.until("the send ends") { again.isCompleted }
+    }
 }
