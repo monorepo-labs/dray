@@ -4,8 +4,9 @@ import { useTheme } from "@/hooks/useTheme";
 import dark from "./atlas-dark.webp";
 import light from "./atlas-light.webp";
 import atlas from "./atlas.json";
+import { whileSeen } from "./clock";
 import HolidayScene from "./HolidayScene";
-import { CORNER, iceTile, makeIce, Rime } from "./rime";
+import { CORNER, makeIce, Rime } from "./rime";
 import { type Rect, Stage } from "./stage";
 import { useStillness } from "./useStillness";
 import { type Atlas, World } from "./world";
@@ -129,9 +130,10 @@ class Show {
     };
     listen(this.page, "scroll", () => ((this.moved = true), this.wake()), { capture: true, passive: true });
     listen(this.page, "submit", () => (this.sent = performance.now()), { capture: true });
-    // Heard on the window and never taken: the composer keeps every click.
-    listen(window, "pointermove", (e) => this.point(e as PointerEvent), { passive: true });
-    listen(document.documentElement, "pointerleave", () => this.point(null));
+    // Heard on the page and never taken: the cursor anywhere else wakes
+    // nothing, and the composer keeps every click.
+    listen(this.page, "pointermove", (e) => this.point(e as PointerEvent), { passive: true });
+    listen(this.page, "pointerleave", () => this.point(null));
     listen(document, "visibilitychange", () => {
       this.last = 0;
       this.rime?.redraw();
@@ -139,9 +141,16 @@ class Show {
     });
 
     void this.picture();
-    const tile = iceTile();
+    const tile = makeIce(0);
     if (tile) this.freeze(tile);
-    else void makeIce().then((made) => this.live && this.freeze(made));
+    else {
+      const made = whileSeen(root, () => 60, () => {
+        const ice = makeIce(4);
+        if (ice) this.freeze(ice);
+        return !ice;
+      });
+      this.ends.push(made.stop);
+    }
   }
 
   private async picture() {
@@ -221,10 +230,10 @@ class Show {
     rime.point(at && at.x < 150 && at.y < 110 ? { x: at.x, y: this.box.h - at.y } : null);
     rime.step(this.frost);
     this.frost = 0;
-    const all = rime.awake();
+    const all = rime.busy();
     const [w, h] = all ? ["100%", "100%"] : [`${CORNER.x}px`, `${CORNER.y}px`];
     if (this.glass.style.width !== w) Object.assign(this.glass.style, { width: w, height: h });
-    return all || rime.moving;
+    return all;
   }
 
   private measure() {

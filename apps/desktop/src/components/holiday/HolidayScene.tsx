@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useTheme } from "@/hooks/useTheme";
-import { whileSeen } from "./clock";
+import { type Clock, whileSeen } from "./clock";
 import { flatContext } from "./flat";
 import { Picture } from "./picture";
-import { CORNER, iceTile, makeIce, Rime } from "./rime";
+import { CORNER, makeIce, Rime } from "./rime";
 import { type Box, fit, Snowfall } from "./snowfall";
 import { useStillness } from "./useStillness";
 import dark from "./winter-dark.webp";
@@ -27,7 +27,8 @@ async function load(src: string): Promise<HTMLImageElement> {
 }
 
 /// The pines, the snowmen and the snow along the foot of the new task page,
-/// snow falling in front of and behind them, and the frost in the corner.
+/// snow falling in front of and behind them for a while as it opens, and the
+/// frost in the corner.
 ///
 /// Laid inside the page's own card behind everything on it, and inert. `byHand`
 /// is the reader having just turned it on, when it comes up as it went.
@@ -59,97 +60,106 @@ export default function HolidayScene({ on, byHand }: { on: boolean; byHand: bool
         className="absolute inset-0"
         style={{ opacity: on && up ? 1 : 0, transition: still ? undefined : "opacity 900ms ease" }}
       >
-        {still ? (
-          <canvas data-sheet="" className="absolute inset-0 size-full" />
-        ) : (
-          <>
-            <canvas data-far="" className="absolute inset-0 size-full" />
-            <canvas data-picture="" className="absolute bottom-0 left-0 w-full" />
-            <canvas data-near="" className="absolute bottom-0 left-0 w-full" />
-          </>
-        )}
+        <canvas data-sheet="" className="absolute inset-0 size-full" />
+        <canvas data-ice="" className="absolute bottom-0 left-0" style={{ width: CORNER.x, height: CORNER.y }} />
+        <canvas data-snow="" className="absolute inset-0 size-full" hidden />
       </div>
-      {!still && <div data-glass="" className="absolute bottom-0 left-0 overflow-hidden" />}
+      <div data-glass="" className="absolute inset-0 overflow-hidden" hidden />
     </div>
   );
 }
 
+type Point = { x: number; y: number };
 type Options = { night: boolean; on: boolean; grown: boolean; still: boolean; onUp: () => void };
 
 /// Everything that moves, outside React: a frame here renders nothing there.
+///
+/// What holds still lies on two flat canvases, `sheet` and the corner's `ice`.
+/// `snow` and `glass` are shown over them only while they move, so a page at
+/// rest has no layer of the browser's to composite and no frame to draw.
 class Scene {
+  private sheet: HTMLCanvasElement;
+  private ice: HTMLCanvasElement;
+  private glass: HTMLElement;
   private fall: Snowfall;
+  private picture = new Picture();
   private rime: Rime | null = null;
-  private glass: HTMLElement | null;
-  /// The far snow, the picture and the near snow, back to front.
-  private layers: HTMLCanvasElement[];
-  /// Where a scene that holds still is put together, one canvas instead of
-  /// four: every letter typed repaints what lies behind it.
-  private sheet: HTMLCanvasElement | null;
-  private picture: Picture;
+  private clock: Clock | null = null;
   /// The page's card, which the root fills.
   private page: HTMLElement;
   private form: Element | null = null;
+  /// The composer's open list of files or commands, which hangs below the form.
+  private list: Element | null = null;
   private box = { left: 0, top: 0, w: 0, h: 0 };
-  private pointer: { x: number; y: number } | null = null;
+  private pointer: Point | null = null;
+  /// Seconds of snowfall not drawn yet.
+  private owed = 0;
   /// Something on the page may have moved since it was last measured.
   private moved = true;
+  /// The two flat canvases no longer show what they should.
+  private stale = true;
   private live = true;
   private ends: (() => void)[] = [];
-  private watch: ResizeObserver;
+  private watch = new ResizeObserver(() => this.touched());
+  private opens = new MutationObserver(() => {
+    const list = this.form?.querySelector("[data-composer-list]") ?? null;
+    if (list === this.list) return;
+    if (this.list) this.watch.unobserve(this.list);
+    this.list = list;
+    if (list) this.watch.observe(list);
+    else this.touched();
+  });
 
   constructor(
     private root: HTMLElement,
     private o: Options,
   ) {
+    const find = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-${name}]`)!;
     this.page = root.parentElement!;
-    this.glass = root.querySelector<HTMLElement>("[data-glass]");
-    this.sheet = root.querySelector<HTMLCanvasElement>("[data-sheet]");
-    this.layers = ["far", "picture", "near"].map((name) => root.querySelector<HTMLCanvasElement>(`[data-${name}]`) ?? document.createElement("canvas"));
-    const [far, picture, near] = this.layers;
-    this.picture = new Picture(picture);
-    this.fall = new Snowfall(far, near);
+    this.sheet = find("sheet");
+    this.ice = find("ice");
+    this.glass = find("glass");
+    this.fall = new Snowfall(find("snow"));
     this.fall.night = o.night;
 
-    this.watch = new ResizeObserver(() => {
-      this.moved = true;
-      // Drawn in the same frame, or a resize shows the emptied canvas.
-      if (this.root.clientWidth !== this.box.w || this.root.clientHeight !== this.box.h || o.still) this.paint(0);
-    });
     this.watch.observe(root);
-    const scrolled = () => {
-      this.moved = true;
-      if (o.still) this.paint(0);
+    const listen = (name: string, heard: (e: Event) => void, capture = false) => {
+      this.page.addEventListener(name, heard, { capture, passive: true });
+      this.ends.push(() => this.page.removeEventListener(name, heard, { capture }));
     };
-    this.page.addEventListener("scroll", scrolled, { capture: true, passive: true });
-    this.ends.push(() => this.page.removeEventListener("scroll", scrolled, { capture: true }));
-
+    listen("scroll", () => this.touched(), true);
     if (!o.still) {
-      const point = (e: PointerEvent) => (this.pointer = { x: e.clientX, y: e.clientY });
-      const rate = () => (this.rime?.awake() ? FPS_PLAY : FPS);
-      const gone = () => (this.pointer = null);
-      window.addEventListener("pointermove", point, { passive: true });
-      document.documentElement.addEventListener("pointerleave", gone);
-      this.ends.push(
-        () => window.removeEventListener("pointermove", point),
-        () => document.documentElement.removeEventListener("pointerleave", gone),
-        whileSeen(root, rate, (dt, back) => {
-          if (back) this.rime?.redraw();
-          this.paint(dt);
-        }),
+      // On the page itself, so the cursor anywhere else wakes nothing.
+      listen("pointermove", (e) => {
+        const { clientX, clientY } = e as PointerEvent;
+        this.pointer = { x: clientX - this.box.left, y: clientY - this.box.top };
+        if (this.aim()) this.clock?.wake();
+      });
+      listen("pointerleave", () => (this.pointer = null));
+      this.clock = whileSeen(
+        root,
+        () => (this.rime?.busy() ? FPS_PLAY : FPS),
+        (dt, back) => this.paint(dt, back),
       );
     }
 
-    const tile = iceTile();
+    const tile = makeIce(0);
     if (tile) this.freeze(tile, o.grown || o.still);
-    else void makeIce().then((made) => this.live && this.freeze(made, o.still));
+    else {
+      const made = whileSeen(root, () => 60, () => {
+        const ice = makeIce(4);
+        if (ice) this.freeze(ice, o.still);
+        return !ice;
+      });
+      this.ends.push(made.stop);
+    }
   }
 
   private freeze(tile: Uint8Array, grown: boolean) {
     // A canvas made here rather than rendered: a stopped one's context is spent.
     const canvas = document.createElement("canvas");
-    canvas.className = "absolute bottom-0 left-0 max-w-none";
-    this.glass?.append(canvas);
+    canvas.className = "absolute inset-0 max-w-none";
+    this.glass.append(canvas);
     this.rime = new Rime(canvas, tile, this.o.night, grown ? 1 : 0);
     this.rime.thaw(!this.o.on && !this.o.still);
     this.ends.push(() => {
@@ -157,8 +167,8 @@ class Scene {
       canvas.remove();
     });
     this.box.w = 0;
-    this.moved = true;
-    if (this.o.still) this.paint(0);
+    this.touched();
+    this.clock?.wake();
   }
 
   theme(night: boolean) {
@@ -166,10 +176,10 @@ class Scene {
     this.o.night = this.fall.night = night;
     this.rime?.theme(night);
     this.frame();
-    if (this.o.still) this.paint(0);
+    this.touched();
   }
 
-  /// Draws the picture for the mode on screen, fetching it the first time.
+  /// Takes the picture for the mode on screen, fetching it the first time.
   private frame() {
     const src = this.o.night ? dark : light;
     const img = pictures.get(src);
@@ -178,56 +188,112 @@ class Scene {
         () => {
           if (!this.live) return;
           this.frame();
-          if (this.o.still) this.paint(0);
+          this.touched();
         },
         () => {},
       );
     if (!this.box.w) return;
     this.picture.resize(img, this.box.w, window.devicePixelRatio || 1);
-    this.picture.draw(this.fall.words, this.box.w, this.box.h);
+    this.fall.behind(this.picture.flat);
     this.o.onUp();
   }
 
   turn(on: boolean) {
     this.o.on = on;
-    if (!this.o.still) this.rime?.thaw(!on);
+    if (this.o.still) return;
+    this.rime?.thaw(!on);
+    this.clock?.wake();
   }
 
-  private paint(dt: number) {
+  /// Drawn at once where no frame is coming, and where the page's size changed,
+  /// or a resize shows the emptied canvas.
+  private touched() {
+    this.moved = this.stale = true;
+    const resized = this.root.clientWidth !== this.box.w || this.root.clientHeight !== this.box.h;
+    if (resized || !this.clock?.running()) this.paint(0, false);
+  }
+
+  /// The cursor, where there is ice for it to play with: none behind the words.
+  private aim(): Point | null {
+    const [at, b, { w, h }] = [this.pointer, this.fall.words, this.box];
+    if (!at || at.x < 0 || at.y < 0 || at.x > w || at.y > h) return null;
+    return b && at.x > b.x && at.x < b.x + b.w && at.y > b.y && at.y < b.y + b.h ? null : at;
+  }
+
+  /// Draws what moved in `dt` seconds, and says whether anything still does.
+  private paint(dt: number, back: boolean): boolean {
     if (this.moved) this.measure();
-    if (!this.box.w) return;
-    if (dt) this.fall.step(dt);
-    this.fall.draw();
-    if (this.sheet) return this.compose(this.sheet);
-    const { left, top, w, h } = this.box;
-    const at = this.pointer && { x: this.pointer.x - left, y: this.pointer.y - top };
-    this.rime?.point(at && at.x >= 0 && at.y >= 0 && at.x <= w && at.y <= h ? at : null);
-    this.rime?.step(dt);
-    this.clip();
+    if (!this.box.w || !this.root.clientWidth) return false;
+
+    const { snow, falling } = this.snow(dt, back);
+    const played = this.play(dt, back);
+    if (this.stale || snow) this.compose(!falling);
+    if (this.stale || played.ended) this.setIce(played.busy);
+    this.stale = false;
+    return falling || played.busy;
   }
 
-  private compose(sheet: HTMLCanvasElement) {
-    const { width, height } = this.layers[0];
-    sheet.width = width;
-    sheet.height = height;
+  /// Lets it snow. `snow` is whether it has just come to rest.
+  private snow(dt: number, back: boolean) {
+    const { fall } = this;
+    const was = !this.o.still && !fall.settled();
+    if (was) {
+      this.owed += dt;
+      // The frost asks for more frames than snow needs.
+      if (back || !dt || this.owed > 0.9 / FPS) {
+        fall.step(this.owed);
+        this.owed = 0;
+        fall.draw();
+      }
+    }
+    const falling = was && !fall.settled();
+    if (falling === fall.canvas.hidden) fall.canvas.hidden = !falling;
+    return { snow: was && !falling, falling };
+  }
+
+  private play(dt: number, back: boolean) {
+    const { rime, glass } = this;
+    if (!rime || this.o.still) return { busy: false, ended: false };
+    rime.point(this.aim());
+    const was = !glass.hidden;
+    if (rime.busy() && dt) {
+      if (back || !was) rime.redraw();
+      glass.hidden = false;
+      this.ice.hidden = true;
+      rime.step(dt);
+    }
+    const busy = rime.busy();
+    if (!busy) glass.hidden = true;
+    return { busy, ended: was && !busy };
+  }
+
+  /// Lays the picture down flat, and the snow and lamps on it once they rest.
+  private compose(rest: boolean) {
+    const { sheet, picture, fall } = this;
+    const { w, h } = this.box;
+    const scale = window.devicePixelRatio || 1;
+    const [width, height] = [Math.round(w * scale), Math.round(h * scale)];
+    if (sheet.width !== width || sheet.height !== height) [sheet.width, sheet.height] = [width, height];
     const ctx = flatContext(sheet);
-    for (const c of this.layers) if (c.width && c.height) ctx.drawImage(c, 0, height - c.height);
-    if (!this.rime) return;
-    this.rime.drawCorner();
-    const ice = this.rime.canvas;
-    // Only the corner holds ice at rest.
-    const [w, h] = [CORNER.x, CORNER.y];
-    const [k, by] = [ice.width / this.box.w, width / this.box.w];
-    ctx.drawImage(ice, 0, ice.height - h * k, w * k, h * k, 0, height - h * by, w * by, h * by);
+    ctx.clearRect(0, 0, width, height);
+    picture.draw(fall.words, w, h);
+    if (picture.canvas.width && picture.flat.width) ctx.drawImage(picture.canvas, 0, height - picture.canvas.height);
+    if (!rest) return;
+    fall.draw();
+    ctx.drawImage(fall.canvas, 0, 0, width, height);
   }
 
-  /// At rest only the corner holds ice, so only the corner is composited.
-  private clip() {
-    const all = !!this.rime?.awake();
-    const [w, h] = all ? ["100%", "100%"] : [`${CORNER.x}px`, `${CORNER.y}px`];
-    if (!this.glass || this.glass.style.width === w) return;
-    this.glass.style.width = w;
-    this.glass.style.height = h;
+  /// Lays the corner's ice down flat, for while nothing plays with it.
+  private setIce(busy: boolean) {
+    const { rime, ice } = this;
+    if (!rime || busy) return;
+    ice.hidden = !this.o.on && !this.o.still;
+    const from = rime.canvas;
+    const k = from.width / this.box.w;
+    ice.width = CORNER.x * k;
+    ice.height = CORNER.y * k;
+    rime.drawCorner();
+    flatContext(ice).drawImage(from, 0, ice.height - from.height);
   }
 
   private measure() {
@@ -239,17 +305,20 @@ class Scene {
     const { w: wide, h: high } = this.box;
     this.box = { left: at.left, top: at.top, w, h };
     if (w !== wide || h !== high) {
-      const scale = window.devicePixelRatio || 1;
-      this.fall.resize(w, h, fit(w).k, scale);
+      this.fall.resize(w, h, fit(w).k);
       // Its grain is finer than a 1× screen, so it is drawn at 2× there too.
-      this.rime?.resize(w, h, Math.max(2, scale));
+      this.rime?.resize(w, h, Math.max(2, window.devicePixelRatio || 1));
       this.frame();
     }
 
     if (!this.form?.isConnected) {
       if (this.form) this.watch.unobserve(this.form);
       this.form = this.page.querySelector("[data-wordmark]")?.closest("form") ?? null;
-      if (this.form) this.watch.observe(this.form);
+      this.opens.disconnect();
+      if (this.form) {
+        this.watch.observe(this.form);
+        this.opens.observe(this.form, { childList: true, subtree: true });
+      }
     }
     const within = (el: Element): Box => {
       const b = el.getBoundingClientRect();
@@ -257,14 +326,17 @@ class Scene {
     };
     const button = this.page.querySelector("[data-holiday-toggle]");
     const words = this.form && within(this.form);
+    if (words && this.list?.isConnected) words.h = Math.max(words.h, this.list.getBoundingClientRect().bottom - at.top - words.y);
     this.fall.words = words;
-    this.picture.draw(words, w, h);
     this.rime?.keepClear([...(words ? [{ ...words, near: 105 }] : []), ...(button ? [{ ...within(button), near: 34 }] : [])]);
   }
 
   stop() {
     this.live = false;
+    this.clock?.stop();
     this.watch.disconnect();
+    this.opens.disconnect();
+    this.glass.hidden = true;
     for (const end of this.ends) end();
   }
 }

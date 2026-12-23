@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useTheme } from "@/hooks/useTheme";
-import { whileSeen } from "./clock";
-import { drawLogoSnow, PAD, settle, settled, SNOW_H, SNOW_W } from "./logoSnow";
+import { REST, whileSeen } from "./clock";
+import { drawLogoSnow, PAD, settled, settleNext, SNOW_H, SNOW_W } from "./logoSnow";
 import { useStillness } from "./useStillness";
 
 /// How deep it lies as the page opens, and seconds from bare to full.
@@ -12,9 +12,9 @@ const FILL = 240;
 const BARE = 0.2;
 const SETTLES = 16;
 
-/// Snow on the letters of the wordmark it is laid over, still settling as the
-/// page is read. It grows a fiftieth of a px a second, so it is drawn every
-/// other second, and not at all once it is full.
+/// Snow on the letters of the wordmark it is laid over, settling for as long as
+/// the snow falls. It grows a fiftieth of a px a second, so it is drawn every
+/// other second.
 export default function HolidayLogo({ on, byHand, settles = false }: { on: boolean; byHand: boolean; settles?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const night = useTheme().resolvedMode === "dark";
@@ -27,25 +27,23 @@ export default function HolidayLogo({ on, byHand, settles = false }: { on: boole
     const scale = Math.max(2, window.devicePixelRatio || 1);
     el.width = SNOW_W * scale;
     el.height = SNOW_H * scale;
-    let stop: (() => void) | null = null;
-    let live = true;
-    const draw = () => drawLogoSnow(el, snow.current, night, scale);
-    const start = () => {
+    const draw = () => {
+      drawLogoSnow(el, snow.current, night, scale);
+      setUp(true);
+    };
+    const most = settles ? 1 : START + REST / FILL;
+    const quick = settles ? (1 - BARE) / SETTLES : 1 / FILL;
+    const grows = () => !still && snow.current < most;
+    if (settled()) draw();
+    if (settled() && !grows()) return;
+    return whileSeen(el, () => (!settled() ? 60 : settles ? 12 : 0.5), (dt) => {
+      if (!settled()) {
+        if (!settleNext()) return true;
+      } else if (grows()) snow.current = Math.min(most, snow.current + dt * quick);
+      else return false;
       draw();
-      if (still || snow.current >= 1) return;
-      stop = whileSeen(el, () => (settles ? 12 : 0.5), (dt) => {
-        snow.current = Math.min(1, snow.current + (settles ? (1 - BARE) / SETTLES : 1 / FILL) * dt);
-        draw();
-        if (snow.current >= 1) stop?.();
-      });
-    };
-    if (settled()) start();
-    else void settle().then(() => live && start());
-    void settle().then(() => live && setUp(true));
-    return () => {
-      live = false;
-      stop?.();
-    };
+      return grows();
+    }).stop;
   }, [night, still, settles]);
 
   return (

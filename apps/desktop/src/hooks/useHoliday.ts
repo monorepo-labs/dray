@@ -1,8 +1,8 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
-import { holidayNow, untilTomorrow } from "@/lib/holiday";
+import { holidayNow } from "@/lib/holiday";
 
 /// Holiday mode, held once: the snowflake on the page and the switch in
 /// Settings are the same pick.
@@ -19,17 +19,11 @@ function check() {
   changed.emit();
 }
 
-/// Read on the first render and kept for the process, so an app left open
-/// overnight picks the day up. A timer alone stops while the machine sleeps.
+/// Read on the first render, and again as the window or the page comes back, so
+/// an app left open picks the day up with no timer waiting for midnight.
 function readDays(): boolean {
   if (days !== null) return days;
   days = holidayNow();
-  const nextDay = () =>
-    setTimeout(() => {
-      check();
-      nextDay();
-    }, untilTomorrow(new Date()));
-  nextDay();
   window.addEventListener("focus", check);
   document.addEventListener("visibilitychange", check);
   return days;
@@ -38,7 +32,11 @@ function readDays(): boolean {
 const readMode = () => (on ??= readLocalStorage(MODE, true));
 
 /// Whether today is a holiday day: the scene, its button and its switch exist.
-export function useHolidayDays(): boolean {
+/// `open` is whether the page showing them is up, and it looks again as it opens.
+export function useHolidayDays(open = true): boolean {
+  useEffect(() => {
+    if (open) check();
+  }, [open]);
   return useSyncExternalStore(changed.subscribe, readDays);
 }
 
