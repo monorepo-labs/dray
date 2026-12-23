@@ -4,7 +4,13 @@ import { useHolidayMode } from "@/hooks/useHoliday";
 
 // The only way in: each part's code, and the pictures it names, are fetched on
 // its first render. `App` renders none of these outside the holiday days.
-const Scene = lazy(() => import("@/components/holiday/HolidayScene"));
+// The living scene is drawn only where a Mirror frame asks, until it is picked.
+const alive = () => import.meta.env.DEV && document.documentElement.dataset.holiday === "alive";
+const Scene = lazy(() =>
+  alive()
+    ? import("@/components/holiday/HolidayAlive")
+    : import("@/components/holiday/HolidayScene"),
+);
 const Logo = lazy(() => import("@/components/holiday/HolidayLogo"));
 const Toggle = lazy(() => import("@/components/holiday/HolidayToggle"));
 
@@ -38,7 +44,7 @@ export function HolidayBackdrop() {
 /// The snow on the page's wordmark, inside its box.
 export function HolidayWordmark() {
   const part = usePart();
-  return part && <Suspense fallback={null}><Logo {...part} /></Suspense>;
+  return part && <Suspense fallback={null}><Logo {...part} settles={alive()} /></Suspense>;
 }
 
 /// The snowflake at the foot of the page, on the composer's own column. It has

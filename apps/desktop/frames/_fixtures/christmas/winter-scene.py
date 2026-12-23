@@ -7,7 +7,7 @@ from mathutils import Vector, Matrix, noise as mn
 from bpy_extras.object_utils import world_to_camera_view
 
 A = dict(a.split("=") for a in sys.argv[sys.argv.index("--") + 1:])
-MODE = A.get("mode", "dark"); OUT = A["out"]; SAMPLES = int(A.get("samples", 48)); PCT = int(A.get("pct", 100))
+MODE = A.get("mode", "dark"); OUT = A.get("out", ""); SAMPLES = int(A.get("samples", 48)); PCT = int(A.get("pct", 100))
 W, H = 26.0, 3.2
 X0, X1 = float(A.get("x0", 0)), float(A.get("x1", 1))
 TILT = math.radians(11)
@@ -81,6 +81,7 @@ def needles():
     haze(m, n, l, b); return m
 NEEDLE = needles()
 BARK = plain("bark", (.10, .062, .04), .9, (30, .9, .02))
+TWIG = plain("twig", (.27, .165, .10), .85, (30, .9, .02))   # their arms, seen against dark trees
 COAL = plain("coal", (.012, .012, .014), .45, (60, .8, .01))
 CARROT = plain("carrot", (.85, .24, .035), .5, (40, .5, .006))
 
@@ -90,8 +91,10 @@ def obj(name, verts, faces, mats, idx=None, smooth=True):
     if idx is not None: me.polygons.foreach_set("material_index", idx)
     if smooth: me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
     me.update(); return me
+# What each object is a part of, for `layers`, which draws every part alone.
+PART = "ground"; PARTS = {}; ABOUT = {}
 def put(me, M, alpha=1.0):
-    o = bpy.data.objects.new(me.name, me); o.matrix_world = M; o.color = (1, 1, 1, alpha); S.collection.objects.link(o); return o
+    o = bpy.data.objects.new(me.name, me); PARTS.setdefault(PART, []).append(o); o.matrix_world = M; o.color = (1, 1, 1, alpha); S.collection.objects.link(o); return o
 
 # ---- a bough: a limb, side twigs, needles, and the snow lying on it
 def bough(seed):
@@ -218,19 +221,27 @@ RED, GREEN, CREAM = wool("red", (.50, .022, .022)), wool("green", (.025, .17, .0
 
 def snowman(x, y, s, turn, seed, hat, scarf):
     """`turn` is where it looks, in radians off the camera."""
+    global PART
+    man = "big" if hat else "small"; PART = man + ".body"
     z = ground(x, y) - .05 * s; f = Vector((math.sin(turn), -math.cos(turn), 0)); side = Vector((math.cos(turn), math.sin(turn), 0)); up = Vector((0, 0, 1)); o = Vector((x, y, z))
     r1, r2, r3 = .43 * s, .315 * s, .235 * s; c1 = o + up * r1 * .80; c2 = c1 + up * (r1 * .70 + r2 * .62) + side * .015 * s; c3 = c2 + up * (r2 * .72 + r3 * .74) - side * .012 * s
-    blob(c1, r1, .90, seed, rough=.075); blob(c2, r2, .93, seed + 3, rough=.07); blob(c3, r3, .96, seed + 6, rough=.055)
+    blob(c1, r1, .90, seed, rough=.075); blob(c2, r2, .93, seed + 3, rough=.07)
+    ABOUT[man] = dict(c1=c1, c2=c2, c3=c3, r=(r1, r2, r3), turn=turn, s=s, eyes=[], base=Vector((x, y, z)))
     def on(c, r, a, e, d=1.0): return c + (f * math.cos(a) * math.cos(e) + side * math.sin(a) * math.cos(e) + up * math.sin(e)) * r * d
-    for a in (-.36, .36): blob(on(c3, r3, a, .20, .97), .029 * s, 1.1, seed + a * 9, COAL, .25, 16)
+    PART = man + ".head"; blob(c3, r3, .96, seed + 6, rough=.055)
+    for a in (-.36, .36): ABOUT[man]["eyes"].append(on(c3, r3, a, .20, 1)); blob(on(c3, r3, a, .20, .97), .029 * s, 1.1, seed + a * 9, COAL, .25, 16)
     for i in range(6): a = (i - 2.5) * .15; blob(on(c3, r3, a, -.44 + 1.05 * a * a, .985), .0155 * s, 1, i, COAL, .3, 12)
+    PART = man + ".body"
     for i, e in enumerate((.42, .08, -.26)): blob(on(c2, r2, .02 * i, e, .985), .025 * s, 1, i + 20, COAL, .3, 14)
+    PART = man + ".head"
     p = on(c3, r3, 0, -.05, .9); tube([p + f * .27 * s * t + up * (-.02 * s * t * t) + side * .02 * s * math.sin(t * 2.5) for t in np.linspace(0, 1, 9)], [.036 * s * (1 - t) ** .8 + .003 for t in np.linspace(0, 1, 9)], CARROT, 14, 1, .3)
     for q in (-1, 1): # stick arms
-        a = c2 + side * q * r2 * .86 + up * .05 * s; e = a + side * q * .46 * s + up * (.30 if q > 0 else .12) * s + f * .06 * s
-        pts = [a.lerp(e, t) + up * .05 * s * math.sin(t * 3.1) + f * .015 * s * math.sin(t * 7) for t in np.linspace(0, 1, 9)]; tube(pts, [.017 * s * (1.1 - .6 * t) for t in np.linspace(0, 1, 9)], BARK, 8, 1, .5)
+        PART = man + (".armR" if q > 0 else ".armL")
+        a = c2 + side * q * r2 * .86 + up * .05 * s; ABOUT[man]["shoulder" + ("R" if q > 0 else "L")] = a - side * q * r2 * .2; e = a + side * q * .46 * s + up * (.30 if q > 0 else .12) * s + f * .06 * s
+        pts = [a.lerp(e, t) + up * .05 * s * math.sin(t * 3.1) + f * .015 * s * math.sin(t * 7) for t in np.linspace(0, 1, 9)]; tube(pts, [.024 * s * (1.1 - .55 * t) for t in np.linspace(0, 1, 9)], TWIG, 8, 1, .5)
         for t, dx, dz in ((.68, .10, .12), (.82, .14, -.02), (.9, .05, .13)):
-            b = pts[int(t * 8)]; tube([b, b + side * q * dx * .6 * s + up * dz * .7 * s, b + side * q * dx * s + up * dz * 1.15 * s], [.009 * s, .007 * s, .004 * s], BARK, 6)
+            b = pts[int(t * 8)]; tube([b, b + side * q * dx * .6 * s + up * dz * .7 * s, b + side * q * dx * s + up * dz * 1.15 * s], [.014 * s, .011 * s, .007 * s], TWIG, 6)
+    PART = man + ".scarf"
     n = c3 - up * r3 * .80; pts = [] # scarf
     for i in range(41): t = i / 40 * math.tau; pts.append(n + (f * math.cos(t) + side * math.sin(t)) * (r3 * .93 + .012 * s * math.sin(t * 5)) + up * (.016 * s * math.sin(t * 3 + 1) - .02 * s * math.cos(t)))
     tube(pts, [.066 * s] * 41, scarf, 14, .72, .12)
@@ -238,6 +249,7 @@ def snowman(x, y, s, turn, seed, hat, scarf):
     for dx, ln in ((.02, .36), (.075, .27)):
         pp = [k + side * dx * t * s + f * (.035 + .09 * math.sin(t * 1.5)) * s - up * ln * t * s for t in np.linspace(0, 1, 9)]; tube(pp, [.050 * s] * 9, scarf, 10, .95, .1)
     if hat: # knitted, its brim turned up
+        PART = man + ".hat"
         ax = (up + side * .16 - f * .10).normalized(); base = c3 + ax * r3 * .52; sx = ax.orthogonal().normalized(); sy = ax.cross(sx); V, F = [], []; N = 40
         prof = [(1.0, 0), (1.03, .06), (1.0, .16), (.90, .34), (.72, .52), (.45, .66), (.14, .73), (0.01, .735)]
         for r, h in prof:
@@ -258,8 +270,9 @@ MEN = [(W-1.62, -.15, 1.18, -.28, 3, RED, GREEN), (W-2.62, -.62, .72, .42, 11, N
 for x, y, t, a in PINES: MOUNDS.append((x, y, .16 * t + .16,   .15 + .05 * t))
 for x, y, s, *_ in MEN: MOUNDS.append((x, y, .52 * s, .17 * s))
 put(ground_mesh(), Matrix())
-for i, (x, y, t, a) in enumerate(PINES): pine(x, y, t, 100 + i, a)
+for i, (x, y, t, a) in enumerate(PINES): PART = f"pine{i}"; pine(x, y, t, 100 + i, a)
 for m in MEN: snowman(*m)
+PART = "ground"
 # Loose lumps, where it has dropped off a branch or been rolled up.
 for i in range(900):
     near = rnd.choice(MOUNDS) if rnd.random() < .75 else (rnd.random() * W, rnd.random() * 2 - 1, .8, 0); x = near[0] + rnd.gauss(0, near[2] * 1.5); y = near[1] - abs(rnd.gauss(0, near[2] * 1.4)); r = .006 + .032 * rnd.random() ** 4
@@ -272,21 +285,23 @@ def glowing(c, s):
     m = bpy.data.materials.new("glow"); m.use_nodes = True; n = m.node_tree.nodes; n.clear(); e = n.new("ShaderNodeEmission"); e.inputs[0].default_value = (*c, 1); e.inputs[1].default_value = s; o = n.new("ShaderNodeOutputMaterial"); m.node_tree.links.new(e.outputs[0], o.inputs[0]); return m
 GLOW = [glowing(c, 14 if DARK else 7) for c in BULB]
 def lamp(p, c, watts, r=.05):
-    d = bpy.data.lights.new("p", "POINT"); d.energy = watts; d.color = c; d.shadow_soft_size = r; o = bpy.data.objects.new("p", d); o.location = p; S.collection.objects.link(o)
+    d = bpy.data.lights.new("p", "POINT"); d.energy = watts; d.color = c; d.shadow_soft_size = r; o = bpy.data.objects.new("p", d); o.location = p; S.collection.objects.link(o); return o
 def dress(ix, turns, count, star=True):
+    global PART
+    PART = f"pine{ix}"; glows = ABOUT.setdefault("lit", {}).setdefault(ix, [])
     x, y, t, a = PINES[ix]; z0 = ground(x, y) - .05
     for i in range(count):
         u = (i + .5) / count; h = .13 + .80 * u ** .9; ang = u ** .85 * turns * math.tau; r = t * .36 * (1 - h) ** .86 * .93 + .03
         p = Vector((x + math.cos(ang) * r, y + math.sin(ang) * r, z0 + t * h - .16 * r))
         if math.sin(ang) > .35: continue
-        k = i % 5; blob(p, .021, 1.25, 0, GLOW[k], 0, 12); spots.append((p, k)); 
-        if i % 2 == 0: lamp(p - Vector((0, .05, 0)), BULB[k], .7 if DARK else .12)
+        k = i % 5; blob(p, .021, 1.25, 0, GLOW[k], 0, 12); spots.append((p, k, ix))
+        if i % 2 == 0: glows.append(lamp(p - Vector((0, .05, 0)), BULB[k], .7 if DARK else .12))
     if not star: return
     s = Vector((x + .0, y, z0 + t * 1.03)); V = []; F = [] # star
     for q in (-1, 1): V.append(s + Vector((0, q * .035, 0)))
     for i in range(10): a_ = i / 10 * math.tau + math.pi / 2; r = .135 if i % 2 == 0 else .056; V.append(s + Vector((math.cos(a_) * r, 0, math.sin(a_) * r)))
     for i in range(10): F += [(0, 2 + i, 2 + (i + 1) % 10), (1, 2 + (i + 1) % 10, 2 + i)]
-    put(obj("star", V, F, [glowing((1, .50, .10), 2.6 if DARK else 1.6)], smooth=False), Matrix()); lamp(s - Vector((0, .2, 0)), (1, .62, .25), 6 if DARK else .5); spots.append((s, 5))
+    put(obj("star", V, F, [glowing((1, .50, .10), 2.6 if DARK else 1.6)], smooth=False), Matrix()); glows.append(lamp(s - Vector((0, .2, 0)), (1, .62, .25), 6 if DARK else .5)); spots.append((s, 5, ix))
 dress(8, 5.5, 46); dress(2, 4.2, 30, False)
 
 # ---- sky and moon, or a pale day
@@ -312,8 +327,90 @@ S.cycles.device = "GPU"; S.cycles.samples = SAMPLES; S.cycles.use_denoising = Tr
 S.view_settings.view_transform = "AgX"; S.view_settings.look = "AgX - Medium High Contrast"; S.view_settings.exposure = float(A.get("ev", .5 if DARK else .95))
 R.image_settings.file_format = "PNG"; R.image_settings.color_mode = "RGBA"; R.filepath = OUT
 bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get(); lit = []
-for p, k in spots:
+for p, k, ix in spots:
     v = world_to_camera_view(S, co, p); hit = S.ray_cast(dg, p + back * .06, back)[0]
-    if not hit: lit.append([round(v.x * W * 100, 1), round(v.y * H * 100, 1), k])
-json.dump(lit, open(OUT.rsplit(".", 1)[0] + ".json", "w"))
-bpy.ops.render.render(write_still=True)
+    if not hit: lit.append([round(v.x * W * 100, 1), round(v.y * H * 100, 1), k, ix])
+
+def layers(out):
+    """Every part alone, lit and shadowed as in the whole, for the scene that
+    moves: `winter-atlas.py` packs what this writes to the folder `out`."""
+    import os
+    # Room past both edges, for the ground to slide.
+    MORE = .3; WW = W + MORE * 2; cam.ortho_scale = WW; R.resolution_x = round(WW * 200)
+    bpy.context.view_layer.update(); R.use_persistent_data = True; os.makedirs(out, exist_ok=True)
+    def at(p): v = world_to_camera_view(S, co, p); return [round((v.x * WW - MORE) * 100, 2), round(v.y * H * 100, 2)]
+    everything = [o for part in PARTS.values() for o in part]
+    def shoot(name, show, hold=(), box=None):
+        if only and not any(name.startswith(o) for o in only): return
+        for o in everything: o.visible_camera = False; o.is_holdout = False
+        for part in (*show, *hold):
+            for o in PARTS[part]: o.visible_camera = True
+        for part in hold:
+            for o in PARTS[part]: o.is_holdout = True
+        R.use_border = R.use_crop_to_border = box is not None
+        if box: # left, bottom, right, top in CSS px
+            R.border_min_x, R.border_min_y, R.border_max_x, R.border_max_y = (box[0] / 100 + MORE) / WW, max(0, box[1] / 100 / H), (box[2] / 100 + MORE) / WW, min(1, box[3] / 100 / H)
+        R.filepath = f"{out}/{name}.png"; bpy.ops.render.render(write_still=True)
+    only = A.get("only", "").split("+") if A.get("only") else None
+    pines = []
+    for i, (x, y, t, a) in enumerate(PINES):
+        # Its own box, off its own vertices.
+        xs, ys = [], []
+        for o in PARTS[f"pine{i}"]:
+            for c in o.bound_box: p = at(o.matrix_world @ Vector(c)); xs.append(p[0]); ys.append(p[1])
+        pines.append(dict(i=i, y=round(y, 3), tall=round(t * 100, 1), a=a, foot=at(Vector((x, y, ground(x, y)))), top=at(Vector((x, y, ground(x, y) + t)))[1], box=[min(xs) - 3, max(0, min(ys) - 3), max(xs) + 3, min(H * 100, max(ys) + 3)]))
+    # Trees that stand clear of one another share a picture.
+    shots = []
+    for p in pines:
+        for shot in shots:
+            if all(p["box"][0] > q["box"][2] + 4 or p["box"][2] < q["box"][0] - 4 for q in shot): shot.append(p); break
+        else: shots.append([p])
+    men = {}
+    for man, m in ABOUT.items():
+        if man == "lit": continue
+        men[man] = dict(foot=at(m["base"]), y=m["base"].y, head=at(m["c3"]), chest=at(m["c2"]), r=[round(v * 100, 2) for v in m["r"]], turn=m["turn"], shoulderL=at(m["shoulderL"]), shoulderR=at(m["shoulderR"]), eyes=[[round(v * 100, 2) for v in (e - m["c3"])] for e in m["eyes"]])
+    crest = []
+    for i in range(int(WW * 10) + 1):
+        x = i / 10 - MORE; crest.append(max(at(Vector((x, y, ground(x, y))))[1] for y in np.linspace(-3, 3.2, 60)))
+    YAW, PITCH = [-55, -38, -21, -4, 13, 30, 47], [-8, 6, 20]
+    json.dump(dict(more=MORE * 100, shots=[[p["i"] for p in s] for s in shots], pines=pines, men=men, crest=crest, lit=lit, yaw=YAW, pitch=PITCH), open(f"{out}/scene.json", "w"))
+    if A.get("dry"): return
+    if "ground" in A.get("skip", ""): pass
+    else: shoot("ground", ["ground"], (), [-MORE * 100, 0, (W + MORE) * 100, max(crest) + 8])
+    for n, shot in enumerate(shots): shoot(f"pines.{n}", [f"pine{p['i']}" for p in shot], ["ground"])
+    # The two dressed trees again with their lights off.
+    off = bpy.data.materials.new("off"); off.use_nodes = True; b = next(q for q in off.node_tree.nodes if q.type == "BSDF_PRINCIPLED"); b.inputs["Base Color"].default_value = (.10, .07, .05, 1); b.inputs["Roughness"].default_value = .25
+    kept = []
+    for ix, lights in ABOUT["lit"].items():
+        for o in lights: o.hide_render = True
+        for o in PARTS[f"pine{ix}"]:
+            if o.data.materials[0].name.startswith("glow"): kept.append((o, o.data.materials[0])); o.data.materials[0] = off
+    shoot("unlit", [f"pine{ix}" for ix in ABOUT["lit"]], ["ground"])
+    for ix, lights in ABOUT["lit"].items():
+        for o in lights: o.hide_render = False
+    for o, m in kept: o.data.materials[0] = m
+    # What stands too far off to light or shade them is left out: it is most of
+    # what each picture waits for.
+    for i, (x, *_) in enumerate(PINES):
+        if x < W - 5:
+            for o in PARTS[f"pine{i}"]: o.hide_render = True
+    # The hat comes off, and the head turns under it.
+    for o in PARTS["big.hat"]: o.visible_shadow = o.visible_diffuse = o.visible_glossy = o.visible_transmission = False
+    x0, x1 = min(m["head"][0] for m in men.values()) - 130, max(m["head"][0] for m in men.values()) + 130; near = [x0, 0, x1, 300]
+    shoot("men.body", ["big.body", "small.body"], ["ground"], near)
+    for q in "LR": shoot(f"men.arm{q}", ["big.arm" + q, "small.arm" + q], [], near)
+    shoot("men.hat", ["big.hat"], [], near)
+    shoot("men.scarf", ["big.scarf", "small.scarf"], ["big.body", "small.body", "big.head", "small.head"], near)
+    rest = {o: o.matrix_world.copy() for man in men for o in PARTS[man + ".head"]}
+    for yi, yaw in enumerate(YAW):
+        for pi, pitch in enumerate(PITCH):
+            for man in men:
+                m = ABOUT[man]; t = math.radians(yaw); side = Vector((math.cos(t), math.sin(t), 0))
+                turn = Matrix.Translation(m["c3"]) @ Matrix.Rotation(-math.radians(pitch), 4, side) @ Matrix.Rotation(t - m["turn"], 4, "Z") @ Matrix.Translation(-m["c3"])
+                for o in PARTS[man + ".head"]: o.matrix_world = turn @ rest[o]
+            shoot(f"men.head.{yi}.{pi}", ["big.head", "small.head"], [], near)
+
+if "layers" in A: layers(A["layers"])
+else:
+    json.dump([l[:3] for l in lit], open(OUT.rsplit(".", 1)[0] + ".json", "w"))
+    bpy.ops.render.render(write_still=True)

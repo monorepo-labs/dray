@@ -160,11 +160,13 @@ const press = (name: string) =>
 type View = "scene" | "button" | "setting";
 
 /// Dray's own window on the new-task page in the holidays, on or `off`.
-export default function DrayAtChristmas({ view, off = false }: { view: View; off?: boolean }) {
+/// `alive` has the scene that plays, rests and answers the cursor.
+export default function DrayAtChristmas({ view, off = false, alive = false }: { view: View; off?: boolean; alive?: boolean }) {
   // Before `App` is fetched, which reads both as it loads.
   useState(() => {
     writeLocalStorage("dray.pretendHoliday", true);
     writeLocalStorage("dray.holidayMode", !off);
+    if (alive) document.documentElement.dataset.holiday = "alive";
   });
 
   useEffect(() => {

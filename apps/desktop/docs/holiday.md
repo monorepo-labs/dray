@@ -17,3 +17,17 @@
 **It sits behind the page and takes no click.** `AppShell`'s `backdrop` goes last in the card with a negative `z-index`, which is why the card is `isolate` while there is one. Where a tall draft comes down over it, the picture, the snow and the frost all thin behind the words. The snowflake has only the room the composer leaves, and goes when a draft fills the page.
 
 **The pictures are rendered**, `winter-dark.webp` and `winter-light.webp`, by [winter-scene.py](../frames/_fixtures/christmas/winter-scene.py) in Blender, with the lamps' places in `winter-lights.json`.
+
+## The living scene
+
+**A second drawing of the same page, seen only in Mirror until it is picked.** The frame [christmas-alive.tsx](../frames/christmas/christmas-alive.tsx) sets `data-holiday="alive"` on `<html>`, which [Holiday.tsx](../src/components/Holiday.tsx) reads in a dev build alone. To ship it, let `Scene` import `HolidayAlive` outright and drop the switch.
+
+**It plays for 20 seconds, then asks for no frame at all.** [HolidayAlive.tsx](../src/components/holiday/HolidayAlive.tsx) holds the loop, [world.ts](../src/components/holiday/world.ts) says what moves and when it is still, [stage.ts](../src/components/holiday/stage.ts) draws it in one WebGL canvas. `data-awake` on the scene's root says whether it is running. Anything new that moves must report itself still, or the page never rests; `world.test.ts` holds it to that.
+
+**Only moving the cursor does anything; nothing wants a click.** It listens on the window and takes no event, so the composer keeps every click. Coming onto the page sets off the lights and one greeting. A tree brushed shakes and drops its snow, the ground keeps a furrow that fills in, and a snowman passed over waves or lifts its hat. The frost answers only under the composer, on open sky.
+
+**Sending a task blows the scene away.** The new chat takes the page at once, so the canvas moves behind it for under a second and is then removed.
+
+**With no WebGL2, no GPU or reduced motion it is `HolidayScene`'s still picture.**
+
+**Its pictures are the same scene in parts**: `winter-scene.py layers=<dir>` renders each tree, limb and head turn alone for each mode, and [winter-atlas.py](../frames/_fixtures/christmas/winter-atlas.py) packs them into `atlas-dark.webp`, `atlas-light.webp` and the one `atlas.json` both share.

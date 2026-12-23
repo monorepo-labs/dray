@@ -298,6 +298,10 @@ export class Rime {
   awake() {
     return this.spot !== null || this.light.on > 0;
   }
+  /// Whether the corner is still freezing over or thawing.
+  get moving() {
+    return this.thawing ? this.grown > 0 : this.grown < 1;
+  }
   /// The ice runs back the way it came, or in again.
   thaw(going: boolean) {
     this.thawing = going;

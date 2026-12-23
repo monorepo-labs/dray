@@ -8,15 +8,18 @@ import { useStillness } from "./useStillness";
 /// How deep it lies as the page opens, and seconds from bare to full.
 const START = 0.645;
 const FILL = 240;
+/// The same where it settles with the opening of the scene and is then done.
+const BARE = 0.2;
+const SETTLES = 16;
 
 /// Snow on the letters of the wordmark it is laid over, still settling as the
 /// page is read. It grows a fiftieth of a px a second, so it is drawn every
 /// other second, and not at all once it is full.
-export default function HolidayLogo({ on, byHand }: { on: boolean; byHand: boolean }) {
+export default function HolidayLogo({ on, byHand, settles = false }: { on: boolean; byHand: boolean; settles?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const night = useTheme().resolvedMode === "dark";
   const still = useStillness();
-  const snow = useRef(START);
+  const snow = useRef(settles && !still ? BARE : START);
   const [up, setUp] = useState(!byHand && settled());
 
   useEffect(() => {
@@ -30,8 +33,8 @@ export default function HolidayLogo({ on, byHand }: { on: boolean; byHand: boole
     const start = () => {
       draw();
       if (still || snow.current >= 1) return;
-      stop = whileSeen(el, () => 0.5, (dt) => {
-        snow.current = Math.min(1, snow.current + dt / FILL);
+      stop = whileSeen(el, () => (settles ? 12 : 0.5), (dt) => {
+        snow.current = Math.min(1, snow.current + (settles ? (1 - BARE) / SETTLES : 1 / FILL) * dt);
         draw();
         if (snow.current >= 1) stop?.();
       });
@@ -43,7 +46,7 @@ export default function HolidayLogo({ on, byHand }: { on: boolean; byHand: boole
       live = false;
       stop?.();
     };
-  }, [night, still]);
+  }, [night, still, settles]);
 
   return (
     <canvas
