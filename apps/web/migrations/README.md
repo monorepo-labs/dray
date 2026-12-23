@@ -21,3 +21,10 @@ On a database at `main`'s schema before Cloud (production), run each file, then 
 12. `2026-12-06-drop-agent-login.sql` (#1862): drops `agent_login`, which nothing reads any more. **After** the deploy that stops reading it, unlike the rest. Skip step 2 on a database that never had it.
 
 `2026-12-03-sandbox-connection.sql` came before all of these and is already applied where `main` is.
+
+## Remote MCP (#874)
+
+1. `2026-12-23-jwks.sql`: `jwks`, only where a database lacks it. Production has it.
+2. `2026-12-23-mcp.sql`: the sign-in tables for assistants and `connection_server`. Nine new tables, none altered. Before the deploy that sets `MCP_ORIGIN`; its header holds the undo.
+
+Both are on dev since 2026-12-23. Production waits for the second. Its `mcp_sign_in` is left from before, and nothing reads it.

@@ -14,7 +14,6 @@ import {
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import AppIcon from "@/components/AppIcon";
-import LinearIcon from "@/components/LinearIcon";
 import rauchgAvatar from "@/assets/avatars/rauchg.jpg";
 import type { PanelSide } from "@/components/RightPanel";
 import ShortcutKeys from "@/components/ShortcutKeys";
@@ -74,7 +73,7 @@ import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { setHolidayMode, useHolidayDays, useHolidayMode } from "@/hooks/useHoliday";
-import type { useIntegrations } from "@/hooks/useIntegrations";
+import type { Integrations } from "@/hooks/useIntegrations";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { chordFor, useShortcutOverrides } from "@/hooks/useShortcuts";
 import { useTheme } from "@/hooks/useTheme";
@@ -121,6 +120,7 @@ import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptS
 import { startSurveys } from "@/lib/surveys";
 import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
+import TrackerSettings from "@/components/trackers/TrackerSettings";
 import BotFace from "./BotFace";
 import { cn } from "@/lib/utils";
 import type {
@@ -220,7 +220,7 @@ export default function SettingsPage({
   panelSide: PanelSide;
   onPanelSideChange: (next: PanelSide) => void;
   /// Owned by `App`, because the issues page and the composer read it too.
-  integrations: ReturnType<typeof useIntegrations>;
+  integrations: Integrations;
   /// The updater's state, owned by `App` — the sidebar's own `UpdateRow` draws
   /// the same fields, and a second copy of the hook would run its own check.
   updateStatus: UpdateStatus | null;
@@ -306,15 +306,13 @@ export default function SettingsPage({
           <TranscriptionSettings t={transcription} />
         ),
         integrations: (
+          <>
           <Section>
             <OpenFilesRow />
             <BrowserRow />
-            {/* Draws nothing until something is connected, which is why it
-                carries no heading of its own — a heading left standing over
-                nothing names a group the reader cannot reach. Connecting
-                happens on the issues page. */}
-            <IssueTrackerRow {...integrations} />
           </Section>
+          <TrackerSettings integrations={integrations} />
+          </>
         ),
         about: (
           <>
@@ -1077,71 +1075,6 @@ function BrowserRow() {
         </Button>
       )}
     </SettingRow>
-  );
-}
-
-/// The connected issue tracker — and **only** when there is one.
-///
-/// Connecting happens on the issues page, not here. That page is the surface
-/// with nothing to show without a key, so it is where the field that fixes it
-/// belongs; a second copy in this page would be a second form for one slot,
-/// and a settings row offering to connect something the reader has never seen
-/// is a row they cannot judge. What is left here is what settings are actually
-/// for: seeing what is connected, and taking it back.
-function IssueTrackerRow({
-  integrations,
-  busy,
-  error,
-  disconnect,
-}: ReturnType<typeof useIntegrations>) {
-  const id = useId();
-  /// The button arms a confirm that replaces it — the same shape the sidebar's
-  /// delete and the PR panel's merge use. Asked for because the key is not
-  /// recoverable from here: taking it back means finding the tracker's own
-  /// settings page and minting a new one, which is a long way to be sent by a
-  /// button pressed on the way to somewhere else.
-  const [confirming, setConfirming] = useState(false);
-
-  const account = integrations?.linear ?? null;
-
-  // Nothing connected is nothing to say. The reader is not missing a control:
-  // the Issues page in the sidebar is where this starts.
-  if (!account) return null;
-
-  return (
-    <>
-        <SettingRow
-          id={id}
-          // The tracker's own mark on the tile, and its name as the label.
-          icon={<LinearIcon />}
-          label="Linear"
-          description={
-            error ? (
-              <span className="text-destructive">{error}</span>
-            ) : confirming ? (
-              "Dray will forget the key. Sessions keep the issues they are tagged with."
-            ) : (
-              `${account.orgName}, as ${account.userName}`
-            )
-          }
-        >
-          {confirming ? (
-            <CancelOrConfirm
-              verb="Disconnect"
-              busy={busy}
-              onCancel={() => setConfirming(false)}
-              onConfirm={async () => {
-                await disconnect();
-                setConfirming(false);
-              }}
-            />
-          ) : (
-            <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
-              Disconnect
-            </Button>
-          )}
-        </SettingRow>
-    </>
   );
 }
 

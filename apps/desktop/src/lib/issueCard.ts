@@ -24,9 +24,9 @@ export function startsKey(starts: IssueStarts): string {
 }
 
 /// What `openIssue` takes for a row: GitHub's `owner/repo#n` identifier, or
-/// GitLab's `group/project#n`.
+/// GitLab's `group/project#n`. A plugin's row holds its own.
 export function rowRef(repo: string, row: IssueCardRow): IssueRef {
-  const identifier = `${repo}#${row.number}`;
+  const identifier = row.identifier ?? `${repo}#${row.number}`;
   return { tracker: trackerOf(identifier), id: "", identifier, title: row.title, url: row.url };
 }
 

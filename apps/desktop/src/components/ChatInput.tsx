@@ -1077,6 +1077,7 @@ export default function ChatInput({
                 emptyNote={issuesNote}
                 tracker={tracker}
                 canSwitch={canSwitchTracker(issueTrackers)}
+                connected={issueTrackers}
               />
             ) : session ? (
               <SessionMentionMenu

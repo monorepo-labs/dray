@@ -22,16 +22,58 @@ type MentionSpan = {
   query: string;
 };
 
-/// Whitespace ends a mention, which is also the reason a path containing a space
-/// can't be mentioned. The CLI parses `@path` out of the prompt the same way, so
-/// this is its limit rather than one this picker adds.
+/// Whitespace ends a bare mention. A path holding one is quoted, `@"my file.ts"`,
+/// which Claude Code reads whole.
 const SPACE = /\s/;
+
+/// A quoted mention. `\"` is Dray's own spelling of a quote inside the name:
+/// Claude Code expands no such mention, and the model still reads the path.
+const QUOTED = /@"((?:\\"|[^"\n])+)"/y;
+
+/// `path` as a mention. Quoted where Claude Code's bare `@\S+\b` would stop
+/// short of its end (measured on 2.1.354).
+export function mentionOf(path: string): string {
+  if (/^[^"\s]\S*$/.test(path) && /[\w/]$/.test(path)) return `@${path}`;
+  return `@"${path.replace(/"/g, '\\"')}"`;
+}
+
+/// The quoted mention opening at `at`, or `null`.
+export function quotedMentionAt(text: string, at: number): string | null {
+  QUOTED.lastIndex = at;
+  return QUOTED.exec(text)?.[0] ?? null;
+}
+
+/// The path a mention names, its `@` and quotes off.
+export function mentionPath(mention: string): string {
+  return quotedMentionAt(mention, 0) === mention
+    ? mention.slice(2, -1).replace(/\\"/g, '"')
+    : mention.slice(1);
+}
+
+/// The quoted mention the caret is inside, closed or still being typed.
+function quotedSpan(text: string, caret: number): MentionSpan | null {
+  const line = text.lastIndexOf("\n", caret - 1) + 1;
+  for (let start = text.indexOf('@"', line); start !== -1 && start < caret; start = text.indexOf('@"', start + 1)) {
+    if (start > 0 && !SPACE.test(text[start - 1])) continue;
+    const closed = quotedMentionAt(text, start);
+    const end = closed ? start + closed.length : caret;
+    if (end < caret) {
+      start = end - 1;
+      continue;
+    }
+    return { start, end, query: closed ? mentionPath(closed) : text.slice(start + 2, end).replace(/\\"/g, '"') };
+  }
+  return null;
+}
 
 /// The mention being typed, or `null` when the caret isn't in one.
 export function mentionSpan(text: string, caret: number): MentionSpan | null {
   // A caret before the `@` is not inside the mention yet, and at 0 there is no
   // token behind it to be in.
   if (caret < 1 || caret > text.length) return null;
+
+  const quoted = quotedSpan(text, caret);
+  if (quoted) return quoted;
 
   let start = caret;
   while (start > 0 && !SPACE.test(text[start - 1])) start -= 1;
@@ -57,7 +99,7 @@ export function applyMention(
   span: MentionSpan,
   path: string,
 ): { text: string; caret: number } {
-  const head = `${text.slice(0, span.start)}@${path}`;
+  const head = `${text.slice(0, span.start)}${mentionOf(path)}`;
   const tail = text.slice(span.end);
 
   return {

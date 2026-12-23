@@ -58,6 +58,18 @@ pub async fn answer(ask: BotMemory, sink: &Sink) -> Result<Response> {
     Ok(Response::BotMemory { bots: found, skipped })
 }
 
+/// [`answer`] for this machine's bots alone, for the MCP service, which asks
+/// each server the person may use on its own.
+pub async fn here(ask: BotMemory) -> Result<Response> {
+    let mut found = look_here(&ask, None).await;
+    if let (Some(file), [bot]) = (&ask.file, ask.bots.as_slice()) {
+        found = vec![the_one(found, bot, file)?];
+    } else if ask.file.is_some() {
+        bail!("name the one bot whose file to read");
+    }
+    Ok(Response::BotMemory { bots: found, skipped: vec![] })
+}
+
 /// A read's bot: exactly one matched, and it holds the file.
 fn the_one(found: Vec<BotMemoryBot>, key: &str, file: &str) -> Result<BotMemoryBot> {
     match found.as_slice() {

@@ -1,8 +1,8 @@
 //! GitLab issues and work items, read through `glab` (#2007).
 //!
-//! Read only: an issue card, a tag's title and the opened issue's pane. The
-//! issues page lists Linear and GitHub alone, and no status is written here —
-//! the detail carries no states, so the pane draws the glyph without a menu.
+//! Listed, searched, filed and commented on (#1885). No status is written
+//! here: the detail carries no states, so the pane draws the glyph without a
+//! menu.
 //!
 //! **An identifier is GitLab's own cross-project reference**,
 //! `group/subgroup/project#12`, nested groups and all. Three segments or more
@@ -14,10 +14,15 @@
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
-use super::{Issue, IssueComment, IssueDetail, IssueLabel, IssuePerson, IssuePriority, IssueState, IssueStateKind, IssueTracker, IssueUnavailable, optional, text};
+use super::{
+    Issue, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePage, IssuePerson, IssuePriority, IssueQuery, IssueScope, IssueState,
+    IssueStateKind, IssueTracker, IssueUnavailable, NewIssue, optional, text,
+};
 use crate::gitlab::{self, Project};
 
 /// Whether `repo`, the part before a `#`, is GitLab's by shape: three
@@ -116,27 +121,311 @@ fn order_places(host: Option<String>, path: &str, signed_in: Vec<String>, found_
 
 /// Reads issue `number` of `path`, trying hosts as [`places`] orders them.
 async fn read(host: Option<String>, path: &str, number: u64) -> Result<(Project, Value), IssueUnavailable> {
+    find(host, path, &format!("issues/{number}")).await
+}
+
+/// Reads `rest` of the project at `path` on the first host that has it, as
+/// [`places`] orders them. An empty `rest` is the project itself.
+async fn find(host: Option<String>, path: &str, rest: &str) -> Result<(Project, Value), IssueUnavailable> {
     let places = places(host.clone(), path).await;
-    if places.is_empty() {
-        let have_glab = crate::binpath::glab().await.is_some();
-        return Err(IssueUnavailable::Other(not_signed_in(host.as_deref(), have_glab)));
-    }
-    let mut last = IssueUnavailable::Other(format!("GitLab has no {path}#{number}"));
+    let mut last = no_host(host.as_deref()).await;
     for project in places {
-        let host = project.host.clone();
-        let route = format!("projects/{}/issues/{number}", project_id(&project));
-        match gitlab::api(&host, &[&route]).await {
+        let route = format!("projects/{}/{rest}", project_id(&project));
+        match gitlab::api(&project.host, &[route.trim_end_matches('/')]).await {
             Ok(out) => {
                 let node: Value = serde_json::from_str(&out).map_err(IssueUnavailable::other)?;
-                FOUND_ON.lock().unwrap().insert(project.path.clone(), host);
+                FOUND_ON.lock().unwrap().insert(project.path.clone(), project.host.clone());
                 return Ok((project, node));
             }
-            Err(e) if e.starts_with(gitlab::NO_CLI) => last = IssueUnavailable::Other(not_signed_in(Some(&host), false)),
-            Err(e) if e.starts_with(gitlab::LOGGED_OUT) => last = IssueUnavailable::Other(not_signed_in(Some(&host), true)),
-            Err(e) => last = IssueUnavailable::Other(e),
+            Err(e) => last = failed(&project.host, e),
         }
     }
     Err(last)
+}
+
+async fn no_host(host: Option<&str>) -> IssueUnavailable {
+    IssueUnavailable::Other(not_signed_in(host, crate::binpath::glab().await.is_some()))
+}
+
+fn failed(host: &str, e: String) -> IssueUnavailable {
+    IssueUnavailable::Other(if e.starts_with(gitlab::NO_CLI) {
+        not_signed_in(Some(host), false)
+    } else if e.starts_with(gitlab::LOGGED_OUT) {
+        not_signed_in(Some(host), true)
+    } else {
+        e
+    })
+}
+
+/// A project as a person or a filter names it: `group/sub/project`, or
+/// `host/group/project`.
+fn split_repo(repo: &str) -> Result<(Option<String>, String), IssueUnavailable> {
+    split_identifier(&format!("{}#1", repo.trim()))
+        .map(|(host, path, _)| (host, path))
+        .ok_or_else(|| IssueUnavailable::Other(format!("{repo:?} isn't a GitLab project. Write group/subgroup/project, or host/group/project.")))
+}
+
+// ── lists ────────────────────────────────────────────────────────────────────
+
+/// One list being read a page at a time: a project's, or the reader's own on
+/// one host. A page's cursor is the lanes with more to give, as JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Lane {
+    host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+    page: u32,
+    /// Rows a page, held here since a later page asked for in another size
+    /// would start somewhere else.
+    size: usize,
+}
+
+/// The scopes a query reads. GitLab has no `involves`, and `scope=all` past
+/// one project is every issue on the host, so those read as assigned to the
+/// reader or filed by them.
+fn lane_scopes(query: &IssueQuery, in_project: bool) -> Vec<Option<String>> {
+    let (mine, filed) = (Some("assigned_to_me".to_string()), Some("created_by_me".to_string()));
+    match query.scope {
+        IssueScope::Assigned => vec![mine],
+        IssueScope::Created => vec![filed],
+        IssueScope::All if in_project => vec![Some("all".into())],
+        IssueScope::All | IssueScope::Involved => vec![mine, filed],
+    }
+}
+
+fn lane_route(lane: &Lane, query: &IssueQuery) -> String {
+    let base = lane.path.as_deref().map(|p| format!("projects/{}/", gitlab::encode(p))).unwrap_or_default();
+    let state = if query.settled { "closed" } else { "opened" };
+    let mut route = format!("{base}issues?state={state}&order_by=created_at&sort=desc&with_labels_details=true&per_page={}&page={}", lane.size, lane.page);
+    for (name, value) in [("scope", &lane.scope), ("search", &query.text), ("labels", &query.label)] {
+        if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            route.push_str(&format!("&{name}={}", gitlab::encode(value)));
+        }
+    }
+    route
+}
+
+/// How long one read waits where it is the only one. Several hosts asked at
+/// once get [`gitlab::SEARCH_WAIT`] each, so one behind a VPN that is off
+/// never holds the others' rows.
+const LIST_WAIT: Duration = Duration::from_secs(30);
+
+/// A page of issues from `after`, newest filed first: one project's, or the
+/// reader's own on every host glab is signed in to.
+pub async fn list_issues(query: &IssueQuery, after: Option<&str>, limit: usize) -> Result<IssuePage, IssueUnavailable> {
+    let size = limit.clamp(1, 100);
+    let several = gitlab::signed_in_hosts().await.len() > 1;
+    let lanes: Vec<Lane> = match (after, query.team_id.as_deref().filter(|p| !p.is_empty())) {
+        (Some(after), _) => serde_json::from_str(after).map_err(IssueUnavailable::other)?,
+        (None, Some(repo)) => {
+            let (host, path) = split_repo(repo)?;
+            let (project, _) = find(host, &path, "").await?;
+            let lane = |scope| Lane { host: project.host.clone(), path: Some(project.path.clone()), scope, page: 1, size };
+            lane_scopes(query, true).into_iter().map(lane).collect()
+        }
+        (None, None) => {
+            let hosts = gitlab::signed_in_hosts().await;
+            if hosts.is_empty() {
+                return Err(no_host(None).await);
+            }
+            let lane = |host: &String| lane_scopes(query, false).into_iter().map(|scope| Lane { host: host.clone(), path: None, scope, page: 1, size }).collect::<Vec<_>>();
+            hosts.iter().flat_map(lane).collect()
+        }
+    };
+
+    let wait = if lanes.len() > 1 { gitlab::SEARCH_WAIT } else { LIST_WAIT };
+    let reads = futures_util::future::join_all(lanes.iter().map(|lane| async move {
+        let route = lane_route(lane, query);
+        match tokio::time::timeout(wait, gitlab::api(&lane.host, &[&route])).await {
+            Ok(Ok(out)) => serde_json::from_str::<Vec<Value>>(&out).map_err(IssueUnavailable::other),
+            Ok(Err(e)) => Err(failed(&lane.host, e)),
+            Err(_) => Err(IssueUnavailable::Other(format!("GitLab at {} took longer than {} seconds to answer.", lane.host, wait.as_secs()))),
+        }
+    }))
+    .await;
+    page_of(lanes, reads, several)
+}
+
+/// The lanes' answers as one page. A lane that failed beside one that answered
+/// is named in `missing`; every lane failing is the first one's failure.
+fn page_of(lanes: Vec<Lane>, reads: Vec<Result<Vec<Value>, IssueUnavailable>>, several: bool) -> Result<IssuePage, IssueUnavailable> {
+    let mut page = IssuePage { issues: Vec::new(), next: None, missing: Vec::new() };
+    let (mut more, mut first, mut answered) = (Vec::new(), None, false);
+    for (lane, read) in lanes.into_iter().zip(reads) {
+        match read {
+            Ok(rows) => {
+                answered = true;
+                page.issues.extend(rows.iter().filter_map(|node| map_row(&lane, node, several)));
+                if rows.len() >= lane.size {
+                    more.push(Lane { page: lane.page + 1, ..lane });
+                }
+            }
+            Err(e) => {
+                let said = e.to_string();
+                if !page.missing.contains(&said) {
+                    page.missing.push(said);
+                }
+                first.get_or_insert(e);
+            }
+        }
+    }
+    if let (false, Some(e)) = (answered, first) {
+        return Err(e);
+    }
+    let mut seen = std::collections::HashSet::new();
+    page.issues.retain(|i| seen.insert(i.identifier.clone()));
+    super::newest_first(&mut page.issues);
+    page.next = (!more.is_empty()).then(|| serde_json::to_string(&more).unwrap_or_default());
+    Ok(page)
+}
+
+/// One row, its project read off the reference it answers with where the
+/// list spans several.
+fn map_row(lane: &Lane, node: &Value, several: bool) -> Option<Issue> {
+    let path = match &lane.path {
+        Some(path) => path.clone(),
+        None => node.pointer("/references/full").and_then(Value::as_str)?.rsplit_once('#')?.0.to_string(),
+    };
+    let project = Project { host: lane.host.clone(), path };
+    map_issue(&project, &name_among(&project, several), node)
+}
+
+/// A project's name in a list: its host in front wherever glab is signed in to
+/// several, since a mirror has the same path on two of them and the name alone
+/// is what opening or commenting on a row goes by.
+fn name_among(project: &Project, several: bool) -> String {
+    if several {
+        asked_repo(Some(&project.host.to_lowercase()), &project.path)
+    } else {
+        repo_name(project)
+    }
+}
+
+/// How long the reader's projects are held: several pages on each host, asked
+/// for again on every project pick.
+const PROJECTS_FOR: Duration = Duration::from_secs(600);
+static PROJECTS: Mutex<Option<(Instant, Vec<Project>)>> = Mutex::new(None);
+
+/// Drops the held projects, another sign-in having others.
+pub fn forget_projects() {
+    *PROJECTS.lock().unwrap() = None;
+}
+
+/// Pages of a hundred projects read per host, most recently active first.
+const PROJECT_PAGES: u32 = 5;
+
+/// The projects the reader belongs to, on every host.
+async fn member_projects() -> Vec<Project> {
+    if let Some((_, held)) = PROJECTS.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed() < PROJECTS_FOR) {
+        return held.clone();
+    }
+    let hosts = gitlab::signed_in_hosts().await;
+    let reads = futures_util::future::join_all(hosts.iter().map(|host| async move {
+        let mut found = Vec::new();
+        for page in 1..=PROJECT_PAGES {
+            let route = format!("projects?membership=true&simple=true&order_by=last_activity_at&per_page=100&page={page}");
+            let rows = match tokio::time::timeout(gitlab::SEARCH_WAIT, gitlab::api(host, &[&route])).await {
+                Ok(Ok(out)) => serde_json::from_str::<Vec<Value>>(&out).unwrap_or_default(),
+                Ok(Err(e)) => {
+                    eprintln!("[gitlab projects {host}] {e}");
+                    return (found, false);
+                }
+                Err(_) => return (found, false),
+            };
+            found.extend(rows.iter().filter_map(|p| Some(Project { host: host.clone(), path: optional(p, "path_with_namespace")? })));
+            if rows.len() < 100 {
+                break;
+            }
+        }
+        (found, true)
+    }))
+    .await;
+    let whole = reads.iter().all(|(_, whole)| *whole);
+    let found: Vec<Project> = reads.into_iter().flat_map(|(found, _)| found).collect();
+    // One that failed part way is shown and asked for again next time.
+    if whole {
+        *PROJECTS.lock().unwrap() = Some((Instant::now(), found.clone()));
+    }
+    found
+}
+
+/// The projects a list can be narrowed to, attached ones first, and the
+/// labels of the one being read. No statuses: none is written here.
+pub async fn list_filters(repo: Option<&str>) -> Result<IssueFilters, IssueUnavailable> {
+    if gitlab::signed_in_hosts().await.is_empty() {
+        return Err(no_host(None).await);
+    }
+    let attached = async {
+        let projects = crate::projects::read_projects().await.unwrap_or_default();
+        let found = futures_util::future::join_all(projects.iter().map(|p| gitlab::project_of(&p.path))).await;
+        found.into_iter().flatten().collect::<Vec<_>>()
+    };
+    let labels = async {
+        let Some((host, path)) = repo.filter(|r| !r.is_empty()).and_then(|r| split_repo(r).ok()) else { return Vec::new() };
+        // Best effort: a project whose labels cannot be read still lists.
+        find(host, &path, "labels?per_page=100").await.map(|(_, found)| map_labels(found.as_array())).unwrap_or_default()
+    };
+    let (attached, member, labels, hosts) = tokio::join!(attached, member_projects(), labels, gitlab::signed_in_hosts());
+
+    let mut teams: Vec<IssueGroup> = Vec::new();
+    for project in attached.iter().chain(&member) {
+        let name = name_among(project, hosts.len() > 1);
+        if !teams.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+            teams.push(IssueGroup { id: name.clone(), name });
+        }
+    }
+    Ok(IssueFilters { teams, projects: Vec::new(), labels, issue_types: Vec::new(), team_states: HashMap::new() })
+}
+
+// ── writes ───────────────────────────────────────────────────────────────────
+
+/// Files an issue and answers with it. The project's host is found by a read
+/// first, so the issue is sent once and to one host.
+pub async fn create_issue(new: &NewIssue) -> Result<Issue, IssueUnavailable> {
+    let repo = new.team().or(new.project()).ok_or_else(|| IssueUnavailable::Other("Name the project, as group/subgroup/project.".into()))?;
+    if new.level()?.is_some() {
+        return Err(IssueUnavailable::Other("GitLab issues have no priority".into()));
+    }
+    let (host, path) = split_repo(repo)?;
+    let asked = asked_repo(host.as_deref(), &path);
+    let (project, _) = find(host, &path, "").await?;
+
+    // GitLab makes a label it has never heard of, so a typo would add one.
+    let known = futures_util::future::join_all(new.labels.iter().map(|label| {
+        let (project, asked) = (&project, &asked);
+        async move {
+            let route = format!("projects/{}/labels/{}", project_id(project), gitlab::encode(label));
+            gitlab::api(&project.host, &[&route]).await.map_err(|e| match e.contains("404") {
+                true => IssueUnavailable::Other(format!("{asked} has no label {label:?}.")),
+                false => failed(&project.host, e),
+            })
+        }
+    }))
+    .await;
+    known.into_iter().collect::<Result<Vec<_>, _>>()?;
+
+    let mut body = json!({ "title": new.title.trim() });
+    let kind = new.kind().map(str::to_lowercase);
+    let labels = new.labels.join(",");
+    for (field, value) in [("description", new.body()), ("issue_type", kind.as_deref()), ("labels", Some(labels.as_str()).filter(|l| !l.is_empty()))] {
+        if let Some(value) = value {
+            body[field] = value.into();
+        }
+    }
+    let out = gitlab::post(&project.host, &format!("projects/{}/issues", project_id(&project)), &body).await.map_err(|e| failed(&project.host, e))?;
+    let node: Value = serde_json::from_str(&out).unwrap_or_default();
+    map_issue(&project, &asked, &node).ok_or_else(|| super::made_unread("GitLab"))
+}
+
+/// Comments on an issue, on the host a read found it on.
+pub async fn comment_issue(identifier: &str, body: &str) -> Result<(), IssueUnavailable> {
+    let (host, path, number) = split_identifier(identifier)
+        .ok_or_else(|| IssueUnavailable::Other(format!("{identifier} is not a GitLab issue")))?;
+    let (project, _) = read(host, &path, number).await?;
+    let route = format!("projects/{}/issues/{number}/notes", project_id(&project));
+    gitlab::post(&project.host, &route, &json!({ "body": body })).await.map(drop).map_err(|e| failed(&project.host, e))
 }
 
 /// What to say when no host glab is signed in to could be asked. Never
@@ -202,6 +491,16 @@ fn map_person(project: &Project, node: &Value) -> Option<IssuePerson> {
     Some(IssuePerson { name, avatar })
 }
 
+/// Label rows, or names alone as a single-issue read carries them: a neutral
+/// colour costs the swatch, not the label.
+fn map_labels(labels: Option<&Vec<Value>>) -> Vec<IssueLabel> {
+    let one = |l: &Value| match l {
+        Value::String(name) => Some(IssueLabel { name: name.clone(), color: "#737278".into() }),
+        other => Some(IssueLabel { name: optional(other, "name")?, color: optional(other, "color").unwrap_or_else(|| "#737278".into()) }),
+    };
+    labels.map(Vec::as_slice).unwrap_or_default().iter().filter_map(one).collect()
+}
+
 fn map_issue(project: &Project, repo: &str, node: &Value) -> Option<Issue> {
     let number = node.get("iid").and_then(Value::as_u64)?;
     Some(Issue {
@@ -214,19 +513,7 @@ fn map_issue(project: &Project, repo: &str, node: &Value) -> Option<Issue> {
         priority: IssuePriority::None,
         assignee: node.get("assignees").and_then(Value::as_array).and_then(|a| a.first()).and_then(|p| map_person(project, p)),
         author: node.get("author").and_then(|p| map_person(project, p)),
-        // The single-issue read carries label names alone; a neutral colour
-        // costs the swatch, not the label.
-        labels: node
-            .get("labels")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|l| match l {
-                Value::String(name) => Some(IssueLabel { name: name.clone(), color: "#737278".into() }),
-                other => Some(IssueLabel { name: optional(other, "name")?, color: optional(other, "color").unwrap_or_else(|| "#737278".into()) }),
-            })
-            .collect(),
+        labels: map_labels(node.get("labels").and_then(Value::as_array)),
         team: Some(repo.to_string()),
         project: None,
         updated_at: text(node, "updated_at"),
@@ -333,6 +620,66 @@ mod tests {
         let comments = map_comments(&project, &issue.url, &notes);
         assert_eq!(comments.len(), 1, "the system note is left out");
         assert_eq!(comments[0].url.as_deref(), Some("https://gitlab.example.com/acme/platform/app/-/work_items/307#note_9002"));
+    }
+
+    fn lane(host: &str, path: Option<&str>, scope: &str) -> Lane {
+        Lane { host: host.into(), path: path.map(Into::into), scope: Some(scope.into()), page: 1, size: 2 }
+    }
+
+    fn found(n: u64, path: &str, created: &str) -> Value {
+        json!({ "id": n, "iid": n, "title": "t", "state": "opened", "created_at": created, "references": { "full": format!("{path}#{n}") }, "labels": [{ "name": "bug", "color": "#ff0000" }] })
+    }
+
+    #[test]
+    fn a_list_asks_one_project_or_the_readers_own() {
+        let query = IssueQuery { text: Some("two words".into()), label: Some("a&b".into()), ..Default::default() };
+        assert_eq!(
+            lane_route(&lane("gitlab.com", Some("g/s/p"), "all"), &query),
+            "projects/g%2Fs%2Fp/issues?state=opened&order_by=created_at&sort=desc&with_labels_details=true&per_page=2&page=1&scope=all&search=two%20words&labels=a%26b"
+        );
+        let scopes = |scope, in_project| lane_scopes(&IssueQuery { scope, ..Default::default() }, in_project).into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(scopes(IssueScope::All, true), ["all"]);
+        // Past one project, "all" is every public issue on the host.
+        assert_eq!(scopes(IssueScope::All, false), ["assigned_to_me", "created_by_me"]);
+        assert_eq!(scopes(IssueScope::Created, false), ["created_by_me"]);
+        assert!(lane_route(&lane("h", None, "all"), &IssueQuery { settled: true, ..Default::default() }).starts_with("issues?state=closed&"));
+    }
+
+    #[test]
+    fn a_page_goes_on_with_the_lists_that_were_full() {
+        let lanes = vec![lane("gitlab.com", None, "assigned_to_me"), lane("gitlab.com", None, "created_by_me"), lane("git.corp", None, "assigned_to_me")];
+        let reads = vec![
+            Ok(vec![found(1, "a/b/c", "2026-01-01T00:00:00Z"), found(2, "a/b/c", "2026-01-03T00:00:00Z")]),
+            Ok(vec![found(2, "a/b/c", "2026-01-03T00:00:00Z")]),
+            Ok(vec![found(1, "a/b/c", "2026-01-02T00:00:00Z"), found(9, "x/y", "2025-01-01T00:00:00Z")]),
+        ];
+        let page = page_of(lanes, reads, true).unwrap();
+        // One path on two hosts is two projects, and an issue both assigned to
+        // the reader and filed by them is one row.
+        let named: Vec<&str> = page.issues.iter().map(|i| i.identifier.as_str()).collect();
+        assert_eq!(named, ["gitlab.com/a/b/c#2", "git.corp/a/b/c#1", "gitlab.com/a/b/c#1", "git.corp/x/y#9"]);
+        assert!(named.iter().all(|n| super::super::parse_identifier(n).as_deref() == Some(n)), "each names itself as a tag does");
+        assert_eq!(page.issues[0].labels[0].color, "#ff0000");
+
+        let next: Vec<Lane> = serde_json::from_str(&page.next.unwrap()).unwrap();
+        assert_eq!(next.iter().map(|l| (l.host.as_str(), l.page, l.size)).collect::<Vec<_>>(), [("gitlab.com", 2, 2), ("git.corp", 2, 2)]);
+        assert_eq!(next[0].scope.as_deref(), Some("assigned_to_me"));
+    }
+
+    #[test]
+    fn a_host_out_of_reach_costs_its_own_rows_and_is_named() {
+        let lanes = || vec![lane("git.corp", None, "assigned_to_me"), lane("gitlab.com", None, "assigned_to_me")];
+        let down = || Err(IssueUnavailable::Other("git.corp is down".into()));
+        let page = page_of(lanes(), vec![down(), Ok(vec![found(3, "a/b/c", "2026-01-01T00:00:00Z")])], false).unwrap();
+        assert_eq!((page.issues[0].identifier.as_str(), page.next, page.missing), ("a/b/c#3", None, vec!["git.corp is down".to_string()]));
+        assert!(page_of(lanes(), vec![down(), down()], false).is_err(), "nothing answered, so it is a failure");
+    }
+
+    #[test]
+    fn a_project_is_named_with_its_host_where_it_needs_one() {
+        assert_eq!(split_repo("acme/platform/app").unwrap(), (None, "acme/platform/app".to_string()));
+        assert_eq!(split_repo("Git.Corp:8443/g/p").unwrap(), (Some("git.corp:8443".into()), "g/p".to_string()));
+        assert!(split_repo("g/p").unwrap_err().to_string().contains("host/group/project"));
     }
 
     #[test]

@@ -2,16 +2,16 @@
 title: Privacy
 description: Dray's privacy policy. What the desktop app, the iPhone and iPad app, Dray accounts and drayhq.com collect, what is never sent, how to turn analytics off, and how to delete your account.
 sidebar:
-  order: 4
+  order: 6
 ---
 
 This is Dray's privacy policy. It covers the Dray desktop app, the Dray app for iPhone and iPad, Dray accounts, and drayhq.com with these docs. "We" and "us" here mean Dray.
 
-Last updated: 17 December 2026.
+Last updated: 23 December 2026.
 
 In short:
 
-- Your prompts, code, transcripts and files stay on your own machines.
+- Your prompts, code, transcripts and files stay on your own machines, with two exceptions. What an [assistant you connect](#assistants), such as Claude or ChatGPT, sends and gets back passes through our service, which stores none of it. An iPhone alert passes through drayhq.com, as below.
 - The desktop app sends a few [anonymous usage events](#analytics-in-the-desktop-app). You can [turn them off](#turn-analytics-off).
 - The [iPhone and iPad app](#the-iphone-and-ipad-app) collects nothing. Its alerts pass through drayhq.com on their way to Apple, and are not stored.
 - A [Dray account](#your-dray-account) holds your name, email address and the machines you sign in on.
@@ -73,7 +73,7 @@ Then each event adds its own:
 | `feature_used` | A feature works | Which feature, from a fixed list (below). |
 | `error` | Something breaks | Where it broke, never what it said (below). |
 
-`feature_used` names one of: `dictation` (with the dictation model's id, and where you dictated: `app`, `island`, `phone`, or `remote_app` for the app dictating through a server), `island_open` (you opened Dray Island), `island_send` (you sent a message from it), `island_card` (you answered a permission or question card from it), `bot_message` (you sent a message in a bot's chat, from the app, Dray Island or your phone; a bot's messages, task reports and routines don't count), `routine_run` (a routine started a run), `fork`, `pr_merged`, `linear_connected`, `space_created`, `worktree_deleted`, `settle`, `unsettle`, `pin`, `unpin`, `set_aside`, `unset_aside`, `handoff_commit`, `handoff_pr`, `handoff_runServer`, `handoff_custom` (you pressed a button of your own, never its label or prompt), `browser_open` (you opened a page in the browser, with `localhost` or `site` and never the address), `boat_resumed`, `boat_extended` (with how many minutes), `cloud_machine_started`, `cloud_machine_dropped` and `cloud_resumed` (you started, deleted or woke a Dray Cloud machine), `byo_boat_machine_started` and `byo_boat_machine_dropped` (a sandbox started or deleted for a task on your own provider account, with the provider: `boat`, `instabox`, `agent37` or `e2b`), `mcp_assistant` (an assistant such as Claude or ChatGPT was connected to Dray over MCP; only in builds where that is turned on), `github_starred`, `github_star_dismissed` and `github_star_fallback_opened` (how you answered the card asking you to star Dray on GitHub), `remote_access`, `share`, `server_added` and `server_connected`. The last three add how: `app` or `cli` for a share, `ssh` or `address` for a server. Never the port, the address or the server's name. `server_connected` is sent at most once a day per kind.
+`feature_used` names one of: `dictation` (with the dictation model's id, and where you dictated: `app`, `island`, `phone`, or `remote_app` for the app dictating through a server), `island_open` (you opened Dray Island), `island_send` (you sent a message from it), `island_card` (you answered a permission or question card from it), `bot_message` (you sent a message in a bot's chat, from the app, Dray Island or your phone; a bot's messages, task reports and routines don't count), `routine_run` (a routine started a run), `fork`, `pr_merged`, `linear_connected`, `space_created`, `worktree_deleted`, `settle`, `unsettle`, `pin`, `unpin`, `set_aside`, `unset_aside`, `handoff_commit`, `handoff_pr`, `handoff_runServer`, `handoff_custom` (you pressed a button of your own, never its label or prompt), `browser_open` (you opened a page in the browser, with `localhost` or `site` and never the address), `boat_resumed`, `boat_extended` (with how many minutes), `cloud_machine_started`, `cloud_machine_dropped` and `cloud_resumed` (you started, deleted or woke a Dray Cloud machine), `byo_boat_machine_started` and `byo_boat_machine_dropped` (a sandbox started or deleted for a task on your own provider account, with the provider: `boat`, `instabox`, `agent37` or `e2b`), `github_starred`, `github_star_dismissed` and `github_star_fallback_opened` (how you answered the card asking you to star Dray on GitHub), `remote_access`, `share`, `server_added` and `server_connected`. The last three add how: `app` or `cli` for a share, `ssh` or `address` for a server. Never the port, the address or the server's name. `server_connected` is sent at most once a day per kind.
 
 ## What is never sent
 
@@ -84,7 +84,7 @@ Then each event adds its own:
 - The text of any error message.
 - Screens or recordings. Session recording and click tracking are off.
 
-None of these go out with analytics. The one place a line of a conversation leaves your machine is an alert to your own iPhone, if you turned alerts on there; see [The iPhone and iPad app](#the-iphone-and-ipad-app).
+None of these go out with analytics. Two other things carry lines of a conversation through our servers: an alert to your own iPhone, if you turned alerts on there (see [The iPhone and iPad app](#the-iphone-and-ipad-app)), and an assistant, if you connected one (see [Assistants](#assistants)).
 
 ## Error reports
 
@@ -147,6 +147,8 @@ Your account holds:
 | A password, stored hashed, if you sign up with email | To sign you in. We never see the password itself. |
 | Your orgs and who is in them | So members of an org can share its servers. |
 | The machines you sign in on or link, by the name each gives itself | So you can see and unlink them. On a Mac this is its computer name. |
+| Who may use each server from an assistant | The server's Access list. Whoever links a server starts on it. |
+| The assistants you connected: each one's name and web addresses, its access and servers, when it was connected, and roughly when it was last used | So you can see them, change them and sign them out. See [Assistants](#assistants). |
 | The IP address and browser of each sign-in on the site | Saved with that sign-in. |
 | For each app signed in: which app, when it signed in, when it was last used (to the hour), and the IP address and rough city it was last used from | Listed under Devices in your account settings, so you can spot one you don't know and sign it out. Gone when it signs out, or after 90 days. |
 
@@ -157,6 +159,20 @@ Your account is kept apart from analytics. The desktop app's events carry its ra
 ### Change or delete your account
 
 Change your name and username in your account settings on drayhq.com. To delete your account and everything it holds, email [support@drayhq.com](mailto:support@drayhq.com) from the address you sign in with. There is no delete button yet.
+
+## Assistants
+
+You can connect an AI assistant, such as Claude, ChatGPT or Grok, to your servers. No assistant reaches them until you connect one.
+
+What a connected assistant sends and gets back passes through Dray's service at mcp.drayhq.com. **That service can read it**: your requests, agents' replies, file names, the commands an agent asks to run, terminal output and screenshots. It has to read a request to know which of your servers it is for. With each request it also gets the name and email address on your Dray account, from drayhq.com.
+
+**It stores none of it.** Nothing is written to a disk or a log: not what was asked or answered, and not which server or tool was used. It counts its own errors by kind, with nothing about you in the count.
+
+Your account keeps the connection itself: the assistant's name and the web addresses it gave when it signed in, its sign-in keys, stored hashed, what it may do, which servers you chose, when you connected it, and roughly when it was last used. Sign the assistant out, on your account page or in the Dray app, and the connection is deleted, keys included. One unused for 30 days stops working and is deleted later.
+
+The assistant's maker also sees everything you say to it and everything it reads, under its own privacy policy.
+
+The Dray apps, your phone and share links don't go through this service. They connect directly or through [Dray's relay](#other-connections-dray-makes), which can't read what passes.
 
 ## The iPhone and iPad app
 
@@ -181,6 +197,7 @@ Besides analytics, Dray connects to the network for:
 - **The changelog.** Reading what's new from drayhq.com.
 - **Your Dray account.** Signing in through drayhq.com, and checking now and then that the sign-in still holds. The sign-in and this machine's link to your org are kept in `~/.dray/account.json` and `~/.dray/org-link.json`.
 - **iPhone alerts,** only while an iPhone has asked this server for them: each alert goes through drayhq.com to Apple, as [above](#the-iphone-and-ipad-app).
+- **Dray's service for assistants** (`mcp.drayhq.com`), from Dray 0.52.0 on, from every server linked to an org, whether or not you use an assistant. Without one connected, nothing passes but the server's own sign-in and a heartbeat. See [Assistants](#assistants).
 - **Downloads you trigger or need:** the Chromium framework for Dray's browser (from Dray's own CEF build on GitHub, [monorepo-labs/dray-cef](https://github.com/monorepo-labs/dray-cef)), dictation models (from Hugging Face).
 - **GitHub and Linear,** when you use pull requests or issues, through `gh` or your Linear key.
 - **The plugin marketplace.** Dray reads the list of plugins from GitHub Pages ([monorepo-labs/dray-plugins](https://github.com/monorepo-labs/dray-plugins)), with each plugin's icon from GitHub. Installing a marketplace plugin downloads it from a GitHub release of that repo. GitHub counts each download, and those public counts are the install numbers the marketplace shows. Dray sends nothing else about the plugins you install.
@@ -193,6 +210,7 @@ Dictation runs on your own machines. Your voice never leaves them: a recording g
 - **PostHog** receives analytics from the desktop app and the website.
 - **Vercel** hosts drayhq.com and these docs.
 - **Railway** hosts the database that holds Dray accounts.
+- **OVHcloud** hosts the machine that runs Dray's service for [assistants](#assistants).
 - **GitHub** and **Google** sign you in, when you choose them.
 - **Bento** sends sign-in codes by email.
 - **Apple** delivers alerts to your iPhone.

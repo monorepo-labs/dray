@@ -17,6 +17,11 @@ struct DrayApp: App {
         launch = LaunchBot.bot(store).flatMap { store.botChat($0.server, $0.bot).last }
         // Before launch ends, so a tapped or answered alert that launched the app reaches it.
         Push.shared.start(store)
+        // A chat's cards open issues without the Issues page ever being up.
+        store.onConnected.append { [weak store] server in
+            guard let store else { return }
+            Task { _ = await IssuesModel.shared.learn(server, store) }
+        }
     }
     @Environment(\.scenePhase) private var phase
 

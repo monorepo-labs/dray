@@ -18,6 +18,7 @@
 import { isBotId } from "@/lib/bots";
 import { findPromptPaths } from "@/lib/filePath";
 import { OPENERS, parseIdentifier } from "@/lib/issue";
+import { mentionPath, quotedMentionAt } from "@/lib/mention";
 import { parseBotTag, parseSessionTag } from "@/lib/sessionTag";
 import { parseSlashCommand } from "@/lib/slash";
 
@@ -54,6 +55,9 @@ export type Segment = {
   /// The bot a `bot` tag addresses, for the same reason.
   botId?: string;
 };
+
+/// A run of a message known to be one file, whatever its name holds.
+export type FileClaim = { start: number; segment: Segment };
 
 /// What each run is painted, kept here with the rule that produces it so the
 /// composer and the transcript cannot colour the same word differently. Plain
@@ -170,8 +174,9 @@ function trimUrlTail(url: string): string {
 /// every character.
 ///
 /// `dir` keeps the leading `@` and the trailing slash, so `dir + name` is the
-/// segment back exactly.
-export function splitMention(text: string): { dir: string; name: string } {
+/// segment back exactly, bar the quotes round a path holding a space.
+export function splitMention(mention: string): { dir: string; name: string } {
+  const text = `@${mentionPath(mention)}`;
   const cut = text.lastIndexOf("/");
   if (cut === -1) return { dir: "@", name: text.slice(1) };
 
@@ -497,7 +502,16 @@ function hrefEnd(text: string, from: number): number {
 /// `inline` names the commands a `/` after whitespace may be, from
 /// `inlineCommands`: without the list a mid-text `/login` route and a `/pirate`
 /// skill look the same, and only the list says which the agent will run.
-export function highlightSegments(text: string, inline?: ReadonlySet<string>): Segment[] {
+///
+/// `claims` are runs already known to be files, in order ([sentFiles.ts]):
+/// taken whole, since a name with spaces can't be told from prose by its shape.
+///
+/// [sentFiles.ts]: ./sentFiles.ts
+export function highlightSegments(
+  text: string,
+  inline?: ReadonlySet<string>,
+  claims: readonly FileClaim[] = [],
+): Segment[] {
   const segments: Segment[] = [];
   // Per call, not module-level: it describes this string and nothing else.
   const exhausted: Exhausted = new Map();
@@ -518,6 +532,14 @@ export function highlightSegments(text: string, inline?: ReadonlySet<string>): S
   }
 
   for (; i < text.length; i += 1) {
+    const claim = claims.find((c) => c.start === i);
+    if (claim) {
+      if (i > plainFrom) segments.push({ kind: "text", text: text.slice(plainFrom, i) });
+      segments.push(claim.segment);
+      plainFrom = i + claim.segment.text.length;
+      i = plainFrom - 1;
+      continue;
+    }
     const opener = text[i];
     const url =
       /[a-z0-9]/i.test(opener) && (i === 0 || SPACE.test(text[i - 1]) || OPENERS.includes(text[i - 1]))
@@ -605,7 +627,12 @@ export function highlightSegments(text: string, inline?: ReadonlySet<string>): S
     if (!opensWord) continue;
 
     let end = i + 1;
-    while (end < text.length && !SPACE.test(text[end])) end += 1;
+    const quoted = opener === "@" ? quotedMentionAt(text, i) : null;
+    // Its close still to be typed, or just deleted: a chip for the first word
+    // alone would leave the rest of the name behind it as prose.
+    if (opener === "@" && text[i + 1] === '"' && !quoted) continue;
+    if (quoted) end = i + quoted.length;
+    else while (end < text.length && !SPACE.test(text[end])) end += 1;
 
     // A lone `@` is someone starting to type, not a mention. Left plain so the
     // colour arrives with the path rather than flashing on the `@` itself.

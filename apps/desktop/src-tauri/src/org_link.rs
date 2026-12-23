@@ -131,9 +131,18 @@ async fn read() -> Option<Held> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Woken each time the link is made, moved or dropped.
+static MOVED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Waits for the link to be made, moved or dropped, for what holds a line
+/// under it ([`crate::mcp::link`]).
+pub async fn moved() {
+    MOVED.notified().await;
+}
+
 async fn write(held: Option<&Held>) -> Result<(), String> {
     let path = path().await?;
-    match held {
+    let written = match held {
         Some(held) => {
             let bytes = serde_json::to_vec_pretty(held).map_err(|e| e.to_string())?;
             store::write_private_atomic(&path, &bytes).map_err(|e| format!("could not write {}: {e}", path.display()))
@@ -142,7 +151,9 @@ async fn write(held: Option<&Held>) -> Result<(), String> {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("could not remove {}: {e}", path.display())),
             _ => Ok(()),
         },
-    }
+    };
+    MOVED.notify_waiters();
+    written
 }
 
 fn pending_now() -> Option<PendingLink> {
@@ -216,6 +227,26 @@ async fn recheck(sink: &Sink) -> Option<Held> {
         }
     }
     Some(held)
+}
+
+/// What this server signs in to drayhq.com with, for the MCP service's line.
+#[derive(Debug, Clone)]
+pub struct Credential {
+    pub site: String,
+    pub token: String,
+    pub server_id: String,
+}
+
+/// This server's credential, when it is linked: the same once-a-minute check
+/// [`state`] makes, so an unlink on the site lands here within a minute.
+pub async fn credential(sink: &Sink) -> Option<Credential> {
+    recheck(sink).await.map(|h| Credential { site: h.site, token: h.token, server_id: h.server_id })
+}
+
+/// The site refused this server's credential on some other call: the next
+/// [`credential`] asks rather than trusting a minute-old answer.
+pub fn recheck_soon() {
+    memory().checked = None;
 }
 
 /// What a server says once drayhq.com drops a link left unused for 90 days.

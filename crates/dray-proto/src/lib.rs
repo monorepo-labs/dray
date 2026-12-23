@@ -10,6 +10,7 @@
 //! connect. No tokio and no tauri, so the CLI links none of either.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub mod login;
@@ -46,7 +47,7 @@ pub mod login;
 /// request here, a create meant for a VPS starting on the Mac as if it had
 /// gone where it was sent. v13 added `add_video`, which an older app reads as a
 /// broken CLI rather than as an app to update. v14 added `share_machines`, and
-/// v15 the assistant verbs, v16 `dray login` and `dray logout`, v17 the
+/// v15 verbs since removed, v16 `dray login` and `dray logout`, v17 the
 /// bot verbs, v18 `merge_card`, v19 `set_need`, v20 `react`, and v21
 /// `add_image`, which an older app would turn into a one-frame video. v22
 /// added `set_model`, which an older app reads as a broken CLI, and v23 the
@@ -87,13 +88,16 @@ pub mod login;
 /// file, so an older CLI would tell the agent to `cat` a path that is no
 /// longer there. v50 added `harness`, `model` and `effort` on a bot's create
 /// (#2358): an older server ignores them and answers like success, and the
-/// bot's first turn runs on another agent.
-pub const PROTOCOL_VERSION: u32 = 50;
+/// bot's first turn runs on another agent. v51 added `dray issue`'s tracker
+/// verbs and `dray plugin check`, for v30's reason, and `keys` on an issue
+/// card, which an older server ignores and refuses the card as naming no
+/// issue.
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
-/// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
-/// verbs; `REMOTE_MCP` in ServersSettings.tsx is its UI twin. MCP-HELD.md
-/// says what else comes back with it.
+/// land (#900). Gates a server's line to the MCP service and the `mcp_*`
+/// commands; `REMOTE_MCP` in assistants.ts is its UI twin. MCP-HELD.md says
+/// what else comes back with it.
 pub const REMOTE_MCP: bool = cfg!(debug_assertions);
 
 /// The oldest envelope the app still answers. Rises only when a shape is
@@ -170,7 +174,6 @@ impl Request {
             Request::OnMachine(on) => on.request.version().max(12),
             Request::AddVideo(_) => 13,
             Request::ShareMachines(_) => 14,
-            Request::PairAssistant(_) | Request::ListAssistants | Request::RevokeAssistant(_) => 15,
             Request::Login | Request::LinkStatus | Request::Logout => 16,
             Request::CreateBot(create) if create.picks() => 50,
             Request::CreateBot(_)
@@ -190,6 +193,7 @@ impl Request {
             | Request::RunRoutine(_) => 23,
             Request::DetachSession(_) => 25,
             Request::AttachSession(_) => 26,
+            Request::IssueCard(card) if !card.keys.is_empty() => 51,
             Request::IssueCard(_) => 27,
             Request::RequestSecret(_) | Request::GetSecret(_) => 49,
             Request::SecretPath(_) | Request::ListSecrets => 28,
@@ -205,6 +209,7 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Plugin(PluginRequest::Check { .. }) | Request::Tracker(_) => 51,
             Request::Plugin(_) => 47,
             Request::Sandbox(SandboxCall {
                 verb: SandboxRequest::Connect { provider, .. } | SandboxRequest::Disconnect { provider },
@@ -247,9 +252,6 @@ pub enum Request {
     SetRemoteAccess(SetRemoteAccess),
     OnMachine(OnMachine),
     ShareMachines(ShareMachines),
-    PairAssistant(PairAssistant),
-    ListAssistants,
-    RevokeAssistant(AssistantRef),
     /// Starts linking this server to an org at drayhq.com.
     Login,
     LinkStatus,
@@ -323,6 +325,8 @@ pub enum Request {
     Sandbox(SandboxCall),
     /// `dray plugin`: installs, lists and removes plugins (#2256).
     Plugin(PluginRequest),
+    /// `dray issue`'s verbs that read or write a tracker.
+    Tracker(TrackerRequest),
     /// `dray terminal`: reads and drives the session's terminal (#1988).
     Terminal(TerminalRequest),
 }
@@ -449,8 +453,8 @@ pub fn plugin_source_is_git(source: &str) -> bool {
 }
 
 /// One `dray plugin` verb (#2256). Answered with [`Response::Plugin`], the
-/// server's own JSON for what it touched. Sandbox providers are the only kind
-/// today; the verbs name no kind so later ones ride the same lines.
+/// server's own JSON for what it touched. The verbs name no kind: a sandbox
+/// provider and an issue tracker ride the same lines.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "snake_case")]
 pub enum PluginRequest {
@@ -464,6 +468,75 @@ pub enum PluginRequest {
     /// A marketplace listing (#2257), read fresh: who made it and where it
     /// comes from, which `add` shows before installing it.
     Listing { name: String },
+    /// Runs a tracker plugin against the protocol's rules. `source` is a
+    /// folder, or an installed one's id. With `fields` or a saved sign-in it
+    /// asks the tracker too, and with `write_to` it makes one issue in that
+    /// project, comments on it and closes it.
+    Check {
+        source: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        fields: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        write_to: Option<String>,
+    },
+}
+
+/// One `dray issue` verb that asks a tracker (#1885), answered with
+/// [`Response::Tracker`]. An issue is named as everywhere in Dray:
+/// `jira:WEB-12`, `DRA-53`, `owner/repo#12`. `tracker` may stay out where one
+/// alone is connected.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum TrackerRequest {
+    /// Every tracker here, connected or not, with what each asks for.
+    Trackers,
+    Connect { id: String, fields: BTreeMap<String, String> },
+    Disconnect { id: String },
+    Projects {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracker: Option<String>,
+    },
+    List(IssueList),
+    View { issue: String },
+    Create(IssueCreate),
+    Comment { issue: String, body: String },
+    /// Moves an issue to `status`, by its name, and sets its priority.
+    Update {
+        issue: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<String>,
+    },
+    /// Moves an issue to its tracker's first finished status.
+    Close { issue: String },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IssueList {
+    pub tracker: Option<String>,
+    pub text: Option<String>,
+    /// `assigned`, `created` or `all`.
+    pub scope: Option<String>,
+    pub closed: bool,
+    /// A project by name, key or id; under GitHub, `owner/repo`.
+    pub project: Option<String>,
+    pub label: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IssueCreate {
+    pub tracker: Option<String>,
+    pub title: String,
+    pub body: Option<String>,
+    pub project: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub priority: Option<String>,
+    pub labels: Vec<String>,
 }
 
 /// What `dray sandbox base set` changes; anything `None` stays.
@@ -801,9 +874,13 @@ pub struct SetNeed {
 pub struct IssueCard {
     /// The chat the card goes in: the calling session.
     pub session_id: String,
-    /// `owner/name`.
+    /// `owner/name`, or a tracker plugin's id beside `keys`.
     pub repo: String,
+    #[serde(default)]
     pub numbers: Vec<u64>,
+    /// A tracker plugin's own keys, `WEB-12`, in place of numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
     /// A short heading over the rows, like "Ready for review".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -1019,21 +1096,6 @@ pub struct BotTask {
     pub working: bool,
 }
 
-/// A pairing code for an assistant to sign in to this server's `/mcp` with.
-/// Turns Remote access on, since an assistant's cloud reaches nothing else.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PairAssistant {
-    #[serde(default)]
-    pub read_only: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AssistantRef {
-    pub id: String,
-}
-
 /// The org a server is linked to at drayhq.com.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1042,18 +1104,6 @@ pub struct LinkedOrg {
     pub slug: String,
     /// The site holding the link, drayhq.com outside testing.
     pub site: String,
-}
-
-/// An assistant signed in to `/mcp`, as `dray server assistant ls` lists it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AssistantSummary {
-    pub id: String,
-    pub name: String,
-    /// `full` or `read`.
-    pub access: String,
-    pub created: String,
-    pub last_used: String,
 }
 
 /// Whether a client holding this machine's token reaches every machine on its
@@ -1803,11 +1853,6 @@ pub enum Response {
     /// Sharing as it stands after the switch, and the machines it reaches by
     /// name: none while off.
     MachinesShared { on: bool, machines: Vec<String> },
-    /// What to paste into the assistant, and the code its sign-in page asks
-    /// for, good once for `expires_in_secs`.
-    AssistantPairing { url: String, code: String, expires_in_secs: u64, read_only: bool },
-    /// Every assistant signed in, after the change for a revoke.
-    Assistants { assistants: Vec<AssistantSummary> },
     /// A link code waiting for approval at `url`, or at `short_url` typed.
     LinkPending { url: String, short_url: String, code: String, expires_in_secs: u64 },
     /// Where the link stands. `pending` while a code waits; `error` says why
@@ -1841,6 +1886,8 @@ pub enum Response {
     Sandbox { data: serde_json::Value },
     /// What a `dray plugin` verb touched, as the server's own JSON for it.
     Plugin { data: serde_json::Value },
+    /// What a `dray issue` tracker verb read or wrote, as the server's JSON.
+    Tracker { data: serde_json::Value },
     Error { message: String },
 }
 
@@ -2207,8 +2254,8 @@ mod tests {
     #[test]
     fn pair_link_encodes_every_part() {
         assert_eq!(
-            pair_link("https://a.example.com", "ab12", "Yogesh's Mac"),
-            "dray://connect?url=wss%3A%2F%2Fa.example.com&token=ab12&name=Yogesh%27s%20Mac"
+            pair_link("https://a.example.com", "ab12", "Maya's Mac"),
+            "dray://connect?url=wss%3A%2F%2Fa.example.com&token=ab12&name=Maya%27s%20Mac"
         );
     }
 
@@ -2341,14 +2388,6 @@ mod tests {
         assert_eq!(Envelope::new(video.clone()).v, 13);
         let sharing = Request::ShareMachines(Default::default());
         assert_eq!(Envelope::new(sharing.clone()).v, 14);
-        let assistants = [
-            Request::PairAssistant(Default::default()),
-            Request::ListAssistants,
-            Request::RevokeAssistant(Default::default()),
-        ];
-        for request in &assistants {
-            assert_eq!(Envelope::new(request.clone()).v, 15, "{request:?}");
-        }
         let link = [Request::Login, Request::LinkStatus, Request::Logout];
         for request in &link {
             assert_eq!(Envelope::new(request.clone()).v, 16, "{request:?}");
@@ -2466,6 +2505,12 @@ mod tests {
         assert_eq!(Envelope::new(boat.clone()).v, 41);
         let plugin = Request::Plugin(PluginRequest::Add { source: "/x".into() });
         assert_eq!(Envelope::new(plugin.clone()).v, 47);
+        let check = Request::Plugin(PluginRequest::Check { source: "/x".into(), fields: Default::default(), write_to: None });
+        assert_eq!(Envelope::new(check.clone()).v, 51);
+        let tracker = Request::Tracker(TrackerRequest::Trackers);
+        assert_eq!(encode_line(&Envelope::new(tracker.clone())).unwrap().trim(), r#"{"v":51,"cmd":"tracker","verb":"trackers"}"#);
+        let keyed = Request::IssueCard(IssueCard { keys: vec!["WEB-12".into()], ..Default::default() });
+        assert_eq!(Envelope::new(keyed.clone()).v, 51);
         // A sign-in ask is still a secret ask, so it rides v49 with the rest.
         let sign_in = Request::RequestSecret(RequestSecret { sign_in: Some(Default::default()), ..Default::default() });
         assert_eq!(Envelope::new(sign_in.clone()).v, 49);
@@ -2476,7 +2521,6 @@ mod tests {
             .chain(&servers)
             .chain(&sessions)
             .chain([&remote, &elsewhere, &video, &sharing])
-            .chain(&assistants)
             .chain(&link)
             .chain(&bots)
             .chain([&card, &need, &react, &image, &model])
@@ -2489,7 +2533,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &sign_in, &picked])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin, &check, &tracker, &keyed, &sign_in, &picked])
             .chain(&vaulted)
             .map(Request::version)
             .max();

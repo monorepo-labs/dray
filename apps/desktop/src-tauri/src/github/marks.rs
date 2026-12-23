@@ -208,7 +208,7 @@ async fn ask(batch: &[Wanted]) -> Batch {
     }
     args.extend(["-f".into(), format!("query=query({}){{\n{}\n}}", vars.join(","), repos.join("\n"))]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match gh_output(&batch[0].cwd, &args).await {
+    match gh_output(&batch[0].cwd, &args, None).await {
         Ok(out) => {
             let why = || git::stderr_or(&out, || "gh exited with an error".to_string());
             read_batch(&String::from_utf8_lossy(&out.stdout), batch.len())

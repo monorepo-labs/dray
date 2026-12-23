@@ -1,0 +1,22 @@
+[package]
+name = "dray-certs"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A public service's own certificate over ACME, shared by the Dray relay and the MCP service."
+
+[dependencies]
+tokio = { version = "1", features = ["net", "io-util", "sync", "time", "rt", "macros"] }
+serde_json = "1"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+x509-parser = "0.18"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+data-encoding = "2"
+# TLS on aws-lc-rs, not ring, which has no ML-KEM. `prefer-post-quantum` puts
+# X25519MLKEM768 first; last, a client sharing X25519 never gets the hybrid.
+instant-acme = { version = "0.8.5", default-features = false, features = ["aws-lc-rs", "hyper-rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }

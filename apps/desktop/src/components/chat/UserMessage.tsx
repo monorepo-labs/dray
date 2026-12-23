@@ -10,6 +10,7 @@ import { ReactionBadge } from "@/components/chat/Reactions";
 import { JumpContext, ReplyQuote } from "@/components/chat/Replies";
 import { InlineButton, InlineLink, inlineMark } from "@/components/chat/InlineMark";
 import { useChatSession } from "@/hooks/useChatSession";
+import { useSentFiles } from "@/hooks/useSentFiles";
 import { absolutePath } from "@/lib/filePath";
 import { basename } from "@/lib/format";
 import {
@@ -23,7 +24,8 @@ import {
 } from "@/lib/highlight";
 import { seededAvatar } from "@/lib/botAvatar";
 import { useBots } from "@/lib/bots";
-import { openIssue, parseIdentifier, sameIssue } from "@/lib/issue";
+import { openIssue, parseIdentifier, taggedIssue } from "@/lib/issue";
+import { mentionPath } from "@/lib/mention";
 import { commandBrand } from "@/lib/pluginBrand";
 import { clampLines, stripSenderPrefix } from "@/lib/relay";
 import { useSendProgress } from "@/lib/uploads";
@@ -123,10 +125,11 @@ export default function UserMessage({
   // The prompt's own links are what bound an issue tag's title, and they are
   // persisted — so a message replayed after a restart reads exactly as it did
   // live, where the composer's in-memory record of what it typed would be gone.
+  const claims = useSentFiles(body, cwd);
   const segments = withPaths(
     withIssueTitles(
-      highlightSegments(body, inlineCommands),
-      (identifier) => issues.find((issue) => sameIssue(issue.identifier, identifier))?.title ?? null,
+      highlightSegments(body, inlineCommands, claims),
+      (identifier) => taggedIssue(issues, identifier)?.title ?? null,
     ),
   );
 
@@ -235,7 +238,7 @@ export default function UserMessage({
 
               if (segment.kind === "mention") {
                 const { name } = splitMention(segment.text);
-                const raw = segment.text.slice(1);
+                const raw = mentionPath(segment.text);
                 // Written against the agent's own working directory, which is
                 // what the context carries. Inert without one, the same resting
                 // state an unresolved issue tag has.
@@ -309,9 +312,7 @@ export default function UserMessage({
 
               if (segment.kind === "issue") {
                 const identifier = parseIdentifier(segment.text.slice(1));
-                const link = identifier
-                  ? issues.find((issue) => sameIssue(issue.identifier, identifier))
-                  : undefined;
+                const link = identifier ? taggedIssue(issues, identifier) : undefined;
 
                 // Inert without a link, which is the resting state of a tag
                 // whose issue never resolved — a button that opens nothing is

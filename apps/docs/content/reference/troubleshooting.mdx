@@ -2,7 +2,7 @@
 title: Troubleshooting
 description: Fixes for common problems — a missing or logged-out agent, a stuck session, a dead permission card, a refused dray command, silent dictation, missing notifications, gh, worktrees, rate limits, a dropped Remote access — and where the logs are.
 sidebar:
-  order: 5
+  order: 7
 ---
 
 Each heading below is a problem, followed by what to do about it. Most of them start with a message in the app; it is quoted here as the app shows it.
@@ -99,7 +99,7 @@ Dray reads pull requests through GitHub's own CLI, `gh`. Without it, the PR tab 
 
 If it says "Still no gh — Dray looks where your login shell looks.", open a new Terminal window and check that `command -v gh` finds it.
 
-If `gh` is installed but logged out, the tab shows `gh auth login` instead. Run it, then press **Recheck**. On the issues page, GitHub's connect pane has **Check again** for the same thing.
+If `gh` is installed but logged out, the tab shows `gh auth login` instead. Run it, then press **Recheck**. On the Issues page, **Connect** beside GitHub has **Check again** for the same thing.
 
 On a remote server, the tab shows `dray setup` instead, which installs `gh` there.
 

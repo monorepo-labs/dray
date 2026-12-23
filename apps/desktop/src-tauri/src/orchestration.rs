@@ -26,7 +26,7 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use dray_proto::{
-    encode_line, AttachSession, CreateDraft, CreateSession, DraftSummary, Envelope, StartDraft, IssueInput, IssueLink, LinkIssues, ListSessions, PluginRequest, Request,
+    encode_line, AttachSession, CreateDraft, CreateSession, DraftSummary, Envelope, StartDraft, IssueInput, IssueLink, LinkIssues, ListSessions, PluginRequest, TrackerRequest, Request,
     Response, SendMessage, SendToBot, SessionSummary, SetAside, MAX_LINE, OLDEST_SPOKEN, PROTOCOL_VERSION,
 };
 use std::path::Path;
@@ -684,9 +684,6 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::SetServerOn(_)
             | Request::SetRemoteAccess(_)
             | Request::ShareMachines(_)
-            | Request::PairAssistant(_)
-            | Request::ListAssistants
-            | Request::RevokeAssistant(_)
             | Request::Login
             | Request::LinkStatus
             | Request::Logout
@@ -1673,38 +1670,87 @@ pub(crate) mod elsewhere {
     }
 }
 
-/// Answers a request here and nowhere else, for a caller already inside this
-/// process: an MCP assistant's start, send and stop take the same path as
-/// `dray session new`, `send` and `stop`. Never through [`route`], which
-/// sends a session id this index lacks on to other machines under their own
-/// tokens — an assistant is signed in to this server alone.
+/// Answers a request from an MCP assistant with full access, which has this
+/// machine's `dray` in all but these: what hands out a secret, what moves the
+/// server's own address, link or guest list, and so who else gets in.
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub async fn answer_here(request: Request, app: &Sink) -> Response {
-    if this_machine_only(&request) || matches!(request, Request::OnMachine(_)) {
-        return Response::error("not an assistant's request");
+pub async fn answer_assistant(request: Request, app: &Sink) -> Response {
+    if !for_assistants(&request) {
+        return Response::error("not an assistant's to ask");
     }
-    dispatch(request, app).await.unwrap_or_else(|e| Response::error(format!("{e:#}")))
+    route(request, app).await.unwrap_or_else(|e| Response::error(format!("{e:#}")))
+}
+
+/// Named one by one, so a request added later is refused until someone has
+/// asked what it hands out.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+fn for_assistants(request: &Request) -> bool {
+    match request {
+        Request::OnMachine(on) => !matches!(*on.request, Request::OnMachine(_)) && for_assistants(&on.request),
+        // A token given in a chat is a token in a chat.
+        Request::AddServer(add) => add.token.is_none(),
+        Request::Sandbox(call) => {
+            !matches!(call.verb, dray_proto::SandboxRequest::Connect { .. } | dray_proto::SandboxRequest::SignInCode { .. })
+        }
+        Request::CreateSession(_)
+        | Request::ListSessions(_)
+        | Request::SendMessage(_)
+        | Request::LinkIssues(_)
+        | Request::Browser(_)
+        | Request::CreateDraft(_)
+        | Request::ListDrafts(_)
+        | Request::RemoveDraft(_)
+        | Request::StartDraft(_)
+        | Request::Share(_)
+        | Request::ListServers
+        | Request::RemoveServer(_)
+        | Request::RenameServer(_)
+        | Request::SetServerOn(_)
+        | Request::RenameSession(_)
+        | Request::StopSession(_)
+        | Request::SettleSession(_)
+        | Request::SetAside(_)
+        | Request::CreateBot(_)
+        | Request::ListBots
+        | Request::RenameBot(_)
+        | Request::RemoveBot(_)
+        | Request::SendToBot(_)
+        | Request::SetModel(_)
+        | Request::AddRoutine(_)
+        | Request::ListRoutines(_)
+        | Request::SetRoutinePaused(_)
+        | Request::RemoveRoutine(_)
+        | Request::RunRoutine(_)
+        | Request::DetachSession(_)
+        | Request::AttachSession(_)
+        | Request::ListSecrets
+        | Request::ListTranscription
+        | Request::DownloadTranscription(_)
+        | Request::CancelTranscriptionDownload(_)
+        | Request::DeleteTranscription(_)
+        | Request::SelectTranscription(_)
+        | Request::AddLibraryItem(_)
+        | Request::ListLibrary(_)
+        | Request::RemoveLibraryItem(_)
+        | Request::BotMemory(_)
+        | Request::Plugin(_)
+        | Request::Terminal(_) => true,
+        _ => false,
+    }
+}
+
+/// The machine holding session `id`, for a tool about one that isn't here.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub async fn holder_of(id: &str) -> Option<String> {
+    match elsewhere::locate(id).await {
+        elsewhere::Located::On(machine) => Some(machine),
+        elsewhere::Located::Missing(_) => None,
+    }
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
 fn linked_org(org: crate::org_link::LinkedOrg, site: String) -> dray_proto::LinkedOrg {
     dray_proto::LinkedOrg { name: org.name, slug: org.slug, site }
-}
-
-#[cfg(any(feature = "serve", feature = "desktop"))]
-fn assistants(list: Result<Vec<crate::mcp::AssistantSummary>, String>) -> Result<Response> {
-    let assistants = list
-        .map_err(anyhow::Error::msg)?
-        .into_iter()
-        .map(|a| dray_proto::AssistantSummary {
-            id: a.id,
-            name: a.name,
-            access: serde_json::to_value(a.access).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
-            created: a.created,
-            last_used: a.last_used,
-        })
-        .collect();
-    Ok(Response::Assistants { assistants })
 }
 
 /// A request's answer on the heap, so whatever awaits it holds a pointer.
@@ -1723,11 +1769,6 @@ fn job<'a, F: std::future::Future<Output = Result<Response>> + Send + 'a>(make: 
 /// Answers a request on this machine. Each arm is a [`job`], so the match
 /// costs its caller a pointer, whichever arm runs.
 fn dispatch(request: Request, app: &Sink) -> Job<'_> {
-    if !dray_proto::REMOTE_MCP
-        && matches!(request, Request::PairAssistant(_) | Request::ListAssistants | Request::RevokeAssistant(_))
-    {
-        return job(|| async { bail!("Assistants are not available in this build yet.") });
-    }
     match request {
         Request::CreateSession(create) => job(move || create_session(create, None, app)),
         Request::ListSessions(list) => job(move || list_sessions(list)),
@@ -1749,10 +1790,18 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
             job(move || async move { Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await) })
         }
         Request::Plugin(plugin) => job(move || async move {
-            let changes = !matches!(plugin, PluginRequest::List | PluginRequest::Listing { .. });
+            let changes = !matches!(plugin, PluginRequest::List | PluginRequest::Listing { .. } | PluginRequest::Check { .. });
             let answer = crate::byo_boat::sandbox_cli::answer_plugin(plugin).await;
             // The app's own installs refresh themselves; the CLI's land behind it.
             if changes && matches!(answer, Response::Plugin { .. }) {
+                app.emit(crate::byo_boat::PLUGINS_CHANGED, ()).ok();
+            }
+            Ok(answer)
+        }),
+        Request::Tracker(verb) => job(move || async move {
+            let changes = matches!(verb, TrackerRequest::Connect { .. } | TrackerRequest::Disconnect { .. });
+            let answer = issues::cli::answer(verb).await;
+            if changes && matches!(answer, Response::Tracker { .. }) {
                 app.emit(crate::byo_boat::PLUGINS_CHANGED, ()).ok();
             }
             Ok(answer)
@@ -1965,22 +2014,6 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
             let machines = names.filter_map(|m| m["name"].as_str().map(str::to_string)).collect();
             Ok(Response::MachinesShared { on: share.on, machines })
         }),
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::PairAssistant(pair) => job(move || async move {
-            let pairing = crate::mcp::pair(app.clone(), pair.read_only, None).await.map_err(anyhow::Error::msg)?;
-            Ok(Response::AssistantPairing {
-                url: pairing.url,
-                code: pairing.code,
-                expires_in_secs: pairing.expires_in_secs,
-                read_only: pair.read_only,
-            })
-        }),
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::ListAssistants => job(move || async move { assistants(crate::mcp::assistants().await) }),
-        #[cfg(any(feature = "serve", feature = "desktop"))]
-        Request::RevokeAssistant(revoke) => {
-            job(move || async move { assistants(crate::mcp::revoke(app.clone(), revoke.id).await) })
-        }
         #[cfg(any(feature = "serve", feature = "desktop"))]
         Request::Login => job(move || async move {
             let pending = crate::org_link::start(app.clone()).await.map_err(anyhow::Error::msg)?;
@@ -3102,7 +3135,8 @@ async fn link_issues(link: LinkIssues, app: &Sink) -> Result<Response> {
 /// Split out of [`link_issues`] so the loop there can keep hold of a failure
 /// instead of returning through it — the writes before it have already landed.
 async fn apply_issue(link: &LinkIssues, input: &IssueInput) -> Result<Vec<IssueRef>> {
-    let identifier = issues::parse_identifier(&input.identifier)
+    let identifier = issues::address(&input.identifier)
+        .await
         .with_context(|| format!("{} is not an issue identifier", input.identifier))?;
 
     if link.unlink {
@@ -5097,14 +5131,14 @@ mod tests {
         let from = MessageSender {
             session_id: "abc-123".into(),
             title: "Fan out".into(),
-            machine: Some("Yogesh's Mac".into()),
+            machine: Some("Maya's Mac".into()),
             bot_id: None,
             routine: None,
             ..Default::default()
         };
         assert_eq!(
             attribute("go", Some(&from)),
-            "[message from the Dray session \"Fan out\" (abc-123) on Yogesh's Mac]\n\ngo"
+            "[message from the Dray session \"Fan out\" (abc-123) on Maya's Mac]\n\ngo"
         );
     }
 
