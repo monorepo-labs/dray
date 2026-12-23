@@ -4005,7 +4005,7 @@ function App() {
   // The New task page carries a row of its own: the page, then terminals at
   // a machine's home folder (#1988). One lit puts the composer away.
   const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
-  const holidayDays = useHolidayDays();
+  const holidayDays = useHolidayDays(newTaskPage);
   const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
   const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
   // Its browser too: the pages the coming task will hold (`newTaskBrowser.ts`).

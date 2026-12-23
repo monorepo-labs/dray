@@ -45,25 +45,21 @@ const DEPTH = 4.6;
 
 type Drift = { ground: Float32Array; steps: Float32Array[] };
 let drifts: Drift[] | null = null;
-let settling: Promise<void> | null = null;
+const settling: Drift[] = [];
 
 /// Snow settling on the letters' own tops: it is laid down evenly, slides where
 /// it is steeper than snow holds, and drops off an edge. So the flat tops
 /// carry a cap, the A's sides stay bare and the Y's fork fills. A letter at a
 /// time, or the gap between the A and the Y fills like a well.
 ///
-/// Worked out once, with a breath between the letters so typing never waits.
-export function settle(): Promise<void> {
-  return (settling ??= (async () => {
-    const done: Drift[] = [];
-    for (const [which, d] of LETTERS.entries()) {
-      await new Promise((go) => setTimeout(go, 12));
-      done.push(settleOn(d, which));
-    }
-    drifts = done;
-  })());
+/// Worked out once, a letter to a call so typing never waits. Says when it is
+/// done, and `drawLogoSnow` draws nothing before.
+export function settleNext(): boolean {
+  if (drifts) return true;
+  settling.push(settleOn(LETTERS[settling.length], settling.length));
+  if (settling.length === LETTERS.length) drifts = settling;
+  return drifts !== null;
 }
-/// Whether the snow can be drawn now, or `settle` has yet to finish.
 export const settled = () => drifts !== null;
 
 function settleOn(d: string, which: number): Drift {

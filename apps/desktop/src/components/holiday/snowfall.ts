@@ -1,3 +1,4 @@
+import { FALL, REST } from "./clock";
 import lit from "./winter-lights.json";
 
 /// The scene is one rendered picture, 2600 × 320 CSS px at 2×, seen square on.
@@ -38,11 +39,20 @@ const GLOW = ["255 74 60", "255 186 84", "70 226 110", "84 140 255", "255 92 170
 const STAR = 5;
 /// A glow drawn this many CSS px across its radius, before its lamp scales it.
 const GLOW_R = 48;
-/// The near canvas reaches this far above the picture, so a flake is never
-/// split between the two canvases.
-const ABOVE = 8;
+/// Canvas px to a CSS px. All of this is soft-edged and a few px across, and
+/// looks the same at a 2× screen's quarter of the pixels.
+const SCALE = 1;
+/// Nearer than this a flake falls in front of the picture, else behind it.
+const FRONT = 0.25;
+/// Seconds over which the last flakes come down, and how much faster than its
+/// own pace one may fall to be down in time.
+const SPREAD = 9;
+const HURRY = 1.6;
+/// Seconds a flake lies before it is gone and falls again.
+const LIES = 1.6;
 
-type Flake = { x: number; y: number; near: number; v: number; sway: number; rate: number; phase: number; land: number; rest: number };
+/// `down` once it has landed to stay, sinking half into the snow as it lies.
+type Flake = { x: number; y: number; near: number; v: number; sway: number; rate: number; phase: number; land: number; rest: number; down: boolean };
 type Lamp = { x: number; y: number; r: number; c: number; star: boolean; rate: number; phase: number };
 
 function round(size: number, stops: [number, string][]) {
@@ -65,15 +75,13 @@ const glowStamp = (rgb: string) =>
 class Layer {
   private ctx: CanvasRenderingContext2D;
   private drawn: number[] = [];
-  private scale = 1;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d")!;
   }
-  resize(w: number, h: number, scale: number) {
-    this.canvas.width = Math.round(w * scale);
-    this.canvas.height = Math.round(h * scale);
-    this.scale = scale;
+  resize(w: number, h: number) {
+    this.canvas.width = Math.round(w * SCALE);
+    this.canvas.height = Math.round(h * SCALE);
     this.drawn = [];
   }
   wipe() {
@@ -87,8 +95,7 @@ class Layer {
     this.ctx.globalCompositeOperation = "lighter";
   }
   stamp(img: HTMLCanvasElement, x: number, y: number, r: number, alpha: number) {
-    const s = this.scale;
-    const [left, top, size] = [(x - r) * s, (y - r) * s, r * 2 * s];
+    const [left, top, size] = [(x - r) * SCALE, (y - r) * SCALE, r * 2 * SCALE];
     this.ctx.globalAlpha = alpha;
     this.ctx.drawImage(img, left, top, size, size);
     const [l, t] = [Math.floor(left) - 1, Math.floor(top) - 1];
@@ -96,26 +103,26 @@ class Layer {
   }
 }
 
-/// The falling snow and the lamps on the two lit trees. Far flakes fall behind
-/// the picture and near ones in front, so only the strip the picture covers
-/// needs a second canvas.
+/// The falling snow and the lamps on the two lit trees, on one canvas over the
+/// picture. A flake falling behind the picture is hidden by looking up how solid
+/// the picture is there, which spares the page a second canvas under it.
 export class Snowfall {
-  private far: Layer;
-  private near: Layer;
+  private layer: Layer;
+  /// How solid the picture is, a reading to each CSS px.
+  private solid: ImageData | null = null;
   private flakes: Flake[] = [];
   private lamps: Lamp[] = [];
   private stamps = { night: flakeStamp("236 243 255"), day: flakeStamp("164 186 214") };
   private glows = GLOW.map(glowStamp);
   private seed = 91;
-  private area = { w: 0, h: 0, k: 1, top: 0 };
+  private area = { w: 0, h: 0, k: 1 };
   private t = 0;
   night = false;
   /// The composer, where the snow thins so nothing crosses the words.
   words: Box | null = null;
 
-  constructor(far: HTMLCanvasElement, near: HTMLCanvasElement) {
-    this.far = new Layer(far);
-    this.near = new Layer(near);
+  constructor(readonly canvas: HTMLCanvasElement) {
+    this.layer = new Layer(canvas);
   }
 
   private rand() {
@@ -123,19 +130,19 @@ export class Snowfall {
   }
 
   /// The page is `w` × `h` CSS px, with the picture drawn at `k`.
-  resize(w: number, h: number, k: number, scale: number) {
-    const top = Math.max(0, h - HIGH * k - ABOVE);
-    this.area = { w, h, k, top };
-    this.far.resize(w, h, scale);
-    this.near.resize(w, h - top, scale);
-    this.near.canvas.style.height = `${h - top}px`;
+  resize(w: number, h: number, k: number) {
+    this.area = { w, h, k };
+    this.solid = null;
+    this.layer.resize(w, h);
     const count = Math.round((w * h) / 6200);
     this.flakes.length = Math.min(this.flakes.length, count);
     while (this.flakes.length < count) {
       const rand = () => this.rand();
       // Most are far off: small, slow and faint.
       const near = rand() ** 2.2;
-      this.flakes.push({ x: rand(), y: rand(), near, v: 17 + near * 30 + rand() * 7, sway: 5 + rand() * 13, rate: 0.35 + rand() * 0.6, phase: rand() * 6.3, land: rand(), rest: 0 });
+      // A page made wider once it has settled gets its share on the ground.
+      const down = this.t >= REST;
+      this.flakes.push({ x: rand(), y: down ? 1 : rand(), near, v: 17 + near * 30 + rand() * 7, sway: 5 + rand() * 13, rate: 0.35 + rand() * 0.6, phase: rand() * 6.3, land: rand(), rest: 0, down });
     }
     this.lamps = (lit as number[][]).map(([x, y, c], i) => ({
       x: x < WIDE / 2 ? x * k : w - (WIDE - x) * k,
@@ -148,15 +155,42 @@ export class Snowfall {
     }));
   }
 
-  /// It lies where it lands, up by the trees or down at the front.
-  private floor(p: Flake) {
-    return this.area.h - (p.near > 0.25 ? 6 + p.land * 58 : 62 + p.land * 34) * this.area.k;
+  /// `picture` as it lies at the foot of the page.
+  behind(picture: HTMLCanvasElement) {
+    const c = document.createElement("canvas");
+    c.width = Math.round(this.area.w);
+    c.height = Math.round((picture.height * c.width) / picture.width);
+    const ctx = c.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(picture, 0, 0, c.width, c.height);
+    this.solid = ctx.getImageData(0, 0, c.width, c.height);
+  }
+  private hidden(x: number, y: number) {
+    const s = this.solid;
+    const row = s ? Math.round(y - this.area.h + s.height) : -1;
+    if (!s || row < 0) return 0;
+    return s.data[(Math.min(row, s.height - 1) * s.width + Math.min(Math.round(x), s.width - 1)) * 4 + 3] / 255;
   }
 
+  /// Whether every flake is down and the lamps have stopped.
+  settled() {
+    return this.t >= REST && this.flakes.every((p) => p.down && p.rest <= 0);
+  }
+
+  /// It lies where it lands, up by the trees or down at the front.
+  private floor(p: Flake) {
+    return this.area.h - (p.near > FRONT ? 6 + p.land * 58 : 62 + p.land * 34) * this.area.k;
+  }
+
+  /// The snow comes to an end by itself: a flake that could not be down again in
+  /// time lies where it landed, and the last in the air fall a little faster.
   step(dt: number) {
     this.t += dt;
     const wind = Math.sin(this.t * 0.11) * 7;
     for (const p of this.flakes) {
+      if (p.down) {
+        p.rest = Math.max(0, p.rest - dt);
+        continue;
+      }
       if (p.rest > 0) {
         p.rest -= dt;
         if (p.rest <= 0) {
@@ -166,12 +200,16 @@ export class Snowfall {
         }
         continue;
       }
-      p.y += (p.v * dt) / this.floor(p);
+      const floor = this.floor(p);
+      const left = REST - SPREAD * p.land - this.t;
+      const pace = left > 0 ? Math.max(p.v, ((1 - p.y) * floor) / left) : p.v * HURRY;
+      p.y += (pace * dt) / floor;
       p.x += ((wind + Math.cos(this.t * p.rate + p.phase) * p.sway * 0.4) * (0.4 + p.near) * dt) / this.area.w;
       p.x = ((p.x % 1) + 1) % 1;
       if (p.y >= 1) {
         p.y = 1;
-        p.rest = 1.6;
+        p.rest = LIES;
+        p.down = floor > p.v * HURRY * (left - LIES);
       }
     }
   }
@@ -186,25 +224,28 @@ export class Snowfall {
   }
 
   draw() {
-    const { w, top } = this.area;
-    const { far, near } = this;
-    far.wipe();
-    near.wipe();
+    const { w } = this.area;
+    const { layer } = this;
+    layer.wipe();
     const stamp = this.night ? this.stamps.night : this.stamps.day;
     for (const p of this.flakes) {
       const x = p.x * w;
       const y = p.y * this.floor(p);
       const r = (0.75 + p.near * 1.75) * 1.5;
-      let alpha = (0.34 + p.near * 0.5) * Math.min(1, y / 70) * (p.rest > 0 ? p.rest / 1.6 : 1);
+      const lying = p.rest / LIES;
+      let alpha = (0.34 + p.near * 0.5) * Math.min(1, y / 70) * (p.down ? 0.5 + 0.5 * lying : lying || 1);
       alpha *= this.clear(x, y);
-      if (p.near > 0.25 && y - r >= top) near.stamp(stamp, x, y - top, r, alpha);
-      else far.stamp(stamp, x, y, r, alpha);
+      if (p.near <= FRONT) alpha *= 1 - this.hidden(x, y);
+      if (alpha > 0.01) layer.stamp(stamp, x, y, r, alpha);
     }
-    if (this.night) near.addLight();
+    if (this.night) layer.addLight();
+    // From twinkling to a steady glow as the snow thins.
+    const calm = Math.min(1, Math.max(0, (this.t - FALL) / 5));
+    const steady = calm * calm * (3 - 2 * calm);
     for (const l of this.lamps) {
-      const wave = 0.5 + 0.5 * Math.sin(this.t * l.rate + l.phase);
+      const wave = (0.5 + 0.5 * Math.sin(this.t * l.rate + l.phase)) * (1 - steady) + 0.8 * steady;
       const bright = (l.star ? 0.34 + 0.1 * wave : 0.12 + 0.5 * wave * wave) * (this.night ? 1 : 0.7) * this.clear(l.x, l.y);
-      near.stamp(this.glows[l.c], l.x, l.y - top, l.r, bright);
+      layer.stamp(this.glows[l.c], l.x, l.y, l.r, bright);
     }
   }
 }

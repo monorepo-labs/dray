@@ -1413,6 +1413,8 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.remove_menu();
                 let _ = window.set_decorations(false);
+                #[cfg(target_os = "linux")]
+                platform::report_covered(&window);
             }
             // The window opens in full screen on the very first launch (no
             // state file yet) and after quitting in full screen. The plugin

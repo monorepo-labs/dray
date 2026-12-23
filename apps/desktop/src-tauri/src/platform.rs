@@ -24,6 +24,24 @@ pub fn draws_in_software() -> bool {
         })
 }
 
+/// Tells the page when other windows cover this one whole, which WebKitGTK never
+/// counts as hidden the way a Mac's webview does. Said by X11 alone, and not
+/// under a compositor.
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub fn report_covered(window: &tauri::WebviewWindow) {
+    use gtk::{gdk, prelude::*};
+    use tauri::Emitter;
+    let Ok(shell) = window.gtk_window() else { return };
+    let page = window.clone();
+    shell.add_events(gdk::EventMask::VISIBILITY_NOTIFY_MASK);
+    shell.connect_local("visibility-notify-event", false, move |values| {
+        let event = values.get(1)?.get::<gdk::Event>().ok()?;
+        let event = event.downcast_ref::<gdk::EventVisibility>()?;
+        let _ = page.emit("window_covered", event.state() == gdk::VisibilityState::FullyObscured);
+        Some(false.to_value())
+    });
+}
+
 /// Takes the flags a login `Run` command carries ([`dray_proto::login`]) off a
 /// server's arguments and applies them: `--env` pairs into this process's
 /// environment, `--log` as its stdout and stderr, appended to. Called before

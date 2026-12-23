@@ -16,11 +16,6 @@ export function inDays(now: Date, first: Day = FIRST_DAY, last: Day = LAST_DAY):
   return from <= to ? today >= from && today <= to : today >= from || today <= to;
 }
 
-/// Milliseconds until the next local midnight, across a clock change too.
-export function untilTomorrow(now: Date): number {
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime();
-}
-
 /// Whether holiday mode is offered now. A dev build can pretend it is, with
 /// `VITE_DRAY_HOLIDAY=1` (or `moves`, or `still`) or `dray.pretendHoliday` set to `true` in
 /// localStorage; Vite folds `DEV` to false in a release, so neither ships.

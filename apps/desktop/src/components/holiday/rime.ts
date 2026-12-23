@@ -23,6 +23,8 @@ const NEEDLES = 110000;
 const CELL = 6;
 /// Seconds from melted to gone.
 const COOL = 5.5;
+/// Seconds the cursor lies still before it warms nothing.
+const IDLE = 0.6;
 /// How far the corner's ice reaches along the foot and up the side.
 const REACH = { x: 215, y: 165 };
 
@@ -45,25 +47,20 @@ function noise(x: number, y: number, k = 0) {
 
 type Tile = Uint8Array;
 let made: Tile | null = null;
-let making: Promise<Tile> | null = null;
+let making: Generator<void, Tile> | null = null;
 
-/// The tile if it is made already.
-export const iceTile = () => made;
-
-/// Makes the tile, once: some 400ms of drawing, in slices of a few so typing
-/// never waits on it.
-export function makeIce(): Promise<Tile> {
-  return (making ??= (async () => {
-    const job = drawTile();
-    for (;;) {
-      const until = performance.now() + 4;
-      do {
-        const part = job.next();
-        if (part.done) return (made = part.value);
-      } while (performance.now() < until);
-      await new Promise((go) => setTimeout(go, 12));
+/// Makes the tile, once: some 400ms of drawing, `ms` of it to a call so typing
+/// never waits on it. Answers the tile once it is whole.
+export function makeIce(ms: number): Tile | null {
+  const until = performance.now() + ms;
+  while (!made && performance.now() < until) {
+    const part = (making ??= drawTile()).next();
+    if (part.done) {
+      made = part.value;
+      making = null;
     }
-  })());
+  }
+  return made;
 }
 
 /// Laid down latest first, so what froze early lies on top of what froze late.
@@ -294,9 +291,12 @@ export class Rime {
     this.at = at;
     if (!at) this.was = null;
   }
-  /// Whether there is ice or light anywhere but the corner.
-  awake() {
-    return this.spot !== null || this.light.on > 0;
+  /// Whether it has more to draw: the cursor is at play or has just been, or the
+  /// corner is freezing over or thawing.
+  busy() {
+    const { at, was } = this;
+    const moving = at !== null && (this.still < IDLE || !was || at.x !== was.x || at.y !== was.y);
+    return moving || this.spot !== null || this.light.on > 0 || this.grown !== (this.thawing ? 0 : 1);
   }
   /// The ice runs back the way it came, or in again.
   thaw(going: boolean) {
@@ -330,7 +330,7 @@ export class Rime {
     const lit = this.light.on;
     this.still = this.at && this.was && this.at.x === this.was.x && this.at.y === this.was.y ? this.still + dt : 0;
     // Left where it is, it stops warming, and the glass goes quiet around it.
-    const warms = this.at !== null && this.still < 0.6;
+    const warms = this.at !== null && this.still < IDLE;
     this.light.on += ((warms ? 1 : 0) - lit) * Math.min(1, dt * 5);
     if (this.light.on < 0.002) this.light.on = 0;
     if (this.at && warms) {

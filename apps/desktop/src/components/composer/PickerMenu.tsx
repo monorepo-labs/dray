@@ -232,6 +232,7 @@ export default function PickerMenu<T>({
     // reads as the list having drifted away from the input — hence the pull
     // back, sized to leave the 6px the bordered state shows.
     <div
+      data-composer-list=""
       className={cn(
         "absolute left-0 z-50 w-full",
         below && (bare ? "top-full -mt-1.5" : "top-full mt-1.5"),

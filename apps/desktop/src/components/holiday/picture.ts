@@ -9,7 +9,6 @@ function flatten(canvas: HTMLCanvasElement, img: HTMLImageElement, w: number, sc
   const high = Math.round(HIGH * k * scale);
   canvas.width = Math.round(w * scale);
   canvas.height = high;
-  canvas.style.height = `${HIGH * k}px`;
   // Picture px to a canvas px.
   const per = img.naturalWidth / (WIDE * k * scale);
   const half = (c: HTMLCanvasElement, wide: number, right: boolean) => {
@@ -39,16 +38,15 @@ const SOFT = 30;
 /// it fades behind the words as the snow does.
 export class Picture {
   /// The whole of it, to fade afresh each time the words move.
-  private flat = document.createElement("canvas");
+  readonly flat = document.createElement("canvas");
   private drawn = "";
 
-  constructor(private canvas: HTMLCanvasElement) {}
+  readonly canvas = document.createElement("canvas");
 
   resize(img: HTMLImageElement, w: number, scale: number) {
     flatten(this.flat, img, w, scale);
     this.canvas.width = this.flat.width;
     this.canvas.height = this.flat.height;
-    this.canvas.style.height = this.flat.style.height;
     this.drawn = "";
   }
 
