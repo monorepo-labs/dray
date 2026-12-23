@@ -267,6 +267,15 @@ async fn a_draft_stays_on_disk_until_its_task_starts() {
     drafts::take("a").await.unwrap().unwrap();
     drafts::started("a").await.unwrap();
     assert!(!on_disk().contains("plan a") && on_disk().contains("plan b, edited"));
+
+    // `dray draft rm`: only hidden, it came back at the next start.
+    let draft = json!({ "id": "c", "prompt": "plan c", "projectPath": "/", "harness": "claude_code", "model": "haiku",
+        "effort": null, "permissionMode": "auto", "fast": false, "useWorktree": true, "created": "" });
+    assert!(drafts::save_draft(draft).await.is_ok());
+    let rm = dray_proto::Request::RemoveDraft(dray_proto::DraftId { id: "c".into() });
+    let answer = ade_lib::orchestration::answer_assistant(rm, &silent()).await;
+    assert!(matches!(answer, dray_proto::Response::Draft { .. }), "{answer:?}");
+    assert!(!on_disk().contains("plan c"), "a removed draft is still in the file");
 }
 
 /// A folder where the log goes stands in for the disk refusing the write.

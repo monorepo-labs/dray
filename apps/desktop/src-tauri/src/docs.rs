@@ -110,7 +110,12 @@ async fn replace_doc(path: &str, text: &str) -> std::io::Result<()> {
     }
     let tmp = real.with_file_name(format!(".dray-save-{}", uuid::Uuid::now_v7()));
     let written = async {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await?;
+        let mut open = fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        // Never wider than the file it replaces, even for a moment.
+        #[cfg(unix)]
+        open.mode(0o600);
+        let mut file = open.open(&tmp).await?;
         file.write_all(text.as_bytes()).await?;
         file.sync_all().await?;
         fs::set_permissions(&tmp, meta.permissions()).await?;

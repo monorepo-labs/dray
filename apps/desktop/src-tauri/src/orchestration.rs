@@ -3399,7 +3399,7 @@ async fn scope_of(list: &ListSessions) -> Result<Option<String>> {
 /// rather than deleted unseen.
 async fn remove_draft(id: &str, app: &Sink) -> Result<Response> {
     let draft = find_draft(id).await?;
-    drafts::take(id).await?.with_context(|| format!("no draft {id}"))?;
+    drafts::delete_draft(id.to_owned()).await.map_err(|e| e.0)?;
     app.emit(DRAFTS_CHANGED, ()).ok();
     Ok(Response::Draft { draft: summarize_draft(draft), warning: None })
 }

@@ -1710,11 +1710,11 @@ pub async fn worktree_disposition(worktree_path: &str, project_path: &str) -> Wo
         return WorktreeDisposition::default();
     }
 
-    let mut changed_files = dirty_count(worktree_path).await;
-    if changed_files == 0 {
-        // `status.showUntrackedFiles=no` hides new files the removal deletes.
-        changed_files = count_dirty(worktree_path, &["--untracked-files=normal"]).await;
-    }
+    // `status.showUntrackedFiles=no` hides new files the removal deletes, and
+    // `all` counts more than the default does.
+    let (shown, normal) =
+        tokio::join!(dirty_count(worktree_path), count_dirty(worktree_path, &["--untracked-files=normal"]));
+    let changed_files = shown.max(normal);
 
     // The removal deletes the tree's own branch, which a switch to another one
     // or a rebase stopped partway leaves behind with the commits still on it.
@@ -3436,6 +3436,10 @@ pub(crate) mod tests {
         fs::write(path.join("new.txt"), "x\n").await.unwrap();
 
         assert_eq!(worktree_disposition(path.to_str().unwrap(), at).await.changed_files, 1);
+
+        fs::write(path.join("edited.txt"), "x\n").await.unwrap();
+        run(path.to_str().unwrap(), &["add", "edited.txt"]).await.unwrap();
+        assert_eq!(worktree_disposition(path.to_str().unwrap(), at).await.changed_files, 2, "beside a change git shows");
 
         fs::remove_dir_all(&dir).await.ok();
     }
