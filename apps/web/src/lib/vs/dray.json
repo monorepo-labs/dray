@@ -25,6 +25,13 @@
       "source": "https://www.drayhq.com/docs/cli/orchestration",
       "note": null
     },
+    "mcp_server": {
+      "value": "yes",
+      "label": null,
+      "detail": "One address, https://mcp.drayhq.com/mcp, reaches every server you choose: start tasks, check on them, pass on answers.",
+      "source": "https://www.drayhq.com/docs/reference/assistants",
+      "note": null
+    },
     "parallel_worktrees": {
       "value": "yes",
       "label": null,
@@ -55,10 +62,10 @@
     },
     "sandbox": {
       "value": "yes",
-      "label": "Boat",
-      "detail": "Bring your own Boat: each task runs in its own Boat sandbox on your Boat account; the key stays on your device, never on Dray's site.",
-      "source": "https://github.com/monorepo-labs/dray/pull/1863",
-      "note": "Ships with PR #1863 (Settings › Sandboxes). No public docs page yet; internal doc apps/desktop/docs/byo-boat.md."
+      "label": "Boat, E2B, Instabox, Agent37, any other via plugin",
+      "detail": "Each task runs in its own sandbox on your own account. Boat, E2B, Instabox and Agent37 are built in; a plugin adds any other provider.",
+      "source": "https://www.drayhq.com/docs/plugins/sandboxes",
+      "note": null
     },
     "managed_cloud": {
       "value": "partial",
@@ -75,9 +82,9 @@
       "note": null
     },
     "issue_trackers": {
-      "value": "GitHub, Linear",
+      "value": "GitHub, GitLab, Linear, any other via plugin",
       "label": null,
-      "detail": "Browse issues, start a task or send one to a bot, change status and priority.",
+      "detail": "GitHub, GitLab and Linear are built in; a plugin adds any other, such as Jira or Trello. Browse issues, start a task or send one to a bot, change status and priority.",
       "source": "https://www.drayhq.com/docs/settings/issues",
       "note": null
     },
@@ -149,6 +156,8 @@
     "https://www.drayhq.com/docs/reference/remote-access",
     "https://www.drayhq.com/docs/cli/orchestration",
     "https://www.drayhq.com/docs/cli/browser",
-    "https://github.com/monorepo-labs/dray"
+    "https://github.com/monorepo-labs/dray",
+    "https://www.drayhq.com/docs/reference/assistants",
+    "https://www.drayhq.com/docs/plugins/sandboxes"
   ]
 }

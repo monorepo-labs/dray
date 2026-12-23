@@ -44,6 +44,13 @@
       "source": "https://github.com/herdrdev/herdr-core",
       "note": null
     },
+    "mcp_server": {
+      "value": null,
+      "label": null,
+      "detail": "Its docs describe control through the CLI and a socket API, and never mention MCP.",
+      "source": "https://herdr.dev/llms-full.txt",
+      "note": "Checked 2026-12-23."
+    },
     "parallel_worktrees": {
       "value": "yes",
       "label": null,
@@ -94,11 +101,11 @@
       "note": "Community plugins exist (listed in awesome-herdr) but aren't part of Herdr."
     },
     "issue_trackers": {
-      "value": "no",
+      "value": null,
       "label": null,
-      "detail": "None built in.",
+      "detail": "Its docs describe no issue tracker integration and rule none out.",
       "source": "https://herdr.dev/docs/integrations/",
-      "note": null
+      "note": "Checked 2026-12-23."
     },
     "agent_harnesses": {
       "value": "Any terminal agent",
@@ -166,6 +173,7 @@
     "https://github.com/herdrdev/herdr-app",
     "https://github.com/herdrdev/herdr-app/blob/main/CHANGELOG.md",
     "https://github.com/herdrdev/herdr-core",
-    "https://vercel.com/docs/sandbox/ecosystem/herdr"
+    "https://vercel.com/docs/sandbox/ecosystem/herdr",
+    "https://herdr.dev/llms-full.txt"
   ]
 }

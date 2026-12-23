@@ -7,7 +7,7 @@
 - Parallel sessions: run many agents at once, each optionally in its own git worktree.
 - Orchestration: agents start and message other sessions through the `dray` CLI, and can have a second model review their work.
 - Remote machines: run agents on a Linux server or another Mac, driven from the app. Sessions keep running after the app quits.
-- Pull requests and issues: checks, review comments and merge beside the chat. Start sessions from GitHub or Linear issues.
+- Pull requests and issues: checks, review comments and merge beside the chat. Start sessions from GitHub, GitLab or Linear issues, or from any other tracker, such as Jira or Trello, through a plugin.
 - Built-in browser: agents open, test and screenshot your dev server. `dray share` gives it a public link.
 - Notch: from any app on your Mac, dictate to a session, read and reply to it, answer its questions and approve tool calls.
 - Dictation: on-device speech to text, in the app or from the notch.

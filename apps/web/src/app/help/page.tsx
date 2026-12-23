@@ -17,7 +17,7 @@ const BUTTON =
   "inline-flex h-10 items-center rounded-[6px] border border-white/30 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10 light:border-black/15 light:text-[#0A0A0A] light:hover:bg-black/5";
 
 /// The App Store's Support URL: every way to get help, in one place. Sponsoring
-/// keeps /support, which the nav's Support cell has always meant.
+/// keeps /support, where the footer's Sponsor link goes.
 export default function HelpPage() {
   return (
     <div

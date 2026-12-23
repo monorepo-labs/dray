@@ -46,6 +46,13 @@
       "source": "https://www.conductor.build/docs/api",
       "note": "A planned Cloud shutdown was struck from the announcement (checked 2026-12-08)."
     },
+    "mcp_server": {
+      "value": "partial",
+      "label": "Cloud workspaces only",
+      "detail": "Hosted MCP server at https://api.conductor.build/mcp, in beta: ChatGPT, Claude, Codex and others create and manage cloud workspaces.",
+      "source": "https://www.conductor.build/docs/api/mcp",
+      "note": "Checked 2026-12-23."
+    },
     "parallel_worktrees": {
       "value": "yes",
       "label": null,
@@ -169,6 +176,7 @@
     "https://www.conductor.build/docs/cloud/faq",
     "https://www.conductor.build/docs/reference/remote-control",
     "https://www.conductor.build/docs/api",
-    "https://www.conductor.build/changelog"
+    "https://www.conductor.build/changelog",
+    "https://www.conductor.build/docs/api/mcp"
   ]
 }

@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   description: "Dray is free and open source. Support it once or monthly.",
 };
 
-/// Where the nav's and footer's Sponsor links go: the download page's ask,
+/// Where the footer's Sponsor link goes: the download page's ask,
 /// without the download.
 export default function SupportPage() {
   return (

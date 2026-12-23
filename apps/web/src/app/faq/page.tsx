@@ -113,6 +113,15 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
         link: { label: "Set up a server", href: "/docs/server" },
       },
       {
+        q: "Which sandboxes does Dray support?",
+        a: "Boat, E2B, Instabox and Agent37 are built in. You can install more from the plugin marketplace, or ask Dray to build a sandbox plugin for any other.",
+      },
+      {
+        q: "Does Dray have MCP?",
+        a: "Yes, Dray has an MCP server. Run Dray from inside ChatGPT, Claude, Grok Bot or any other agent: start tasks, check on them and answer their questions, all from that chat. Add https://mcp.drayhq.com/mcp to get started.",
+        link: { label: "Set up MCP", href: "/docs/reference/assistants" },
+      },
+      {
         q: "Why doesn't my phone show some of my bot's tasks?",
         a: "Your phone sees the servers it's connected to, plus one step beyond. Say your phone connects to your Mac, and your Mac connects to the server your bot runs on. You'll see the bot, but tasks it runs on other machines, like a Boat sandbox, are one step too far. To see them, connect your phone to the bot's server directly. On that server, run dray server tunnel on, then dray server pair, and scan the code from Add server in the Dray app.",
         link: { label: "Pair your phone", href: "/docs/reference/remote-access#pair-your-iphone" },
@@ -134,6 +143,11 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
       {
         q: "Is Dray free?",
         a: "Yes. Dray is free and open source under Apache 2.0.",
+      },
+      {
+        q: "Which issue trackers work with Dray?",
+        a: "GitHub, GitLab and Linear are built in. Jira and Trello install from the plugin marketplace. For any other tracker, ask Dray to build a plugin for it.",
+        link: { label: "Connect a tracker", href: "/docs/settings/issues#connect-a-tracker" },
       },
       {
         q: "What do I need to run it?",

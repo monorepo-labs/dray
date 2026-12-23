@@ -95,6 +95,7 @@ export const GROUPS: { title: string; rows: [key: string, label: string][] }[] =
     rows: [
       ["orchestrator", "Bot / orchestrator layer"],
       ["agent_control", "CLI or API for agents"],
+      ["mcp_server", "Run it from other agents over MCP"],
       ["parallel_worktrees", "Parallel tasks in git worktrees"],
       ["keeps_running", "Keeps working when you close the app"],
       ["built_in_browser", "Browser agents can use"],
