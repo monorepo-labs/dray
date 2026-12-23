@@ -114,7 +114,7 @@ suspend fun Store.learnedDiff(key: SessionKey, commit: String, path: String): Le
     decodeOrNull<LessonDiff>(call(key.server, "bot_learned_diff", jsonOf("sessionId" to key.id, "commit" to commit, "path" to path)))
         ?: throw com.yogesh.dray.wire.DrayError("The change couldn't be read.")
 
-/** Reverts one file of a lesson's commit; the server logs `learned_undone` and tells the bot. Throws why it could not. */
+/** Reverts one lesson of a commit; the server logs `learned_undone` and tells the bot. Throws why it could not. */
 suspend fun Store.undoLearned(key: SessionKey, commit: String, path: String) {
     call(key.server, "bot_undo_learned", jsonOf("sessionId" to key.id, "commit" to commit, "path" to path))
 }
