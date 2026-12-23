@@ -721,6 +721,11 @@ describe("a path that needs quoting", () => {
     expect(applyMention(text, mentionSpan(text, 6)!, "b.ts").text).toBe("@b.ts and more");
   });
 
+  it("is plain text until its quote closes", () => {
+    const text = 'see @"docs/my notes.txt';
+    expect(highlightSegments(text)).toEqual([{ kind: "text", text }]);
+  });
+
   it("leaves a quote that opens no mention alone", () => {
     expect(mentionSpan('me@"x y', 7)).toBeNull();
     expect(highlightSegments('say "@" twice').every((s) => s.kind === "text")).toBe(true);

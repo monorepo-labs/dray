@@ -628,6 +628,9 @@ export function highlightSegments(
 
     let end = i + 1;
     const quoted = opener === "@" ? quotedMentionAt(text, i) : null;
+    // Its close still to be typed, or just deleted: a chip for the first word
+    // alone would leave the rest of the name behind it as prose.
+    if (opener === "@" && text[i + 1] === '"' && !quoted) continue;
     if (quoted) end = i + quoted.length;
     else while (end < text.length && !SPACE.test(text[end])) end += 1;
 
