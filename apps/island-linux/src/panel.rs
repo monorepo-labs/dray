@@ -6,25 +6,26 @@ use crate::draft::{Field, Menu, Target};
 use crate::newtask::{self, STANCES};
 use crate::orb::Dictation;
 use crate::prefs::{self, Mode, Placement};
-use crate::{Island, Link};
+use crate::{Island, Link, Step};
 use crate::{ROOM, WIDTH};
 use crate::fluid;
+use crate::history::History;
 use crate::icons::{self, Icon};
 use gpui::AnimationExt;
 use gpui::{
     AnyElement, App, BoxShadow, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, PathBuilder, Pixels, Window, canvas, deferred, div, point, prelude::*, px, rgb,
+    MouseDownEvent, PathBuilder, Pixels, SharedString, Window, canvas, deferred, div, point, prelude::*, px, rgb,
 };
 
 /// A command's font: fontconfig resolves the generic name, DirectWrite wants a real one.
-const MONO: &str = if cfg!(windows) { "Consolas" } else { "monospace" };
+pub const MONO: &str = if cfg!(windows) { "Consolas" } else { "monospace" };
 
 const YELLOW: u32 = 0xffd23f;
 /// The Mac's waiting dot, `StatusDot.waiting`.
 const WAITING: u32 = 0xe5c057;
 /// The Mac's `StatusDot.unread`: a finished session not yet seen.
 const UNREAD: u32 = 0x09bb83;
-const RED: u32 = 0xff6b5e;
+pub const RED: u32 = 0xff6b5e;
 /// The card's fill on a denial's flash, as the Mac turns its card red.
 const DENIED: u32 = 0xc4392f;
 /// The most a card's question or the waiting list may take before it
@@ -32,24 +33,28 @@ const DENIED: u32 = 0xc4392f;
 const BODY_CAP: f32 = 420.;
 /// Room under (or over) the card for a dropdown, which hangs past it.
 const MENU_ROOM: f32 = 250.;
+/// What the right-click menu needs of the window, which a short draft is less than.
+const MENU_TALL: f32 = 200.;
 /// The model menu: wide enough for every agent's name on its track.
 const MODEL_MENU: f32 = 300.;
 /// The draft's rows: three tall at most, then they scroll.
 const ROWS_CAP: f32 = 3. * 32. + 2. * 10.;
 /// A file tile in a strip: a thumbnail up to twice 56pt wide, and its ✕.
 const TILE: f32 = 132.;
+/// What the card's border and padding leave of its width.
+pub const INNER: f32 = WIDTH - 2. - 24.;
 /// The type: 13pt body, 12 for asides, 11 for the smallest.
-const BODY: f32 = 13.;
-const ASIDE: f32 = 12.;
-const SMALL: f32 = 11.;
+pub const BODY: f32 = 13.;
+pub const ASIDE: f32 = 12.;
+pub const SMALL: f32 = 11.;
 
-fn white(alpha: f32) -> Hsla {
+pub fn white(alpha: f32) -> Hsla {
     gpui::hsla(0., 0., 1., alpha)
 }
 
 /// Runs `f` once the current update is over: closing or reopening a window
 /// from inside its own listener would pull it out from under GPUI.
-fn later(island: &Entity<Island>, cx: &mut App, f: impl FnOnce(&Entity<Island>, &mut App) + 'static) {
+pub fn later(island: &Entity<Island>, cx: &mut App, f: impl FnOnce(&Entity<Island>, &mut App) + 'static) {
     let island = island.clone();
     cx.defer(move |cx| f(&island, cx));
 }
@@ -60,11 +65,27 @@ pub struct Panel {
     /// What the panel drew last: a card, or the draft. The keyboard follows a
     /// change between them, as the Mac's focus does.
     showing_card: Option<bool>,
+    /// The picked session's last turns, as this visit has scrolled them.
+    pub history: History,
 }
 
 impl Panel {
     pub fn new(island: Entity<Island>, focus: FocusHandle) -> Self {
-        Self { island, focus, showing_card: None }
+        Self { island, focus, showing_card: None, history: History::default() }
+    }
+
+    /// Puts one of the transcript's pictures over the card, the keyboard with it.
+    pub fn view(&mut self, images: std::rc::Rc<[SharedString]>, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.view(images, index);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn stop_viewing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.stop_viewing();
+        let typing = self.island.read(cx).draft().typing.read(cx).focus().clone();
+        window.focus(&typing, cx);
+        cx.notify();
     }
 
     /// Whether the open question's text box holds the keyboard, when digits
@@ -75,6 +96,17 @@ impl Panel {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // No key reaches the draft under a picture, or ⏎ would send what the reader cannot see.
+        if self.history.viewing() {
+            match e.keystroke.key.as_str() {
+                "escape" => self.stop_viewing(window, cx),
+                "left" => self.history.step(-1),
+                "right" => self.history.step(1),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return cx.notify();
+        }
         let island = self.island.clone();
         let current = island.read(cx).card_up(cx);
         if current.is_none() {
@@ -115,7 +147,9 @@ impl Panel {
 
     /// The draft's keys: ⏎ sends, Ctrl+⏎ queues the box as a row, ↑/↓ walk
     /// the switcher while the box is empty or the switcher is open, Ctrl+N is
-    /// a new task, Ctrl+F the switcher's search, Esc steps back out.
+    /// a new task, Ctrl+F the switcher's search, Ctrl+S saves a Dray draft, Esc
+    /// steps back out. On a new task Shift+Tab and Ctrl+Shift+A, E, T and P step
+    /// the bar's picks.
     fn draft_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let island = self.island.clone();
         let m = &e.keystroke.modifiers;
@@ -124,6 +158,21 @@ impl Panel {
             (d.list_shown, d.menu.is_some(), d.typing.read(cx).text().is_empty())
         };
         let listening = island.read(cx).draft().listening();
+        if m.shift && !m.alt && !m.platform && island.read(cx).draft().target == Some(Target::New) {
+            let step = match (e.keystroke.key.as_str(), m.control) {
+                ("a", true) => Some(Step::Agent),
+                ("tab", false) => Some(Step::Model),
+                ("e", true) => Some(Step::Effort),
+                ("t", true) => Some(Step::Worktree),
+                ("p", true) => Some(Step::Project),
+                _ => None,
+            };
+            if let Some(step) = step {
+                // Or the box types the tab too.
+                cx.stop_propagation();
+                return later(&island, cx, move |i, cx| crate::step_pick(i, step, cx));
+            }
+        }
         match (e.keystroke.key.as_str(), m.control, m.shift || m.alt || m.platform) {
             ("escape", true, false) => later(&island, cx, |i, cx| crate::cancel_dictation(i, cx)),
             // Mid-sentence Esc does nothing, so a recording never ends by accident.
@@ -151,6 +200,7 @@ impl Panel {
                 let delta = if e.keystroke.key == "up" { -1 } else { 1 };
                 later(&island, cx, move |i, cx| crate::move_list(i, delta, cx));
             }
+            ("s", true, false) => later(&island, cx, crate::save_draft),
             ("n", true, false) => later(&island, cx, |i, cx| crate::pick_target(i, Target::New, cx)),
             ("f", true, false) => {
                 island.update(cx, |island, cx| {
@@ -193,6 +243,11 @@ impl Render for Panel {
             window.focus(&handle, cx);
             self.island.update(cx, |island, _| island.draft_mut().want_focus = None);
         }
+        let history = self.history.draw(&state, window, cx);
+        if self.island.read(cx).draft().listening() {
+            self.history.stop_viewing();
+        }
+        let viewer = self.history.viewer(window, cx);
         let island = self.island.read(cx);
         let draft_up = island.flash.is_none() && card_up.is_none();
         let content: AnyElement = if let Some(label) = island.flash {
@@ -200,9 +255,9 @@ impl Render for Panel {
         } else if let Some((key, _)) = &card_up {
             card(&state, island, key, &self.focus, cx).into_any_element()
         } else {
-            draft_view(&state, island, cx).into_any_element()
+            draft_view(&state, island, history, cx).into_any_element()
         };
-        let menu = island.menu.then(|| placement_menu(&state, island.placement, island.mode));
+        let menu = island.menu.then(|| placement_menu(&state, island));
         let glass = island.glass;
         let top = island.placement == Placement::Top;
         let fill = if island.flash == Some("Denied") { rgb(DENIED) } else { rgb(0x000000) };
@@ -233,7 +288,9 @@ impl Render for Panel {
                     })
                     .when(glass, |d| d.shadow(vec![shadow(gpui::hsla(0., 0., 0., 0.35), 5., 2.)]))
             })
-            .child(content);
+            .relative()
+            .child(content)
+            .children(viewer);
         // The switcher is a card of its own on the far side from the edge the
         // panel hangs from, as on the Mac.
         let frame = div()
@@ -245,6 +302,7 @@ impl Render for Panel {
             .items_center()
             .gap(px(8.))
             .when(glass, |d| d.px(px(ROOM)).pb(px(ROOM)).when(!top, |d| d.pt(px(ROOM))))
+            .when(island.menu, |d| d.min_h(px(MENU_TALL)).when(!top, |d| d.justify_end()))
             .map(|d| {
                 let card = div().w_full().flex().flex_col().items_center().child(body).children(peeks);
                 if top {
@@ -740,7 +798,8 @@ fn layout_item(state: &Entity<Island>, label: &'static str, pick: Mode, mode: Mo
         .on_click(move |_, _, cx| later(&state, cx, move |i, cx| crate::set_mode(i, pick, cx)))
 }
 
-fn placement_menu(state: &Entity<Island>, placement: Placement, mode: Mode) -> impl IntoElement {
+fn placement_menu(state: &Entity<Island>, island: &Island) -> impl IntoElement {
+    let (placement, mode, shown, messages) = (island.placement, island.mode, island.transcript, state.clone());
     let item = |label: &'static str, pick: Placement| {
         let state = state.clone();
         div()
@@ -779,11 +838,23 @@ fn placement_menu(state: &Entity<Island>, placement: Placement, mode: Mode) -> i
         .child(div().h(px(1.)).my(px(4.)).bg(white(0.12)))
         .child(layout_item(state, "Expanded", Mode::Expanded, mode))
         .child(layout_item(state, "Compact", Mode::Compact, mode))
+        .child(div().h(px(1.)).my(px(4.)).bg(white(0.12)))
+        .child(
+            div()
+                .id("messages")
+                .px(px(10.))
+                .py_1()
+                .rounded(px(6.))
+                .text_color(if shown { rgb(YELLOW).into() } else { white(0.85) })
+                .hover(|s| s.bg(white(0.1)))
+                .child("Show Messages")
+                .on_click(move |_, _, cx| later(&messages, cx, move |i, cx| crate::set_transcript(i, !shown, cx))),
+        )
 }
 
 /// The draft: who it goes to — the title, or a new task's bar — the rows
 /// typed so far, the box and Send.
-fn draft_view(state: &Entity<Island>, island: &Island, cx: &App) -> AnyElement {
+fn draft_view(state: &Entity<Island>, island: &Island, history: Option<AnyElement>, cx: &App) -> AnyElement {
     let d = island.draft();
     let top = island.placement == Placement::Top;
     let listening = d.listening() || island.avatar_only(cx);
@@ -824,8 +895,10 @@ fn draft_view(state: &Entity<Island>, island: &Island, cx: &App) -> AnyElement {
                     return file_rows(state, d, &ids).into_any_element();
                 }
                 let row = first;
-                let (state, id) = (state.clone(), row.id);
-                div()
+                let id = row.id;
+                let ghost = Ghost::Text { text: row.input.read(cx).text().to_string().into(), said: row.said };
+                let remove = state.clone();
+                reorderable(state, div().id(("row", id as usize)), id, ghost)
                     .flex_none()
                     .flex()
                     .items_start()
@@ -834,7 +907,9 @@ fn draft_view(state: &Entity<Island>, island: &Island, cx: &App) -> AnyElement {
                     .rounded(px(10.))
                     .bg(white(0.06))
                     .child(div().w(px(16.)).flex_none().text_color(white(0.4)).child(if row.said { "∿" } else { "›" }))
-                    .child(div().flex_1().min_w_0().child(row.input.clone()))
+                    // A drag on the words selects them, as a text field's does; the
+                    // rest of the row is its handle.
+                    .child(div().flex_1().min_w_0().child(row.input.clone()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                     .child(
                         div()
                             .id(("remove", id as usize))
@@ -842,7 +917,7 @@ fn draft_view(state: &Entity<Island>, island: &Island, cx: &App) -> AnyElement {
                             .text_color(white(0.4))
                             .hover(|s| s.text_color(white(0.9)))
                             .child("✕")
-                            .on_click(move |_, _, cx| later(&state, cx, move |i, cx| crate::remove_row(i, id, cx))),
+                            .on_click(move |_, _, cx| later(&remove, cx, move |i, cx| crate::remove_row(i, id, cx))),
                     )
                     .into_any_element()
             }));
@@ -898,9 +973,12 @@ fn draft_view(state: &Entity<Island>, island: &Island, cx: &App) -> AnyElement {
         div().flex().gap_2().text_size(px(ASIDE)).text_color(white(0.5)).child(n).children(retry)
     });
     shell()
+        // Or a press on a row or the messages takes the keyboard from the box.
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .gap(px(8.))
         .children(link_status(island).map(|l| gone(div().child(l))))
         .child(gone(div().child(head)))
+        .children(history.map(|h| gone(div().child(h))))
         .children(rows.map(|r| gone(div().child(r))))
         .when(expanded, |d| d.child(orb_slot(state, island, cx)))
         .child(gone(input))
@@ -1027,6 +1105,55 @@ fn row_groups(d: &crate::draft::Draft) -> Vec<Vec<u64>> {
     out
 }
 
+/// A row's file fitted inside `h` tall and twice that wide, as the Mac's is.
+fn thumb(path: &str, size: Option<(u32, u32)>, h: f32) -> AnyElement {
+    let Some((w, ih)) = size else {
+        return div().w(px(16.)).text_color(white(0.4)).child("▤").into_any_element();
+    };
+    let k = (h / ih.max(1) as f32).min(2. * h / w.max(1) as f32);
+    gpui::img(std::path::PathBuf::from(path)).w(px(w as f32 * k)).h(px(ih as f32 * k)).rounded(px(6.)).into_any_element()
+}
+
+/// The draft row under a drag, by id.
+struct RowDrag(u64);
+
+/// A row dragged by its id onto another to take its place.
+fn reorderable(state: &Entity<Island>, row: gpui::Stateful<gpui::Div>, id: u64, ghost: Ghost) -> gpui::Stateful<gpui::Div> {
+    let state = state.clone();
+    row.on_drag(RowDrag(id), move |_, _, _, cx| cx.new(|_| ghost.clone())).on_drop(move |drag: &RowDrag, _, cx| {
+        let from = drag.0;
+        later(&state, cx, move |i, cx| crate::move_row(i, from, id, cx));
+    })
+}
+
+/// What follows the pointer while a row is dragged: the row itself.
+#[derive(Clone)]
+enum Ghost {
+    Text { text: SharedString, said: bool },
+    File { path: SharedString, size: Option<(u32, u32)>, label: SharedString, tile: bool },
+}
+
+impl Render for Ghost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let card = div().rounded(px(10.)).bg(gpui::hsla(0., 0., 0.1, 0.9)).p(px(8.)).flex().gap_2().text_size(px(BODY)).text_color(white(0.92));
+        match self {
+            Ghost::Text { text, said } => card
+                .w(px(INNER))
+                .items_start()
+                .child(div().w(px(16.)).flex_none().text_color(white(0.4)).child(if *said { "∿" } else { "›" }))
+                .child(div().flex_1().min_w_0().line_clamp(4).child(text.clone())),
+            Ghost::File { path, size, label, tile: false } => {
+                card.w(px(INNER)).items_center().child(thumb(path, *size, 72.)).child(div().flex_1().min_w_0().truncate().child(label.clone()))
+            }
+            Ghost::File { path, size, label, tile: true } => card
+                .flex_col()
+                .items_center()
+                .child(thumb(path, *size, 56.))
+                .child(div().max_w(px(TILE)).truncate().text_size(px(SMALL)).text_color(white(0.6)).child(label.clone())),
+        }
+    }
+}
+
 /// A file alone between text rows: its thumbnail and label; several
 /// together: tiles in one strip.
 fn file_rows(state: &Entity<Island>, d: &crate::draft::Draft, ids: &[u64]) -> impl IntoElement {
@@ -1040,23 +1167,15 @@ fn file_rows(state: &Entity<Island>, d: &crate::draft::Draft, ids: &[u64]) -> im
             .child("✕")
             .on_click(move |_, _, cx| later(&state, cx, move |i, cx| crate::remove_row(i, id, cx)))
     };
-    let thumb = |row: &crate::draft::Row, h: f32| -> gpui::AnyElement {
-        let path = row.file.clone().unwrap_or_default();
-        if let Some((w, ih)) = row.size {
-            // Fitted inside h tall and twice that wide, as the Mac's is.
-            let k = (h / ih.max(1) as f32).min(2. * h / w.max(1) as f32);
-            gpui::img(std::path::PathBuf::from(path))
-                .w(px(w as f32 * k))
-                .h(px(ih as f32 * k))
-                .rounded(px(6.))
-                .into_any_element()
-        } else {
-            div().w(px(16.)).text_color(white(0.4)).child("▤").into_any_element()
-        }
-    };
     let row = |id: &u64| d.rows.iter().find(|r| r.id == *id).expect("a row in its group");
+    let ghost = |id: u64, tile: bool| Ghost::File {
+        path: row(&id).file.clone().unwrap_or_default().into(),
+        size: row(&id).size,
+        label: d.label(id).into(),
+        tile,
+    };
     if let [id] = ids {
-        return div()
+        return reorderable(state, div().id(("row", *id as usize)), *id, ghost(*id, false))
             .flex_none()
             .flex()
             .items_center()
@@ -1064,7 +1183,7 @@ fn file_rows(state: &Entity<Island>, d: &crate::draft::Draft, ids: &[u64]) -> im
             .p(px(8.))
             .rounded(px(10.))
             .bg(white(0.06))
-            .child(thumb(row(id), 72.))
+            .child(thumb(row(id).file.as_deref().unwrap_or_default(), row(id).size, 72.))
             .child(div().flex_1().min_w_0().truncate().child(d.label(*id)))
             .child(remove(*id))
             .into_any_element();
@@ -1080,13 +1199,13 @@ fn file_rows(state: &Entity<Island>, d: &crate::draft::Draft, ids: &[u64]) -> im
         .rounded(px(10.))
         .bg(white(0.06))
         .children(ids.iter().map(|id| {
-            div()
+            reorderable(state, div().id(("row", *id as usize)), *id, ghost(*id, true))
                 .max_w(px(TILE))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(4.))
-                .child(div().flex().gap(px(4.)).child(thumb(row(id), 56.)).child(remove(*id)))
+                .child(div().flex().gap(px(4.)).child(thumb(row(id).file.as_deref().unwrap_or_default(), row(id).size, 56.)).child(remove(*id)))
                 .child(div().max_w(px(TILE)).truncate().text_size(px(SMALL)).text_color(white(0.6)).child(d.label(*id)))
         }))
         .into_any_element()

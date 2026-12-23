@@ -5,15 +5,16 @@
 
 use crate::asks::Ask;
 use crate::bots::Bot;
+use crate::transcript::{self, Queued};
 use futures::channel::oneshot;
 use polling::{Event, Events, Poller};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use tungstenite::{Message, WebSocket};
@@ -44,6 +45,9 @@ pub struct Session {
     pub cwd: String,
     /// A bot task's one line to the reader, written by its bot.
     pub need: Option<Need>,
+    /// Its worktree, or that it had one: a draft saved from it asks for one too.
+    pub worktree_name: Option<String>,
+    pub worktree_removed: Option<bool>,
     /// Who a task reports to: its parent session, a bot that adopted it, or
     /// the routine that ran it. Any of them means its words are not the reader's.
     pub parent_session_id: Option<String>,
@@ -85,9 +89,9 @@ pub enum Update {
     Session(Session),
     Status { session_id: String, status: String, modified: Option<String> },
     Title { session_id: String, title: String },
-    /// The cards waiting and background tasks running, as the server holds
+    /// The cards waiting, background tasks running and prompts held, as the server holds
     /// them on every connect.
-    Live { asks: Vec<Ask>, tasks: HashMap<String, usize> },
+    Live { asks: Vec<Ask>, tasks: HashMap<String, usize>, queued: Vec<(String, Vec<Queued>)> },
     Asked(Ask),
     Decided { session_id: String, request_id: String },
     Tasks { session_id: String, count: usize },
@@ -97,6 +101,10 @@ pub enum Update {
     BotsChanged,
     /// A main-thread turn's milestone, which voice and bubbles follow.
     Turn { session_id: String, turn: Turn },
+    /// One event of a session whose transcript is held.
+    Logged { session_id: String, event: transcript::Event },
+    /// The prompts a session holds until its turn reaches a boundary.
+    Queue(String, Vec<Queued>),
 }
 
 /// What a reply's bubble and voice are made from: the prompt that opened a
@@ -142,9 +150,23 @@ pub struct Server {
     asks: Sender<Outbound>,
     /// Wakes the thread off the socket it waits on, so a call goes out at once.
     bell: Arc<Poller>,
+    followed: Followed,
 }
 
+/// Sessions whose transcript is held, the only ones whose every event crosses to the panel.
+type Followed = Arc<Mutex<HashSet<String>>>;
+
 impl Server {
+    /// Hands over each event a session logs from here on.
+    pub fn follow(&self, session_id: &str) {
+        self.followed.lock().expect("never poisoned").insert(session_id.into());
+    }
+
+    /// Stops, for every session but the ones still held.
+    pub fn unfollow(&self, held: impl Fn(&str) -> bool) {
+        self.followed.lock().expect("never poisoned").retain(|id| held(id));
+    }
+
     fn ask(&self, ask: Outbound) {
         let _ = self.asks.send(ask);
         // After the send. Rung before the thread waits, it still ends that wait.
@@ -177,6 +199,8 @@ pub fn run(on_update: impl Fn(Update) + Send + 'static) -> Server {
     let (sender, asks) = std::sync::mpsc::channel();
     let bell = Arc::new(Poller::new().expect("a poller"));
     let waiter = bell.clone();
+    let followed = Followed::default();
+    let follows = followed.clone();
     std::thread::Builder::new()
         .name("island-server".into())
         .spawn(move || {
@@ -188,7 +212,7 @@ pub fn run(on_update: impl Fn(Update) + Send + 'static) -> Server {
                         let _ = reply.send(Err("Dray's server isn't reachable.".into()));
                     }
                 }
-                let wait = match connect(&on_update, &asks, &waiter) {
+                let wait = match connect(&on_update, &asks, &waiter, &follows) {
                     Ok(()) => Duration::from_secs(1),
                     Err(Gone::Refused(why)) => {
                         on_update(Update::Refused(why));
@@ -205,7 +229,7 @@ pub fn run(on_update: impl Fn(Update) + Send + 'static) -> Server {
             }
         })
         .expect("server thread");
-    Server { asks: sender, bell }
+    Server { asks: sender, bell, followed }
 }
 
 enum Gone {
@@ -214,7 +238,7 @@ enum Gone {
 }
 
 /// One connection, from hello to the socket dropping.
-fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller) -> Result<(), Gone> {
+fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller, followed: &Followed) -> Result<(), Gone> {
     let (url, token) = address().ok_or(Gone::Unreachable)?;
     let stream = TcpStream::connect(url.trim_start_matches("ws://")).map_err(|_| Gone::Unreachable)?;
     let (mut socket, _) = tungstenite::client(url.as_str(), stream).map_err(|_| Gone::Unreachable)?;
@@ -230,13 +254,13 @@ fn connect(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller
     socket.get_ref().set_nonblocking(true).map_err(|_| Gone::Unreachable)?;
     // SAFETY: deleted below, before the socket goes.
     unsafe { bell.add(socket.get_ref(), Event::none(0)) }.map_err(|_| Gone::Unreachable)?;
-    talk(on_update, asks, bell, &mut socket);
+    talk(on_update, asks, bell, followed, &mut socket);
     let _ = bell.delete(socket.get_ref());
     Ok(())
 }
 
 /// Answers and asks over one connection, until its socket drops.
-fn talk(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller, socket: &mut WebSocket<TcpStream>) {
+fn talk(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller, followed: &Followed, socket: &mut WebSocket<TcpStream>) {
     let mut events = Events::new();
     let mut calls = Calls::default();
     if !calls.send(socket, Outbound::List) || !calls.send(socket, Outbound::Bots) {
@@ -257,8 +281,13 @@ fn talk(on_update: &impl Fn(Update), asks: &Receiver<Outbound>, bell: &Poller, s
                     if let Some(update) = calls.answer(id, frame) {
                         on_update(update);
                     }
-                } else if let Some(update) = read(frame) {
-                    on_update(update);
+                } else {
+                    if let Some(update) = logged(&frame, followed) {
+                        on_update(update);
+                    }
+                    if let Some(update) = read(frame) {
+                        on_update(update);
+                    }
                 }
             }
             Ok(Message::Close(_)) => break,
@@ -373,6 +402,16 @@ fn next_json(socket: &mut WebSocket<TcpStream>) -> Option<Value> {
     }
 }
 
+/// An event of a session whose transcript is held, cut down to what a turn draws.
+fn logged(frame: &Value, followed: &Followed) -> Option<Update> {
+    let payload = frame.get("payload").filter(|_| frame["event"] == "agent_event")?;
+    let session_id = payload.get("sessionId")?.as_str()?;
+    if !followed.lock().expect("never poisoned").contains(session_id) {
+        return None;
+    }
+    Some(Update::Logged { session_id: session_id.into(), event: transcript::event(payload)? })
+}
+
 /// What one event means to the island; most mean nothing yet.
 fn read(mut frame: Value) -> Option<Update> {
     let name = frame.get("event")?.as_str()?.to_string();
@@ -388,6 +427,7 @@ fn read(mut frame: Value) -> Option<Update> {
         "session_title" => Some(Update::Title { session_id: text("sessionId")?, title: text("title")? }),
         "agent_event" => agent_event(&payload),
         "bots_changed" => Some(Update::BotsChanged),
+        "queue_changed" => transcript::queued(&payload).map(|(id, held)| Update::Queue(id, held)),
         "live_state" => {
             let list = |key: &str| payload.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
             let asks = list("asks").iter().filter_map(Ask::from_event).collect();
@@ -398,7 +438,8 @@ fn read(mut frame: Value) -> Option<Update> {
                     _ => None,
                 })
                 .collect();
-            Some(Update::Live { asks, tasks })
+            let queued = list("queued").iter().filter_map(transcript::queued).collect();
+            Some(Update::Live { asks, tasks, queued })
         }
         _ => None,
     }
@@ -463,13 +504,13 @@ mod tests {
         });
         let (asks, waiting) = std::sync::mpsc::channel();
         let bell = Arc::new(Poller::new().unwrap());
-        let server = Server { asks, bell: bell.clone() };
+        let server = Server { asks, bell: bell.clone(), followed: Followed::default() };
         std::thread::spawn(move || {
             let (mut socket, _) = tungstenite::client(format!("ws://{address}"), TcpStream::connect(address).unwrap()).unwrap();
             socket.get_ref().set_nonblocking(true).unwrap();
             // SAFETY: deleted below, before the socket goes.
             unsafe { bell.add(socket.get_ref(), Event::none(0)) }.unwrap();
-            talk(&|_| {}, &waiting, &bell, &mut socket);
+            talk(&|_| {}, &waiting, &bell, &Followed::default(), &mut socket);
             let _ = bell.delete(socket.get_ref());
         });
         let took = (0..5).map(|_| {
