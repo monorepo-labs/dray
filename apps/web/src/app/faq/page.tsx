@@ -113,6 +113,10 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
         link: { label: "Set up a server", href: "/docs/server" },
       },
       {
+        q: "Which sandboxes does Dray support?",
+        a: "Boat, E2B, Instabox and Agent37 are built in. You can install more from the plugin marketplace, or ask Dray to build a sandbox plugin for any other.",
+      },
+      {
         q: "Does Dray have MCP?",
         a: "Yes, Dray has an MCP server. Run Dray from inside ChatGPT, Claude, Grok Bot or any other agent: start tasks, check on them and answer their questions, all from that chat. Add https://mcp.drayhq.com/mcp to get started.",
         link: { label: "Set up MCP", href: "/docs/reference/assistants" },
@@ -142,7 +146,7 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
       },
       {
         q: "Which issue trackers work with Dray?",
-        a: "GitHub, GitLab and Linear are built in. Jira and Trello are plugins, and you can build a plugin for any other tracker.",
+        a: "GitHub, GitLab and Linear are built in. Jira and Trello install from the plugin marketplace. For any other tracker, ask Dray to build a plugin for it.",
         link: { label: "Connect a tracker", href: "/docs/settings/issues#connect-a-tracker" },
       },
       {
