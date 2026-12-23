@@ -103,7 +103,7 @@ async fn main() {
         Issuer::Dev(issuer::Dev::open(dir.into(), days).unwrap_or_else(|e| fail(&e)))
     } else {
         let cas = dray_certs::cas(env("RELAY_NO_LETSENCRYPT").as_deref() != Some("1"));
-        Issuer::Acme(Acme::new(cas, &state, env("ACME_EMAIL"), challenges.clone()))
+        Issuer::Acme(Acme::open(cas, &state, env("ACME_EMAIL"), challenges.clone()).await)
     };
 
     let relay = Arc::new(Relay {

@@ -3,18 +3,16 @@
 //! `http://<name>/.well-known/acme-challenge/<token>` for whatever name it is
 //! validating.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
 
 use crate::{log, Challenges};
 
 const PREFIX: &str = "GET /.well-known/acme-challenge/";
+/// The most a request's head may hold.
 const HEAD_LIMIT: usize = 16 * 1024;
-const AT_ONCE: usize = 1024;
 
 /// Port 80 for the life of the process: HTTP-01 answers, the health check,
 /// redirects. `host` picks where a redirect goes, given the `Host` asked for.
@@ -22,18 +20,11 @@ pub async fn listen<H>(listener: TcpListener, challenges: Challenges, host: H)
 where
     H: Fn(Option<&str>) -> String + Clone + Send + Sync + 'static,
 {
-    let room = Arc::new(Semaphore::new(AT_ONCE));
     loop {
-        let Ok((stream, peer)) = listener.accept().await else {
-            // Out of file handles, say: the next try is no better at once.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            continue;
-        };
-        let Ok(turn) = room.clone().try_acquire_owned() else { continue };
+        let Ok((stream, peer)) = listener.accept().await else { continue };
         let (challenges, host) = (challenges.clone(), host.clone());
         tokio::spawn(async move {
             let _ = tokio::time::timeout(Duration::from_secs(10), answer(stream, &challenges, &host, &peer.to_string())).await;
-            drop(turn);
         });
     }
 }
@@ -72,13 +63,21 @@ async fn answer(mut stream: TcpStream, challenges: &Challenges, host: &impl Fn(O
     Some(())
 }
 
-/// A request's head, or `None` past [`HEAD_LIMIT`] or a close.
-async fn read_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
+/// An HTTP request head, through its blank line, or `None` past
+/// 16 KiB or a close. Read whole so the path can be routed on, then replayed to
+/// whatever comes after.
+pub async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> Option<Vec<u8>> {
     let mut head = Vec::with_capacity(1024);
+    let mut buf = [0u8; 1024];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        if head.len() > HEAD_LIMIT || stream.read_buf(&mut head).await.ok()? == 0 {
+        if head.len() > HEAD_LIMIT {
             return None;
         }
+        let n = stream.read(&mut buf).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        head.extend_from_slice(&buf[..n]);
     }
     Some(head)
 }

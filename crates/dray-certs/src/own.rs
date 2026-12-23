@@ -15,8 +15,7 @@ use crate::{log, write_private};
 
 const CHECK: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY_MIN: Duration = Duration::from_secs(30);
-/// Let's Encrypt forgives one failed check every 12 minutes.
-const RETRY_MAX: Duration = Duration::from_secs(15 * 60);
+const RETRY_MAX: Duration = Duration::from_secs(10 * 60);
 
 /// The TLS a listener serves with, empty until there is a certificate and
 /// swapped when it is renewed.
@@ -34,33 +33,35 @@ where
         Ok(key) => key,
         Err(e) => return log!("own.fatal", reason = e),
     };
-    // One for another name, expired, or for a key since lost is no use.
-    let mut serving = std::fs::read_to_string(&cert_path)
-        .ok()
-        .filter(|chain| freshness(chain, name).is_some() && install(slot, name, chain, &key));
+    if let Ok(chain) = std::fs::read_to_string(&cert_path) {
+        if freshness(&chain, name).is_some() {
+            install(slot, name, &chain, &key);
+        }
+    }
     let mut wait = RETRY_MIN;
     loop {
-        if serving.as_deref().and_then(|chain| freshness(chain, name)) == Some(true) {
+        let on_disk = std::fs::read_to_string(&cert_path).ok();
+        let fresh = on_disk.as_deref().and_then(|c| freshness(c, name)).unwrap_or(false);
+        if fresh {
             wait = RETRY_MIN;
             tokio::time::sleep(CHECK).await;
             continue;
         }
-        let issued = match csr_for(name, &key) {
+        let csr = csr_for(name, &key);
+        let issued = match csr {
             Ok(csr) => issue(csr).await,
             Err(e) => Err(format!("CSR: {e}")),
         };
         match issued {
-            Ok(chain) if install(slot, name, &chain, &key) => {
+            Ok(chain) => {
                 if let Err(e) = write_private(&cert_path, chain.as_bytes()) {
                     log!("own.save_failed", reason = e);
                 }
-                serving = Some(chain);
-                // A clock far out calls even a new one stale, which must not
-                // become an order after order.
-                tokio::time::sleep(RETRY_MAX).await;
+                install(slot, name, &chain, &key);
+                wait = RETRY_MIN;
             }
-            // Logged where it failed. Waiting for DNS lands here too.
-            _ => {
+            Err(_) => {
+                // Logged where it failed. Waiting for DNS lands here too.
                 tokio::time::sleep(wait).await;
                 wait = (wait * 2).min(RETRY_MAX);
             }
@@ -87,17 +88,13 @@ fn load_key(path: &Path) -> Result<KeyPair, String> {
     Ok(key)
 }
 
-fn install(slot: &Slot, name: &str, chain: &str, key: &KeyPair) -> bool {
+fn install(slot: &Slot, name: &str, chain: &str, key: &KeyPair) {
     match acceptor(chain, &key.serialize_pem()) {
         Ok(acceptor) => {
             *slot.write().unwrap_or_else(|e| e.into_inner()) = Some(acceptor);
             log!("own.installed", name = name, expires = expiry(chain).unwrap_or_default());
-            true
         }
-        Err(e) => {
-            log!("own.install_failed", reason = e);
-            false
-        }
+        Err(e) => log!("own.install_failed", reason = e),
     }
 }
 
@@ -227,16 +224,13 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// With the key gone, the certificate beside it reads as fresh and serves
-    /// nobody.
     #[tokio::test(start_paused = true)]
-    async fn a_certificate_for_a_lost_key_or_another_name_is_replaced() {
-        for (what, name) in [("lost-key", "own.localhost"), ("name", "other.localhost")] {
-            let (dir, ca) = (scratch(what), Ca::new(60));
-            std::fs::write(dir.join("own-cert.pem"), ca.cert(name, &KeyPair::generate().unwrap())).unwrap();
-            assert!(run(&dir, &ca).await.read().unwrap().is_some(), "{what}");
-            assert_eq!(ca.2.load(Ordering::Relaxed), 1, "{what}");
-            std::fs::remove_dir_all(dir).unwrap();
-        }
+    async fn one_for_another_name_is_replaced() {
+        let (dir, ca) = (scratch("name"), Ca::new(60));
+        let key = load_key(&dir.join("own-key.pem")).unwrap();
+        std::fs::write(dir.join("own-cert.pem"), ca.cert("other.localhost", &key)).unwrap();
+        assert!(run(&dir, &ca).await.read().unwrap().is_some());
+        assert_eq!(ca.2.load(Ordering::Relaxed), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

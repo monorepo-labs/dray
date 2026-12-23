@@ -10,5 +10,5 @@ mod plain;
 
 pub use acme::{cas, write_private, Acme, CaSettings, Challenges};
 pub use own::{keep, Slot};
-pub use plain::listen;
+pub use plain::{listen, read_head};
 pub use rcgen::CertificateSigningRequest;

@@ -1,11 +1,9 @@
 //! Certificates from public CAs over ACME, in the order given.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-use tokio::sync::OnceCell;
 
 use crate::log;
 
@@ -68,57 +66,48 @@ pub fn cas(letsencrypt: bool) -> Vec<CaSettings> {
 }
 
 struct Ca {
-    settings: CaSettings,
-    account: OnceCell<instant_acme::Account>,
+    name: String,
+    account: instant_acme::Account,
 }
 
 pub struct Acme {
     cas: Vec<Ca>,
-    state: PathBuf,
-    email: Option<String>,
     challenges: Challenges,
 }
 
 impl Acme {
-    /// Asks nothing yet. Each CA's account is opened on its first order and
-    /// kept in `state` as `acme-<name>.json` (owner only), so a CA that is
-    /// down when the service starts is only down for that order.
-    pub fn new(cas: Vec<CaSettings>, state: &Path, email: Option<String>, challenges: Challenges) -> Self {
-        let cas = cas.into_iter().map(|settings| Ca { settings, account: OnceCell::new() }).collect();
-        Self { cas, state: state.into(), email, challenges }
+    /// Opens an account at each CA, kept in `state` as `acme-<name>.json`
+    /// (owner only) so a restart reuses it. A CA that cannot be reached is
+    /// skipped with a log line; with none at all, nothing is issued.
+    pub async fn open(cas: Vec<CaSettings>, state: &Path, email: Option<String>, challenges: Challenges) -> Self {
+        let mut opened = Vec::new();
+        for ca in cas {
+            match open_account(&ca, state, email.as_deref()).await {
+                Ok(account) => {
+                    log!("issuer.acme", ca = ca.name, account = account.id());
+                    opened.push(Ca { name: ca.name, account });
+                }
+                Err(e) => log!("issuer.acme_unavailable", ca = ca.name, reason = e),
+            }
+        }
+        Self { cas: opened, challenges }
     }
 
     /// Has `csr_der` signed for `name`, by the first CA that will.
     pub async fn issue(&self, name: &str, csr_der: &[u8]) -> Result<String, String> {
-        let mut last = "no ACME CA to ask".to_string();
+        let mut last = "no ACME CA could be opened".to_string();
         for ca in &self.cas {
-            let by = &ca.settings.name;
-            let order = async {
-                let account = ca.account(&self.state, self.email.as_deref()).await?;
-                issue(account, name, csr_der, &self.challenges).await
-            };
-            match tokio::time::timeout(ORDER_TIMEOUT, order).await {
+            match tokio::time::timeout(ORDER_TIMEOUT, ca.issue(name, csr_der, &self.challenges)).await {
                 Ok(Ok(chain)) => {
-                    log!("acme.issued", ca = by, name = name);
+                    log!("acme.issued", ca = ca.name, name = name);
                     return Ok(chain);
                 }
-                Ok(Err(e)) => last = format!("{by}: {e}"),
-                Err(_) => last = format!("{by}: no certificate in {}s", ORDER_TIMEOUT.as_secs()),
+                Ok(Err(e)) => last = format!("{}: {e}", ca.name),
+                Err(_) => last = format!("{}: no certificate in {}s", ca.name, ORDER_TIMEOUT.as_secs()),
             }
-            log!("acme.failed", ca = by, name = name, reason = last);
+            log!("acme.failed", ca = ca.name, name = name, reason = last);
         }
         Err(last)
-    }
-}
-
-impl Ca {
-    async fn account(&self, state: &Path, email: Option<&str>) -> Result<&instant_acme::Account, String> {
-        let open = || async {
-            let account = open_account(&self.settings, state, email).await.map_err(|e| format!("account: {e}"))?;
-            log!("issuer.acme", ca = self.settings.name, account = account.id());
-            Ok(account)
-        };
-        self.account.get_or_try_init(open).await
     }
 }
 
@@ -151,49 +140,51 @@ async fn open_account(ca: &CaSettings, state: &Path, email: Option<&str>) -> Res
     Ok(account)
 }
 
-async fn issue(account: &instant_acme::Account, name: &str, csr_der: &[u8], challenges: &Challenges) -> Result<String, String> {
-    use instant_acme::{AuthorizationStatus, ChallengeType, Identifier, NewOrder, OrderStatus, RetryPolicy};
-    let ids = [Identifier::Dns(name.to_string())];
-    let mut order = account.new_order(&NewOrder::new(&ids)).await.map_err(|e| format!("order: {e}"))?;
-    let mut tokens = Vec::new();
-    let result = async {
-        let mut authzs = order.authorizations();
-        while let Some(authz) = authzs.next().await {
-            let mut authz = authz.map_err(|e| format!("authorization: {e}"))?;
-            match authz.status {
-                AuthorizationStatus::Valid => continue,
-                AuthorizationStatus::Pending => {}
-                other => return Err(format!("authorization {other:?}")),
+impl Ca {
+    async fn issue(&self, name: &str, csr_der: &[u8], challenges: &Challenges) -> Result<String, String> {
+        use instant_acme::{AuthorizationStatus, ChallengeType, Identifier, NewOrder, OrderStatus, RetryPolicy};
+        let ids = [Identifier::Dns(name.to_string())];
+        let mut order = self.account.new_order(&NewOrder::new(&ids)).await.map_err(|e| format!("order: {e}"))?;
+        let mut tokens = Vec::new();
+        let result = async {
+            let mut authzs = order.authorizations();
+            while let Some(authz) = authzs.next().await {
+                let mut authz = authz.map_err(|e| format!("authorization: {e}"))?;
+                match authz.status {
+                    AuthorizationStatus::Valid => continue,
+                    AuthorizationStatus::Pending => {}
+                    other => return Err(format!("authorization {other:?}")),
+                }
+                let mut challenge = authz.challenge(ChallengeType::Http01).ok_or("no http-01 challenge offered")?;
+                let answer = challenge.key_authorization().as_str().to_string();
+                challenges.map().insert(challenge.token.clone(), answer);
+                tokens.push(challenge.token.clone());
+                challenge.set_ready().await.map_err(|e| format!("challenge: {e}"))?;
             }
-            let mut challenge = authz.challenge(ChallengeType::Http01).ok_or("no http-01 challenge offered")?;
-            let answer = challenge.key_authorization().as_str().to_string();
-            challenges.map().insert(challenge.token.clone(), answer);
-            tokens.push(challenge.token.clone());
-            challenge.set_ready().await.map_err(|e| format!("challenge: {e}"))?;
+            let retry = RetryPolicy::new().timeout(Duration::from_secs(120));
+            match order.poll_ready(&retry).await.map_err(|e| format!("order: {e}"))? {
+                OrderStatus::Ready => {}
+                status => return Err(format!("order ended {status:?}")),
+            }
+            order.finalize_csr(csr_der).await.map_err(|e| format!("finalize: {e}"))?;
+            order.poll_certificate(&retry).await.map_err(|e| format!("certificate: {e}"))
         }
-        let retry = RetryPolicy::new().timeout(Duration::from_secs(120));
-        match order.poll_ready(&retry).await.map_err(|e| format!("order: {e}"))? {
-            OrderStatus::Ready => {}
-            status => return Err(format!("order ended {status:?}")),
+        .await;
+        for token in &tokens {
+            challenges.map().remove(token);
         }
-        order.finalize_csr(csr_der).await.map_err(|e| format!("finalize: {e}"))?;
-        order.poll_certificate(&retry).await.map_err(|e| format!("certificate: {e}"))
-    }
-    .await;
-    for token in &tokens {
-        challenges.map().remove(token);
-    }
-    if result.is_err() {
-        // A pending authorization comes back to the next order for the
-        // name, stuck as it was; dropping it gives that order a fresh one.
-        let mut authzs = order.authorizations();
-        while let Some(Ok(mut authz)) = authzs.next().await {
-            if authz.status == AuthorizationStatus::Pending {
-                let _ = authz.deactivate().await;
+        if result.is_err() {
+            // A pending authorization comes back to the next order for the
+            // name, stuck as it was; dropping it gives that order a fresh one.
+            let mut authzs = order.authorizations();
+            while let Some(Ok(mut authz)) = authzs.next().await {
+                if authz.status == AuthorizationStatus::Pending {
+                    let _ = authz.deactivate().await;
+                }
             }
         }
+        result
     }
-    result
 }
 
 /// Writes `bytes` to `path` readable by this user alone.

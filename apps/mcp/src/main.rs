@@ -64,11 +64,15 @@ async fn public(name: String, service: Arc<http::Service>) {
         let name = name.clone();
         move |_: Option<&str>| name.clone()
     }));
-    let acme = dray_certs::Acme::new(dray_certs::cas(true), &state, setting("ACME_EMAIL"), challenges);
     tokio::spawn(async move {
+        // The account, kept on disk, is opened for each order: one opened at
+        // start is never tried again where the CA was down just then.
         let issue = |csr: dray_certs::CertificateSigningRequest| {
-            let (acme, name) = (&acme, &name);
-            async move { acme.issue(name, csr.der()).await }
+            let (state, name, challenges) = (&state, &name, challenges.clone());
+            async move {
+                let acme = dray_certs::Acme::open(dray_certs::cas(true), state, setting("ACME_EMAIL"), challenges).await;
+                acme.issue(name, csr.der()).await
+            }
         };
         dray_certs::keep(&name, &state, "mcp", &slot, issue).await;
     });
