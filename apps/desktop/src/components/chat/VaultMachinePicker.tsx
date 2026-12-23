@@ -79,7 +79,7 @@ export function VaultMachinePicker({
           size="sm"
           disabled={disabled}
           aria-label={`Save to Vault on ${current.label}`}
-          className={cn("min-w-0 max-w-48 gap-1.5 text-foreground", className)}
+          className={cn("min-w-0 max-w-48 shrink gap-1.5 text-foreground", className)}
         >
           {icon(current)}
           <span className="truncate">{current.label}</span>
