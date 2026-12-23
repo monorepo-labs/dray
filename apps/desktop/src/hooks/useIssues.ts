@@ -184,6 +184,7 @@ function cachedDetails(identifiers: string[]): Record<string, IssueDetail> {
 /// disconnected, makes every previous answer meaningless — including the
 /// `not_connected` failure that the page's empty state was drawn from.
 export function forgetIssues() {
+  forgets += 1;
   cache.clear();
   tails.clear();
   fetchedAt.clear();
@@ -208,10 +209,17 @@ export type IssuePatch = { state?: IssueState; priority?: IssuePriority };
 /// caches hold only what the tracker said, so a read landing mid-write (another
 /// issue's write settling, a refresh) can't take a pick off the screen, and a
 /// write that fails has the tracker's own answer to go back to.
-type Pick = { key: string; patch: IssuePatch; landed: boolean };
+type Pick = { key: string; patch: IssuePatch; landed: boolean; forgets: number };
 
 let picks: Pick[] = [];
+
+/// Counts [forgetIssues], so a write that began before one doesn't file its
+/// answer after it: the account may be another by then.
+let forgets = 0;
 const picksChanged = channel<void>();
+/// The picks that landed, as they come off the screen: rows kept up from before
+/// a filter changed are in no cache for [settlePicks] to put them in.
+const picksLanded = channel<Pick[]>();
 
 function setPicks(next: Pick[]) {
   picks = next;
@@ -296,6 +304,7 @@ function settlePicks(key: string) {
   const landed = picks.filter((pick) => pick.key === key && pick.landed);
   for (const [slot, detail] of detailCache) detailCache.set(slot, withPicks(detail, landed));
   for (const [list, issues] of cache) cache.set(list, listWithPicks(issues, landed, settledOfKey(list)));
+  picksLanded.emit(landed);
   setPicks(picks.filter((pick) => pick.key !== key));
   staleIssues();
 }
@@ -368,7 +377,7 @@ export async function updateIssue(issue: IssueName, patch: IssuePatch) {
   const key = issueKey(issue);
   outstanding.set(key, (outstanding.get(key) ?? 0) + 1);
 
-  const pick: Pick = { key, patch, landed: false };
+  const pick: Pick = { key, patch, landed: false, forgets };
   setPicks([...picks, pick]);
   const prior = queues.get(key) ?? Promise.resolve();
   const run = prior.then(() => send(issue, pick));
@@ -385,6 +394,7 @@ export async function updateIssue(issue: IssueName, patch: IssuePatch) {
 /// queueing and nothing else.
 async function send(issue: IssueName, pick: Pick) {
   const { key, patch } = pick;
+  const sent = Date.now();
   try {
     const next = await invoke<IssueDetail>("update_issue", {
       identifier: issue.identifier,
@@ -398,8 +408,11 @@ async function send(issue: IssueName, pick: Pick) {
     setPicks(picks.map((held) => (held === pick ? { ...held, landed: true } : held)));
     if (!settles(key)) return;
 
+    // A body read since, a comment's say, is newer than the one this answer
+    // carries, which would take that comment off the screen.
+    const newest = (detailFetchedAt.get(issue.identifier) ?? Infinity) <= sent;
     settlePicks(key);
-    rememberDetail(issue.identifier, next, issueGeneration());
+    if (newest && pick.forgets === forgets) rememberDetail(issue.identifier, next, issueGeneration());
   } catch (e) {
     const replaced = picks
       .slice(picks.indexOf(pick) + 1)
@@ -525,6 +538,10 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
   const connection = useSyncExternalStore(subscribeIssueGeneration, issueGeneration);
 
   const [issues, setIssues] = useState<Issue[]>(() => cache.get(key) ?? []);
+  useEffect(
+    () => picksLanded.subscribe((landed) => setIssues((held) => listWithPicks(held, landed, query.settled))),
+    [query.settled],
+  );
   const [tail, setTail] = useState<Tail>(() => tails.get(key) ?? END);
   const [loadingMore, setLoadingMore] = useState(false);
   /// Why the next page didn't come, said where it would have been.
