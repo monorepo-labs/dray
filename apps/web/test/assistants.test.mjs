@@ -387,8 +387,11 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
 
   test("a code can only be answered by the account that opened it", async () => {
     const { body } = await post("/api/mcp/device", form({ client_name: "Borrowed" }));
+    // One with no servers isn't tied to it: they may be about to switch.
+    assert.match((await visit(body.verification_uri_complete, OTHER)).text, /You have no servers yet/);
     assert.match((await visit(body.verification_uri_complete)).text, /Borrowed/);
-    assert.match((await visit(body.verification_uri_complete, OTHER)).text, /That code has expired/);
+    assert.equal(await lib.openCode(body.user_code, as(OTHER)), null);
+    assert.equal(await lib.answerCode(body.user_code, true, { readOnly: false, servers: "any" }, as(OTHER)), false);
   });
 
   test("signed out, the request survives the trip through sign-in", async () => {

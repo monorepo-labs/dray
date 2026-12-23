@@ -5,8 +5,7 @@ import { useState, useTransition } from "react";
 import { answerDevice, answerSignIn } from "@/app/connect/assistant-actions";
 import type { Servers } from "@/lib/assistants";
 
-import { BLUE, CARD, Column, ConnectExpired, GRAY, markOf, Said, type Server, ServerAccess, ServerDocs, SMALL, Tick } from "./ConnectParts";
-import { ServerIcon } from "./SignInParts";
+import { BLUE, CARD, Column, ConnectExpired, GRAY, markOf, NoServers, Said, type Server, ServerAccess, SMALL, Tick } from "./ConnectParts";
 
 type Props = {
   client: string;
@@ -42,12 +41,7 @@ export function AssistantApprove(props: Props) {
   if (done === "allowed") return <Said ok title={`${client} is connected`}>You can close this page.</Said>;
   if (done === "denied") return <Said title={`${client} isn't connected`}>You can close this page.</Said>;
   if (done === "expired") return <ConnectExpired />;
-  if (servers.length === 0)
-    return (
-      <Said account={email} icon={<ServerIcon />} title="You have no servers yet">
-        <ServerDocs>How to add a server</ServerDocs>
-      </Said>
-    );
+  if (servers.length === 0) return <NoServers email={email} />;
 
   const Mark = markOf(client);
   const code = "code" in props;

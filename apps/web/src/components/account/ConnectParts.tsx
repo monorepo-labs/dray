@@ -9,7 +9,7 @@ import { OpenAIGlyph } from "@/components/OpenAIGlyph";
 import type { Servers } from "@/lib/assistants";
 import { authClient } from "@/lib/auth-client";
 
-import { CloseIcon, FIELD } from "./SignInParts";
+import { CloseIcon, FIELD, ServerIcon } from "./SignInParts";
 
 export type Server = { id: string; name: string; org: string };
 
@@ -209,6 +209,16 @@ export function Said({
         </p>
       )}
     </Column>
+  );
+}
+
+/// Said before a code is opened: opening ties it to this account, and the
+/// reader may be about to switch to the one that has the servers.
+export function NoServers({ email }: { email: string }) {
+  return (
+    <Said account={email} icon={<ServerIcon />} title="You have no servers yet">
+      <ServerDocs>How to add a server</ServerDocs>
+    </Said>
   );
 }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { test } from "node:test";
-import { errorCode, methodTag, ownFrames, ROUTES, routePattern, scrubErrorEvent, serverRoute, thrownKind } from "../src/lib/errorReport.ts";
+import { errorCode, methodTag, ownFrames, ROUTES, routePattern, scrubEvent, serverRoute, thrownKind } from "../src/lib/errorReport.ts";
 
 const APP = new URL("../src/app", import.meta.url).pathname;
 
@@ -134,12 +134,30 @@ test("an error event leaves without the SDK's address properties", () => {
     $set: { $current_url: page },
     $set_once: { $initial_current_url: page },
   };
-  const sent = scrubErrorEvent(captured);
+  const sent = scrubEvent(captured);
   assert.deepEqual(Object.keys(sent.properties).sort(), ["$browser", "$os", "$session_id", "boundary", "distinct_id", "frames", "kind", "route", "source", "thrown", "token"]);
   assert.equal("$set" in sent || "$set_once" in sent, false);
   assert.equal(JSON.stringify(sent).includes("acme"), false);
   assert.equal(JSON.stringify(sent).includes("ABCD"), false);
 
-  const pageview = { event: "$pageview", properties: { $current_url: page }, $set: { a: 1 } };
-  assert.equal(scrubErrorEvent(pageview), pageview);
+  const pageview = { event: "$pageview", properties: { $current_url: "https://www.drayhq.com/?utm_source=x" }, $set: { a: 1 } };
+  assert.deepEqual(scrubEvent(pageview), pageview);
+});
+
+test("no event carries a sign-in's code or where it goes next", () => {
+  const site = "https://www.drayhq.com";
+  const properties = {
+    $current_url: `${site}/connect/code?user_code=ABCD-EFGH`,
+    $referrer: `${site}/login?next=%2Fconnect%2Fcode%3Fuser_code%3DABCD-EFGH`,
+    $session_entry_url: `${site}/link?code=ABCD-EFGH#x`,
+    $initial_person_info: { u: `${site}/connect?state=ABCD`, r: "$direct" },
+    $pathname: "/connect/code",
+    when: new Date(0),
+    n: 3,
+  };
+  const sent = scrubEvent({ event: "$pageview", properties, $set_once: { $initial_current_url: properties.$current_url } });
+  assert.equal(JSON.stringify(sent).includes("ABCD"), false);
+  assert.equal(sent.properties.$current_url, `${site}/connect/code`);
+  assert.equal(sent.properties.$initial_person_info.r, "$direct");
+  assert.deepEqual([sent.properties.$pathname, sent.properties.when, sent.properties.n], ["/connect/code", properties.when, 3]);
 });

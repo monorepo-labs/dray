@@ -199,11 +199,25 @@ export function stackOf(value: unknown): string {
 /// campaign and click ids. Matched by shape, since a version bump adds more.
 const ADDRESS_KEY = /url|path|host|referr|title|search|query|hash|utm|clid|campaign|location|person_info/i;
 
-/// An `error` event as it leaves the browser: the SDK's address properties and
-/// person updates removed, since the address holds the org slug and a link
-/// code the report's own `route` leaves out. Every other event goes as it was.
-export function scrubErrorEvent<E extends { event: string; properties: Record<string, unknown>; $set?: unknown; $set_once?: unknown }>(captured: E): E {
-  if (captured.event !== "error") return captured;
+/// An address of a page or route whose query is a way in: a code to approve,
+/// a sign-in under way, or `next`, which holds either.
+const SIGN_IN_ADDRESS = /^((?:https?:\/\/[^/?#]+)?\/(?:api|app|connect|link|login)(?:\/[^?#]*)?)[?#].*$/s;
+
+/// `value` with the query of every such address in it cut, however deep: the
+/// SDK repeats the page's own as the session's first, the referrer and more.
+function withoutSecrets(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(SIGN_IN_ADDRESS, "$1");
+  if (Array.isArray(value)) return value.map(withoutSecrets);
+  if (value === null || typeof value !== "object" || value instanceof Date) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, withoutSecrets(inner)]));
+}
+
+/// An event as it leaves the browser. An `error` loses the SDK's address
+/// properties and person updates, since the address holds the org slug and a link
+/// code the report's own `route` leaves out. Every other event keeps its
+/// addresses, bar the query of a page that signs someone in.
+export function scrubEvent<E extends { event: string; properties: Record<string, unknown>; $set?: unknown; $set_once?: unknown }>(captured: E): E {
+  if (captured.event !== "error") return withoutSecrets(captured) as E;
   const properties = Object.fromEntries(Object.entries(captured.properties).filter(([key]) => !ADDRESS_KEY.test(key)));
   const { $set: _set, $set_once: _setOnce, ...rest } = captured;
   return { ...rest, properties } as E;

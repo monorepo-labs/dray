@@ -137,8 +137,8 @@ export const auth = betterAuth({
     // Left out while email is off, or its sign-in route would make accounts.
     ...(emailSignIn ? [emailCodes] : []),
     drayTables,
-    // Signs the assertion an MCP sign-in hands back to a server, which checks
-    // it against `/api/auth/jwks`. Keys live in the `jwks` table, encrypted
+    // Signs a server's ticket to the MCP service and a person's permits for
+    // it, both checked against `/api/auth/jwks`. Keys live in the `jwks` table, encrypted
     // with BETTER_AUTH_SECRET. The session-JWT header is off: nothing here
     // reads it, and every `getSession` would sign one.
     jwt({ jwks: { keyPairConfig: { alg: "EdDSA", crv: "Ed25519" } }, disableSettingJwtHeader: true }),

@@ -11,7 +11,7 @@
 // the app — it is somebody's screen. Person profiles, because nothing here ever
 // calls `identify` and an anonymous event is the cheaper meter.
 import { startErrorReports } from "@/lib/clientErrors";
-import { scrubErrorEvent } from "@/lib/errorReport";
+import { scrubEvent } from "@/lib/errorReport";
 import { posthog } from "@/lib/posthog";
 
 // Absent locally, which is the ordinary case: `pnpm dev` measures nothing, the
@@ -47,8 +47,8 @@ if (key) {
     // only rides captures made after it.
     loaded: (ph) => ph.register({ source: "site" }),
     // The SDK puts the page's address on every event, and an error report
-    // promises never to carry one.
-    before_send: (captured) => captured && scrubErrorEvent(captured),
+    // promises never to carry one, nor any event a sign-in's code.
+    before_send: (captured) => captured && scrubEvent(captured),
   });
 }
 
