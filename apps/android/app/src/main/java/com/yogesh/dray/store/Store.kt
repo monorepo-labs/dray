@@ -230,7 +230,7 @@ class Store(private val context: Context) {
 
     /** The pull requests and issues pages' last reads, drawn at once when either opens. */
     val pulls by lazy { PullsModel(this, cache) }
-    val issues by lazy { IssuesModel(this, cache) }
+    val issues by lazy { IssuesModel(this, cache, prefs) }
     /** The reader's sandbox accounts, on whichever paired server holds each key. */
     val sandboxes by lazy { Sandboxes(this) }
 
@@ -1335,6 +1335,7 @@ class Store(private val context: Context) {
             // Saved secrets moved on that server, from any client or a card: Settings › Secrets reads again.
             "secrets_changed" -> secretsRevision[server] = (secretsRevision[server] ?: 0) + 1
             "vault_changed" -> decodeOrNull<VaultStatus>(payload)?.let { vaults[server] = it }
+            "plugins_changed" -> issues.trackersMoved(server)
             "boat_bases_changed" -> basesRevision[server] = (basesRevision[server] ?: 0) + 1
             "clone_progress" -> decodeOrNull<com.yogesh.dray.model.CloneProgress>(payload)?.let { p ->
                 cloneProgress[server] = cloneProgress[server].orEmpty() + (p.slug to p.line)

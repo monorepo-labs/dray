@@ -1,5 +1,10 @@
 package com.yogesh.dray.model
 
+import com.yogesh.dray.wire.arr
+import com.yogesh.dray.wire.decodeList
+import com.yogesh.dray.wire.get
+import com.yogesh.dray.wire.parseDate
+import com.yogesh.dray.wire.str
 import com.yogesh.dray.wire.wireJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -43,12 +48,43 @@ data class Issue(
     val labels: List<TrackerLabel> = emptyList(),
     val team: String? = null,
     val project: String? = null,
+    val createdAt: String = "",
     val updatedAt: String = "",
     val pullRequests: List<Int> = emptyList(),
     val issueType: TrackerLabel? = null,
 ) {
     /** `#12` where every row is one repository's, a plugin's key without its tracker; Linear's is already short. */
     val short: String get() = shortIdentifier(identifier)
+}
+
+/** `list_issues_page`: [next] is the tracker's own cursor to what follows, [missing] why part of the list isn't here. */
+data class IssuePage(val issues: List<Issue>, val next: String? = null, val missing: List<String> = emptyList()) {
+    /** This with the page after it joined on. */
+    fun plus(more: IssuePage, tracker: String, settled: Boolean) =
+        IssuePage(joinPages(issues, more.issues, tracker, settled), more.next, (missing + more.missing).distinct())
+
+    companion object {
+        /** The most every tracker takes. */
+        const val SIZE = 100
+
+        /** An older server answers the rows alone. */
+        fun decode(e: JsonElement): IssuePage =
+            IssuePage(decodeList<Issue>(if (e is JsonObject) e["issues"] else e).distinctBy { it.identifier }, e["next"].str, e["missing"].arr.mapNotNull { it.str })
+    }
+}
+
+/**
+ * [more] on the end of [held], one row per issue. Linear orders each page by priority and one
+ * GitLab page can span hosts, so both are put back in order over the whole list. `issuePages.ts`.
+ */
+fun joinPages(held: List<Issue>, more: List<Issue>, tracker: String, settled: Boolean): List<Issue> {
+    // An issue filed between two reads moves the rest down a row.
+    val rows = (held + more).distinctBy { it.identifier }
+    return when {
+        tracker == "linear" && !settled -> rows.sortedBy { priorities.indexOf(it.priority).let { i -> if (i < 0) priorities.size else i } }
+        tracker == "gitlab" -> rows.sortedByDescending { parseDate(it.createdAt) ?: 0 }
+        else -> rows
+    }
 }
 
 /** A plugin's address, `jira:WEB-12`: `addressTracker` in `trackerPlugins.ts`. */
@@ -83,77 +119,25 @@ data class IssueDetail(val issue: Issue, val description: String?, val comments:
 
 @Serializable
 data class IssueFilters(
-    /** Linear's teams; GitHub's repositories. */
+    /** Linear's teams; GitHub's repositories; GitLab's projects. */
     val teams: List<IssueGroup> = emptyList(),
     val projects: List<IssueGroup> = emptyList(),
     val labels: List<TrackerLabel> = emptyList(),
     val issueTypes: List<TrackerLabel> = emptyList(),
 )
 
-@Serializable
-data class TrackerAccount(val userName: String = "", val orgName: String = "")
-
-/** A tracker plugged into the server. `account` is null where nobody has signed in to it. */
-@Serializable
-data class TrackerPlugin(
-    val id: String,
-    val name: String = "",
-    val account: TrackerAccount? = null,
-    /** Whose issues it lists, its default first: `assigned`, `created`, `all`. */
-    val scopes: List<String> = emptyList(),
-    /** What it can do past reading: `update`, `priority`. */
-    val commands: List<String> = emptyList(),
-)
-
-@Serializable
-data class Integrations(val linear: TrackerAccount? = null, val github: TrackerAccount? = null, val plugins: List<TrackerPlugin> = emptyList()) {
-    fun plugin(tracker: String): TrackerPlugin? = plugins.firstOrNull { it.id == tracker }
-
-    fun connected(tracker: String): Boolean = when (tracker) {
-        "github" -> github != null
-        "linear" -> linear != null
-        else -> plugin(tracker)?.account != null
-    }
-
-    /** The trackers the switch offers. A plugin joins it once signed in, which happens on the desktop. */
-    val trackers: List<Pair<String, String>>
-        get() = listOf("github" to "GitHub", "linear" to "Linear") + plugins.filter { it.account != null }.map { it.id to it.name.ifEmpty { it.id } }
-
-    /** Whether issues there have a priority to set. */
-    fun priority(tracker: String): Boolean = tracker == "linear" || plugin(tracker)?.commands?.contains("priority") == true
-
-    companion object {
-        /** The picks a tracker's chips offer, its default first. */
-        fun scopeTitle(scope: String) = when (scope) {
-            "assigned" -> "Assigned to me"
-            "created" -> "Created"
-            "involved" -> "Involves me"
-            else -> "All"
-        }
-    }
-}
-
 /** Why a tracker read failed: `{"kind":…,"detail":…}`. */
 @Serializable
 data class IssueUnavailable(val kind: String, val detail: String? = null) {
-    /** `issueErrorText`. */
-    fun sentence(tracker: String, plugin: String? = null): String {
-        val linear = tracker == "linear"
-        if (!linear && tracker != "github") {
-            val name = plugin?.ifEmpty { null } ?: tracker
-            return when (kind) {
-                "unauthorized" -> "$name refused the saved sign-in. Connect it again on the desktop app."
-                "not_connected" -> "$name is not connected."
-                "offline" -> detail ?: "Could not reach $name."
-                else -> detail ?: kind
-            }
-        }
+    /** `issueErrorText`, with [name] the tracker's own. */
+    fun sentence(tracker: String, name: String): String {
+        val cli = when (tracker) { "github" -> "gh"; "gitlab" -> "glab"; else -> null }
         return when (kind) {
-            "unauthorized" -> if (linear) "Linear rejected the saved key. Disconnect it in Settings, then paste a new one."
-            else "GitHub refused that read. Sign in again with `gh auth login`."
-            "offline" -> if (linear) "Could not reach Linear." else "Could not reach GitHub."
-            "not_connected" -> if (linear) "No issue tracker connected." else "Not signed in to GitHub. Run `gh auth login`."
-            else -> detail ?: kind
+            "unauthorized" -> if (cli != null) "$name refused that read. Sign in again with $cli auth login." else "$name no longer accepts the saved sign-in."
+            "not_connected" -> if (cli != null) "Not signed in to $name. Run $cli auth login." else "$name isn't connected."
+            // A plugin's own names the tracker and says what it was.
+            "offline" -> detail?.takeIf { tracker !in Integrations.builtIn } ?: "Could not reach $name."
+            else -> detail?.replace("`", "") ?: kind
         }
     }
 
@@ -169,10 +153,21 @@ data class IssueUnavailable(val kind: String, val detail: String? = null) {
             val text = error.message ?: "Failed"
             return runCatching { wireJson.decodeFromString(serializer(), text) }.getOrNull() ?: IssueUnavailable("other", text)
         }
+
+        /**
+         * A write no answer came back for may have landed, so sending it again can make a second
+         * one: the tracker went quiet, or the server did. A server's refusal is always the object.
+         */
+        fun unanswered(error: Throwable): Boolean {
+            val text = error.message.orEmpty()
+            val said = runCatching { wireJson.decodeFromString(serializer(), text) }.getOrNull()
+            if (said != null) return said.kind == "offline"
+            return text != "Not connected" && !text.startsWith("unknown command") && !text.startsWith("invalid arguments") && !text.startsWith("Update Dray")
+        }
     }
 }
 
-/** The status buckets every tracker but GitHub draws, in workflow order: `GROUPS` in `issue.ts`. */
+/** The status buckets every tracker but GitHub and GitLab draws, in workflow order: `GROUPS` in `issue.ts`. */
 val issueGroups = listOf(
     "started" to "In Progress", "triage" to "Triage", "unstarted" to "Todo", "backlog" to "Backlog",
     "completed" to "Done", "canceled" to "Cancelled", "other" to "Other",

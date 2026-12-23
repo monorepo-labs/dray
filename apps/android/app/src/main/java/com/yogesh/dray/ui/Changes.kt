@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -204,10 +205,15 @@ private suspend fun branchCommits(store: Store, key: SessionKey, cwd: String): L
 }
 
 @Composable
-fun Bar(title: String, back: () -> Unit, trailing: @Composable () -> Unit = {}) {
+fun Bar(title: String, back: () -> Unit, trailing: @Composable () -> Unit = {}) =
+    Bar({ Text(title, Modifier.weight(1f), style = Dray.Font.headline, maxLines = 1, overflow = TextOverflow.Ellipsis) }, back, trailing)
+
+/** One whose [title] is a control of its own, filling the row's middle. */
+@Composable
+fun Bar(title: @Composable RowScope.() -> Unit, back: () -> Unit, trailing: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().height(56.dp).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Dray.text) }
-        Text(title, Modifier.weight(1f), style = Dray.Font.headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        title()
         trailing()
     }
 }
