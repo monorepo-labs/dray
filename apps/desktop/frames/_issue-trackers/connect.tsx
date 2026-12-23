@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Copy, ExternalLink, ShieldAlert } from "lucide-react";
+import { Copy, ExternalLink } from "lucide-react";
 
 import { DownloadIcon } from "@/components/DrayIcons";
 import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
@@ -57,7 +57,7 @@ export function TrackerCard({ trackers, ready = [], onConnect }: { trackers: Tra
 export function MakeYourOwn() {
   return (
     <Button variant="ghost" size="sm" className="-ml-2.5 self-start text-muted-foreground">
-      Copy prompt for another tracker
+      Copy prompt to build a tracker integration
       <Copy />
     </Button>
   );
@@ -142,40 +142,35 @@ function FieldRow({ field, waits, value, disabled, onChange }: { field: Field; w
   );
 }
 
-/// Before a plugin's code runs: who made it, where it comes from.
-export function AddPlugin({ tracker, onCancel, onAdd }: { tracker: Tracker; onCancel?: () => void; onAdd?: () => void }) {
+/// Before a plugin is added. Who made it is said under the title.
+export function AddPlugin({ onCancel, onAdd }: { onCancel?: () => void; onAdd?: () => void }) {
   return (
-    <div className="flex flex-col gap-4 text-ui">
-      <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
-        <span className="text-muted-foreground">By</span>
-        <span>{tracker.by}</span>
-        <span className="text-muted-foreground">Source</span>
-        <a href="#source" className="flex items-center gap-1.5 justify-self-start underline-offset-2 hover:underline">
-          {tracker.by}/dray-{tracker.id}
-          <ExternalLink className="size-3 text-muted-foreground" />
-        </a>
-      </div>
-      <p className="flex items-start gap-2 rounded-lg bg-(--veil-raised) p-3 [&>svg]:mt-0.5 [&>svg]:size-3.5 [&>svg]:shrink-0">
-        <ShieldAlert />
-        {tracker.name} is a plugin. It runs code on this Mac, so add it only if you trust who made it.
-      </p>
-      <div className="flex justify-end gap-2">
-        <Button variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button onClick={onAdd}>Add and continue</Button>
-      </div>
+    <div className="flex justify-end gap-2">
+      <Button variant="ghost" onClick={onCancel}>
+        Cancel
+      </Button>
+      <Button onClick={onAdd}>Add and continue</Button>
     </div>
   );
 }
 
-function Title({ tracker }: { tracker: Tracker }) {
+function Title({ tracker, maker = false }: { tracker: Tracker; maker?: boolean }) {
   return (
     <span className="flex items-center gap-2">
       <IconTile>
         <Mark id={tracker.id} />
       </IconTile>
-      Connect {tracker.name}
+      <span className="flex flex-col">
+        Connect {tracker.name}
+        {maker && (
+          <span className="flex h-4 items-center gap-0.5 text-xs font-normal text-muted-foreground">
+            by {tracker.by}
+            <Button variant="ghost" size="icon-xs" aria-label={`Open the source of the ${tracker.name} plugin`} className="-my-1 text-muted-foreground">
+              <ExternalLink />
+            </Button>
+          </span>
+        )}
+      </span>
     </span>
   );
 }
@@ -206,18 +201,17 @@ export function ConnectDialog({
         onOpenAutoFocus={(e) => {
           const fields = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLInputElement>("[data-slot=input]")];
           const next = fields.find((f) => !f.value && !f.disabled);
-          if (!next) return;
           e.preventDefault();
-          next.focus();
+          (next ?? (e.currentTarget as HTMLElement)).focus();
         }}
       >
         <DialogHeader>
           <DialogTitle>
-            <Title tracker={tracker} />
+            <Title tracker={tracker} maker={adding} />
           </DialogTitle>
         </DialogHeader>
         {adding ? (
-          <AddPlugin tracker={tracker} onCancel={onClose} onAdd={() => setAdded(tracker.id)} />
+          <AddPlugin onCancel={onClose} onAdd={() => setAdded(tracker.id)} />
         ) : (
           <SignInForm tracker={tracker} onCancel={onClose} onConnect={onClose} {...form} />
         )}

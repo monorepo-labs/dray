@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronLeft, CircleEllipsis, ExternalLink, Plus, Search, X } from "lucide-react";
 
 import Avatar from "@/components/Avatar";
@@ -8,8 +8,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import type { Issue } from "@/types/events";
 
-import { BUILT_IN, ISSUES, key, NOW, PLUGINS, TRACKERS, type Tracker } from "./data";
+import { BUILT_IN, ISSUES, key, MANY, NOW, PLUGINS, TRACKERS, type Tracker } from "./data";
 import Mark from "./marks";
 
 /// The iPhone app's own sizes (Theme.swift): 20 titles, 17 headlines, 16 rows,
@@ -114,7 +115,7 @@ export function PhonePick({ over }: { over?: ReactNode }) {
   );
 }
 
-/// Raised over the list before a plugin's code runs on the computer.
+/// Raised over the list before a plugin is added on the computer.
 export function PhoneAddSheet({ tracker }: { tracker: Tracker }) {
   return (
     <>
@@ -125,19 +126,15 @@ export function PhoneAddSheet({ tracker }: { tracker: Tracker }) {
           <Tile id={tracker.id} />
           <span className="flex flex-col">
             <span className={T.headline}>Connect {tracker.name}</span>
-            <span className={cn("text-muted-foreground", T.footnote)}>Plugin by {tracker.by}</span>
+            <span className={cn("flex h-[18px] items-center text-muted-foreground", T.footnote)}>
+              by {tracker.by}
+              <Button variant="ghost" aria-label={`Open the source of the ${tracker.name} plugin`} className="-my-3 -ml-2.5 size-11 text-muted-foreground">
+                <ExternalLink className="size-3.5" />
+              </Button>
+            </span>
           </span>
         </div>
-        <p className={T.body}>
-          {tracker.name} is a plugin. It runs code on {MACHINE}, so add it only if you trust who made it.
-        </p>
-        <div className="flex flex-col gap-2">
-          <Button className={cn("h-12 rounded-full", T.headline)}>Add and continue</Button>
-          <Button variant="ghost" className={cn("h-12 rounded-full", T.headline)}>
-            See its code
-            <ExternalLink />
-          </Button>
-        </div>
+        <Button className={cn("h-12 rounded-full", T.headline)}>Add and continue</Button>
       </div>
     </>
   );
@@ -184,7 +181,13 @@ export function PhoneSignIn({ tracker, given }: { tracker: Tracker; given: Recor
   );
 }
 
-function PhoneIssues({ children }: { children?: ReactNode }) {
+const GROUPS = [
+  ["started", "In Progress"],
+  ["unstarted", "Todo"],
+  ["backlog", "Backlog"],
+] as const;
+
+function PhoneIssues({ issues = ISSUES, scope = "Assigned to me", foot, children }: { issues?: Issue[]; scope?: string; foot?: ReactNode; children?: ReactNode }) {
   const age = (at: string) => {
     const hours = Math.round((NOW - Date.parse(at)) / 3_600_000);
     return hours < 24 ? `${hours}h` : `${Math.round(hours / 24)}d`;
@@ -211,21 +214,21 @@ function PhoneIssues({ children }: { children?: ReactNode }) {
         }
       />
       <div className="flex gap-2 px-4 py-2">
-        {["Assigned to me", "Created", "All"].map((s, i) => (
-          <Button key={s} variant={i ? "ghost" : "secondary"} className={cn("h-[34px] rounded-full px-3.5 font-normal", T.subhead, i > 0 && "text-muted-foreground")}>
+        {["Assigned to me", "Created", "All"].map((s) => (
+          <Button key={s} variant={s === scope ? "secondary" : "ghost"} className={cn("h-[34px] rounded-full px-3.5 font-normal", T.subhead, s !== scope && "text-muted-foreground")}>
             {s}
           </Button>
         ))}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2">
-        {(["started", "unstarted"] as const).map((kind) => (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+        {GROUPS.map(([kind, label]) => (
           <section key={kind}>
             <h2 className={cn("flex items-center gap-1.5 px-3 pt-4 pb-1 text-muted-foreground", T.footnote)}>
               <IssueStateIcon kind={kind} />
-              {kind === "started" ? "In Progress" : "Todo"}
-              <span className="tabular-nums">{ISSUES.filter((i) => i.state.kind === kind).length}</span>
+              {label}
+              <span className="tabular-nums">{issues.filter((i) => i.state.kind === kind).length}</span>
             </h2>
-            {ISSUES.filter((i) => i.state.kind === kind).map((issue) => (
+            {issues.filter((i) => i.state.kind === kind).map((issue) => (
               <div key={issue.id} className="flex items-start gap-2.5 px-3 py-2.5">
                 <IssueStateIcon kind={issue.state.kind} color={issue.state.color} className="mt-1" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -246,7 +249,32 @@ function PhoneIssues({ children }: { children?: ReactNode }) {
           </section>
         ))}
       </div>
+      {foot}
     </Phone>
+  );
+}
+
+/// Past 100 issues: the desktop's bar, clear of the home indicator.
+export function PhoneLong() {
+  const [shown, setShown] = useState(100);
+  const more = shown < MANY.length;
+  return (
+    <PhoneIssues
+      issues={MANY.slice(0, shown)}
+      scope="All"
+      foot={
+        <div className="flex shrink-0 items-center justify-between border-t border-border px-4 pt-2.5 pb-8">
+          <span className={cn("text-muted-foreground tabular-nums", T.subhead)}>{more ? `${shown} loaded` : `${shown} issues`}</span>
+          {more ? (
+            <Button variant="secondary" className={cn("h-11 rounded-full px-4", T.subhead, "font-semibold")} onClick={() => setShown((n) => Math.min(n + 100, MANY.length))}>
+              Load 100 more
+            </Button>
+          ) : (
+            <span className="h-11" />
+          )}
+        </div>
+      }
+    />
   );
 }
 
@@ -267,7 +295,6 @@ export function PhoneSwitch() {
             {i === 0 && <Check className="size-5" />}
           </Button>
         ))}
-        <span className="mx-3 my-1.5 h-px bg-border" aria-hidden />
         <Button variant="ghost" className={cn("h-12 justify-start gap-3 rounded-[16px] px-3 font-normal", T.body)}>
           <Plus className="size-5" />
           Add a tracker

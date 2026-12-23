@@ -14,7 +14,6 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -66,8 +65,7 @@ export function TrackerSwitch({
             </span>
           </DropdownMenuCheckboxItem>
         ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem className="gap-2.5 text-ui">
+        <DropdownMenuItem className="gap-2.5 py-2 text-ui">
           <Plus />
           Add a tracker
         </DropdownMenuItem>
