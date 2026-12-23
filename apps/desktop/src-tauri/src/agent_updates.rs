@@ -762,10 +762,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "installs an agent for real"]
     async fn live_install_is_found_and_runs() {
-        #[cfg(windows)]
-        if crate::tool_install::tests::tmp_2412(false) {
-            return;
-        }
         let name = std::env::var("DRAY_LIVE_AGENT").expect("DRAY_LIVE_AGENT names the agent");
         let harness: Harness = serde_json::from_value(serde_json::json!(name)).unwrap();
         let before = binpath::agent_installed(harness).await;

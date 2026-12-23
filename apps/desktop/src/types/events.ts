@@ -1451,30 +1451,6 @@ export type Fix = { "kind": "copy", command: string, } | { "kind": "trust_host",
  */
 export type FixAsk = { sessionId: string, pr: number, status: string, at: number, };
 
-export type ImportCount = { harness: Harness, count: number, };
-
-/**
- * One project the reader can bring sessions in from.
- */
-export type ImportProject = { path: string, name: string, 
-/**
- * Already a project in Dray.
- */
-attached: boolean, agents: Array<ImportCount>, };
-
-/**
- * What [`import_sessions`] answers.
- */
-export type ImportResult = { imported: number, 
-/**
- * The project list after any were added.
- */
-projects: Array<Project>, 
-/**
- * Projects from another machine with no folder here to land in.
- */
-missing: Array<string>, };
-
 /**
  * A repository the signed-in `gh` user can reach.
  */
@@ -1517,6 +1493,30 @@ path: string | null, };
 export type Harness = "claude_code" | "codex" | "pi" | "omp" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
+
+export type ImportCount = { harness: Harness, count: number, };
+
+/**
+ * One project the reader can bring sessions in from.
+ */
+export type ImportProject = { path: string, name: string, 
+/**
+ * Already a project in Dray.
+ */
+attached: boolean, agents: Array<ImportCount>, };
+
+/**
+ * What [`import_sessions`] answers.
+ */
+export type ImportResult = { imported: number, 
+/**
+ * The project list after any were added.
+ */
+projects: Array<Project>, 
+/**
+ * Projects from another machine with no folder here to land in.
+ */
+missing: Array<string>, };
 
 /**
  * An input the reader can pick in settings.

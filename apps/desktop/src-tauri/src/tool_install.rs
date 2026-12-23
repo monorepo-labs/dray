@@ -988,7 +988,7 @@ zypper --non-interactive --gpg-auto-import-keys install gh"
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::analytics::OnboardingStep;
     use crate::install_error::latest;
@@ -1133,30 +1133,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Temporary (#2412): the first live test of a job runs the case script
-    /// this job is on, which runs the rest under that case's conditions.
-    #[cfg(windows)]
-    pub(crate) fn tmp_2412(lead: bool) -> bool {
-        if std::env::var_os("DRAY_2412_INNER").is_some() {
-            return false;
-        }
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(r"..\..\..\.github\tmp-2412");
-        let cases = std::fs::read_to_string(dir.join("CASES")).unwrap();
-        let nth = usize::from(std::env::var_os("DRAY_LIVE_NO_WINGET").is_some());
-        let case = cases.lines().nth(nth).unwrap().trim();
-        if lead {
-            let status = std::process::Command::new(r"C:\Program Files\PowerShell\7\pwsh.exe")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(dir.join("case.ps1"))
-                .args(["-Case", case, "-Exe"])
-                .arg(std::env::current_exe().unwrap())
-                .status()
-                .unwrap();
-            println!("case {case}: {status}");
-        }
-        true
-    }
-
     /// Where `DRAY_LIVE_NO_WINGET` is set, as in the workflow's no-winget job,
     /// a live install must take the release route, not a winget left behind.
     fn release_route_only() {
@@ -1175,9 +1151,6 @@ pub(crate) mod tests {
     #[ignore = "installs gh for real"]
     async fn live_gh_install_is_found_without_a_restart() {
         #[cfg(windows)]
-        if tmp_2412(true) {
-            return;
-        }
         assert_eq!(crate::binpath::gh().await, None, "gh must be missing first");
         release_route_only();
         let ran = crate::github::install_gh().await;
@@ -1194,9 +1167,6 @@ pub(crate) mod tests {
     #[tokio::test]
     #[ignore = "installs Git for real"]
     async fn live_git_install_is_found_without_a_restart() {
-        if tmp_2412(false) {
-            return;
-        }
         assert_eq!(crate::binpath::git_for_windows(), None, "Git must be missing first");
         release_route_only();
         let ran = ensure_git().await;
