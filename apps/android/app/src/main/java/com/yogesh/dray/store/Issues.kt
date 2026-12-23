@@ -111,14 +111,22 @@ class IssuesModel(private val store: Store, private val cache: Cache) {
         save()
     }
 
-    fun filtersKey(server: String, tracker: String, repo: String) = "$server\u0001$tracker\u0001$repo"
+    private fun filtersKey(server: String, tracker: String, place: String) = "$server\u0001$tracker\u0001$place"
 
-    suspend fun readFilters(server: String, tracker: String, repo: String) {
+    /**
+     * The filters for `place`, a GitHub repository or a plugin's project. Until a project's own
+     * land, the projects alone draw: another one's labels and types are not its.
+     */
+    fun filtersFor(server: String, tracker: String, place: String): IssueFilters? =
+        filters[filtersKey(server, tracker, place)]
+            ?: if (tracker == "github") null else filters[filtersKey(server, tracker, "")]?.copy(labels = emptyList(), issueTypes = emptyList())
+
+    suspend fun readFilters(server: String, tracker: String, place: String) {
         val read = runCatching {
             decodeOrNull<IssueFilters>(store.call(server, "list_issue_filters",
-                jsonOf("tracker" to tracker, "repo" to if (tracker == "github" && repo.isNotEmpty()) repo else null)))
+                jsonOf("tracker" to tracker, "repo" to place.ifEmpty { null })))
         }.getOrNull() ?: return
-        filters[filtersKey(server, tracker, repo)] = read
+        filters[filtersKey(server, tracker, place)] = read
         save()
     }
 

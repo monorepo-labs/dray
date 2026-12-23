@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { parseIdentifier, sameIssue, shortIdentifier, tagNames, trackerOf } from "@/lib/issue";
+import { parseIdentifier, sameIssue, shortIdentifier, tagNames, taggedIssue, trackerOf } from "@/lib/issue";
 import { canSwitchTracker, connectedTrackers, effectiveTracker } from "@/lib/issueTracker";
 import {
   fieldUrl,
@@ -53,6 +53,13 @@ describe("a plugin's address", () => {
     expect(tagNames("jira:WEB-3", "WEB-3")).toBe(true);
     expect(tagNames("jira:WEB-3", "WEB-4")).toBe(false);
     expect(tagNames("DRA-3", "DRA-3")).toBe(true);
+  });
+
+  it("finds the issue a bare tag names, one spelled exactly so first", () => {
+    const [jira, linear] = [{ identifier: "jira:WEB-3" }, { identifier: "WEB-3" }];
+    expect(taggedIssue([jira], "WEB-3")).toBe(jira);
+    expect(taggedIssue([jira, linear], "WEB-3")).toBe(linear);
+    expect(taggedIssue([jira], "WEB-4")).toBeUndefined();
   });
 });
 

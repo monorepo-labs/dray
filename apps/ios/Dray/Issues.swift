@@ -293,7 +293,7 @@ struct IssuesView: View {
     @State private var unavailable: IssueUnavailable?
     @State private var settled: [Issue]?
     @State private var settledOpen = false
-    /// The repository whose filters this page has read; a kept copy draws until then.
+    /// The repository or project whose filters this page has read; a kept copy draws until then.
     @State private var filtersFor: String?
     @State private var picked: Issue?
     /// Servers from before GitHub issues could be read across every repository (#2048).
@@ -336,8 +336,16 @@ struct IssuesView: View {
     /// The picked repository while this server lists it: a pick made through another server,
     /// one since switched off maybe, is no pick here, or its issues read on through this one.
     private var shownRepo: String { filters?.teams.contains { $0.id == repo } == true ? repo : "" }
-    private var filtersKey: String { "\(server?.uuidString ?? "")|\(tracker)|\(repo)" }
-    private var filters: IssueFilters? { model.filters[filtersKey] }
+    /// What the labels and types belong to: a repository, or a plugin's project.
+    private var place: String { github ? repo : isPlugin ? project ?? "" : "" }
+    private func filtersKey(_ place: String) -> String { "\(server?.uuidString ?? "")|\(tracker)|\(place)" }
+    private var filtersKey: String { filtersKey(place) }
+    /// Until a project's own land, the projects alone draw: another one's labels and types are not its.
+    private var filters: IssueFilters? {
+        if let own = model.filters[filtersKey] { return own }
+        guard isPlugin, let all = model.filters[filtersKey("")] else { return nil }
+        return IssueFilters(teams: all.teams, projects: all.projects, labels: [], issueTypes: [])
+    }
     private var issues: [Issue] { model.lists[queryKey] ?? stale }
     private var listed: Bool { model.lists[queryKey] != nil || failedFor == queryKey }
 
@@ -578,7 +586,8 @@ struct IssuesView: View {
     }
 
     private func projectPicker(_ filters: IssueFilters) -> some View {
-        Picker("Project", selection: $project) {
+        // One project's labels and types mean nothing in another.
+        Picker("Project", selection: Binding(get: { project }, set: { project = $0; label = nil; issueType = nil })) {
             Text("All projects").tag(String?.none)
             ForEach(filters.projects, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
         }
@@ -634,7 +643,7 @@ struct IssuesView: View {
         let key = filtersKey
         guard filtersFor != key else { return }
         if let read: IssueFilters = try? await store.call(server, "list_issue_filters",
-                                                          ["tracker": .string(tracker), "repo": JSON(github && !repo.isEmpty ? repo : nil)]) {
+                                                          ["tracker": .string(tracker), "repo": JSON(place.isEmpty ? nil : place)]) {
             model.put(filters: read, key)
             if key == filtersKey { filtersFor = key }
         }

@@ -23,7 +23,7 @@ import {
 } from "@/lib/highlight";
 import { seededAvatar } from "@/lib/botAvatar";
 import { useBots } from "@/lib/bots";
-import { openIssue, parseIdentifier, sameIssue, tagNames } from "@/lib/issue";
+import { openIssue, parseIdentifier, taggedIssue } from "@/lib/issue";
 import { commandBrand } from "@/lib/pluginBrand";
 import { clampLines, stripSenderPrefix } from "@/lib/relay";
 import { useSendProgress } from "@/lib/uploads";
@@ -126,7 +126,7 @@ export default function UserMessage({
   const segments = withPaths(
     withIssueTitles(
       highlightSegments(body, inlineCommands),
-      (identifier) => issues.find((issue) => tagNames(issue.identifier, identifier))?.title ?? null,
+      (identifier) => taggedIssue(issues, identifier)?.title ?? null,
     ),
   );
 
@@ -309,9 +309,7 @@ export default function UserMessage({
 
               if (segment.kind === "issue") {
                 const identifier = parseIdentifier(segment.text.slice(1));
-                const link = identifier
-                  ? issues.find((issue) => sameIssue(issue.identifier, identifier))
-                  : undefined;
+                const link = identifier ? taggedIssue(issues, identifier) : undefined;
 
                 // Inert without a link, which is the resting state of a tag
                 // whose issue never resolved — a button that opens nothing is

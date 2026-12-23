@@ -291,6 +291,15 @@ pub fn scopes(a: &Plugin) -> Vec<IssueScope> {
     }
 }
 
+/// A scope as the wire spells it.
+pub fn scope_name(scope: IssueScope) -> &'static str {
+    match scope {
+        IssueScope::Created => "created",
+        IssueScope::All => "all",
+        _ => "assigned",
+    }
+}
+
 /// Every tracker installed here. Runs no plugin: this is read as the app
 /// opens, and a slow one must not hold up the others.
 pub async fn installed() -> Vec<TrackerPlugin> {
@@ -764,7 +773,7 @@ pub async fn list(id: &str, query: &IssueQuery, after: Option<&str>, limit: usiz
     let wanted = if query.scope == IssueScope::Involved { IssueScope::Assigned } else { query.scope };
     let scope = if offered.contains(&wanted) { wanted } else { offered[0] };
     let mut args = json!({
-        "scope": match scope { IssueScope::Created => "created", IssueScope::All => "all", _ => "assigned" },
+        "scope": scope_name(scope),
         "state": if query.settled { "closed" } else { "open" },
         "limit": limit,
     });
@@ -880,8 +889,28 @@ pub async fn filters(id: &str, project: Option<&str>) -> Result<IssueFilters, Fa
     if !a.has("filters") {
         return Ok(IssueFilters { teams: Vec::new(), projects: Vec::new(), labels: Vec::new(), issue_types: Vec::new(), team_states: HashMap::new() });
     }
-    let args = project.filter(|p| !p.is_empty()).map_or(json!({}), |p| json!({ "project": p }));
-    let answer = ask(a, &auth, "filters", args, READ).await?;
+    let Some(project) = project.filter(|p| !p.is_empty()) else {
+        return read_filters(a, &auth, json!({})).await;
+    };
+    let mut own = read_filters(a, &auth, json!({ "project": project })).await?;
+    // Some trackers answer that project alone, which would leave a project
+    // menu nothing else to pick.
+    if own.projects.len() < 2 {
+        if let Ok(all) = read_filters(a, &auth, json!({})).await {
+            let named = std::mem::replace(&mut own.projects, all.projects);
+            for p in named {
+                if !own.projects.iter().any(|o| o.id == p.id) {
+                    own.projects.push(p);
+                }
+            }
+            own.team_states = all.team_states.into_iter().chain(own.team_states).collect();
+        }
+    }
+    Ok(own)
+}
+
+async fn read_filters(a: &'static Plugin, auth: &Auth, args: Value) -> Result<IssueFilters, Fault> {
+    let answer = ask(a, auth, "filters", args, READ).await?;
     let mut read = Reader::new(a);
     let (filters, keys) = read.filters(&answer);
     if let Some(first) = read.notes.first() {

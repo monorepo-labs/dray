@@ -236,6 +236,12 @@ export function tagNames(linked: string, identifier: string): boolean {
   return !!addressTracker(linked) && shortIdentifier(linked).toLowerCase() === identifier.toLowerCase();
 }
 
+/// The linked issue a tag written `identifier` names, one spelled exactly so
+/// first: a Linear `WEB-12` wins over a `jira:WEB-12` beside it.
+export function taggedIssue<T extends { identifier: string }>(issues: T[], identifier: string): T | undefined {
+  return issues.find((i) => sameIssue(i.identifier, identifier)) ?? issues.find((i) => tagNames(i.identifier, identifier));
+}
+
 /// Whether two links name one issue, by identifier or by address. A nested
 /// GitLab project's issue was saved as `a/b/c#5` before a tag's host was kept
 /// and as `git.corp/a/b/c#5` after, and the same path on another host is

@@ -189,7 +189,7 @@ As `list`, for issues matching `text`: words, or a key. The page asks as people 
 
 ### filters
 
-`{"projects": [{"id", "name", "key"?, "states"?}], "labels"?: [{"name", "color"?}], "types"?: [{"name", "color"?}]}`. With `project`, the labels and types of that project alone.
+`{"projects": [{"id", "name", "key"?, "states"?}], "labels"?: [{"name", "color"?}], "types"?: [{"name", "color"?}]}`. With `project`, the labels and types of that project alone. `projects` can then be every project or that one: Dray keeps the rest.
 
 `key` is the prefix of the project's issue keys, `WEB` in `WEB-12`, where it has one: it is what lets `#WEB-12` work without the tracker's name. Where labels belong to one project, leave them out until one is picked. `states` are the project's statuses, for the status menu on the list; leave them out where reading them takes a request for each project. A project is whatever issues live in: a board, a list, a database.
 

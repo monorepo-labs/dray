@@ -234,6 +234,31 @@ async fn the_check_passes_a_good_plugin() {
     assert!(report.lines.iter().any(|l| l.step == "update" && l.said.contains("Done")));
 }
 
+/// A tracker with no list of everything is never asked for one.
+#[tokio::test]
+async fn the_check_asks_only_the_scopes_named() {
+    let f = fake("fakenoall", "noall");
+    let at = f.dir.join(envelope::MANIFEST);
+    let manifest = std::fs::read_to_string(&at).unwrap().replace(r#"["assigned", "created", "all"]"#, r#"["created", "assigned"]"#);
+    std::fs::write(&at, manifest).unwrap();
+    let report = check(f.dir.to_str().unwrap(), signed("noall"), None).await.unwrap();
+    let bad: Vec<_> = report.lines.iter().filter(|l| l.verdict != Verdict::Pass && l.step != "writes").collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+    assert!(report.lines.iter().any(|l| l.step == "list one project") && report.lines.iter().any(|l| l.step == "search"));
+}
+
+/// Picking a project brings its own labels and keeps the others to pick.
+#[tokio::test]
+async fn one_projects_filters_still_name_every_project() {
+    let f = fake("fakefilters", "good");
+    let all = filters(f.id, None).await.unwrap();
+    let own = filters(f.id, Some("p-api")).await.unwrap();
+    let ids = |f: &IssueFilters| f.projects.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    assert_eq!((ids(&all), ids(&own)), (vec!["p-web".into(), "p-api".into()], vec!["p-web".to_string(), "p-api".into()]));
+    assert_eq!(own.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["bug", "only API"]);
+    assert_eq!(own.team_states.len(), 2);
+}
+
 #[tokio::test]
 async fn the_check_names_what_is_wrong() {
     for (mode, step, says) in [

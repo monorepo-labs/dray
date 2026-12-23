@@ -97,8 +97,14 @@ def find():
 if cmd == "whoami":
     answer({"login": "ada@example.com", "org": "Fake Org"})
 elif cmd == "filters":
+    if a.get("project"):
+        # That project alone, and a label only it has.
+        own = [p for p in PROJECTS if p["id"] == a["project"]]
+        answer({"projects": own, "labels": [{"name": "bug", "color": "#eb5757"}, {"name": "only " + own[0]["key"]}], "types": []})
     answer({"projects": PROJECTS, "labels": [{"name": "bug", "color": "#eb5757"}], "types": []})
 elif cmd in ("list", "search"):
+    if mode == "noall" and a["scope"] == "all":
+        refuse("invalid", "There is no list of everything here.")
     if mode == "badrows":
         good = row(3)
         answer({"issues": [{"id": 1}, "nope", {**good, "id": "x", "state": "Todo"}, good, {**row(9), "url": "javascript:alert(1)", "priority": "P0", "labels": "bug", "created": "yesterday"}]})

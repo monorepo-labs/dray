@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{create_args, filled, project_id, say, scopes, secrets, which, Auth, Fault, NewIssue, Reader, COMMANDS, READ, WRITE};
+use super::{create_args, filled, project_id, say, scope_name, scopes, secrets, which, Auth, Fault, NewIssue, Reader, COMMANDS, READ, WRITE};
 use crate::byo_boat::plugin::{self as envelope, Plugin};
-use crate::issues::{IssueScope, IssueStateKind};
+use crate::issues::IssueStateKind;
 
 /// Slower than this and the page feels it.
 const SLOW: Duration = Duration::from_secs(5);
@@ -197,19 +197,20 @@ impl Check<'_> {
         }
 
         let mut first: Option<(String, String, String)> = None;
-        for scope in scopes(self.a) {
-            let name = match scope {
-                IssueScope::Created => "created",
-                IssueScope::All => "all",
-                _ => "assigned",
-            };
+        // Dray only ever asks for a scope the manifest names.
+        let names: Vec<_> = scopes(self.a).into_iter().map(scope_name).collect();
+        let widest = names.iter().copied().find(|n| *n == "all");
+        let mut found_in = names[0];
+        for name in names.iter().copied() {
             for state in ["open", "closed"] {
                 let found = self.list(&format!("list {name} {state}"), "list", json!({ "scope": name, "state": state, "limit": PAGE })).await;
-                first = first.or(found);
+                if first.is_none() && found.is_some() {
+                    (first, found_in) = (found, name);
+                }
             }
         }
         if let Some(p) = &project {
-            let args = json!({ "scope": "all", "state": "open", "project": p, "limit": PAGE });
+            let args = json!({ "scope": widest.unwrap_or(names[0]), "state": "open", "project": p, "limit": PAGE });
             first = first.or(self.list("list one project", "list", args).await);
         }
         let Some((id, key, title)) = first else {
@@ -217,7 +218,7 @@ impl Check<'_> {
             return self.writes(write_to, filters).await;
         };
         if self.a.has("search") {
-            self.search(&title, &key).await;
+            self.search(widest.unwrap_or(found_in), &title, &key).await;
         }
         self.get(&id, &key).await;
         self.writes(write_to, filters).await;
@@ -283,12 +284,12 @@ impl Check<'_> {
         first
     }
 
-    async fn search(&mut self, title: &str, key: &str) {
+    async fn search(&mut self, scope: &str, title: &str, key: &str) {
         // The longest word: a tracker's index drops the short ones.
         let Some(word) = title.split(|c: char| !c.is_alphanumeric()).max_by_key(|w| w.chars().count()).filter(|w| !w.is_empty()) else { return };
         let (mut found, mut asked) = (0, 0);
         for state in ["open", "closed"] {
-            let Some(v) = self.good("search", "search", json!({ "scope": "all", "state": state, "text": word, "limit": 50 })).await else { continue };
+            let Some(v) = self.good("search", "search", json!({ "scope": scope, "state": state, "text": word, "limit": 50 })).await else { continue };
             let mut read = Reader::new(self.a);
             let (rows, _) = read.page(&v);
             self.notes("search", read.notes);

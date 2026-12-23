@@ -150,15 +150,17 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
     }
     val connected = integrations?.connected(picks.tracker)
     val q = server?.let { IssueQuery(it, picks.tracker, scopePick, github && closed, picks.repo, team, project, label, issueType, text.trim()) }
-    val filters = server?.let { model.filters[model.filtersKey(it, picks.tracker, picks.repo)] }
+    // What the labels and types belong to: a repository, or a plugin's project.
+    val place = if (github) picks.repo else project.orEmpty().takeIf { isPlugin }.orEmpty()
+    val filters = server?.let { model.filtersFor(it, picks.tracker, place) }
     val list = q?.let { model.lists[it.key] ?: if (it.text.isNotEmpty()) model.lists[it.unsearched.key]?.filter { i -> i.matches(it.text) } else null }
     val error = q?.let { model.errors[it.key] }
 
     LaunchedEffect(live) { live?.let { model.readIntegrations(it) } }
     // A plugin removed or signed out on the desktop: its pick has nothing to draw.
     LaunchedEffect(isPlugin, connected) { if (isPlugin && connected == false) { picks.tracker = "linear"; picks.save() } }
-    LaunchedEffect(live, picks.tracker, picks.repo, connected) {
-        if (live != null && connected == true) model.readFilters(live, picks.tracker, picks.repo)
+    LaunchedEffect(live, picks.tracker, place, connected) {
+        if (live != null && connected == true) model.readFilters(live, picks.tracker, place)
     }
     // Typing waits a beat, so a word is one read rather than one per letter.
     LaunchedEffect(q?.key, live, connected) {
@@ -280,7 +282,7 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                             }
                             TypeAndLabel(filters, issueType, label, { issueType = it }, { label = it })
                         } else if (isPlugin) {
-                            if (filters.projects.isNotEmpty()) ProjectMenu(filters, project) { project = it }
+                            if (filters.projects.isNotEmpty()) ProjectMenu(filters, project) { project = it; label = null; issueType = null }
                             TypeAndLabel(filters, issueType, label, { issueType = it }, { label = it })
                         } else {
                             PickMenu("Team", filters.teams.firstOrNull { it.id == team }?.name ?: "All teams",
