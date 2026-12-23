@@ -17,6 +17,7 @@ final class ConnectTests: XCTestCase {
     /// Back from the background: the chat on screen is read while the list is still out, the others after it.
     func testOpenChatReadsBeforeTheListAnswers() async throws {
         let server = try await FakeServer()
+        defer { server.stop() }
         let store = Store()
         store.addServer(name: "Test", url: "ws://127.0.0.1:\(server.port)", token: String(repeating: "a", count: 64))
         let id = try XCTUnwrap(store.servers.first?.id)
@@ -94,6 +95,13 @@ private final class FakeServer {
     }
 
     func drop() { client?.cancel() }
+
+    /// The handler holds this server and the listener the handler, so neither goes on its own.
+    func stop() {
+        listener.newConnectionHandler = nil
+        listener.cancel()
+        drop()
+    }
 
     func releaseList() {
         holdsList = false
