@@ -12,6 +12,7 @@ import com.yogesh.dray.model.signInHost
 import com.yogesh.dray.model.signInReply
 import com.yogesh.dray.model.vaultNeed
 import com.yogesh.dray.model.wrongPassphrase
+import com.yogesh.dray.net.exposesPassphrase
 import com.yogesh.dray.net.inTheClear
 import com.yogesh.dray.wire.AgentEvent
 import com.yogesh.dray.wire.Payload
@@ -184,5 +185,9 @@ class SecretsTest {
             "ws://127.0.0.1:7317", "ws://localhost:7317", "ws://[::1]:7317", "ws://100.101.2.3:7317",
             "ws://box.tail1234.ts.net:7317", "ws://[fd7a:115c:a1e0::1]:7317", "wss://x.relay.drayhq.com",
         )) assertFalse(safe, inTheClear(safe))
+        val lan = "ws://192.168.1.20:7317"
+        assertTrue(exposesPassphrase(lan, "long enough"))
+        // A keystore's Unlock sends an empty one, and most calls none.
+        assertFalse(exposesPassphrase(lan, "") || exposesPassphrase(lan, null))
     }
 }

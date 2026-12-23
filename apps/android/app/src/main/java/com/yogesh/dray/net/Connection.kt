@@ -338,6 +338,9 @@ fun inTheClear(url: String): Boolean {
     return !(ip.size == 4 && (ip[0] == 127 || (ip[0] == 100 && ip[1] in 64..127)))
 }
 
+/** Whether sending `passphrase` to `url` shows it to the network. An empty one only asks a keystore again, so it goes. */
+fun exposesPassphrase(url: String, passphrase: String?): Boolean = !passphrase.isNullOrEmpty() && inTheClear(url)
+
 /** `ws` → `http`, `wss` → `https`, trailing slash dropped. */
 fun httpOf(socket: String): String = when {
     socket.startsWith("wss://") -> "https://" + socket.removePrefix("wss://")

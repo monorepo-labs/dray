@@ -23,7 +23,7 @@ import com.yogesh.dray.model.stageRuns
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.net.Connection
 import com.yogesh.dray.net.http
-import com.yogesh.dray.net.inTheClear
+import com.yogesh.dray.net.exposesPassphrase
 import com.yogesh.dray.net.Network
 import com.yogesh.dray.net.connectionFailure
 import com.yogesh.dray.net.socketUrl
@@ -491,7 +491,7 @@ class Store(private val context: Context) {
     /** A command on one server, for a screen reading what the store does not hold. */
     suspend fun call(server: String, cmd: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 60_000): JsonElement {
         val c = connections[server] ?: throw DrayError("Not connected")
-        if (args["passphrase"].str != null && inTheClear(c.url)) throw DrayError(
+        if (exposesPassphrase(c.url, args["passphrase"].str)) throw DrayError(
             "${name(server)} is reached over an unencrypted address, so its vault passphrase can't be sent. Connect over Tailscale or Remote access.",
         )
         return c.call(cmd, args, timeoutMs).ok
