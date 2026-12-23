@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   autoLabel,
   autoToLocal,
@@ -9,6 +9,7 @@ import {
   drayBehind,
   isSandboxId,
   providerOf,
+  refreshSandboxes,
   sandboxLabel,
   sandboxNames,
   sandboxPicked,
@@ -16,6 +17,32 @@ import {
   signedInDetail,
   type ConnectedSandbox,
 } from "./byoBoat";
+
+const asked: ((ids: string[]) => void)[] = [];
+vi.mock("@/lib/transport", async (original) => ({
+  ...(await original<typeof import("@/lib/transport")>()),
+  invoke: (cmd: string) => {
+    if (cmd !== "sandbox_accounts") return Promise.resolve([]);
+    return new Promise((resolve) =>
+      asked.push((ids) => resolve(ids.map((id) => ({ id, provider: id, account: { connected: true, login: id, org: null, error: null } })))),
+    );
+  },
+}));
+
+describe("refreshSandboxes", () => {
+  it("asks again for a caller arriving while an older read runs", async () => {
+    const before = refreshSandboxes();
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    // A key added now is not in the answer already on its way.
+    const after = [refreshSandboxes(), refreshSandboxes()];
+    asked[0]([]);
+    expect(await before).toEqual([]);
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    asked[1](["instabox"]);
+    for (const found of await Promise.all(after)) expect(found.map((s) => s.id)).toEqual(["instabox"]);
+    expect(asked).toHaveLength(2);
+  });
+});
 
 describe("signedInDetail", () => {
   const at = "2026-12-07T10:00:00Z";
