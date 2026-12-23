@@ -72,6 +72,7 @@ pub mod files;
 pub mod git;
 pub mod idle;
 pub mod github;
+pub mod install_error;
 pub mod tool_install;
 pub mod gitlab;
 #[path = "harness/harness.rs"]

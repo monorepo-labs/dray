@@ -2658,14 +2658,14 @@ async fn commit_as(bot: &Bot, args: &[&str]) -> Result<()> {
     git(Path::new(&bot.path), &all).await.map(drop)
 }
 
-/// The two halves of one file of a "Learned" row, for View diff.
+/// The two halves of what a "Learned" row changed, for View diff.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn bot_learned_diff(session_id: String, commit: String, path: String) -> Result<learn::LearnedDiff, Fail> {
     let bot = bot_of_session(&session_id).await?;
     Ok(learn::diff(&bot, &commit, &path).await?)
 }
 
-/// Undo on a "Learned" row: reverts that one file of the commit and says so in
+/// Undo on a "Learned" row: reverts that one file or skill of the commit and says so in
 /// the chat, where the row reads it back as undone.
 ///
 /// The bot is told too, hidden like a review: a running child read its

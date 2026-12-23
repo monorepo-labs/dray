@@ -99,11 +99,11 @@ frame from 4KB up (16KB before #1236) arrives as a binary frame of raw-deflated 
 smaller stays text. A transcript page is 0.6–4MB of JSON and deflates about 5×,
 which on a slow link is most of the wait; tungstenite has no permessage-deflate
 to do it. The app offers it to remote servers only, never to loopback. A server
-that never heard of the field ignores it, so no version moved. The Android app
-asks every server (#2411); the iOS app and the browser transport do not yet, and
-need only send the field and inflate a binary frame to. **An event is deflated
-once, for every client that asks** (`Event::message`), at level 3: half the
-default's time on a long session list for about 6% more bytes.
+that never heard of the field ignores it, so no version moved. The iOS (#2417)
+and Android (#2411) apps ask the same way; the browser transport simply never
+asks. **An event is deflated once, for every client that asks**
+(`Event::message`), at level 3: half the default's time on a long session list
+for about 6% more bytes.
 
 **A hello carrying `"deltas":false` is sent no streamed words** (#2394): the
 `agent_event`s whose payload is a `delta`, most of what a running turn puts on

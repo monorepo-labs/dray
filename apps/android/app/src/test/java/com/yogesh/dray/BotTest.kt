@@ -176,10 +176,10 @@ class BotTest {
         val items = botItems(listOf(
             user("u1", "Review: The user just corrected you.", kickoff = true),
             said("a1", "Nothing to keep."),
-            ev("l", """{"type":"learned","commit":"abc","files":[{"path":"AGENTS.md","kind":"instructions","change":"changed","summary":"Check"},{"path":"s.md","kind":"skill","change":"added","summary":"Fork"}]}"""),
-            ev("x", """{"type":"learned_undone","commit":"abc","path":"s.md"}"""),
+            ev("l", """{"type":"learned","commit":"abc","files":[{"path":"AGENTS.md","kind":"instructions","change":"changed","summary":"Check"},{"path":".claude/skills/fork","kind":"skill","change":"added","summary":"Fork"}]}"""),
+            ev("x", """{"type":"learned_undone","commit":"abc","path":".claude/skills/fork"}"""),
         ))
-        assertEquals(listOf("l:AGENTS.md", "l:s.md"), items.map { it.id })
+        assertEquals(listOf("l:AGENTS.md", "l:.claude/skills/fork"), items.map { it.id })
         assertFalse((items[0] as BotItem.Learned).undone)
         assertTrue((items[1] as BotItem.Learned).undone)
         assertEquals("New skill", lessonKind(Lesson("p", "skill", "added", "")))

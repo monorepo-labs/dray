@@ -51,7 +51,36 @@ async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: 
     if method == Method::POST && path == "/instances" {
         headers.push(("Idempotency-Key", idempotency.as_str()));
     }
-    sandbox::http(WHO, method, &format!("{}{path}", api_base()), &headers, body.as_ref(), wait).await
+    let url = format!("{}{path}", api_base());
+    // An instance between two states, a sleep's checkpoint being written say.
+    settled(|e| e.code == "try_again", || sandbox::http(WHO, method.clone(), &url, &headers, body.as_ref(), wait)).await
+}
+
+/// How long to leave a call Agent37 asks to have again, each time it asks:
+/// about a minute, a large instance's sleep taking tens of seconds.
+const AGAIN: [u64; 6] = [2, 4, 8, 15, 15, 15];
+
+/// Makes `call` again while it answers a refusal that `passes`.
+async fn settled<F, R>(passes: impl Fn(&Refusal) -> bool, mut call: F) -> Result<Value, Refusal>
+where
+    F: FnMut() -> R,
+    R: std::future::Future<Output = Result<Value, Refusal>>,
+{
+    for wait in AGAIN {
+        match call().await {
+            Err(e) if passes(&e) => tokio::time::sleep(Duration::from_secs(wait)).await,
+            done => return done,
+        }
+    }
+    call().await
+}
+
+/// What Agent37's docs call transient on the command host.
+fn passing(e: &Refusal) -> bool {
+    matches!(
+        e.code.as_str(),
+        "try_again" | "container_unreachable" | "upstream_unreachable" | "host_mesh_not_ready" | "instance_saturated" | "wake_timeout" | "wake_failed"
+    )
 }
 
 fn resources(size: &str) -> Result<Value, Refusal> {
@@ -166,12 +195,15 @@ pub async fn delete(key: &str, id: &str) -> Result<(), Refusal> {
 }
 
 async fn run(key: &str, id: &str, command: String, background: bool, wait: u64) -> Result<Value, Refusal> {
-    let mut body = json!({ "command": command });
+    // Named, so the same call made again gets this run's result rather than
+    // running the command twice.
+    let mut body = json!({ "command": command, "name": uuid::Uuid::new_v4().simple().to_string() });
     if background {
         body["background"] = json!(true);
     }
     let url = format!("{}/instances/{id}/exec", sandbox_base());
-    sandbox::http(WHO, Method::POST, &url, &[("X-Agent37-Key", key)], Some(&body), Duration::from_secs(wait + 30)).await
+    let headers = [("X-Agent37-Key", key)];
+    settled(passing, || sandbox::http(WHO, Method::POST, &url, &headers, Some(&body), Duration::from_secs(wait + 30))).await
 }
 
 /// A command waits at most 900 seconds on Agent37's side, so `wait` is held

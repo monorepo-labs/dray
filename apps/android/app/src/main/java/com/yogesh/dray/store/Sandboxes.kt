@@ -295,7 +295,7 @@ class Sandboxes(private val store: Store) {
         } catch (e: Exception) {
             // A refused size moves the saved one.
             runCatching { decodeOrNull<BoatSizes>(call(at, "boat_sizes")) }.getOrNull()?.let { sizes[at] = it }
-            throw DrayError("Couldn't start a $name machine: ${e.message}")
+            throw DrayError("Couldn't start the $name machine: ${e.message}")
         }
         onStep(Step.Cloning)
         return try {

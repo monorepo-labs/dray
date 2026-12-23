@@ -14,6 +14,8 @@ describe("trackOnboarding", () => {
     trackOnboarding("git_install", "failed", { reason: "error" });
     trackOnboarding("agent_install", "failed", { harness: "pi", reason: "error" });
     trackOnboarding("agent_install", "failed", { harness: "codex", reason: "error" });
+    // Told apart by the error, which is never sent.
+    for (const err of ["disk full", "disk full", "offline"]) trackOnboarding("agent_install", "failed", { harness: "pi", reason: "error" }, err);
     trackOnboarding("git_install", "shown");
     trackOnboarding("git_install", "shown");
     expect(calls.mock.calls.map(([, args]) => args)).toEqual([
@@ -21,6 +23,8 @@ describe("trackOnboarding", () => {
       { step: "git_install", outcome: "failed", detail: { reason: "error" } },
       { step: "agent_install", outcome: "failed", detail: { harness: "pi", reason: "error" } },
       { step: "agent_install", outcome: "failed", detail: { harness: "codex", reason: "error" } },
+      { step: "agent_install", outcome: "failed", detail: { harness: "pi", reason: "error" } },
+      { step: "agent_install", outcome: "failed", detail: { harness: "pi", reason: "error" } },
       { step: "git_install", outcome: "shown", detail: null },
       { step: "git_install", outcome: "shown", detail: null },
     ]);
@@ -44,6 +48,8 @@ describe("onboardingFailure", () => {
     expect(onboardingFailure("the Git installer has no published checksum")).toBe("download_failed");
     expect(onboardingFailure("no Git installer for this PC")).toBe("no_installer");
     expect(onboardingFailure("Codex install failed")).toBe("installer_failed");
+    expect(onboardingFailure("Codex install failed: the disk is full")).toBe("installer_failed");
+    expect(onboardingFailure("pi needs Node.js, and installing it failed: the disk is full")).toBe("dependency_failed");
     expect(onboardingFailure(new Error("E: Unable to locate package gh at /home/me"))).toBe("error");
   });
 });
