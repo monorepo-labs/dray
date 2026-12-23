@@ -12,6 +12,224 @@ firing work off and checking on it.
 machine still spawns the agents and owns `~/.dray`; MCP only replaces the
 client.
 
+## One address for everyone
+
+**Decided 2026-12-23, not built.** Everyone connects to
+`https://mcp.drayhq.com/mcp` and signs in to their Dray account. That one
+connection reaches every server they may use. It replaces an address per
+server, which is what the rest of this file, from *Where it is reached* on,
+describes and what the branch holds today. The screens are being redrawn in
+Mirror and are not covered here.
+
+```
+Claude, ChatGPT, Grok, Codex
+        │  MCP over HTTPS, the person's token
+        ▼
+mcp.drayhq.com ───────► www.drayhq.com
+        ▲   who is this, which servers?
+        │  one link each, dialled by the server
+   Mac · Linux box · work server
+```
+
+### 1. The service
+
+**A small Rust program, always running, on a box of its own.** It does four
+things:
+
+- Answers MCP at `/mcp`, both protocol eras, and the connect guide at the same
+  address.
+- Asks drayhq.com who a token belongs to and which servers they may use.
+- Passes each tool call to the right server and hands back its answer. A list,
+  such as `list_sessions`, asks all of them and joins the answers.
+- Holds the links the servers dial in on.
+
+It runs no agents, has no database and keeps nothing on disk but its
+certificate and its log.
+
+**Sign-in is drayhq.com's**, which already has the accounts. The service only
+names it as its sign-in server, which the MCP spec allows on another address.
+Better Auth's `@better-auth/oauth-provider` covers what assistants need on
+paper: client documents, open registration, link and code, refresh rotation,
+`iss`. Three things to prove before leaning on it: Grok's `cursor://` return
+address, a loopback return on any port, and one long-lived token for an agent
+that can't refresh. Whatever it can't do is ported from
+[auth.rs](src-tauri/src/mcp/auth.rs).
+
+**Why not Vercel, beside the site.** Vercel takes WebSockets now, but closes
+each at the function's time limit, minutes, and two links can land on two
+instances that can't see each other. This needs one process holding every link.
+
+**Why not the relay's box.** The relay's promise is that it reads nothing. A
+program that does read has no place beside it.
+
+**Why a plain VPS rather than a host like Railway.** There, TLS ends at the
+host's edge, so one more company could read the traffic. On our own box it ends
+in our process, as the relay's own pages do.
+
+One process to begin with. A deploy drops every link for a few seconds and the
+servers dial back. A second one would need calls passed between the two, and
+waits until load asks for it.
+
+### 2. Reaching a person's servers
+
+**Each linked server dials the service itself**, on a second outgoing
+connection beside the relay's.
+
+- It works with Remote access off, and with it on Tailscale. Neither the relay
+  nor a public address is involved, and nobody opens a port.
+- The server asks drayhq.com for a ten-minute ticket with the credential it
+  already holds from `dray login`, and shows that to the service. The service
+  never sees the credential itself.
+- It sends a heartbeat every 10s, counts as gone after 30s, and redials with a
+  growing wait, as the relay's link does.
+- The link carries assistants' tool calls and nothing else. No serve token
+  crosses it, and the server still checks each request against its own list
+  (`for_assistants`).
+
+**The rejected way was calling each server at its relay address.** It needs
+Remote access on, drayhq.com to learn every address, and higher relay limits,
+since every call would come from one place.
+
+**Every linked server joins by itself**, new ones too, with a switch on each
+machine to stay out. The switch lives on the machine, so nothing on our side
+can turn it back on.
+
+**Naming one.** Each server's name is the `machine` argument the tools already
+take, and every answer says which server it came from. A session id finds its
+own server. Starting work or writing to a bot with two possible servers is
+refused with their names, never guessed. Two servers with one name are told
+apart by org.
+
+**Machines that aren't linked** are still reached through a server that holds
+them, as today, with full access. A linked one is only ever reached directly:
+going through another would step round its own allow list. Dray Cloud machines
+are linked to no org and are left out of the first version.
+
+### 3. Access, and how it ends
+
+- **An assistant's sign-in belongs to a person**, Full or Read only, across all
+  their servers.
+- **Which servers is never stored on it.** drayhq.com works it out per call from
+  what is already there: the server's allow list, joined to membership of its
+  org.
+- **The yes is signed.** For each server drayhq.com gives the service a permit
+  naming the person, the server and the access, good for 60s. The server checks
+  the signature itself and refuses a call without one. The service can't write
+  its own.
+
+| What happens | Effect |
+|---|---|
+| Dropped from an org | That org's servers disappear from their assistants within 10s, 60s at the very worst. Other orgs' servers carry on. |
+| Taken off one server's list | The same, for that server. |
+| Server unlinked, or its switch turned off | Gone for everybody. |
+| Assistant signed out on the account page | It reaches nothing from then on. |
+| Account deleted | All of its assistants are signed out. |
+
+A session an assistant already started keeps running: it is the server's work.
+
+**One thing differs from today**: adding someone back to an org brings those
+servers back to the assistants they still have connected. Today they would sign
+in again. The sign-in is the account's now, not the server's.
+
+**One connection also spans orgs**, so a work server and a home one sit in the
+same chat, and an assistant can carry text between them. An org that doesn't
+want that turns the switch off on its servers.
+
+### 4. What the service can see
+
+**Everything an assistant sends and gets back.** Prompts, agents' replies, the
+commands on permission cards, terminal output, screenshots, file names. The
+encryption from the assistant ends at our service, and a new one begins to the
+server. It can't be otherwise: assistants speak plain MCP to one address, and
+something there has to read a call to know where it goes.
+
+**It could also act.** While someone has an assistant connected, whoever took
+over the service could use that sign-in on that person's servers, and full
+access includes a terminal. This is the real cost of one address. Today each
+server is its own door and the relay can't read what passes.
+
+What limits it:
+
+- **No assistant connected means no way in.** Permits are only given for a live
+  sign-in, so for everyone else the service holds a link it can't use.
+- **Nothing that passes is stored.** The log has the time, person, server, tool
+  name, how long it took and whether it worked, for 14 days. Never what was
+  asked or answered.
+- Tokens are held in memory for seconds and never logged.
+- Signing keys stay with drayhq.com, so taking over the box doesn't give the
+  power to make permits.
+
+What doesn't change: **the apps, phones and share links still go through the
+relay, which still reads nothing.** drayhq.com learns which assistant a person
+connected and when it was used, not what was said.
+
+The assistant's maker reads all of this already. What is new is that we could
+too, so the privacy page and the connect page must say so before it goes out.
+
+### 5. When a server is offline
+
+- **It stays listed**, marked offline with when it was last seen.
+- **A call to it waits 10s**, enough for a restart, then says "Mac Studio is
+  offline, last seen 2 hours ago. Nothing was sent."
+- **Nothing is queued.** A message that lands hours later, unseen, is worse
+  than one refused.
+- **Lists give what they have** and name the servers that didn't answer. Each
+  gets 5s, so one slow machine doesn't hold up the rest.
+- **A link lost halfway through a change** answers "this may have gone through,
+  check before trying again". It is never sent twice by us.
+- **A Dray too old for a tool** says so, with how to update.
+- **If the service is down**, assistants reach nothing. Agents, the apps and
+  phones carry on. If drayhq.com is down, calls fail within a minute, since no
+  permit can be renewed.
+
+### 6. What stays, changes and goes
+
+Nothing here has shipped, so nobody has to be moved over.
+
+| | What |
+|---|---|
+| **Stays on the server** | All the tools and what they do, what is left out and why, the rules for cards, the request allow list. |
+| **Moves to the service** | The MCP protocol code, the connect guide and its one-sentence prompt. The tool list becomes a shared crate, so both sides read one copy. |
+| **Moves to drayhq.com** | Assistant sign-in, client documents, registration, link and code, the list of connected assistants and signing one out. |
+| **Changes** | A server checks a signed permit in place of asking the site on each call. Read only covers every server, not one. The held docs are rewritten for one address. |
+| **Goes** | `/mcp` and `/oauth/*` on each server, loopback included, where agents have `dray`. `mcp.json`. Pairing codes, `dray server assistant`, and the assistant list per server. Turning Remote access on to connect, and the refusal on Tailscale. The relay limits work under *Before it goes out*. |
+
+Pairing codes go because link and code does their job: the agent shows a link,
+the person approves it on any device, and access is theirs from the start.
+
+### 7. What it needs
+
+Each of these waits for a yes.
+
+- **Tables** on drayhq.com, from the sign-in plugin: `oauthClient`,
+  `oauthResource`, `oauthClientResource`, `oauthRefreshToken`,
+  `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, and one for link
+  codes. Perhaps one more for long-lived tokens. The exact migration is shown
+  before it runs, dev first. `server`, `server_access` and `member` don't
+  change. `mcp_sign_in`, already in production, is left unused, and dropping it
+  is a question for later.
+- **Packages**: `@better-auth/oauth-provider`, and Better Auth from 1.7.27 to at
+  least 1.7.31, which it asks for.
+- **Keys**: permits and tickets are signed with the key drayhq.com already has
+  (`jwks`). One new secret, `MCP_SERVICE_SECRET`, on both the site and the box,
+  so only the service can ask for permits.
+- **Settings**: `MCP_ORIGIN` on the site, `DRAY_MCP_URL` to point a dev server
+  at a local service, and the on/off switch in each machine's `settings.json`.
+- **A box and a DNS record** for `mcp.drayhq.com`, with its own certificate.
+- **Text**: the privacy page, the Remote access page and the held assistants
+  page.
+
+### Order
+
+1. Sign-in on drayhq.com, against a local Postgres. The three things to prove
+   come first.
+2. The server's link and permit check, and the service, all on one machine.
+   Tested with Claude Code and Codex, two servers, one going offline, and
+   someone dropped from an org mid-call.
+3. Tables, box, DNS and the site's deploy, each with a yes.
+4. Real Claude, ChatGPT and Grok, which only reach a public address. Then the
+   switch.
+
 ## Where it is reached
 
 **On the serve listener, beside `/file` and `/upload`** ([serve.rs](src-tauri/src/serve.rs)
@@ -358,6 +576,8 @@ wall against an assistant that means harm.
 
 Read 2026-12-22 unless they are older posts.
 
+- Vercel WebSockets, closed at the function's limit (read 2026-12-23): https://vercel.com/docs/functions/websockets
+- Better Auth OAuth provider (read 2026-12-23): https://www.better-auth.com/docs/plugins/oauth-provider
 - MCP transport: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
 - MCP versions: https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning
 - MCP authorization: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
