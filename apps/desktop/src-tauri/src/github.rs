@@ -807,6 +807,31 @@ impl PrUnavailable {
 
 // ── running it ────────────────────────────────────────────────────────────────
 
+/// Whether git or gh, cloning or fetching, says GitHub won't show the repo to
+/// this login or to none. GitHub answers a private repo and one that doesn't
+/// exist alike, so this can't tell them apart.
+pub(crate) fn unreadable(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    // A 403 too, and it passes.
+    if said.contains("rate limit") {
+        return false;
+    }
+    [
+        "could not read username",
+        "terminal prompts disabled",
+        "repository not found",
+        "could not resolve to a repository",
+        "authentication failed for",
+        "invalid username or token",
+        "returned error: 403",
+        "write access to repository not granted",
+        "http 403",
+        "http 404",
+    ]
+    .iter()
+    .any(|s| said.contains(s))
+}
+
 /// The one message that is ours rather than `gh`'s, since a binary that does
 /// not exist writes no stderr. Sentinel as well as text: [`unavailable`] reads
 /// it back to tell "no CLI" from a CLI that answered badly.

@@ -573,11 +573,14 @@ pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>,
     let _ = fs::remove_dir_all(&staging).await;
     fs::create_dir_all(staging.parent().unwrap_or(&parent)).await.map_err(anyhow::Error::from)?;
     let command = match &gitlab {
-        Some(project) => crate::gitlab::clone_command(project, &staging).await,
+        Some(project) => crate::gitlab::clone_command(project, &staging).await.map(|c| (c, true)),
         None => github_clone_command(&slug, &staging).await,
-    }
-    .map_err(|e| anyhow!(e))?;
-    clone(command, &slug, &sink).await.map_err(|e| anyhow!(e))?;
+    };
+    let (command, signed_in) = command.map_err(|e| anyhow!(e))?;
+    clone(command, &slug, &sink).await.map_err(|said| match gitlab {
+        None if github::unreadable(&said) => anyhow!(unreadable_repo(&slug, signed_in)),
+        _ => anyhow!(said),
+    })?;
     fs::rename(&staging, &dir).await.map_err(|e| anyhow!("could not move the clone into {shown}: {e}"))?;
     add_project(&path).await
 }
@@ -660,7 +663,8 @@ fn gitlab_repo_name(project: &crate::gitlab::Project) -> Option<&str> {
 
 /// `gh repo clone`, on gh's own protocol and login, or plain git over https
 /// with no login.
-async fn github_clone_command(slug: &str, dir: &Path) -> Result<Command, String> {
+/// And whether GitHub is signed in here, for a refusal to say.
+async fn github_clone_command(slug: &str, dir: &Path) -> Result<(Command, bool), String> {
     let gh = binpath::gh().await;
     // A GitHub login reaches private repos; with none, `gh` refuses even a
     // public one, which plain git over https clones. A Cloud machine without
@@ -691,7 +695,15 @@ async fn github_clone_command(slug: &str, dir: &Path) -> Result<Command, String>
         (None, true) => return Err(github::NO_CLI.into()),
     };
     command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
-    Ok(command)
+    Ok((command, signed_in))
+}
+
+/// Said in place of git's "could not read Username" and gh's GraphQL error.
+fn unreadable_repo(slug: &str, signed_in: bool) -> String {
+    match signed_in {
+        true => format!("the GitHub account signed in on that machine can't read {slug}. Give it access on GitHub, or sign in to one that has it."),
+        false => format!("{slug} is private or doesn't exist, and that machine isn't signed in to GitHub."),
+    }
 }
 
 /// Runs a clone, streaming git's progress as `clone_progress`. `Err` is the

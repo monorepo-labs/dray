@@ -21,6 +21,8 @@ struct World {
     boxes: HashMap<String, (String, u32)>,
     /// Boat's `ttlSeconds` as each PATCH set it, by sandbox, in order.
     ttls: HashMap<String, Vec<u64>>,
+    /// Agent37 calls already answered once with a passing refusal.
+    passed: std::collections::HashSet<String>,
     /// Snapshot name → its id and the folder it copied.
     snapshots: HashMap<String, String>,
 }
@@ -114,6 +116,13 @@ fn stubs() -> &'static Path {
             std::fs::write(&path, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
             make_executable(&path);
         }
+        // gh as far as a clone goes: a login in its own file, or in a keyring
+        // only a session bus reaches, and a refusal of any repo named private.
+        for (name, script) in [("gh", GH), ("dbus-run-session", "#!/bin/sh\nshift\nFAKE_BUS=1 exec \"$@\"\n")] {
+            let path = dir.join(name);
+            std::fs::write(&path, script).unwrap();
+            make_executable(&path);
+        }
         // macOS ships no `setsid`, which a detached exec's line starts with:
         // there it just runs the command. A host with one keeps its own.
         if !on_path("setsid") {
@@ -199,6 +208,25 @@ fn fork(world: &mut World, prefix: &str, source: &str) -> Option<String> {
     Some(id)
 }
 
+const GH: &str = r#"#!/bin/sh
+hosts="$HOME/.config/gh/hosts.yml"
+case "$1 $2" in
+  "auth token")
+    grep -q oauth_token "$hosts" 2>/dev/null && { sed -n 's/.*oauth_token: //p' "$hosts"; exit 0; }
+    [ -n "$FAKE_BUS" ] && cat "$HOME/.fake-keyring" 2>/dev/null && exit 0
+    echo "no oauth token found for github.com" >&2; exit 1 ;;
+  "auth login") read -r t; case " $* " in *" --insecure-storage "*) printf 'github.com:\n    oauth_token: %s\n' "$t" >"$hosts" ;; esac ;;
+  "repo clone")
+    case "$3" in *private*) echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1 ;; esac
+    exec git clone -q "https://github.com/$3.git" "$4" ;;
+esac
+"#;
+
+/// Whether this is the first `call`, for one a fake refuses in passing.
+fn first(world: &Arc<Mutex<World>>, call: String) -> bool {
+    world.lock().unwrap().passed.insert(call)
+}
+
 fn snapshot(world: &mut World, source: &str, name: &str) {
     world.next += 1;
     let id = format!("sn_{}", world.next);
@@ -257,6 +285,12 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
     let home = |id: &str| world.lock().unwrap().root.join("boxes").join(id);
 
     match prefix {
+        // GitHub to a clone with no login it takes: git then asks for one.
+        "github" => {
+            let mut said = answer(401, Value::Null);
+            said.headers_mut().insert("WWW-Authenticate", hyper::header::HeaderValue::from_static("Basic realm=\"GitHub\""));
+            said
+        }
         "boat" => {
             if bearer != format!("Bearer {KEY}") {
                 return answer(401, json!({ "code": "unauthorized", "message": "Bad key" }));
@@ -494,6 +528,9 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                     Some(new) => answer(201, json!({ "id": new, "status": "running" })),
                     None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
                 },
+                ("POST", ["instances", id, "snapshot"]) if first(world, format!("snapshot {id}")) => {
+                    answer(409, json!({ "error": { "code": "try_again", "message": "The instance is being updated." } }))
+                }
                 ("POST", ["instances", id, "snapshot"]) => {
                     let name = body["name"].as_str().unwrap();
                     if !name.chars().next().is_some_and(|c| c.is_ascii_lowercase()) || name.len() > 63 {
@@ -521,6 +558,11 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                 ("POST", ["instances", id, "exec"]) => {
                     if !home(id).exists() {
                         return answer(404, json!({ "error": "not_found" }));
+                    }
+                    // The host drops one call; made again, it carries the same name.
+                    let name = body["name"].as_str().unwrap_or_default();
+                    if name.is_empty() || first(world, format!("exec {id}")) {
+                        return answer(502, json!({ "error": "container_unreachable" }));
                     }
                     let command = body["command"].as_str().unwrap_or_default().to_string();
                     let background = body["background"].as_bool().unwrap_or(false);
