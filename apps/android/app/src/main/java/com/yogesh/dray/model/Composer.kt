@@ -70,9 +70,15 @@ object Composer {
         return Mention(start, end, text.substring(start + 1, end))
     }
 
+    /** `path` as a mention, quoted where a bare one would stop short of its end: `mentionOf` in the desktop's `mention.ts`. */
+    private fun mentionOf(path: String): String {
+        val bare = path.none { it.isWhitespace() } && !path.startsWith('"') && path.last().let { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '/' }
+        return if (bare) "@$path" else "@\"" + path.replace("\"", "\\\"") + "\""
+    }
+
     /** Puts `@path` in place of the mention, always one space after it: two run together parse as one. */
     fun applyMention(text: String, span: Mention, path: String): Edit {
-        val head = text.substring(0, span.start) + "@" + path
+        val head = text.substring(0, span.start) + mentionOf(path)
         val tail = text.substring(span.end)
         return Edit(head + if (tail.startsWith(" ")) tail else " $tail", head.length + 1)
     }
