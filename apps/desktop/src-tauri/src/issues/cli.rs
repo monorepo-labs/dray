@@ -33,7 +33,7 @@ async fn run(request: TrackerRequest) -> Result<Value, String> {
             if envelope::find_tracker(&id).is_none() {
                 return Err(match id.as_str() {
                     "gitlab" => "GitLab isn't a plugin. Its sign-in is glab's own: `glab auth logout`.".into(),
-                    "linear" | "github" => format!("{id} isn't a plugin. Its sign-in is in Dray's settings, under Issue trackers."),
+                    "linear" | "github" => format!("{id} isn't a plugin. Its sign-in is in Dray's Settings, under Integrations."),
                     _ => format!("No tracker plugin {id} is installed here."),
                 });
             }

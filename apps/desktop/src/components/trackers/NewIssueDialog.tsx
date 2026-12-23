@@ -292,11 +292,11 @@ function Pick<T extends string>({
           className={unset ? "font-normal text-muted-foreground" : "font-normal"}
         >
           {icon}
-          <span className="max-w-60 truncate">{text}</span>
+          <span className="max-w-80 truncate">{text}</span>
           <ChevronDown className="size-3 opacity-60" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-80 w-60 overflow-y-auto">
+      <DropdownMenuContent align="start" className="max-h-80 w-auto max-w-96 min-w-60 overflow-y-auto">
         {options.map((option) => (
           <DropdownMenuCheckboxItem
             key={option.id}

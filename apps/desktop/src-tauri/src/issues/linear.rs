@@ -53,14 +53,8 @@ async fn query(key: &str, document: &str, variables: Value) -> Result<Value, Iss
         return Err(IssueUnavailable::Unauthorized);
     }
 
-    if let Some(message) = first_error(&body) {
-        // Linear reports a bad key as an ordinary GraphQL error too, so the
-        // sentence is what tells the two apart at 200.
-        let lower = message.to_lowercase();
-        if lower.contains("authentication") || lower.contains("unauthorized") {
-            return Err(IssueUnavailable::Unauthorized);
-        }
-        return Err(IssueUnavailable::Other(message));
+    if let Some(refused) = first_error(&body) {
+        return Err(refused);
     }
 
     if !status.is_success() {
@@ -70,17 +64,20 @@ async fn query(key: &str, document: &str, variables: Value) -> Result<Value, Iss
     Ok(body.get("data").cloned().unwrap_or(Value::Null))
 }
 
-fn first_error(body: &Value) -> Option<String> {
-    let errors = body.get("errors")?.as_array()?;
-    let first = errors.first()?;
+fn first_error(body: &Value) -> Option<IssueUnavailable> {
+    let first = body.get("errors")?.as_array()?.first()?;
+    // A code in words, "usage limit exceeded". What Linear wrote for a person
+    // sits beside it.
+    let message = first.get("message").and_then(Value::as_str).unwrap_or("Linear rejected the query");
 
-    Some(
-        first
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("Linear rejected the query")
-            .to_string(),
-    )
+    // Linear reports a bad key as an ordinary GraphQL error too, so the
+    // message is what tells the two apart at 200.
+    let lower = message.to_lowercase();
+    if lower.contains("authentication") || lower.contains("unauthorized") {
+        return Some(IssueUnavailable::Unauthorized);
+    }
+    let said = first.pointer("/extensions/userPresentableMessage").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+    Some(IssueUnavailable::Other(said.unwrap_or(message).to_string()))
 }
 
 // ── queries ──────────────────────────────────────────────────────────────────
@@ -1184,12 +1181,23 @@ mod tests {
     /// about it — the one wire fact this module is most likely to be broken by.
     #[test]
     fn errors_are_read_before_data() {
-        let body = json!({ "data": null, "errors": [{ "message": "Entity not found" }] });
-        assert_eq!(first_error(&body).as_deref(), Some("Entity not found"));
-
-        assert!(first_error(&json!({ "data": { "viewer": {} } })).is_none());
+        let said = |body: Value| match first_error(&body) {
+            Some(IssueUnavailable::Other(said)) => Some(said),
+            Some(IssueUnavailable::Unauthorized) => Some("unauthorized".into()),
+            _ => None,
+        };
+        assert_eq!(said(json!({ "data": null, "errors": [{ "message": "Entity not found" }] })).as_deref(), Some("Entity not found"));
+        assert!(said(json!({ "data": { "viewer": {} } })).is_none());
         // An error array with an unfamiliar shape still reads as an error.
-        assert!(first_error(&json!({ "errors": [{}] })).is_some());
+        assert!(said(json!({ "errors": [{}] })).is_some());
+
+        // Both as captured: a workspace at its plan's limit, and a bad key.
+        let full = json!({ "data": null, "errors": [{ "message": "usage limit exceeded", "extensions": {
+            "code": "USAGE_LIMIT_EXCEEDED", "userPresentableMessage": "You've exceeded the free issue limit for this workspace." } }] });
+        assert_eq!(said(full).as_deref(), Some("You've exceeded the free issue limit for this workspace."));
+        let key = json!({ "errors": [{ "message": "Authentication required, not authenticated", "extensions": {
+            "code": "AUTHENTICATION_ERROR", "userPresentableMessage": "You need to authenticate to access this operation." } }] });
+        assert_eq!(said(key).as_deref(), Some("unauthorized"));
     }
 
     /// `position` alone is not an ordering across a workflow — Linear only
