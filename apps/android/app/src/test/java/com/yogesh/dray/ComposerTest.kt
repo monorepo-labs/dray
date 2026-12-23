@@ -56,6 +56,15 @@ class ComposerTest {
         assertEquals(Composer.Edit("fix @src/app.ts now", 16), Composer.applyMention(mid, Composer.mention(mid, 7)!!, "src/app.ts"))
     }
 
+    @Test fun aPickedFileWithASpaceIsQuoted() {
+        fun picked(path: String) = Composer.applyMention("@a", Composer.mention("@a", 2)!!, path).text
+        assertEquals("@\"docs/my file.md\" ", picked("docs/my file.md"))
+        assertEquals("@\"Shot 1.54\u202fPM.png\" ", picked("Shot 1.54\u202fPM.png"))
+        assertEquals("@\"say \\\"hi\\\".md\" ", picked("say \"hi\".md"))
+        assertEquals("@\"end)\" ", picked("end)"))
+        assertEquals("@app/[id]/a@b.ts ", picked("app/[id]/a@b.ts"))
+    }
+
     @Test fun resetTimeSaysTomorrowPastMidnight() {
         val zone = ZoneId.of("UTC")
         val now = ZonedDateTime.of(2026, 12, 3, 23, 0, 0, 0, zone).toInstant().toEpochMilli()
