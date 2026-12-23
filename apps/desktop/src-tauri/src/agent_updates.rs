@@ -314,6 +314,12 @@ pub async fn check_agent_updates() -> Vec<AgentCheck> {
 /// line, the only thing that names which step failed.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn update_agent(harness: Harness) -> Result<Option<AgentUpdate>, String> {
+    let _held = crate::agent_upkeep::hold_sends(harness).await;
+    run_update(harness).await
+}
+
+/// [`update_agent`] for a caller already holding the agent's sends.
+pub(crate) async fn run_update(harness: Harness) -> Result<Option<AgentUpdate>, String> {
     let bin = binpath::agent_binary(harness).await;
     if !bin.is_absolute() {
         return Err(format!("{} is not installed", harness.label()));

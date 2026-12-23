@@ -53,6 +53,10 @@ pub struct Schedule {
     pub at: Option<String>,
     #[serde(default)]
     pub days: Vec<u8>,
+    /// A later build's kind, kept through a rewrite of the list.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 /// How a run ended. `outcome` is a string, not an enum, for [`Schedule`]'s
@@ -115,6 +119,11 @@ pub struct Routine {
     #[serde(default, skip_serializing_if = "is_zero")]
     #[ts(skip)]
     pub quiet_runs: u32,
+    /// Fields a newer build wrote, carried back untouched: `SessionIndexItem`'s
+    /// own `unknown` bargain, since this file is rewritten whole too.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -408,6 +417,7 @@ pub async fn add(bot: &bots::Bot, name: &str, prompt: &str, schedule: Schedule, 
             run_is_retry: false,
             retry_due: false,
             quiet_runs: 0,
+            unknown: Default::default(),
         };
         list.push(routine.clone());
         Ok(routine)
@@ -1091,12 +1101,23 @@ mod tests {
     }
 
     #[test]
+    fn rewriting_the_list_keeps_what_a_newer_build_wrote() {
+        let r: Routine = serde_json::from_str(
+            r#"{"id":"r1","botId":"b","name":"n","prompt":"p","schedule":{"cron":"* * * * *"},"created":"x","fromLater":1}"#,
+        )
+        .unwrap();
+        let written = serde_json::to_value(&r).unwrap();
+        assert_eq!(written["fromLater"], 1);
+        assert_eq!(written["schedule"]["cron"], "* * * * *");
+    }
+
+    #[test]
     fn an_unknown_schedule_kind_still_reads() {
         let r: Routine = serde_json::from_str(
             r#"{"id":"r1","botId":"b","name":"n","prompt":"p","schedule":{"cron":"* * * * *"},"created":"x"}"#,
         )
         .unwrap();
-        assert_eq!(r.schedule, Schedule::default());
+        assert_eq!((r.schedule.every_minutes, r.schedule.at.as_deref()), (None, None));
         assert_eq!(r.schedule.next_after(Local::now()), None);
     }
 
