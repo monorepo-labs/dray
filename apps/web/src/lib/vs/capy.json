@@ -44,6 +44,13 @@
       "source": "https://docs.capy.ai/api-reference/overview",
       "note": "'API access' listed on every plan at https://capy.ai/pricing."
     },
+    "mcp_server": {
+      "value": null,
+      "label": null,
+      "detail": "Its docs cover adding MCP servers for threads to use, and controlling Capy through its REST API; none describes an MCP server that runs Capy.",
+      "source": "https://docs.capy.ai/integrations/mcp",
+      "note": "Searched docs.capy.ai/llms-full.txt. Checked 2026-12-23."
+    },
     "parallel_worktrees": {
       "value": "yes",
       "label": null,
@@ -73,11 +80,11 @@
       "note": null
     },
     "sandbox": {
-      "value": "no",
-      "label": "Capy's own VMs",
-      "detail": "Every cloud thread runs on Capy's own Linux microVM; no outside sandbox provider. Your own cloud only on request.",
-      "source": "https://docs.capy.ai/machines",
-      "note": "Checked 2026-12-08."
+      "value": "partial",
+      "label": "Capy's own; your cloud on Enterprise",
+      "detail": "Cloud threads run on Capy's own Firecracker microVMs. Running in your own cloud is an Enterprise option.",
+      "source": "https://docs.capy.ai/admin/security",
+      "note": "Machines: https://docs.capy.ai/machines. Checked 2026-12-23."
     },
     "managed_cloud": {
       "value": "yes",
@@ -170,6 +177,8 @@
     "https://docs.capy.ai/faq",
     "https://docs.capy.ai/models-and-pricing",
     "https://docs.capy.ai/api-reference/overview",
-    "https://docs.capy.ai/pull-requests"
+    "https://docs.capy.ai/pull-requests",
+    "https://docs.capy.ai/integrations/mcp",
+    "https://docs.capy.ai/admin/security"
   ]
 }

@@ -44,6 +44,13 @@
       "source": "https://orca.dev/docs/cli/overview",
       "note": null
     },
+    "mcp_server": {
+      "value": null,
+      "label": null,
+      "detail": "Its docs cover adding MCP servers for agents to use, and controlling Orca through the Orca CLI; none describes an MCP server that runs Orca.",
+      "source": "https://orca.dev/docs/agents/mcp-servers",
+      "note": "Searched all of the docs site's pages. Checked 2026-12-23."
+    },
     "parallel_worktrees": {
       "value": "yes",
       "label": null,
@@ -173,6 +180,7 @@
     "https://orca.dev/docs/review/jira",
     "https://orca.dev/docs/cli/overview",
     "https://orca.dev/docs/agents/native-chat",
-    "https://orca.dev/docs/browser/design-mode"
+    "https://orca.dev/docs/browser/design-mode",
+    "https://orca.dev/docs/agents/mcp-servers"
   ]
 }
