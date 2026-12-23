@@ -17,7 +17,7 @@ use crate::{
     issues::{self, IssueRef},
     models::{find_model, resolve_effort, runs_on, Effort, Model, ModelId},
     store::{
-        append_session_event, append_session_index_item, clear_fork_from, copy_session_log, set_session_claude_id,
+        append_or_hold, append_session_event, append_session_index_item, clear_fork_from, copy_session_log, set_session_claude_id,
         delete_session, get_session_index_item, link_session_issue, list_session_events, next_seq_by_session_id,
         relocate_session_to_project, resolve_unclaimed_worktree_name, set_session_status,
         touch_session_index_item, worktree_path, SessionIndexItem, SessionSnapshot, SessionStatus,
@@ -115,12 +115,11 @@ pub struct SessionServingEvent {
 /// A prompt typed while a turn was running, held here until the turn reaches a
 /// point where handing it to the CLI costs nothing.
 ///
-/// It is *not* persisted while it waits, and that is what makes cancelling it
+/// It is *not* logged while it waits, and that is what makes cancelling it
 /// clean: the log is append-only, so a queued message written on arrival could
 /// only be retracted with a tombstone event. Held here instead, a cancel leaves
-/// no trace at all. Nothing is lost by waiting — the flush persists it, and the
-/// only window where it exists solely in memory is one the user is still
-/// allowed to take it back from.
+/// no trace at all. What the reader typed waits in a file of its own beside it
+/// (`store::save_queue`), so a stop loses nothing either.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
@@ -261,7 +260,9 @@ pub struct QueueChangedEvent {
 /// A relayed message — a task's report, another bot's or session's send — is
 /// left out: it is for the agent, and every client drew it as the reader's own
 /// bubble until its flush. So is Dray's own prompt ([`QueuedMessage::hidden`]).
-pub async fn publish_queue(session_id: &str, queued: &QueuedMessages, app: &Sink) {
+///
+/// Answers whether the queue is on disk too, so a stop here cannot lose it.
+pub async fn publish_queue(session_id: &str, queued: &QueuedMessages, app: &Sink) -> bool {
     let held = queued.lock().await;
     let event = QueueChangedEvent {
         session_id: session_id.to_string(),
@@ -270,6 +271,36 @@ pub async fn publish_queue(session_id: &str, queued: &QueuedMessages, app: &Sink
     if let Err(e) = app.emit("queue_changed", &event) {
         eprintln!("[queue emit err] {e}");
     }
+    // Under the lock too, so the file never falls behind the queue.
+    let saved = crate::store::save_queue(session_id, &event.queued).await;
+    if let Err(e) = &saved {
+        eprintln!("[queue save err] {e:#}");
+    }
+    saved.is_ok()
+}
+
+/// Files what each session still held when the last server went, as a crashed
+/// agent's queue is ([`strand_queue_on_exit`]): no child is left to take it.
+/// Runs before this server listens, so no send numbers events alongside.
+pub async fn strand_saved_queues(app: &Sink) {
+    for (session_id, held) in crate::store::saved_queues().await {
+        if let Err(e) = strand_saved(&session_id, held, app).await {
+            eprintln!("[queue strand err] {session_id}: {e:#}");
+        }
+    }
+}
+
+/// The file goes last, so a write that fails leaves it for the next start.
+async fn strand_saved(session_id: &str, held: Vec<QueuedMessage>, app: &Sink) -> Result<()> {
+    if let Some(item) = get_session_index_item(session_id).await? {
+        let seq = Arc::new(AtomicU64::new(next_seq_by_session_id(session_id).await?));
+        // A server killed between a prompt's log line and this file's rewrite
+        // had already delivered it.
+        for message in crate::store::unlogged(session_id, held).await? {
+            strand(session_id, item.harness, &message, &seq, app).await?;
+        }
+    }
+    crate::store::save_queue(session_id, &[]).await
 }
 
 /// What a send did. The two fields are mutually exclusive in practice — a
@@ -1012,9 +1043,35 @@ async fn remove_session_worktree(item: &SessionIndexItem) -> Result<bool> {
 
     let existed = std::path::Path::new(&path).exists();
 
+    // Held until the tree is gone, or a send could start a turn in it halfway.
+    let _idle = manager().idle_in_tree(&path, &item.session_id).await?;
     git::remove_worktree(&item.project_path, &path, Some(&branch)).await?;
 
     Ok(existed)
+}
+
+/// What [`SessionManager::remove_worktree`] would cost, for the dialog that
+/// asks. Hidden children's trees go with the session's, so theirs count too.
+pub async fn worktree_cost(item: &SessionIndexItem) -> Result<git::WorktreeDisposition> {
+    let mut cost = git::WorktreeDisposition::default();
+    if item.worktree_name.is_none() {
+        return Ok(cost);
+    }
+    let mut going = vec![item.clone()];
+    if !crate::bots::keeps_children(item).await {
+        for id in crate::store::hidden_descendants(&item.session_id).await? {
+            going.extend(get_session_index_item(&id).await?);
+        }
+    }
+    for (item, name) in going.iter().filter_map(|i| Some((i, i.worktree_name.as_deref()?))) {
+        let path = worktree_path(&item.project_path, name);
+        let tree = git::worktree_disposition(&path, &item.project_path).await;
+        cost.exists |= tree.exists;
+        cost.changed_files += tree.changed_files;
+        cost.unpushed_commits += tree.unpushed_commits;
+        cost.locked_by = cost.locked_by.or(tree.locked_by);
+    }
+    Ok(cost)
 }
 
 /// Persists a status change and tells the frontend. Failures are logged, not
@@ -2493,7 +2550,7 @@ impl SessionManager {
                     }
                     if let Some(queued) = s
                         .queue_if_in_flight(prompt, attachment_paths, issues, from.clone(), origin.clone(), app)
-                        .await
+                        .await?
                     {
                         return Ok(SendOutcome {
                             snapshot: None,
@@ -2513,7 +2570,7 @@ impl SessionManager {
                 } else {
                     if tool_in_flight {
                         s.queue_and_flush(prompt, attachment_paths, issues, from, origin, app)
-                            .await;
+                            .await?;
                         return Ok(SendOutcome {
                             issues: linked,
                             ..Default::default()
@@ -2526,7 +2583,7 @@ impl SessionManager {
                     // prompt waited on a boundary that never came.
                     if let Some(queued) = s
                         .queue_if_in_flight(prompt, attachment_paths, issues, from.clone(), origin.clone(), app)
-                        .await
+                        .await?
                     {
                         return Ok(SendOutcome {
                             snapshot: None,
@@ -3013,9 +3070,9 @@ impl SessionManager {
     /// Deletes the worktree a session was running in and moves the session to
     /// its project root, keeping the transcript and everything in it.
     ///
-    /// The child is killed first and unconditionally, even when it is idle:
-    /// its working directory is about to stop existing, and the lock git
-    /// refuses the removal over names that process. A session with no live
+    /// The child is killed first, idle as it is: its working directory is about
+    /// to stop existing, and the lock git refuses the removal over names that
+    /// process. One mid-turn is refused. A session with no live
     /// child is the ordinary case here — this is offered on settle, which is
     /// something a reader does to finished work.
     ///
@@ -3070,7 +3127,10 @@ impl SessionManager {
             }
         }
 
-        if let Some(session) = self.take(session_id).await {
+        // Held through the removal: a settled task taken back and sent to since
+        // the offer was drawn is working in this tree.
+        let mut idle = self.lock_idle(session_id).await?;
+        if let Some(session) = idle._slot.take() {
             session.kill().await?;
         }
 
@@ -3172,6 +3232,33 @@ impl SessionManager {
             }
         }
         Ok(Idle { _flush: flush, _flushing: flushing, _slot: slot })
+    }
+
+    /// Holds every other session working inside `tree` — a fork, or a task
+    /// started in that folder — or refuses where one is mid-turn: git's lock
+    /// names the session that made the tree and no other. Never waits on a
+    /// slot, since a held one is a send or a removal of its own.
+    async fn idle_in_tree(&self, tree: &str, except: &str) -> Result<Vec<tokio::sync::OwnedMutexGuard<Option<Session>>>> {
+        let root = git::resolved(std::path::Path::new(tree));
+        let mut held = Vec::new();
+        for item in crate::store::sessions_in_tree(&root).await? {
+            if item.session_id == except {
+                continue;
+            }
+            let slot = self.slot(&item.session_id).await;
+            let idle = match slot.try_lock_owned() {
+                Ok(guard) => match guard.as_ref() {
+                    Some(s) if s.status.lock().await.turn_in_flight() || !s.queued.lock().await.is_empty() => None,
+                    _ => Some(guard),
+                },
+                Err(_) => None,
+            };
+            let Some(guard) = idle else {
+                bail!("that worktree is in use by another session ({})", item.title);
+            };
+            held.push(guard);
+        }
+        Ok(held)
     }
 
     /// Stops what a session has running and nothing else: the child with
@@ -3922,9 +4009,12 @@ impl Session {
         tokio::spawn(settle_held(self.id.clone(), self.status.clone(), epoch, opened, held, app.clone()));
     }
 
-    /// Holds a prompt typed during a running turn. Nothing is written or
-    /// persisted here — [`flush_queued`] does both once the turn reaches a
-    /// boundary, which is what leaves a cancel possible until then.
+    /// Holds a prompt typed during a running turn. Nothing is sent or logged
+    /// here — [`flush_queued`] does both once the turn reaches a boundary,
+    /// which is what leaves a cancel possible until then.
+    ///
+    /// Refused where it cannot be saved, as a direct send is on a full disk:
+    /// the composer keeps the text, where a queue in memory alone may not.
     pub async fn queue_msg(
         &self,
         prompt: &str,
@@ -3933,7 +4023,7 @@ impl Session {
         from: Option<MessageSender>,
         origin: Option<Origin>,
         app: &Sink,
-    ) -> QueuedMessage {
+    ) -> Result<QueuedMessage> {
         let message = QueuedMessage {
             id: Uuid::now_v7().to_string(),
             session_id: self.id.clone(),
@@ -3947,8 +4037,18 @@ impl Session {
             origin,
         };
         self.queued.lock().await.push(message.clone());
-        publish_queue(&self.id, &self.queued, app).await;
-        message
+        if !publish_queue(&self.id, &self.queued, app).await && message.typed() {
+            let refused = {
+                let mut held = self.queued.lock().await;
+                held.iter().position(|m| m.id == message.id).map(|at| held.remove(at))
+            };
+            // Gone already means a flush sent it meanwhile.
+            if refused.is_some() {
+                publish_queue(&self.id, &self.queued, app).await;
+                bail!("could not save this message to send later — is the disk full?");
+            }
+        }
+        Ok(message)
     }
 
     /// What keeps a prompt from being queued behind a turn that already ended.
@@ -3977,12 +4077,12 @@ impl Session {
         from: Option<MessageSender>,
         origin: Option<Origin>,
         app: &Sink,
-    ) -> Option<QueuedMessage> {
+    ) -> Result<Option<QueuedMessage>> {
         let _turn = self.status.lock().await;
         if !_turn.turn_in_flight() {
-            return None;
+            return Ok(None);
         }
-        Some(self.queue_msg(prompt, attachment_paths, issues, from, origin, app).await)
+        self.queue_msg(prompt, attachment_paths, issues, from, origin, app).await.map(Some)
     }
 
     /// Takes back the newest held prompt, newest-first because that is the one
@@ -4089,8 +4189,8 @@ impl Session {
         from: Option<MessageSender>,
         origin: Option<Origin>,
         app: &Sink,
-    ) {
-        self.queue_msg(prompt, attachment_paths, issues, from, origin, app).await;
+    ) -> Result<()> {
+        self.queue_msg(prompt, attachment_paths, issues, from, origin, app).await?;
         flush_queued(
             &self.id,
             self.harness,
@@ -4101,6 +4201,7 @@ impl Session {
             app,
         )
         .await;
+        Ok(())
     }
 
     /// Switches the model of a running child. Verified against the CLI: the
@@ -4821,6 +4922,24 @@ impl std::fmt::Display for Undelivered {
     }
 }
 
+/// A prompt that failed before it was logged — an image that could not be
+/// read, a skill the agent would not resolve — reading as the error it wraps.
+/// A direct send leaves the text in the composer; a queued one has no other copy.
+#[derive(Debug)]
+struct Unlogged(anyhow::Error);
+
+impl std::fmt::Display for Unlogged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Unlogged {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
 /// `err` as the agent's own reason, where it refused a send marked
 /// [`Undelivered`]. A command's error shows its outermost message alone, so
 /// the marker hid a signed-out pi's "No API key found" (#2398). An agent that
@@ -4997,7 +5116,7 @@ async fn deliver_prompt(
     // Ahead of the event, because it is what decides the event's own text:
     // a non-image attachment becomes an `@path` mention on the prompt, and
     // the transcript has to show what the model was actually given.
-    let prepared = attachments::prepare(session_id, prompt, attachment_paths, harness).await?;
+    let prepared = attachments::prepare(session_id, prompt, attachment_paths, harness).await.map_err(Unlogged)?;
     let text = prepared.text;
     // A bot chat taking over from another agent: the conversation so far goes
     // ahead of the first prompt, sent and never logged, so the chat draws only
@@ -5056,7 +5175,7 @@ async fn deliver_prompt(
         Transport::Rpc(thread) if send && !compact => {
             // The skill is resolved off the reader's own text, so a lead-in
             // cannot hide its leading `/`.
-            let mut input = crate::harness::codex::turn_input(thread, &text, &prepared.images).await?;
+            let mut input = crate::harness::codex::turn_input(thread, &text, &prepared.images).await.map_err(Unlogged)?;
             if let (Some(hidden), Some(items)) = (&handover.text, input.as_array_mut()) {
                 let at = usize::from(items.first().is_some_and(|i| i["type"] != "text"));
                 items.insert(at, json!({"type": "text", "text": hidden}));
@@ -5134,7 +5253,11 @@ async fn deliver_prompt(
     app.emit("agent_event", &agent_event)?;
 
     let event_id = agent_event.id.clone();
-    append_session_event(session_id, agent_event).await?;
+    // A queued prompt has no composer to go back to.
+    match queued {
+        true => append_or_hold(session_id, agent_event).await?,
+        false => append_session_event(session_id, agent_event).await?,
+    }
     if typed {
         crate::questions::after_user_message(session_id, harness, &event_id, &text, reply.as_ref(), app);
     }
@@ -5798,7 +5921,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         }
     }
 
-    if let Err(err) = append_session_event(ctx.session_id, agent_event).await {
+    if let Err(err) = append_or_hold(ctx.session_id, agent_event).await {
         eprintln!("[write err] {err}");
     }
 
@@ -6268,8 +6391,8 @@ async fn flush_one_per_turn(
                 true,
                 crate::harness::pi::Delivery::WhenIdle,
                 false,
-                message.from,
-                message.origin,
+                message.from.clone(),
+                message.origin.clone(),
                 seq,
                 transport,
                 app,
@@ -6278,6 +6401,7 @@ async fn flush_one_per_turn(
             {
                 Ok((text, _)) => texts.push(text),
                 Err(err) => {
+                    log_if_unlogged(&err, session_id, harness, &message, seq, app).await;
                     let err = undelivered_reason(err);
                     eprintln!("[queued flush err] {err}");
                     report_send_failure(session_id, harness, &err.to_string(), seq, app)
@@ -6347,8 +6471,8 @@ async fn deliver_batch(
             // A flush runs at a boundary, so there is no turn to steer into.
             crate::harness::pi::Delivery::WhenIdle,
             true,
-            message.from,
-            message.origin,
+            message.from.clone(),
+            message.origin.clone(),
             seq,
             transport,
             app,
@@ -6357,16 +6481,33 @@ async fn deliver_batch(
         {
             Ok(_) => *delivered += 1,
             Err(err) => {
+                log_if_unlogged(&err, session_id, harness, &message, seq, app).await;
                 let err = undelivered_reason(err);
                 eprintln!("[queued flush err] {err}");
-                // Drawn, not only logged. The prompt is already on screen and in
-                // the log — `deliver_prompt` writes the user's own event before
-                // the send — so silence here leaves a message sitting above a
+                // Drawn, not only logged. The prompt is on screen and in the log
+                // by now, so silence here leaves a message sitting above a
                 // session that will never answer it, with nothing saying why.
                 // It is out of the queue for good: retrying would mean a second
                 // copy of an event already persisted.
                 report_send_failure(session_id, harness, &err.to_string(), seq, app).await;
             }
+        }
+    }
+}
+
+/// A queued prompt whose delivery failed before it was logged, put in the
+/// transcript: the composer let go of it when it was queued.
+async fn log_if_unlogged(
+    err: &anyhow::Error,
+    session_id: &str,
+    harness: Harness,
+    message: &QueuedMessage,
+    seq: &Arc<AtomicU64>,
+    app: &Sink,
+) {
+    if !message.hidden && err.is::<Unlogged>() {
+        if let Err(e) = log_unsent(session_id, harness, message, seq, app).await {
+            eprintln!("[unsent log err] {e:#}");
         }
     }
 }
@@ -6419,7 +6560,7 @@ pub(crate) async fn report_session_error(
     if let Err(err) = app.emit("agent_event", &agent_event) {
         eprintln!("[session error emit err] {err}");
     }
-    if let Err(err) = append_session_event(session_id, agent_event).await {
+    if let Err(err) = append_or_hold(session_id, agent_event).await {
         eprintln!("[session error log err] {err}");
     }
 }
@@ -6461,67 +6602,73 @@ pub async fn strand_queue_on_exit(
 ) {
     let stranded: Vec<QueuedMessage> = std::mem::take(&mut *queued.lock().await);
     for message in stranded {
-        // The same preparation delivery does, so the bubble carries exactly what
-        // would have been sent: images resolved to `ImageRef`, non-image
-        // attachments folded into the text as `@path` mentions. Without it the
-        // row retiring the queued prompt would drop its attachments from the
-        // transcript while telling the reader to resend it. Best effort — a
-        // failed prep still surfaces the text rather than losing the prompt.
-        let (text, images) =
-            match attachments::prepare(session_id, &message.text, &message.attachment_paths, harness)
-                .await
-            {
-                Ok(prepared) => (
-                    prepared.text,
-                    prepared
-                        .images
-                        .iter()
-                        .map(|i| ImageRef {
-                            path: Some(i.stored_path.clone()),
-                            url: None,
-                            mime_type: Some(i.mime_type.clone()),
-                        })
-                        .collect(),
-                ),
-                Err(err) => {
-                    eprintln!("[fx strand prepare err] {err:#}");
-                    (message.text.clone(), Vec::new())
-                }
-            };
-        let bubble = AgentEvent::mint(
-            session_id.to_string(),
-            harness,
-            seq.fetch_add(1, Relaxed),
-            None,
-            None,
-            AgentEventPayload::UserMessage {
-                text,
-                issues: message.issues.clone(),
-                images,
-                baseline: None,
-                queued: true,
-                from: message.from.clone(),
-                cwd: None,
-                kickoff: false,
-                reply_to: message.origin.as_ref().and_then(|o| o.reply.clone()),
-            },
-        );
-        if let Err(err) = app.emit("agent_event", &bubble) {
-            eprintln!("[fx strand emit err] {err}");
+        if let Err(err) = strand(session_id, harness, &message, seq, app).await {
+            eprintln!("[strand log err] {err}");
         }
-        if let Err(err) = append_session_event(session_id, bubble).await {
-            eprintln!("[fx strand log err] {err}");
-        }
-        report_send_failure(
-            session_id,
-            harness,
-            "the agent exited before this queued message was sent — send it again to retry",
-            seq,
-            app,
-        )
-        .await;
     }
     publish_queue(session_id, queued, app).await;
+}
+
+/// One prompt no agent took, as its bubble and the sentence saying so.
+async fn strand(session_id: &str, harness: Harness, message: &QueuedMessage, seq: &Arc<AtomicU64>, app: &Sink) -> Result<()> {
+    log_unsent(session_id, harness, message, seq, app).await?;
+    report_send_failure(
+        session_id,
+        harness,
+        "the agent exited before this queued message was sent — send it again to retry",
+        seq,
+        app,
+    )
+    .await;
+    Ok(())
+}
+
+/// The bubble of a queued prompt that never went out, prepared as delivery
+/// does, so it carries exactly what would have been sent: images resolved to
+/// `ImageRef`, non-image attachments folded into the text as `@path` mentions.
+/// A failed prep still surfaces the text rather than losing the prompt.
+async fn log_unsent(session_id: &str, harness: Harness, message: &QueuedMessage, seq: &Arc<AtomicU64>, app: &Sink) -> Result<()> {
+    let (text, images) =
+        match attachments::prepare(session_id, &message.text, &message.attachment_paths, harness).await {
+            Ok(prepared) => (
+                prepared.text,
+                prepared
+                    .images
+                    .iter()
+                    .map(|i| ImageRef {
+                        path: Some(i.stored_path.clone()),
+                        url: None,
+                        mime_type: Some(i.mime_type.clone()),
+                    })
+                    .collect(),
+            ),
+            Err(err) => {
+                eprintln!("[unsent prepare err] {err:#}");
+                (message.text.clone(), Vec::new())
+            }
+        };
+    let bubble = AgentEvent::mint(
+        session_id.to_string(),
+        harness,
+        seq.fetch_add(1, Relaxed),
+        None,
+        None,
+        AgentEventPayload::UserMessage {
+            text,
+            issues: message.issues.clone(),
+            images,
+            baseline: None,
+            queued: true,
+            from: message.from.clone(),
+            cwd: None,
+            kickoff: false,
+            reply_to: message.origin.as_ref().and_then(|o| o.reply.clone()),
+        },
+    );
+    if let Err(err) = app.emit("agent_event", &bubble) {
+        eprintln!("[unsent emit err] {err}");
+    }
+    append_or_hold(session_id, bubble).await
 }
 
 #[cfg(test)]
@@ -6894,8 +7041,8 @@ mod tests {
         let guard = slot.lock().await;
         let session = guard.as_ref().unwrap();
         let report = MessageSender { session_id: "t".into(), title: "T".into(), machine: None, bot_id: None, routine: None, ..Default::default() };
-        session.queue_msg("mine", &[], &[], None, None, &sink).await;
-        session.queue_msg("done", &[], &[], Some(report), None, &sink).await;
+        session.queue_msg("mine", &[], &[], None, None, &sink).await.unwrap();
+        session.queue_msg("done", &[], &[], Some(report), None, &sink).await.unwrap();
 
         let last = shown.lock().unwrap().last().unwrap().clone();
         assert_eq!(last.as_array().unwrap().len(), 1);
@@ -6925,12 +7072,12 @@ mod tests {
 
         let stale = session.status.lock().await.turn_in_flight();
         assert!(stale, "the send's first read sees the turn running");
-        assert!(session.queue_if_in_flight("early", &[], &[], None, None, &sink).await.is_some());
+        assert!(session.queue_if_in_flight("early", &[], &[], None, None, &sink).await.unwrap().is_some());
         assert_eq!(session.queued.lock().await.len(), 1, "held for the turn-end flush");
         session.queued.lock().await.clear();
 
         session.status.lock().await.on_event(&turn_completed());
-        assert!(session.queue_if_in_flight("late", &[], &[], None, None, &sink).await.is_none());
+        assert!(session.queue_if_in_flight("late", &[], &[], None, None, &sink).await.unwrap().is_none());
         assert!(session.queued.lock().await.is_empty(), "nothing left for a flush that already ran");
     }
 
@@ -7035,8 +7182,8 @@ mod tests {
             pending_permissions: Default::default(),
             queued: Default::default(),
         };
-        session.queue_msg("P1", &[], &[], None, None, &sink).await;
-        session.queue_msg("P2", &[], &[], None, None, &sink).await;
+        session.queue_msg("P1", &[], &[], None, None, &sink).await.unwrap();
+        session.queue_msg("P2", &[], &[], None, None, &sink).await.unwrap();
         *slot.lock().await = Some(session);
         (slot, pipe.lock_owned().await, echoed)
     }
@@ -7157,7 +7304,7 @@ mod tests {
         };
         let mut guard = slot.lock().await;
         let session = guard.as_mut().unwrap();
-        session.queue_msg("P1", &[], &[], None, None, &sink).await;
+        session.queue_msg("P1", &[], &[], None, None, &sink).await.unwrap();
         session.child.kill().await.unwrap();
 
         drop_exited(&mut guard, &sink).await;

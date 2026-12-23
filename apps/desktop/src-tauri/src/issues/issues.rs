@@ -721,12 +721,23 @@ pub(crate) async fn credentials_named(keep: impl Fn(&str) -> bool) -> Vec<(Strin
     found
 }
 
+/// The file as a rewrite starts from it. Malformed reads as empty, as
+/// everywhere here; unreadable may be a good file, and writing over it would
+/// take every other credential with it.
+async fn credentials_to_edit(path: &std::path::Path) -> Result<HashMap<String, String>, String> {
+    match store::read_json(path).await {
+        Ok(held) => Ok(held),
+        Err(e) if e.is::<serde_json::Error>() => Ok(HashMap::new()),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
 /// Stores `value` under `name`, or removes the entry for `None`.
 pub(crate) async fn set_credential(name: &str, value: Option<&str>) -> Result<(), String> {
     let _guard = CREDENTIALS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("credentials.json").await;
 
-    let mut next = read_credentials().await;
+    let mut next = credentials_to_edit(&credentials_path().await?).await?;
     let changed = match value {
         Some(value) => next.insert(name.to_string(), value.to_string()).as_deref() != Some(value),
         None => next.remove(name).is_some(),
@@ -1616,6 +1627,22 @@ mod tests {
             title: title.into(),
             url: format!("https://linear.app/x/issue/{identifier}"),
         }
+    }
+
+    /// Saving one key rewrites the whole file, so one that is there and cannot
+    /// be read refuses the save rather than starting over without the rest.
+    #[tokio::test]
+    async fn a_key_is_never_saved_over_credentials_that_could_not_be_read() {
+        let dir = std::env::temp_dir().join(format!("dray-credentials-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join("unreadable.json")).unwrap();
+        std::fs::write(dir.join("malformed.json"), "{").unwrap();
+        std::fs::write(dir.join("good.json"), r#"{"linear":"k"}"#).unwrap();
+
+        assert!(credentials_to_edit(&dir.join("unreadable.json")).await.is_err());
+        assert!(credentials_to_edit(&dir.join("malformed.json")).await.unwrap().is_empty());
+        assert!(credentials_to_edit(&dir.join("missing.json")).await.unwrap().is_empty());
+        assert_eq!(credentials_to_edit(&dir.join("good.json")).await.unwrap()["linear"], "k");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

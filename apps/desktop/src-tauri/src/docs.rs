@@ -12,7 +12,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use crate::sink::Sink;
 use tokio::fs;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use ts_rs::TS;
 
 /// Past this a doc is refused rather than read. It happens to match `git.rs`'s
@@ -68,7 +68,7 @@ pub async fn save_doc(
         return Err(TOO_LARGE.to_string());
     }
 
-    // `fs::write` creates what it can't find, so this check is the whole of
+    // The save creates what it can't find, so this check is the whole of
     // what keeps a mistyped path from quietly becoming a new file.
     let meta = fs::metadata(&path)
         .await
@@ -84,8 +84,47 @@ pub async fn save_doc(
         }
     }
 
-    fs::write(&path, text).await.map_err(|e| e.to_string())?;
+    replace_doc(&path, &text).await.map_err(|e| e.to_string())?;
+    crate::bots::learn::reader_saved(std::path::Path::new(&path), &text).await;
     Ok(SaveOutcome::Saved)
+}
+
+/// Lands `text` whole or not at all: written straight over the file, a full
+/// disk or a stopped server left it empty or cut short. In place still where a
+/// new file would not be the same one — another user's, a hard link, a folder
+/// that takes no new files.
+async fn replace_doc(path: &str, text: &str) -> std::io::Result<()> {
+    // Through a symlink, or the link becomes a plain file.
+    let real = dunce::canonicalize(path)?;
+    let meta = fs::metadata(&real).await?;
+    #[cfg(unix)]
+    let ours = {
+        use std::os::unix::fs::MetadataExt;
+        meta.nlink() == 1 && meta.uid() == unsafe { libc::geteuid() }
+    };
+    #[cfg(not(unix))]
+    let ours = true;
+    // A read-only file is refused by the write in place, as it always was.
+    if !ours || meta.permissions().readonly() {
+        return fs::write(&real, text).await;
+    }
+    let tmp = real.with_file_name(format!(".dray-save-{}", uuid::Uuid::now_v7()));
+    let written = async {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await?;
+        file.write_all(text.as_bytes()).await?;
+        file.sync_all().await?;
+        fs::set_permissions(&tmp, meta.permissions()).await?;
+        fs::rename(&tmp, &real).await
+    }
+    .await;
+    match written {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !tmp.exists() => fs::write(&real, text).await,
+        Err(e) => {
+            fs::remove_file(&tmp).await.ok();
+            Err(e)
+        }
+        Ok(()) => Ok(()),
+    }
 }
 
 /// The live watchers, held so they are not dropped — dropping one stops it.
@@ -290,6 +329,32 @@ mod tests {
 
     fn at(dir: &PathBuf, name: &str) -> String {
         dir.join(name).to_str().unwrap().to_string()
+    }
+
+    /// A handle on the old file still reads all of it, so no moment had the
+    /// document cut short: one a full disk or a stop would have left it at.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_never_leaves_the_file_cut_short() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch();
+        let (real, link) = (at(&dir, "real.md"), at(&dir, "link.md"));
+        std::fs::write(&real, "old text").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut old = std::fs::File::open(&real).unwrap();
+
+        assert_eq!(save_doc(link.clone(), "new".into(), Some("old text".into())).await, Ok(SaveOutcome::Saved));
+
+        let mut held = String::new();
+        old.read_to_string(&mut held).unwrap();
+        assert_eq!(held, "old text", "written over in place");
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink(), "the link became a file");
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "left its temp file behind");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Two apps on one server each hold a Docs panel: the second one's watch

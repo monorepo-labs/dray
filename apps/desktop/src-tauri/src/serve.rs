@@ -803,6 +803,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
         Ok(cut) => crate::session::close_cut_off(cut, &sink).await,
         Err(e) => eprintln!("[status reset err] {e}"),
     }
+    crate::session::strand_saved_queues(&sink).await;
     if let Err(e) = store::backfill_removed_worktrees().await {
         eprintln!("[worktree backfill err] {e}");
     }

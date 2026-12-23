@@ -249,7 +249,12 @@ async fn git_count(cwd: &str, args: &[&str]) -> Option<u32> {
 /// change, as in [`is_clean`]: neither `claude -w` nor Dray writes an ignore
 /// rule for them, so a repo without one read one file dirty for good.
 async fn dirty_count(cwd: &str) -> u32 {
-    git(cwd, &["status", "--porcelain", "--", ":/", ":(exclude,top).claude/worktrees"]).await.map_or(0, |s| count_changes(&s))
+    count_dirty(cwd, &[]).await
+}
+
+async fn count_dirty(cwd: &str, flags: &[&str]) -> u32 {
+    let args = [&["status", "--porcelain"], flags, &["--", ":/", ":(exclude,top).claude/worktrees"]].concat();
+    git(cwd, &args).await.map_or(0, |s| count_changes(&s))
 }
 
 /// Local branches, the current one, and whether the tree is dirty.
@@ -1705,44 +1710,39 @@ pub async fn worktree_disposition(worktree_path: &str, project_path: &str) -> Wo
         return WorktreeDisposition::default();
     }
 
-    let changed_files = dirty_count(worktree_path).await;
+    let mut changed_files = dirty_count(worktree_path).await;
+    if changed_files == 0 {
+        // `status.showUntrackedFiles=no` hides new files the removal deletes.
+        changed_files = count_dirty(worktree_path, &["--untracked-files=normal"]).await;
+    }
 
-    let branch = current_branch(worktree_path).await;
+    // The removal deletes the tree's own branch, which a switch to another one
+    // or a rebase stopped partway leaves behind with the commits still on it.
+    let own = match Path::new(worktree_path).file_name().and_then(|n| n.to_str()).map(worktree_branch) {
+        Some(own) if resolve_commit(worktree_path, &format!("refs/heads/{own}")).await.is_some() => Some(own),
+        _ => None,
+    };
+    // A detached HEAD — a second task on a PR's branch — is on no branch of its
+    // own, and its commits may be on no ref at all: deleting the tree is what
+    // would lose them.
+    let mut leaving: Vec<String> = own.into_iter().chain(current_branch(worktree_path).await).collect();
+    leaving.dedup();
 
     // `--exclude` applies to the *next* ref-enumerating option only, so this
     // drops the worktree's own branch from `--branches` while `--remotes` and
     // `--tags` stay whole — which is what lets a pushed branch read as safe.
     // The glob is relative to `refs/heads`, and spelling it in full silently
     // matches nothing, leaving every count at zero.
-    let unpushed_commits = match &branch {
-        Some(branch) => git_count(
-            worktree_path,
-            &[
-                "rev-list",
-                "--count",
-                "HEAD",
-                "--not",
-                &format!("--exclude={branch}"),
-                "--branches",
-                "--remotes",
-                "--tags",
-                // Or a file named `HEAD` in the tree makes the rev ambiguous,
-                // git dies, and the count reads zero: nothing at risk.
-                "--",
-            ],
-        )
-        .await
-        .unwrap_or(0),
-        // A detached HEAD — a second task on a PR's branch — has no branch to
-        // exclude, and its commits are on no ref at all: deleting the tree is
-        // what would lose them.
-        None => git_count(
-            worktree_path,
-            &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags", "--"],
-        )
-        .await
-        .unwrap_or(0),
-    };
+    let refs: Vec<String> = leaving.iter().map(|b| format!("refs/heads/{b}")).collect();
+    let excludes: Vec<String> = leaving.iter().map(|b| format!("--exclude={b}")).collect();
+    let mut args = vec!["rev-list", "--count", "HEAD"];
+    args.extend(refs.iter().map(String::as_str));
+    args.push("--not");
+    args.extend(excludes.iter().map(String::as_str));
+    // `--` or a file named `HEAD` in the tree makes the rev ambiguous, git
+    // dies, and the count reads zero: nothing at risk.
+    args.extend(["--branches", "--remotes", "--tags", "--"]);
+    let unpushed_commits = git_count(worktree_path, &args).await.unwrap_or(0);
 
     WorktreeDisposition {
         exists: true,
@@ -3400,6 +3400,42 @@ pub(crate) mod tests {
             .unwrap();
         let pushed = worktree_disposition(tree, at).await;
         assert_eq!(pushed.unpushed_commits, 0, "a pushed branch still warned");
+
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// The removal deletes `worktree-<name>` whatever the tree has checked out,
+    /// so commits left on it by a switch, or by a rebase stopped partway, count.
+    #[tokio::test]
+    async fn counts_commits_the_tree_moved_off() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let path = scratch_worktree(&dir, "moved", None).await;
+        let tree = path.to_str().unwrap();
+        fs::write(path.join("wip.txt"), "x\n").await.unwrap();
+        run(tree, &["add", "-A"]).await.unwrap();
+        run(tree, &["commit", "-qm", "wip"]).await.unwrap();
+
+        run(tree, &["switch", "-qc", "other", "HEAD~"]).await.unwrap();
+        assert_eq!(worktree_disposition(tree, at).await.unpushed_commits, 1, "on another branch");
+        run(tree, &["switch", "-q", "--detach", "other"]).await.unwrap();
+        assert_eq!(worktree_disposition(tree, at).await.unpushed_commits, 1, "detached");
+
+        run(at, &["branch", "kept", "worktree-moved"]).await.unwrap();
+        assert_eq!(worktree_disposition(tree, at).await.unpushed_commits, 0, "another branch holds it");
+
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    #[tokio::test]
+    async fn counts_new_files_git_was_told_to_hide() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        run(at, &["config", "status.showUntrackedFiles", "no"]).await.unwrap();
+        let path = scratch_worktree(&dir, "hidden", None).await;
+        fs::write(path.join("new.txt"), "x\n").await.unwrap();
+
+        assert_eq!(worktree_disposition(path.to_str().unwrap(), at).await.changed_files, 1);
 
         fs::remove_dir_all(&dir).await.ok();
     }

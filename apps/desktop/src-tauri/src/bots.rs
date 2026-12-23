@@ -2603,6 +2603,7 @@ async fn commit_bot_turn(bot: &Bot, notes: learn::TurnNotes) -> learn::Turn {
             Err(e) => eprintln!("[bot learn] {e:#}"),
         }
     }
+    learn::saves_committed(dir);
     turn.commit = match commit_all(bot, None).await {
         Ok(commit) => commit,
         Err(e) => {

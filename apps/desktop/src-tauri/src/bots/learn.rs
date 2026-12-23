@@ -7,8 +7,8 @@
 //! facts in `memory/`, which it greps. A lesson filed in memory alone never
 //! fires, which is the failure this exists for.
 
-use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -281,6 +281,42 @@ pub async fn ensure_skills(dir: &Path) {
     }
 }
 
+/// Instructions the reader saved since the bot's last commit, which are what a
+/// review is held to: put back to the commit instead, their edit went too.
+static READER_SAVED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+
+/// Notes a document the reader saved, where it is a bot's instructions.
+pub async fn reader_saved(path: &Path, text: &str) {
+    let (Some(dir), Some(name)) = (path.parent().and_then(Path::to_str), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    if is_instructions(name) && super::bot_at(dir).await.is_some() {
+        hold_save(path, text);
+    }
+}
+
+fn hold_save(path: &Path, text: &str) {
+    READER_SAVED.lock().unwrap().insert(crate::git::resolved(path), text.to_string());
+}
+
+/// Forgets what the reader saved under `dir`, which a commit now holds.
+pub fn saves_committed(dir: &Path) {
+    let dir = crate::git::resolved(dir);
+    READER_SAVED.lock().unwrap().retain(|path, _| path.parent() != Some(&dir));
+}
+
+/// Whether `now` lost a line `before` had.
+fn takes_a_line(before: &str, now: &str) -> bool {
+    let mut left: Vec<&str> = now.lines().collect();
+    before.lines().any(|line| match left.iter().position(|l| *l == line) {
+        Some(at) => {
+            left.swap_remove(at);
+            false
+        }
+        None => true,
+    })
+}
+
 /// A review may only add to the instructions: the rules there are the user's,
 /// and an automated pass that rewrote one would change what the user asked
 /// for with nobody asking. Where the turn took any line away, its edit to the
@@ -297,6 +333,14 @@ pub async fn keep_rules(dir: &Path, tidying: bool) -> Result<bool> {
             if tidied(&show(dir, "HEAD", path).await, &now) {
                 continue;
             }
+        }
+        if let Some(saved) = READER_SAVED.lock().unwrap().remove(&crate::git::resolved(&dir.join(path))) {
+            let now = std::fs::read_to_string(dir.join(path)).unwrap_or_default();
+            if takes_a_line(&saved, &now) {
+                std::fs::write(dir.join(path), &saved)?;
+                kept = true;
+            }
+            continue;
         }
         let diff = git(dir, &["diff", "-U0", "HEAD", "--", path]).await?;
         if diff.lines().any(|l| l.starts_with('-') && !l.starts_with("---")) {
@@ -1006,6 +1050,28 @@ mod tests {
         assert_eq!(thousands(16_000), "16,000");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_234_567), "1,234,567");
+    }
+
+    /// The rule a review is held to is the reader's, so an edit they saved while
+    /// it ran stands, a line they took out included.
+    #[tokio::test]
+    async fn a_review_leaves_what_the_reader_saved_while_it_ran() {
+        let (bot, dir) = scratch_bot();
+        let file = dir.as_path().join(INSTRUCTIONS);
+        std::fs::write(&file, "- Old rule\n- Kept rule\n").unwrap();
+        super::super::start_history(&bot).await.unwrap();
+        let review = || TurnNotes { review: true, ..Default::default() };
+
+        std::fs::write(&file, "- Kept rule\n- New rule\n").unwrap();
+        hold_save(&file, "- Kept rule\n- New rule\n");
+        super::super::commit_bot_turn(&bot, review()).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "- Kept rule\n- New rule\n");
+
+        hold_save(&file, "- New rule\n");
+        std::fs::write(&file, "- The review's own\n").unwrap();
+        super::super::commit_bot_turn(&bot, review()).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "- New rule\n", "the review took their rule");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
