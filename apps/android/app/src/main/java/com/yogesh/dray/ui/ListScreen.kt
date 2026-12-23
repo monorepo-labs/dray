@@ -123,9 +123,8 @@ fun ListScreen(
     var botsFoot by remember { mutableFloatStateOf(0f) }
     // The row whose Delete is waiting on its confirm.
     var deleting by remember { mutableStateOf<ListRow?>(null) }
-    // Read whatever the view, and again as servers come up: the Settled button shows only when there are some,
-    // and an empty live list counts what was settled today.
-    LaunchedEffect(settled, connected) { if (connected > 0) store.loadSettled() }
+    // Each connection reads them once itself, for the Settled button and the day's count; the view reads them again as it opens.
+    LaunchedEffect(settled) { if (settled) store.loadSettled() }
     // Every connected server's drafts, newest first. A server whose read fails keeps what it last said,
     // so a dropped reply never reads as no drafts.
     var draftRows by remember { mutableStateOf(listOf<Pair<String, DraftItem>>()) }

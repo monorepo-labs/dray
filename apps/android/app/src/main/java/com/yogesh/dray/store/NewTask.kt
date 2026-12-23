@@ -10,6 +10,7 @@ import com.yogesh.dray.model.Model
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.model.githubSlug
+import com.yogesh.dray.model.olderThan
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.Project
@@ -25,6 +26,7 @@ import com.yogesh.dray.wire.wireJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.time.Instant
 import java.util.UUID
@@ -256,6 +258,33 @@ class NewTask(private val store: Store, context: Context) {
 
     fun aim(at: Bot, on: String) { bot = on to at }
 
+    /** What the agent runs on, as `send_msg` and `prewarm_session` both take it: a warm agent is only used by a send that matches it. */
+    private val agentArgs: JsonObject
+        get() = jsonOf(
+            "harness" to harness,
+            "model" to modelId,
+            "effort" to effort,
+            "permissionMode" to Picks.stanceFor(harness, stance),
+            "fast" to (fast && Picks.offersFast(harness, model)),
+        )
+
+    val prewarm = Prewarm(store.scope) { server, cmd, args -> store.call(server, cmd, args) }
+
+    /**
+     * What typing or dictating a new task warms an agent for; null where the task starts somewhere
+     * not there yet (a sandbox, a clone), in a bot's folder, or on picks not read yet. Its worktree
+     * holds none, and a server from before it knew that is asked nothing.
+     */
+    val warmPicks: WarmPicks?
+        get() {
+            val server = server ?: return null
+            val cwd = cwd ?: return null
+            if (bot != null || attach != null || sandbox != null) return null
+            if (agent?.available != true || models[modelsKey] == null) return null
+            if (worktree && (draftBase != null || olderThan(store.release(server), WORKTREE_WARM_SINCE))) return null
+            return WarmPicks(server, cwd, worktree, agentArgs)
+        }
+
     /** The saved draft the dock holds, by server and id: dropped once its text goes somewhere else. */
     var draftId by mutableStateOf<Pair<String, String>?>(null)
         private set
@@ -479,11 +508,7 @@ class NewTask(private val store: Store, context: Context) {
                 "sessionId" to id,
                 "prompt" to sent,
                 "attachmentPaths" to emptyList<String>(),
-                "harness" to harness,
-                "model" to modelId,
-                "effort" to effort,
-                "permissionMode" to Picks.stanceFor(harness, stance),
-                "fast" to (fast && Picks.offersFast(harness, model)),
+                *agentArgs.toList().toTypedArray(),
                 "cwd" to cwd,
                 "branch" to null,
                 "useWorktree" to worktree,
@@ -494,6 +519,8 @@ class NewTask(private val store: Store, context: Context) {
                 *sentFrom(),
             ))
             decodeOrNull<SessionItem>(reply["snapshot"])?.let { store.created(server, it) }
+            // Before anything can drop it: the task has the warm agent now.
+            if (bot == null && sandbox == null) prewarm.taken()
             bot = null
             dropDraft(opened)
             // Words added while the start was out were never sent, so they stay.
@@ -549,6 +576,8 @@ class NewTask(private val store: Store, context: Context) {
 
     private companion object {
         const val ACCESS_FRESH_MS = 30_000L
+        /** The release `prewarm_session` learned to start no agent for a worktree in: the desktop's `SINCE.boatWarm`. */
+        const val WORKTREE_WARM_SINCE = "0.28.0"
     }
 
     private fun readMap(key: String): Map<String, String> =

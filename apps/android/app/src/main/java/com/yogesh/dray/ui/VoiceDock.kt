@@ -130,6 +130,8 @@ fun VoiceDock(
     menu: MenuSource? = null,
     /** The agent's guess at the next message, drawn while there are no words: a tap takes it. */
     suggestion: String? = null,
+    /** The keyboard changed the words, unlike dictation or a draft filling them in. */
+    typed: () -> Unit = {},
 ) {
     val store = LocalStore.current
     val haptics = LocalHapticFeedback.current
@@ -137,6 +139,7 @@ fun VoiceDock(
     val text = store.drafts[draft].orEmpty()
     val hasText = text.isNotBlank()
     val ghost = suggestion?.takeIf { text.isEmpty() }
+    val change = { s: String -> store.drafts[draft] = s; typed() }
     // The phone's Tab: the words become the draft, ready to send or edit.
     val accept = { g: String ->
         store.drafts[draft] = g
@@ -222,7 +225,7 @@ fun VoiceDock(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (typing) {
-                ChatField(words.field, text, { store.drafts[draft] = it }, sending, sendable = ready && !sending, send = start, menu = menu, ghost = ghost) { ghost?.let(accept) }
+                ChatField(words.field, text, change, sending, sendable = ready && !sending, send = start, menu = menu, ghost = ghost) { ghost?.let(accept) }
             } else {
                 DockOrb(draft, if (open && phase != DockPhase.Ready) 120.dp else 76.dp, ::tapped)
             }
@@ -244,7 +247,7 @@ fun VoiceDock(
             Box(Modifier.padding(top = if (open) 18.dp else 14.dp)) { picks(if (typing || busy) null else ::edit) }
         }
     }
-    if (editing) TextSheet(sheetTitle, text, { store.drafts[draft] = it }, menu, ghost) { editing = false }
+    if (editing) TextSheet(sheetTitle, text, change, menu, ghost) { editing = false }
 }
 
 /** What the open dock's buttons say: Cancel and Done while recording, Cancel and Start once words are in, and the discard question. */
