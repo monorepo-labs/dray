@@ -75,9 +75,9 @@
       "note": null
     },
     "issue_trackers": {
-      "value": "GitHub, Linear",
+      "value": "GitHub, GitLab, Linear, any other via plugin",
       "label": null,
-      "detail": "Browse issues, start a task or send one to a bot, change status and priority.",
+      "detail": "GitHub, GitLab and Linear are built in; a plugin adds any other, such as Jira or Trello. Browse issues, start a task or send one to a bot, change status and priority.",
       "source": "https://www.drayhq.com/docs/settings/issues",
       "note": null
     },
