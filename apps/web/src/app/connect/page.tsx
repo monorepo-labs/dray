@@ -3,7 +3,8 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 
 import { AssistantApprove } from "@/components/account/AssistantApprove";
-import { ConnectExpired, ConnectShell } from "@/components/account/ConnectShell";
+import { ConnectExpired } from "@/components/account/ConnectParts";
+import { ConnectShell } from "@/components/account/ConnectShell";
 import { clientNamed, offeredServers } from "@/lib/assistants";
 import { auth } from "@/lib/auth";
 import { FULL, MCP_ORIGIN } from "@/lib/mcp-oauth";

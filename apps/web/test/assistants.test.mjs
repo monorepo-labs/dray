@@ -105,7 +105,8 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     assert.equal(waiting.body.error, "authorization_pending");
     assert.match((await visit(start.body.verification_uri_complete)).text, new RegExp(name));
     assert.equal(await lib.answerCode(start.body.user_code, true, { readOnly, servers }, as(USER)), true);
-    await db.query(`update "deviceCode" set "lastPolledAt" = null where "userCode" = $1`, [start.body.user_code]);
+    await db.query(`update "deviceCode" set "lastPolledAt" = null where "userCode" = $1`, [start.body.user_code.replace("-", "")]);
+    assert.match(start.body.user_code, /^\w{4}-\w{4}$/);
     return post("/api/mcp/device/token", form({ device_code: start.body.device_code }));
   }
 
@@ -385,7 +386,7 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
   test("a code can only be answered by the account that opened it", async () => {
     const { body } = await post("/api/mcp/device", form({ client_name: "Borrowed" }));
     assert.match((await visit(body.verification_uri_complete)).text, /Borrowed/);
-    assert.match((await visit(body.verification_uri_complete, OTHER)).text, /has expired/);
+    assert.match((await visit(body.verification_uri_complete, OTHER)).text, /That code has expired/);
   });
 
   test("signed out, the request survives the trip through sign-in", async () => {

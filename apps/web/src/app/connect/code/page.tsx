@@ -3,14 +3,15 @@ import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 
 import { AssistantApprove } from "@/components/account/AssistantApprove";
-import { ConnectExpired, ConnectShell } from "@/components/account/ConnectShell";
+import { EnterCode } from "@/components/account/ConnectParts";
+import { ConnectShell } from "@/components/account/ConnectShell";
 import { openCode, offeredServers } from "@/lib/assistants";
 import { MCP_ORIGIN } from "@/lib/mcp-oauth";
 import { requireSession } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Connect an assistant - Dray" };
 
-/// Where the link an agent shows its user lands. The code is in the link and
+/// Where the link an agent shows its user lands, or where its code is typed. The code is in the link and
 /// shown again here, to be matched against the agent's own: that is the only
 /// defence a sign-in by link has against one sent by somebody else.
 export default async function CodePage({ searchParams }: { searchParams: Promise<{ user_code?: string }> }) {
@@ -29,7 +30,7 @@ export default async function CodePage({ searchParams }: { searchParams: Promise
           code={asked.code}
         />
       ) : (
-        <ConnectExpired />
+        <EnterCode expired={typed !== ""} />
       )}
     </ConnectShell>
   );

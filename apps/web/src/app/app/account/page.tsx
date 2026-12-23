@@ -3,10 +3,13 @@ import { redirect } from "next/navigation";
 
 import { AccountForm } from "@/components/account/AccountForm";
 import { AppShell } from "@/components/account/AppShell";
+import { type Assistant, AssistantList } from "@/components/account/AssistantList";
 import { type Device, DeviceList } from "@/components/account/DeviceList";
 import { TITLE } from "@/components/account/styles";
+import { assistantsOf, serversFor } from "@/lib/assistants";
 import { pool } from "@/lib/db";
 import { APP_TOKEN_LIVE, type AppKind } from "@/lib/link";
+import { MCP_ORIGIN } from "@/lib/mcp-oauth";
 import { listOrgs, requireSession } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Account - Dray" };
@@ -25,9 +28,28 @@ export default async function AccountPage() {
     <AppShell org={org} orgs={orgs} user={user}>
       <h1 className={TITLE}>Account</h1>
       <AccountForm user={{ name: user.name, email: user.email, username: user.username ?? "" }} />
+      {MCP_ORIGIN && <AssistantList {...(await assistants(user.id))} />}
       <DeviceList devices={await devices(user.id)} />
     </AppShell>
   );
+}
+
+async function assistants(userId: string) {
+  const [signedIn, reachable] = await Promise.all([assistantsOf(userId), serversFor(userId)]);
+  const now = Date.now();
+  return {
+    assistants: signedIn.map((a): Assistant => {
+      const used = `Used ${ago(a.usedAt, now).toLowerCase()}`;
+      return {
+        id: a.id,
+        name: a.name,
+        used: a.access === "read" ? `Read only · ${used}` : used,
+        // One ticked in an org the reader is out of for now isn't theirs to see.
+        servers: a.servers === "any" ? "any" : a.servers.filter((id) => reachable.some((s) => s.id === id)),
+      };
+    }),
+    servers: reachable.map(({ id, name, org }) => ({ id, name, org })),
+  };
 }
 
 /// The apps signed in to the account, most recently used first. Credentials

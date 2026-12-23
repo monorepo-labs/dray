@@ -25,6 +25,17 @@ function problemFor(error: string | string[] | undefined): string | null {
   return "Sign-in didn't work";
 }
 
+/// What an assistant's own bad request comes back as, by the same address: it
+/// asked as a client that isn't registered here, or for the wrong thing.
+const ASSISTANT_REFUSED = new Set([
+  "invalid_client",
+  "client_disabled",
+  "unauthorized_client",
+  "invalid_redirect",
+  "invalid_request",
+  "unsupported_response_type",
+]);
+
 /// The card the last-sign-in cookie names, if it names one of ours.
 function lastMethod(value: string | undefined): Method | null {
   return value === "github" || value === "google" || value === "email" ? value : null;
@@ -45,6 +56,7 @@ export default async function LoginPage({
   const github = Boolean(process.env.GITHUB_CLIENT_ID);
   const lastUsed = lastMethod((await cookies()).get(LAST_METHOD_COOKIE)?.value);
 
+  if (typeof params.error === "string" && ASSISTANT_REFUSED.has(params.error)) redirect("/connect/refused");
   if (params.error === "broken_link")
     return (
       <SignInShell>

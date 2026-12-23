@@ -75,10 +75,8 @@ export const drayTables = {
         denied: { type: "boolean", required: true, defaultValue: false },
       },
     },
-    // An assistant's MCP sign-in, pushed here by the server with its own
-    // credential before the browser arrives at /connect/<id>. Pushing is what
-    // makes `returnUrl` trustworthy: only the server could have named it.
-    // Deleted when answered.
+    // Left from the sign-in each server had for itself, and used by nothing
+    // now. The table is in production, so taking it out is its own change.
     mcpSignIn: {
       modelName: "mcp_sign_in",
       fields: {

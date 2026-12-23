@@ -156,7 +156,13 @@ export async function startCode(name: string) {
   const code = await auth.api.deviceCode({
     body: { client_id: client.client_id, scope: `${READ} ${FULL}`, resource: MCP_RESOURCE },
   });
-  return { ...code, device_code: `${client.client_id}.${code.device_code}` };
+  const shown = dashed(code.user_code);
+  return {
+    ...code,
+    user_code: shown,
+    verification_uri_complete: code.verification_uri_complete?.replace(code.user_code, shown),
+    device_code: `${client.client_id}.${code.device_code}`,
+  };
 }
 
 /// Trades an approved code for one token that lasts while it is used: it sits
@@ -219,8 +225,10 @@ async function connectionOf(userId: string, clientId: string): Promise<string | 
 export async function offeredServers(userId: string, clientId: string | null = null) {
   const connection = clientId && (await connectionOf(userId, clientId));
   const servers = (await serversFor(userId)).map(({ id, name, org }) => ({ id, name, org }));
-  const chosen = connection ? await chosenFor(connection) : [];
-  return { servers, chosen: chosen.length ? chosen : ("any" as const) };
+  if (!connection) return { servers, chosen: "any" as const };
+  const chosen = await chosenFor(connection);
+  // One ticked in an org they are out of for now isn't theirs to see.
+  return { servers, chosen: chosen === "any" ? chosen : chosen.filter((id) => servers.some((s) => s.id === id)) };
 }
 
 async function chosenFor(connectionId: string): Promise<Servers> {
@@ -263,24 +271,31 @@ export async function pickServers(userId: string, connectionId: string, servers:
 /// What someone who opened a code's link is asked to allow, and null for a
 /// code that is wrong, late, answered, or already opened by someone else.
 export async function openCode(userCode: string, headers: Headers) {
-  const seen = await auth.api.deviceVerify({ headers, query: { user_code: userCode } }).catch(() => null);
+  const seen = await auth.api.deviceVerify({ headers, query: { user_code: bare(userCode) } }).catch(() => null);
   const clientId = seen && "client_id" in seen ? seen.client_id : null;
   if (!seen || seen.status !== "pending" || !clientId) return null;
   const client = await clientNamed(clientId);
-  return client && { code: seen.user_code, client: client.name };
+  return client && { code: dashed(seen.user_code), client: client.name };
 }
+
+/// As the plugin keeps it: no dash, and capitals however it was typed.
+const bare = (code: string) => code.replace(/[^a-z0-9]/gi, "").toUpperCase();
+/// As it is shown, ABCD-EFGH, by the agent and the page alike, since the two
+/// are compared by eye.
+const dashed = (code: string) => code.replace(/^(\w{4})(\w{4})$/, "$1-$2");
 
 /// Answers a code for the signed-in reader. The consent row is written here:
 /// the plugin keeps one only for a sign-in that came through a browser, and
 /// it is what the account page lists and signs out.
 export async function answerCode(
-  userCode: string,
+  shown: string,
   allow: boolean,
   { readOnly, servers }: Picked,
   headers: Headers,
 ) {
   const session = await auth.api.getSession({ headers });
-  if (!session || !(await openCode(userCode, headers))) return false;
+  if (!session || !(await openCode(shown, headers))) return false;
+  const userCode = bare(shown);
   if (!allow) {
     await auth.api.deviceDeny({ headers, body: { userCode } });
     return true;
