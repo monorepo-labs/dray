@@ -87,7 +87,8 @@ fun ReplyDock(key: SessionKey) {
     val haptics = LocalHapticFeedback.current
     // A move to another agent drops picks made for the one it left.
     var picks by remember(key, item.harness) { mutableStateOf(ReplyPicks()) }
-    var sending by remember { mutableStateOf(false) }
+    var tapped by remember { mutableStateOf(false) }
+    val sending = tapped || key in store.sending
     var failed by remember { mutableStateOf<String?>(null) }
     var sheet by remember { mutableStateOf(false) }
     // Tagged with the agent they were read for, so a pick is never judged against the last agent's list.
@@ -131,7 +132,7 @@ fun ReplyDock(key: SessionKey) {
         val text = draft.trim()
         // Spoken words still on their way would land after this send, as a reply of their own.
         if (text.isEmpty() || sending || !sendable || Dictations.state(key) != Dictation.Idle) return
-        sending = true
+        tapped = true
         failed = null
         scope.launch {
             // Effort goes only where the reader moved it, coerced to a rung the model has.
@@ -145,13 +146,9 @@ fun ReplyDock(key: SessionKey) {
                 val fast = if (moving) (picks.fast ?: item.fast ?: false) && Picks.offersFast(harness, model) else picks.fast
                 store.send(key, text, chosen, level, picks.stance, fast, effortMoved = moved, harness = pick?.harness, replyTo = reply)
             }
-            sending = false
+            tapped = false
             if (ok) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                // Words typed while the send was out stay.
-                if (store.drafts[key] == draft) store.drafts.remove(key)
-                // A Reply picked while the send was out stays for the next one.
-                if (store.replies[key] == reply) store.replies.remove(key)
                 picks = ReplyPicks()
             } else {
                 failed = store.lastError ?: "The server didn't answer."
