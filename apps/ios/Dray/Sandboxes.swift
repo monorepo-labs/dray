@@ -747,7 +747,7 @@ final class Sandboxes {
         } catch {
             // A refused size moves the saved one.
             if let s = try? await call(at, "boat_sizes", as: BoatSizes.self) { sizes[at] = s }
-            throw DrayError("Couldn't start a \(label) machine: \(error.localizedDescription)")
+            throw DrayError("Couldn't start the \(label) machine: \(error.localizedDescription)")
         }
         step(.cloning)
         do {

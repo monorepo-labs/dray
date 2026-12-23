@@ -706,6 +706,10 @@ pub enum SandboxFailure {
     TimedOut,
     /// A command on the sandbox exited non-zero.
     CommandFailed,
+    /// GitHub wouldn't show the repo to the login there, or to none.
+    RepoAccess,
+    /// The repo didn't fit on the sandbox's disk.
+    DiskFull,
     /// The provider's plan doesn't start that size.
     PlanRefused,
     /// The base's snapshot was dropped for age.
