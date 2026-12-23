@@ -193,8 +193,7 @@ fn read_report(printed: &str) -> Option<Report> {
     let message = errors.first().and_then(|e| e.get(6)).map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
     let kind = match stage {
         "page" => ErrorKind::Refused,
-        // Newest first: what stopped the script, then what led to it.
-        _ => errors.iter().map(|e| reported_kind(e, constrained)).find(|k| *k != ErrorKind::Unknown).unwrap_or_else(|| {
+        _ => cause(errors.iter().map(|e| reported_kind(e, constrained))).unwrap_or_else(|| {
             if constrained && !errors.is_empty() {
                 return ErrorKind::BlockedByPolicy;
             }
@@ -203,6 +202,19 @@ fn read_report(printed: &str) -> Option<Report> {
         }),
     };
     Some(Report { step, kind, message })
+}
+
+/// What stopped a script, out of its errors newest first: the newest known,
+/// unless an older one explains it. Grok's script answers a full disk or a
+/// dropped download by trying an address that is not there.
+#[cfg(any(windows, test))]
+fn cause(kinds: impl Iterator<Item = ErrorKind>) -> Option<ErrorKind> {
+    let known: Vec<ErrorKind> = kinds.filter(|kind| *kind != ErrorKind::Unknown).collect();
+    let newest = known.first().copied()?;
+    let find = |wanted: &dyn Fn(ErrorKind) -> bool| known.iter().copied().find(|kind| wanted(*kind));
+    find(&|kind| matches!(kind, ErrorKind::DiskFull | ErrorKind::Antivirus))
+        .or_else(|| (newest == ErrorKind::Refused).then(|| find(&ErrorKind::is_network)).flatten())
+        .or(Some(newest))
 }
 
 /// The kind of one reported error: its id, its .NET statuses, then its codes.
@@ -979,6 +991,10 @@ mod tests {
         assert_eq!(read("run\tFullLanguage"), run(ErrorKind::Unknown));
         assert_eq!(read("run\tConstrainedLanguage\r\nConversionSupportedOnlyToCoreTypes\t\t\t-2146233087\t\t\tx"), run(ErrorKind::BlockedByPolicy));
         assert!(read_report("Access is denied.\r\n").is_none());
+        let missing = "WebException\t\tProtocolError\t-2146233087\t-2146233079\t\tx";
+        assert_eq!(read(&format!("run\tFullLanguage\r\n{WRITTEN}\r\n{missing}\r\nIOException\t\t\t-2146233087\t-2147024784\t\tx")), run(ErrorKind::DiskFull));
+        assert_eq!(read(&format!("run\tFullLanguage\r\n{missing}\r\nWebException\t\tConnectionClosed\t0\t0\t\tx")), run(ErrorKind::ConnectionLost));
+        assert_eq!(read(&format!("run\tFullLanguage\r\n{missing}")), run(ErrorKind::Refused));
         assert_eq!(report(&format!("run\tFullLanguage\r\n{WRITTEN}")).message.as_deref(), Some("Failed to get latest version: x"));
     }
 

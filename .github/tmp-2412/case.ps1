@@ -35,7 +35,7 @@ $vendors = 'claude.ai','downloads.claude.ai','chatgpt.com','pi.dev','omp.sh','bu
 $binaries = 'downloads.claude.ai','releases.openai.com','persistent.oaistatic.com','build.stencil.so','storage.googleapis.com','antigravity-cli-auto-updater-974169037036.us-central1.run.app','registry.npmjs.org','github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'
 $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
 $kept = Get-Content $hosts -Raw
-$block = switch ($Case) { 'winget-broken' { ,'cdn.winget.microsoft.com' } 'blocked' { $vendors } 'blocked-binaries' { $binaries } default { @() } }
+$block = switch ($Case) { 'winget-broken' { ,'cdn.winget.microsoft.com' } 'blocked' { $vendors } 'blocked-binaries' { $binaries } 'api-blocked' { ,'api.github.com' } default { @() } }
 if ($block) { Add-Content $hosts ("`r`n" + (($block | ForEach-Object { "127.0.0.1 $_" }) -join "`r`n")); ipconfig /flushdns | Out-Null }
 
 switch ($Case) {
@@ -77,6 +77,7 @@ switch ($Case) {
 
 $agents = 'claude_code','codex','grok','opencode','antigravity','omp','pi'
 $steps = @('gh','git') + $agents
+if ($Case -eq 'api-blocked') { $Only = 'gh,git,pi' }
 if ($Only) { $steps = $Only -split ',' }
 
 $run = @'

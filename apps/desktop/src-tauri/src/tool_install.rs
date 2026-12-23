@@ -524,7 +524,8 @@ fn no_listing(kind: ErrorKind, said: String) -> InstallError {
 }
 
 /// The asset `pick` names in `repo`'s latest release, with the sha256 GitHub
-/// publishes for it.
+/// publishes for it. GitHub's API first, then the release's own page: the API
+/// answers 60 reads an hour an address, which one office can share.
 #[cfg(windows)]
 async fn release_download(
     repo: &str,
@@ -542,15 +543,63 @@ async fn release_download(
             .json::<Release>()
             .await
     };
-    let release = lookup.await.map_err(|err| no_lookup(what, err))?;
-    let asset = pick(&release.assets, std::env::consts::ARCH)
+    let assets = match lookup.await {
+        Ok(release) => release.assets,
+        Err(err) => page_assets(repo).await.map_err(|_| no_lookup(what, err))?,
+    };
+    let asset = pick(&assets, std::env::consts::ARCH)
         .ok_or_else(|| no_listing(ErrorKind::Unsupported, format!("no {what} installer for this PC")))?;
     let sha256 = asset
         .digest
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
         .ok_or_else(|| no_listing(ErrorKind::Checksum, format!("the {what} installer has no published checksum")))?;
-    Ok(Download { url: asset.browser_download_url.clone(), size: asset.size, sha256: sha256.to_string() })
+    let size = match asset.size {
+        0 => remote_size(&asset.browser_download_url)
+            .await
+            .map_err(|err| no_lookup(what, err))?
+            .ok_or_else(|| no_listing(ErrorKind::Unknown, format!("the {what} installer's size is unknown")))?,
+        size => size,
+    };
+    Ok(Download { url: asset.browser_download_url.clone(), size, sha256: sha256.to_string() })
+}
+
+/// `repo`'s latest release off github.com, which `releases/latest` forwards to.
+#[cfg(windows)]
+async fn page_assets(repo: &str) -> Result<Vec<Asset>, reqwest::Error> {
+    let get = |url: String| async move {
+        crate::http().get(url).timeout(Duration::from_secs(30)).send().await?.error_for_status()
+    };
+    let latest = get(format!("https://github.com/{repo}/releases/latest")).await?;
+    let tag = latest.url().path_segments().and_then(|mut parts| parts.next_back()).unwrap_or_default().to_string();
+    let page = get(format!("https://github.com/{repo}/releases/expanded_assets/{tag}")).await?.text().await?;
+    Ok(assets_on_page(&page, repo))
+}
+
+/// Each asset linked on a release's page, and the sha256 beside it. The page
+/// gives no exact size.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn assets_on_page(page: &str, repo: &str) -> Vec<Asset> {
+    let link = format!("href=\"/{repo}/releases/download/");
+    page.split(&link)
+        .skip(1)
+        .filter_map(|part| {
+            let (path, rest) = part.split_once('"')?;
+            let sha256 = rest.split_once("sha256:").and_then(|(_, hash)| hash.get(..64)).filter(|hash| hash.chars().all(|c| c.is_ascii_hexdigit()));
+            Some(Asset {
+                name: path.rsplit('/').next()?.to_string(),
+                browser_download_url: format!("https://github.com/{repo}/releases/download/{path}"),
+                size: 0,
+                digest: sha256.map(|hash| format!("sha256:{hash}")),
+            })
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+async fn remote_size(url: &str) -> Result<Option<u64>, reqwest::Error> {
+    let head = crate::http().head(url).timeout(Duration::from_secs(30)).send().await?.error_for_status()?;
+    Ok(head.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse().ok()))
 }
 
 /// Node.js's newest LTS for this CPU off nodejs.org's own index, its sha256
@@ -578,11 +627,9 @@ async fn node_download(file: NodeFile) -> Result<Download, InstallError> {
         .ok_or_else(|| no_listing(ErrorKind::Checksum, "the Node.js installer has no published checksum".into()))?
         .to_string();
     let url = format!("{DIST}/{version}/{name}");
-    let head = crate::http().head(&url).timeout(Duration::from_secs(30)).send().await.and_then(|r| r.error_for_status()).map_err(failed)?;
-    let size = head
-        .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse().ok())
+    let size = remote_size(&url)
+        .await
+        .map_err(failed)?
         .ok_or_else(|| missing("the Node.js installer's size is unknown"))?;
     Ok(Download { url, size, sha256 })
 }
@@ -997,6 +1044,25 @@ pub(crate) mod tests {
         assert_eq!(name(gh_asset(&gh, "x86")), None);
         assert_eq!(name(gh_zip_asset(&gh, "x86_64")).as_deref(), Some("gh_2.83.0_windows_amd64.zip"));
         assert_eq!(name(gh_zip_asset(&gh, "aarch64")), None);
+    }
+
+    /// As github.com draws a release, each hash written three times over.
+    #[test]
+    fn a_release_page_lists_its_assets() {
+        let (gh, sums) = ("a1".repeat(32), "b2".repeat(32));
+        let page = format!(
+            r#"<a href="/cli/cli/releases/download/v2.108.0/gh_2.108.0_checksums.txt" rel="nofollow"><span>gh</span></a>
+            <clipboard-copy value="sha256:{sums}">sha256:{sums}</clipboard-copy>
+            <a href="/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_amd64.msi"><span>sha256:{gh}</span></a>
+            <a href="/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_arm64.msi">no hash</a>"#
+        );
+        let assets = assets_on_page(&page, "cli/cli");
+        assert_eq!(assets.len(), 3);
+        let msi = gh_asset(&assets, "x86_64").unwrap();
+        assert_eq!(msi.browser_download_url, "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_amd64.msi");
+        assert_eq!(msi.digest, Some(format!("sha256:{gh}")));
+        assert_eq!(gh_asset(&assets, "aarch64").unwrap().digest, None);
+        assert!(assets_on_page("<html>Not found</html>", "cli/cli").is_empty());
     }
 
     #[test]
