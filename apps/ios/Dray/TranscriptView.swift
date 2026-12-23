@@ -739,9 +739,10 @@ struct SentText: View {
 }
 
 /// A whole `Attached file: /path` line, which is how the server names a file no mention can carry,
-/// or a mention, quoted or bare. A bare one needs an extension: without it `@/up/CleanShot
-/// 2026-12-23.mp4`, sent before such paths were quoted, would link its first word alone.
-private let sentFilePattern = #/^Attached file: (?<named>\/.+)$|(?<lead>^|\s)@(?:"(?<quoted>(?:\\"|[^"\n])+)"|(?<bare>[^\s"]\S*\.[A-Za-z][A-Za-z0-9]{0,9})(?=[.,;:!?)\]]*(?:\s|$)))/#
+/// or a mention, quoted or bare. A bare absolute one needs an extension or its line's end: without
+/// them `@/up/CleanShot 2026-12-23.mp4`, sent before such paths were quoted, would link its first
+/// word alone. A bot's tag, `@Ops (<id>)`, is no file.
+private let sentFilePattern = #/^Attached file: (?<named>\/.+)$|(?<lead>^|\s)@(?:"(?<quoted>(?:\\"|[^"\n])+)"|(?![^@&\n]+? \([0-9a-fA-F]{8}-[0-9a-fA-F-]{27}\))(?<bare>(?!["\/])\S*[A-Za-z0-9_\/]|\/\S*\.[A-Za-z][A-Za-z0-9]{0,9}|\/\S*[A-Za-z0-9_\/](?=\S*$))(?=[.,;:!?)\]]*(?:\s|$)))/#
     .anchorsMatchLineEndings()
 
 /// A sent message with each file it names drawn as `@name`, linked to the path: the desktop's

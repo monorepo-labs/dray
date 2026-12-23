@@ -57,8 +57,17 @@ final class AssistTests: XCTestCase {
         XCTAssertEqual(files(sent), ["/up/a.txt", "src/b.ts", hashed, "/up/c d.mp4"])
     }
 
+    /// Everything the picker writes bare links, extension or not.
+    func testASentMessageLinksEveryBarePick() {
+        for path in ["Makefile", ".gitignore", "docs/README", "src/app/[id]/a@b.ts", "a"] {
+            XCTAssertEqual(files(sentText("see \(mentionOf(path)), then")), [path])
+        }
+        XCTAssertEqual(files(sentText("look\n@/up/Makefile")), ["/up/Makefile"])
+    }
+
     func testASentMessageLeavesTheRestAsTyped() {
-        for text in ["mail me@example.com", "see @\"docs/my notes.txt", "say \"@\" twice", "@/up/CleanShot 2026-12-23 at 13.54.58.mp4", "ask @Ops"] {
+        for text in ["mail me@example.com", "see @\"docs/my notes.txt", "say \"@\" twice", "@/up/CleanShot 2026-12-23 at 13.54.58.mp4", "ask @",
+                     "ask @Release Ops (01a2a23f-fd4e-775d-9600-169d93f695d6) now"] {
             XCTAssertEqual(sentText(text), AttributedString(text))
         }
     }
