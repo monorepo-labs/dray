@@ -9,7 +9,7 @@ import { clientNamed, offeredServers } from "@/lib/assistants";
 import { auth } from "@/lib/auth";
 import { FULL, MCP_ORIGIN } from "@/lib/mcp-oauth";
 
-export const metadata: Metadata = { title: "Connect an assistant - Dray", referrer: "no-referrer" };
+export const metadata: Metadata = MCP_ORIGIN ? { title: "Connect an assistant - Dray", referrer: "no-referrer" } : {};
 
 /// Where an assistant's sign-in asks its reader to allow it. The address is
 /// the request itself, signed by the plugin, which checks it on the answer.

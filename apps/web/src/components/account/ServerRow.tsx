@@ -17,12 +17,13 @@ export function ServerRow({
 }: {
   server: { id: string; name: string; linked: string };
   canManage: boolean;
-  /// The org's members, each marked with whether they're on the allow list.
-  members: Member[];
+  /// The org's members, each marked with whether they're on the allow list;
+  /// null while the site takes no assistants, and then no word of it shows.
+  members: Member[] | null;
 }) {
   const [editing, setEditing] = useState(false);
   const [showAccess, setShowAccess] = useState(false);
-  const allowed = members.filter((m) => m.allowed).length;
+  const allowed = members?.filter((m) => m.allowed).length;
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -54,19 +55,22 @@ export function ServerRow({
           <div className="min-w-0">
             <p className="truncate text-[15px]">{server.name}</p>
             <p className={`text-[13px] ${MUTED}`}>
-              {server.linked} · {allowed === 1 ? "1 person" : `${allowed} people`} can connect assistants
+              {server.linked}
+              {members && ` · ${allowed === 1 ? "1 person" : `${allowed} people`} can connect assistants`}
             </p>
           </div>
           {canManage && (
             <div className="flex shrink-0 gap-2">
-              <button
-                type="button"
-                aria-expanded={showAccess}
-                onClick={() => setShowAccess(!showAccess)}
-                className={SECONDARY}
-              >
-                Access
-              </button>
+              {members && (
+                <button
+                  type="button"
+                  aria-expanded={showAccess}
+                  onClick={() => setShowAccess(!showAccess)}
+                  className={SECONDARY}
+                >
+                  Access
+                </button>
+              )}
               <button type="button" onClick={() => setEditing(true)} className={SECONDARY}>
                 Rename
               </button>
@@ -83,7 +87,7 @@ export function ServerRow({
           )}
         </div>
       )}
-      {canManage && showAccess && (
+      {canManage && members && showAccess && (
         <fieldset className="mt-4">
           <legend className={`mb-2 ${LABEL}`}>Who may connect an assistant</legend>
           <div className={ROWS}>

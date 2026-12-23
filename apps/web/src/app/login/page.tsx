@@ -7,6 +7,7 @@ import { type Method, SignInMethods } from "@/components/account/SignInMethods";
 import { Heading, Label } from "@/components/account/SignInParts";
 import { SignInShell } from "@/components/account/SignInShell";
 import { auth, emailSignIn, LAST_METHOD_COOKIE } from "@/lib/auth";
+import { MCP_ORIGIN } from "@/lib/mcp-oauth";
 
 export const metadata: Metadata = { title: "Sign in - Dray" };
 
@@ -56,7 +57,7 @@ export default async function LoginPage({
   const github = Boolean(process.env.GITHUB_CLIENT_ID);
   const lastUsed = lastMethod((await cookies()).get(LAST_METHOD_COOKIE)?.value);
 
-  if (typeof params.error === "string" && ASSISTANT_REFUSED.has(params.error)) redirect("/connect/refused");
+  if (MCP_ORIGIN && typeof params.error === "string" && ASSISTANT_REFUSED.has(params.error)) redirect("/connect/refused");
   if (params.error === "broken_link")
     return (
       <SignInShell>

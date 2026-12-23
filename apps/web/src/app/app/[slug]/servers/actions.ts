@@ -2,9 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
+import { notFound } from "next/navigation";
 
 import { auth } from "@/lib/auth";
 import { pool } from "@/lib/db";
+import { MCP_ORIGIN } from "@/lib/mcp-oauth";
 import { managesServers } from "@/lib/session";
 
 /// The org holding `serverId`, refused unless the reader may manage its
@@ -60,6 +62,7 @@ export async function unlinkServer(serverId: string): Promise<string | null> {
 /// Puts a member on a server's allow list or takes them off. Taking someone
 /// off cuts their connected assistants off on the server's next MCP call.
 export async function setServerAccess(serverId: string, userId: string, allowed: boolean): Promise<string | null> {
+  if (!MCP_ORIGIN) notFound();
   let orgId: string;
   try {
     orgId = await authorize(serverId);

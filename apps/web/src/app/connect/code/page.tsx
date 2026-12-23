@@ -9,7 +9,7 @@ import { openCode, offeredServers } from "@/lib/assistants";
 import { MCP_ORIGIN } from "@/lib/mcp-oauth";
 import { requireSession } from "@/lib/session";
 
-export const metadata: Metadata = { title: "Connect an assistant - Dray" };
+export const metadata: Metadata = MCP_ORIGIN ? { title: "Connect an assistant - Dray" } : {};
 
 /// Where the link an agent shows its user lands, or where its code is typed. The code is in the link and
 /// shown again here, to be matched against the agent's own: that is the only

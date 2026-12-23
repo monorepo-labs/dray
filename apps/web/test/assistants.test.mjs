@@ -164,6 +164,12 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     if (lib) await (await import("../src/lib/db.ts")).pool.end();
   });
 
+  test("the Servers page keeps each server's allow list", async () => {
+    const { text } = await visit(`/app/${HOME}/servers`);
+    assert.match(text, /1 person can connect assistants/);
+    assert.match(text, />Access</);
+  });
+
   test("says how to sign in, at the issuer's own address", async () => {
     const meta = await (await fetch(`${app.base}/.well-known/oauth-authorization-server/api/auth`)).json();
     assert.equal(meta.issuer, `${app.base}/api/auth`);
