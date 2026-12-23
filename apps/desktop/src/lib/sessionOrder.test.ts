@@ -257,6 +257,20 @@ describe("sessionRows", () => {
   });
 });
 
+describe("a second walk over the same list", () => {
+  it("hands each row the guides it had, so a memoised row holds still", () => {
+    const items = [
+      item("root", "2026-03-01T00:00:00Z"),
+      item("child", "2026-02-02T00:00:00Z", "root"),
+      item("grandchild", "2026-02-03T00:00:00Z", "child"),
+      item("last", "2026-02-01T00:00:00Z", "root"),
+    ];
+    const [once, again] = [sessionRows(items), sessionRows([...items])];
+    expect(once.map((r) => r.guides)).toEqual([[], [true], [true, false], [false]]);
+    again.forEach((row, i) => expect(row.guides).toBe(once[i].guides));
+  });
+});
+
 describe("isNested", () => {
   it("is true only when the parent is in the same list", () => {
     const parent = item("parent", "2026-02-01T00:00:00Z");
@@ -265,9 +279,10 @@ describe("isNested", () => {
 
     // Judged the same way `sortSessions` places the row, so the marker can
     // never point at a parent that isn't drawn.
-    expect(isNested(child, [parent, child, orphan])).toBe(true);
-    expect(isNested(orphan, [parent, child, orphan])).toBe(false);
-    expect(isNested(parent, [parent, child, orphan])).toBe(false);
+    const drawn = new Set([parent, child, orphan].map((i) => i.sessionId));
+    expect(isNested(child, drawn)).toBe(true);
+    expect(isNested(orphan, drawn)).toBe(false);
+    expect(isNested(parent, drawn)).toBe(false);
   });
 });
 
@@ -854,7 +869,7 @@ describe("filterSessions", () => {
     ];
     const found = filterSessions(items, "parser");
 
-    expect(isNested(found[0], found)).toBe(false);
+    expect(isNested(found[0], new Set(found.map((i) => i.sessionId)))).toBe(false);
     expect(sessionRows(found).map((r) => r.depth)).toEqual([0]);
   });
 

@@ -268,7 +268,7 @@ pub async fn relay(id: &str, mut hello: Value) -> Result<Socket, String> {
     let (url, token) = reach(&saved).await?;
     hello["token"] = token.into();
     let attempt = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(&url, None, true, tls()).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
+        let mut ws = crate::wire::open(&url).await.map_err(|e| format!("could not reach {}: {e}", saved.name))?;
         ws.send(Message::text(hello.to_string())).await.map_err(|e| e.to_string())?;
         Ok(ws)
     };
@@ -322,7 +322,7 @@ pub fn default_name(url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
-pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<crate::wire::Wire>>;
 
 /// The server's first frame once admitted: its core version, the CLI release
 /// it shipped in, and whether an update already landed on disk that it is not
@@ -439,11 +439,9 @@ fn names_a_machine(hello: &Value) -> bool {
 /// [`admit_with`], telling a server never reached from one that stayed silent.
 pub async fn try_admit(url: &str, hello: Value) -> Result<(Socket, Welcome), Miss> {
     let relayed = names_a_machine(&hello);
-    // `true` is TCP_NODELAY: without it a small frame after another waits
-    // for the server's delayed ACK, ~40ms.
-    let open = tokio_tungstenite::connect_async_tls_with_config(url, None, true, tls());
+    let open = crate::wire::open(url);
     let started = tokio::time::Instant::now();
-    let (mut ws, _) = tokio::time::timeout(ADMIT, open)
+    let mut ws = tokio::time::timeout(ADMIT, open)
         .await
         .map_err(|_| Miss::Unopened(format!("{url} did not answer in time")))?
         .map_err(|e| Miss::Unopened(format!("could not reach {url}: {e}")))?;

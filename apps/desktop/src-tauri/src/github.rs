@@ -807,6 +807,36 @@ impl PrUnavailable {
 
 // ── running it ────────────────────────────────────────────────────────────────
 
+/// Whether gh says GitHub refused the login itself: revoked, or expired.
+pub(crate) fn dead_login(said: &str) -> bool {
+    said.to_ascii_lowercase().contains("bad credentials")
+}
+
+/// Whether git or gh, cloning or fetching, says GitHub won't show the repo to
+/// this login or to none. GitHub answers a private repo and one that doesn't
+/// exist alike, so this can't tell them apart.
+pub(crate) fn unreadable(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    // A 403 too, and it passes.
+    if said.contains("rate limit") {
+        return false;
+    }
+    [
+        "could not read username",
+        "terminal prompts disabled",
+        "repository not found",
+        "could not resolve to a repository",
+        "authentication failed for",
+        "invalid username or token",
+        "returned error: 403",
+        "write access to repository not granted",
+        "http 403",
+        "http 404",
+    ]
+    .iter()
+    .any(|s| said.contains(s))
+}
+
 /// The one message that is ours rather than `gh`'s, since a binary that does
 /// not exist writes no stderr. Sentinel as well as text: [`unavailable`] reads
 /// it back to tell "no CLI" from a CLI that answered badly.
@@ -1122,12 +1152,16 @@ pub async fn install_gh() -> Result<bool, String> {
         return Ok(true);
     }
     let ran = crate::tool_install::install_gh().await;
+    let missed = ran.is_ok();
     // Found wins over the exit code: winget answers non-zero for a package it
     // already has, apt for an unrelated repo that failed to refresh.
-    if recheck_gh().await {
-        return Ok(true);
-    }
-    ran.map(|()| false)
+    let result = if recheck_gh().await {
+        Ok(true)
+    } else {
+        ran.and(Err(crate::tool_install::not_found("GitHub CLI")))
+    };
+    crate::install_error::remember(crate::analytics::OnboardingStep::GithubInstall, None, result)
+        .or_else(|said| if missed { Ok(false) } else { Err(said) })
 }
 
 /// The same install in a terminal the reader can watch and type a password

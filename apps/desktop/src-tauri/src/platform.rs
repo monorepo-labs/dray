@@ -71,12 +71,32 @@ pub fn kill(pid: u32) {
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Lets Windows PowerShell 5.1 find its own modules. Under a pwsh 7 parent it
-/// inherits pwsh's `PSModulePath` and then fails to autoload `Expand-Archive`
-/// and the like; with none set it builds its own.
+/// Windows PowerShell 5.1 with no window, ready for its script's arguments.
+/// By full path, since a `PATH` some tool rewrote can lack it. System32 leads
+/// its own `PATH`, or a script's `tar` can be Git's GNU tar, which takes the
+/// `C:` in a path for a host. No `PSModulePath`: under a pwsh 7 parent it
+/// inherits pwsh's and then fails to autoload `Expand-Archive` and the like,
+/// and with none set it builds its own.
 #[cfg(windows)]
-pub fn own_module_path(command: &mut tokio::process::Command) {
-    command.env_remove("PSModulePath");
+pub fn powershell() -> tokio::process::Command {
+    let system = system32();
+    let home = system.join("WindowsPowerShell").join("v1.0");
+    let exe = home.join("powershell.exe");
+    let mut command = tokio::process::Command::new(if exe.is_file() { exe } else { "powershell".into() });
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(path) = std::env::join_paths([system, home].into_iter().chain(std::env::split_paths(&path))) {
+        command.env("PATH", path);
+    }
+    command
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass"])
+        .env_remove("PSModulePath")
+        .creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(windows)]
+pub fn system32() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), std::path::PathBuf::from).join("System32")
 }
 
 /// Kills `pid` and every process under it, which Unix gets from a process
@@ -358,12 +378,11 @@ pub fn sweep_aside(dir: &Path) {
 /// The reader's own `PATH`, which Windows keeps in the registry under
 /// `HKCU\Environment` rather than in any shell's rc file.
 #[cfg(windows)]
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub mod user_path {
     use std::path::Path;
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
         RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
     use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
@@ -380,6 +399,20 @@ pub mod user_path {
                 broadcast();
             }
         })
+    }
+
+    /// The machine's `PATH`, then the user's, as a program started now would get
+    /// them. Read here rather than through PowerShell, which refuses to where
+    /// it runs in constrained language. `None` where neither could be read.
+    pub fn stored() -> Option<String> {
+        const MACHINE: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+        let read = |root, subkey| Key::open_as(root, subkey, KEY_READ).and_then(|key| key.read("Path")).ok();
+        let (machine, user) = (read(HKEY_LOCAL_MACHINE, MACHINE), read(HKEY_CURRENT_USER, "Environment"));
+        if machine.is_none() && user.is_none() {
+            return None;
+        }
+        let paths: Vec<String> = [machine, user].into_iter().flatten().map(|(path, _)| expand(&path)).collect();
+        Some(paths.join(";"))
     }
 
     /// [`ensure`] against any subkey of `HKCU`, answering whether it wrote.
@@ -443,12 +476,16 @@ pub mod user_path {
 
     impl Key {
         fn open(subkey: &str) -> Result<Self, String> {
+            Self::open_as(HKEY_CURRENT_USER, subkey, KEY_READ | KEY_WRITE)
+        }
+
+        fn open_as(root: HKEY, subkey: &str, access: u32) -> Result<Self, String> {
             let name = wide(subkey);
             let mut key: HKEY = std::ptr::null_mut();
             // SAFETY: `name` is NUL-terminated and `key` is written on success.
-            let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_READ | KEY_WRITE, &mut key) };
+            let rc = unsafe { RegOpenKeyExW(root, name.as_ptr(), 0, access, &mut key) };
             if rc != 0 {
-                return Err(format!("could not open HKCU\\{subkey} ({rc})"));
+                return Err(format!("could not open {subkey} ({rc})"));
             }
             Ok(Self(key))
         }

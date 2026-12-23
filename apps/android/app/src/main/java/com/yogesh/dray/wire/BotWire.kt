@@ -85,7 +85,7 @@ data class IssueCardRow(
 @Serializable
 data class IssueLabel(val name: String, val color: String = "")
 
-/** One file a bot's turn changed under its instructions, skills or memory. */
+/** One lesson a bot's turn changed: a file of its instructions or memory, or a skill's whole folder. */
 @Serializable
 data class Lesson(
     val path: String,
@@ -96,7 +96,7 @@ data class Lesson(
     val summary: String = "",
 )
 
-/** `bot_learned_diff`'s answer: a lesson's file before and after its commit, empty where it did not exist. */
+/** `bot_learned_diff`'s answer: a lesson before and after its commit, empty where it did not exist; a skill's changed files joined. */
 @Serializable
 data class LessonDiff(val path: String = "", val before: String = "", val after: String = "")
 

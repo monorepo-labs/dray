@@ -23,7 +23,8 @@ case $agent in
   claude) cmd='claude setup-token' ;;
   codex) cmd='codex login --device-auth' ;;
   # workflow beyond gh's defaults, or GitHub refuses an agent's push to CI files.
-  gh) cmd='gh auth login -h github.com -p https -w -s workflow' ;;
+  # In gh's own file, never a keyring, which a copy of this disk may not open.
+  gh) cmd='gh auth login -h github.com -p https --insecure-storage -w -s workflow' ;;
   grok) cmd='grok login --device-auth' ;;
   # Vercel AI Gateway, fx's own default.
   fx) cmd='fx login vercel' ;;

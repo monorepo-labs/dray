@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BorderBeam } from "border-beam";
 
 import { useTheme } from "@/hooks/useTheme";
@@ -93,14 +93,20 @@ const STRETCH = 2.6;
 /// transition on the wrapper's opacity never ran in WebKitGTK, so stopping cut
 /// the beam dead. The masks sit on the unscaled wrapper so the corner inset
 /// stays in real px.
+///
+/// The composer mounts this for its whole life, so once the fade is done the
+/// beam leaves layout and the loop ends, or both would run and repaint all day.
 function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mode: "light" | "dark" }) {
   const el = useRef<HTMLDivElement>(null);
   const target = useRef(0);
   const on = useRef(active);
   target.current = active ? voiceLevel(level) : 0;
   on.current = active;
+  const [lit, setLit] = useState(active);
+  if (active && !lit) setLit(true);
 
   useEffect(() => {
+    if (!lit) return;
     let v = 0;
     let shown = 0;
     let raf = 0;
@@ -108,6 +114,10 @@ function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mo
       const t = target.current;
       v = t > v ? v + (t - v) * 0.5 : v + (t - v) * 0.12;
       shown += ((on.current ? 1 : 0) - shown) * (on.current ? 0.15 : 0.08);
+      const opacity = shown * (0.08 + v * 0.92);
+      // Under what `set` rounds to nothing. The loop runs on until the render
+      // this asks for ends it, so dictation starting meanwhile keeps it.
+      if (!on.current && opacity < 0.0005) setLit(false);
       const node = el.current;
       const id = node?.dataset.beam;
       if (node && id) {
@@ -116,7 +126,7 @@ function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mo
         set("edge", 1);
         set("spike", 1);
         set("spike2", 0.8 + v * 0.8);
-        set("opacity", shown * (0.08 + v * 0.92));
+        set("opacity", opacity);
         set("w", 0.6 + v * 1.8);
         set("h", 0.6 + v * 1.1);
       }
@@ -124,11 +134,12 @@ function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mo
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [lit]);
 
   return (
     <div
       aria-hidden
+      hidden={!lit}
       className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl"
       style={{
         maskImage:
