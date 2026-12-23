@@ -3,7 +3,7 @@
 # sudo from a directory holding the release binary (`dray-mcp`) and this
 # folder's `dray-mcp.service`:
 #
-#   sudo ./install.sh mcp.drayhq.com
+#   sudo ./install.sh mcp.drayhq.com [site, https://www.drayhq.com if unsaid]
 #
 # The first run writes /etc/dray-mcp/mcp.env, root-only, with a fresh
 # MCP_SERVICE_SECRET, which the site needs too. A later run leaves it alone,
@@ -11,7 +11,8 @@
 # prints the secret, and touches neither SSH nor the firewall: 80 and 443 must
 # already be open.
 set -euo pipefail
-name=${1:?usage: sudo ./install.sh <name, e.g. mcp.drayhq.com>}
+name=${1:?usage: sudo ./install.sh <name, e.g. mcp.drayhq.com> [site]}
+site=${2:-https://www.drayhq.com}
 here=$(cd "$(dirname "$0")" && pwd)
 bin=/usr/local/bin/dray-mcp
 conf=/etc/dray-mcp/mcp.env
@@ -28,12 +29,15 @@ version=$("$here/dray-mcp" --version) || stop "that binary doesn't run on this m
 if [ -f "$conf" ] && ! grep -qx "MCP_ORIGIN=https://$name" "$conf"; then
   stop "$conf is for another name; change MCP_ORIGIN there first"
 fi
+if [ -f "$conf" ] && [ -n "${2:-}" ] && ! grep -qx "DRAY_SITE=$site" "$conf"; then
+  stop "$conf names another site; change DRAY_SITE there first"
+fi
 
 id -u dray-mcp >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin dray-mcp
 install -d -m 0700 -o root -g root /etc/dray-mcp
 if [ ! -f "$conf" ]; then
   secret=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-  (umask 077 && printf 'MCP_ORIGIN=https://%s\nDRAY_SITE=https://www.drayhq.com\nMCP_SERVICE_SECRET=%s\n' "$name" "$secret" > "$conf.new")
+  (umask 077 && printf 'MCP_ORIGIN=https://%s\nDRAY_SITE=%s\nMCP_SERVICE_SECRET=%s\n' "$name" "$site" "$secret" > "$conf.new")
   mv "$conf.new" "$conf"
   echo "wrote $conf. The site needs its MCP_SERVICE_SECRET too."
 fi

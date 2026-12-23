@@ -30,6 +30,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
+# examples/load.rs dials the service over https.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 
 [profile.release]
 strip = true

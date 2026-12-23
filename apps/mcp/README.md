@@ -29,7 +29,7 @@ too, orders the certificate from Let's Encrypt, answers its check on port 80,
 and renews it once a third of its life is left. No account or key is needed
 first; with `ZEROSSL_EAB_KID` and `ZEROSSL_EAB_HMAC_KEY` set it asks ZeroSSL
 before. Without a certificate it hangs up on 443 and keeps trying, 30 seconds
-to 15 minutes apart.
+to 10 minutes apart.
 
 ## Deploy
 
@@ -69,6 +69,10 @@ Run the site with `MCP_ORIGIN=http://127.0.0.1:48080` and a
 `DRAY_SITE=http://localhost:3000`, and a debug `dray-serve` with
 `DRAY_ACCOUNT_URL=http://localhost:3000`, linked with `dray login`. `cargo
 test` here needs none of that.
+
+`cargo run --release --example load` finds how many servers and calls one
+takes, standing in for the site, the servers and the assistants
+([load.rs](examples/load.rs)).
 
 [test/box.sh](test/box.sh) tries the install on a stand-in box: a systemd
 Ubuntu in Docker, with Pebble as the CA and nothing reaching the internet.
