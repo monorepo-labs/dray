@@ -20,9 +20,11 @@ const SCOPES = [READ, FULL, OFFLINE];
 /// How long an assistant stays connected unused.
 export const ASSISTANT_IDLE_DAYS = 30;
 
-/// The servers a person picked for one of their connections, one row each. A
+/// Which servers each connection reaches: one row naming no server for "Any
+/// of my servers", or one for each server ticked. No rows at all reach
+/// nothing, so unlinking the last ticked server never widens a connection. A
 /// connection is its `oauthConsent` row, so signing it out or unlinking the
-/// server takes the pick along. Here rather than in `drayTables`, since the
+/// server takes these along. Here rather than in `drayTables`, since the
 /// table it points at only exists with the plugins below.
 const connectionServers = {
   id: "dray-connection-servers",
@@ -37,11 +39,13 @@ const connectionServers = {
         },
         serverId: {
           type: "string",
-          required: true,
+          required: false,
           references: { model: "server", field: "id", onDelete: "cascade" },
         },
       },
-      indexes: [{ fields: ["connectionId", "serverId"], unique: true }],
+      // Not unique: Better Auth refuses that over a field that may be null.
+      // Two rows alike change nothing, since a row is only ever looked for.
+      indexes: [{ fields: ["connectionId", "serverId"] }],
     },
   },
 } satisfies BetterAuthPlugin;

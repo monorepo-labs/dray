@@ -24,7 +24,7 @@ export default async function CodePage({ searchParams }: { searchParams: Promise
         <AssistantApprove
           client={asked.client}
           email={session.user.email}
-          servers={await offeredServers(session.user.id)}
+          {...(await offeredServers(session.user.id))}
           offersFull
           code={asked.code}
         />

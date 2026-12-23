@@ -32,7 +32,7 @@ export default async function ConnectPage({
       <AssistantApprove
         client={client.name}
         email={session.user.email}
-        servers={await offeredServers(session.user.id, query.get("client_id"))}
+        {...(await offeredServers(session.user.id, query.get("client_id")))}
         offersFull={(query.get("scope") ?? "").split(" ").includes(FULL)}
         query={query.toString()}
         returnsTo={back.protocol.startsWith("http") ? back.host : `${back.protocol}//${back.host}`}

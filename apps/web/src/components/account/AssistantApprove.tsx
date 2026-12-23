@@ -3,14 +3,19 @@
 import { useState, useTransition } from "react";
 
 import { answerDevice, answerSignIn } from "@/app/connect/assistant-actions";
+import type { Servers } from "@/lib/assistants";
 import { authClient } from "@/lib/auth-client";
 
 import { ERROR, H1, LABEL, LEAD, MUTED, PRIMARY, ROWS, SECONDARY } from "./styles";
 
+/// Says which servers show here and how to get one to.
+export const MISSING_SERVER = "/docs/reference/missing-server";
+
 type Props = {
   client: string;
   email: string;
-  servers: { id: string; name: string; org: string; picked: boolean }[];
+  servers: { id: string; name: string; org: string }[];
+  chosen: Servers;
   /// Whether the assistant asked for more than reading.
   offersFull: boolean;
 } & ({ query: string; returnsTo: string } | { code: string });
@@ -20,7 +25,7 @@ type Props = {
 export function AssistantApprove(props: Props) {
   const { client, email, servers, offersFull } = props;
   const [readOnly, setReadOnly] = useState(!offersFull);
-  const [picked, setPicked] = useState(() => servers.filter((s) => s.picked).map((s) => s.id));
+  const [chosen, setChosen] = useState(props.chosen);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<"allowed" | "denied" | "leaving" | null>(null);
   const [pending, start] = useTransition();
@@ -28,10 +33,10 @@ export function AssistantApprove(props: Props) {
   const answer = (allow: boolean) =>
     start(async () => {
       if ("code" in props) {
-        const refused = await answerDevice(props.code, allow, { readOnly, servers: picked });
+        const refused = await answerDevice(props.code, allow, { readOnly, servers: chosen });
         return refused ? setError(refused.error) : setDone(allow ? "allowed" : "denied");
       }
-      const to = await answerSignIn(props.query, allow, { readOnly, servers: picked });
+      const to = await answerSignIn(props.query, allow, { readOnly, servers: chosen });
       if ("error" in to) return setError(to.error);
       setDone("leaving");
       window.location.assign(to.url);
@@ -70,26 +75,37 @@ export function AssistantApprove(props: Props) {
 
       <fieldset className="mt-8">
         <legend className={`mb-3 ${LABEL}`}>Servers</legend>
-        {servers.length === 0 && <p className="text-[15px]">None yet</p>}
+        <label className="flex items-center gap-3 py-1 text-[15px]">
+          <input type="radio" name="servers" checked={chosen === "any"} onChange={() => setChosen("any")} />
+          Any of my servers
+        </label>
+        <label className="flex items-center gap-3 py-1 text-[15px]">
+          <input type="radio" name="servers" checked={chosen !== "any"} onChange={() => setChosen(servers.map((s) => s.id))} />
+          Only selected servers
+        </label>
         {servers.map((s) => (
-          <label key={s.id} className="flex items-center gap-3 py-1 text-[15px]">
+          <label key={s.id} className="ml-6 flex items-center gap-3 py-1 text-[15px]">
             <input
               type="checkbox"
-              checked={picked.includes(s.id)}
-              onChange={(e) => setPicked(e.target.checked ? [...picked, s.id] : picked.filter((id) => id !== s.id))}
+              disabled={chosen === "any"}
+              checked={chosen === "any" || chosen.includes(s.id)}
+              onChange={(e) =>
+                chosen !== "any" && setChosen(e.target.checked ? [...chosen, s.id] : chosen.filter((id) => id !== s.id))
+              }
             />
             {s.name} <span className={MUTED}>in {s.org}</span>
           </label>
         ))}
+        {servers.length === 0 && <p className={`mt-2 text-[13px] ${MUTED}`}>You have no servers yet.</p>}
+        <a href={MISSING_SERVER} target="_blank" rel="noreferrer" className={`mt-2 inline-block text-[13px] underline ${MUTED}`}>
+          {servers.length === 0 ? "How to add a server" : "Don't see a server?"}
+        </a>
       </fieldset>
 
       <label className="mt-8 flex items-center gap-3 text-[15px]">
         <input type="checkbox" checked={readOnly} disabled={!offersFull} onChange={(e) => setReadOnly(e.target.checked)} />
         Read only
       </label>
-      <p className={`mt-4 text-[13px] ${MUTED}`}>
-        What {client} sends and gets back passes through Dray, which can read it and stores none of it.
-      </p>
 
       <div className="mt-8 flex gap-2">
         <button type="button" disabled={pending || done !== null} className={PRIMARY} onClick={() => answer(true)}>

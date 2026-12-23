@@ -12,14 +12,14 @@ async function reader(req: Request) {
 }
 
 /// The app changes which servers one of the account's assistants reaches.
-/// `servers` is the whole list, not a change to it.
+/// `servers` is "any", or the whole list of the ones ticked.
 export async function PATCH(req: Request, { params }: Params) {
   if (!MCP_ORIGIN) return refuse("not_found", 404);
   const user = await reader(req);
   if (!user) return refuse("invalid_token", 401);
   const body = (await req.json().catch(() => null)) as { servers?: unknown } | null;
   const servers = body?.servers;
-  if (!Array.isArray(servers) || !servers.every((s) => typeof s === "string")) return refuse("invalid_request", 400);
+  if (servers !== "any" && !(Array.isArray(servers) && servers.every((s) => typeof s === "string"))) return refuse("invalid_request", 400);
   return (await pickServers(user.id, (await params).id, servers)) ? new Response(null, { status: 204 }) : refuse("not_found", 404);
 }
 

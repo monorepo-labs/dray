@@ -44,7 +44,7 @@ export type Reachable = { id: string; name: string; org: string; seenAt: Date };
 /// The servers `userId` may use from an assistant: on the allow list, and
 /// still a member of its org. Leaving an org leaves the allow-list row behind
 /// on purpose, so the membership join is what makes it count. Given a
-/// connection, only the ones picked for it.
+/// connection, only the ones it reaches.
 export async function serversFor(userId: string, connectionId: string | null = null): Promise<Reachable[]> {
   const { rows } = await pool.query<Reachable>(
     `select s.id, s.name, o.name as org, s."lastUsedAt" as "seenAt"
@@ -53,7 +53,7 @@ export async function serversFor(userId: string, connectionId: string | null = n
        join organization o on o.id = s."organizationId"
       where a."userId" = $1 and s."tokenHash" is not null and ${SERVER_LINK_LIVE}
         and exists (select 1 from member m where m."organizationId" = s."organizationId" and m."userId" = $1)
-        and ($2::text is null or exists (select 1 from connection_server p where p."connectionId" = $2 and p."serverId" = s.id))
+        and ($2::text is null or exists (select 1 from connection_server p where p."connectionId" = $2 and (p."serverId" is null or p."serverId" = s.id)))
       order by s.name, s.id`,
     [userId, connectionId],
   );
@@ -180,8 +180,12 @@ export async function claimCode(packed: string) {
   };
 }
 
+/// The servers a connection reaches: any its person may use, now and later,
+/// or only the ones ticked.
+export type Servers = "any" | string[];
+
 /// What a person chose on the allow page.
-export type Picked = { readOnly: boolean; servers: string[] };
+export type Picked = { readOnly: boolean; servers: Servers };
 
 /// Answers a browser sign-in for the signed-in reader, and says where the
 /// browser goes next. `query` is the page's own, signed by the plugin, which
@@ -210,32 +214,48 @@ async function connectionOf(userId: string, clientId: string): Promise<string | 
   return rows[0]?.id ?? null;
 }
 
-/// The servers the allow page offers, and which start picked: all of them, or
-/// on a reconnect the ones picked before.
+/// The servers the allow page offers, and what it starts on: any of them, or
+/// on a reconnect what was chosen before.
 export async function offeredServers(userId: string, clientId: string | null = null) {
   const connection = clientId && (await connectionOf(userId, clientId));
-  const all = await serversFor(userId);
-  const before = connection ? new Set((await serversFor(userId, connection)).map((s) => s.id)) : null;
-  return all.map(({ id, name, org }) => ({ id, name, org, picked: !before?.size || before.has(id) }));
+  const servers = (await serversFor(userId)).map(({ id, name, org }) => ({ id, name, org }));
+  const chosen = connection ? await chosenFor(connection) : [];
+  return { servers, chosen: chosen.length ? chosen : ("any" as const) };
 }
 
-/// Makes `picked` the servers one of `userId`'s connections reaches, and says
-/// whether the connection is theirs. Bites on its next call. Only servers they
-/// can reach now are touched: a pick behind an org they were dropped from
-/// comes back with them.
-export async function pickServers(userId: string, connectionId: string, picked: string[]): Promise<boolean> {
+async function chosenFor(connectionId: string): Promise<Servers> {
+  const { rows } = await pool.query<{ id: string | null }>(
+    `select distinct "serverId" as id from connection_server where "connectionId" = $1`,
+    [connectionId],
+  );
+  return asServers(rows.map((r) => r.id));
+}
+
+/// A connection's rows as a choice: the one naming no server is any of them.
+function asServers(ids: (string | null)[]): Servers {
+  return ids.includes(null) ? "any" : ids.filter((id) => id !== null);
+}
+
+/// Sets what one of `userId`'s connections reaches, and says whether the
+/// connection is theirs. Bites on its next call. Of ticked servers only ones
+/// they can reach now are touched: a tick behind an org they were dropped
+/// from comes back with them.
+export async function pickServers(userId: string, connectionId: string, servers: Servers): Promise<boolean> {
   const mine = await pool.query(`select 1 from "oauthConsent" where id = $1 and "userId" = $2`, [connectionId, userId]);
   if (!mine.rowCount) return false;
   const reachable = (await serversFor(userId)).map((s) => s.id);
-  const keep = reachable.filter((id) => picked.includes(id));
+  const any = servers === "any";
+  const keep = any ? [null] : reachable.filter((id) => servers.includes(id));
   await pool.query(
     `with dropped as (
-       delete from connection_server where "connectionId" = $1 and "serverId" = any($2) and "serverId" <> all($3)
+       delete from connection_server
+        where "connectionId" = $1
+          and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
      )
      insert into connection_server (id, "connectionId", "serverId")
      select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
-     on conflict ("connectionId", "serverId") do nothing`,
-    [connectionId, reachable, keep],
+      where $4 or not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x)`,
+    [connectionId, reachable, keep, any],
   );
   return true;
 }
@@ -291,19 +311,19 @@ export async function clientNamed(clientId: string): Promise<{ name: string } | 
   return rows[0] ? { name: rows[0].name?.trim().slice(0, 80) || "An assistant" } : null;
 }
 
-/// The assistants signed in as `userId`, last used first, each with the
-/// servers picked for it. Only this is kept of any of them: nothing says what one asked or which server it reached.
+/// The assistants signed in as `userId`, last used first, each with
+/// the servers it reaches. Only this is kept of any of them: nothing says what one asked or which server it reached.
 export async function assistantsOf(userId: string) {
   const { rows } = await pool.query<{
     id: string;
     name: string | null;
     allowed: unknown;
-    servers: string[];
+    servers: (string | null)[];
     connectedAt: Date;
     usedAt: Date;
   }>(
     `select k.id, c.name, k.scopes as allowed, k."createdAt" as "connectedAt", k."updatedAt" as "usedAt",
-            array(select p."serverId" from connection_server p where p."connectionId" = k.id) as servers
+            array(select distinct p."serverId" from connection_server p where p."connectionId" = k.id) as servers
        from "oauthConsent" k join "oauthClient" c on c."clientId" = k."clientId"
       where k."userId" = $1
         and (exists (select 1 from "oauthRefreshToken" r
@@ -313,8 +333,9 @@ export async function assistantsOf(userId: string) {
       order by k."updatedAt" desc`,
     [userId],
   );
-  return rows.map(({ allowed, name, ...row }) => ({
+  return rows.map(({ allowed, name, servers, ...row }) => ({
     ...row,
+    servers: asServers(servers),
     name: name?.trim().slice(0, 80) || "An assistant",
     access: list(allowed).includes(FULL) ? ("full" as const) : ("read" as const),
   }));

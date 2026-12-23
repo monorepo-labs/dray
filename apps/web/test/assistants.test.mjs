@@ -64,7 +64,7 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
   const register = (extra) => post("/api/auth/oauth2/register", { client_name: "Grok", token_endpoint_auth_method: "none", ...extra });
 
   /// A whole browser sign-in, as an assistant and its reader's browser do it.
-  async function signIn({ clientId, redirect, scope, readOnly = false, servers = [HOME, WORK], cookie = USER }) {
+  async function signIn({ clientId, redirect, scope, readOnly = false, servers = "any", cookie = USER }) {
     const verifier = randomBytes(32).toString("base64url");
     const asked = form({
       response_type: "code",
@@ -98,7 +98,7 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     post("/api/auth/oauth2/token", form({ grant_type: "refresh_token", client_id: clientId, refresh_token: token }));
 
   /// A link and code, approved as the page's action does.
-  async function byCode(name, { readOnly = false, servers = [HOME, WORK] } = {}) {
+  async function byCode(name, { readOnly = false, servers = "any" } = {}) {
     const start = await post("/api/mcp/device", form({ client_name: name }));
     assert.equal(start.status, 200, JSON.stringify(start.body));
     const waiting = await post("/api/mcp/device/token", form({ device_code: start.body.device_code }));
@@ -317,6 +317,38 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     assert.deepEqual(await names(), ["Mac"]);
     await db.query(`insert into member (id, "organizationId", "userId", role, "createdAt") values ($1, $1, $2, 'owner', now())`, [WORK, USER]);
     assert.deepEqual(await names(), ["Box", "Mac"]);
+  });
+
+  test("any of my servers takes in one linked later, only selected ones doesn't", async () => {
+    const any = await byCode("Open agent");
+    const some = await byCode("Closed agent", { servers: [HOME] });
+    const names = async (got) => (await ask(got.body.access_token)).body.servers.map((s) => s.name);
+    assert.deepEqual([await names(any), await names(some)], [["Box", "Mac"], ["Mac"]]);
+    const NEW = `new-${tag}`;
+    await db.query(`insert into server (id, "organizationId", name, "linkedBy", "linkedAt", "tokenHash") values ($1, $2, 'New', $3, now(), $1)`, [NEW, HOME, USER]);
+    assert.deepEqual(await names(any), ["Box", "Mac"], "linked, but the person isn't on its Access list");
+    await db.query(`insert into server_access (id, "serverId", "userId") values ($1, $1, $2)`, [NEW, USER]);
+    assert.deepEqual([await names(any), await names(some)], [["Box", "Mac", "New"], ["Mac"]]);
+
+    // Switched both ways without connecting again.
+    const app_ = { authorization: `Bearer ${APP}`, "content-type": "application/json" };
+    const listed = async (name) =>
+      (await (await fetch(`${app.base}/api/mcp/assistants`, { headers: app_ })).json()).assistants.find((a) => a.name === name);
+    const pick = async (name, servers) =>
+      (await fetch(`${app.base}/api/mcp/assistants/${(await listed(name)).id}`, { method: "PATCH", headers: app_, body: JSON.stringify({ servers }) })).status;
+    assert.equal((await listed("Open agent")).servers, "any");
+    assert.equal(await pick("Open agent", [NEW]), 204);
+    assert.deepEqual((await listed("Open agent")).servers, [NEW]);
+    assert.deepEqual(await names(any), ["New"]);
+    assert.equal(await pick("Closed agent", "any"), 204);
+    assert.deepEqual(await names(some), ["Box", "Mac", "New"]);
+    const { rows } = await db.query(`select "serverId" from connection_server where "connectionId" = $1`, [(await listed("Closed agent")).id]);
+    assert.deepEqual(rows, [{ serverId: null }], "the ticks go with the switch");
+
+    // The last ticked server unlinked: nothing left, never everything.
+    await db.query(`delete from server where id = $1`, [NEW]);
+    assert.deepEqual(await names(any), []);
+    assert.deepEqual((await listed("Open agent")).servers, []);
   });
 
   test("a consent posted past the allow page reaches nothing", async () => {

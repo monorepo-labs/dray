@@ -16,7 +16,7 @@ client.
 
 **Decided and approved 2026-12-23.** Everyone connects to
 `https://mcp.drayhq.com/mcp` and signs in to their Dray account. That one
-connection reaches the servers they pick, any they may use. It replaces an address per
+connection reaches any of their servers, or only the ones they pick. It replaces an address per
 server, which is what the rest of this file, from *Where it is reached* on,
 describes and what the branch holds today. The screens are being redrawn in
 Mirror and are not covered here.
@@ -120,16 +120,25 @@ are linked to no org and are left out of the first version.
 
 - **An assistant's connection belongs to a person**, with full access unless
   they pick Read only while signing in.
-- **Each connection has its own servers.** They are picked on the allow page,
-  all of them to begin with, and changed later in the app's Settings or on the
-  account page without connecting again.
-- **The list is stored on drayhq.com**, in a table of its own,
-  `connection_server`: one row for each server picked, pointing at the
-  connection (its `oauthConsent` row) and the server. Signing the assistant out
-  or unlinking the server deletes the rows with it.
-- **Three things must all hold, checked again on every call**: the server is on
-  the connection's list, the person is on the server's Access list, and they are
-  still in its org. A pick alone is no way in.
+- **A person with a missing server gets a docs page**, linked from the allow
+  page, the no servers page and the tools' own answer: which servers show, how
+  to add the first one or another, and that one somebody else linked stays
+  hidden until they tick you under its Access.
+- **Each connection has its own servers**, chosen on the allow page as one of
+  two things. **Any of my servers**, the default, is every server the person
+  may use, now and later. **Only selected servers** is the ones they ticked,
+  and one linked later is not added. They can switch between the two, or tick
+  others, on the account page or in the app's Settings without connecting
+  again.
+- **The choice is stored on drayhq.com**, in a table of its own,
+  `connection_server`, pointing at the connection (its `oauthConsent` row) and
+  the server. One row naming no server means any of them; otherwise there is a
+  row for each one ticked. No rows reach nothing, so unlinking the last ticked
+  server never opens the rest. Signing the assistant out deletes its rows, and
+  unlinking a server deletes the rows that name it.
+- **Three things must all hold, checked again on every call**: the connection
+  reaches the server, the person is on the server's Access list, and they are
+  still in its org. A tick alone is no way in.
 - **The yes is signed.** For each server drayhq.com gives the service a permit
   naming the person, the server and the access, good for 60s. The server checks
   the signature itself and refuses a call without one. The service can't write
@@ -139,7 +148,7 @@ are linked to no org and are left out of the first version.
 |---|---|
 | Dropped from an org | That org's servers disappear from their assistants within 10s, 60s at the very worst. Other orgs' servers carry on. |
 | Taken off one server's Access list | The same, for that server. |
-| Server taken off the connection's list | The same, for that one assistant. |
+| Server unticked for one connection | The same, for that one assistant. |
 | Server unlinked | Gone for everybody. |
 | Assistant signed out on the account page | It reaches nothing from then on. |
 | Account deleted | All of its assistants are signed out. |
@@ -150,13 +159,8 @@ A session an assistant already started keeps running: it is the server's work.
 servers back to the assistants they still have connected. Today they would sign
 in again. The sign-in is the account's now, not the server's.
 
-**Not decided: a server linked later.** Whether it joins the connections a
-person already has is an open question. Until it is answered a new server is on
-no list, so an assistant reaches it only once somebody picks it. Either answer
-fits the table: joining by itself is rows added when the server is linked.
-
-**One connection can span orgs**, so a work server and a home one sit in the
-same chat, and an assistant can carry text between them. Picking only one org's
+**A connection spans every org the person is in**, so a work server and a home one sit in the
+same chat, and an assistant can carry text between them. Ticking only one org's
 servers keeps them apart, and an org can take people off a server's Access list.
 
 ### 4. What the service can see
@@ -193,8 +197,8 @@ relay, which still reads nothing.** drayhq.com learns which assistant a person
 connected and when it was used, not what was said.
 
 The assistant's maker reads all of this already. What is new is that we could
-too. The allow page and the privacy page each say it in one plain line: what
-passes through, and that none of it is stored.
+too. The privacy page says so in plain words, and that none of it is stored.
+The connect pages don't, so that text is live before anyone can connect.
 
 ### 5. When a server is offline
 
@@ -235,8 +239,8 @@ Each of these waits for a yes.
 - **Tables** on drayhq.com, from the sign-in plugin: `oauthClient`,
   `oauthResource`, `oauthClientResource`, `oauthRefreshToken`,
   `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, and one for link
-  codes, `deviceCode`. And one of ours, `connection_server`, the servers picked
-  for each connection. The exact migration is shown before it runs, dev first.
+  codes, `deviceCode`. And one of ours, `connection_server`, the servers
+  each connection reaches. The exact migration is shown before it runs, dev first.
 - `mcp_sign_in`, already in production, is left unused, and dropping it is a
   question for later. `server`, `server_access` and `member` don't change.
 - **Packages**: `@better-auth/oauth-provider` and `@better-auth/cimd`, and Better
@@ -249,8 +253,8 @@ Each of these waits for a yes.
   merging this changes nothing; the migration is run with it set. A server
   learns the address with its ticket, so it needs no setting of its own.
 - **A box and a DNS record** for `mcp.drayhq.com`, with its own certificate.
-- **Text**: the privacy page, the Remote access page and the held assistants
-  page.
+- **Text**, all written and held ([MCP-HELD.md](MCP-HELD.md)): the privacy
+  page, the assistants page and the page about a missing server.
 
 ### Order
 
@@ -259,9 +263,16 @@ Each of these waits for a yes.
 2. The server's link and permit check, and the service, all on one machine.
    Tested with Claude Code and Codex, two servers, one going offline, and
    someone dropped from an org mid-call.
-3. Tables, box, DNS and the site's deploy, each with a yes.
-4. Real Claude, ChatGPT and Grok, which only reach a public address. Then the
-   switch.
+3. Going out, in this order, each with a yes:
+   1. The tables, on dev and then on production.
+   2. The box, its certificate and the DNS record.
+   3. **The privacy page's text.** The connect pages don't say that Dray's
+      service can read what passes, so nobody may connect before this is live.
+   4. The two docs pages, which the connect pages link to.
+   5. The site's deploy, with `MCP_ORIGIN` and `MCP_SERVICE_SECRET` set. From
+      here a sign-in works.
+4. Real Claude, ChatGPT and Grok, which only reach a public address, against a
+   dev build's server. Then `REMOTE_MCP`, and a release.
 
 ## Where it is reached
 

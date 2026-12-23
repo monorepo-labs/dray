@@ -1,55 +1,52 @@
 ---
 title: Connect an assistant
-description: Start and follow Dray sessions from Grok, Claude or ChatGPT by chat or voice, through each server's MCP connector.
+description: Start and follow Dray sessions from Claude, ChatGPT, Grok or Codex, by chat or voice, on any of your servers through one address.
 sidebar:
   order: 2
 ---
 
-Every Dray server speaks MCP, the protocol AI assistants use to reach other apps. Connect Grok, Claude, ChatGPT, or an agent like Claude Code or Codex on another machine, and you can ask it to start a task, check how it is going, pass on your answers and stop it, from your phone or by voice.
+Dray speaks MCP, the protocol AI assistants use to reach other apps. Connect Claude, ChatGPT, Grok, or an agent like Claude Code or Codex on another machine, and you can ask it to start a task, check how it is going, pass on your answers and stop it, from your phone or by voice.
 
-One connection reaches the server you connect and the machines it reaches, as `dray` does there.
+There is one address for everything:
 
-## Before you start
+```
+https://mcp.drayhq.com/mcp
+```
 
-**The server must be linked to an org** at drayhq.com. Run `dray login` on it and approve the code. An assistant can't sign in to a server that isn't linked.
-
-**Only people on the server's allow list can connect an assistant.** Whoever linked it is on it already. To add someone, an org owner or admin opens drayhq.com → **Servers** → **Access** on that server and ticks them.
+You sign in with your Dray account, and that one connection reaches your servers: your Mac, a Linux machine, one a teammate shares with you.
 
 ## Connect one
 
-**Where:** Settings → Servers → a server's `⋯` menu → **Connect an assistant…**. This Mac has one too.
-
 <Steps>
-  <Step title="Get the URL">
-    The dialog shows the connector URL (`https://….relay.drayhq.com/mcp`) and a one-time code like `ABCD-EFGH`. If Remote access is off, this turns it on first. The first time takes about 30 seconds.
-  </Step>
-  <Step title="Add the connector">
-    In the assistant, add a custom connector and paste the URL. In Claude, open the connectors directory → **Add** → **Add custom connector**. In ChatGPT, open Plugins → **+** → **Add custom MCP server**. In Grok, open grok.com/connectors → **New Connector** → **Custom**; in Grok Bot, ask it to add the remote MCP server with the URL.
+  <Step title="Add the address">
+    In the assistant, add a custom connector and paste the address. In Claude, open the connectors directory → **Add** → **Add custom connector**. In ChatGPT, open Plugins → **+** → **Add custom MCP server**. In Grok, open grok.com/connectors → **New Connector** → **Custom**; in Grok Bot, ask it to add the remote MCP server with the address.
   </Step>
   <Step title="Sign in">
-    The assistant opens a Dray page. Press **Continue with drayhq.com**, sign in, choose **Full access** or **Read only**, and press **Allow**. Or open **Use a pairing code** and type the code from the dialog. A code works once, for 10 minutes.
+    The assistant opens a Dray page. Sign in to your Dray account.
+  </Step>
+  <Step title="Choose the servers and allow it">
+    Leave **Any of my servers** on, or pick **Only selected servers** and tick them. Tick **Read only** if the assistant should look and change nothing. Then press **Allow**.
   </Step>
 </Steps>
 
-On a server with no app, run this on the server instead:
-
-```bash
-dray server assistant add
-```
-
-It prints the URL and the code. `--read-only` makes a read-only one.
+Don't see a server you expect, or have none yet? See [Add a server for your assistants](/reference/missing-server).
 
 ### Ask an agent to connect itself
 
-In Claude Code, Codex or any agent with a shell, say "Run `curl -s https://….relay.drayhq.com/mcp` and follow what it prints to connect yourself." It shows you a link and a code. Open the link on any device, check that the page shows the same code, and sign in. Its tools are there from its next session.
-
-Give it a pairing code as well and it connects at once, with no page to open.
+In Claude Code, Codex or any agent with a shell, say "Run `curl -s https://mcp.drayhq.com/mcp` and follow what it prints to connect yourself." It shows you a link and a code. Open the link on any device, check that the page shows the same code, and press **Allow**. Its tools are there from its next session.
 
 If a page shows a code you didn't ask for, close it: someone else is trying to connect as you.
 
-### Whose access it is
+## Which servers it reaches
 
-An assistant acts as one person: whoever signed in, or whoever made the pairing code. A code you give away connects its user as you. When that person leaves the org or the server's allow list, the assistant stops within seconds.
+- **Any of my servers**: every server you may use, now and later. One you link next month is included.
+- **Only selected servers**: the ones you ticked, and no others until you tick them.
+
+Change this any time on your account page at drayhq.com or in the Dray app's Settings, without connecting again.
+
+A connection is yours, so it covers every organization you are in. An assistant that reaches both a work server and a home one can carry text between them. Pick **Only selected servers** to keep them apart.
+
+Your assistant names the server it is using. If you have several and it isn't clear which one you mean, it asks.
 
 ## What it can do
 
@@ -60,33 +57,25 @@ Nearly everything the `dray` command does:
 - **Drafts, issues, machines, sandboxes and plugins**: list and change them.
 - **A session's browser and terminal**: use them, and share a dev server.
 
-It can't read your saved secrets, make a session that never asks you, connect another assistant, or change this server's own address or link. Keys and passwords go in the Dray app, never in the chat.
+It can't read your saved secrets, make a session that never asks you, connect another assistant, or change a server's own address or link. Keys and passwords go in the Dray app, never in the chat.
 
 A session started this way shows in your sidebar like any other. It uses the same defaults as a new task: agent, model and permission mode.
 
 When an agent stops to ask for permission, the assistant sees the card the next time it checks, shows it to you, and passes on your answer: allow or decline. It is told never to answer for you. Keep your assistant's own confirmation on for **Pass on the user's answer to a card**, and it can't act without you.
 
-**Read only.** Choose **Read only** on drayhq.com, turn it on in the dialog for a code, or pass `--read-only`, and the assistant can list and read, on that machine alone, and change nothing.
-
 ## See and sign out assistants
 
-Each server's row in Settings → Servers lists the assistants signed in to it, with when each was last used. **Sign out** cuts one off at once.
+Your account page at drayhq.com lists your assistants, with when each was connected and last used. **Sign out** cuts one off at once.
 
-From a terminal on the server:
+## What Dray can see
 
-```bash
-dray server assistant ls
-dray server assistant revoke <id>
-```
+What an assistant sends and gets back passes through Dray's service at mcp.drayhq.com, which can read it and stores none of it. The app, your phone and share links don't go that way. See [Privacy](/reference/privacy#assistants).
 
-What to know:
+## Limits
 
-- **It needs Remote access.** The assistant runs in its company's cloud, not on your phone, so it reaches your machine through Remote access's public address. **Stop remote access** cuts every assistant off until you turn it back on.
-- **A Mac must be awake.** Same as Remote access.
-- **Access is checked on every call.** Take someone off the allow list, or out of the org, and their assistants stop working within seconds. Unlink the server and every assistant stops.
-- **drayhq.com being down doesn't stop you at once.** An assistant signed in with drayhq.com keeps working for up to 10 minutes while the site can't be reached.
-- **Sign-in lasts while it is used.** An assistant stays signed in as long as it uses the connector at least once every 30 days.
-- **Full access is full.** An assistant with it can run agents and commands on the machine, so it can do what you can. Choose Read only where that is too much.
-- **It needs Remote access through Dray's relay.** Over Tailscale only your own devices get in.
-- **The code is not the server's token.** Sign out one assistant without touching the others or your paired phones.
+- **The server must be on.** A Mac that is asleep can't be reached. The assistant tells you so, and nothing is sent later.
+- **Access is checked on every call.** Taken off a server's Access list or out of its organization, you lose that server in your assistants within a minute.
+- **Sign-in lasts while it is used.** An assistant stays signed in as long as you use it at least once every 30 days.
+- **Full access is full.** An assistant with it can run agents and commands on your servers, so it can do what you can. Choose Read only where that is too much.
 - **The assistant can't watch live.** It checks in when you ask it, or while it waits on a session. It is not told when a session finishes.
+- **Dray Cloud machines can't be used by an assistant yet.**
