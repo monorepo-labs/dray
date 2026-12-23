@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, Copy, Ellipsis } from "lucide-react";
 
-import { DownloadIcon } from "@/components/DrayIcons";
+import InstallCount from "@/components/InstallCount";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
 import TrackerIcon from "@/components/TrackerIcon";
@@ -19,7 +19,6 @@ import type { PluginListing, TrackerPlugin } from "@/types/events";
 
 /// How many plugins show before Show more.
 const FEW = 3;
-const COMPACT = new Intl.NumberFormat("en", { notation: "compact" });
 
 /// The trackers there are to add, each with its way in: the first screen's
 /// list and the one in Settings.
@@ -94,17 +93,11 @@ function OfferDetail({ offer: { signedIn, listing, plugin } }: { offer: TrackerO
   if (signedIn) return <>Signed in as {signedIn}</>;
   if (!listing && !plugin) return null;
   const maker = pluginMaker(plugin, listing);
-  // A folder's copy isn't the one the listing counts.
-  const installs = (plugin && !plugin.listed ? 0 : listing?.installs) ?? 0;
   return (
     <span className="flex items-center gap-3">
       <span>{maker ? `Plugin by ${maker.author}` : "Plugin"}</span>
-      {installs > 0 && (
-        <span className="flex items-center gap-1 [&>svg]:size-3.5" aria-label={`${installs} ${installs === 1 ? "install" : "installs"}`}>
-          <DownloadIcon />
-          {COMPACT.format(installs)}
-        </span>
-      )}
+      {/* A folder's copy isn't the one the listing counts. */}
+      <InstallCount count={plugin && !plugin.listed ? null : listing?.installs} />
     </span>
   );
 }

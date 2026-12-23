@@ -82,6 +82,11 @@ export async function removePlugin(id: string, server: ServerId): Promise<void> 
   await refreshSandboxes();
 }
 
+const COMPACT = new Intl.NumberFormat("en", { notation: "compact" });
+
+/// "12", "1.2K"; null for none, so a new plugin never shows a 0.
+export const installCount = (n: number | null | undefined): string | null => (n ? COMPACT.format(n) : null);
+
 /// Where a listing's code is, at the commit Dray installs.
 export function listingSource(l: PluginListing): string {
   const at = `https://github.com/${l.repo}/tree/${l.commit}`;
