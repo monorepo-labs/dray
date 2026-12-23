@@ -342,11 +342,16 @@ function LiveWork({
 
   const [ready, setReady] = useState(hidden.length ? 0 : READY_ROWS);
   // Open, the rows kept ready follow on from a gap still being filled. Its far
-  // edge is held by key: rows landing below must not move it.
+  // edge is held by key: rows landing below must not move it. Set by the click
+  // and never while rendering: a fill still waiting there has React undo the
+  // reset and ask for it again until it gives up.
   const [fill, setFill] = useState<{ rows: number; to?: string } | null>(null);
-  if (open !== !!fill) setFill(open ? { rows: FILL_ROWS, to: keys[Math.max(0, hidden.length - ready)] } : null);
+  const toggle = () => {
+    setFill(open ? null : { rows: FILL_ROWS, to: keys[Math.max(0, hidden.length - ready)] });
+    onToggle();
+  };
   const filled = fill?.rows ?? 0;
-  const edge = fill ? keys.findIndex((key) => key === fill.to) : 0;
+  const edge = open && fill ? keys.findIndex((key) => key === fill.to) : 0;
   const tail = edge > filled ? edge : 0;
   const gap = tail > 0;
   useEffect(() => {
@@ -462,7 +467,7 @@ function LiveWork({
         <SummaryToggle
           label={segmentLabel({ toolCalls, messages, rows: hidden.length })}
           open={open}
-          onToggle={onToggle}
+          onToggle={toggle}
         />
       )}
       {/* Clipped only while a window is up: a row's own overflow — a table's
