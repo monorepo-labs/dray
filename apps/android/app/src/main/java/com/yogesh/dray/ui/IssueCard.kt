@@ -65,8 +65,6 @@ private val tileFill = Dray.raised.copy(alpha = 0.55f)
 @Composable
 fun IssueCardView(server: String, item: BotItem.Issues, settled: Boolean) {
     val uri = LocalUriHandler.current
-    // A plugin's card names its tracker by id.
-    val plugin = LocalStore.current.issues.integrations[server]?.plugin(item.card.repo)
     val shape = RoundedCornerShape(Dray.Radius.group)
     // One width for every action slot on the card, so the titles end in one column: the play button's, which the ✓ fits.
     val slot = 48.dp
@@ -80,7 +78,7 @@ fun IssueCardView(server: String, item: BotItem.Issues, settled: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (item.card.issues.none { it.identifier != null }) GitHubMark(12.dp, Dray.secondary)
-            Text(plugin?.name ?: item.card.repo, style = Dray.Font.footnote.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.card.trackerName ?: item.card.repo, style = Dray.Font.footnote.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         for (row in item.card.issues) IssueTile(
             row, slot,

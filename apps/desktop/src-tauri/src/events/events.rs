@@ -475,8 +475,13 @@ pub enum AgentEventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         title: Option<String>,
-        /// `owner/name`.
+        /// `owner/name`, or a tracker plugin's id.
         repo: String,
+        /// What that plugin calls itself, so a client that has read no tracker
+        /// yet can head the card.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tracker_name: Option<String>,
         issues: Vec<IssueCardRow>,
     },
     /// The reader asked the agent to work on one of an issue card's issues,

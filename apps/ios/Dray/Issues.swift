@@ -116,6 +116,9 @@ struct Integrations: Codable {
     /// The plugins the tracker picker offers: one joins it once signed in, which happens on the desktop.
     var signedIn: [TrackerPlugin] { plugins?.filter { $0.account != nil } ?? [] }
 
+    /// Whether `tracker` needs no read to know: built in, or a plugin already listed.
+    func knows(_ tracker: String) -> Bool { ["linear", "github", "gitlab"].contains(tracker) || plugin(tracker) != nil }
+
     /// Whether issues there have a priority to set.
     func priority(_ tracker: String) -> Bool {
         tracker == "linear" || plugin(tracker)?.commands.contains("priority") == true
@@ -242,6 +245,14 @@ final class IssuesModel {
         if home.map(servers.contains) == true { home = nil }
         // Last: its `didSet` writes the file with everything above gone.
         integrations = integrations.filter { !servers.contains($0.key) }
+    }
+
+    /// Reads which trackers `server` holds; nil where it didn't answer, keeping what is held.
+    @discardableResult
+    func learn(_ server: UUID, _ store: Store) async -> Integrations? {
+        guard let next: Integrations = try? await store.call(server, "get_integrations") else { return nil }
+        integrations[server] = next
+        return next
     }
 
     func fresh(_ key: String) -> Bool { Date().timeIntervalSince(listedAt[key] ?? .distantPast) < 60 }
@@ -627,15 +638,10 @@ struct IssuesView: View {
 
     private func readIntegrations() async {
         guard let server, online else { return }
-        do {
-            let next: Integrations = try await store.call(server, "get_integrations")
-            model.integrations[server] = next
-            // A plugin removed or signed out on the desktop: its pick has nothing to draw.
-            if isPlugin && !next.connected(tracker) { tracker = "linear" }
-            integrationsFailed = false
-        } catch {
-            integrationsFailed = true
-        }
+        let next = await model.learn(server, store)
+        // A plugin removed or signed out on the desktop: its pick has nothing to draw.
+        if let next, isPlugin && !next.connected(tracker) { tracker = "linear" }
+        integrationsFailed = next == nil
     }
 
     private func readFilters() async {
@@ -977,7 +983,8 @@ struct IssueDetailView: View {
                     Text(shown.title).font(Theme.Font.title).foregroundStyle(Theme.text)
                     HStack(spacing: Theme.Space.s) {
                         statusMenu(shown)
-                        if IssuesModel.shared.integrations[server]?.priority(shown.tracker) ?? (shown.tracker == "linear") { priorityMenu(shown) }
+                        // A card's row carries no priority, nor an id: its menu waits for the read.
+                        if !shown.id.isEmpty, IssuesModel.shared.integrations[server]?.priority(shown.tracker) ?? (shown.tracker == "linear") { priorityMenu(shown) }
                         if saving { ProgressView().controlSize(.small) }
                     }
                 }
@@ -1023,6 +1030,10 @@ struct IssueDetailView: View {
         .navigationDestination(item: $opening) { TranscriptView(key: $0).id($0) }
         .refreshable { await read() }
         .task { await read() }
+        // A plugin added since this server connected.
+        .task {
+            if IssuesModel.shared.integrations[server]?.knows(issue.tracker) != true { await IssuesModel.shared.learn(server, store) }
+        }
     }
 
     private func meta(_ i: Issue) -> some View {

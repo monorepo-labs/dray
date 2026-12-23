@@ -731,14 +731,12 @@ struct IssueCardView: View {
     let started: Set<Int>
     @State private var opened: IssueCardRow?
     @State private var sending: Int?
-    /// A plugin's card names its tracker by id.
-    private var plugin: TrackerPlugin? { IssuesModel.shared.integrations[session.server]?.plugin(card.repo) }
 
     var body: some View {
         // A settled chat has no agent to tell, as a reaction there is refused too.
         let settled = store.items[session].map { $0.archived == true || $0.routineRun != nil } ?? false
         VStack(alignment: .leading, spacing: 2) {
-            Text(plugin?.name ?? card.repo).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary).lineLimit(1)
+            Text(card.trackerName ?? card.repo).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary).lineLimit(1)
                 .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 4)
             ForEach(card.issues) { row in
                 tile(row, canStart: !settled && !row.closed && !started.contains(row.number))

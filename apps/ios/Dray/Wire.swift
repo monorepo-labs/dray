@@ -879,8 +879,10 @@ func slugKey(_ slug: String) -> String {
 
 /// `dray session issue-card`'s card: one repo's issues, as GitHub had them when posted.
 struct IssueCard: Decodable, Hashable {
-    /// `owner/name`.
+    /// `owner/name`, or a tracker plugin's id.
     let repo: String
+    /// What that plugin calls itself.
+    let trackerName: String?
     let issues: [IssueCardRow]
 }
 

@@ -460,9 +460,14 @@ machine?: string,
  */
 repo?: string, } | { "type": "issue_card", title?: string, 
 /**
- * `owner/name`.
+ * `owner/name`, or a tracker plugin's id.
  */
-repo: string, issues: Array<IssueCardRow>, } | { "type": "issue_approved", cardId: string, number: number, } | { "type": "secret_requested", requestId: string, name: string, label?: string, reason: string, url?: string, 
+repo: string, 
+/**
+ * What that plugin calls itself, so a client that has read no tracker
+ * yet can head the card.
+ */
+trackerName?: string, issues: Array<IssueCardRow>, } | { "type": "issue_approved", cardId: string, number: number, } | { "type": "secret_requested", requestId: string, name: string, label?: string, reason: string, url?: string, 
 /**
  * A secret by this name is already saved on the machine, so the
  * card offers it in one click beside pasting a new one.

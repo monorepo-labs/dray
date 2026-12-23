@@ -69,13 +69,20 @@ pub async fn post(card: dray_proto::IssueCard, app: &Sink) -> Result<Response> {
     }
     let said = issues.iter().map(|i| format!("#{} {}", i.number, i.title)).collect();
     let title = card.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-    let payload = AgentEventPayload::IssueCard { title, repo: repo.to_string(), issues };
+    let payload = AgentEventPayload::IssueCard { title, repo: repo.to_string(), tracker_name: None, issues };
     manager().post_event(&chat.session_id, chat.harness, payload, app).await?;
     Ok(Response::IssueCard { issues: said })
 }
 
 /// [`post`] for a tracker plugin's issues, which are named by key.
 async fn post_keys(card: dray_proto::IssueCard, chat: crate::SessionIndexItem, app: &Sink) -> Result<Response> {
+    let (payload, said) = keys_card(card).await?;
+    manager().post_event(&chat.session_id, chat.harness, payload, app).await?;
+    Ok(Response::IssueCard { issues: said })
+}
+
+/// The card, and each issue as the agent is told it.
+pub(super) async fn keys_card(card: dray_proto::IssueCard) -> Result<(AgentEventPayload, Vec<String>)> {
     crate::byo_boat::plugin::ensure_loaded().await;
     let id = card.repo.trim().to_ascii_lowercase();
     let Some(tracker) = crate::byo_boat::plugin::find_tracker(&id) else {
@@ -105,9 +112,8 @@ async fn post_keys(card: dray_proto::IssueCard, chat: crate::SessionIndexItem, a
     }
     let said = issues.iter().map(|i| format!("{} {}", i.identifier.as_deref().unwrap_or_default(), i.title)).collect();
     let title = card.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-    let payload = AgentEventPayload::IssueCard { title, repo: tracker.id.to_string(), issues };
-    manager().post_event(&chat.session_id, chat.harness, payload, app).await?;
-    Ok(Response::IssueCard { issues: said })
+    let payload = AgentEventPayload::IssueCard { title, repo: tracker.id.to_string(), tracker_name: Some(tracker.manifest.name.clone()), issues };
+    Ok((payload, said))
 }
 
 /// The repo as a card names it. A URL loses its scheme, so a GitLab one keeps

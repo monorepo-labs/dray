@@ -93,6 +93,22 @@ async fn a_tracker_answers_everything_the_model_asks() {
     assert_eq!(get(f.id, "WEB-999999", None).await.unwrap_err().code, "not_found");
 }
 
+/// A card heads itself, since a phone that never opened Issues knows no
+/// tracker's name. An app from before plugins opens its rows as `<id>#<n>`,
+/// and is told why it can't.
+#[tokio::test]
+async fn a_card_names_its_tracker_and_an_old_app_is_told_to_update() {
+    let f = fake("fakecard", "good");
+    let card = serde_json::from_value(serde_json::json!({ "sessionId": "s", "repo": "fakecard", "keys": ["API-3000", "fakecard:API-2998"] })).unwrap();
+    let (payload, _) = crate::issues::card::keys_card(card).await.unwrap();
+    let sent = serde_json::to_value(&payload).unwrap();
+    assert_eq!((sent["repo"].as_str(), sent["trackerName"].as_str()), (Some(f.id), Some("Fake Tracker")));
+    assert_eq!((sent["issues"][1]["number"].as_u64(), sent["issues"][1]["identifier"].as_str()), (Some(2), Some("fakecard:API-2998")));
+
+    let old = crate::issues::get_issue("fakecard#1".into(), None).await.unwrap_err();
+    assert!(matches!(old, IssueUnavailable::Other(said) if said == "Update Dray on this device to open Fake Tracker issues."));
+}
+
 /// Every row once, whatever size the plugin's own pages come in.
 #[tokio::test]
 async fn a_long_list_is_read_to_its_end_a_page_at_a_time() {

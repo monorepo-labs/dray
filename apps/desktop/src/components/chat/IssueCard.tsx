@@ -10,7 +10,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useTheme } from "@/hooks/useTheme";
 import TrackerIcon from "@/components/TrackerIcon";
 import { shortIdentifier, trackerOf } from "@/lib/issue";
-import { trackerName } from "@/lib/trackerPlugins";
 import { openCardIssue, rowRef, type IssueStarts } from "@/lib/issueCard";
 import { invoke } from "@/lib/transport";
 import { cn } from "@/lib/utils";
@@ -41,7 +40,7 @@ export default function IssueCard({ event }: { event: AgentEvent }) {
   const { resolvedMode } = useTheme();
   if (event.payload.type !== "issue_card") return null;
   // `title` is not drawn: a heading over the list read as noise.
-  const { repo, issues } = event.payload;
+  const { repo, trackerName, issues } = event.payload;
   const started = chat.starts.get(event.id);
   // A plugin's card names its tracker where a repository goes.
   const plugin = issues[0]?.identifier ? repo : null;
@@ -56,7 +55,7 @@ export default function IssueCard({ event }: { event: AgentEvent }) {
         ) : (
           <GitHubIcon className="size-3" />
         )}
-        <span className="truncate">{plugin ? trackerName(plugin) : repo}</span>
+        <span className="truncate">{trackerName ?? repo}</span>
       </div>
       <ul className="flex flex-col gap-0.5">
         {issues.map((row) => (

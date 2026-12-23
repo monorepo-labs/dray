@@ -1433,13 +1433,27 @@ pub async fn get_issue(
         }
         // `id` goes unread: GitHub redirects a transferred issue on its own
         // side, so the identifier keeps working where a Linear one renumbers.
-        IssueTracker::Github => github::get_issue(&identifier).await,
+        IssueTracker::Github => match plugin_card_row(&identifier).await {
+            Some(name) => Err(IssueUnavailable::Other(format!("Update Dray on this device to open {name} issues."))),
+            None => github::get_issue(&identifier).await,
+        },
         IssueTracker::Gitlab => gitlab::get_issue(&identifier).await,
         IssueTracker::Plugin(tracker) => {
             let key = plugin_key(&identifier)?;
             Ok(plugin::get(tracker, key, id.as_deref()).await?)
         }
     }
+}
+
+/// The plugin whose card an app from before plugins opened a row of: it reads
+/// every card as a repository's, so it asks for `jira#1`, the row's place.
+async fn plugin_card_row(identifier: &str) -> Option<String> {
+    let (repo, _) = identifier.rsplit_once('#')?;
+    if repo.contains('/') {
+        return None;
+    }
+    crate::byo_boat::plugin::ensure_loaded().await;
+    crate::byo_boat::plugin::find_tracker(repo).map(|t| t.manifest.name.clone())
 }
 
 /// The tracker's own key in a plugin's address.
