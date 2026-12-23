@@ -22,26 +22,17 @@ const site = (file: string) => new URL(`../../../web/public/changelog/${file}.pn
 /// apps/web/public/changelog/.
 export const NEXT_RELEASE: Highlight[] = [
   card(
-    "Import your existing sessions into Dray",
-    "Import sessions from Claude Code, Codex, pi, omp, OpenCode, Grok and fx, and carry on any of them here.",
-    site("import-sessions"),
-    "Claude Code, Codex, pi, omp, OpenCode, Grok and fx, flowing into Dray",
-    { label: "Open Import settings", target: "settings/import" },
+    "Use Dray from any agent with its MCP",
+    "Add https://mcp.drayhq.com/mcp to Claude, ChatGPT, Grok Bot or any agent that takes MCP servers, and start tasks, check on them and pass on your answers from there.",
+    site("mcp-address"),
+    "Claude, ChatGPT and Grok Bot, side by side on one address: mcp.drayhq.com/mcp",
+    { label: "Open Servers settings", target: "settings/servers" },
   ),
   card(
-    "Keep your API keys in an encrypted vault",
-    "Save the keys your agents ask for, encrypted on the machine you pick, and use them from your others.",
-    site("vault-key"),
-    "OPENAI_API_KEY, its value hidden as dots, a blue lock beside it",
-    { label: "Open Vault settings", target: "settings/secrets" },
-  ),
-  // omp gets its own card: 0.50.0's ACP card shipped telling readers to add
-  // omp as a command, and this release makes that step unnecessary.
-  card(
-    "omp is built in",
-    "Pick it like any agent, with its models, plans and questions. No command to add.",
-    site("omp-logo"),
-    "omp's logo, a π in its pink-to-cyan gradient",
-    { label: "Open Agents settings", target: "settings/accounts" },
+    "Connect Jira, Trello or any issue tracker",
+    "Add Jira or Trello as a plugin, or build one for any other tracker, and work from its issues in Dray.",
+    site("trackers"),
+    "Jira, Trello and an open slot named Any",
+    { label: "Open Integrations settings", target: "settings/integrations" },
   ),
 ];
