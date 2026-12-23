@@ -24,7 +24,7 @@ On a database at `main`'s schema before Cloud (production), run each file, then 
 
 ## Remote MCP (#874)
 
-1. `2026-12-23-mcp-base.sql`: `jwks` and `mcp_sign_in`, only where a database has neither. Production has both, dev has neither.
+1. `2026-12-23-jwks.sql`: `jwks`, only where a database lacks it, and before any deploy of the code that lists it. Production has it.
 2. `2026-12-23-mcp.sql`: the sign-in tables for assistants and `connection_server`. Nine new tables, none altered. Before the deploy that sets `MCP_ORIGIN`; its header holds the undo.
 
-Not applied anywhere yet.
+Both are on dev since 2026-12-23. Production waits for the second. Its `mcp_sign_in` is left from before, and nothing reads it.

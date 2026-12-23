@@ -1,7 +1,7 @@
 -- Remote MCP (#874): the nine tables `pnpm db:migrate` makes with MCP_ORIGIN
 -- set. All new, nothing existing is altered, so it is safe before the deploy
 -- that reads them. Needs `jwks`, which production already has; where it is
--- missing, 2026-12-23-mcp-base.sql first.
+-- missing, 2026-12-23-jwks.sql first.
 --
 -- Undo, once MCP_ORIGIN is unset on the site. It signs every assistant out:
 --   drop table connection_server, "deviceCode", "oauthClientAssertion",

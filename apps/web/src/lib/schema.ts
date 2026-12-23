@@ -75,25 +75,6 @@ export const drayTables = {
         denied: { type: "boolean", required: true, defaultValue: false },
       },
     },
-    // Left from the sign-in each server had for itself, and used by nothing
-    // now. The table is in production, so taking it out is its own change.
-    mcpSignIn: {
-      modelName: "mcp_sign_in",
-      fields: {
-        serverId: {
-          type: "string",
-          required: true,
-          references: { model: "server", field: "id", onDelete: "cascade" },
-        },
-        returnUrl: { type: "string", required: true },
-        // The server's own handle on its waiting flow, signed into the
-        // assertion as `nonce` so it can't be spent on another.
-        state: { type: "string", required: true },
-        client: { type: "string", required: true },
-        redirectHost: { type: "string", required: true },
-        expiresAt: { type: "date", required: true },
-      },
-    },
     // An app signed in to an account. Its own credential, hashed, good for
     // saying who you are and nothing else, and refused once `createdAt` is
     // past `APP_TOKEN_LIFE_DAYS` (`lib/link.ts`). No `expiresAt` column: the

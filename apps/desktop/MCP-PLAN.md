@@ -240,8 +240,8 @@ Each of these waits for a yes.
   codes, `deviceCode`. And one of ours, `connection_server`, the servers
   each connection reaches. The exact SQL is
   [2026-12-23-mcp.sql](../web/migrations/2026-12-23-mcp.sql), dev first.
-- `mcp_sign_in`, already in production, is left unused, and dropping it is a
-  question for later. `server`, `server_access` and `member` don't change.
+- `mcp_sign_in`, already in production, is out of the code, and dropping it
+  there is a question for later. `server`, `server_access` and `member` don't change.
 - **Packages**: `@better-auth/oauth-provider` and `@better-auth/cimd`, and Better
   Auth from 1.7.27 to at least 1.7.31, which they ask for.
 - **Keys**: permits and tickets are signed with the key drayhq.com already has
@@ -273,7 +273,7 @@ the site is told the address. Prices read 2026-12-23.
 |---|---|---|---|
 | 1 | **What the box needs. Built**: the service gets its own certificate from Let's Encrypt, and [install.sh](../mcp/deploy/install.sh) sets it up on a plain Ubuntu. Tried on a stand-in box with a test CA ([box.sh](../mcp/test/box.sh)). | Nothing | Reverting it |
 | 2 | **Merge #888.** The site and docs deploy with it switched off. The site moves to Better Auth 1.7.31. | Nothing | Reverting the merge |
-| 3 | **The tables**, on `Postgres-dev`, then production: [2026-12-23-mcp.sql](../web/migrations/2026-12-23-mcp.sql). Nine new, none altered: `oauthClient`, `oauthResource`, `oauthClientResource`, `oauthRefreshToken`, `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, `deviceCode`, `connection_server`. Dev, looked at 2026-12-23, has neither `jwks` nor `mcp_sign_in`, which production has, so [2026-12-23-mcp-base.sql](../web/migrations/2026-12-23-mcp-base.sql) goes first there. | Nothing; a few rows for each assistant | The `drop table` in that file, after step 8 is undone. Every assistant is signed out, nothing else is lost |
+| 3 | **The tables**, on `Postgres-dev`, then production: [2026-12-23-mcp.sql](../web/migrations/2026-12-23-mcp.sql). Nine new, none altered: `oauthClient`, `oauthResource`, `oauthClientResource`, `oauthRefreshToken`, `oauthAccessToken`, `oauthConsent`, `oauthClientAssertion`, `deviceCode`, `connection_server`. **Dev has them, 2026-12-23**, after [2026-12-23-jwks.sql](../web/migrations/2026-12-23-jwks.sql), which production doesn't need. Better Auth refuses every sign-in while a table it lists is missing, so they go in before step 8, and `jwks` before step 2. | Nothing; a few rows for each assistant | The `drop table` in that file, after step 8 is undone. Every assistant is signed out, nothing else is lost |
 | 4 | **The box**: an OVH VPS-1 of its own, 2 vCores, 4 GB, 40 GB, by the relay's in Warsaw. The relay runs on that size; a held line is put at about 100 KB, as there, and the service stops at 8,192 connections. | From $4.54 a month | Cancelling it. Nothing on it needs keeping |
 | 5 | **The DNS record**: `mcp.drayhq.com`, an A record to the box, in Cloudflare, DNS only. Proxied, Cloudflare could read what passes. TTL 300. | Nothing | Deleting it, gone within 5 minutes |
 | 6 | **The service, and its secret**: install.sh, which makes `MCP_SERVICE_SECRET` on the box, in a root-only file. The same value goes in Vercel's Production settings. | Nothing | `systemctl disable --now dray-mcp`, and a new secret in both places. Without it the service is given no permits |
