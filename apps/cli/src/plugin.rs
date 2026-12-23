@@ -181,7 +181,6 @@ fn confirm(name: &str, yes: bool) -> Result<String, String> {
     let version = text(&l["version"]).map(|v| format!(" {v}")).unwrap_or_default();
     eprintln!("{}{version}: {}", field("title"), field("description"));
     eprintln!("By {}, from https://github.com/{} at {}", field("author"), field("repo"), &commit[..commit.len().min(7)]);
-    eprintln!("A plugin runs code on this machine.");
     if !yes {
         use std::io::{BufRead, IsTerminal, Write};
         if !std::io::stdin().is_terminal() {

@@ -1,12 +1,12 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, ChevronDown, Copy, ShieldAlert, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Copy, ExternalLink, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { CheckIcon, DownloadIcon, PluginIcon, RefreshIcon } from "@/components/DrayIcons";
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -243,8 +243,7 @@ function IconButton({ tip, onClick, children }: { tip: string; onClick: () => vo
   );
 }
 
-/// Who made it and where it comes from, before anything runs: a plugin is
-/// someone else's code, run on the reader's machine.
+/// Who made it, with a way to its code, before it installs.
 function InstallDialog({ listing, server, onClose }: { listing: PluginListing; server: ServerId; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -262,39 +261,21 @@ function InstallDialog({ listing, server, onClose }: { listing: PluginListing; s
           <DialogTitle className="flex items-center gap-2">
             <ListingIcon listing={listing} />
             Install {listing.title}
+            {server !== LOCAL && ` on ${serverName(server)}`}
           </DialogTitle>
+          <DialogDescription className="flex items-center gap-1">
+            By {listing.author}
+            <IconButton tip="View source" onClick={() => openSource(listing)}>
+              <ExternalLink />
+            </IconButton>
+          </DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3 text-ui">
-          <p className="text-muted-foreground">{listing.description}</p>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
-            <dt className="text-muted-foreground">By</dt>
-            <dd className="min-w-0 truncate">
-              <Link href={`https://github.com/${listing.author}`}>{listing.author}</Link>
-            </dd>
-            <dt className="text-muted-foreground">Source</dt>
-            <dd className="min-w-0 truncate">
-              <Link href={listingSource(listing)}>{listing.repo}</Link>
-            </dd>
-            {listing.version && (
-              <>
-                <dt className="text-muted-foreground">Version</dt>
-                <dd>{listing.version}</dd>
-              </>
-            )}
-            <dt className="text-muted-foreground">On</dt>
-            <dd>{serverName(server)}</dd>
-          </dl>
-          <p className="flex items-start gap-2 rounded-lg bg-(--veil-raised) p-3 [&>svg]:mt-0.5 [&>svg]:size-3.5 [&>svg]:shrink-0">
-            <ShieldAlert />
-            It runs code on {server === LOCAL ? "this machine" : serverName(server)}. Install only what you trust.
-          </p>
-          {error && <p className="text-destructive">{error}</p>}
-        </div>
+        {error && <p className="text-ui text-destructive">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button onClick={install} disabled={busy}>
+          <Button autoFocus onClick={install} disabled={busy}>
             {busy && <Spinner />}
             Install
           </Button>
@@ -304,24 +285,12 @@ function InstallDialog({ listing, server, onClose }: { listing: PluginListing; s
   );
 }
 
-/// A real link, so a browser-served Settings opens it too; the app hands it
-/// to the system browser, as its webview opens no new windows.
-function Link({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="underline-offset-2 hover:underline"
-      onClick={(e) => {
-        if (!IN_APP) return;
-        e.preventDefault();
-        void openUrl(href);
-      }}
-    >
-      {children}
-    </a>
-  );
+/// The system browser from the app, whose webview opens no new windows, and a
+/// new tab where Settings is served to a browser.
+function openSource(listing: PluginListing) {
+  const url = listingSource(listing);
+  if (IN_APP) void openUrl(url);
+  else window.open(url, "_blank", "noopener,noreferrer");
 }
 
 /// Which server the page is about, drawn once there are two to pick from.
