@@ -8,6 +8,7 @@ import MediaRow from "@/components/chat/MediaRow";
 import SubagentRow from "@/components/chat/SubagentRow";
 import ToolGroupRow from "@/components/chat/ToolGroupRow";
 import UserMessage from "@/components/chat/UserMessage";
+import { cutChunks, type Chunk } from "@/lib/liveChunks";
 import { drawsSameItem, drawsSameTurn, GROUP_MIN, isQueuedPrompt, isToolGroup, rendersRow, segmentMedia, segmentWork, type RowMaps, type SubagentRun, type Turn, type TurnSegment, type WorkItem } from "@/lib/transcript";
 import type { FileEdit, ToolResult } from "@/types/events";
 import { cn } from "@/lib/utils";
@@ -184,7 +185,10 @@ export default memo(function TurnBlock({
         <FinalText turn={turn} text={turn.finalText} />
       )}
 
-      {footer}
+      {/* Always here, so what it holds coming and going never leaves the fold
+          last: WebKit restyles an element whole when it becomes or stops being
+          the last child, and an open fold is a long turn's every row. */}
+      <div className="contents">{footer}</div>
 
       {turn.completed && (
         <EventRow
@@ -274,17 +278,16 @@ const LIVE_ROWS = 5;
 /// still on its way out.
 const PARK_AFTER_MS = 2000;
 
-/// How many parked rows are kept ready behind the fold, so it opens at once.
-/// Not all of them: WebKit restyles every row each time one comes or goes
-/// beside them, which froze the window on a turn of a thousand calls. They are
-/// mounted a few at a time, so opening a chat does not wait on them.
-const READY_ROWS = 200;
-const READY_STEP = 6;
-const READY_EVERY_MS = 80;
+/// How many parked chunks are kept ready behind the fold, so it opens at once,
+/// and how often one more is mounted, or opening a chat would wait on them. Not
+/// all of them: WebKit walks the whole document after every change to it, the
+/// parked rows included.
+const READY_CHUNKS = 6;
+const WARM_EVERY_MS = 60;
 
-/// How many rows an opening fold draws under its summary at once, then at the
-/// least each time after: all of a long turn's would hold the window still.
-const FILL_ROWS = 40;
+/// How many chunks an opening fold draws at once under its summary, then at
+/// the least each time while any of the rest are not mounted yet.
+const FILL_CHUNKS = 2;
 
 const rowKey = (item: WorkItem) => (isToolGroup(item) ? item.key : item.id);
 
@@ -292,6 +295,15 @@ const rowKey = (item: WorkItem) => (isToolGroup(item) ? item.key : item.id);
 /// an opened diff, which holds one of its own.
 function holdsScroll(row: Element): boolean {
   return [...row.querySelectorAll("*")].some((el) => el.shadowRoot || el.scrollTop || el.scrollLeft);
+}
+
+const NONE: ReadonlySet<number> = new Set();
+
+/// The row `back` from the end, since a parked chunk may not be mounted.
+function rowOf(inner: Element, back: number): Element {
+  let chunk = inner.lastElementChild!;
+  for (; back > chunk.childElementCount; chunk = chunk.previousElementSibling!) back -= chunk.childElementCount;
+  return chunk.children[chunk.childElementCount - back];
 }
 
 type LiveView = {
@@ -314,8 +326,9 @@ type LiveView = {
 ///
 /// Rows long past the window are parked, and so are those already past it when
 /// they arrive: the turn opened mid-run, or older rows read in above. Only the
-/// newest `READY_ROWS` of them stay mounted, and any the reader clicked in, or
-/// what they opened would be shut. Nothing on screen moves for any of it.
+/// newest `READY_CHUNKS` of them are mounted, and any the reader has had open:
+/// clicked in, they would shut, and taking a long fold's rows out as it closed
+/// froze the window. Nothing on screen moves for any of it.
 function LiveWork({
   items,
   open,
@@ -332,7 +345,8 @@ function LiveWork({
   const keys = rows.map(rowKey);
   const hidden = rows.slice(0, Math.max(0, rows.length - LIVE_ROWS));
   const [view, setView] = useState<LiveView>(() => ({ offset: 0, parked: { next: keys[hidden.length], top: 0 } }));
-  const [touched] = useState(() => new Set<string>());
+  const [given] = useState(() => new Map<string, number>());
+  const chunks = cutChunks(given, keys, hidden.length);
 
   const windowed = !open && hidden.length > 0;
   const next = keys.findIndex((key) => key === view.parked.next);
@@ -340,54 +354,71 @@ function LiveWork({
   // parked is back in the window.
   const regrouped = windowed && (next < 0 || next > hidden.length);
 
-  const [ready, setReady] = useState(hidden.length ? 0 : READY_ROWS);
-  // Open, the rows kept ready follow on from a gap still being filled. Its far
-  // edge is held by key: rows landing below must not move it. Set by the click
-  // and never while rendering: a fill still waiting there has React undo the
-  // reset and ask for it again until it gives up.
-  const [fill, setFill] = useState<{ rows: number; to?: string } | null>(null);
+  const [mounted] = useState(() => new Set<number>());
+  const [kept] = useState(() => new Set<number>());
+  // Chunks an open fold has yet to draw, in order. Set by the click and never
+  // while rendering: a fill still waiting there has React undo the reset and
+  // ask for it again until it gives up.
+  const [veiled, setVeiled] = useState(NONE);
   const toggle = () => {
-    setFill(open ? null : { rows: FILL_ROWS, to: keys[Math.max(0, hidden.length - ready)] });
+    if (open) {
+      setVeiled(NONE);
+      park();
+    } else {
+      const above = chunks.filter((c) => c.to <= hidden.length).map((c) => c.id);
+      const near = above.length - READY_CHUNKS;
+      setVeiled(new Set(above.filter((id, i) => i >= FILL_CHUNKS && (i < near || !mounted.has(id)))));
+    }
     onToggle();
   };
-  const filled = fill?.rows ?? 0;
-  const edge = open && fill ? keys.findIndex((key) => key === fill.to) : 0;
-  const tail = edge > filled ? edge : 0;
+  let tail = 0;
+  if (open) for (const c of chunks) if (veiled.has(c.id)) tail = c.to;
   const gap = tail > 0;
   useEffect(() => {
     if (!gap) return;
-    const timer = setTimeout(() =>
-      startTransition(() => setFill((f) => f && { ...f, rows: f.rows + Math.max(FILL_ROWS, f.rows >> 2) })),
-    );
-    return () => clearTimeout(timer);
-  }, [gap, filled]);
+    let timer = 0;
+    // Past the next paint, or what is drawn already waits on this too.
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        // Those already mounted only have to be shown, which costs least at once.
+        if ([...veiled].every((id) => mounted.has(id))) setVeiled(NONE);
+        else startTransition(() => setVeiled(new Set([...veiled].slice(Math.max(FILL_CHUNKS, kept.size >> 2)))));
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [gap, veiled, mounted, kept]);
 
   const parked = !windowed ? tail : regrouped ? hidden.length : next;
-  const filling = windowed && ready < Math.min(parked, READY_ROWS);
+  const isPast = (c: Chunk) => (windowed ? c.to <= parked : veiled.has(c.id));
+  const ready = chunks.filter(isPast).slice(-READY_CHUNKS);
+  const [warm, setWarm] = useState<number>();
+  let cold: number | undefined;
+  if (windowed) for (const c of ready) if (c.id !== warm && !mounted.has(c.id)) cold = c.id;
+  const isDrawn = (c: Chunk) =>
+    !isPast(c) || c.id === warm || (mounted.has(c.id) && (open || kept.has(c.id) || ready.includes(c)));
   useEffect(() => {
-    if (!filling) return;
-    const timer = setTimeout(
-      () => startTransition(() => setReady((n) => (n + READY_STEP < drawn.current.parked ? n + READY_STEP : READY_ROWS))),
-      READY_EVERY_MS,
-    );
+    if (cold === undefined) return;
+    const timer = setTimeout(() => startTransition(() => setWarm(cold)), WARM_EVERY_MS);
     return () => clearTimeout(timer);
-  }, [filling, ready]);
+  }, [cold]);
 
-  const drawn = useRef({ windowed, regrouped, parked, keys, filled, top: 0 });
+  const drawn = useRef({ windowed, regrouped, parked, keys, veiled, top: 0 });
   // How many rows were out of the window, and since when.
   const left = useRef<{ at: number; count: number }[]>([]);
   // Where the newest rows last sat, which a regrouping has to keep them at.
   const sat = useRef(new Map<string, number>());
   // The first row past the gap, and where it sat as of the last fill.
-  const seam = useRef<{ key: string; at: number; filled: number } | null>(null);
+  const seam = useRef<{ key: string; at: number; veiled: ReadonlySet<number> } | null>(null);
 
   const measure = useCallback(() => {
     const inner = innerRef.current;
     if (!inner) return;
-    const { windowed, regrouped, parked, keys, filled } = drawn.current;
+    const { windowed, regrouped, parked, keys, veiled } = drawn.current;
     const count = Math.max(0, keys.length - LIVE_ROWS);
-    // Off the end, since the parked rows kept mounted sit ahead of the rest.
-    const rowAt = (i: number) => inner.children[inner.children.length - keys.length + i];
+    const rowAt = (i: number) => rowOf(inner, keys.length - i);
     // Off its rect and not `offsetTop`, which rounds: half a pixel lost here
     // shifts every row still on screen.
     const box = inner.getBoundingClientRect();
@@ -417,10 +448,10 @@ function LiveWork({
     }
     const top = to > parked || (!windowed && to > 0) ? above + inFlow(to) : above;
     const last = seam.current;
-    seam.current = !windowed && parked > 0 ? { key: keys[parked], at: inFlow(parked), filled } : null;
+    seam.current = !windowed && parked > 0 ? { key: keys[parked], at: inFlow(parked), veiled } : null;
     // Rows filled in above a reader who is past the gap must not move the view.
     // After every read above, since it moves what they are read off.
-    if (!windowed && last && last.filled !== filled) {
+    if (!windowed && last && last.veiled !== veiled) {
       const i = keys.indexOf(last.key);
       const scroller = inner.closest(".overflow-y-auto");
       const grown = i >= parked ? inFlow(i) - last.at : 0;
@@ -434,8 +465,24 @@ function LiveWork({
     );
   }, []);
 
+  // Closing parks the rows in the same change that puts the window up: WebKit
+  // restyles every row both when it is clipped and when it is parked.
+  const park = () => {
+    const inner = innerRef.current;
+    if (!inner || !inner.getClientRects().length) return;
+    let to = tail;
+    while (to < hidden.length && !holdsScroll(rowOf(inner, keys.length - to))) to++;
+    const top = rowOf(inner, keys.length - to).getBoundingClientRect().top - inner.getBoundingClientRect().top;
+    setView((v) => ({ ...v, parked: { next: keys[to], top } }));
+  };
+
   useLayoutEffect(() => {
-    drawn.current = { windowed, regrouped, parked, keys, filled, top: view.parked.top };
+    drawn.current = { windowed, regrouped, parked, keys, veiled, top: view.parked.top };
+    for (const c of chunks) {
+      if (isDrawn(c)) mounted.add(c.id);
+      else mounted.delete(c.id);
+      if (open && !isPast(c)) kept.add(c.id);
+    }
     measure();
   });
   // A window going up on a mount or a closing fold has no earlier position to
@@ -488,26 +535,52 @@ function LiveWork({
           className={cn("relative flex flex-col gap-3", windowed && slides.current && "transition-transform duration-300 ease-out")}
           style={windowed ? { top: view.parked.top, transform: `translateY(${-view.offset}px)` } : undefined}
         >
-          {rows.map(
-            (item, i) =>
-              (i >= parked - (windowed ? ready : 0) || (open && i < filled) || touched.has(keys[i])) && (
-                // A row above the window is clipped, not gone: `inert` keeps focus
-                // out of it, or tabbing in would scroll this box under the transform.
-                <div
-                  key={keys[i]}
-                  inert={windowed && i < hidden.length}
-                  hidden={windowed && i < parked}
-                  onClickCapture={() => touched.add(keys[i])}
-                >
-                  {renderItem(item)}
-                </div>
-              ),
-          )}
+          {chunks.filter(isDrawn).map((c) => (
+            <LiveChunk
+              key={c.id}
+              items={rows.slice(c.from, c.to)}
+              past={isPast(c)}
+              above={windowed ? hidden.length - c.from : 0}
+              parked={windowed ? parked - c.from : 0}
+              onTouch={() => kept.add(c.id)}
+              renderItem={renderItem}
+            />
+          ))}
         </div>
       </div>
     </>
   );
 }
+
+type LiveChunkProps = {
+  items: WorkItem[];
+  /// Out of layout whole.
+  past: boolean;
+  /// How many of its rows are above the window, and how many of those parked.
+  above: number;
+  parked: number;
+  onTouch: () => void;
+  renderItem: (item: WorkItem) => ReactNode;
+};
+
+/// Rows that leave and come back together. Not drawn again while out of layout:
+/// coming back brings them up to date.
+const LiveChunk = memo(
+  function LiveChunk({ items, past, above, parked, onTouch, renderItem }: LiveChunkProps) {
+    return (
+      <div className="flex flex-col gap-3" hidden={past} onClickCapture={onTouch}>
+        {items.map((item, i) => (
+          // A row above the window is clipped, not gone: `inert` keeps focus
+          // out of it, or tabbing in would scroll this box under the transform.
+          <div key={rowKey(item)} inert={!past && i < above} hidden={!past && i < parked}>
+            {renderItem(item)}
+          </div>
+        ))}
+      </div>
+    );
+  },
+  (a, b) => a.past && b.past,
+);
 
 /// Whether a turn would draw what it drew last time — its callbacks and footer
 /// by identity, its data by [`drawsSameTurn`].
