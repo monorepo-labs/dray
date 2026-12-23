@@ -1,37 +1,37 @@
-import { useState } from "react";
+import { useSyncExternalStore } from "react";
 
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { asUnavailable, commentIssue, issueErrorText } from "@/hooks/useIssues";
+import { channel } from "@/lib/channel";
 import { unanswered } from "@/lib/newIssue";
 import type { IssueTracker } from "@/types/events";
 
-/// What is half written on each issue, kept while the reader looks at another.
-const drafts = new Map<string, string>();
+type Draft = { body: string; posting: boolean; failed: string | null };
+const EMPTY: Draft = { body: "", posting: false, failed: null };
+
+/// The comment on each issue, kept while the reader looks at another. The post
+/// itself is kept too, or coming back mid-post offers the same comment again.
+const drafts = new Map<string, Draft>();
+const drafted = channel<void>();
 
 /// The comment field, one line until it is used, under the last comment.
 export default function CommentBox({ issue, tracker }: { issue: { identifier: string; id: string }; tracker: IssueTracker }) {
-  const [body, setBody] = useState(() => drafts.get(issue.id) ?? "");
-  const [posting, setPosting] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
+  const { body, posting, failed } = useSyncExternalStore(drafted.subscribe, () => drafts.get(issue.id) ?? EMPTY);
 
-  const write = (next: string) => {
-    if (next) drafts.set(issue.id, next);
-    else drafts.delete(issue.id);
-    setBody(next);
+  const write = (patch: Partial<Draft>) => {
+    drafts.set(issue.id, { ...(drafts.get(issue.id) ?? EMPTY), ...patch });
+    drafted.emit();
   };
   const post = async () => {
     if (posting || !body.trim()) return;
-    setPosting(true);
-    setFailed(null);
+    write({ posting: true, failed: null });
     try {
       await commentIssue(issue, body.trim());
-      write("");
+      write(EMPTY);
     } catch (e) {
       const error = asUnavailable(e);
-      setFailed(unanswered(error, tracker, "posted") ?? issueErrorText(error, tracker));
-    } finally {
-      setPosting(false);
+      write({ posting: false, failed: unanswered(error, tracker, "posted") ?? issueErrorText(error, tracker) });
     }
   };
 
@@ -44,7 +44,7 @@ export default function CommentBox({ issue, tracker }: { issue: { identifier: st
           value={body}
           placeholder="Add a comment"
           disabled={posting}
-          onChange={(e) => write(e.currentTarget.value)}
+          onChange={(e) => write({ body: e.currentTarget.value })}
           onKeyDown={(e) => {
             if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
             e.preventDefault();

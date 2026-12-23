@@ -262,6 +262,10 @@ pub async fn ensure_loaded() {
 /// Reads every plugin folder again. One that fails to load is skipped and
 /// said in the log, never the whole list.
 pub async fn reload() {
+    // One at a time: of two installs ending together, the one that read the
+    // folder first could write its list last, without the other's plugin.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     let Ok(root) = root().await else { return };
     let mut found = Vec::new();
     if let Ok(mut dir) = tokio::fs::read_dir(&root).await {
@@ -477,8 +481,8 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
             return Err(format!("{} already names an installed {} plugin. `dray plugin rm {}` first", held.id, held.manifest.kind, held.id));
         }
         let at = root.join(&manifest.id);
-        let _ = tokio::fs::remove_dir_all(&at).await;
-        tokio::fs::rename(&staging, &at).await.map_err(|e| e.to_string())?;
+        let from = staging.clone();
+        tokio::task::spawn_blocking(move || swap_in(&from, &at)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         Ok(manifest.id)
     }
     .await;
@@ -490,6 +494,46 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
     // reader's to name, so it never leaves the machine.
     crate::analytics::track("feature_used", json!({ "feature": "plugin_added", "kind": added.manifest.kind }));
     Ok(SandboxPlugin::from(added))
+}
+
+/// Moves `from` to `at`, what was there aside until it has. Deleting that
+/// first loses the plugin when a call still running writes to its cache: the
+/// folder comes back, and nothing can be renamed onto it.
+fn swap_in(from: &Path, at: &Path) -> std::io::Result<()> {
+    let aside = at.with_file_name(format!(".old-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&aside)?;
+    let mut moved = Ok(());
+    // Again, since that call can make the folder between the two renames.
+    for n in 0..20 {
+        if at.exists() {
+            moved = std::fs::rename(at, aside.join(n.to_string()));
+            if moved.is_err() {
+                break;
+            }
+        }
+        moved = std::fs::rename(from, at);
+        if moved.is_ok() {
+            break;
+        }
+    }
+    let first = aside.join("0");
+    if moved.is_err() && first.exists() {
+        let _ = std::fs::rename(at, aside.join("last"));
+        // Left where it is rather than deleted, being the only copy.
+        std::fs::rename(&first, at)?;
+    }
+    discard(&aside);
+    moved
+}
+
+/// Deletes a folder moved aside. Again, since a call's write already on its way
+/// as the folder moved can land in it mid-delete.
+fn discard(aside: &Path) {
+    for _ in 0..3 {
+        if std::fs::remove_dir_all(aside).is_ok() {
+            return;
+        }
+    }
 }
 
 /// A marketplace listing's name, `name` or `name@<sha>`: the shape left once a
@@ -561,7 +605,11 @@ pub async fn remove(id: &str, connected: bool) -> Result<(), String> {
     if connected {
         return Err(format!("{} is still connected. `dray sandbox disconnect {id}` first.", a.label));
     }
-    tokio::fs::remove_dir_all(&a.dir).await.map_err(|e| format!("Couldn't remove {}: {e}", a.dir.display()))?;
+    // Aside first, as `swap_in` does: a call still running can put its cache
+    // back mid-delete, which left half a plugin installed.
+    let aside = a.dir.with_file_name(format!(".old-{}", uuid::Uuid::new_v4().simple()));
+    tokio::fs::rename(&a.dir, &aside).await.map_err(|e| format!("Couldn't remove {}: {e}", a.dir.display()))?;
+    let _ = tokio::task::spawn_blocking(move || discard(&aside)).await;
     reload().await;
     Ok(())
 }

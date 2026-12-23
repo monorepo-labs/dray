@@ -19,8 +19,13 @@ import { canCreate, hasPriority, trackerName } from "@/lib/trackerPlugins";
 import { invoke } from "@/lib/transport";
 import type { Issue, IssueFilters, IssueTracker } from "@/types/events";
 
-/// What was being written when the form was closed without cancelling it.
+/// What is being written, until it is cancelled or filed. Kept as it is typed:
+/// the page can drop the form without closing it, when its tracker answers
+/// signed out.
 let kept: IssueDraft | null = null;
+const keep = (draft: IssueDraft) => {
+  kept = draft.title.trim() || draft.body.trim() ? draft : null;
+};
 
 const blank = (tracker: IssueTracker, place: string | null): IssueDraft => ({
   tracker,
@@ -69,25 +74,30 @@ export default function NewIssueDialog({
   }, [at, draft.place]);
 
   const set = (patch: Partial<IssueDraft>) => {
-    setDraft((d) => ({ ...d, ...patch }));
+    const next = { ...draft, ...patch };
+    keep(next);
+    setDraft(next);
     setFailed(null);
   };
-  const close = (keep: boolean) => {
+  const close = (cancel: boolean) => {
     if (busy) return;
-    kept = keep && (draft.title.trim() || draft.body.trim()) ? draft : null;
+    if (cancel) kept = null;
+    else keep(draft);
     onClose();
   };
   const submit = async () => {
     if (busy || !ready) return;
     setBusy(true);
     setFailed(null);
+    // Not offered again while it is on its way, or it could be filed twice.
+    kept = null;
     try {
       const made = await createIssue(draft.tracker, toNewIssue(draft, at));
       if (at) rememberPlace(draft.tracker, at);
-      kept = null;
       onCreated(made);
       onClose();
     } catch (e) {
+      if (!kept) keep(draft);
       const error = asUnavailable(e);
       setFailed(unanswered(error, draft.tracker, "created") ?? issueErrorText(error, draft.tracker));
       setBusy(false);
@@ -98,7 +108,7 @@ export default function NewIssueDialog({
   const placeName = places.find((p) => p.id === at)?.name;
 
   return (
-    <Dialog open onOpenChange={(open) => !open && close(true)}>
+    <Dialog open onOpenChange={(open) => !open && close(false)}>
       <DialogContent
         className="max-w-xl"
         aria-describedby={undefined}
@@ -217,7 +227,7 @@ export default function NewIssueDialog({
             </div>
           )}
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => close(false)} disabled={busy}>
+            <Button type="button" variant="ghost" onClick={() => close(true)} disabled={busy}>
               Cancel
             </Button>
             <Button type="submit" disabled={busy || !ready}>
