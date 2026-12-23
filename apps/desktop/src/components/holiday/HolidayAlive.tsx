@@ -212,15 +212,13 @@ class Show {
     delete this.root.dataset.awake;
   };
 
-  /// The frost in the corner, and the breath the cursor leaves on the sky. On
-  /// the ground it leaves a furrow instead.
+  /// The frost in the corner, which the cursor melts there and nowhere else.
   private chill(dt: number): boolean {
     const { rime, pointer: at } = this;
     if (!rime || !this.box.w) return false;
     this.frost += dt;
     if (this.frost < FROST) return true;
-    const sky = at && (this.world.onSky(at) || (at.x < 150 && at.y < 110)) ? { x: at.x, y: this.box.h - at.y } : null;
-    rime.point(sky);
+    rime.point(at && at.x < 150 && at.y < 110 ? { x: at.x, y: this.box.h - at.y } : null);
     rime.step(this.frost);
     this.frost = 0;
     const all = rime.awake();

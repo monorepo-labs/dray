@@ -20,11 +20,11 @@
 
 ## The living scene
 
-**A second drawing of the same page, seen only in Mirror until it is picked.** The frame [christmas-alive.tsx](../frames/christmas/christmas-alive.tsx) sets `data-holiday="alive"` on `<html>`, which [Holiday.tsx](../src/components/Holiday.tsx) reads in a dev build alone. To ship it, let `Scene` import `HolidayAlive` outright and drop the switch.
+**The picked design, `dzCOQ`, seen only in Mirror until it is built into the app.** The frame [christmas-alive.tsx](../frames/christmas/christmas-alive.tsx) sets `data-holiday="alive"` on `<html>`, which [Holiday.tsx](../src/components/Holiday.tsx) reads in a dev build alone. To ship it, let `Scene` import `HolidayAlive` outright and drop the switch.
 
 **It plays for 20 seconds, then asks for no frame at all.** [HolidayAlive.tsx](../src/components/holiday/HolidayAlive.tsx) holds the loop, [world.ts](../src/components/holiday/world.ts) says what moves and when it is still, [stage.ts](../src/components/holiday/stage.ts) draws it in one WebGL canvas. `data-awake` on the scene's root says whether it is running. Anything new that moves must report itself still, or the page never rests; `world.test.ts` holds it to that.
 
-**Only moving the cursor does anything; nothing wants a click.** It listens on the window and takes no event, so the composer keeps every click. Coming onto the page sets off the lights and one greeting. A tree brushed shakes and drops its snow, the ground keeps a furrow that fills in, and a snowman passed over waves or lifts its hat. The frost answers only under the composer, on open sky.
+**Only moving the cursor does anything; nothing wants a click.** It listens on the window and takes no event, so the composer keeps every click. Coming onto the page sets off the lights and one greeting. What stands near slides against the cursor and what is far slides with it. A tree brushed shakes and drops its snow, the ground keeps a furrow that fills in, a snowman passed over waves or lifts its hat, and fine powder drifts after the cursor across the sky. The frost melts in its own corner alone: across the sky it left two hard lines.
 
 **Sending a task blows the scene away.** The new chat takes the page at once, so the canvas moves behind it for under a second and is then removed.
 

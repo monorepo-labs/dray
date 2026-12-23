@@ -21,9 +21,10 @@ type Point = { x: number; y: number };
 export const OPENING = 20;
 /// Snow is let go for this much of it, so the last flake is down by its end.
 const SNOWS = 12.5;
-/// How far the front of the ground and the back of it slide, in CSS px.
-const FRONT = 21;
-const BACK = 2;
+/// How far the front of the ground slides against the cursor and the back of it
+/// along with it, in CSS px. The pictures run 30 past the page at each side.
+const FRONT = 29;
+const BACK = -17;
 /// Where the ground is as far off as it gets, up the page.
 const FAR_UP = 150;
 
@@ -32,6 +33,8 @@ const STAR = 5;
 
 /// A cell of trodden snow, and how long it takes to fill, in seconds.
 const CELL = 3;
+/// How far the cursor goes for each bit of powder it lifts, in CSS px.
+const STEP = 4;
 const FILLS = 7;
 
 const rand = (a = 0, b = 1) => a + Math.random() * (b - a);
@@ -75,7 +78,7 @@ type Man = {
 /// Behind it all, behind the snowmen, or in front.
 type Where = 0 | 1 | 2;
 /// `kind` 0 falls and lies, 1 is a clump off a bough, 2 is a puff.
-type Bit = { x: number; y: number; vx: number; vy: number; size: number; a: number; age: number; life: number; floor: number; kind: 0 | 1 | 2; where: Where; sway: number };
+type Bit = { x: number; y: number; vx: number; vy: number; size: number; a: number; age: number; life: number; floor: number; kind: 0 | 1 | 2; where: Where; sway: number; soft?: boolean };
 type Pulse = { x: number; y: number; t: number; strong: number; speed: number };
 
 export class World {
@@ -264,13 +267,7 @@ export class World {
       this.wind += clamp(dx, -50, 50) * 0.35;
       for (const p of this.pines) this.brush(p, was, at, vx);
       this.tread(was, at);
-      // A little snow comes away wherever it goes.
-      this.shed += far;
-      while (this.shed > 26) {
-        this.shed -= 26;
-        const u = Math.random();
-        this.bits.push({ x: was.x + dx * u + rand(-7, 7), y: was.y + dy * u + rand(-7, 7), vx: vx * 0.07 + rand(-12, 12), vy: rand(-6, 16), size: rand(1.8, 4.2), a: rand(0.4, 0.85), age: 0, life: rand(1.5, 2.6), floor: rand(20, 80) * this.k, kind: 0, where: 2, sway: rand(0, 6) });
-      }
+      this.powder(was, dx, dy, vx, clamp(dy / dt, -1600, 1600));
     }
     for (const m of this.men) {
       const a = this.atlas.men[m.name];
@@ -284,6 +281,36 @@ export class World {
       m.over = over;
     }
     this.was = { ...at };
+  }
+
+  /// Fine snow drawn along behind the cursor: it drifts on after it, slows and
+  /// sinks. Mostly haze too soft to have an edge, with a few flakes in it.
+  private powder(from: Point, dx: number, dy: number, vx: number, vy: number) {
+    this.shed = Math.min(this.shed + Math.hypot(dx, dy), 30 * STEP);
+    while (this.shed > STEP) {
+      this.shed -= STEP;
+      const u = Math.random();
+      const [x, y] = [from.x + dx * u, from.y + dy * u];
+      if (y < this.crest(x)) continue;
+      const soft = Math.random() < 0.6;
+      const pull = rand(0.04, 0.16);
+      const off = () => (Math.random() + Math.random() + Math.random() - 1.5) * (soft ? 14 : 24);
+      this.bits.push({
+        x: x + off(),
+        y: y + off(),
+        vx: vx * pull + rand(-9, 9),
+        vy: vy * pull + rand(-8, 10),
+        size: soft ? rand(24, 42) : 1.2 + 2.6 * Math.random() ** 2,
+        a: soft ? rand(0.042, 0.066) * (this.night ? 1 : 0.7) : rand(0.25, 0.75),
+        age: 0,
+        life: soft ? rand(0.8, 1.7) : rand(1.1, 2.8),
+        floor: rand(20, 80) * this.k,
+        kind: 0,
+        where: 2,
+        sway: rand(0, 6),
+        soft,
+      });
+    }
   }
 
   /// How the opening goes: snow, the lights one by one, and two snowmen with
@@ -495,7 +522,8 @@ export class World {
         b.vy = Math.max(-330, b.vy - 460 * dt);
         b.vx *= Math.exp(-dt * 1.2);
       } else if (b.life < 90) {
-        b.vy += (-64 - b.vy) * Math.min(1, dt * 2.2);
+        b.vy += ((b.soft ? -30 : -64) - b.vy) * Math.min(1, dt * 2.2);
+        if (b.soft) b.size += 14 * dt;
         b.vx *= Math.exp(-dt * 1.6);
       }
       b.x += (b.vx + (b.kind ? 0.1 : 0.6) * this.wind + (b.kind ? 0 : Math.cos(b.age * 1.3 + b.sway) * 9)) * dt;
@@ -563,8 +591,8 @@ export class World {
     const tone = this.night ? [0.925, 0.953, 1] : [0.62, 0.71, 0.83];
     for (const b of this.bits) {
       if (b.where !== where) continue;
-      const gone = b.kind === 2 ? 1 - b.age / b.life : b.life < 90 ? clamp((b.life - b.age) / 0.6) : 1;
-      this.dot(b.x, b.y, b.size, b.a * gone * clamp(b.age * 6), tone, 0);
+      const gone = b.kind === 2 ? 1 - b.age / b.life : b.life < 90 ? clamp((b.life - b.age) / (b.soft ? b.life * 0.8 : 0.6)) : 1;
+      this.dot(b.x, b.y, b.size, b.a * gone * clamp(b.age * 6), tone, b.soft ? 2 : 0);
     }
     stage.drawDots(this.dots, this.count);
   }
@@ -696,14 +724,6 @@ export class World {
       }
     }
     stage.drawDots(this.dots, this.count);
-  }
-
-  /// Whether the cursor is on the sky under the words, which the frost has to
-  /// itself: what stands on the ground answers in its own way.
-  onSky(at: Point) {
-    if (this.words && at.y > this.words.y - 20) return false;
-    if (at.y < this.crest(at.x) + 8 || this.men.some((m) => m.over)) return false;
-    return !this.pines.some((p) => at.y < p.foot + p.tall && Math.abs(at.x - p.x - this.slide(p.foot)) < p.tall * 0.36 * clamp(1 - (at.y - p.foot) / p.tall) + 6);
   }
 }
 

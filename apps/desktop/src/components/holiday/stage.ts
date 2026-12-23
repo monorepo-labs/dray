@@ -128,7 +128,7 @@ void main(){
 
 const DOT_VERT = `${COMMON}
 in vec4 a;   // x, y, across, how much
-in vec4 tone; // colour, and 1 for light
+in vec4 tone; // colour, and 1 for light, 2 for haze
 uniform float scale;
 out vec4 k;
 out float add;
@@ -147,9 +147,9 @@ void main(){
   float r = length(gl_PointCoord-.5)*2.;
   float flake = 1.-smoothstep(.38,1.,r);
   float glow = pow(max(0.,1.-r), 2.4);
-  float a = k.a*mix(flake, glow, add);
+  float a = k.a*mix(flake, glow, min(add, 1.));
   // Light adds to a dark page and lies over a white one.
-  c = vec4(k.rgb*a, a*mix(1., 1.-night, add));
+  c = vec4(k.rgb*a, add > 1.5 ? a : a*mix(1., 1.-night, add));
 }`;
 
 type Program = { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
