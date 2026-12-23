@@ -647,7 +647,6 @@ private fun LearnedRow(key: SessionKey, item: BotItem.Learned) {
             if (reading) CircularProgressIndicator(Modifier.size(12.dp), color = Dray.tertiary, strokeWidth = 1.5.dp)
             else Chevron(open)
         }
-        error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
         val r = rows
         if (open && r != null) {
             LearnedDiff(item.lesson.path, r)
@@ -669,6 +668,7 @@ private fun LearnedRow(key: SessionKey, item: BotItem.Learned) {
                 Text(if (busy) "Undoing…" else "Undo", style = Dray.Font.footnote.copy(color = if (busy) Dray.tertiary else Dray.secondary))
             }
         }
+        error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
     }
 }
 

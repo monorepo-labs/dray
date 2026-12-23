@@ -556,7 +556,6 @@ export function LearnedLine({
           {file.summary}
         </span>
       </button>
-      {error && <p className="text-[12px] text-destructive">{error}</p>}
       {open && diff && (
         <>
           <div className="w-full overflow-hidden rounded-lg border border-border/60">
@@ -572,6 +571,7 @@ export function LearnedLine({
           )}
         </>
       )}
+      {error && <p className="text-[12px] text-destructive">{error}</p>}
     </div>
   );
 }

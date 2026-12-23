@@ -506,12 +506,13 @@ pub async fn diff(bot: &Bot, commit: &str, path: &str) -> Result<LearnedDiff> {
     let dir = Path::new(&bot.path);
     let names = git(dir, &["show", "--format=", "--no-renames", "--name-only", "-z", commit, "--", path]).await?;
     let names: Vec<&str> = names.split('\0').filter(|n| !n.is_empty()).collect();
-    if names.len() > 1 {
+    // A script changed alone is named too: the row says only the skill.
+    if names.iter().any(|n| *n != path && *n != format!("{path}/SKILL.md")) {
         let patch = git(dir, &["show", "--format=", "--no-renames", WHOLE_FILE, commit, "--", path]).await?;
         let (before, after) = joined(&patch, &names, path);
         return Ok(LearnedDiff { path: path.to_string(), before, after });
     }
-    // A skill with one file changed reads as that file, highlighted by its name.
+    // `SKILL.md` changed alone reads as that file, highlighted by its name.
     let path = names.first().copied().unwrap_or(path);
     Ok(LearnedDiff {
         path: path.to_string(),
@@ -883,6 +884,13 @@ mod tests {
         assert_eq!(count(), 34, "and nothing of it was undone");
         undo(&bot, &second, folder).await.unwrap();
         assert_eq!(count(), 33);
+
+        write("scripts/00.sh", b"echo nought\n");
+        let one = turn().await.commit.unwrap();
+        assert_eq!(diff(&bot, &one, folder).await.unwrap().after, "+++ scripts/00.sh\necho nought\n");
+        write("SKILL.md", b"---\ndescription: Write the weekly report\n---\nBy hand.\n");
+        let one = turn().await.commit.unwrap();
+        assert!(diff(&bot, &one, folder).await.unwrap().path.ends_with("report/SKILL.md"));
 
         std::fs::remove_dir_all(&skill).unwrap();
         let removed = turn().await;
