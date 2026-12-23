@@ -13,6 +13,17 @@ pub fn pid_alive(pid: u32) -> bool {
     imp::pid_alive(pid)
 }
 
+/// Whether a Linux machine has no GPU, so its webview draws every frame on the
+/// CPU. WebKitGTK names no renderer to the page, so the page has to ask here.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub fn draws_in_software() -> bool {
+    cfg!(target_os = "linux")
+        && !std::fs::read_dir("/dev/dri").is_ok_and(|nodes| {
+            nodes.flatten().any(|node| node.file_name().to_string_lossy().starts_with("renderD"))
+        })
+}
+
 /// Takes the flags a login `Run` command carries ([`dray_proto::login`]) off a
 /// server's arguments and applies them: `--env` pairs into this process's
 /// environment, `--log` as its stdout and stderr, appended to. Called before

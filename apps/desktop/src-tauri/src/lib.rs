@@ -1554,6 +1554,7 @@ pub fn run() {
             servers::set_server_on,
             network::network_offline,
             network::network_hint,
+            platform::draws_in_software,
             servers::rename_server,
             servers::set_server_address,
             servers::trust_host_key,

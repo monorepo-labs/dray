@@ -415,6 +415,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [test-setups.md](apps/desktop/docs/test-setups.md) — `pnpm seed`: scenarios, how seeding reaches every client, reset, adding one.
 - [import-sessions.md](apps/desktop/docs/import-sessions.md) — Importing sessions from Claude Code, Codex, pi, omp, Grok, fx, OpenCode and Antigravity: the formats, ids as resume handles, no duplicates, omp through its ACP agent, fx's crc'd log carried byte for byte, OpenCode through its own export, Antigravity listed by `agy acp` and read off its JSONL log.
 - [csp.md](apps/desktop/docs/csp.md) — The webview's CSP: why each source is there, styles' `unsafe-inline`, dev's `<meta>` copy, adding a host.
+- [holiday.md](apps/desktop/docs/holiday.md) — Holiday mode: the Christmas scene on the new task page, its two dates, pretending it is a holiday, what keeps it free.
 
 ## Known issues
 
