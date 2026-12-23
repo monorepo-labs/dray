@@ -315,9 +315,8 @@ pub async fn fx() -> PathBuf {
 static GROK_PATH: Slot = Slot::new();
 
 /// Where `grok` is, or the bare name as a last resort — [`claude`]'s shape.
-/// xAI's installer puts it in `~/.local/bin` and symlinks `~/.grok/bin/grok`
-/// onto the same binary, so the known-dirs pass finds it before the login
-/// shell is ever asked.
+/// xAI's installer puts it in `~/.grok/bin`, and links it into `~/.local/bin`
+/// only where that is on `PATH`; both are known dirs.
 pub async fn grok() -> PathBuf {
     cached(&GROK_PATH, or_bare("grok")).await
 }
@@ -730,6 +729,8 @@ fn known_dirs() -> Vec<PathBuf> {
         home.join(".npm-global/bin"),
         // OpenCode's own installer, which adds it to `PATH` from `.zshrc` alone.
         home.join(".opencode/bin"),
+        // Grok's, which adds it to `.bashrc` or `.zshrc` alone.
+        home.join(".grok/bin"),
         // pi's own installer, where no home bin folder is on `PATH` yet, as on
         // a new Linux account whose `~/.local/bin` does not exist.
         home.join(".pi/agent/bin"),

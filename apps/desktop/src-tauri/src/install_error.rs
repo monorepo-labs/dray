@@ -60,8 +60,8 @@ pub enum ErrorKind {
     Cancelled,
     FileInUse,
     Antivirus,
-    /// Windows runs no install scripts here: Smart App Control, AppLocker or
-    /// another policy.
+    /// Smart App Control, AppLocker or a Group Policy, on scripts or on
+    /// Windows Installer.
     BlockedByPolicy,
     MissingCommand,
     /// winget's own list of packages is missing or broken.
@@ -94,7 +94,7 @@ impl ErrorKind {
             Self::NeedsAdmin => "it needs an administrator",
             Self::FileInUse => "a file it needs is in use",
             Self::Antivirus => "antivirus software blocked the installer",
-            Self::BlockedByPolicy => "Windows blocks install scripts on this PC",
+            Self::BlockedByPolicy => "Windows is set to block this install on this PC",
             Self::PackageList => "winget couldn't read its package list",
             Self::Cancelled
             | Self::MissingCommand

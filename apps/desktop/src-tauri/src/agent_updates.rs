@@ -43,8 +43,41 @@ const WATCH_EVERY: Duration = Duration::from_secs(5);
 fn installer(script: &str) -> Command {
     let script = without_curl(script, has_tool("curl"), has_tool("wget"));
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", &script]).stdin(Stdio::null());
+    command.args(["-c", &fetched_first(&script)]).stdin(Stdio::null());
     command
+}
+
+/// Opens the line [`fetched_first`] adds for a fetch that failed.
+#[cfg_attr(windows, allow(dead_code))]
+const FETCH_FAILED: &str = "dray-fetch-failed ";
+
+/// `fetch | shell` with the fetch done before the shell starts. Piped, a failed
+/// fetch hands the shell an empty script, which ends as a success.
+#[cfg_attr(windows, allow(dead_code))]
+fn fetched_first(script: &str) -> String {
+    match script.rsplit_once(" | ") {
+        Some((fetch, shell)) => {
+            let tool = fetch.split(' ').next().unwrap_or_default();
+            format!(
+                "script=$({fetch}) || {{ echo \"{FETCH_FAILED}{tool} $?\" >&2; exit 1; }}\nprintf '%s\\n' \"$script\" | {shell}"
+            )
+        }
+        None => script.to_string(),
+    }
+}
+
+/// The kind of a failed fetch, off curl's or wget's own exit code.
+#[cfg_attr(windows, allow(dead_code))]
+fn fetch_failure(printed: &str) -> Option<ErrorKind> {
+    let (tool, code) = printed.lines().rev().find_map(|line| line.strip_prefix(FETCH_FAILED))?.split_once(' ')?;
+    Some(match (tool, code.trim().parse::<i32>().ok()?) {
+        ("curl", 5..=7) | ("wget", 4) => ErrorKind::Offline,
+        ("curl", 22) | ("wget", 8) => ErrorKind::Refused,
+        ("curl", 28) => ErrorKind::TimedOut,
+        ("curl", 35 | 51 | 53 | 58 | 60 | 77 | 80 | 83) | ("wget", 5) => ErrorKind::Tls,
+        ("curl", 16 | 18 | 52 | 55 | 56 | 92) => ErrorKind::ConnectionLost,
+        _ => ErrorKind::Unknown,
+    })
 }
 
 #[cfg(not(windows))]
@@ -77,13 +110,16 @@ fn without_curl(script: &str, curl: bool, wget: bool) -> String {
 /// 1.2, which an older Windows leaves off. No page is parsed by Internet
 /// Explorer, which 5.1 otherwise wants and which can be missing or ask first.
 /// A web page in the script's place, as a blocked region answers with, is
-/// never run. Whatever went wrong is then listed in `DRAY_INSTALL_REPORT`, one
-/// tab-separated line an error, by the names and codes PowerShell gives it,
-/// which are the same in every language. Property reads alone, no method
-/// calls: Windows refuses those where it runs scripts in constrained language,
-/// one of the failures to report. The script's strict mode outlives it, so the
-/// report turns that off in a scope of its own and is caught whole: an error
-/// thrown out of `finally` would fail an install that worked.
+/// never run.
+///
+/// Whatever went wrong is then printed, one tab-separated line an error behind
+/// [`REPORT`], by the names and codes PowerShell gives it, which are the same
+/// in every language. Printed, since a file has nowhere to go on a full disk.
+/// Property reads alone, no method calls: Windows refuses those where it runs
+/// scripts in constrained language, one of the failures to report. The
+/// script's strict mode outlives it, so the report turns that off in a scope of
+/// its own and is caught whole: an error thrown out of `finally` would fail an
+/// install that worked.
 #[cfg(windows)]
 const RUN_SCRIPT: &str = r#"
 try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{}
@@ -106,14 +142,18 @@ try{
 }catch{$drayCaught=$_;throw}finally{
   &{Set-StrictMode -Off;$ErrorActionPreference='SilentlyContinue';try{@("$drayStep`t$($ExecutionContext.SessionState.LanguageMode)")+@(@($drayCaught)+@($Error|Select-Object -First ($Error.Count-$drayBase))|Where-Object{$_}|Select-Object -First 20|ForEach-Object{
     $e=$_.Exception
-    "$($_.FullyQualifiedErrorId)`t$($e.Status)`t$($e.InnerException.Status)`t$($e.HResult)`t$($e.InnerException.HResult)`t$($e.InnerException.InnerException.HResult)`t$($e.Message -replace '\s+',' ')"
-  })|Set-Content -Encoding UTF8 -LiteralPath $env:DRAY_INSTALL_REPORT}catch{}}
+    "$($_.FullyQualifiedErrorId -replace '\s+',' ')`t$($e.Status)`t$($e.InnerException.Status)`t$($e.HResult)`t$($e.InnerException.HResult)`t$($e.InnerException.InnerException.HResult)`t$($e.Message -replace '\s+',' ')"
+  })|ForEach-Object{Microsoft.PowerShell.Utility\Write-Host "dray-report`t$_"}}catch{}}
 }
 "#;
 
-/// The vendor's install, reporting into `report` ([`RUN_SCRIPT`]).
+/// Opens each line of [`RUN_SCRIPT`]'s report.
+#[cfg(any(windows, test))]
+const REPORT: &str = "dray-report\t";
+
+/// The vendor's install, inside [`RUN_SCRIPT`].
 #[cfg(windows)]
-fn installer(script: &str, report: &std::path::Path) -> Command {
+fn installer(script: &str) -> Command {
     let mut command = crate::platform::powershell();
     match script.strip_prefix("irm ").and_then(|s| s.strip_suffix(" | iex")) {
         Some(url) => command.env("DRAY_INSTALL_URL", url).env_remove("DRAY_INSTALL_SCRIPT"),
@@ -126,7 +166,6 @@ fn installer(script: &str, report: &std::path::Path) -> Command {
         // default. NUL reads as a console to .NET, and -NonInteractive turns
         // that unguarded question into a failure after pi is installed.
         .args(["-Command", RUN_SCRIPT])
-        .env("DRAY_INSTALL_REPORT", report)
         .stdin(Stdio::piped());
     command
 }
@@ -140,9 +179,12 @@ struct Report {
     message: Option<String>,
 }
 
+/// `None` where PowerShell was stopped before it could report.
 #[cfg(any(windows, test))]
-fn read_report(text: &str) -> Report {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
+fn read_report(printed: &str) -> Option<Report> {
+    // Not at a line's start alone: a script can leave its last line open.
+    let mut lines = printed.lines().filter_map(|line| line.split_once(REPORT)).map(|(_, line)| line).peekable();
+    lines.peek()?;
     let mut head = lines.next().unwrap_or_default().split('\t');
     let stage = head.next().unwrap_or_default();
     let constrained = head.next().is_some_and(|mode| mode.trim() == "ConstrainedLanguage");
@@ -153,11 +195,14 @@ fn read_report(text: &str) -> Report {
         "page" => ErrorKind::Refused,
         // Newest first: what stopped the script, then what led to it.
         _ => errors.iter().map(|e| reported_kind(e, constrained)).find(|k| *k != ErrorKind::Unknown).unwrap_or_else(|| {
+            if constrained && !errors.is_empty() {
+                return ErrorKind::BlockedByPolicy;
+            }
             let missing = errors.first().is_some_and(|e| e[0].starts_with("CommandNotFoundException"));
             if missing { ErrorKind::MissingCommand } else { ErrorKind::Unknown }
         }),
     };
-    Report { step, kind, message }
+    Some(Report { step, kind, message })
 }
 
 /// The kind of one reported error: its id, its .NET statuses, then its codes.
@@ -457,16 +502,14 @@ async fn install(harness: Harness) -> Result<(), InstallError> {
 
 #[cfg(windows)]
 async fn run_installer(script: &str, label: &str) -> Result<(), InstallError> {
-    let report = std::env::temp_dir().join(format!("dray-install-{}.txt", uuid::Uuid::new_v4()));
-    let ran = run_watched(installer(script, &report), label).await;
-    let reported = tokio::fs::read_to_string(&report).await.ok().map(|text| read_report(&text));
-    let _ = tokio::fs::remove_file(&report).await;
-    let output = ran?;
+    let output = run_watched(installer(script), label).await?;
     if output.status.success() {
         return Ok(());
     }
     let printed = printed(&output);
-    let Some(Report { step, kind, message }) = reported else {
+    let report = read_report(&printed);
+    let printed: String = printed.lines().flat_map(|line| [line.split(REPORT).next().unwrap_or_default(), "\n"]).collect();
+    let Some(Report { step, kind, message }) = report else {
         // Stopped before it could say anything: by antivirus, or a policy.
         return Err(failed(InstallStep::RunScript, &printed, label));
     };
@@ -478,14 +521,17 @@ async fn run_installer(script: &str, label: &str) -> Result<(), InstallError> {
     Err(InstallError::saying(step, ErrorKind::from_words(&format!("{said}\n{printed}")), said))
 }
 
-/// `curl … | sh`, whose fetch and run come back as one.
 #[cfg(not(windows))]
 async fn run_installer(script: &str, label: &str) -> Result<(), InstallError> {
     let output = run_watched(installer(script), label).await?;
     if output.status.success() {
         return Ok(());
     }
-    Err(failed(InstallStep::RunScript, &printed(&output), label))
+    let printed = printed(&output);
+    if let Some(kind) = fetch_failure(&printed) {
+        return Err(InstallError::known(InstallStep::FetchScript, kind, label));
+    }
+    Err(failed(InstallStep::RunScript, &printed, label))
 }
 
 fn printed(output: &std::process::Output) -> String {
@@ -866,6 +912,21 @@ mod tests {
         assert_eq!(reason(fx).as_deref(), Some("error: failed to replace binary (permission denied?)"));
     }
 
+    /// A script that never arrived is a failure, where piped it was an empty
+    /// one that ran clean. One that did still runs on the shell it names.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_failed_fetch_is_not_an_install() {
+        let err = run_installer("curl -fsSL http://127.0.0.1:9/x | bash", "Test").await.unwrap_err();
+        assert_eq!((err.step, err.kind), (InstallStep::FetchScript, ErrorKind::Offline));
+        run_installer("echo 'test -n \"$BASH_VERSION\" && [[ a == a ]]' | bash", "Test").await.unwrap();
+        let err = run_installer("echo 'echo went wrong; exit 3' | sh", "Test").await.unwrap_err();
+        assert_eq!((err.step, err.to_string().as_str()), (InstallStep::RunScript, "went wrong"));
+        assert_eq!(fetch_failure("x\ndray-fetch-failed wget 8\n"), Some(ErrorKind::Refused));
+        assert_eq!(fetch_failure("dray-fetch-failed curl 60"), Some(ErrorKind::Tls));
+        assert_eq!(fetch_failure("curl: (6) Could not resolve host"), None);
+    }
+
     /// Vendors' scripts turn strict mode on, which outlives them.
     #[cfg(windows)]
     #[tokio::test]
@@ -875,6 +936,9 @@ mod tests {
         run_installer(&format!("{strict};try{{Get-Item C:\\nope}}catch{{}};exit 0"), "Test").await.unwrap();
         let err = run_installer(&format!("{strict};throw 'Fatal: bad'"), "Test").await.unwrap_err();
         assert_eq!((err.step, err.to_string().as_str()), (InstallStep::RunScript, "Fatal: bad"));
+        // Longer than a console's width, where PowerShell wraps its own errors.
+        let err = run_installer("Write-Host 'open' -NoNewline;throw ('long '*60)", "Test").await.unwrap_err();
+        assert_eq!(err.to_string(), "long ".repeat(60).trim());
     }
 
     /// Ids, statuses and codes as Windows PowerShell 5.1 gave them on a runner.
@@ -882,8 +946,12 @@ mod tests {
     fn a_reported_failure_reads_as_its_step_and_kind() {
         const WEB: &str = "WebCmdletWebResponseException,Microsoft.PowerShell.Commands.InvokeRestMethodCommand";
         const WRITTEN: &str = "Microsoft.PowerShell.Commands.WriteErrorException\t\t\t-2146233087\t\t\tFailed to get latest version: x";
+        let report = |text: &str| {
+            let printed: String = text.lines().map(|line| format!("{REPORT}{line}\r\n")).collect();
+            read_report(&format!("Downloading...{printed}")).unwrap()
+        };
         let read = |text: &str| {
-            let report = read_report(&format!("\u{feff}{text}\r\n"));
+            let report = report(text);
             (report.step, report.kind)
         };
         let run = |kind| (InstallStep::RunScript, kind);
@@ -909,7 +977,9 @@ mod tests {
         );
         assert_eq!(read("run\tFullLanguage\r\nCommandNotFoundException\t\t\t-2146233087\t\t\tx"), run(ErrorKind::MissingCommand));
         assert_eq!(read("run\tFullLanguage"), run(ErrorKind::Unknown));
-        assert_eq!(read_report(&format!("run\tFullLanguage\r\n{WRITTEN}")).message.as_deref(), Some("Failed to get latest version: x"));
+        assert_eq!(read("run\tConstrainedLanguage\r\nConversionSupportedOnlyToCoreTypes\t\t\t-2146233087\t\t\tx"), run(ErrorKind::BlockedByPolicy));
+        assert!(read_report("Access is denied.\r\n").is_none());
+        assert_eq!(report(&format!("run\tFullLanguage\r\n{WRITTEN}")).message.as_deref(), Some("Failed to get latest version: x"));
     }
 
     #[test]
