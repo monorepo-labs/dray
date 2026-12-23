@@ -34,6 +34,80 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.52.0 · 2026-12-23 · notify
+
+### New
+
+- **Use Dray from any agent with its MCP.** Add
+  https://mcp.drayhq.com/mcp to Claude, ChatGPT, Grok Bot or any agent
+  that takes MCP servers, and start tasks, check on them and pass on
+  your answers from there.
+  ![Claude, ChatGPT and Grok Bot, side by side on one address: mcp.drayhq.com/mcp](changelog/mcp-address.png)
+  <!-- highlight: desktop · action: Open Servers settings → settings/servers -->
+- **Connect Jira, Trello or any issue tracker.** Add Jira or Trello as a
+  plugin, or build one for any other tracker, and work from its issues
+  in Dray.
+  ![Jira, Trello and an open slot named Any](changelog/trackers.png)
+  <!-- highlight: desktop · action: Open Integrations settings → settings/integrations -->
+- **A winter scene for Christmas.** Snow, lit trees and two snowmen on the
+  New task page from December 24 to January 3. Turn it off with the
+  snowflake, or in Settings › Appearance.
+- **Make issues from Dray.** Create an issue or comment on one without
+  leaving the app, on Linear, GitHub, GitLab and plugins that allow it.
+
+### Improved
+
+- The Issues page switches between your trackers from its title, and long
+  lists load as you go.
+- Agents on your servers and sandbox bases keep themselves up to date.
+  Update agents, in a server's or base's menu, checks right away.
+- Typing, opening chats and the sidebar stay quick with many tasks, and
+  Dray uses less CPU when idle.
+- Sending is much faster in projects with many or very large untracked
+  files.
+- New worktree tasks start sooner on Claude Code and Codex.
+- Machines reconnect within seconds when your network changes or your
+  computer wakes, and their replies arrive more evenly.
+- A sleeping machine no longer slows down every `dray` command.
+- Files you attach on the New task page stay when you switch project.
+- On Windows, onboarding can install agents and tools on more PCs, says why
+  when it can't, and installs omp in seconds.
+- Dray Island on Linux and Windows shows the chat's last messages, saves a
+  draft with Ctrl+S, reorders queued rows by dragging, changes a new task's
+  agent, model, effort, project and worktree from the keyboard, and opens
+  sooner.
+- A skill a bot saves is one Learned row, and View diff and Undo take the
+  whole skill.
+- `dray bot new` takes `--harness`, `--model` and `--effort` for the bot's
+  first chat.
+
+### Fixed
+
+- Long running turns no longer freeze the window.
+- A running turn no longer jumps back and rolls down again, or moves the
+  chat while you're scrolled up.
+- Files with spaces or symbols in their name open from the message, reach
+  the agent, and can be picked with `@`.
+- An attached file you've since edited is sent as it is when you attach it,
+  not as an older copy.
+- Messages sent while a task is starting are no longer lost, and no longer
+  start a second agent.
+- A task working on its own Boat sandbox is no longer stopped mid-work.
+- Agent37 bases clone private repos you can read, and large repos get more
+  time.
+- A secret card you've answered no longer comes back, and its machine
+  picker no longer covers the switch beside it.
+- A pi task started while signed out says why, and works once you sign in.
+- pi waits for your answer to a question instead of failing after 30
+  seconds.
+- A new task's PR tab no longer opens an old task's merged pull request.
+- A draft that fails to start no longer leaves a second task behind.
+- A bot no longer posts a tool's name as its reply.
+- Question cards keep the keyboard when you open their task.
+- "Continue when the limit resets" only runs when the limit stopped a turn.
+- A machine that doesn't answer behind another server says so, instead of
+  blaming Tailscale.
+
 ## 0.51.3 · 2026-12-21
 
 ### Improved
