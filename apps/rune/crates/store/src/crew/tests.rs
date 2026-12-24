@@ -417,3 +417,63 @@ fn a_subtask_on_its_parents_branch_has_no_pr_of_its_own() {
     };
     assert_eq!((of("t"), of("same"), of("own")), (Some(1), None, Some(2)));
 }
+
+fn row(id: &str, more: Value) -> Value {
+    session_json(id, id, "2026-09-01T00:00:00Z", more)
+}
+
+fn bot() -> Value {
+    json!([{ "id": "b", "name": "Bot", "path": "/bots/b", "created": "2026-09-01T00:00:00Z" }])
+}
+
+#[test]
+fn a_session_speaks_only_in_its_own_space_and_a_hidden_one_through_its_parent() {
+    let mut store = Store::default();
+    store.land_sessions(json!([
+        row("a", json!({ "projectPath": "/work" })),
+        row("kid", json!({ "projectPath": "/work", "hidden": true })),
+    ]));
+    let mut work = serde_json::to_value(crate::fixture::project("/work")).unwrap();
+    work["space"] = "Work".into();
+    store.land_projects(json!([work]));
+    assert!(store.may_announce("a", None, Some("Work")));
+    assert!(!store.may_announce("a", None, Some("Play")));
+    assert!(!store.may_announce("nobody", None, Some("Work")));
+    assert!(store.may_announce("nobody", None, None));
+    assert!(!store.may_announce("kid", Some(News::Completed), None));
+    assert!(store.may_announce("kid", Some(News::Asking), None));
+}
+
+#[test]
+fn a_settled_bot_chat_stays_in_the_history() {
+    let mut store = Store::default();
+    store.land_sessions(json!([row("chat", json!({ "cwd": "/bots/b" }))]));
+    store.land_bots(bot());
+    assert!(store.listed_sessions().is_empty());
+    assert!(store.listed_settled().is_none());
+    store.land_settled(json!([
+        row("old", json!({ "cwd": "/bots/b", "archived": true })),
+        row(
+            "kid",
+            json!({ "archived": true, "hidden": true, "parentSessionId": "old" })
+        ),
+    ]));
+    let settled = store.listed_settled().unwrap();
+    let settled: Vec<_> = settled.iter().map(|i| i.session_id.as_str()).collect();
+    assert_eq!(settled, ["old"]);
+}
+
+#[test]
+fn a_failed_read_empties_this_machines_bots_and_keeps_anothers_unless_it_has_none() {
+    let mut store = Store::default();
+    store.land_bots(bot());
+    store.servers.remotes.insert("vps".into(), Default::default());
+    let far = json!([{ "id": "f", "name": "Far", "path": "dray://vps/bots/f", "created": "" }]);
+    store.land_bots_of("vps", far);
+    let names = |store: &Store| store.bots.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    store.bots_refused(crate::LOCAL, "gone");
+    store.bots_refused("vps", "timed out");
+    assert_eq!(names(&store), ["Far"]);
+    store.bots_refused("vps", "unknown command");
+    assert!(store.bots.is_empty());
+}

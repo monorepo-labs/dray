@@ -6,8 +6,8 @@ use dray_core::bots::Bot;
 use dray_core::github::PrMark;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 
-use crate::bots;
 use crate::time::millis;
+use crate::{Store, bots, space};
 
 /// The live readings a row is judged by, over what the index last said.
 #[derive(Clone, Copy)]
@@ -180,9 +180,6 @@ pub fn seen<'a>(rows: &[CrewRow<'a>], drawn: bool) -> Vec<&'a str> {
     ids.filter(|_| drawn).collect()
 }
 
-/// The sidebar's list: no hidden session whose parent is in `all`, and no
-/// bot's ongoing chat. A settled chat stays, the history being the only way
-/// back to it, and a hidden one with no parent here surfaces nowhere else.
 pub fn in_sidebar<'a>(
     items: impl IntoIterator<Item = &'a SessionIndexItem>,
     bots: &[Bot],
@@ -246,6 +243,39 @@ pub fn hidden_children<'a>(
     let ours =
         |i: &&SessionIndexItem| i.hidden && (of(&i.parent_session_id) || of(&i.adopted_by)) && i.session_id != parent;
     items.into_iter().filter(ours).collect()
+}
+
+impl Store {
+    /// What the sidebar lists of the active side.
+    pub fn listed_sessions(&self) -> Vec<&SessionIndexItem> {
+        let all: Vec<_> = self.sessions.iter().collect();
+        in_sidebar(&self.sessions, &self.bots, &all)
+    }
+
+    /// The settled list, by the same rules. `None` until it is read.
+    pub fn listed_settled(&self) -> Option<Vec<&SessionIndexItem>> {
+        let settled = self.settled.as_ref()?;
+        let all: Vec<_> = settled.iter().collect();
+        Some(in_sidebar(settled, &self.bots, &all))
+    }
+
+    /// Hands `f` the live readings a crew's rows are judged by.
+    pub fn heard<T>(&self, f: impl FnOnce(Heard) -> T) -> T {
+        f(Heard {
+            status: &|i| self.status(i),
+            asking: &|id| self.asking(id),
+            tasked: &|id| self.tasks.contains_key(id),
+            serving: &|id| self.serving.get(id).cloned().unwrap_or_default(),
+        })
+    }
+
+    /// Whether a session may be announced with `space` up. Its done and its
+    /// ready pull request are the parent's to report where it is hidden.
+    pub fn may_announce(&self, id: &str, news: Option<News>, space: Option<&str>) -> bool {
+        let item = self.session(id);
+        let path = item.map(|i| i.project_path.as_str());
+        !left_to_parent(item, news) && space::allows(&self.projects, space, path)
+    }
 }
 
 #[cfg(test)]

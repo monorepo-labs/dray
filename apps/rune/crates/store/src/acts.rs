@@ -1,80 +1,20 @@
-//! What the reader does to a task: settle, pin, set aside, rename, fork,
-//! hand over, delete (the index half of `useSessions.ts`).
+//! What the reader does to a task: settle, pin, set aside, rename, hand over,
+//! delete (the index half of `useSessions.ts`). Forking is with the sends.
 //!
-//! An action answers with [`Effect`]s, and carrying out an [`Ask`] answers
-//! with more. A row is replaced from what the server sent back and never from
-//! what was asked, so a failed write leaves the list as the disk has it.
+//! A row is replaced from what the server sent back and never from what was
+//! asked, so a failed write leaves the list as the disk has it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use dray_core::bots::Bot;
-use dray_core::store::{SessionIndexItem, SessionSnapshot, SessionStatus};
-use serde::de::DeserializeOwned;
+use dray_core::store::{SessionIndexItem, SessionStatus};
 use serde_json::{Value, json};
 
-use crate::path::{LOCAL, server_of};
+use crate::effect::{Effect, Reply, Then, nobody};
+use crate::load::parse;
+use crate::servers::{LOCAL, server_of};
 use crate::{Read, Store, crew};
-
-/// A command's answer, or the server's sentence for why not.
-pub type Reply = Result<Value, String>;
-
-type Next = Box<dyn FnOnce(&mut Store, Reply) -> Vec<Effect> + Send>;
-
-/// What to do after a wait, judged by how things stand then.
-type Late = Box<dyn FnOnce(&mut Store) -> Vec<Effect> + Send>;
-
-/// One command to send, and what its answer means.
-pub struct Ask {
-    /// The machine that answers it. Paths in `args` go out as the app keys
-    /// them, so whoever sends to another machine spells them for it.
-    pub server: String,
-    pub cmd: &'static str,
-    pub args: Value,
-    then: Next,
-}
-
-impl Ask {
-    /// Folds the reply in, and answers what is left to do.
-    pub fn answer(self, store: &mut Store, reply: Reply) -> Vec<Effect> {
-        (self.then)(store, reply)
-    }
-}
-
-/// Something an action needs done outside the store.
-pub enum Effect {
-    Ask(Ask),
-    Read(Read),
-    /// Runs again after a wait.
-    Later(Duration, Late),
-    /// Select this session.
-    Open(String),
-    /// Go back to the new task, if this session is on screen.
-    Leave(String),
-    /// A failure to show, wherever the reader is.
-    Fail(String),
-    /// A failure to show only while the reader is still where they asked: an
-    /// error follows them into another task otherwise.
-    FailHere(String),
-    /// A worktree the reader was told is gone is not.
-    CleanupFailed {
-        session: String,
-        title: String,
-        reason: String,
-    },
-    /// Remember this between launches.
-    Keep(&'static str, Value),
-    /// What follows counts as asked now: a child's failure is said even where
-    /// the reader left its parent, or its own delete took them off it.
-    Anew,
-    /// Whether the action landed: what to navigate or celebrate on. Said once per action.
-    Done(bool),
-    /// Whoever runs this hears nothing until [`Effect::Release`] of the same
-    /// number, which another action may carry: the write waits its turn behind one.
-    Hold(u64),
-    Release(u64, bool),
-}
 
 /// The flags to write. `None` leaves one alone, so a click writes only its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -117,180 +57,167 @@ pub enum Origin {
     Tidy,
 }
 
-pub(crate) fn ask(
-    server: &str,
-    cmd: &'static str,
-    args: Value,
-    then: impl FnOnce(&mut Store, Reply) -> Vec<Effect> + Send + 'static,
-) -> Effect {
-    Effect::Ask(Ask {
-        server: server.into(),
-        cmd,
-        args,
-        then: Box::new(then),
-    })
-}
-
-fn parsed<T: DeserializeOwned>(reply: Reply) -> Result<T, String> {
-    serde_json::from_value(reply?).map_err(|e| e.to_string())
+/// What is out, that a second press or an event must not start again.
+#[derive(Default)]
+pub(crate) struct Acts {
+    /// Worktrees being removed, and for good once one is gone.
+    removing: HashSet<String>,
+    /// Cloud machines on their way out.
+    retiring: HashSet<String>,
+    /// Flag writes still waiting on each cloud machine's reply.
+    writes: HashMap<String, usize>,
+    /// Checks put off for one.
+    deferred: HashSet<String>,
 }
 
 /// A row back from a write, `None` where the server knows no such session.
 type Row = Option<SessionIndexItem>;
 
-type Rest = Box<dyn FnOnce(&mut Store) -> Vec<Effect> + Send>;
-
-/// How many asks are still out, and what waits on the last of them.
-type Join = Arc<Mutex<(usize, Option<Rest>)>>;
-
-/// Carries `effects` out, and `rest` once every ask in them, and every one those
-/// lead to, has answered. Their own `Done`s are dropped: `rest` speaks for them.
-fn joined(
-    store: &mut Store,
-    effects: Vec<Effect>,
-    rest: impl FnOnce(&mut Store) -> Vec<Effect> + Send + 'static,
-) -> Vec<Effect> {
-    let join: Join = Arc::new(Mutex::new((1, Some(Box::new(rest)))));
-    let mut out = counted(effects, &join);
-    out.extend(answered(store, &join));
-    out
-}
-
-fn counted(effects: Vec<Effect>, join: &Join) -> Vec<Effect> {
-    let count = |effect| {
-        let Effect::Ask(Ask {
-            server,
-            cmd,
-            args,
-            then,
-        }) = effect
-        else {
-            return effect;
-        };
-        join.lock().expect("never poisoned").0 += 1;
-        let join = join.clone();
-        ask(&server, cmd, args, move |store, reply| {
-            let mut out = counted(then(store, reply), &join);
-            out.extend(answered(store, &join));
-            out
-        })
-    };
-    let kept = effects.into_iter().filter(|e| !matches!(e, Effect::Done(_)));
-    kept.map(count).collect()
-}
-
-fn answered(store: &mut Store, join: &Join) -> Vec<Effect> {
-    let mut left = join.lock().expect("never poisoned");
-    left.0 -= 1;
-    let rest = if left.0 == 0 { left.1.take() } else { None };
-    drop(left);
-    rest.map_or_else(Vec::new, |rest| rest(store))
-}
+type Job = Box<dyn FnOnce(&mut Store, Then) + Send>;
 
 impl Store {
     /// Sends a write whose failure costs nothing worth saying.
-    pub(crate) fn quietly(&self, id: &str, cmd: &'static str, args: Value) -> Effect {
-        ask(self.server_of(id), cmd, args, move |_, reply| {
-            reply.err().into_iter().for_each(|e| log::warn!("{cmd}: {e}"));
-            Vec::new()
-        })
+    fn quietly(&mut self, id: &str, cmd: &'static str, args: Value) {
+        self.call(id, cmd, args, move |_, reply| {
+            if let Err(e) = reply {
+                log::warn!("{cmd}: {e}");
+            }
+        });
+    }
+
+    /// Runs `jobs` side by side, and `then` once the last has answered.
+    fn all(&mut self, jobs: Vec<Job>, then: Then) {
+        if jobs.is_empty() {
+            return then(self, true);
+        }
+        let left = Arc::new(Mutex::new((jobs.len(), Some(then))));
+        for job in jobs {
+            let left = left.clone();
+            let answered = move |store: &mut Store, _| {
+                let mut held = left.lock().expect("never poisoned");
+                held.0 -= 1;
+                let last = if held.0 == 0 { held.1.take() } else { None };
+                drop(held);
+                if let Some(then) = last {
+                    then(store, true);
+                }
+            };
+            job(self, Box::new(answered));
+        }
+    }
+
+    /// Files an entry as its server now has it, and lets a cloud machine go
+    /// with its last task.
+    pub(crate) fn apply(&mut self, item: SessionIndexItem) {
+        let machine = item.archived.then(|| server_of(&item.cwd).to_string());
+        self.place(item);
+        if let Some(machine) = machine {
+            self.retire_if_done(&machine);
+        }
     }
 
     /// Reads one row again and files it.
-    pub(crate) fn reread(&self, id: &str) -> Effect {
-        let asked = self.asked();
-        let about = id.to_string();
-        ask(
-            self.server_of(id),
-            "session_index_item",
-            json!({ "sessionId": id }),
-            move |store, reply| match parsed::<Row>(reply) {
-                Ok(Some(row)) if !store.moved_since(&about, asked) => store.apply(store.retitled(row, asked)),
-                Ok(_) => Vec::new(),
-                Err(e) => {
-                    log::warn!("could not reread {about}: {e}");
-                    Vec::new()
+    pub(crate) fn reread(&mut self, id: &str, then: Then) {
+        let (about, at) = (id.to_string(), self.clock);
+        let args = json!({ "sessionId": id });
+        self.call(id, "session_index_item", args, move |store, reply| {
+            match parse::<Row>(reply) {
+                Ok(Some(mut row)) if !store.moved_since(&about, at) => {
+                    store.retitle(&mut row, at);
+                    store.apply(row);
                 }
-            },
-        )
+                Ok(_) => {}
+                Err(e) => log::warn!("could not reread {about}: {e}"),
+            }
+            then(store, true);
+        });
     }
 
     /// Writes a session's flags, and carries a settle on to its hidden children.
-    pub fn set_flags(&mut self, id: &str, flags: Flags) -> Vec<Effect> {
-        let server = self.server_of(id).to_string();
-        let (up, cloud) = (self.up(&server), self.is_cloud(&server));
-        if flags.archived == Some(true) && !up {
+    pub fn set_flags(&mut self, id: &str, flags: Flags, then: Then) {
+        let (server, here) = (self.server_of(id).to_string(), self.moves);
+        if flags.archived == Some(true) && !self.servers.up(&server) {
             // Only its own server can stop the child, so the task is stuck there.
-            if !cloud {
-                let name = self.server(&server).map_or(server.as_str(), |s| &s.name);
+            if !self.servers.is_cloud(&server) {
+                let name = self.server_name(&server);
                 let why = format!(
                     "{name} isn't connected, so this task can't be settled there. To clear its tasks from here, remove {name} in Settings → Servers."
                 );
-                return vec![Effect::FailHere(why), Effect::Done(false)];
+                self.fail(here, why);
+                return then(self, false);
             }
             // Its machine goes with it, so a stopped one is not woken to write
             // a flag it is about to lose.
             if self.kept_live(Some(id), &server) == Some(false) {
-                return self.retire(&server, |_, gone| vec![Effect::Done(gone)]);
+                return self.retire(&server, then);
             }
         }
-        let id = id.to_string();
         if flags.archived.is_none() {
-            return self.write_flags(id, flags, Vec::new());
+            return self.write_flags(id, flags, Vec::new(), here, then);
         }
         // Asked before the write, while the parent's server can still say.
-        self.children_elsewhere(&id.clone(), move |store, away| store.write_flags(id, flags, away))
+        let about = id.to_string();
+        self.children_elsewhere(id, move |store, away| {
+            store.write_flags(&about, flags, away, here, then);
+        });
     }
 
-    fn write_flags(&mut self, id: String, flags: Flags, away: Vec<String>) -> Vec<Effect> {
-        let server = self.server_of(&id).to_string();
-        let machine = Some(server.clone()).filter(|s| self.is_cloud(s));
+    fn write_flags(&mut self, id: &str, flags: Flags, away: Vec<String>, here: u64, then: Then) {
+        let server = self.server_of(id).to_string();
+        let machine = Some(server.clone()).filter(|s| self.servers.is_cloud(s));
         if let Some(machine) = &machine {
-            *self.index.cloud.writes.entry(machine.clone()).or_default() += 1;
+            *self.acts.writes.entry(machine.clone()).or_default() += 1;
         }
         let args = json!({
             "sessionId": id, "archived": flags.archived, "pinned": flags.pinned,
             "hidden": flags.hidden, "aside": flags.aside,
         });
-        vec![ask(&server, "set_session_flags", args, move |store, reply| {
-            let mut out = machine.map_or_else(Vec::new, |m| store.flags_written(&m));
-            match parsed::<Row>(reply) {
+        let id = id.to_string();
+        self.call_server(server, "set_session_flags", args, move |store, reply| {
+            if let Some(machine) = machine {
+                store.flags_written(&machine);
+            }
+            match parse::<Row>(reply) {
                 Ok(Some(row)) => {
-                    out.extend(store.apply(row));
+                    store.apply(row);
                     // The server walked the whole tree and decided. This list
                     // may not hold all of it, so each child is read back.
-                    let mut under = if flags.archived.is_some() {
-                        store.reread_children(&id)
-                    } else {
-                        Vec::new()
+                    let under = match flags.archived {
+                        Some(_) => store.held_under(&id),
+                        None => Vec::new(),
                     };
+                    let read = |id: String| -> Job { Box::new(move |store, then| store.reread(&id, then)) };
                     let carried = Flags {
                         archived: flags.archived,
                         ..Flags::default()
                     };
-                    for child in away {
-                        under.extend(store.set_flags(&child, carried));
-                    }
-                    out.push(Effect::Anew);
-                    // Said after them, so whoever reads the other side next finds them moved.
-                    out.extend(joined(store, under, |_| vec![Effect::Done(true)]));
+                    let carry =
+                        |id: String| -> Job { Box::new(move |store, then| store.set_flags(&id, carried, then)) };
+                    // Told after them, so whoever reads the other side next finds them moved.
+                    store.all(
+                        under.into_iter().map(read).chain(away.into_iter().map(carry)).collect(),
+                        then,
+                    );
                 }
-                Ok(None) => out.push(Effect::Done(false)),
-                Err(e) => out.extend([Effect::FailHere(e), Effect::Done(false)]),
+                Ok(None) => then(store, false),
+                Err(e) => {
+                    store.fail(here, e);
+                    then(store, false);
+                }
             }
-            out
-        })]
+        });
+    }
+
+    /// Every row held, on either side.
+    fn rows(&self) -> impl Iterator<Item = &SessionIndexItem> {
+        self.sessions.iter().chain(self.settled.iter().flatten())
     }
 
     /// `parent`'s hidden children on other machines, which a settle or delete
     /// on its own cannot reach: none where its server keeps them, a bot's
     /// task's outliving it. A server too old to say is read as not keeping them.
-    fn children_elsewhere(
-        &mut self,
-        parent: &str,
-        next: impl FnOnce(&mut Store, Vec<String>) -> Vec<Effect> + Send + 'static,
-    ) -> Vec<Effect> {
-        let home = self.server_of(parent);
+    fn children_elsewhere(&mut self, parent: &str, next: impl FnOnce(&mut Store, Vec<String>) + Send + 'static) {
+        let home = self.server_of(parent).to_string();
         let away: Vec<String> = crew::hidden_children(self.rows(), parent)
             .into_iter()
             .filter(|c| server_of(&c.cwd) != home)
@@ -300,21 +227,20 @@ impl Store {
             return next(self, away);
         }
         let args = json!({ "sessionId": parent });
-        vec![ask(home, "session_keeps_children", args, |store, reply| {
+        self.call_server(home, "session_keeps_children", args, |store, reply| {
             let keeps = reply == Ok(Value::Bool(true));
-            next(store, if keeps { Vec::new() } else { away })
-        })]
+            next(store, if keeps { Vec::new() } else { away });
+        });
     }
 
-    /// Every hidden session held under `parent`, read back after a settle there.
-    fn reread_children(&self, parent: &str) -> Vec<Effect> {
+    /// Every hidden session held under `parent`, at any depth.
+    fn held_under(&self, parent: &str) -> Vec<String> {
         let mut seen = HashSet::from([parent.to_string()]);
-        let mut at = vec![parent.to_string()];
-        let mut out = Vec::new();
+        let (mut at, mut out) = (vec![parent.to_string()], Vec::new());
         while let Some(id) = at.pop() {
             for child in crew::hidden_children(self.rows(), &id) {
                 if seen.insert(child.session_id.clone()) {
-                    out.push(self.reread(&child.session_id));
+                    out.push(child.session_id.clone());
                     at.push(child.session_id.clone());
                 }
             }
@@ -323,122 +249,77 @@ impl Store {
     }
 
     /// Cuts a spawned session loose from its parent, for good.
-    pub fn detach(&mut self, id: &str) -> Vec<Effect> {
-        let about = id.to_string();
-        vec![ask(
-            self.server_of(id),
-            "detach_session",
-            json!({ "sessionId": id }),
-            move |store, reply| store.replaced(&about, reply),
-        )]
+    pub fn detach(&mut self, id: &str) {
+        let here = self.moves;
+        let args = json!({ "sessionId": id });
+        self.call(id, "detach_session", args, move |store, reply| {
+            store.replaced(here, reply)
+        });
     }
 
     /// Hands a task to `bot`'s chat, asked of the bot's own machine. A task
     /// elsewhere answers `null`, and its row follows on `session_changed`.
-    pub fn attach(&mut self, id: &str, bot: &Bot) -> Vec<Effect> {
-        let about = id.to_string();
-        vec![ask(
-            server_of(&bot.path),
-            "attach_session",
-            json!({ "sessionId": id, "bot": bot.id }),
-            move |store, reply| store.replaced(&about, reply),
-        )]
+    pub fn attach(&mut self, id: &str, bot: &Bot) {
+        let here = self.moves;
+        let args = json!({ "sessionId": id, "bot": bot.id });
+        let server = server_of(&bot.path).to_string();
+        self.call_server(server, "attach_session", args, move |store, reply| {
+            store.replaced(here, reply);
+        });
     }
 
-    fn replaced(&mut self, id: &str, reply: Reply) -> Vec<Effect> {
-        match parsed::<Row>(reply) {
-            Ok(row) => {
-                if let Some(row) = row {
-                    self.patch(id, |i| *i = row.clone());
-                    self.list_version += 1;
-                }
-                Vec::new()
-            }
-            Err(e) => vec![Effect::FailHere(e)],
+    fn replaced(&mut self, here: u64, reply: Reply) {
+        match parse::<Row>(reply) {
+            Ok(row) => row.into_iter().for_each(|row| self.apply(row)),
+            Err(e) => self.fail(here, e),
         }
     }
 
     /// Renames a session. The server's `session_title` is what changes the row.
-    pub fn rename(&mut self, id: &str, title: &str) -> Vec<Effect> {
-        vec![self.quietly(id, "rename_session", json!({ "sessionId": id, "title": title }))]
-    }
-
-    /// Unlinks an issue, by the tracker's own id for it.
-    pub fn unlink_issue(&mut self, id: &str, key: &str) -> Vec<Effect> {
-        let about = id.to_string();
-        let args = json!({ "sessionId": id, "key": key });
-        vec![ask(self.server_of(id), "unlink_issue", args, move |store, reply| {
-            match reply {
-                Ok(issues) => store.land_issues(&about, issues),
-                Err(e) => return vec![Effect::FailHere(e)],
-            }
-            Vec::new()
-        })]
-    }
-
-    /// Copies a session onto a new id and opens the copy. Nothing spawns: the
-    /// agent's own fork waits for the first send.
-    pub fn fork(&mut self, id: &str, worktree: bool) -> Vec<Effect> {
-        let fork = uuid::Uuid::new_v4().to_string();
-        let args = json!({ "sessionId": id, "forkId": fork, "worktree": worktree });
-        vec![ask(
-            self.server_of(id),
-            "fork_session",
-            args,
-            |store, reply| match parsed::<SessionSnapshot>(reply) {
-                Ok(snapshot) => {
-                    let id = snapshot.index_item.session_id.clone();
-                    store.place(snapshot.index_item.clone());
-                    store.open(&id).land(snapshot);
-                    vec![Effect::Open(id)]
-                }
-                Err(e) => vec![Effect::FailHere(e)],
-            },
-        )]
+    pub fn rename(&mut self, id: &str, title: &str) {
+        self.quietly(id, "rename_session", json!({ "sessionId": id, "title": title }));
     }
 
     /// Deletes a session, then every hidden child its server did not keep.
-    pub fn delete(&mut self, id: &str) -> Vec<Effect> {
+    pub fn delete(&mut self, id: &str, then: Then) {
         // Read now: another client may be told it is gone before this one hears back.
-        let home = self.server_of(id).to_string();
+        let (home, here) = (self.server_of(id).to_string(), self.moves);
         // Marked ahead of the call: a session deleted mid-turn has its child
         // killed, and the status that says so lands before the answer.
-        self.index.deleted.insert(id.into());
-        let machine = Some(home.clone()).filter(|s| self.is_cloud(s));
+        self.deleted.insert(id.into());
+        let machine = Some(home.clone()).filter(|s| self.servers.is_cloud(s));
         // A stopped machine with nothing else on it goes whole, not woken to
         // delete one log first.
         let whole = machine
             .clone()
-            .filter(|m| !self.up(m) && self.kept_live(Some(id), m) == Some(false));
-        let id = id.to_string();
-        self.children_elsewhere(&id.clone(), move |store, away| {
+            .filter(|m| !self.servers.up(m) && self.kept_live(Some(id), m) == Some(false));
+        let about = id.to_string();
+        self.children_elsewhere(id, move |store, away| {
             if let Some(machine) = whole {
-                let mut out = store.retire(&machine, |_, _| Vec::new());
-                out.extend(store.deleted(&id, &home, away));
-                return out;
+                store.retire(&machine, nobody());
+                return store.went(&about, &home, away, then);
             }
-            vec![ask(
-                &home.clone(),
-                "delete_session",
-                json!({ "sessionId": id }),
-                move |store, reply| {
-                    if let Err(e) = reply {
-                        // It can stop the child and then fail, and the status that
-                        // said so was dropped. The index has it.
-                        store.index.deleted.remove(&id);
-                        store.statuses.remove(&id);
-                        store.list_version += 1;
-                        return vec![store.reread(&id), Effect::FailHere(e), Effect::Done(false)];
-                    }
-                    let mut out = machine.map_or_else(Vec::new, |m| store.retire_if_done(&m));
-                    out.extend(store.deleted(&id, &home, away));
-                    out
-                },
-            )]
-        })
+            let args = json!({ "sessionId": about });
+            store.call_server(home.clone(), "delete_session", args, move |store, reply| {
+                if let Err(e) = reply {
+                    // It can stop the child and then fail, and the status that
+                    // said so was dropped. The index has it.
+                    store.deleted.remove(&about);
+                    store.statuses.remove(&about);
+                    store.list_version += 1;
+                    store.fail(here, e);
+                    store.reread(&about, nobody());
+                    return then(store, false);
+                }
+                store.went(&about, &home, away, then);
+                if let Some(machine) = machine {
+                    store.retire_if_done(&machine);
+                }
+            });
+        });
     }
 
-    fn deleted(&mut self, id: &str, home: &str, away: Vec<String>) -> Vec<Effect> {
+    fn went(&mut self, id: &str, home: &str, away: Vec<String>, then: Then) {
         let children: Vec<String> = crew::hidden_children(self.rows(), id)
             .into_iter()
             .filter(|c| server_of(&c.cwd) == home)
@@ -447,209 +328,174 @@ impl Store {
         self.forget(id);
         // It goes with its parent, unless a bot's task left it running: the
         // server decided, so each is asked for.
-        let asked = children.into_iter().map(|child| {
-            let args = json!({ "sessionId": child });
-            ask(home, "session_index_item", args, move |store, reply| {
-                match parsed::<Row>(reply) {
-                    Ok(Some(kept)) => store.apply(kept),
-                    Ok(None) => store.delete(&child),
-                    Err(_) => Vec::new(),
-                }
+        let home = home.to_string();
+        let ask = |child: String| -> Job {
+            let home = home.clone();
+            Box::new(move |store, then| {
+                let args = json!({ "sessionId": child });
+                store.call_server(home, "session_index_item", args, move |store, reply| {
+                    match parse::<Row>(reply) {
+                        Ok(Some(kept)) => store.apply(kept),
+                        Ok(None) => return store.delete(&child, then),
+                        Err(e) => log::warn!("could not reread {child}: {e}"),
+                    }
+                    then(store, true);
+                });
             })
-        });
-        let mut under: Vec<Effect> = asked.collect();
-        for child in away {
-            under.extend(self.delete(&child));
-        }
-        let mut out = vec![Effect::Leave(id.into()), Effect::Anew];
-        out.extend(joined(self, under, |_| vec![Effect::Done(true)]));
-        out
+        };
+        let delete = |child: String| -> Job { Box::new(move |store, then| store.delete(&child, then)) };
+        self.all(
+            children
+                .into_iter()
+                .map(ask)
+                .chain(away.into_iter().map(delete))
+                .collect(),
+            then,
+        );
     }
 
     /// Deletes the worktree a session ran in and keeps the session. Started
     /// and not waited for: git can take a while over a large tree.
-    pub fn remove_worktree(&mut self, id: &str, origin: Origin) -> Vec<Effect> {
+    pub fn remove_worktree(&mut self, id: &str, origin: Origin) {
         // Claimed for good on success. The button outlives the first press,
         // and a second removal is refused, which would read as one that failed.
-        if !self.index.removing.insert(id.into()) {
-            return Vec::new();
+        if !self.acts.removing.insert(id.into()) {
+            return;
         }
         // The row may have moved by the time a refusal lands.
         let title = self.session(id).map(|i| i.title.clone()).unwrap_or_default();
         let session = id.to_string();
         let args = json!({ "sessionId": id });
-        vec![ask(
-            self.server_of(id),
-            "remove_session_worktree",
-            args,
-            move |store, reply| {
-                match parsed::<SessionIndexItem>(reply) {
-                    Ok(row) => {
-                        store.patch(&session, |i| *i = row.clone());
-                        // A killed child leaves no status of its own.
-                        store.statuses.insert(session, SessionStatus::Idle);
-                        store.list_version += 1;
-                        Vec::new()
-                    }
-                    Err(reason) => {
-                        store.index.removing.remove(&session);
-                        if origin == Origin::Tidy {
-                            return Vec::new();
-                        }
-                        vec![Effect::CleanupFailed { session, title, reason }]
+        self.call(id, "remove_session_worktree", args, move |store, reply| {
+            match parse::<SessionIndexItem>(reply) {
+                Ok(row) => {
+                    store.place(row);
+                    // A killed child leaves no status of its own.
+                    store.set_status(&session, SessionStatus::Idle);
+                }
+                Err(why) => {
+                    store.acts.removing.remove(&session);
+                    log::warn!("could not remove the worktree of {title}: {why}");
+                    if origin == Origin::Asked {
+                        store.ask(Effect::CleanupFailed { session, title, why });
                     }
                 }
-            },
-        )]
+            }
+        });
     }
 
     /// Moves a bot to `to` in the sidebar. Drawn at once; a server that
     /// refuses is read again, which puts its bots back.
-    pub fn move_bot(&mut self, bot: &str, to: usize) -> Vec<Effect> {
-        let writes = self.place_bot(bot, to).into_iter();
-        let write = |(server, places): (String, _)| {
-            ask(
-                &server.clone(),
-                "set_bot_order",
-                json!({ "places": places }),
-                move |_, reply| reply.err().map(|_| refresh_bots(&server)).into_iter().collect(),
-            )
-        };
-        writes.map(write).collect()
+    pub fn move_bot(&mut self, bot: &str, to: usize) {
+        for (server, places) in self.place_bot(bot, to) {
+            let args = json!({ "places": places });
+            self.call_server(server.clone(), "set_bot_order", args, move |store, reply| {
+                if reply.is_err() {
+                    store.read_from(&server, Read::Bots);
+                }
+            });
+        }
     }
 
     /// Lets `bot` merge pull requests itself, or takes that back.
-    pub fn set_auto_merge(&mut self, bot: &Bot, on: bool) -> Vec<Effect> {
+    pub fn set_auto_merge(&mut self, bot: &Bot, on: bool, then: Then) {
         let server = server_of(&bot.path).to_string();
         let args = json!({ "id": bot.id, "on": on });
-        vec![ask(
-            &server.clone(),
-            "set_bot_auto_merge",
-            args,
-            move |_, reply| match reply {
-                Ok(_) => vec![refresh_bots(&server), Effect::Done(true)],
-                Err(e) => vec![Effect::Fail(e), Effect::Done(false)],
-            },
-        )]
+        self.call_server(server.clone(), "set_bot_auto_merge", args, move |store, reply| {
+            let went = reply.is_ok();
+            match reply {
+                Ok(_) => store.read_from(&server, Read::Bots),
+                Err(e) => store.say(e),
+            }
+            then(store, went);
+        });
     }
 
     /// Asks which sessions elsewhere `server` can message, for the `&` picker.
     /// One too old to answer reaches only itself, as far as anyone can tell.
-    pub fn refresh_reachable(&mut self, server: &str) -> Vec<Effect> {
+    pub fn refresh_reachable(&mut self, server: &str) {
         if server == LOCAL {
-            return Vec::new();
+            return;
         }
         let from = server.to_string();
-        vec![ask(server, "reachable_sessions", json!({}), move |store, reply| {
-            if let Ok(ids) = parsed(reply) {
+        self.call_server(server.into(), "reachable_sessions", json!({}), move |store, reply| {
+            if let Ok(ids) = parse(reply) {
                 store.reachable.insert(from, ids);
             }
-            Vec::new()
-        })]
-    }
-
-    fn is_cloud(&self, server: &str) -> bool {
-        self.server(server).is_some_and(|s| s.cloud)
+        });
     }
 
     /// Whether a stopped machine's kept list has a live session beside
     /// `except`. `None` where nothing was kept.
     fn kept_live(&self, except: Option<&str>, machine: &str) -> Option<bool> {
-        let kept = self.server(machine)?.kept.as_ref()?;
-        Some(
-            kept.iter()
-                .any(|i| !i.archived && Some(i.session_id.as_str()) != except),
-        )
+        let kept = self.servers.remotes.get(machine)?.kept.as_ref()?;
+        let live = |i: &SessionIndexItem| !i.archived && Some(i.session_id.as_str()) != except;
+        Some(kept.iter().any(live))
     }
 
     /// Deletes a cloud machine. A failure says so, since it would sit there unseen.
-    fn retire(
-        &mut self,
-        machine: &str,
-        next: impl FnOnce(&mut Store, bool) -> Vec<Effect> + Send + 'static,
-    ) -> Vec<Effect> {
-        if !self.index.cloud.out.insert(machine.into()) {
-            return next(self, true);
+    fn retire(&mut self, machine: &str, then: Then) {
+        if !self.acts.retiring.insert(machine.into()) {
+            return then(self, true);
         }
         let id = machine.to_string();
-        vec![ask(
-            LOCAL,
-            "drop_cloud_machine",
-            json!({ "id": machine }),
-            move |store, reply| {
-                store.index.cloud.out.remove(&id);
-                let mut out: Vec<Effect> = Vec::new();
-                let gone = reply.is_ok();
-                if let Err(e) = reply {
-                    out.push(Effect::Fail(format!("Couldn't delete its cloud machine: {e}")));
-                }
-                out.extend(next(store, gone));
-                out
-            },
-        )]
+        let args = json!({ "id": machine });
+        self.call_server(LOCAL.into(), "drop_cloud_machine", args, move |store, reply| {
+            store.acts.retiring.remove(&id);
+            let went = reply.is_ok();
+            if let Err(e) = reply {
+                store.say(format!("Couldn't delete its cloud machine: {e}"));
+            }
+            then(store, went);
+        });
     }
 
     /// Deletes `machine` once nothing live is left on it. Run on every settled
     /// row heard of, so one settled from the command line counts too.
-    pub(crate) fn retire_if_done(&mut self, machine: &str) -> Vec<Effect> {
-        if !self.is_cloud(machine) || self.index.cloud.out.contains(machine) || self.writing_to(machine) {
-            return Vec::new();
+    fn retire_if_done(&mut self, machine: &str) {
+        if !self.servers.is_cloud(machine) || self.acts.retiring.contains(machine) || self.writing_to(machine) {
+            return;
         }
-        if !self.up(machine) {
-            return match self.kept_live(None, machine) {
-                Some(false) => self.retire(machine, |_, _| Vec::new()),
-                _ => Vec::new(),
-            };
+        if !self.servers.up(machine) {
+            if self.kept_live(None, machine) == Some(false) {
+                self.retire(machine, nobody());
+            }
+            return;
         }
         let id = machine.to_string();
         let args = json!({ "archived": false });
-        vec![ask(machine, "list_session_index_items", args, move |store, reply| {
-            let live = parsed::<Vec<SessionIndexItem>>(reply);
+        self.call_server(machine.into(), "list_session_index_items", args, move |store, reply| {
+            let live = parse::<Vec<SessionIndexItem>>(reply);
             // A write that started meanwhile would lose its reply with the connection.
-            if store.writing_to(&id) || !live.is_ok_and(|live| live.iter().all(|i| i.archived)) {
-                return Vec::new();
+            if !store.writing_to(&id) && live.is_ok_and(|live| live.iter().all(|i| i.archived)) {
+                store.retire(&id, nobody());
             }
-            store.retire(&id, |_, _| Vec::new())
-        })]
+        });
     }
 
     /// Whether a flag write is still out to `machine`, putting the check off
     /// until it answers: it says `session_changed` before it does, and
     /// deleting it then turns a settle that landed into an error.
     fn writing_to(&mut self, machine: &str) -> bool {
-        let writing = self.index.cloud.writes.contains_key(machine);
+        let writing = self.acts.writes.contains_key(machine);
         if writing {
-            self.index.cloud.deferred.insert(machine.into());
+            self.acts.deferred.insert(machine.into());
         }
         writing
     }
 
     /// One write to `machine` answered, failed ones too: a reply lost with the
     /// connection can still have settled the session.
-    fn flags_written(&mut self, machine: &str) -> Vec<Effect> {
-        let cloud = &mut self.index.cloud;
-        if let Some(left) = cloud.writes.get_mut(machine).filter(|n| **n > 1) {
+    fn flags_written(&mut self, machine: &str) {
+        if let Some(left) = self.acts.writes.get_mut(machine).filter(|n| **n > 1) {
             *left -= 1;
-            return Vec::new();
+            return;
         }
-        cloud.writes.remove(machine);
-        if cloud.deferred.remove(machine) {
-            return self.retire_if_done(machine);
+        self.acts.writes.remove(machine);
+        if self.acts.deferred.remove(machine) {
+            self.retire_if_done(machine);
         }
-        Vec::new()
     }
-}
-
-/// Reads one machine's bots again.
-fn refresh_bots(server: &str) -> Effect {
-    let from = server.to_string();
-    ask(server, "list_bots", json!({}), move |store, reply| {
-        match reply {
-            Ok(bots) => store.land_bots_of(&from, bots),
-            Err(e) => store.bots_refused(&from, &e),
-        }
-        Vec::new()
-    })
 }
 
 #[cfg(test)]

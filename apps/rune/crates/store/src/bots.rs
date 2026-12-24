@@ -9,12 +9,12 @@ use dray_core::store::SessionIndexItem;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::path::{LOCAL, server_of};
+use crate::place::{LOCAL, server_of};
 use crate::time::millis;
 use crate::{Store, read};
 
 /// Bots as each machine last gave them, so one that drops keeps its own, drawn offline.
-pub(crate) type Kept = HashMap<String, Vec<Bot>>;
+pub(crate) type Lists = HashMap<String, Vec<Bot>>;
 
 /// `inOrder`: placed bots by their place, then the rest as listed. Stable, so a
 /// tie or a new bot keeps the place it came in.
@@ -177,12 +177,12 @@ impl Store {
 
     /// Every session of the bot's conversation, oldest first.
     pub fn bot_chat(&self, bot: &Bot) -> Vec<&SessionIndexItem> {
-        chat(&self.active(), bot)
+        chat(&self.sessions.iter().collect::<Vec<_>>(), bot)
     }
 
     /// The bot whose chat `session` is part of, or descends from.
     pub fn bot_of(&self, session: &str) -> Option<&Bot> {
-        owner(&self.bots, &self.active(), session)
+        owner(&self.bots, &self.sessions.iter().collect::<Vec<_>>(), session)
     }
 
     pub fn bot_entries(&self) -> Vec<Entry<'_>> {
@@ -201,7 +201,7 @@ impl Store {
     /// One machine's bots, in the place of the ones it last gave.
     pub fn land_bots_of(&mut self, server: &str, reply: Value) {
         if let Some(bots) = read("the bots", reply) {
-            self.kept.insert(server.into(), bots);
+            self.bot_lists.insert(server.into(), bots);
             self.rebuild_bots();
         }
     }
@@ -210,7 +210,7 @@ impl Store {
     /// `unknown command`; a remote out of reach keeps what it last said.
     pub fn bots_refused(&mut self, server: &str, why: &str) {
         if server == LOCAL || why.contains("unknown command") {
-            self.kept.insert(server.into(), Vec::new());
+            self.bot_lists.insert(server.into(), Vec::new());
             self.rebuild_bots();
         }
     }
@@ -218,9 +218,9 @@ impl Store {
     /// The flat list again, from each shown machine's last answer. A remote
     /// turned off or removed takes its bots with it.
     pub fn rebuild_bots(&mut self) {
-        let shown = self.servers.iter().filter(|s| s.on).map(|s| s.id.as_str());
-        let all = std::iter::once(LOCAL).chain(shown);
-        self.bots = all.filter_map(|id| self.kept.get(id)).flatten().cloned().collect();
+        let shown = self.servers.on();
+        let all = std::iter::once(LOCAL).chain(shown.iter().map(String::as_str));
+        self.bots = all.filter_map(|id| self.bot_lists.get(id)).flatten().cloned().collect();
         in_order(&mut self.bots);
         self.list_version += 1;
     }
@@ -230,7 +230,7 @@ impl Store {
     pub(crate) fn place_bot(&mut self, bot: &str, to: usize) -> Vec<(String, HashMap<String, i64>)> {
         let places: HashMap<String, i64> = places_after(&self.bots, bot, to).into_iter().collect();
         let mut writes = Vec::new();
-        for (server, list) in &mut self.kept {
+        for (server, list) in &mut self.bot_lists {
             let mut moved = HashMap::new();
             for bot in list {
                 let place = places.get(&bot.id).copied();

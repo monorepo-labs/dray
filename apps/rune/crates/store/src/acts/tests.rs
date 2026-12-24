@@ -1,6 +1,7 @@
 use super::*;
+use crate::fixture::Asked;
 use crate::fixture::{run, session_json};
-use crate::index::Server;
+use crate::servers::Remote;
 
 const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -21,23 +22,29 @@ fn child(id: &str, parent: &str) -> Value {
 }
 
 fn store(rows: &[Value]) -> Store {
-    let mut store = Store {
-        settled: Some(Vec::new()),
-        ..Store::default()
-    };
-    store.land_sessions(json!(rows));
+    let mut store = Store::default();
+    store.land_settled(json!([]));
+    // One at a time, since a list is one machine's.
+    for row in rows {
+        store.event("session_created", row);
+    }
+    store.take_effects();
     store
 }
 
-fn machine(id: &str, up: bool, cloud: bool) -> Server {
-    Server {
-        id: id.into(),
+/// What an action is followed under.
+fn done() -> Then {
+    Store::followed(1)
+}
+
+fn machine(store: &mut Store, id: &str, up: bool, cloud: bool) {
+    let remote = Remote {
         name: id.to_uppercase(),
-        up,
-        on: true,
+        connected: up,
         cloud,
-        kept: None,
-    }
+        ..Remote::default()
+    };
+    store.servers.remotes.insert(id.into(), remote);
 }
 
 fn ids(items: &[SessionIndexItem]) -> Vec<&str> {
@@ -51,9 +58,9 @@ fn args<'a>(args: &'a Value, key: &str) -> &'a str {
 #[test]
 fn a_settle_moves_the_row_only_once_the_server_has_it() {
     let mut store = store(&[row("a", json!({}))]);
-    let effects = store.set_flags("a", Flags::settled(true));
+    store.set_flags("a", Flags::settled(true), done());
     assert_eq!(ids(&store.sessions), ["a"], "nothing moves on the press");
-    let (calls, said) = run(&mut store, effects, |_, _, _| Ok(row("a", json!({ "archived": true }))));
+    let (calls, said) = run(&mut store, |_, _, _| Ok(row("a", json!({ "archived": true }))));
     assert_eq!(
         calls,
         [r#"set_session_flags {"archived":true,"aside":null,"hidden":null,"pinned":null,"sessionId":"a"}"#]
@@ -66,11 +73,11 @@ fn a_settle_moves_the_row_only_once_the_server_has_it() {
 #[test]
 fn a_refused_or_unknown_write_moves_nothing_and_says_it_did_not_land() {
     let mut store = store(&[row("a", json!({}))]);
-    let effects = store.set_flags("a", Flags::pinned(true));
-    let (_, said) = run(&mut store, effects, |_, _, _| Err("disk full".into()));
-    assert_eq!(said, ["fail here: disk full", "done false"]);
-    let effects = store.set_flags("a", Flags::aside(true));
-    let (_, said) = run(&mut store, effects, |_, _, _| Ok(Value::Null));
+    store.set_flags("a", Flags::pinned(true), done());
+    let (_, said) = run(&mut store, |_, _, _| Err("disk full".into()));
+    assert_eq!(said, ["error: disk full", "done false"]);
+    store.set_flags("a", Flags::aside(true), done());
+    let (_, said) = run(&mut store, |_, _, _| Ok(Value::Null));
     assert_eq!(said, ["done false"]);
     assert!(!store.session("a").unwrap().pinned);
 }
@@ -83,8 +90,8 @@ fn a_settle_reads_back_every_hidden_session_under_it() {
         child("grandkid", "kid"),
         row("shown", json!({ "parentSessionId": "a" })),
     ]);
-    let effects = store.set_flags("a", Flags::settled(true));
-    let (calls, _) = run(&mut store, effects, |_, cmd, a| {
+    store.set_flags("a", Flags::settled(true), done());
+    let (calls, _) = run(&mut store, |_, cmd, a| {
         Ok(match (cmd, args(a, "sessionId")) {
             ("set_session_flags", id) => row(id, json!({ "archived": true })),
             // The server left this one running.
@@ -99,14 +106,14 @@ fn a_settle_reads_back_every_hidden_session_under_it() {
 #[test]
 fn a_settle_on_a_machine_that_is_down_is_refused_by_name() {
     let mut store = store(&[on("vps", "a", json!({}))]);
-    store.servers = vec![machine("vps", false, false)];
-    let effects = store.set_flags("a", Flags::settled(true));
-    let (calls, said) = run(&mut store, effects, |_, _, _| unreachable!());
+    machine(&mut store, "vps", false, false);
+    store.set_flags("a", Flags::settled(true), done());
+    let (calls, said) = run(&mut store, |_, _, _| unreachable!());
     assert!(calls.is_empty());
     assert_eq!(
         said,
         [
-            "fail here: VPS isn't connected, so this task can't be settled there. To clear its tasks from here, remove VPS in Settings → Servers.",
+            "error: VPS isn't connected, so this task can't be settled there. To clear its tasks from here, remove VPS in Settings → Servers.",
             "done false"
         ]
     );
@@ -123,9 +130,9 @@ fn a_settle_carries_on_to_hidden_children_elsewhere_unless_they_are_kept() {
             row("a", json!({})),
             on("vps", "kid", json!({ "hidden": true, "parentSessionId": "a" })),
         ]);
-        store.servers = vec![machine("vps", true, false)];
-        let effects = store.set_flags("a", Flags::settled(true));
-        let (calls, _) = run(&mut store, effects, |server, cmd, a| match cmd {
+        machine(&mut store, "vps", true, false);
+        store.set_flags("a", Flags::settled(true), done());
+        let (calls, _) = run(&mut store, |server, cmd, a| match cmd {
             "session_keeps_children" => keeps.clone(),
             "set_session_flags" if server == "vps" => Ok(on("vps", "kid", json!({ "hidden": true, "archived": true }))),
             "set_session_flags" => Ok(row("a", json!({ "archived": true }))),
@@ -149,55 +156,47 @@ fn a_deleted_session_goes_with_its_hidden_children_and_leaves_the_screen() {
         child("kept", "a"),
         row("b", json!({})),
     ]);
-    let effects = store.delete("a");
+    store.select("a");
+    store.take_effects();
+    store.delete("a", done());
     // Its child dies ahead of the answer.
     store.event("session_status", &json!({ "sessionId": "a", "status": "completed" }));
     assert_eq!(store.status_of("a"), SessionStatus::Idle);
-    let (calls, said) = run(&mut store, effects, |_, cmd, a| match (cmd, args(a, "sessionId")) {
+    let (calls, said) = run(&mut store, |_, cmd, a| match (cmd, args(a, "sessionId")) {
         ("session_index_item", "kept") => Ok(row("kept", json!({ "hidden": true, "adoptedBy": "b" }))),
         ("session_index_item", _) => Ok(Value::Null),
         _ => Ok(json!(true)),
     });
     assert_eq!(calls.iter().filter(|c| c.starts_with("delete_session")).count(), 2);
-    assert_eq!(said, ["leave a", "leave kid", "done true"], "done once they all are");
+    assert_eq!(said, ["select nothing", "done true"], "done once they all are");
     assert_eq!(ids(&store.sessions), ["kept", "b"]);
 }
 
 #[test]
 fn a_delete_heard_of_before_its_answer_still_asks_about_the_children() {
     let mut store = store(&[on("vps", "a", json!({}))]);
-    let mut kid = on("vps", "kid", json!({ "hidden": true, "parentSessionId": "a" }));
-    kid["hidden"] = true.into();
-    store.land_rows("vps", false, json!([on("vps", "a", json!({})), kid]), store.asked());
-    store.servers = vec![machine("vps", true, false)];
-    let effects = store.delete("a");
+    machine(&mut store, "vps", true, false);
+    let kid = on("vps", "kid", json!({ "hidden": true, "parentSessionId": "a" }));
+    store.event("session_created", &kid);
+    store.delete("a", done());
     store.event("session_deleted", &json!({ "sessionId": "a" }));
-    let (calls, _) = run(&mut store, effects, |_, cmd, _| match cmd {
+    let (calls, _) = run(&mut store, |_, cmd, _| match cmd {
         "session_index_item" => Ok(Value::Null),
         _ => Ok(json!(true)),
     });
-    assert!(
-        calls
-            .iter()
-            .any(|c| c.starts_with("vps: session_index_item") && c.contains("kid")),
-        "{calls:?}"
-    );
+    let asked = |c: &String| c.starts_with("vps: session_index_item") && c.contains("kid");
+    assert!(calls.iter().any(asked), "{calls:?}");
 }
 
 #[test]
 fn a_settle_has_landed_once_its_children_have_moved_too() {
     let mut store = store(&[row("a", json!({})), child("kid", "a")]);
-    let settle = store.set_flags("a", Flags::settled(true));
-    let mut asks = settle.into_iter().filter_map(|e| match e {
-        Effect::Ask(ask) => Some(ask),
-        _ => None,
-    });
-    let after = asks
-        .next()
-        .unwrap()
-        .answer(&mut store, Ok(row("a", json!({ "archived": true }))));
-    assert!(!after.iter().any(|e| matches!(e, Effect::Done(_))));
-    let (_, said) = run(&mut store, after, |_, _, _| {
+    store.set_flags("a", Flags::settled(true), done());
+    Asked::next(&mut store).answers(&mut store, row("a", json!({ "archived": true })));
+    let after = store.take_effects();
+    assert!(!after.iter().any(|e| matches!(e, Effect::Done(..))));
+    store.effects = after;
+    let (_, said) = run(&mut store, |_, _, _| {
         Ok(row("kid", json!({ "archived": true, "hidden": true })))
     });
     assert_eq!(said, ["done true"]);
@@ -208,50 +207,30 @@ fn a_settle_has_landed_once_its_children_have_moved_too() {
 fn a_refused_delete_falls_back_on_the_row_as_the_server_has_it() {
     let mut store = store(&[row("a", json!({ "status": "in_progress" }))]);
     store.event("session_status", &json!({ "sessionId": "a", "status": "in_progress" }));
-    let effects = store.delete("a");
-    let (_, said) = run(&mut store, effects, |_, cmd, _| match cmd {
+    store.delete("a", done());
+    let (_, said) = run(&mut store, |_, cmd, _| match cmd {
         "delete_session" => Err("busy".into()),
         _ => Ok(row("a", json!({}))),
     });
-    assert_eq!(said, ["fail here: busy", "done false"]);
+    assert_eq!(said, ["error: busy", "done false"]);
     assert_eq!(store.status_of("a"), SessionStatus::Idle);
     store.event("session_status", &json!({ "sessionId": "a", "status": "in_progress" }));
     assert_eq!(store.status_of("a"), SessionStatus::InProgress, "it speaks again");
 }
 
 #[test]
-fn a_fork_lands_open_and_listed_once() {
-    let mut store = store(&[row("a", json!({}))]);
-    let effects = store.fork("a", true);
-    let mut id = String::new();
-    let (calls, said) = run(&mut store, effects, |_, _, a| {
-        id = args(a, "forkId").into();
-        let mut fork = row(&id, json!({ "worktreeName": "x" }));
-        fork["events"] = json!([]);
-        fork["olderBefore"] = Value::Null;
-        Ok(fork)
-    });
-    assert!(calls[0].contains(r#""worktree":true"#));
-    assert_eq!(said, [format!("open {id}")]);
-    // `session_created` can land on either side of the answer.
-    store.event("session_created", &row(&id, json!({})));
-    assert_eq!(ids(&store.sessions), ["a", &id]);
-    assert_eq!(store.chats[&id].load, crate::Load::Ready);
-}
-
-#[test]
 fn a_row_is_replaced_by_what_detach_and_attach_answer() {
     let mut store = store(&[row("a", json!({})), row("kid", json!({ "parentSessionId": "a" }))]);
-    let effects = store.detach("kid");
-    run(&mut store, effects, |_, _, _| Ok(row("kid", json!({}))));
+    store.detach("kid");
+    run(&mut store, |_, _, _| Ok(row("kid", json!({}))));
     assert!(store.session("kid").unwrap().parent_session_id.is_none());
 
     let bot = json!({ "id": "b", "name": "Bot", "path": "dray://vps/bots/b", "created": AT });
-    store.servers = vec![machine("vps", true, false)];
+    machine(&mut store, "vps", true, false);
     store.land_bots_of("vps", json!([bot]));
     let bot = store.bots[0].clone();
-    let effects = store.attach("kid", &bot);
-    let (calls, said) = run(&mut store, effects, |_, _, _| Ok(Value::Null));
+    store.attach("kid", &bot);
+    let (calls, said) = run(&mut store, |_, _, _| Ok(Value::Null));
     assert_eq!(calls, [r#"vps: attach_session {"bot":"b","sessionId":"kid"}"#]);
     assert!(said.is_empty(), "a task elsewhere follows on its own event");
 }
@@ -265,17 +244,19 @@ fn a_worktree_goes_once_and_only_an_asked_for_failure_is_said() {
         (Origin::Tidy, vec![]),
         (Origin::Asked, vec!["cleanup of a: locked".to_string()]),
     ] {
-        let effects = store.remove_worktree("a", origin);
-        assert!(store.remove_worktree("a", Origin::Asked).is_empty(), "one at a time");
-        let (_, said) = run(&mut store, effects, |_, _, _| Err("locked".into()));
+        store.remove_worktree("a", origin);
+        store.remove_worktree("a", Origin::Asked);
+        assert_eq!(store.effects.len(), 1, "one at a time");
+        let (_, said) = run(&mut store, |_, _, _| Err("locked".into()));
         assert_eq!(said, want);
     }
-    let effects = store.remove_worktree("a", Origin::Asked);
+    store.remove_worktree("a", Origin::Asked);
     let moved = json!({ "worktreeRemoved": true, "branch": "worktree-x" });
-    run(&mut store, effects, |_, _, _| Ok(row("a", moved.clone())));
+    run(&mut store, |_, _, _| Ok(row("a", moved.clone())));
     assert_eq!(store.session("a").unwrap().cwd, "/repo");
     assert_eq!(store.status_of("a"), SessionStatus::Idle, "its child was killed");
-    assert!(store.remove_worktree("a", Origin::Asked).is_empty(), "gone for good");
+    store.remove_worktree("a", Origin::Asked);
+    assert!(store.effects.is_empty(), "gone for good");
 }
 
 #[test]
@@ -284,9 +265,9 @@ fn a_bot_moves_at_once_and_a_refusal_puts_it_back() {
     let mut store = Store::default();
     store.land_bots(json!([bot("a", Some(0)), bot("b", Some(1))]));
     let order = |store: &Store| store.bots.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
-    let effects = store.move_bot("b", 0);
+    store.move_bot("b", 0);
     assert_eq!(order(&store), ["b", "a"]);
-    let (calls, _) = run(&mut store, effects, |_, cmd, _| match cmd {
+    let (calls, _) = run(&mut store, |_, cmd, _| match cmd {
         "set_bot_order" => Err("no".into()),
         _ => Ok(json!([bot("a", Some(0)), bot("b", Some(1))])),
     });
@@ -297,11 +278,12 @@ fn a_bot_moves_at_once_and_a_refusal_puts_it_back() {
 #[test]
 fn reachable_sessions_are_asked_of_another_machine_alone_and_a_refusal_keeps_them() {
     let mut store = store(&[]);
-    assert!(store.refresh_reachable(LOCAL).is_empty());
-    let effects = store.refresh_reachable("vps");
-    run(&mut store, effects, |_, _, _| Ok(json!(["x"])));
-    let effects = store.refresh_reachable("vps");
-    let (_, said) = run(&mut store, effects, |_, _, _| Err("unknown command".into()));
+    store.refresh_reachable(LOCAL);
+    assert!(store.effects.is_empty());
+    store.refresh_reachable("vps");
+    run(&mut store, |_, _, _| Ok(json!(["x"])));
+    store.refresh_reachable("vps");
+    let (_, said) = run(&mut store, |_, _, _| Err("unknown command".into()));
     assert!(said.is_empty());
     assert!(store.reachable["vps"].contains("x"));
 }
@@ -309,12 +291,11 @@ fn reachable_sessions_are_asked_of_another_machine_alone_and_a_refusal_keeps_the
 #[test]
 fn a_cloud_machine_goes_with_its_last_task_once_the_settle_has_answered() {
     let mut store = store(&[on("c", "a", json!({}))]);
-    store.servers = vec![machine("c", true, true)];
-    let effects = store.set_flags("a", Flags::settled(true));
+    machine(&mut store, "c", true, true);
+    store.set_flags("a", Flags::settled(true), done());
     // The machine says so before it answers, and is not deleted yet.
     store.event("session_changed", &on("c", "a", json!({ "archived": true })));
-    assert!(store.outbox().is_empty());
-    let (calls, said) = run(&mut store, effects, |_, cmd, _| match cmd {
+    let (calls, said) = run(&mut store, |_, cmd, _| match cmd {
         "set_session_flags" => Ok(on("c", "a", json!({ "archived": true }))),
         "list_session_index_items" => Ok(json!([])),
         _ => Err("offline".into()),
@@ -323,25 +304,124 @@ fn a_cloud_machine_goes_with_its_last_task_once_the_settle_has_answered() {
         calls.contains(&r#"drop_cloud_machine {"id":"c"}"#.to_string()),
         "{calls:?}"
     );
-    assert!(said.contains(&"fail: Couldn't delete its cloud machine: offline".to_string()));
+    assert!(said.contains(&"error: Couldn't delete its cloud machine: offline".to_string()));
 }
 
 #[test]
 fn a_shared_cloud_machine_stays_and_a_stopped_one_is_not_woken() {
     let mut store = store(&[on("c", "a", json!({})), on("c", "b", json!({}))]);
-    store.servers = vec![machine("c", true, true)];
-    let effects = store.set_flags("a", Flags::settled(true));
-    let (calls, _) = run(&mut store, effects, |_, cmd, _| match cmd {
+    machine(&mut store, "c", true, true);
+    store.set_flags("a", Flags::settled(true), done());
+    let (calls, _) = run(&mut store, |_, cmd, _| match cmd {
         "set_session_flags" => Ok(on("c", "a", json!({ "archived": true }))),
         _ => Ok(json!([on("c", "b", json!({}))])),
     });
     assert!(!calls.iter().any(|c| c.starts_with("drop_cloud_machine")));
 
     let last: SessionIndexItem = serde_json::from_value(on("c", "b", json!({}))).unwrap();
-    store.servers[0].up = false;
-    store.servers[0].kept = Some(vec![last]);
-    let effects = store.set_flags("b", Flags::settled(true));
-    let (calls, said) = run(&mut store, effects, |_, _, _| Ok(Value::Null));
+    let remote = store.servers.remotes.get_mut("c").unwrap();
+    (remote.connected, remote.kept) = (false, Some(vec![last]));
+    store.set_flags("b", Flags::settled(true), done());
+    let (calls, said) = run(&mut store, |_, _, _| Ok(Value::Null));
     assert_eq!(calls, [r#"drop_cloud_machine {"id":"c"}"#]);
     assert_eq!(said, ["done true"]);
+}
+
+#[test]
+fn a_task_settled_while_the_settled_list_is_read_is_in_it() {
+    let mut store = Store::default();
+    store.land_sessions(json!([row("a", json!({})), row("b", json!({}))]));
+    store.read(Read::Settled);
+    let read = Asked::next(&mut store);
+    for id in ["a", "b"] {
+        store.event("session_changed", &row(id, json!({ "archived": true })));
+    }
+    // Answered before either was settled, and with a copy older than the event's.
+    let old = json!([
+        row("b", json!({ "archived": true, "title": "Old" })),
+        row("c", json!({ "archived": true }))
+    ]);
+    read.answers(&mut store, old);
+    let mut settled: Vec<_> = store.settled.iter().flatten().map(|i| i.title.as_str()).collect();
+    settled.sort();
+    assert_eq!(settled, ["a", "b", "c"]);
+}
+
+#[test]
+fn a_late_read_never_brings_a_deleted_chat_back() {
+    let snapshot = || row("a", json!({ "events": [], "olderBefore": null }));
+    let mut opened = || {
+        let mut store = store(&[row("a", json!({}))]);
+        store.read(Read::Transcript("a".into()));
+        let read = Asked::next(&mut store);
+        (store, read)
+    };
+    let (mut store, read) = opened();
+    store.event("session_deleted", &json!({ "sessionId": "a" }));
+    read.answers(&mut store, snapshot());
+    assert!(store.chats.is_empty() && store.session("a").is_none());
+
+    // One only asked for may be refused, so its chat is still there to go back to.
+    let (mut store, read) = opened();
+    store.delete("a", done());
+    let delete = Asked::next(&mut store);
+    read.answers(&mut store, snapshot());
+    delete.fails(&mut store, "busy");
+    store.read(Read::Transcript("a".into()));
+    run(&mut store, |_, cmd, _| match cmd {
+        "session_index_item" => Ok(row("a", json!({}))),
+        _ => Ok(snapshot()),
+    });
+    assert_eq!(store.chats["a"].load, crate::Load::Ready);
+}
+
+#[test]
+fn an_error_follows_the_reader_nowhere() {
+    let mut store = store(&[row("a", json!({})), row("b", json!({}))]);
+    for (moves, want) in [(false, Some("busy")), (true, None)] {
+        store.select("a");
+        store.take_effects();
+        store.set_flags("a", Flags::pinned(true), done());
+        let write = Asked::next(&mut store);
+        if moves {
+            store.select("b");
+            store.select("a");
+        }
+        write.fails(&mut store, "busy");
+        assert_eq!(store.error.as_deref(), want);
+    }
+}
+
+#[test]
+fn a_delivered_prompt_brings_a_set_aside_task_back() {
+    let put = json!({ "aside": true, "continueAt": AT, "continueOff": true });
+    let mut store = store(&[row("a", put)]);
+    let prompt = json!({ "type": "user_message", "text": "go on" });
+    store.event("agent_event", &crate::fixture::event_json("a", "1", 0, prompt));
+    let item = store.session("a").unwrap();
+    assert!(!item.aside && item.continue_at.is_none() && !item.continue_off);
+}
+
+#[test]
+fn a_bots_preview_is_read_again_whenever_its_chat_moves() {
+    let mut store = store(&[row("chat", json!({ "cwd": "/bots/b" })), row("a", json!({}))]);
+    store.land_bots(json!([{ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT }]));
+    let mut reads = |id: &str, status: &str| {
+        store.event("session_status", &json!({ "sessionId": id, "status": status }));
+        Asked::all(&mut store).iter().any(|a| a.cmd == "bot_previews")
+    };
+    assert!(reads("chat", "in_progress"));
+    assert!(!reads("chat", "in_progress"));
+    assert!(!reads("a", "in_progress"));
+    assert!(reads("chat", "completed"));
+}
+
+#[test]
+fn another_clients_read_mark_is_followed_and_a_running_turn_is_not() {
+    let mut store = store(&[row("a", json!({}))]);
+    store.event("session_changed", &row("a", json!({ "status": "completed" })));
+    assert_eq!(store.status_of("a"), SessionStatus::Completed);
+    store.event("session_status", &json!({ "sessionId": "a", "status": "in_progress" }));
+    store.event("session_changed", &row("a", json!({ "status": "idle" })));
+    assert_eq!(store.status_of("a"), SessionStatus::InProgress);
 }

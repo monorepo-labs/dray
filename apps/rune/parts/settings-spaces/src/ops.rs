@@ -3,6 +3,7 @@
 use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::dray_core::projects::Project;
+use ui_base::store::Store;
 use ui_base::{Action, App, Reply, error_text};
 
 use crate::servers;
@@ -79,8 +80,7 @@ fn retag(app: &mut App, from: String, to: Option<String>, tx: &mut Tx) {
     let args = json!({ "from": from, "to": to });
     app.call("retag_space", args, move |app, reply, tx| match reply {
         Ok(list) => {
-            let picked = app.store.land_projects(list);
-            app.run(picked, tx);
+            app.store.land_projects(list);
             follow(app, &from, to);
         }
         Err(e) => {
@@ -157,19 +157,16 @@ pub fn set_runs_on(app: &mut App, path: &str, runs_on: Option<&str>) {
 
 fn land(app: &mut App, reply: Reply, tx: &mut Tx) {
     match reply {
-        Ok(list) => {
-            let picked = app.store.land_projects(list);
-            app.run(picked, tx);
-        }
+        Ok(list) => app.store.land_projects(list),
         Err(e) => app.act(Action::Notice(error_text(&e)), tx),
     }
 }
 
 /// Moves a project, in the order the whole app draws. `writing` is let go once
 /// its server has answered.
-pub fn move_project(app: &mut App, path: &str, delta: isize, writing: impl Send + 'static, tx: &mut Tx) {
-    let moved = app.store.move_project(path, delta);
-    app.run_then(moved, move |_, _, _| drop(writing), tx);
+pub fn move_project(app: &mut App, path: &str, delta: isize, writing: impl Send + 'static) {
+    let moved = |store: &mut Store, then| store.move_project(path, delta, then);
+    app.chats_then(moved, move |_, _, _| drop(writing));
 }
 
 /// The profile a space's tasks open pages in. `None` follows Settings › Browser.
@@ -266,7 +263,7 @@ mod tests {
     #[test]
     fn a_move_is_drawn_at_once_and_asked_of_the_server() {
         let mut app = world(&[("move_project", list(&[(SITE, None), (DRAY, None)]))]);
-        move_project(&mut app, DRAY, 1, (), &mut Tx::default());
+        move_project(&mut app, DRAY, 1, ());
         let drawn: Vec<_> = projects(&app).into_iter().map(|p| p.path).collect();
         assert_eq!(drawn, [SITE, DRAY]);
         assert_eq!(app.store.projects[0].path, SITE);

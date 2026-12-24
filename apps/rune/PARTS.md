@@ -13,8 +13,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,525 |
-| Wave 2 | 38 | 49,961 |
+| Wave 1 | 26 | 42,214 |
+| Wave 2 | 38 | 50,221 |
 | Wave 3 | 22 | 22,120 |
 | All | 86 | 114,908 in 534 files |
 
@@ -92,9 +92,9 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 `crates/wire` · needs nothing · [cases](port/wire.md) · 796 lines
 
-The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync and keep folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
+The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
 
-What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). `store-chats` and `store-index` fold with `ui_wire::resync` and `ui_wire::keep`; until then the store has a shorter version of its own.
+What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). The store has its own folds: nothing uses `ui_wire::resync`.
 
 On Windows nothing notices going offline mid-run yet: the watch there is a remote call failing, `network::suspect`, which nothing calls until `machines` does.
 
@@ -102,11 +102,18 @@ Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
 ### kit-controls
 
-`crates/kit` (`button` `dialog` `field` `tabs`) · needs `theme` `icons` · [cases](port/kit.md) · 1,147 lines
+`crates/kit` (`button` `dialog` `alert` `field` `tabs` `keys` `tooltip` `copied` `escape`) · needs `theme` `icons` · [cases](port/kit.md) · 1,147 lines
 
-Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **First cut done and used.** Left: every variant beside React's.
+Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Done.** `./snap kit` draws them all, and `fixtures/buttons.json` holds every colour React's buttons compute to, in every palette.
 
-From `vault`: `Button` is 2px narrower than React's, whose border adds to its padding, and keeps the hand cursor while disabled. The unlock form sets both itself; drop that when the kit does.
+- **A tooltip** is `app.tip(key, trigger, Tip::new("Refresh").keys(hint(app, &[…])))`. `El::help` is for words alone, `truncated` for a name its row may cut.
+- **A copy button** holds a `Copied` in its part's state and calls `App::copy(text, mark, tx, at)`.
+- **Colour does not inherit** in Rune: a child handed to a `Tip`, an `Alert` or a `Segment` brings its own ink.
+- **An alert's buttons** are `Button::cancel` and `Button::action`; a dialog opens on its field, else its first button.
+- **A button at work** is `.spinning(busy).disabled(busy)`. `.busy(true)` in place of `disabled` keeps it at full strength.
+- **What floats from a dialog**, a tooltip or a menu, is drawn inside its `app.float(…)`, so it lies over it.
+- **Hands**: only what React gives `cursor-pointer` shows one. Tabs, segments and icon toggles don't.
+- `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::escape` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
 
 Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts`
 
@@ -152,11 +159,11 @@ Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.t
 
 ### turns
 
-`crates/turns` · needs nothing · [cases](port/transcript.md) · 1,853 lines
+`crates/turns` · needs nothing · [cases](port/transcript.md) · 2,038 lines
 
-The transcript's model, no drawing: turns, folds, joins, what draws a row, queued rows, relays, tool names. **Done.** Ask `app.transcript(id)` for a session's, worked out once for everyone: `turns`, `asks`, `runs()`, `result(call)`, `edits(call)`. Key a memoised row on `item_stamp`. Its media, for the More tab and folds, is `turns::media`.
+The transcript's model, no drawing: turns, folds, joins, what draws a row, queued rows, relays, tool names. **Done.** Ask `app.transcript(id)` for a session's, worked out once for everyone: `turns`, `asks`, `runs()`, `result(call)`, `edits(call)`. Key a memoised row on `item_stamp`. Its media, for the More tab and folds, is `turns::media`; its task list `turns::todos`, drawn by `kit::todo_list`.
 
-Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts` `lib/thin.ts` `lib/tools.ts`
+Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts` `lib/thin.ts` `lib/todos.ts` `lib/tools.ts`
 
 ### text
 
@@ -188,19 +195,20 @@ Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components
 
 ### store-index
 
-`crates/store` (`lib` `index` `order` `path` `project` `space` `split` `crew` `bots` `drafts` `acts` `project_acts` `tick`) · needs `wire` · [cases](port/store.md) · 1,442 lines
+`crates/store` (`acts` `bots` `crew` `order` `place` `project` `project_acts` `space` `split` `tick`) · needs `wire` · [cases](port/store.md) · 1,067 lines
 
-Sessions, projects, bots, spaces, drafts, crews: the lists and their order. Also the index half of `useSessions.ts`: flags, rename, delete, fork, settle, projects, branches. **Done.** The store does no I/O: an action answers with `Effect`s, and a part hands them on with `app.run(effects, tx)`, or `app.run_then(…)` to hear whether it landed. Waiting on others: `machines` fills `Store::servers`, sends an `Ask` to its own `server`, and holds flags for a machine that is down; `notices` plays `tick::wav()` and draws the failures; the sidebar has yet to draw drafts, splits and spaces from here. `crates/base/examples/store.rs` runs any of these actions against a scratch server and prints the lists.
+Sessions, projects, bots, spaces, crews: the lists and their order. Also the index half of `useSessions.ts`: flags, rename, delete, settle, hand over, projects. **Done.**
 
-`Store::projects` and `Store::bots` are worked out from what the servers sent, so write them through `land_projects`, `land_bots` and the actions; a direct write is gone at the next answer.
+- Run an action with `app.chats(|store| store.rename(…))`. One that says whether it landed takes a `Then`: `app.chats_then(|store, then| store.set_flags(id, flags, then), |app, went, tx| …)` is told once the hidden tasks under it have moved too, and `nobody()` is for whoever does not ask.
+- `Store::projects` and `Store::bots` are worked out from what the servers sent, so write them through `land_projects`, `land_bots` and the actions. A direct write is gone at the next answer.
+- `Store::project` is the one project pick, `new-task`'s too. `store.select_project` moves it.
+- Drafts are `new-task`'s, in `parts/new-task/src/drafts.rs`. `order::place_drafts` puts them among the sidebar's groups.
+- Waiting on others: `machines` fills `Servers::remotes`, each one's `off` and its `kept` list with it, and holds flags for a machine that is down; `notices` plays `tick::wav()`; the sidebar has yet to draw drafts, splits and spaces from here.
 
 Can wait:
 
-- `Effect::Later` starts a sleeping thread for each key typed in a draft, where React resets one timer.
-- Several failed reads each raise a notice when a server drops.
-- `new-task` keeps its own pick, branches and drafts (`Start`, and its `groups.rs` and `drafts.rs`) beside `Store::project`, `branches` and `drafts`, so both read a project's branches. One of the two should go.
-- `projects_changed` and `bots_changed` are taken as this machine's. `machines` has to pass on `Event::server`.
-- Written more than once: a worktree's removal in `attach-project`; path helpers in `prs/src/paths.rs`, `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`, all of them `store::path` and `store::project`; the `Server` types of `store` and `cloud`; the crew in `bot-tasks/src/crew.rs`, which is `store::crew`.
+- `new-task` has its own `groups.rs` and `paths.rs`, which are `store::project`, `space` and `place`.
+- Written more than once: a worktree's removal in `attach-project`; path helpers in `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`; the crew in `bot-tasks/src/crew.rs`, which is `store::crew`.
 - The sidebar's `move_bot` writes `store.bots` itself; `store.move_bot` does it.
 - `settings-spaces` files, renames and removes on this machine alone. `store.set_project_space`, `retag_space` and `remove_project` ask every machine.
 
@@ -208,19 +216,24 @@ For `sidebar-bots`: a bot's badge is `store::bots::badge`. The row now counts an
 
 For the shortcuts: `order::units` is the order ⌘⇧↑/↓ walks, one run to a step.
 
-`path.rs` holds the path rules of `scratch.ts` and `attachPick.ts`, and `index.rs` those of `keep.ts`, since the lists stand on them.
-
-From `new-task`: its `space.rs` and `project.rs` replace `parts/new-task/src/groups.rs`.
-
-Files: `hooks/useReachableSessions.ts` `hooks/useDrafts.ts` `lib/projectGroups.ts` `lib/groups.ts` `lib/sidebarAuto.ts` `lib/space.ts` `lib/bots.ts` `lib/crew.ts` `lib/tick.ts`
+Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `lib/space.ts` `lib/bots.ts` `lib/crew.ts`
 
 ### store-chats
 
-`crates/store` (`chat`, new `send` `keep`) · needs `wire` · [cases](port/store.md) · 5,572 lines
+`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,451 lines
 
-Transcripts: load, page, stream, evict, send, queue, reconnect. **Load, paging, streaming, open cards and reconnect work.** Left: send and queue, eviction, kept copies, forks, early events. Also `rowId`'s hand-over, from a prompt drawn as it is sent to the one the server logs: a turn's key is made in `crates/turns/src/turn.rs` (`Open::new` in `turns()`), which needs a way to be told the older id, or the row remounts.
+Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read marks. **Done** for the server on this machine.
 
-Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/liveChunks.ts` `lib/olderPages.ts` `lib/olderMedia.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts`
+- **Change the store through `App::chats(|store| …)`**, never on `app.store`: it does no I/O, and what a change asks for (an `Effect`) is carried out there.
+- `load_older` and `drop_older` page a transcript, `load_older_media` its gallery, `respond_permission`, `answer_questions` and `interrupt` are for cards, `send`, `cancel_queued` and `fork` for the composer, `set_model` and its kin for the pickers, `restore_draft` and `new_bot_chat` for the new task.
+- Wrap a session's row in `ui_base::prefetches`, which reads it after a 100ms rest.
+- A new task is `Action::Go(Page::NewTask)`, which clears the last one's error and controls. Go there before `new_bot_chat`, not after.
+- Parts hear `Action::GiveBack` and `PromptSent` (composer). What a task says without being asked is `notices`'. `store.error` goes over the composer.
+- `note_acp_agents` is fed by each `agent_availability` answer the store reads, so an added agent gets its own stances.
+- Also here: `lib/resync.ts`, and what a send needs of `lib/sendLine.ts`, `lib/keep.ts` and `lib/attention.ts`.
+- Left, for `machines` and `cloud`: placing and resuming a task on another machine, uploads to it, held flags and answers. For `new-task`: the repo check before a clone, its failure's notice, and the id a new task's browser was opened under.
+
+Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/olderPages.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts`
 
 ### machines
 
@@ -429,14 +442,14 @@ Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `component
 
 ### tools
 
-`parts/tools` · needs `turns` `code` · [cases](port/tools.md) · 1,326 lines
+`parts/tools` · needs `turns` `code` · [cases](port/tools.md) · 1,044 lines
 
 Tool calls: one row each, grouped runs, what each expands to, the call still being written. **Done**, but for what waits on other jobs:
 
 - `pictures`: the pictures a call came back with. They are the word "image" till then.
 - `markdown`: `file_link` for a path in a row. Rows have their own till then.
 
-Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `components/chat/StreamingToolCall.tsx` `components/chat/SubagentRow.tsx` `components/chat/TodoList.tsx` `lib/streaming.ts` `lib/todos.ts`
+Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `components/chat/StreamingToolCall.tsx` `components/chat/SubagentRow.tsx` `lib/streaming.ts`
 
 ### cards
 
@@ -488,11 +501,11 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 ### new-task
 
-`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,054 lines
+`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,253 lines
 
 The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and `Picks` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`. Agent picks fall back on the saved ones until `pickers` fills `Picks`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft; a `composer` waiting for a machine can't yet hear that the reader left.
 
-Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
+Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts` `hooks/useDrafts.ts`
 
 ### attach-project
 
@@ -537,7 +550,13 @@ Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissi
 
 `parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,972 lines
 
-The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W.
+The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W. **Done**, bar what others bring:
+
+- `browser` answers `Part::tabs` and `Part::tab` ([tab.rs](crates/base/src/tab.rs)) with its pages. Order, closing, ⌘⇧T, renames, drags and menus are already here, and files, terminals and subagents are read off `store.files`, `store.terminals` and `app.runs`. `splits` adds group tabs.
+- A bot row's Files or Diff tab draws `View::Files` or `View::Changes` on the key `pick:<tab>:<session>`, and answers `Place::PickHead` for the head of its list. `files` draws it; `changes` has to.
+- `shell` rounds the sheet by `app.sheet_corner()` and answers `Place::Branch`.
+- It keeps `nav.row` for `right-panel`, which hides the panel for a wide view (`lib/sidebarAuto.ts`).
+- The machines + ▸ Terminal lists are `app.cloud`'s.
 
 Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
@@ -563,13 +582,13 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 
 ### right-panel
 
-`parts/right-panel` · needs `kit-controls` `markdown` `pictures` · [cases](port/right-panel.md) · 942 lines
+`parts/right-panel` · needs `kit-controls` `markdown` `pictures` · [cases](port/right-panel.md) · 1,285 lines
 
-The panel's frame and tabs, the plan, attachments, More.
+The panel's frame and tabs, the plan, attachments, More. **Done**, bar what waits on others. A tab's owner answers `Part::panel_tab`, which says whether it shows, its count and whether it can refresh, and draws at `Place::Panel(tab, session)`; the reader's Refresh reaches it as `Action::RefreshPanel`. A section of More draws at `Place::More(section, session)`. `Place::PanelToggle` is the titlebar's far end: Open in over the Files view, then the toggle or the pull request that stands in for it. Left to the shell: the sheet, its width and drag handle.
 
-From `pr-panel`: a task's pull requests are `ui_prs::prs(app, TASK_VIEW)`, right before the tab is opened. The tab's glyph and number (`prFace`) come from `ui_prs::pr_for`.
+For `tools`: an agent's task list is `kit::todo_list`. For `sidebar`: `kit::Swipe` is `src/swipe.rs`'s state machine for both, and `Action::Tick` plays the click.
 
-Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `lib/plan.ts`
+Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `components/chat/TodoList.tsx` `lib/plan.ts` `lib/olderMedia.ts` `lib/sidebarAuto.ts` `lib/tick.ts`
 
 ### runs
 
@@ -840,7 +859,7 @@ Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSe
 
 `parts/settings-extras` · needs `settings-rows` `markdown` · [cases](port/settings.md) · 721 lines
 
-Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`.
+Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Left, each waiting on another job: agent logos (`icons`), and other machines in Import, which lists whatever `machines` gives `app.cloud`. The Shortcut row shows the island's saved key once `island_prefs` answers `island.key`.
 
 The Breaks tab draws from `ui_breaks`: `CARDS`, `tile`, `BreakSettings`, `INTERVALS`. Preview is `ui_breaks::set_due(app, true)`.
 
@@ -965,6 +984,7 @@ Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx
 | File | Why |
 |---|---|
 | `hooks/useHandlers.ts` | Keeps callbacks stable across React renders. Rune builds no closures between frames. |
+| `lib/liveChunks.ts` | Splits a live reply so WebKit lays out less of it. Rune draws only what moved. |
 | `lib/utils.ts` | `cn` joins class names. Its `MASKED_INPUT_TYPE` is `TextEdit`'s own password mode. |
 | `components/files/FileTabs.tsx` | Only a demo page imports it. The app's file tabs are drawn by `ViewTabs.tsx` (tabs). |
 | `vite-env.d.ts` | Vite's types. |

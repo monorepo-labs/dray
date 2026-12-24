@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use dray_core::harness::Harness;
 use rune::{TextEdit, Tx};
-use ui_base::store::path::server_of;
+use ui_base::store::place::server_of;
 use ui_base::{App, json};
 use ui_signin::accounts::{self, Accounts};
 use ui_signin::{Account, AccountState, AgentAccounts, AuthOption};

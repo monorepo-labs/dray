@@ -23,7 +23,7 @@ const LABEL: TextStyle = type_::medium(type_::UI);
 /// `None` in a bot's first chat, which runs in its own folder.
 pub fn row(app: &App) -> Option<El> {
     let start = state::start(app);
-    if start.project.as_deref().is_some_and(|p| app.store.bot_at(p).is_some()) {
+    if state::project(app).is_some_and(|p| app.store.bot_at(p).is_some()) {
         return None;
     }
     let mut bar = hrow()
@@ -34,7 +34,7 @@ pub fn row(app: &App) -> Option<El> {
         .child(project::trigger(app))
         .children(machine::trigger(app));
     // The rest describe a repo, so they wait for one.
-    let Some(path) = start.project.as_deref().filter(|p| !is_no_project(p)) else {
+    let Some(path) = state::project(app).filter(|p| !is_no_project(p)) else {
         return Some(bar);
     };
     // A sandbox always runs the task in a worktree.

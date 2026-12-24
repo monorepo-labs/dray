@@ -8,8 +8,10 @@
 mod app;
 mod appearance;
 mod backdrop;
+mod chats;
 pub mod fixture;
 pub mod holiday;
+mod hover;
 mod keys;
 mod listener;
 mod notice;
@@ -21,6 +23,7 @@ mod runs;
 pub mod sign_in;
 pub mod snapshot;
 mod start;
+mod tab;
 pub mod to_task;
 mod updater;
 mod window;
@@ -28,7 +31,8 @@ mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
-pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
+pub use hover::prefetches;
+pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
@@ -38,6 +42,7 @@ pub use part::{
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};
 pub use start::{DraftRow, Picks, Start, draft_key};
+pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};
 pub use updater::{ManualCheck, UpdateStatus, Updater};
 pub use window::{offscreen, run};
 pub use window_controls::window_controls;

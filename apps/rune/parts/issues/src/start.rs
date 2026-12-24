@@ -499,8 +499,7 @@ fn begin(app: &mut App, run: Run, place: Option<String>, tx: &mut Tx) {
                 return (run.done)(app, Err(why), tx);
             }
         };
-        let picked = app.store.land_projects(list);
-        app.run(picked, tx);
+        app.store.land_projects(list);
         // Never by folder name: two checkouts can share one.
         let ours = |p: &&Project| p.remote.as_ref() == Some(&remote);
         let made = app.store.projects.iter().filter(ours);

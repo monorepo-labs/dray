@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rune::Tx;
-use ui_base::store::path::split;
+use ui_base::store::place::split;
 use ui_base::{App, json};
 use ui_text::file_path::absolute_path;
 use ui_text::highlight::{FileClaim, Kind, Segment};

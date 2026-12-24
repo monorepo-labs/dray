@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use dray_core::attachments::{Attachment, MAX_UPLOAD_BYTES};
 use rune::Tx;
-use ui_base::store::path::{LOCAL, split};
+use ui_base::store::place::{LOCAL, split};
 use ui_base::{App, Reply, Value, error_text, json};
 
 use crate::tray::pinned;

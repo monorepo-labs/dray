@@ -1,0 +1,5 @@
+[
+  { "path": "/home/ada/dray", "name": "dray", "attached": true, "agents": [{ "harness": "claude_code", "count": 38 }, { "harness": "codex", "count": 6 }] },
+  { "path": "/home/ada/site", "name": "site", "attached": true, "agents": [{ "harness": "pi", "count": 1 }] },
+  { "path": "/home/ada/work/a-project-whose-name-runs-on-far-past-the-width-of-the-row-it-is-in-and-then-some", "name": "a-project-whose-name-runs-on-far-past-the-width-of-the-row-it-is-in-and-then-some", "attached": false, "agents": [{ "harness": "opencode", "count": 2 }, { "harness": "acp:goose", "count": 3 }] }
+]

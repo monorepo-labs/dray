@@ -164,8 +164,8 @@ fn project_block(app: &App, spaces: &[String]) -> El {
             .build(look);
     }
     let paths = projects.iter().map(|p| p.path.clone());
-    let list = RowReorder::new(app, "projects", paths, |app, moved: Moved, tx| {
-        ops::move_project(app, &moved.key, moved.delta as isize, moved.writing, tx);
+    let list = RowReorder::new(app, "projects", paths, |app, moved: Moved, _| {
+        ops::move_project(app, &moved.key, moved.delta as isize, moved.writing);
     });
     let rows = list.shown().iter().enumerate().map(|(i, &at)| {
         let project = &projects[at];

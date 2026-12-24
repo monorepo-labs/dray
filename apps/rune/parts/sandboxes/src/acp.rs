@@ -285,11 +285,11 @@ pub fn draw(app: &App) {
         .heading(titled(app, marks::acp_agent(app, &a.agent, 16.0), title))
         .child(body(app, a, &label));
     if a.step == Step::Saving {
-        dialog = dialog.held();
+        dialog = dialog.held().no_cross();
     } else if a.terminal.is_some() {
         // Escape is the agent's while its terminal is up (omp's setup moves on
         // with it), and a stray click would end a sign-in half typed.
-        dialog = dialog.cross_only();
+        dialog = dialog.held();
     }
     app.float(|layer| dialog.build(app.look(), layer, close));
 }

@@ -10,9 +10,11 @@ rune-kit-core.workspace = true
 ui-theme.workspace = true
 ui-icons.workspace = true
 ui-turns.workspace = true
+log.workspace = true
 
+# For `./snap kit` alone: the snapshot runner lives in base, which draws with this.
 [dev-dependencies]
-# For its snapshot runner alone: `examples/snap-kit.rs`.
+serde_json.workspace = true
 ui-base.workspace = true
 
 [lints]

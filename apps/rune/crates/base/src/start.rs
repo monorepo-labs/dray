@@ -9,9 +9,7 @@ use serde_json::Value;
 /// Where the next task runs, and which draft the composer is on.
 #[derive(Clone, Default)]
 pub struct Start {
-    /// A checkout's path, or a stand-in for no project or a machine without one.
-    pub project: Option<String>,
-    /// Of `project`. `None` until read, and for a folder that is no repo.
+    /// Of the store's `project`. `None` until read, and for a folder that is no repo.
     pub branches: Option<BranchList>,
     pub branch: Option<String>,
     /// Whether the task gets a worktree of its own.

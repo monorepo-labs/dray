@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rune::{FileDialogOptions, TextEdit, Tx};
 use ui_base::dray_core::projects::GithubRepo;
-use ui_base::store::path::LOCAL;
+use ui_base::store::place::LOCAL;
 use ui_base::{Action, App, Reply, Value, error_text, json};
 
 use crate::gh;
@@ -273,8 +273,7 @@ pub fn choose_folder(tx: &mut Tx) {
 fn land(app: &mut App, server: &Server, reply: Reply, tx: &mut Tx) {
     match reply {
         Ok(list) => {
-            let picked = app.store.attached(server.as_deref().unwrap_or(LOCAL), list);
-            app.run(picked, tx);
+            app.store.attached(server.as_deref().unwrap_or(LOCAL), list);
             if let Some(path) = app.store.project.clone() {
                 app.act(Action::PickProject(Some(path)), tx);
             }

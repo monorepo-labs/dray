@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use dray_core::projects::Project;
 
-use crate::path::{self, server_of};
+use crate::place::{self, server_of};
 
 /// Where the reader's own project order is kept, since it may mix machines.
 pub const ORDER_KEY: &str = "ade.projectOrder";
@@ -42,12 +42,12 @@ pub fn group(projects: &[Project]) -> Vec<Checkouts<'_>> {
 /// The key of whichever project `path` is a checkout of. A path nobody
 /// attached is its own project.
 pub fn key_of<'a>(projects: &'a [Project], path: &'a str) -> &'a str {
-    if path::is_projectless(path) {
-        return path::NO_PROJECT_KEY;
+    if place::is_projectless(path) {
+        return place::NO_PROJECT_KEY;
     }
     match projects.iter().find(|p| p.path == path) {
         Some(project) => key(project),
-        None => path::attach_remote(path).unwrap_or(path),
+        None => place::attach_remote(path).unwrap_or(path),
     }
 }
 
@@ -60,8 +60,8 @@ pub fn checkouts_of<'a>(projects: &'a [Project], path: &str) -> Vec<&'a Project>
 /// The one real path a project's runs and its filter entry go under, so
 /// sessions from several checkouts land together.
 pub fn lead_path<'a>(projects: &'a [Project], path: &'a str) -> &'a str {
-    if path::is_projectless(path) {
-        return path::NO_PROJECT_KEY;
+    if place::is_projectless(path) {
+        return place::NO_PROJECT_KEY;
     }
     checkouts_of(projects, path).first().map_or(path, |p| &p.path)
 }
@@ -169,7 +169,7 @@ pub fn step(arranged: &[Project], raw: &[Project], path: &str, delta: isize) -> 
 /// `held` with `server`'s share replaced by `fresh`. This machine's stays first.
 pub fn merge<T: Clone>(held: &[T], server: &str, fresh: Vec<T>, path: impl Fn(&T) -> &str) -> Vec<T> {
     let others = held.iter().filter(|t| server_of(path(t)) != server).cloned();
-    if server == path::LOCAL {
+    if server == place::LOCAL {
         fresh.into_iter().chain(others).collect()
     } else {
         others.chain(fresh).collect()
@@ -180,7 +180,7 @@ pub fn merge<T: Clone>(held: &[T], server: &str, fresh: Vec<T>, path: impl Fn(&T
 pub(crate) mod tests {
     use super::*;
     use crate::fixture::project;
-    use crate::path::{LOCAL, NO_PROJECT_KEY, attach_pick, qualify};
+    use crate::place::{LOCAL, NO_PROJECT_KEY, attach_pick, qualify};
 
     const REMOTE: &str = "github.com/a/dray";
 

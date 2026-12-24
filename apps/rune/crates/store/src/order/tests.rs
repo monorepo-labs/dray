@@ -487,27 +487,26 @@ fn a_split_group_leads_in_grid_order_and_holds_its_members_alone() {
 
 #[test]
 fn drafts_lead_their_project_and_take_its_place_where_it_has_no_sessions() {
-    let draft = |id: &str, path: &str, created: &str| -> Draft {
-        serde_json::from_value(json!({ "id": id, "projectPath": path, "created": created })).expect("a draft")
-    };
     let projects = ["/a", "/b", "/c"].map(crate::fixture::project);
     let items = [item("s1", &day(1), None, "/a"), item("s2", &day(1), None, "/c")];
     let drafts = [
-        draft("old", "/a", "2026-09-01"),
-        draft("x", "/gone", "2026-09-01"),
-        draft("d", "/b", "2026-09-01"),
-        draft("new", "/a", "2026-09-02"),
+        ("old", "/a", "2026-09-01"),
+        ("x", "/gone", "2026-09-01"),
+        ("d", "/b", "2026-09-01"),
+        ("new", "/a", "2026-09-02"),
     ];
-    let runs: Vec<_> = place_drafts(settled_groups(&refs(&items), &projects), &drafts, &projects)
-        .iter()
-        .map(|run| match run {
-            Placed::Sessions(group) => shape(std::slice::from_ref(group))[0].0.clone(),
-            Placed::Drafts(path, drafts) => {
-                let ids: Vec<_> = drafts.iter().map(|d| d.id.as_str()).collect();
-                format!("drafts {path}: {}", ids.join(","))
-            }
-        })
-        .collect();
+    let runs: Vec<_> = place_drafts(settled_groups(&refs(&items), &projects), &drafts, &projects, |d| {
+        (d.1, d.2)
+    })
+    .iter()
+    .map(|run| match run {
+        Placed::Sessions(group) => shape(std::slice::from_ref(group))[0].0.clone(),
+        Placed::Drafts(path, drafts) => {
+            let ids: Vec<_> = drafts.iter().map(|d| d.0).collect();
+            format!("drafts {path}: {}", ids.join(","))
+        }
+    })
+    .collect();
     assert_eq!(
         runs,
         ["drafts /a: new,old", "/a", "drafts /b: d", "/c", "drafts /gone: x"]

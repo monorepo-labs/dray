@@ -21,7 +21,7 @@ pub use uploads::{
 };
 
 use rune::Tx;
-use ui_base::{App, Reply, Value, store::path::LOCAL};
+use ui_base::{App, Reply, Value, store::place::LOCAL};
 
 /// `App::call` to one machine. The app reaches This Mac's server alone today,
 /// and asking it about another machine's file would answer for the wrong disk.

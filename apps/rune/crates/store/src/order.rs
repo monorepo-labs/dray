@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 
-use crate::Draft;
 use crate::project::lead_path;
 use crate::split::Split;
 use crate::time::millis;
@@ -267,20 +266,26 @@ pub fn split_runs<'a, 's>(
 
 /// One run of the settled list, or a project's drafts.
 #[derive(Clone, Debug)]
-pub enum Placed<'a> {
+pub enum Placed<'a, D> {
     Sessions(Group<'a>),
-    Drafts(&'a str, Vec<&'a Draft>),
+    Drafts(&'a str, Vec<&'a D>),
 }
 
 /// The runs with each project's drafts ahead of its sessions, newest first. A
 /// project with drafts alone gets a run at its place in the order, and one
 /// nobody attached goes last. Apart from the ⌘⇧↑/↓ walk, which steps sessions.
-pub fn place_drafts<'a>(groups: Vec<Group<'a>>, drafts: &'a [Draft], projects: &'a [Project]) -> Vec<Placed<'a>> {
-    let mut newest: Vec<&Draft> = drafts.iter().collect();
-    newest.sort_by(|a, b| b.created.cmp(&a.created));
-    let mut waiting: Vec<(&str, Vec<&Draft>)> = Vec::new();
+/// `of` says a draft's project and when it was made.
+pub fn place_drafts<'a, D>(
+    groups: Vec<Group<'a>>,
+    drafts: &'a [D],
+    projects: &'a [Project],
+    of: impl Fn(&'a D) -> (&'a str, &'a str),
+) -> Vec<Placed<'a, D>> {
+    let mut newest: Vec<&D> = drafts.iter().collect();
+    newest.sort_by(|a, b| of(b).1.cmp(of(a).1));
+    let mut waiting: Vec<(&str, Vec<&D>)> = Vec::new();
     for draft in newest {
-        let path = lead_path(projects, &draft.project_path);
+        let path = lead_path(projects, of(draft).0);
         match waiting.iter_mut().find(|(p, _)| *p == path) {
             Some((_, run)) => run.push(draft),
             None => waiting.push((path, vec![draft])),
@@ -299,11 +304,10 @@ pub fn place_drafts<'a>(groups: Vec<Group<'a>>, drafts: &'a [Draft], projects: &
     let mut out = Vec::new();
     for group in groups {
         if let Group::Project(path, _) = &group {
-            let ahead =
-                |(p, _): &(&str, Vec<&Draft>)| p == path || (!with_sessions.contains(*p) && rank(p) < rank(path));
+            let ahead = |(p, _): &(&str, Vec<&D>)| p == path || (!with_sessions.contains(*p) && rank(p) < rank(path));
             let (now, later) = waiting.into_iter().partition(ahead);
             waiting = later;
-            let now: Vec<(&str, Vec<&Draft>)> = now;
+            let now: Vec<(&str, Vec<&D>)> = now;
             out.extend(now.into_iter().map(|(path, run)| Placed::Drafts(path, run)));
         }
         out.push(Placed::Sessions(group));

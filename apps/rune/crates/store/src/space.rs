@@ -2,7 +2,7 @@
 
 use dray_core::projects::Project;
 
-use crate::path;
+use crate::place;
 use crate::project::{filed, key};
 
 /// Where the space that is up is kept.
@@ -61,14 +61,14 @@ pub fn holds(projects: &[Project], space: Option<&str>) -> Vec<Project> {
 
 /// A machine picked without the project goes where the project's checkouts do.
 fn is_of(project: &Project, path: &str) -> bool {
-    project.path == path || path::attach_remote(path) == Some(key(project))
+    project.path == path || place::attach_remote(path) == Some(key(project))
 }
 
 /// Whether a session belongs to what the reader is looking at. One under a
 /// project nobody attached shows under no space; one with no project, in all.
 pub fn shows(projects: &[Project], space: Option<&str>, project_path: &str) -> bool {
     space.is_none()
-        || path::is_scratch(project_path)
+        || place::is_scratch(project_path)
         || projects
             .iter()
             .any(|p| is_of(p, project_path) && p.space.as_deref() == space)
@@ -76,7 +76,7 @@ pub fn shows(projects: &[Project], space: Option<&str>, project_path: &str) -> b
 
 /// The one space a session is filed in.
 pub fn of<'a>(projects: &'a [Project], project_path: &str) -> Option<&'a str> {
-    if path::is_scratch(project_path) {
+    if place::is_scratch(project_path) {
         return None;
     }
     let held = projects.iter().filter(|p| is_of(p, project_path));
@@ -94,7 +94,7 @@ pub fn allows(projects: &[Project], space: Option<&str>, project_path: Option<&s
 mod tests {
     use super::*;
     use crate::fixture::project;
-    use crate::path::attach_pick;
+    use crate::place::attach_pick;
 
     fn filed_at(path: &str, space: Option<&str>) -> Project {
         Project {

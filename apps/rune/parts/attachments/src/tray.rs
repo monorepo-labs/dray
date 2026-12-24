@@ -8,7 +8,7 @@
 use rune::{Cursor, Curve, Easing, El, SurfaceFit, Tx, col, el, icon, row, text};
 use ui_attachments::{Attachment, Pinned, Upload, keep_uploading, pinned, stop_uploading, take_off, upload_of};
 use ui_base::icons::lucide;
-use ui_base::store::path::LOCAL;
+use ui_base::store::place::LOCAL;
 use ui_base::{Action, App, Page, Picture, Tray, fade, radius, type_};
 
 use crate::{Composer, Shown};

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dray_core::attachments::Attachment;
 use rune::{Image, ImageCache, ImageLimits, Tx, probe_raster};
-use ui_base::store::path::LOCAL;
+use ui_base::store::place::LOCAL;
 use ui_base::{App, error_text, json};
 
 use crate::{Pick, call_on, pick_paths, uploads};

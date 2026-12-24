@@ -1,6 +1,6 @@
 //! Which machine a path is on, and which repo.
 
-pub use ui_base::store::path::{LOCAL, qualify, server_of as server_of_path, split as split_path};
+pub use ui_base::store::place::{LOCAL, qualify, server_of as server_of_path, split as split_path};
 
 /// Whether a session's `cwd` is in a repo: its root, or a worktree under it.
 /// Marks are keyed by the one and the panel by the other.

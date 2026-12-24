@@ -6,7 +6,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, kbd};
 use ui_base::store::Read;
 use ui_base::store::order::{Group, Live, live_groups, settled_groups};
-use ui_base::store::path::project_title;
+use ui_base::store::place::project_title;
 use ui_base::{Action, App, fade, type_};
 
 use crate::scope::Scope;
@@ -242,7 +242,7 @@ pub fn walk(app: &mut App, step: isize, tx: &mut Tx) {
 mod tests {
     use rune::{Cx, Env, Runtime};
     use ui_base::json;
-    use ui_base::store::path::NO_PROJECT_KEY;
+    use ui_base::store::place::NO_PROJECT_KEY;
 
     use super::*;
 

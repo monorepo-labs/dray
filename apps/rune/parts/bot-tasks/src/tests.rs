@@ -85,6 +85,7 @@ fn answers(app: &mut App, over: &[(&str, Reply)]) -> Asked {
         ("delete_session", json!(null)),
         ("detach_session", json!(null)),
         ("fork_session", json!(null)),
+        ("get_session_by_id", json!(null)),
     ];
     let mut replies: HashMap<String, Reply> = ok.map(|(cmd, v)| (cmd.to_string(), Ok(v))).into();
     replies.extend(over.iter().map(|(cmd, r)| (cmd.to_string(), r.clone())));
@@ -255,7 +256,7 @@ fn a_task_already_filed_as_settled_still_loses_its_tree() {
     let what = row::Settling::of(app.store.session("t").unwrap());
     item["archived"] = json!(true);
     app.store.event("session_changed", &item);
-    assert!(app.store.sessions.iter().all(|s| s.session_id != "t"));
+    assert!(app.store.session("t").is_none());
     row::set_archived(&mut app, what, |_| {});
     assert_eq!(cmds(&asked), ["set_session_flags", "remove_session_worktree"]);
 }
@@ -473,6 +474,18 @@ fn hear(app: &mut App, event: Value) {
 
 fn up(rt: &Runtime<App>, id: &str) -> bool {
     rt.find(&format!("drawn/ask-{id}")).is_some()
+}
+
+#[test]
+fn a_task_heard_writing_still_has_its_secret_read() {
+    let (mut app, asked) = app(&[("a", json!({}), json!(null))]);
+    let block = json!({ "messageId": "m", "index": 0 });
+    let writing = json!({ "type": "delta", "delta": "block_start", "block": block, "blockType": { "type": "text" } });
+    hear(&mut app, event_json("a", "", 0, writing));
+    let secret = json!({ "type": "secret_requested", "requestId": "r", "name": "KEY", "reason": "to test" });
+    hear(&mut app, event_json("a", "secret", 1, secret));
+    let reads = |cmd: &str| asked.lock().unwrap().iter().filter(|(c, _)| c == cmd).count();
+    assert_eq!(reads("get_session_by_id"), 1);
 }
 
 #[test]
