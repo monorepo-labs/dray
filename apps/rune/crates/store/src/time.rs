@@ -1,14 +1,19 @@
 //! Timestamps as the lists read them (`lib/format.ts`).
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
+use icu_calendar::Gregorian;
+use icu_datetime::fieldsets::enums::DateFieldSet;
 use icu_datetime::fieldsets::{MD, T};
 use icu_datetime::input::{Date, Time};
-use icu_datetime::{DateTimeFormatter, DateTimeFormatterPreferences, NoCalendarFormatter};
+use icu_datetime::pattern::{DateTimePattern, FixedCalendarDateTimeNames};
+use icu_datetime::{DateTimeFormatterPreferences, FixedCalendarDateTimeFormatter, NoCalendarFormatter};
 use icu_locale_core::Locale;
+use writeable::TryWriteable;
 
 /// How one locale writes a day and a time.
 struct Formats {
-    day: DateTimeFormatter<MD>,
+    names: FixedCalendarDateTimeNames<Gregorian, DateFieldSet>,
+    day: DateTimePattern,
     clock: NoCalendarFormatter<T>,
 }
 
@@ -17,24 +22,44 @@ impl Formats {
     fn of(locale: &str) -> Option<Formats> {
         let locale: Locale = locale.parse().ok()?;
         let prefs: DateTimeFormatterPreferences = (&locale).into();
+        // Its medium length writes German in digits, where a browser says "4. März".
+        // The long one names the month everywhere, so that, with the name cut short.
+        let long = FixedCalendarDateTimeFormatter::<Gregorian, _>::try_new(prefs, MD::long()).ok()?;
+        let any = Date::try_new_gregorian(2026, 1, 1).ok()?;
+        let day = long.format(&any).pattern().to_string();
+        let day = day.replace("MMMM", "MMM").replace("LLLL", "LLL");
+        let day = DateTimePattern::try_from_pattern_str(&day).ok()?;
+        let mut names = FixedCalendarDateTimeNames::try_new(prefs).ok()?;
+        names.include_for_pattern(&day).ok()?;
         Some(Formats {
-            day: DateTimeFormatter::try_new(prefs, MD::medium()).ok()?,
+            names,
+            day,
             clock: NoCalendarFormatter::try_new(prefs, T::hm()).ok()?,
         })
     }
 
     fn day(&self, day: NaiveDate) -> String {
-        let date = Date::try_new_iso(day.year(), day.month() as u8, day.day() as u8);
-        date.map_or_else(|_| String::new(), |date| self.day.format(&date).to_string())
+        let Ok(date) = Date::try_new_gregorian(day.year(), day.month() as u8, day.day() as u8) else {
+            return String::new();
+        };
+        let written = self.names.with_pattern_unchecked(&self.day).format(&date);
+        written
+            .try_write_to_string()
+            .map_or_else(|(_, s)| s, |s| s)
+            .into_owned()
     }
 
     fn clock(&self, at: NaiveDateTime) -> String {
-        let time = Time::try_new(at.hour() as u8, at.minute() as u8, 0, 0);
+        let Ok(time) = Time::try_new(at.hour() as u8, at.minute() as u8, 0, 0) else {
+            return String::new();
+        };
         // The space before PM is a narrow one Geist has no glyph for.
-        time.map_or_else(
-            |_| String::new(),
-            |time| self.clock.format(&time).to_string().replace('\u{202f}', " "),
-        )
+        let written = self.clock.format(&time).to_string().replace('\u{202f}', " ");
+        // An hour asked for as `numeric` has no zero before it in any locale.
+        match written.strip_prefix('0') {
+            Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest.into(),
+            _ => written,
+        }
     }
 }
 
@@ -110,20 +135,23 @@ mod tests {
 
     #[test]
     fn each_locale_writes_a_date_its_own_way() {
-        let at = NaiveDate::from_ymd_opt(2026, 3, 4)
-            .unwrap()
-            .and_hms_opt(15, 5, 0)
-            .unwrap();
+        let at = |month, day, hour| {
+            let date = NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+            date.and_hms_opt(hour, 5, 0).unwrap()
+        };
         // What `toLocaleDateString` and `toLocaleTimeString` answer in a browser.
-        for (locale, want) in [
-            ("en-US", ["Mar 4", "3:05 PM"]),
-            ("en-GB", ["4 Mar", "15:05"]),
-            ("de-DE", ["4. März", "15:05"]),
-            ("fr-FR", ["4 mars", "15:05"]),
-            ("ja-JP", ["3月4日", "15:05"]),
+        for (locale, march, january) in [
+            ("en-US", ["Mar 14", "9:05 AM"], ["Jan 4", "3:05 PM"]),
+            ("en-GB", ["14 Mar", "9:05"], ["4 Jan", "15:05"]),
+            ("de-DE", ["14. März", "9:05"], ["4. Jan.", "15:05"]),
+            ("fr-FR", ["14 mars", "9:05"], ["4 janv.", "15:05"]),
+            ("da-DK", ["14. mar.", "9.05"], ["4. jan.", "15.05"]),
+            ("ja-JP", ["3月14日", "9:05"], ["1月4日", "15:05"]),
         ] {
             let formats = Formats::of(locale).expect(locale);
-            assert_eq!([formats.day(at.date()), formats.clock(at)], want, "{locale}");
+            for (at, want) in [(at(3, 14, 9), march), (at(1, 4, 15), january)] {
+                assert_eq!([formats.day(at.date()), formats.clock(at)], want, "{locale}");
+            }
         }
         assert!(Formats::of("C").is_none());
     }
