@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -371,7 +372,9 @@ private fun ChatField(
 ) {
     val (value, setValue) = rememberCaretValue(text)
     val edit = { v: TextFieldValue -> setValue(v); if (v.text != text) change(v.text) }
-    Column(Modifier.fillMaxWidth().imePadding()) {
+    // Over the keyboard only for its own words: a card's keyboard would lift it onto the card.
+    var typing by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().onFocusChanged { typing = it.hasFocus }.then(if (typing) Modifier.imePadding() else Modifier)) {
         ComposerMenu(menu, value, pick = edit)
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card),
