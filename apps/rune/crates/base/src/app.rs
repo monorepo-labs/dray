@@ -11,7 +11,7 @@ use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_turns::Transcript;
-use ui_wire::{Reply, Signal, Wire, error_text};
+use ui_wire::{Cancel, Event, Reply, Signal, Wire, error_text};
 
 use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
 
@@ -243,20 +243,38 @@ impl App {
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
+        self.call_to(None, cmd, args, land);
+    }
+
+    /// [`App::call`] to a server by name, where its arguments don't say which.
+    /// What it returns drops the call, which then lands as `ui_wire::CANCELLED`.
+    pub fn call_to(
+        &mut self,
+        server: Option<&str>,
+        cmd: &str,
+        args: Value,
+        land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
+    ) -> Cancel {
         match self.handle.clone() {
-            Some(handle) => {
-                self.wire.call(cmd, args, move |reply| {
-                    handle.update(move |app, tx| land(app, reply, tx))
-                });
-            }
+            Some(handle) => self.wire.call_to(server, cmd, args, move |reply| {
+                handle.update(move |app, tx| land(app, reply, tx))
+            }),
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
-                self.wire.call(cmd, args, move |reply| drop(send.send(reply)));
+                let call = self
+                    .wire
+                    .call_to(server, cmd, args, move |reply| drop(send.send(reply)));
                 if let Ok(reply) = reply.try_recv() {
                     land(self, reply, &mut Tx::default());
                 }
+                call
             }
         }
+    }
+
+    /// The connection itself: files, the network, which server a session is on.
+    pub fn wire(&self) -> &Wire {
+        &self.wire
     }
 
     /// [`App::call`] for a write whose reply says nothing: a failure is a notice.
@@ -370,7 +388,7 @@ impl App {
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.store.dropped(reason),
-            Signal::Event { name, payload } => {
+            Signal::Event(Event { name, payload, .. }) => {
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
