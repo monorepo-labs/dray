@@ -18,7 +18,7 @@ fn answering(replies: Vec<Reply>) -> (App, Calls) {
         seen.push(args.clone());
         replies[(seen.len() - 1).min(replies.len() - 1)].clone()
     };
-    app.answers_with(vec![("upload_attachment", Arc::new(answer))]);
+    app.answer_with(&["upload_attachment"], move |_, args| answer(args));
     (app, calls)
 }
 
@@ -305,10 +305,10 @@ fn with_disk() -> (App, Arc<Mutex<Disk>>) {
         disk.landed.insert(copy.clone(), carried);
         Ok(json!(copy))
     };
-    app.answers_with(vec![
-        ("read_attachments", Arc::new(read)),
-        ("upload_attachment", Arc::new(send)),
-    ]);
+    app.answer_with(&["read_attachments", "upload_attachment"], move |cmd, args| match cmd {
+        "read_attachments" => read(args),
+        _ => send(args),
+    });
     (app, disk)
 }
 

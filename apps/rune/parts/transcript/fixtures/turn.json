@@ -1,7 +1,7 @@
 [
   { "type": "user_message", "text": "Why does the sidebar jump when a pull request merges while the list is scrolled?" },
   { "type": "reasoning", "text": "The row changes group, so its place in the list moves." },
-  { "type": "tool_call_started", "callId": "c1", "name": "Read", "toolType": "file_read", "input": { "file_path": "/home/ada/dray/src/list.ts" }, "rawInput": null, "title": "Read src/list.ts" },
+  { "type": "tool_call_started", "callId": "c1", "name": "Read", "toolType": "file_read", "input": { "file_path": "/home/ada/dray/src/list.ts" }, "rawInput": null, "title": null },
   { "type": "tool_call_completed", "callId": "c1", "result": { "text": "export function list() {}", "isError": false, "structured": null, "exitCode": null, "durationMs": 12 } },
   { "type": "assistant_text", "text": "## What happens\n\nA merged row moves to **another run**, and the list keeps its *offset*, not the row you were reading. The line is in `list.ts`:\n\n```ts\nconst top = list.scrollTop; // the offset, not the row\nlist.scrollTop = top;\n```\n\n1. Remember the first visible row and how far down it sits.\n2. Put it back after the rows change.\n\n| Case | Now | After |\n| --- | --- | --- |\n| Merge above | jumps | still |\n| Merge below | still | still |\n\n> Rows that only change colour never move.\n\nI can write it, see [the list docs](https://example.com)." },
   { "type": "turn_completed", "status": "success", "stopReason": "end_turn", "finalText": null, "usage": null, "durationMs": 4200 }

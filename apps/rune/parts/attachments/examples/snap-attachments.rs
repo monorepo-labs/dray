@@ -1,7 +1,5 @@
 //! `./snap attachments`
 
-use std::sync::Arc;
-
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rune::{El, Tx, col, el, text};
 use ui_attachments::{Attachment, halfway, restore, upload};
@@ -130,7 +128,7 @@ fn main() {
             let mut files = vec![wide(), tall(), paper("notes.md")];
             files.extend(films);
             holding(app, files);
-            app.answers_with(vec![("upload_attachment", Arc::new(|_| Ok(json!("/srv/copy"))))]);
+            app.answer_with(&["upload_attachment"], |_, _| Ok(json!("/srv/copy")));
             halfway(app, VPS, "/home/ada/Phone.png", 18_300, 40_000);
             halfway(app, VPS, "/home/ada/log.txt", 0, 20 * MB);
             app.stage((800.0, 200.0), there);
@@ -138,10 +136,10 @@ fn main() {
         ("failed", |app| {
             holding(app, vec![wide(), paper("notes.md")]);
             let refused = "Could not upload Screenshot 1.png: connection reset by peer";
-            app.answers_with(vec![("upload_attachment", Arc::new(move |_| Err(refused.into())))]);
+            app.answer_with(&["upload_attachment"], move |_, _| Err(refused.into()));
             let path = "/home/ada/Screenshot 1.png";
             upload(app, VPS, path, 1, &mut Tx::default(), |_, _, _| {});
-            app.answers_with(vec![("upload_attachment", Arc::new(|_| Ok(json!("/srv/copy"))))]);
+            app.answer_with(&["upload_attachment"], |_, _| Ok(json!("/srv/copy")));
             app.stage((800.0, 190.0), there);
         }),
         ("drop", |app| {

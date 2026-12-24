@@ -100,7 +100,7 @@ fn a_message_asks_once_and_a_machine_out_of_reach_again() {
         0 => Err("the server closed the connection".into()),
         _ => Ok(json!([{ "path": "/up/b c.txt" }])),
     };
-    app.answers_with(vec![("read_attachments", std::sync::Arc::new(answer))]);
+    app.answer_with(&["read_attachments"], move |_, args| answer(args));
     let text = "@/up/b c.txt";
     for claimed in [0, 1, 1] {
         ask_sent_files(&mut app, text, None, "local", &mut Tx::default());

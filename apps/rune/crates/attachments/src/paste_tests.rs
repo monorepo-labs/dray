@@ -103,7 +103,7 @@ fn machine() -> App {
             .map(|p| json!({ "path": p, "name": p, "mimeType": null, "size": 1, "isImage": false, "preview": null }));
         Ok(json!(found.collect::<Vec<_>>()))
     };
-    app.answers_with(vec![("read_attachments", Arc::new(read))]);
+    app.answer_with(&["read_attachments"], move |_, args| read(args));
     app
 }
 
