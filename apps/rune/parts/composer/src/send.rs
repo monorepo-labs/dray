@@ -7,7 +7,7 @@ use ui_attachments as files;
 use ui_base::cloud::join_draft;
 use ui_base::store::place::{LOCAL, server_of};
 use ui_base::store::{GiveBack, Prompt};
-use ui_base::{Action, App, Start, draft_key, new_id, reply, set_reply, take_reply};
+use ui_base::{Action, App, NewTaskBrowser, Start, draft_key, reply, set_reply, take_reply};
 
 use crate::MAX_UPLOAD_BYTES;
 use crate::state::{self, Key};
@@ -73,7 +73,8 @@ fn starts(app: &mut App, prompt: &mut Prompt, tx: &mut Tx) -> bool {
     let remote = projects.iter().any(|p| p.path == cwd && p.remote.is_some());
     let own = || app.cloud.boat_target(projects, Some(&cwd)).is_some() || app.cloud.on_cloud(projects, Some(&cwd));
     prompt.own_machine = remote && own();
-    let id = new_id();
+    // The tabs opened on the page are the task's.
+    let id = app.part_mut::<NewTaskBrowser>().id().to_string();
     prompt.id = Some(id.clone());
     (prompt.branch, prompt.base_ref) = (start.branch, start.base);
     (prompt.use_worktree, prompt.draft) = (start.worktree, start.draft);

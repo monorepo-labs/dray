@@ -88,7 +88,8 @@ pub fn elsewhere(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let Some(of) = current(app) else { return false };
     if key.key == Key::Escape {
-        return escape(app, key);
+        // A recording has it first, as it does in the box.
+        return app.typing_key(of.as_deref(), key, tx) || escape(app, key);
     }
     // An open question's choices answer to keys of their own, while it has the focus.
     if !hands_over(key) || tx.focus_within("question-form") || crate::view::archived(app, &of) {

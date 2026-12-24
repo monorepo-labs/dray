@@ -2,7 +2,6 @@
 //! above the chat they were started from (`TasksPanel.tsx`, `Crew.tsx`).
 
 mod asks;
-mod crew;
 mod groups;
 mod menu;
 mod pr;
@@ -18,9 +17,9 @@ use serde_json::Value;
 use ui_base::dray_core::github::PrMark;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::Read;
+use ui_base::store::crew::{self, CrewRow, Heard};
 use ui_base::{Action, App, Page, PanelTab, Part, Place, error_text};
 
-use crew::{CrewRow, Live, crew_rows};
 pub use groups::Counts;
 use ui_prs::MergeVia;
 
@@ -170,20 +169,18 @@ fn crew<'a>(app: &'a App, id: &'a str) -> Vec<CrewRow<'a>> {
         .take_while(|i| *i != id)
         .collect();
     let serving = &state(app).serving;
-    let live = Live {
+    let heard = Heard {
         status: &|i| store.status(i),
         asking: &|id| store.asking(id),
         tasked: &|id| store.tasks.get(id).is_some_and(|t| !t.is_empty()),
-        serving: &|id| serving.get(id).map_or(&[], Vec::as_slice),
+        serving: &|id| serving.get(id).cloned().unwrap_or_default(),
     };
-    crew_rows(&store.sessions, id, &live, &earlier)
+    let items: Vec<_> = store.sessions.iter().collect();
+    crew::rows(&items, id, &earlier, heard)
 }
 
 fn pr_of<'a>(app: &'a App, row: &CrewRow) -> Option<&'a PrMark> {
-    crew::own_pr(row, |id| {
-        let own = (id == row.item.session_id).then_some(row.item);
-        mark(app, own.or_else(|| app.store.session(id))?)
-    })
+    crew::own_pr(row, |item| mark(app, item), |id| app.store.session(id))
 }
 
 /// The pull request on `item`'s branch. While its machine is down the repo is

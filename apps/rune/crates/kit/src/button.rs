@@ -187,6 +187,7 @@ pub struct Button {
     size: Size,
     icon_size: Option<f32>,
     font: Option<TextStyle>,
+    label_max: Option<f32>,
     muted: bool,
     ink: Option<Color>,
     rest_ink: Option<Color>,
@@ -217,6 +218,7 @@ impl Button {
             size: Size::Default,
             icon_size: None,
             font: None,
+            label_max: None,
             muted: false,
             ink: None,
             rest_ink: None,
@@ -302,6 +304,12 @@ impl Button {
     /// Where a caller writes `text-ui` or `font-normal` over the size's own type.
     pub fn font(mut self, font: TextStyle) -> Self {
         self.font = Some(font);
+        self
+    }
+
+    /// The most the label is wide, where a longer one ends in "…".
+    pub fn label_max(mut self, width: f32) -> Self {
+        self.label_max = Some(width);
         self
     }
 
@@ -471,7 +479,10 @@ impl Button {
                 line_height: m.line,
                 ..type_::medium(type_::UI)
             });
-            let word = tint(text(label).font(style));
+            let mut word = tint(text(label).font(style));
+            if let Some(width) = self.label_max {
+                word = word.max_w(width).truncate();
+            }
             e = e.child(if self.wraps {
                 // `leading-[1.5]`, which one line hides.
                 let line_height = style.size * 1.5;

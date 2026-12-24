@@ -129,6 +129,10 @@ pub enum Place<'a> {
     Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The web page itself: a session's browser and the tab's id. The engine draws it.
+    WebPage(&'a str, i64),
+    /// A split pane that is one browser tab: its session's browser, and the tab.
+    WebPane(&'a str, i64),
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
@@ -342,6 +346,8 @@ pub enum Action {
     OpenSettings(&'static str),
     /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    /// A split pane's own cross, by its session and the key of the tab it shows.
+    ClosePane(String, String),
     Server(ServerAsk),
     /// Put a card on the notice stack.
     Raise(Notice),
@@ -424,6 +430,20 @@ pub enum Action {
     },
     /// Put the caret back in the composer on screen.
     FocusComposer,
+    /// Add text to the end of a composer's draft, a space between, whether or
+    /// not it is on screen. `None` is the new task's.
+    AppendDraft {
+        composer: Option<String>,
+        text: String,
+    },
+    /// Put `new` where `old` last stands in the draft, or at its end if it is gone.
+    ReplaceInDraft {
+        composer: Option<String>,
+        old: String,
+        new: String,
+    },
+    /// The composer's own error line. `None` clears it.
+    ComposerError(Option<String>),
     /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
     /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
     OpenTask {
@@ -528,20 +548,6 @@ pub enum Action {
     Errand(u64, Errand),
     /// The machine picked for a new task could not take its project, and why.
     NotPlaced(String),
-    /// Add text to the end of a composer's draft, a space between, whether or
-    /// not it is on screen. `None` is the new task's.
-    AppendDraft {
-        composer: Option<String>,
-        text: String,
-    },
-    /// Put `new` where `old` last stands in the draft, or at its end if it is gone.
-    ReplaceInDraft {
-        composer: Option<String>,
-        old: String,
-        new: String,
-    },
-    /// The composer's own error line. `None` clears it.
-    ComposerError(Option<String>),
     /// Send this to the session on screen as if it had been typed, leaving what
     /// is in its box alone: a handoff button.
     SendPrompt(String),
@@ -749,6 +755,10 @@ pub trait Part: Sync {
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
+
+    /// The app is about to end: put back what would outlive it. Blocks the quit.
+    /// Not `on_quit` in [`Part::window`], which would take every other part's away.
+    fn quit(&self, app: &mut App) {}
 
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
