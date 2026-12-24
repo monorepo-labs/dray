@@ -180,6 +180,16 @@ impl Store {
         chat(&self.sessions.iter().collect::<Vec<_>>(), bot)
     }
 
+    /// Whether bot `id` has a turn running, its chat's or a run of one of its
+    /// routines', so it stays on the server it is on.
+    pub fn bot_working(&self, id: &str) -> bool {
+        let Some(bot) = self.bots.iter().find(|b| b.id == id) else {
+            return false;
+        };
+        let at = |i: &&SessionIndexItem| !i.archived && trimmed(&i.cwd) == trimmed(&bot.path);
+        self.sessions.iter().filter(at).any(|i| self.busy(&i.session_id))
+    }
+
     /// The bot whose chat `session` is part of, or descends from.
     pub fn bot_of(&self, session: &str) -> Option<&Bot> {
         owner(&self.bots, &self.sessions.iter().collect::<Vec<_>>(), session)

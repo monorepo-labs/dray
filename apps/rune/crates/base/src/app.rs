@@ -11,7 +11,7 @@ use dray_core::issues::IssueRef;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Mods, Tx, el};
 use serde_json::{Value, json};
-use ui_cloud::{Cloud, Runner};
+use ui_cloud::{Cloud, Runner, Unsent};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
 use ui_store::terminals::NEW_TASK_ROW;
 use ui_store::{Link, Looking, Read, Store, project, space, time};
@@ -388,7 +388,14 @@ impl App {
         self.parts
             .iter()
             .filter(|p| p.cover(self).is_some())
-            .filter_map(|p| Some((p.id(), p.draw(Place::Cover, self)?)))
+            .filter_map(|p| {
+                let page = p.draw(Place::Cover, self);
+                // Drawn after every page, a dialog of one below would lie over the top one.
+                if top != Some(p.id()) {
+                    self.take_layer();
+                }
+                Some((p.id(), page?))
+            })
             .map(|(id, page)| {
                 let page = el()
                     .key(format!("cover/{id}"))
@@ -831,6 +838,20 @@ impl App {
         self.store.may_announce(id, None, self.space())
     }
 
+    /// What was half written to `session`, taken out of its composer.
+    pub fn take_unsent(&mut self, session: &str, tx: &mut Tx) -> Unsent {
+        let taken = self.parts.iter().find_map(|p| p.take_unsent(session, self, tx));
+        taken.unwrap_or_default()
+    }
+
+    /// Puts that in another chat's composer.
+    pub fn put_unsent(&mut self, session: &str, unsent: Unsent, tx: &mut Tx) {
+        let parts = self.parts;
+        if !parts.iter().any(|p| p.put_unsent(session, &unsent, self, tx)) {
+            log::warn!("nothing took what was half written to a moved bot");
+        }
+    }
+
     /// The session the reader has in front of them, whatever window is in front.
     /// Issues, Pull requests and Settings cover it and leave it selected.
     pub fn on_screen(&self) -> Option<&str> {
@@ -887,7 +908,12 @@ impl App {
         let parts = self.parts;
         if let Some(top) = self.top_cover() {
             // Held back from the app even where the page has no use for it.
-            return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
+            return top.key(key, self, tx)
+                || self.cover() == Some(Cover::Over)
+                // Taken even with no app behind: unhandled, macOS would leave
+                // full screen on the one and shut the window on the other.
+                || cancels_window(key)
+                || (cfg!(target_os = "macos") && rune::Chord::parse("mod+w").is_ok_and(|w| w.matches_tx(key, tx)));
         }
         parts.iter().any(|p| p.key(key, self, tx))
             || self.appearance_key(key, tx)

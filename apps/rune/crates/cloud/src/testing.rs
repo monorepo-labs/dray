@@ -10,7 +10,7 @@ use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use ui_wire::Reply;
 
-use crate::{Cloud, CloudOrg, CloudPlan, Error, Host, PlaceIo, Runner, Server};
+use crate::{Cloud, CloudOrg, CloudPlan, Error, Host, PlaceIo, Runner, Server, Unsent};
 
 type Answers = Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
 type Done = Box<dyn FnOnce(Reply) + Send>;
@@ -23,6 +23,8 @@ struct Seen {
     held: HashMap<String, VecDeque<Done>>,
     saved: Map<String, Value>,
     opened: Vec<String>,
+    /// Each composer's text.
+    written: HashMap<String, String>,
 }
 
 /// Every server at once, answering as the test says. A clone is the same one.
@@ -54,6 +56,20 @@ impl Fake {
     pub fn answer(&self, cmd: &str, reply: Result<Value, String>) {
         let done = self.0.lock().unwrap().held.get_mut(cmd).and_then(VecDeque::pop_front);
         done.expect("nothing waits on it")(reply.map_err(Value::String));
+    }
+
+    /// Answers `cmd` again, leaving whoever waits on it waiting.
+    pub fn release(&self, cmd: &str) {
+        let waiting = self.0.lock().unwrap().held.remove(cmd);
+        std::mem::forget(waiting);
+    }
+
+    pub fn write(&self, session: &str, text: &str) {
+        self.0.lock().unwrap().written.insert(session.into(), text.into());
+    }
+
+    pub fn written(&self, session: &str) -> String {
+        self.0.lock().unwrap().written.get(session).cloned().unwrap_or_default()
     }
 
     /// Each call of `cmd`: which server, and with what.
@@ -101,6 +117,19 @@ impl Host for Fake {
     fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>> {
         self.0.lock().unwrap().opened.push(url.into());
         futures::future::ready(Ok(())).boxed()
+    }
+
+    fn take_unsent(&self, session: &str) -> BoxFuture<'static, Unsent> {
+        let text = self.0.lock().unwrap().written.remove(session).unwrap_or_default();
+        futures::future::ready(Unsent {
+            text,
+            files: Vec::new(),
+        })
+        .boxed()
+    }
+
+    fn put_unsent(&self, session: &str, unsent: Unsent) {
+        self.write(session, &unsent.text);
     }
 }
 

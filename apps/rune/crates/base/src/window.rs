@@ -247,7 +247,9 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     let page = if cover.is_none() || app.stage.is_some() {
         page.children(body).children(over).children(layer).child(confetti)
     } else {
-        page.children(body).children(app.draw_covers())
+        let covers = app.draw_covers();
+        // What a page floats, a dialog of onboarding's, lies over it.
+        page.children(body).children(covers).children(app.take_layer())
     };
     let window = el()
         .key("window")
@@ -459,6 +461,32 @@ mod tests {
             });
         }
         assert_eq!(*HEARD.lock().unwrap(), ["app", "page", "page"]);
+    }
+
+    struct Floats(&'static str);
+    impl Part for Floats {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn cover(&self, _: &App) -> Option<Cover> {
+            Some(Cover::Over)
+        }
+        fn draw(&self, place: Place, app: &App) -> Option<El> {
+            matches!(place, Place::Cover).then(|| {
+                app.float(|layer| layer.push(el().key(format!("{}/dialog", self.0)).size(10.0, 10.0)));
+                el().key(self.0).w_full().h_full()
+            })
+        }
+    }
+
+    #[test]
+    fn only_the_top_page_floats_a_dialog() {
+        static PARTS: &[&dyn Part] = &[&Floats("below"), &Floats("top")];
+        let mut rt = offscreen(App::with_parts(PARTS));
+        rt.frame(0.0);
+        assert!(rt.find("below").is_some() && rt.find("top").is_some());
+        assert!(rt.find("top/dialog").is_some());
+        assert!(rt.find("below/dialog").is_none());
     }
 
     #[test]

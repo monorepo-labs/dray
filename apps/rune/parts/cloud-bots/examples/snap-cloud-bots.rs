@@ -249,6 +249,15 @@ fn main() {
             state::pick(app, Some("a".into()));
             steps(app).add.busy = true;
         }),
+        // Its turn runs, so it can't be moved yet.
+        ("step-working", |app| {
+            Site::setup().bots_here(2).open(app);
+            state::pick(app, Some("a".into()));
+            let bot = app.store.bots.iter().find(|b| b.id == "a").expect("a bot");
+            let home = json!({ "cwd": bot.path, "projectPath": bot.path, "status": "in_progress" });
+            let chat = ui_base::store::fixture::session_json("busy", "Developer", "2026-01-01T12:00:00Z", home);
+            app.store.land_sessions(json!([chat]));
+        }),
         ("step-failed", |app| {
             Site::setup().open(app);
             state::add_bot(app);

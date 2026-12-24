@@ -12,6 +12,7 @@ mod api;
 mod boat;
 mod bots;
 mod host;
+mod moves;
 mod place;
 mod release;
 mod sandbox;
@@ -34,6 +35,7 @@ pub use api::*;
 pub use boat::*;
 pub use bots::*;
 pub use host::{Error, Host, Runner};
+pub use moves::Unsent;
 pub use place::*;
 pub use release::*;
 pub use sandbox::*;
@@ -63,6 +65,7 @@ struct State {
     account: account::Account,
     bots: CloudBotsState,
     warm: warm::Warm,
+    moves: moves::Moves,
 }
 
 impl Cloud {
@@ -79,6 +82,7 @@ impl Cloud {
                 account: Default::default(),
                 bots: Default::default(),
                 warm: Default::default(),
+                moves: Default::default(),
             }),
             servers_moved: watch::Sender::new(0),
         }))
@@ -97,6 +101,7 @@ impl Cloud {
     /// One event from `server`. Only what something has wanted is read again.
     pub fn event(&self, server: &str, name: &str, payload: &Value) {
         match name {
+            "live_state" => self.settle_moves(server),
             "plugins_changed" => self.plugins_changed(),
             "account_changed" if server == LOCAL => self.account_changed(),
             "cloud_changed" if server == LOCAL => self.info_changed(payload),
