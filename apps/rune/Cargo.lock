@@ -4728,6 +4728,11 @@ version = "0.1.0"
 [[package]]
 name = "ui-settings-rows"
 version = "0.1.0"
+dependencies = [
+ "log",
+ "rune",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-signin"
