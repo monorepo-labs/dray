@@ -19,6 +19,8 @@ struct Fake {
     moved: BTreeSet<i32>,
     /// How big a page says it is.
     size: HashMap<i32, String>,
+    /// How big it was last asked to be.
+    asked: HashMap<i32, String>,
     /// What befalls a tab at its nth picture from here.
     trouble: HashMap<i32, (u32, Trouble)>,
     next: i32,
@@ -250,12 +252,14 @@ impl Pages for Fake {
     /// The page only says so later, as a real one does.
     fn lay_out(&mut self, id: i32, size: Option<Size>) {
         self.size.entry(id).or_insert_with(|| "pane".into());
+        let asked = size.map_or("pane".into(), |s| format!("{}x{}", s.width, s.height));
+        self.asked.insert(id, asked);
         let jobs = WORLD.jobs.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(120));
-            let said = size.map_or("pane".into(), |s| format!("{}x{}", s.width, s.height));
+            // The last size asked for, whichever thread gets here first.
             let _ = jobs.send(Box::new(move |fake| {
-                fake.size.insert(id, said);
+                fake.size.insert(id, fake.asked[&id].clone());
             }));
         });
         self.say(
