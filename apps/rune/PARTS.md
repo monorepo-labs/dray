@@ -436,6 +436,8 @@ Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `compon
 
 Permission and question cards that answer, drawn at `Place::Ask` for the open chat and, for another session's, beside it: cut shorter, taking no caret, second to the keys. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
 
+From `shell`: the chat stays mounted while another view or page is up, so a question that comes in then spends its one focus (`question.rs`, `on_mount`) on a card nobody sees, and the caret stays in the composer on the way back. React waits for `active`: hang the `on_mount` on a child drawn only while `app.nav.main()` is `Task` and `app.nav.view` is `Chat`.
+
 Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.tsx` `components/chat/QuestionGlyph.tsx` `components/ui/questionnaire.tsx` `lib/cardKeys.ts` `lib/questionDrafts.ts` `lib/questions.ts`
 
 ### composer
