@@ -621,6 +621,7 @@ fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> 
             &when,
             &commit.subject,
             &commit.author,
+            &commit.author_email,
         ),
         || {
             let (muted, ink) = (look.c.muted_foreground, look.var("--sidebar-foreground"));
@@ -631,11 +632,12 @@ fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> 
                 .color(ink)
                 .truncate()
                 .w_full();
+            let photo = faces::avatar_url(&commit.author_email);
             let by = row()
                 .w_full()
                 .items_center()
                 .gap(6.0)
-                .child(faces::person(look, &commit.author, 14.0).shrink_by(0.0))
+                .child(faces::person_photo(look, &commit.author, 14.0, photo.as_deref()).shrink_by(0.0))
                 .child(quiet(&commit.author).truncate().shrink().min_w(0.0))
                 .child(quiet("·"))
                 .child(quiet(&when));

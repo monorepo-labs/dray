@@ -59,5 +59,6 @@ pub struct Commit {
     pub subject: String,
     pub body: String,
     pub author: String,
+    pub author_email: String,
     pub authored_at: String,
 }
