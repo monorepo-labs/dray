@@ -123,7 +123,7 @@ Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.t
 
 `crates/turns` · needs nothing · [cases](port/transcript.md) · 1,853 lines
 
-The transcript's model, no drawing: turns, folds, joins, what draws a row, queued rows, relays, tool names. Port `transcript.test.ts` (71 cases) and `tools.test.ts`. **Today a flat walk of the log.** Most chat jobs wait on this one.
+The transcript's model, no drawing: turns, folds, joins, what draws a row, queued rows, relays, tool names. **Done.** Ask `app.transcript(id)` for a session's, worked out once for everyone: `turns`, `asks`, `runs()`, `result(call)`, `edits(call)`. Key a memoised row on `item_stamp`. Its media, for the More tab and folds, is `turns::media`.
 
 Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts` `lib/thin.ts` `lib/tools.ts`
 
@@ -163,7 +163,7 @@ Files: `hooks/useReachableSessions.ts` `hooks/useDrafts.ts` `lib/projectGroups.t
 
 `crates/store` (`chat`, new `send` `keep`) · needs `wire` · [cases](port/store.md) · 5,572 lines
 
-Transcripts: load, page, stream, evict, send, queue, reconnect. **Load, paging, streaming, open cards and reconnect work.** Left: send and queue, eviction, kept copies, forks, early events.
+Transcripts: load, page, stream, evict, send, queue, reconnect. **Load, paging, streaming, open cards and reconnect work.** Left: send and queue, eviction, kept copies, forks, early events. Also `rowId`'s hand-over, from a prompt drawn as it is sent to the one the server logs: a turn's key is made in `crates/turns/src/turn.rs` (`Open::new` in `turns()`), which needs a way to be told the older id, or the row remounts.
 
 Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/liveChunks.ts` `lib/olderPages.ts` `lib/olderMedia.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts`
 
