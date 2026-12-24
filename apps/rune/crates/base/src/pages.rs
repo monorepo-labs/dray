@@ -1,6 +1,8 @@
 //! Where the browser's tabs and whoever drives them for agents meet: `browser`
 //! holds the tabs and lends them here, `browser-control` runs the verbs on them.
 
+use std::any::Any;
+
 use rune::Tx;
 use serde_json::{Value, json};
 
@@ -50,7 +52,9 @@ pub type Done = Box<dyn FnOnce(Reply) + Send>;
 ///   the pane is hidden or the window minimised. Agents work then too.
 /// - Nothing here gives a page the keyboard, a load or a wake included: the
 ///   reader may be typing in the chat. [`Pages::activate`] has the one exception.
-pub trait Pages {
+///
+/// `Any`, for the part that lent it to find its own again.
+pub trait Pages: Any {
     /// Every session's tabs, in the order their strips draw them.
     ///
     /// The ones saved at the last quit are here from the start, as `discarded`. A

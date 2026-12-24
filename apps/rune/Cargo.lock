@@ -3137,14 +3137,18 @@ name = "part-browser"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "dray-proto",
+ "futures",
  "log",
  "rune",
  "serde",
  "serde_json",
  "tokio",
  "ui-base",
+ "ui-pages",
  "ui-settings-rows",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -6351,6 +6355,7 @@ dependencies = [
  "log",
  "rune",
  "serde_json",
+ "ui-base",
 ]
 
 [[package]]
