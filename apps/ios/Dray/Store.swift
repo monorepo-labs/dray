@@ -193,8 +193,24 @@ final class Store {
     // ponytail: never cleared; ids are unique and a launch deletes a handful.
     @ObservationIgnored private var deleted: Set<SessionKey> = []
     @ObservationIgnored private var statuses: [SessionKey: StatusEvent] = [:]
-    /// Status events heard per session, so a write waiting on its answer can tell one landed meanwhile.
-    @ObservationIgnored private var statusHeard: [SessionKey: Int] = [:]
+    /// Index events heard so far, and the newest that brought each session's whole entry, title, status or queue:
+    /// one heard after a read was asked for is newer than what that read brings back.
+    @ObservationIgnored private var newsHeard = 0
+    @ObservationIgnored private var entryNews: [SessionKey: Int] = [:]
+    @ObservationIgnored private var titleNews: [SessionKey: (at: Int, title: String)] = [:]
+    @ObservationIgnored private var statusNews: [SessionKey: Int] = [:]
+    @ObservationIgnored private var queueNews: [SessionKey: Int] = [:]
+    /// Servers connected whose list is not read back yet, their rows from before, with the cards each session
+    /// held as its last background task ended: the list says whether a turn still waits on them.
+    @ObservationIgnored private var unlisted: [UUID: [SessionKey: Set<String>]] = [:]
+    /// The last send in each chat while nothing has said it landed, with the messages held before it.
+    @ObservationIgnored private var unsure: [SessionKey: (text: String, held: Set<String>)] = [:]
+    /// Queued prompts taken back whose answers were lost with the socket, with the messages held before.
+    @ObservationIgnored private var takenBack: [SessionKey: [(prompt: Queued, held: Set<String>)]] = [:]
+    /// Live events of a chat whose first read is still out, with how many reads are: nothing else holds them yet.
+    @ObservationIgnored private var early: [SessionKey: (reads: Int, events: [AgentEvent])] = [:]
+    /// The newest event each chat held as its server last connected, until a read: past it, some may be missing.
+    @ObservationIgnored private var seams: [SessionKey: String] = [:]
     @ObservationIgnored private var connections: [UUID: Connection] = [:]
     /// Each paired server's last `share_machines` answer, so a copy held back returns without asking again.
     @ObservationIgnored private var shared: [UUID: [Sharing.Machine]] = [:]
@@ -554,8 +570,20 @@ final class Store {
 
     /// A session this phone just created, from the entry `send_msg` answered with.
     func created(_ server: UUID, _ item: SessionItem) {
-        store(SessionKey(server: server, id: item.sessionId), item)
+        // Written as it was made, so anything heard of it since is newer.
+        store(SessionKey(server: server, id: item.sessionId), item, asked: 0)
         Task { await loadMarks(server, force: false, only: [item.projectPath]) }
+    }
+
+    /// The session a start whose reply was lost made, where its words landed there. Its entry alone proves
+    /// nothing, written before the agent starts: only its log does.
+    func landed(_ key: SessionKey) async throws -> SessionItem? {
+        let args: [String: JSON] = ["sessionId": .string(key.id), "turns": 0]
+        guard let made = try await call(key.server, "get_session_by_id", args, as: SessionItem?.self) else { return nil }
+        let log = try await call(key.server, "get_session_by_id", args.merging(["turns": 1]) { $1 }, as: Snapshot?.self)
+        if log?.events.contains(where: { $0.payload.prompt != nil }) == true { return made }
+        if made.busy { throw DrayError("The task is still starting. Try again in a moment.") }
+        return nil
     }
 
     private func save() {
@@ -691,7 +719,11 @@ final class Store {
             track(s.id, state)
             // A server not answering may be the network not answering.
             switch state { case .connecting, .waiting: check(fresh: false); default: break }
-            if state == .connected { Task { await self.connected(s.id) } }
+            if state == .connected {
+                unlisted[s.id] = [:]
+                for (key, t) in transcripts where key.server == s.id && seams[key] == nil { seams[key] = t.events.last?.id }
+                Task { await self.connected(s.id) }
+            }
         }
         c.onEvent = { [weak self] name, data in self?.handle(s.id, name, data) }
         connections[s.id] = c
@@ -897,7 +929,9 @@ final class Store {
 
     func loadBots(_ server: UUID) async {
         // A server from before bots answers `unknown command`, and holds none.
-        let list: [Bot]? = try? await connections[server]?.call("list_bots")
+        guard let c = connections[server] else { return }
+        let list: [Bot]? = try? await c.call("list_bots")
+        if c.ended { return }
         botsRead.insert(server)
         guard let list else { return }
         bots[server] = list
@@ -1134,21 +1168,23 @@ final class Store {
 
     private func loadIndex(_ server: UUID) async {
         guard let c = connections[server] else { return }
+        let asked = newsHeard
         do {
             let list: [SessionItem] = try await c.call("list_session_index_items", ["archived": false])
             // Settled rows are the settled view's to replace; this read never holds them.
             // Built apart and written once, so the list redraws once rather than per row.
-            var next = items.filter { $0.key.server != server || $0.value.archived == true }
+            var next = items.filter { $0.key.server != server || $0.value.archived == true || entryNews[$0.key, default: 0] > asked }
             for item in list {
                 let key = SessionKey(server: server, id: item.sessionId)
-                if !deleted.contains(key) { next[key] = merged(key, item) }
+                if !deleted.contains(key) { next[key] = merged(key, item, asked: asked) }
             }
             items = next
             loadErrors[server] = nil
             listed.insert(server)
+            for (key, cards) in unlisted.removeValue(forKey: server) ?? [:] where items[key]?.busy == false { drop(cards, key) }
         } catch {
             // The rows already listed stay; the list says this read failed beside them.
-            loadErrors[server] = error.localizedDescription
+            if !c.ended { loadErrors[server] = error.localizedDescription }
         }
     }
 
@@ -1159,27 +1195,34 @@ final class Store {
             // Rows held before the read; one the reply leaves out was deleted, unless an event
             // moved it meanwhile. Unsettling leaves `modified` alone, so `archived` is read again too.
             let held = items.filter { $0.key.server == s.id && $0.value.archived == true }.mapValues(\.modified)
+            let asked = newsHeard
             guard let list: [SessionItem] = try? await call(s.id, "list_session_index_items", ["archived": true]) else { continue }
             let listed = Set(list.map(\.sessionId))
             for (key, modified) in held where !listed.contains(key.id) {
                 if let now = items[key], now.archived == true, now.modified == modified { items[key] = nil }
             }
-            for item in list { store(SessionKey(server: s.id, id: item.sessionId), item) }
+            for item in list { store(SessionKey(server: s.id, id: item.sessionId), item, asked: asked) }
         }
     }
 
-    /// Writes an entry read off the index. A status event that arrived while
-    /// the read was out is newer than it, so it wins.
-    private func store(_ key: SessionKey, _ read: SessionItem) {
-        if !deleted.contains(key) { items[key] = merged(key, read) }
+    /// Writes an entry read off the index. An event that arrived while the read
+    /// was out is newer than it, so it wins. `asked` is `newsHeard` when the read went out.
+    private func store(_ key: SessionKey, _ read: SessionItem, asked: Int) {
+        if !deleted.contains(key) { items[key] = merged(key, read, asked: asked) }
     }
 
-    private func merged(_ key: SessionKey, _ read: SessionItem) -> SessionItem {
+    private func merged(_ key: SessionKey, _ read: SessionItem, asked: Int) -> SessionItem {
+        if entryNews[key, default: 0] > asked, let held = items[key] { return held }
         dropStalePick(key, read)
         var item = read
-        if let s = statuses[key], let m = s.modified, m >= item.modified {
-            item.status = s.status
-            item.modified = m
+        if let t = titleNews[key], t.at > asked { item.title = t.title }
+        if let s = statuses[key] {
+            if let m = s.modified {
+                if m >= item.modified { (item.status, item.modified) = (s.status, m) }
+            } else if statusNews[key, default: 0] > asked {
+                // Marked read, which moves no `modified`.
+                item.status = s.status
+            }
         }
         return item
     }
@@ -1257,28 +1300,29 @@ final class Store {
 
     /// Writes a row's flags. The answer replaces the row here; `session_changed` carries it to other clients.
     func setFlags(_ key: SessionKey, _ flags: [String: JSON]) async {
+        let asked = newsHeard
         do {
             let item = try await call(key.server, "set_session_flags", flags.merging(["sessionId": .string(key.id)]) { $1 },
                                       as: SessionItem?.self)
-            if let item { items[key] = merged(key, item) }
+            if let item { items[key] = merged(key, item, asked: asked) }
         } catch { lastError = error.localizedDescription }
     }
 
     /// Takes a read, finished session's unread mark back. Set here at once, ahead of the server's
-    /// `session_changed`, and put back where the write failed or moved nothing (`null`).
+    /// `session_changed`, and put back where the write failed.
     func markUnread(_ key: SessionKey) async {
-        let was = items[key]?.status, heard = statusHeard[key]
+        let was = items[key]?.status
         items[key]?.status = "completed"
-        // Only where no status event landed meanwhile: one is newer than `was`, and a turn
-        // finishing elsewhere makes the server answer null with a real unread mark to keep.
-        func restore(_ was: String?) {
-            if let was, statusHeard[key] == heard { items[key]?.status = was }
-        }
+        let marked = items[key]
         do {
             let moved = try await call(key.server, "mark_session_read", ["sessionId": .string(key.id), "read": false], as: JSON.self)
-            if moved == .null { restore(was) }
+            // Running or already unread there, so `was` was wrong too: read, not put back.
+            let asked = newsHeard
+            if moved == .null, let now = try await call(key.server, "get_session_by_id", ["sessionId": .string(key.id), "turns": 0],
+                                                        as: SessionItem?.self) { store(key, now, asked: asked) }
         } catch {
-            restore(was)
+            // Only where the row is still as marked here: an event or a list read landing meanwhile is newer.
+            if let was, items[key] == marked { items[key]?.status = was }
             lastError = error.localizedDescription
         }
     }
@@ -1301,9 +1345,10 @@ final class Store {
 
     /// Cuts a spawned session loose from its parent, so the list stops nesting it.
     func detach(_ key: SessionKey) async {
+        let asked = newsHeard
         do {
             if let item = try await call(key.server, "detach_session", ["sessionId": .string(key.id)], as: SessionItem?.self) {
-                items[key] = merged(key, item)
+                items[key] = merged(key, item, asked: asked)
             }
         } catch { lastError = error.localizedDescription }
     }
@@ -1331,10 +1376,11 @@ final class Store {
     /// Hands a task to a bot, detach's reverse: it comes back hidden under the bot's chat,
     /// which takes it off the list and into the bot's Tasks.
     func attach(_ key: SessionKey, to bot: Bot) async {
+        let asked = newsHeard
         do {
             let item = try await call(key.server, "attach_session", ["sessionId": .string(key.id), "bot": .string(bot.id)],
                                       as: SessionItem?.self)
-            if let item { items[key] = merged(key, item) }
+            if let item { items[key] = merged(key, item, asked: asked) }
         } catch { lastError = error.localizedDescription }
     }
 
@@ -1411,7 +1457,12 @@ final class Store {
     /// read whole stays whole under the cut copy the read brings.
     private func reload(_ key: SessionKey) async {
         guard let c = connections[key.server] else { return }
-        let before = transcripts[key]?.ids ?? []
+        let before = transcripts[key]?.ids ?? Set((early[key]?.events ?? []).map(\.id))
+        early[key, default: (0, [])].reads += 1
+        defer {
+            early[key]?.reads -= 1
+            if early[key]?.reads == 0 { early[key] = nil }
+        }
         let drop = drops
         do {
             let args: [String: JSON] = ["sessionId": .string(key.id), "turns": 8]
@@ -1426,18 +1477,23 @@ final class Store {
                 return
             }
             let read = Set(snap.events.map(\.id))
-            let held = transcripts[key]?.events ?? []
+            let held = transcripts[key]?.events ?? early[key]?.events ?? []
             let heldById = Dictionary(held.map { ($0.id, $0) }) { a, _ in a }
-            let live = held.filter { !before.contains($0.id) && !read.contains($0.id) }
+            // From after the last one held then: an older page landing meanwhile is new here, not newer.
+            let live = held[((held.lastIndex { before.contains($0.id) } ?? -1) + 1)...].filter { !read.contains($0.id) }
             var t = Transcript(olderBefore: snap.olderBefore)
-            if let first = snap.events.first, let i = held.firstIndex(where: { $0.id == first.id }) {
+            let seam = seams.removeValue(forKey: key).flatMap { id in held.firstIndex { $0.id == id } } ?? held.count
+            if let first = snap.events.first, let i = held.firstIndex(where: { $0.id == first.id }), i <= seam {
                 for e in held[..<i] { t.append(e) }
-                t.olderBefore = transcripts[key]?.olderBefore
+                if let was = transcripts[key] { t.olderBefore = was.olderBefore }
             }
             for e in snap.events.map({ heldById[$0.id] ?? $0 }) + live { t.append(e) }
             transcripts[key] = t
             transcriptErrors[key] = nil
             serverRead.insert(key)
+            // Neither waiting nor sent: the take-back worked, and only its answer was lost.
+            for (q, held) in takenBack.removeValue(forKey: key) ?? [] where queued[key]?.contains(where: { $0.id == q.id }) != true
+                && !logged(q.text, in: t.events, since: held) { putBack(key, q.text) }
         } catch {
             transcriptErrors[key] = error.localizedDescription
         }
@@ -1505,7 +1561,8 @@ final class Store {
         do {
             let args: [String: JSON] = ["sessionId": .string(key.id), "before": JSON(before), "turns": 16]
             let page: Snapshot = try await c.call("get_session_page", args.merging(readAs(key)) { $1 })
-            guard var t = transcripts[key] else { return }
+            // Re-read from further on meanwhile: this page would leave a hole between the two.
+            guard var t = transcripts[key], t.olderBefore == before else { return }
             let older = page.events.filter { !t.ids.contains($0.id) }
             t.events.insert(contentsOf: older, at: 0)
             t.ids.formUnion(older.map(\.id))
@@ -1533,11 +1590,23 @@ final class Store {
         // can't be woken fails below as any server down does, and the dock keeps the words.
         if serverState[key.server] != .connected { _ = await wake(key.server) }
         guard let c = connections[key.server] else { return nil }
+        var out = false
         do {
+            var asked = newsHeard
             let fresh: SessionItem? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 0])
             guard let item = fresh else { throw DrayError("Session not found") }
-            store(key, item)
+            store(key, item, asked: asked)
             let moving = harness.map { $0 != item.harness } ?? false
+            // The same words again after a send whose reply was lost: they may have landed all the same.
+            if !moving, let last = unsure[key], last.text == text {
+                let log: Snapshot? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 8].merging(readAs(key)) { $1 })
+                if queued[key]?.contains(where: { $0.text == text && !last.held.contains($0.id) }) == true
+                    || logged(text, in: log?.events ?? [], since: last.held) {
+                    unsure[key] = nil
+                    sends[key, default: 0] += 1
+                    return key
+                }
+            }
             let agent = harness ?? item.harness
             let label = Picks.label(agent)
             // The desktop's rule: the old agent's turn would be cut off by the switch.
@@ -1602,20 +1671,36 @@ final class Store {
             ]
             // Left out with none: a server from before #1937 knows no such argument.
             if let replyTo { args["replyTo"] = replyTo.json }
+            if to == key {
+                var ids = transcripts[key]?.ids
+                // Sent before the chat loaded: its last turn is enough to tell this send from an older one.
+                if ids == nil {
+                    let log: Snapshot? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 1].merging(readAs(key)) { $1 })
+                    ids = Set((log?.events ?? []).map(\.id))
+                }
+                unsure[key] = (text, (ids ?? []).union((queued[key] ?? []).map(\.id)))
+            }
+            asked = newsHeard
+            out = true
             let outcome: SendOutcome = try await c.call("send_msg", picks.merging(args) { $1 })
+            unsure[to] = nil
+            // Only until the server's own `queue_changed` says it: one heard since may already
+            // have this prompt sent, and adding it back would leave a row nothing clears.
+            if let q = outcome.queued, queueNews[to, default: 0] <= asked { queued[to, default: []].append(q) }
             if let snapshot = outcome.snapshot { created(key.server, snapshot) }
             // The send wrote its picks to the index and announced nothing, and the dock falls back to
             // this entry once its own pick clears: held as read before the send, it showed the old model.
+            asked = newsHeard
             if let now: SessionItem = (try? await c.call("get_session_by_id", ["sessionId": .string(to.id), "turns": 0])) ?? nil {
-                store(to, now)
+                store(to, now, asked: asked)
             }
             unsent[key] = nil
             switches[key] = nil
-            // By id: the server's `queue_changed` usually lands before this reply.
-            if let q = outcome.queued, !(queued[to]?.contains(q) ?? false) { queued[to, default: []].append(q) }
             sends[to, default: 0] += 1
             return to
         } catch {
+            // Refused, its log may hold the words all the same: they are written before the agent takes them.
+            if out, (error as? DrayError)?.answered == true { unsure[key] = nil }
             lastError = error.localizedDescription
             return nil
         }
@@ -1641,16 +1726,38 @@ final class Store {
 
     /// Takes back the newest queued prompt and puts its words back in the reply, as the desktop's Esc does.
     func cancelQueued(_ key: SessionKey) async {
+        let asked = newsHeard, newest = queued[key]?.last, held = transcripts[key]?.ids ?? []
         do {
             let cancelled = try await call(key.server, "cancel_queued", ["sessionId": .string(key.id)], as: Queued?.self)
             // Nothing to take back: the flush won, or the row outlived its queue. Either way it is drawn for nothing.
-            guard let cancelled else { queued[key] = nil; return }
+            guard let cancelled else {
+                if queueNews[key, default: 0] <= asked { queued[key] = nil }
+                return
+            }
             queued[key]?.removeAll { $0.id == cancelled.id }
-            let before = drafts[key] ?? ""
-            drafts[key] = before.isEmpty ? cancelled.text : before + "\n" + cancelled.text
+            putBack(key, cancelled.text)
         } catch {
+            // The server refuses none, so the answer was lost; the reconnect's read says whether it let go of it.
+            if let newest { takenBack[key, default: []].append((newest, held)) }
             lastError = error.localizedDescription
         }
+    }
+
+    /// Clears words just sent from the reply. Any added meanwhile were never sent, so they stay.
+    func clearSent(_ key: SessionKey, _ words: String) {
+        guard let draft = drafts[key] else { return }
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines) == words { drafts[key] = nil }
+        else if draft.hasPrefix(words + "\n") { drafts[key] = String(draft.dropFirst(words.count + 1)) }
+    }
+
+    /// Whether a message with these words landed after the ones held.
+    private func logged(_ text: String, in events: [AgentEvent], since held: Set<String>) -> Bool {
+        events[((events.lastIndex { held.contains($0.id) } ?? -1) + 1)...].contains { $0.payload.prompt == text }
+    }
+
+    private func putBack(_ key: SessionKey, _ text: String) {
+        let before = drafts[key] ?? ""
+        drafts[key] = before.isEmpty ? text : before + "\n" + text
     }
 
     /// The auto-continue after a usage limit, off or back on. `session_changed` brings the row back.
@@ -1850,13 +1957,21 @@ final class Store {
         case "queue_changed":
             // Every client's sends, the desktop's and the CLI's included; `send_msg` answers only its caller.
             guard let q = try? decoder.decode(EventFrame<QueueChanged>.self, from: data).payload else { return }
-            queued[SessionKey(server: server, id: q.sessionId)] = q.queued.isEmpty ? nil : q.queued
+            let key = SessionKey(server: server, id: q.sessionId)
+            newsHeard += 1
+            queueNews[key] = newsHeard
+            queued[key] = q.queued.isEmpty ? nil : q.queued
         case "session_status":
             guard let s = try? decoder.decode(EventFrame<StatusEvent>.self, from: data).payload else { return }
             let key = SessionKey(server: server, id: s.sessionId)
             statuses[key] = s
-            statusHeard[key, default: 0] += 1
-            if s.status == "in_progress" { suggestions[key] = nil }
+            newsHeard += 1
+            statusNews[key] = newsHeard
+            if s.status == "in_progress" {
+                suggestions[key] = nil
+                // Sent only on a change, so no turn was running as these were noted.
+                if let cards = unlisted[server]?.removeValue(forKey: key) { drop(cards, key) }
+            }
             notice(key)
             let ended = items[key]?.busy == true && s.status != "in_progress"
             // A turn ending is when a pull request appears.
@@ -1874,7 +1989,10 @@ final class Store {
             if s.status != "in_progress", bot(key) != nil { Task { await loadPreviews(server) } }
         case "session_title":
             guard let t = try? decoder.decode(EventFrame<TitleEvent>.self, from: data).payload else { return }
-            items[SessionKey(server: server, id: t.sessionId)]?.title = t.title
+            let key = SessionKey(server: server, id: t.sessionId)
+            newsHeard += 1
+            titleNews[key] = (newsHeard, t.title)
+            items[key]?.title = t.title
         case "session_deleted":
             guard let d = try? decoder.decode(EventFrame<DeletedEvent>.self, from: data).payload else { return }
             forget(SessionKey(server: server, id: d.sessionId))
@@ -1903,6 +2021,8 @@ final class Store {
                   !deleted.contains(SessionKey(server: server, id: item.sessionId)) else { return }
             dropStalePick(SessionKey(server: server, id: item.sessionId), item)
             items[SessionKey(server: server, id: item.sessionId)] = item
+            newsHeard += 1
+            entryNews[SessionKey(server: server, id: item.sessionId)] = newsHeard
             Task { await loadMarks(server, force: false, only: [item.projectPath]) }
             // `bots_changed` comes from the CLI alone, and a bot the app made is first seen as its chat.
             if name == "session_created", !(bots[server] ?? []).contains(where: { $0.path == item.cwd }) {
@@ -1944,7 +2064,11 @@ final class Store {
         case .backgroundTasks(let list):
             tasks[key] = list
             serving[key] = nil
-            if list.isEmpty && items[key]?.busy != true { strand(key) }
+            if list.isEmpty {
+                // A row not read since the connect may say idle of a turn stopped on this very card.
+                if unlisted[key.server] != nil { unlisted[key.server]?[key] = Set((asks[key] ?? []).compactMap(\.payload.askId)) }
+                else { strand(key) }
+            }
         case .userMessage(let text, _, _, _, _, _, _, _, _, _):
             queued[key]?.removeAll { $0.text == text }
         case .agentSwitched(let to):
@@ -1954,7 +2078,9 @@ final class Store {
         default:
             break
         }
-        if !e.payload.isTransient, transcripts[key] != nil { transcripts[key]?.append(e) }
+        if !e.payload.isTransient {
+            if transcripts[key] != nil { transcripts[key]?.append(e) } else { early[key]?.events.append(e) }
+        }
         onAgentEvent(key, e)
     }
 
@@ -1970,6 +2096,8 @@ final class Store {
     private func strand(_ key: SessionKey) {
         if items[key]?.busy != true && (tasks[key] ?? []).isEmpty { asks[key] = nil }
     }
+
+    private func drop(_ cards: Set<String>, _ key: SessionKey) { asks[key]?.removeAll { cards.contains($0.payload.askId ?? "") } }
 }
 
 /// Tokens live in the Keychain, never in defaults.
