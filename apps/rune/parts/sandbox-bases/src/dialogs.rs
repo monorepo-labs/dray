@@ -5,9 +5,10 @@ use ui_base::dray_core::byo_boat::{BaseStatus, BoatBase, BuildStep, StepState};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, Button, Dialog, Look, Size, Variant, grow};
 use ui_base::{App, fade, radius, type_};
+use ui_settings_rows::{IconTile, card};
 
 use crate::model::{self, has_base, same_repo};
-use crate::rows::{self, Row};
+use crate::rows;
 use crate::state::{self, Bases, Log, Picking};
 use crate::{page, setup};
 
@@ -39,7 +40,7 @@ pub fn pick_repo(app: &App, id: &str, picking: &Picking, bases: &[BoatBase]) {
             .on_edit_opt(move |app: &mut App| picking_mut(app, &of).map(|p| &mut p.query))
     });
     let search = search
-        .pl(32.0)
+        .pl(33.0)
         .w_full()
         .child(
             icon(&lucide::SEARCH, 14.0)
@@ -141,7 +142,7 @@ fn repo_row(look: &Look, id: &str, slug: &str, picking: &Picking, bases: &[BoatB
         .radius(radius::LG)
         .cursor(Cursor::Pointer)
         .hover_fill(c.veil_raised)
-        .child(rows::tile(look, false, &dray::FOLDER))
+        .child(IconTile::new(&dray::FOLDER).build(look))
         .child(words)
         .children(built.then(|| icon(&dray::CHECK, 16.0).color(c.accent_add)))
         .children(picked.then(|| icon(&lucide::CHECK, 14.0).color(ink)))
@@ -269,7 +270,7 @@ pub fn build(app: &App, id: &str, base: &BoatBase, name: &str, log: Option<&Log>
                 .child(said);
             scrolls(body, 160.0).mt(-4.0)
         });
-        list.push(Row::Auto(col().w_full().child(line).children(error)));
+        list.push(col().w_full().child(line).children(error));
     }
 
     let leave = |app: &mut App| {
@@ -280,7 +281,7 @@ pub fn build(app: &App, id: &str, base: &BoatBase, name: &str, log: Option<&Log>
     let mut dialog = Dialog::new("bases/build-dialog", titled)
         .head(if failed { head.pr(32.0) } else { head })
         .width(480.0)
-        .child(rows::card(look, Some(c.veil_raised), list));
+        .child(card(look, list).fill(c.veil_raised));
     let own = base.error.as_deref().filter(|e| !e.is_empty() && !errors.contains(e));
     if let Some(error) = own.filter(|_| failed) {
         dialog = dialog.child(
@@ -391,10 +392,10 @@ pub fn paste_env(app: &App, edit: &TextEdit) {
         .key("bases/env-box")
         .w_full()
         .h(8.0 * type_::UI.line_height + 18.0)
-        .px(10.0)
+        .px(11.0)
         .py(9.0)
         .radius(radius::LG)
-        .border(1.0, c.input)
+        .border(1.0, if edit.focused { c.ring } else { c.input })
         .focus_within_ring(3.0, 0.0, fade(c.ring, 0.5))
         .scroll(ScrollSpec::default())
         .child(field);

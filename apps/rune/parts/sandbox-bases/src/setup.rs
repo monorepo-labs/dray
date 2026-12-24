@@ -5,11 +5,12 @@ use rune::{Cursor, El, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{self, At, Button, Item, Look, Menu, Size, Variant, grow};
 use ui_base::{App, fade, radius, type_};
+use ui_settings_rows::{CardRow, card};
 
 use crate::dialogs;
 use crate::model::{self, EnvEdit};
 use crate::page::{self, AppRow, EnvRow, Field, Page};
-use crate::rows::{self, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_UP, Row, SPARK};
+use crate::rows::{self, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_UP, SPARK};
 use crate::state::{self, Bases, bases};
 
 const MASK: &str = "••••••••••••••••";
@@ -146,8 +147,8 @@ fn ghost(look: &Look, key: &str, label: &str, glyph: &'static rune::Icon) -> El 
         .build(look)
 }
 
-fn none(look: &Look) -> Row {
-    Row::Auto(rows::card_row(look, None, "None", true, None, Vec::new()))
+fn none(look: &Look) -> El {
+    CardRow::new("None").dim(true).build(look)
 }
 
 fn environment(look: &Look, page: &Page) -> El {
@@ -166,10 +167,7 @@ fn environment(look: &Look, page: &Page) -> El {
     let list = if page.env.is_empty() {
         vec![none(look)]
     } else {
-        page.env
-            .iter()
-            .map(|v| Row::Fixed(env_row(look, page, v), 48.0))
-            .collect()
+        page.env.iter().map(|v| env_row(look, page, v).h(48.0)).collect()
     };
     col()
         .w_full()
@@ -179,7 +177,7 @@ fn environment(look: &Look, page: &Page) -> El {
             Some(page.env.len().to_string()),
             vec![paste, add],
         ))
-        .child(rows::card(look, None, list))
+        .child(card(look, list))
 }
 
 pub fn add_pasted(app: &mut App) {
@@ -229,7 +227,7 @@ fn env_row(look: &Look, page: &Page, var: &EnvRow) -> El {
             .cursor(Cursor::Pointer)
             .child(icon(glyph, 14.0).color(c.muted_foreground).group_color(c.foreground))
             .on_press(move |app: &mut App| page::reveal(app, &of));
-        value = value.pr(32.0).child(eye.pin(None, Some(0.0), Some(8.0), None));
+        value = value.pr(33.0).child(eye.pin(None, Some(0.0), Some(8.0), None));
     }
     let remove = Button::new(format!("bases/env/{id}/remove"))
         .name(format!("Remove {named}"))
@@ -279,7 +277,7 @@ fn field(look: &Look, page: &Page, label: &str, which: Field, edit: &rune::TextE
             .items_center()
             .child(icon(&SPARK, 12.0).color(c.muted_foreground))
             .child(text("Detected").font(font).color(c.muted_foreground));
-        input = input.pr(80.0).child(chip.pin(None, Some(0.0), Some(10.0), None));
+        input = input.pr(81.0).child(chip.pin(None, Some(0.0), Some(10.0), None));
     }
     named_row(look, label).child(input)
 }
@@ -339,20 +337,14 @@ fn commands(app: &App, page: &Page) -> El {
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
     let list = vec![
-        Row::Fixed(named_row(look, "Base").child(pick), 48.0),
-        Row::Fixed(
-            field(look, page, "Runtime", Field::Runtime, &page.runtime, "runtime"),
-            48.0,
-        ),
-        Row::Fixed(
-            field(look, page, "Install", Field::Install, &page.install, "install"),
-            48.0,
-        ),
+        named_row(look, "Base").child(pick).h(48.0),
+        field(look, page, "Runtime", Field::Runtime, &page.runtime, "runtime").h(48.0),
+        field(look, page, "Install", Field::Install, &page.install, "install").h(48.0),
     ];
     col()
         .w_full()
         .child(rows::heading(look, "Setup", None, Vec::new()))
-        .child(rows::card(look, None, list))
+        .child(card(look, list))
 }
 
 fn apps(look: &Look, page: &Page) -> El {
@@ -370,12 +362,12 @@ fn apps(look: &Look, page: &Page) -> El {
     let list = if page.apps.is_empty() {
         vec![none(look)]
     } else {
-        page.apps.iter().map(|a| Row::Auto(app_row(look, page, a))).collect()
+        page.apps.iter().map(|a| app_row(look, page, a)).collect()
     };
     col()
         .w_full()
         .child(rows::heading(look, "Apps", Some(count), vec![add]))
-        .child(rows::card(look, None, list))
+        .child(card(look, list))
 }
 
 fn app_row(look: &Look, page: &Page, at: &AppRow) -> El {

@@ -1,10 +1,9 @@
-//! The rows and cards the page is made of: `SettingsCard.tsx`,
-//! `ServerUpdateLine.tsx` and `SandboxIcon.tsx`, as far as this page draws them.
-//! `ui-settings-rows` and `ui-icons` own those files; this goes when they land.
+//! What this page draws that the shared Settings rows do not: the setup page's
+//! heading, `ServerUpdateLine.tsx` and `SandboxIcon.tsx`.
 
-use rune::{Color, El, Icon, col, el, icon, row, text};
+use rune::{Color, El, Icon, el, icon, row, text};
 use ui_base::kit::{self, Look, grow};
-use ui_base::{fade, radius, type_};
+use ui_base::{fade, type_};
 
 use crate::state::Fail;
 
@@ -66,104 +65,6 @@ pub fn provider_icon(look: &Look, provider: &str, name: &str, size: f32, ink: Co
     el().size(size, size)
         .child(icon(under, size).color(ink).absolute(0.0, 0.0))
         .child(over.color(look.c.card).absolute(0.0, 0.0))
-}
-
-fn or(set: Color, otherwise: Color) -> Color {
-    if set == Color::TRANSPARENT { otherwise } else { set }
-}
-
-/// A row of a card. A fixed one's height holds the line under it, as a CSS
-/// border does; an auto one grows by it.
-pub enum Row {
-    Auto(El),
-    Fixed(El, f32),
-}
-
-/// `SettingsCard`: filled, borderless, its rows split by the page's own tone.
-pub fn card(look: &Look, fill: Option<Color>, rows: Vec<Row>) -> El {
-    let line = or(look.var("--settings-card-divide"), look.c.background);
-    let last = rows.len().saturating_sub(1);
-    let mut card = col()
-        .w_full()
-        .radius(radius::XL)
-        .fill(fill.unwrap_or_else(|| or(look.var("--settings-card"), look.c.card)));
-    for (i, r) in rows.into_iter().enumerate() {
-        card = card.child(match r {
-            Row::Auto(e) => e,
-            Row::Fixed(e, h) => e.h(if i == last { h } else { h - 1.0 }),
-        });
-        if i != last {
-            card = card.child(el().h(1.0).w_full().fill(line));
-        }
-    }
-    card
-}
-
-/// `CardRow`: a tile, a title with a line under it, and what the row does at its end.
-pub fn card_row(look: &Look, tile: Option<El>, title: &str, dim: bool, detail: Option<El>, controls: Vec<El>) -> El {
-    let c = &look.c;
-    let ink = if dim { c.muted_foreground } else { c.foreground };
-    let words = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .pl(if tile.is_none() { 4.0 } else { 0.0 })
-        .child(
-            text(title.to_string())
-                .font(type_::medium(type_::UI))
-                .color(ink)
-                .truncate(),
-        )
-        .children(detail);
-    let ends = (!controls.is_empty()).then(|| row().items_center().gap(8.0).children(controls));
-    col().w_full().padding(8.0).child(
-        row()
-            .w_full()
-            .min_h(32.0)
-            .items_center()
-            .gap(12.0)
-            .children(tile)
-            .child(words)
-            .children(ends),
-    )
-}
-
-/// `IconTile`: an icon on its tile.
-pub fn tile(look: &Look, dim: bool, glyph: &'static Icon) -> El {
-    let c = &look.c;
-    let ink = if dim {
-        fade(c.muted_foreground, 0.6)
-    } else {
-        c.foreground
-    };
-    row()
-        .size(32.0, 32.0)
-        .center()
-        .radius(radius::LG)
-        .fill(c.veil_raised)
-        .child(icon(glyph, 16.0).color(ink))
-}
-
-/// `SettingsSection`: a heading, and what it does at its far end.
-pub fn section(look: &Look, title: &str, action: Option<El>) -> El {
-    let ink = look.c.muted_foreground;
-    let name = text(title.to_string())
-        .font(type_::medium(type_::UI))
-        .color(ink)
-        .truncate()
-        .grow(1.0)
-        .min_w(0.0);
-    let head = row()
-        .role("heading")
-        .label(title)
-        .w_full()
-        .h(32.0)
-        .px(4.0)
-        .gap(8.0)
-        .items_center()
-        .child(name)
-        .children(action);
-    col().w_full().gap(4.0).child(head)
 }
 
 /// The setup page's heading: a count beside the name, tighter to its card.

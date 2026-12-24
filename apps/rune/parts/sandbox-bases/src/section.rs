@@ -5,9 +5,10 @@ use ui_base::dray_core::byo_boat::{AutoRebuild, BaseJob, BaseStatus, BoatBase, E
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, At, Button, Entry, Item, Look, Menu, Size, Variant};
 use ui_base::{App, radius, type_};
+use ui_settings_rows::{CardRow, IconTile, Section, card};
 
 use crate::model::{self, AUTO_START, DAYS, clock_time, has_base, same_repo};
-use crate::rows::{self, CHEVRON_DOWN, Row};
+use crate::rows::{self, CHEVRON_DOWN};
 use crate::state::{self, Account, Bases};
 use crate::{dialogs, page};
 
@@ -39,14 +40,14 @@ pub fn draw(app: &App, id: &str) -> El {
     let repos = model::repos(projects.iter().map(|p| p.remote.as_deref()), &account.bases);
     let unset = |repo: &&String| account.base(repo).is_none_or(|b| b.status == BaseStatus::Setup);
     let first = repos.iter().find(unset);
-    let mut list: Vec<Row> = repos
+    let mut list: Vec<El> = repos
         .iter()
         .map(|repo| {
             let primary = missing.is_none() && first == Some(repo);
-            Row::Auto(base_row(app, id, account, repo, missing.is_some(), primary))
+            base_row(app, id, account, repo, missing.is_some(), primary)
         })
         .collect();
-    list.push(Row::Auto(add_row(look, id, missing.is_some())));
+    list.push(add_row(look, id, missing.is_some()));
 
     let behind = account.bases.iter().filter(|b| account.offers_update(b)).count();
     let all = (behind >= 2).then(|| {
@@ -71,6 +72,10 @@ pub fn draw(app: &App, id: &str) -> El {
         dialogs::build(app, id, base, &project_name(app, &base.repo), account.log.as_ref());
     }
 
+    let mut heading = Section::new("Project bases");
+    if let Some(all) = all {
+        heading = heading.action(all);
+    }
     let (shown, gone) = (id.to_string(), id.to_string());
     col()
         .key(format!("bases/{id}"))
@@ -78,11 +83,7 @@ pub fn draw(app: &App, id: &str) -> El {
         .gap(16.0)
         .on_mount(move |app: &mut App, _: &mut Tx| state::mounted(app, &shown))
         .on_unmount(move |app: &mut App, _: &mut Tx| state::unmounted(app, &gone))
-        .child(
-            rows::section(look, "Project bases", all)
-                .child(notes)
-                .child(rows::card(look, None, list)),
-        )
+        .child(heading.child(notes).child(card(look, list)).build(look))
         .children(failed.map(|f| col().w_full().px(4.0).child(rows::failure(look, &f))))
 }
 
@@ -93,14 +94,10 @@ pub fn repo_dialog_key(id: &str) -> String {
 
 fn add_row(look: &Look, id: &str, locked: bool) -> El {
     let of = id.to_string();
-    let inner = rows::card_row(
-        look,
-        Some(rows::tile(look, locked, &dray::GIT_HUB)),
-        "Add from GitHub",
-        locked,
-        None,
-        Vec::new(),
-    );
+    let inner = CardRow::new("Add from GitHub")
+        .icon(IconTile::new(&dray::GIT_HUB).dim(locked).build(look))
+        .dim(locked)
+        .build(look);
     let e = kit::focus_ring(look, inner)
         .key(repo_dialog_key(id))
         .role("button")
@@ -212,14 +209,13 @@ fn base_row(app: &App, id: &str, account: &Account, repo: &str, locked: bool, pr
     }
 
     let detail = base.and_then(|b| detail(app, id, account, b, auto));
-    rows::card_row(
-        look,
-        Some(rows::tile(look, false, &dray::FOLDER)),
-        &name,
-        false,
-        detail,
-        controls,
-    )
+    let line = CardRow::new(name)
+        .icon(IconTile::new(&dray::FOLDER).build(look))
+        .children(controls);
+    match detail {
+        Some(detail) => line.detail(detail).build(look),
+        None => line.build(look),
+    }
 }
 
 fn detail(app: &App, id: &str, account: &Account, base: &BoatBase, auto: Option<AutoRebuild>) -> Option<El> {
@@ -440,12 +436,8 @@ pub fn size_row(app: &App, id: &str) -> Option<El> {
     let button = b.build(look).on_press(move |app: &mut App| {
         app.open_menu(menu.clone(), At::Key(key.clone(), Side::Bottom));
     });
-    Some(rows::card_row(
-        look,
-        Some(rows::tile(look, false, &dray::SERVERS)),
-        "Default size",
-        false,
-        None,
-        vec![button],
-    ))
+    let line = CardRow::new("Default size")
+        .icon(IconTile::new(&dray::SERVERS).build(look))
+        .child(button);
+    Some(line.build(look))
 }
