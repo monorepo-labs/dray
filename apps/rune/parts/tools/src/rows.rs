@@ -117,7 +117,7 @@ fn brief(look: &Look, row_: &Row, open: bool) -> El {
         return flow.wrap_anywhere();
     }
     // Only whole lines can shimmer, so the label stands beside the rest of its own.
-    let light = (lit && !label.is_empty()).then(|| kit::shimmer(look, label, type_::CHAT));
+    let light = (lit && !label.is_empty()).then(|| row().child(kit::shimmer(look, label, type_::CHAT)));
     row()
         .shrink()
         .min_w(0.0)
