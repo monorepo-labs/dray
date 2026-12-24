@@ -575,7 +575,9 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 `parts/telemetry` · needs `base` · [cases](port/desktop.md) · 424 lines
 
-Analytics and error reports. The survey pop-up is PostHog's own web widget: ask before writing one.
+Analytics and error reports. **Works**, and draws nothing. Count something with `Action::Report` (`crates/base/src/report.rs`), which covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
+
+Left: surveys. The pop-up is PostHog's own web widget: ask before writing one.
 
 Files: `lib/analytics.ts` `lib/surveys.ts` `lib/scriptErrors.ts`
 

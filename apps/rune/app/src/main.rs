@@ -5,6 +5,8 @@ use ui_base::Part;
 /// Every part, one line each. Where two answer the same place the first wins,
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 static PARTS: &[&dyn Part] = &[
+    // Before the rest, so a panic while one of them starts up is reported.
+    &part_telemetry::Telemetry,
     &part_shell::Shell,
     &part_tabs::Tabs,
     &part_splits::Splits,
@@ -62,7 +64,6 @@ static PARTS: &[&dyn Part] = &[
     &part_notices::Notices,
     &part_breaks::Breaks,
     &part_sign_in::SignIn,
-    &part_telemetry::Telemetry,
     &part_desktop::Desktop,
 ];
 
