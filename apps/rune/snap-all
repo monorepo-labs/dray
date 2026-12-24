@@ -1,5 +1,5 @@
 #!/bin/sh
 # Draws every part's scenes, a few at a time: the quick check that nothing else broke.
 cd "$(dirname "$0")"
-ls parts/*/examples/snap-*.rs | sed 's|parts/\([^/]*\)/.*|\1|' | xargs -P 4 -I{} sh -c './snap {} >/dev/null 2>&1 || echo "failed: {}"'
+ls parts/*/examples/snap-*.rs crates/*/examples/snap-*.rs | sed 's|.*/snap-\(.*\)\.rs|\1|' | xargs -P 4 -I{} sh -c './snap {} >/dev/null 2>&1 || echo "failed: {}"'
 find out -name "*.png" -newer Cargo.toml | wc -l | xargs echo "pictures in out/:"
