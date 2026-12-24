@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{TextEdit, Tx};
+use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx, col, el};
 use serde_json::{Value, json};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::events::ApprovalPolicy;
@@ -11,6 +11,7 @@ use ui_base::{Action, App, Page, Part, fixture};
 
 use crate::form::{self, bought, change, shown_server, submit, verb};
 use crate::server::CLOUD;
+use crate::view::{float, has_choice};
 use crate::{Bots, State};
 
 type Calls = Arc<Mutex<Vec<(String, Value)>>>;
@@ -22,6 +23,13 @@ fn app(answers: &[(&'static str, Value)]) -> (App, Calls) {
     fixture::world(&mut app);
     let calls = Calls::default();
     answer(&mut app, &calls, answers);
+    (app, calls)
+}
+
+/// [`app`] with Cloud offered, as it is once `machines` is in.
+fn cloud_app(answers: &[(&'static str, Value)]) -> (App, Calls) {
+    let (mut app, calls) = app(answers);
+    app.part_mut::<State>().cloud = true;
     (app, calls)
 }
 
@@ -262,9 +270,24 @@ fn a_bot_with_no_chat_has_no_stance_to_pick() {
 }
 
 #[test]
+fn cloud_is_not_offered_until_a_bot_can_live_there() {
+    let (mut app, calls) = app(&[("cloud_api", cloud(Value::Null))]);
+    // Another page may have read the plan already.
+    app.cloud.want_bots();
+    assert!(app.cloud.cloud_bots().bots.is_some());
+    new_bot(&mut app, "Ada");
+    assert!(!has_choice(&app));
+    edit(&mut app);
+    assert!(!has_choice(&app));
+    assert_eq!(asked(&calls, "cloud_api").len(), 1, "the dialog reads no plan");
+    app.part_mut::<State>().cloud = true;
+    assert!(has_choice(&app));
+}
+
+#[test]
 fn cloud_without_a_plan_says_what_it_costs() {
     let priced = |cents: f64, plan: Value| {
-        let (mut app, _) = app(&[("cloud_api", json!({ "priceCents": cents, "plan": plan }))]);
+        let (mut app, _) = cloud_app(&[("cloud_api", json!({ "priceCents": cents, "plan": plan }))]);
         new_bot(&mut app, "Ada");
         change(&mut app, |f| f.server = CLOUD.into());
         verb(&app, form::form(&app).expect("open"))
@@ -276,7 +299,7 @@ fn cloud_without_a_plan_says_what_it_costs() {
 
 #[test]
 fn no_bot_is_made_until_the_plan_is_paid_for() {
-    let (mut app, calls) = app(&[("cloud_api", cloud(Value::Null)), ("create_bot", made())]);
+    let (mut app, calls) = cloud_app(&[("cloud_api", cloud(Value::Null)), ("create_bot", made())]);
     new_bot(&mut app, "Ada");
     change(&mut app, |f| f.server = CLOUD.into());
     press(&mut app);
@@ -289,7 +312,7 @@ fn no_bot_is_made_until_the_plan_is_paid_for() {
 #[test]
 fn a_failed_create_keeps_the_cloud_machine_for_the_retry() {
     let plan = cloud(json!({ "name": "Cloud" }));
-    let (mut app, calls) = app(&[
+    let (mut app, calls) = cloud_app(&[
         ("cloud_api", plan),
         ("start_cloud_machine", json!("cm")),
         ("create_bot", json!("!disk full")),
@@ -390,7 +413,7 @@ fn a_move_to_cloud_asks_for_the_agents_sign_in() {
     };
     let accounts =
         |state: &str| json!([{ "harness": "claude_code", "accounts": [{ "label": "Ada", "state": state }] }]);
-    let (mut app, calls) = app(&steps(accounts("logged_out")));
+    let (mut app, calls) = cloud_app(&steps(accounts("logged_out")));
     app.cloud.set_servers(vec![cloud_machine()]);
     moving(&mut app, CLOUD);
     press(&mut app);
@@ -453,10 +476,72 @@ fn a_delete_goes_by_the_sidebars_own_order() {
 }
 
 #[test]
+fn a_delete_opens_a_bot_with_no_chat_on_its_own_page() {
+    let (mut app, _) = app(&[("delete_bot", json!(null)), ("list_bots", json!([made()]))]);
+    app.act(Action::DeleteBot("bot".into()), &mut Tx::default());
+    crate::delete(&mut app, &mut Tx::default());
+    assert_eq!(app.nav.new_bot.as_deref(), Some("b2"));
+    assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+}
+
+#[test]
 fn deleting_the_last_bot_leaves_the_new_task_page() {
     let (mut app, _) = app(&[("delete_bot", json!(null)), ("list_bots", json!([]))]);
     app.nav.page = Page::Task;
     app.act(Action::DeleteBot("bot".into()), &mut Tx::default());
     crate::delete(&mut app, &mut Tx::default());
     assert_eq!(app.nav.page, Page::NewTask);
+}
+
+/// The dialogs over an empty window, with `key` pressed as a keyboard would.
+fn window(app: App) -> (Runtime<App>, impl Fn(&mut Runtime<App>, Key, Mods)) {
+    fn view(app: &App, cx: &mut Cx<App>) -> El {
+        cx.web_focus();
+        float(app);
+        col().w_full().h_full().child(el()).children(app.take_layer())
+    }
+    let settle = |rt: &mut Runtime<App>| {
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    };
+    let mut rt = Runtime::new(app, view, (1200.0, 800.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    let key = move |rt: &mut Runtime<App>, key, mods| {
+        rt.key(KeyEvent { key, mods });
+        settle(rt);
+    };
+    (rt, key)
+}
+
+#[test]
+fn opening_on_the_name_keeps_it_and_a_tab_into_it_selects_it() {
+    let (mut app, _) = app(&[]);
+    edit(&mut app);
+    let name = |rt: &Runtime<App>| {
+        rt.state
+            .part::<State>()
+            .unwrap()
+            .form
+            .as_ref()
+            .unwrap()
+            .name
+            .text()
+            .to_string()
+    };
+    let (mut rt, key) = window(app);
+    let was = name(&rt);
+    key(&mut rt, Key::Text("s".into()), Mods::default());
+    assert_eq!(name(&rt), format!("{was}s"));
+    key(&mut rt, Key::Tab, Mods::default());
+    key(
+        &mut rt,
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    key(&mut rt, Key::Text("B".into()), Mods::default());
+    assert_eq!(name(&rt), "B");
 }

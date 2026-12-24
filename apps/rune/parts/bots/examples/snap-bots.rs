@@ -59,6 +59,7 @@ fn servers(app: &mut App) {
             ServerStatus::Disconnected,
         ),
     ]);
+    app.part_mut::<State>().cloud = true;
     app.answers(&[("cloud_api", json!({ "payments": true, "priceCents": 1200 }))]);
 }
 

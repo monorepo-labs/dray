@@ -203,6 +203,8 @@ More than one server at once: remote over SSH, token, relay; qualified ids; offl
 
 From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
 
+From `bots`: once `server::call` can reach another server and `start_cloud_machine` answers, turn `State::cloud` on, or drop the flag, so New bot and Edit offer Cloud. Never test it with a real checkout.
+
 Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags.ts` `lib/serverOrgs.ts` `hooks/useServerOrgs.ts` `hooks/useOrgLink.ts`
 
 ### editor
@@ -411,6 +413,8 @@ Model, effort, fast, agent and stance.
 
 The pull requests page's start box wants its picker through `Place::StartModel`, sending `Action::PickStartModel`.
 
+From `bots` and `pulls`: each repairs a saved pick its agent no longer lists, in `parts/bots/src/pick.rs` and in `repaired` of `parts/pulls/src/start.rs`. Fold them into one here; the one in `bots` does what React does. New bot wants its picker through `Place::ModelPicker`.
+
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
 ### mentions
@@ -618,6 +622,8 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 `parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 381 lines
 
 Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s. Three things are stand-ins until their own jobs land: `server` sends calls down the one connection there is (`machines`), `pick` and `stance` read the composer's pick from `ade.composerPrefs`, where React keeps it (`pickers`, which also answers `Place::ModelPicker`), and the sign-in after a move to Cloud is an empty dialog (`signin`).
+
+**Cloud is hidden here** until `machines` is in: its checkout takes real money, and no bot could be made there after it. The code is all there behind `State::cloud` in `parts/bots/src/lib.rs`, which nothing but tests and snapshots sets.
 
 Files: `components/NewBotDialog.tsx`
 

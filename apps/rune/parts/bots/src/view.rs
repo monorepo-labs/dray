@@ -4,7 +4,7 @@ use rune::{Color, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::cloud::{Error, LOCAL, ServerStatus};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::session::Harness;
-use ui_base::faces::{COLOURS, Colour, Mood, SHAPES, bot_face};
+use ui_base::faces::{Avatar, COLOURS, Colour, Face, Mood, SHAPES, swatch};
 use ui_base::icons::dray;
 use ui_base::kit::{
     At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, focus_ring, input, menu_trigger, spinner,
@@ -13,9 +13,11 @@ use ui_base::{App, Place, fade, stand_in, type_};
 
 use crate::form::{Form, change, close, harness, shown_server, shut, submit, verb};
 use crate::server::{CLOUD, name, remotes};
-use crate::{State, face, stance};
+use crate::{State, stance};
 
 const KEY: &str = "bot-form";
+/// One seed for every face here, so they differ by shape and colour alone.
+const SEED: &str = "new-bot";
 const SERVER_MENU: &str = "bot-form/server";
 const STANCE_MENU: &str = "bot-form/stance";
 
@@ -33,15 +35,18 @@ pub fn float(app: &App) {
 fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     let look = app.look();
     let title = if form.editing.is_some() { "Edit bot" } else { "New bot" };
-    let portrait = bot_face(look, &face::drawn(&form.avatar), 96.0, Mood::Alive(0.0));
+    let face = Face::new(SEED, Some(&Avatar::from(&form.avatar))).size(96.0);
+    let portrait = face.mood(Mood::Alive(0.0)).el(look);
     let field = input(look, "bot-form/name", &form.name, "Name your bot", |field| {
         field
             .font(type_::UI)
             .align(rune::Align::Center)
             .label("Bot name")
             .autofocus()
-            // Radix selects the field it opens on, so typing replaces an old name.
-            .select_all_on_focus(true)
+            // As a browser: a Tab into it selects the name, and opening on it leaves
+            // the caret at the end, or the first key would wipe the name.
+            .select_all_on_focus(form.entered)
+            .on_focus_change(|app: &mut App, _, _| change(app, |f| f.entered = true))
             .on_edit_opt(|app: &mut App| Some(&mut app.part_mut::<State>().form.as_mut()?.name))
             .on_submit(submit)
     });
@@ -128,11 +133,13 @@ fn radio(app: &App, key: String, name: &str, on: bool) -> El {
 
 fn shapes(app: &App, form: &Form) -> El {
     let look = app.look();
-    let picked = face::shape_of(&form.avatar);
+    let picked = Avatar::from(&form.avatar).shape().name;
     let cell = |shape: &'static str| {
         let on = picked == shape;
-        let mut avatar = form.avatar.clone();
-        avatar.shape = shape.into();
+        let avatar = Avatar {
+            shape: shape.into(),
+            ..Avatar::from(&form.avatar)
+        };
         let (rest, hover) = match on {
             true => (look.fill_soft(), look.fill_soft()),
             false => (Color::TRANSPARENT, fade(look.c.muted, 0.6)),
@@ -142,7 +149,7 @@ fn shapes(app: &App, form: &Form) -> El {
             .radius(24.0)
             .fill(rest)
             .hover_fill(hover)
-            .child(bot_face(look, &face::drawn(&avatar), 36.0, Mood::Idle))
+            .child(Face::new(SEED, Some(&avatar)).size(36.0).key(shape).el(look))
             .on_press(move |app: &mut App| change(app, |f| f.avatar.shape = shape.into()))
     };
     grid("Shape", 5, 8.0, SHAPES.iter().map(|s| cell(s.name)).collect())
@@ -150,32 +157,29 @@ fn shapes(app: &App, form: &Form) -> El {
 
 fn colours(app: &App, form: &Form) -> El {
     let look = app.look();
-    let picked = face::colour_of(&form.avatar).map(|c| c.name);
+    let picked = Avatar::from(&form.avatar).colour().map(|c| c.name);
     let cell = |colour: &'static Colour| {
         let on = picked == Some(colour.name);
         // White needs an edge on a white sheet.
-        let edge = rune::Shadow {
-            x: 0.0,
-            y: 0.0,
-            blur: 0.0,
-            spread: 1.0,
-            color: Color::BLACK.alpha(0.12),
-            inset: true,
-        };
+        let edge = el()
+            .absolute(0.0, 0.0)
+            .size(28.0, 28.0)
+            .radius(14.0)
+            .border(1.0, Color::BLACK.alpha(0.12));
         let ring = el()
             .absolute(-4.0, -4.0)
             .size(36.0, 36.0)
             .radius(18.0)
             .border(2.0, fade(look.c.ring, 0.7));
-        let disc = radio(app, format!("bot-form/colour/{}", colour.name), colour.label, on)
+        radio(app, format!("bot-form/colour/{}", colour.name), colour.label, on)
             .size(28.0, 28.0)
             .radius(14.0)
-            .box_shadow(edge)
+            .child(swatch(look, colour, 28.0))
+            .child(edge)
             .children(on.then_some(ring))
             .on_press(move |app: &mut App| {
-                change(app, |f| f.avatar = face::with_colour(&f.avatar, colour));
-            });
-        face::swatch(disc, colour, 28.0)
+                change(app, |f| f.avatar = Avatar::from(&f.avatar).with_colour(colour).into());
+            })
     };
     grid("Colour", 6, 10.0, COLOURS.iter().map(cell).collect())
 }
@@ -237,13 +241,13 @@ fn opens(e: El, id: &'static str) -> El {
 }
 
 /// Whether there is anywhere but This Mac to put a bot.
-fn has_choice(app: &App) -> bool {
+pub fn has_choice(app: &App) -> bool {
     has_cloud(app) || !remotes(app).is_empty()
 }
 
 /// Cloud is offered: the reader is signed in, and Cloud for bots is on.
 fn has_cloud(app: &App) -> bool {
-    app.cloud.cloud_bots().bots.is_some()
+    app.part::<State>().is_some_and(|s| s.cloud) && app.cloud.cloud_bots().bots.is_some()
 }
 
 fn server_trigger(app: &App, form: &Form) -> Option<El> {
@@ -342,9 +346,9 @@ fn stance_menu(app: &App, form: &Form, harness: Harness) -> Option<Menu<App>> {
             .checked(mode == now)
             .on_select(move |app: &mut App, _| change(app, |f| f.stance = mode));
         if mode == ApprovalPolicy::BypassPermissions {
+            // Its tint is the kit's own for a dangerous row.
             item = item.danger();
-        }
-        if let Some(tint) = tint(app, mode) {
+        } else if let Some(tint) = tint(app, mode) {
             item = item.tint(tint);
         }
         item.into()

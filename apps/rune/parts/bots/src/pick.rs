@@ -4,20 +4,12 @@
 
 use rune::Tx;
 use serde_json::{Value, json};
-use ui_base::App;
 use ui_base::cloud::LOCAL;
-use ui_base::dray_core::models::{Effort, Model};
+use ui_base::dray_core::models::{Effort, Model, ModelId};
 use ui_base::dray_core::session::Harness;
+use ui_base::{App, ModelPick};
 
 use crate::server::{CLOUD, call};
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pick {
-    pub harness: Harness,
-    pub model: String,
-    pub effort: Option<Effort>,
-    pub fast: bool,
-}
 
 /// The model an agent starts on. Empty for one of many providers', whose own
 /// settings name it.
@@ -31,21 +23,25 @@ fn default_model(harness: Harness) -> &'static str {
     }
 }
 
+fn model_id(id: &str) -> ModelId {
+    serde_json::from_value(json!(id)).expect("a model id is any string")
+}
+
 fn prefs(app: &App) -> &Value {
     app.prefs.get("ade.composerPrefs").unwrap_or(&Value::Null)
 }
 
 /// `ade.composerPrefs` as it stands, before any list says what can run.
-pub fn pick(app: &App) -> Pick {
+pub fn pick(app: &App) -> ModelPick {
     let prefs = prefs(app);
     let harness = serde_json::from_value(prefs["harness"].clone()).unwrap_or(Harness::ClaudeCode);
     let key = json!(harness);
     let own = key.as_str().and_then(|h| prefs["modelByHarness"][h].as_str());
     let model = own.unwrap_or(default_model(harness));
-    Pick {
+    ModelPick {
         harness,
         effort: effort_of(prefs, model),
-        model: model.into(),
+        model: model_id(model),
         fast: prefs["fast"] == true,
     }
 }
@@ -59,7 +55,7 @@ pub fn usable_pick(
     app: &mut App,
     server: &str,
     tx: &mut Tx,
-    then: impl FnOnce(&mut App, Pick, &mut Tx) + Send + 'static,
+    then: impl FnOnce(&mut App, ModelPick, &mut Tx) + Send + 'static,
 ) {
     let (pick, prefs) = (pick(app), prefs(app).clone());
     let args = json!({ "harness": pick.harness });
@@ -71,10 +67,10 @@ pub fn usable_pick(
     });
 }
 
-fn narrow(mut pick: Pick, prefs: &Value, models: &[Model]) -> Pick {
-    pick.model = usable_model(models, &pick.model, pick.harness);
-    let model = models.iter().find(|m| m.id.as_str() == pick.model);
-    let remembered = effort_of(prefs, &pick.model);
+fn narrow(mut pick: ModelPick, prefs: &Value, models: &[Model]) -> ModelPick {
+    pick.model = model_id(&usable_model(models, pick.model.as_str(), pick.harness));
+    let model = models.iter().find(|m| m.id == pick.model);
+    let remembered = effort_of(prefs, pick.model.as_str());
     pick.effort = match model {
         Some(model) => usable_effort(model, remembered),
         None => remembered,
@@ -161,9 +157,9 @@ mod tests {
     fn sends_fast_only_where_it_can_be_honoured() {
         let all = [model("opus", &[], None, true), model("haiku", &[], None, false)];
         let fast = |harness, id: &str, models: &[Model], fast| {
-            let pick = Pick {
+            let pick = ModelPick {
                 harness,
-                model: id.into(),
+                model: model_id(id),
                 effort: None,
                 fast,
             };

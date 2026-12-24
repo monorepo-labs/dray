@@ -6,17 +6,19 @@ use ui_base::cloud::{Cancel, Error, LOCAL, SignInAgent, server_of_path};
 use ui_base::dray_core::bots::{Bot, BotAvatar};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::session::Harness;
-use ui_base::{Action, App, Page};
+use ui_base::{Action, App, ModelPick, Page, faces};
 
-use crate::pick::{Pick, pick, usable_pick};
+use crate::pick::{pick, usable_pick};
 use crate::server::{CLOUD, Then, call, is_cloud_bots, refresh_bots, refused, said};
-use crate::{State, face, stance::stance_for};
+use crate::{State, stance::stance_for};
 
 /// The dialog while it is up. Closing drops it, so each opening starts clean.
 pub struct Form {
     /// The bot being edited, as it was when the dialog opened.
     pub editing: Option<Bot>,
     pub name: TextEdit,
+    /// The name has had the focus the dialog opens with.
+    pub entered: bool,
     pub avatar: BotAvatar,
     /// Where a new bot is made.
     pub server: String,
@@ -49,7 +51,8 @@ impl Form {
         let saved = editing.as_ref().and_then(|b| b.avatar.clone());
         Form {
             name,
-            avatar: saved.unwrap_or_else(face::default_avatar),
+            entered: false,
+            avatar: saved.unwrap_or_else(|| faces::Avatar::default().into()),
             editing,
             server: LOCAL.into(),
             move_to: None,
@@ -100,7 +103,9 @@ pub fn open_edit(app: &mut App, bot: Bot) {
 fn open(app: &mut App, form: Form) {
     app.menu = None;
     app.part_mut::<State>().form = Some(form);
-    app.cloud.want_bots();
+    if app.part::<State>().is_some_and(|s| s.cloud) {
+        app.cloud.want_bots();
+    }
 }
 
 /// Closes it, unless it is at work: closed and opened again meanwhile, the old
@@ -122,7 +127,7 @@ struct Asked {
     name: String,
     avatar: BotAvatar,
     stance: ApprovalPolicy,
-    pick: Pick,
+    pick: ModelPick,
 }
 
 /// The agent the stance menu is for: the composer's, or an edited bot's chat's.
