@@ -112,9 +112,6 @@ fn tile(app: &App, of: Tray, pin: &Pinned) -> El {
             .role("button")
             .label(format!("Open {}", file.name))
             .cursor(Cursor::ZoomIn)
-            .focusable(true)
-            .keyboard_focus_only()
-            .press_on_return()
             .children(photo)
             .on_press(move |app: &mut App, tx: &mut Tx| view(app, key.as_deref(), &path, tx));
         // The browser's own outline, astride the button's square edge.
@@ -168,9 +165,6 @@ fn tile(app: &App, of: Tray, pin: &Pinned) -> El {
         .radius(9.0)
         .border(1.0, c.border)
         .fill(c.secondary)
-        .focusable(true)
-        .keyboard_focus_only()
-        .press_on_return()
         .no_focus_ring()
         .group_opacity(0.0, 1.0)
         .group_motion(FADE, FADE)
