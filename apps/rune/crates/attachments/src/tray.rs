@@ -168,6 +168,25 @@ fn cache(app: &mut App) -> &ImageCache {
 
 /// How big a thumbnail is, in points.
 pub const THUMB: f32 = 56.0;
+const SCALE: f32 = 2.0;
+
+/// Rune draws no picture longer than this, in pixels.
+const LONGEST: f32 = 8192.0;
+
+/// Loose enough for a whole page's screenshot, which is taller than Rune draws
+/// and is scaled down as it is read.
+fn limits() -> ImageLimits {
+    ImageLimits::new()
+        .with_max_source_side(u32::from(u16::MAX))
+        .with_max_source_pixels(200_000_000)
+        .with_max_source_alloc(800_000_000)
+}
+
+/// Whether it is an animation, whose thumbnail plays too.
+fn moves(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(64)];
+    head.starts_with(b"GIF8") || (head.starts_with(b"RIFF") && head.windows(4).any(|w| w == b"ANIM"))
+}
 
 /// The thumbnail behind an attachment's `data:` preview.
 fn picture(app: &mut App, file: &Attachment) -> Option<Image> {
@@ -175,13 +194,13 @@ fn picture(app: &mut App, file: &Attachment) -> Option<Image> {
     let bytes: Arc<[u8]> = STANDARD.decode(data).ok()?.into();
     let snapshot = app.handle().is_none();
     let images = cache(app);
-    let moves = matches!(file.mime_type.as_deref(), Some("image/gif" | "image/webp"));
-    let image = match probe_raster(&bytes, ImageLimits::new()) {
+    let image = match probe_raster(&bytes, limits()) {
         // A 4K screenshot whole is 33MB for a tile. The tile is cropped, so its
         // short side is the one that has to fill it.
-        Ok(info) if !moves => {
+        Ok(info) if !moves(&bytes) => {
             let [w, h] = info.encoded_size.map(|side| side.max(1) as f32);
-            images.load_scaled(bytes, THUMB * w.max(h) / w.min(h), 2.0)
+            let side = (THUMB * w.max(h) / w.min(h)).min(LONGEST / SCALE);
+            images.load_scaled_with_limits(bytes, side, SCALE, limits())
         }
         _ => images.load(bytes),
     };
@@ -189,4 +208,33 @@ fn picture(app: &mut App, file: &Attachment) -> Option<Image> {
         let _ = image.wait();
     }
     Some(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(w: u32, h: u32) -> [u32; 2] {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(w, h)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data = STANDARD.encode(png.into_inner());
+        let file = json!({ "path": "/a.png", "name": "a.png", "size": 1, "mimeType": "image/png", "isImage": true, "preview": format!("data:image/png;base64,{data}") });
+        let file = serde_json::from_value(file).unwrap();
+        picture(&mut App::bare(), &file).unwrap().wait().unwrap()
+    }
+
+    #[test]
+    fn a_page_taller_than_rune_draws_still_has_a_thumbnail() {
+        assert_eq!(drawn(1200, 12_000), [112, 1120]);
+        assert_eq!(drawn(20, 12_000)[1], 8192);
+    }
+
+    #[test]
+    fn only_an_animation_is_read_whole() {
+        assert!(moves(b"GIF89a"));
+        assert!(moves(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0ANIM"));
+        assert!(!moves(b"RIFF\0\0\0\0WEBPVP8L"));
+    }
 }

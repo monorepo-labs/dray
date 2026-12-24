@@ -3,8 +3,7 @@
 //! A path on another machine is `dray://<server>/abs/path`, so every key built
 //! on one is unique across machines. Only a call to that machine unwraps it.
 
-/// The machine the app is attached to.
-pub const LOCAL: &str = "local";
+pub use crate::LOCAL;
 
 const SCHEME: &str = "dray://";
 
