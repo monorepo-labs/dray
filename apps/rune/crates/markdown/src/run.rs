@@ -365,6 +365,12 @@ impl Run {
         self.faces.push((at..end, "…".into()));
     }
 
+    /// How a selection shows over words in `ink`, on a bubble that has a colour of
+    /// its own, where the page's is lost.
+    pub fn selected_on(ink: Color) -> Color {
+        ink.alpha(0.3)
+    }
+
     /// The text as an element, with whatever its links do still to be said.
     pub fn build(mut self, font: TextStyle, color: Color, align: Align, look: &Theme) -> El {
         self.finish();

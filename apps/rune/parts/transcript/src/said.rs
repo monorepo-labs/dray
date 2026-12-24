@@ -220,6 +220,10 @@ fn bubble(app: &App, id: &str, body: &str, lines: usize, said: &Said, reply_to: 
     } else {
         run.build_clamped(type_::CHAT, ink, (lines, max - 24.0), look)
     });
+    let words = match own {
+        Some(_) => words.selection_color(ui_markdown::Run::selected_on(ink)),
+        None => words,
+    };
     let more = clipped.then(|| {
         let (label, id) = (if open { "Show less" } else { "Show more" }, id.to_string());
         let e = text(label)

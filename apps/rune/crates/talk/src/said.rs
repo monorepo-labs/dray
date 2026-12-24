@@ -313,6 +313,10 @@ pub(crate) fn bubble(app: &App, of: Bubble, run: Run, paint: &Paint) -> El {
     } else {
         run.build_clamped(type_::CHAT, ink, (of.lines, of.widest - 2.0 * PAD), look)
     };
+    let words = match filled {
+        Some(_) => words.selection_color(Run::selected_on(ink)),
+        None => words,
+    };
     let words = match of.links {
         Some(links) => words.on_link(move |app: &mut App, id: &str, tx: &mut Tx| links(app, id, tx)),
         None => words,
