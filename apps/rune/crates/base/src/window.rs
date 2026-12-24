@@ -64,6 +64,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     };
     col()
         .key("window")
+        .on_window_focus(|app: &mut App, focused, _| app.focus(focused))
         .w_full()
         .h_full()
         .fill(look.frame())
