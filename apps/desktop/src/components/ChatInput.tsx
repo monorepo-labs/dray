@@ -41,7 +41,7 @@ import { useGithubRepo, useIssueSearch } from "@/hooks/useIssueSearch";
 import { usePrMentions } from "@/hooks/usePrMarks";
 import { useRecentCommands } from "@/hooks/useRecentCommands";
 import { highlightSegments } from "@/lib/highlight";
-import { applyIssue, cutRange, insertIssue, issueSpan, rememberIssueTitle } from "@/lib/issue";
+import { applyIssue, bareIssueTag, cutRange, insertIssue, issueSpan, rememberIssueTitle } from "@/lib/issue";
 import { slugKey } from "@/lib/pr";
 import { chordFromKey, sameChord } from "@/lib/shortcuts";
 import { filterPrs, prEmptyNote, prIdentifier } from "@/lib/prMention";
@@ -1295,6 +1295,7 @@ export default function ChatInput({
                     if (e.key === "Enter" && plainEnter && !e.nativeEvent.isComposing) {
                       if (!e.shiftKey) {
                         e.preventDefault();
+                        if (bareIssueTag(issue, menuOpen, rowCount)) return;
                         submit();
                         return;
                       }

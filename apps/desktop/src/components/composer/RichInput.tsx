@@ -6,9 +6,11 @@ import {
   diffRange,
   paintedAs,
   selectionRange,
+  heldSelection,
   placeCaret,
   readValue,
   renderInto,
+  selectBetween,
   revealCaret,
 } from "@/lib/richDom";
 import { chipSignature, placeSegments, pushEntry, type Entry, type Placed } from "@/lib/richText";
@@ -207,8 +209,12 @@ export default function RichInput({
     // none of those — the browser has already put the character in — so it
     // reaches nothing here and the tree is left exactly as the browser left it.
     if (arrived || next !== signature.current || !paintedAs(el, placed, classOf)) {
+      // A selection reaching a chip opens it, and has to outlive that rebuild,
+      // or the Backspace after a select all deletes nothing.
+      const held = arrived || !focused.current ? null : heldSelection(el);
       renderInto(el, placed, classOf);
-      if (focused.current) placeCaret(el, target);
+      if (held && Math.min(held.anchor, held.focus) === target) selectBetween(el, held);
+      else if (focused.current) placeCaret(el, target);
     }
 
     domValue.current = value;

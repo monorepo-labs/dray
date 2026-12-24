@@ -1737,7 +1737,6 @@ function BasePage({
   onBuilding: () => void;
 }) {
   const { api, label } = useSandbox();
-  useOwnSettingsTitle(true);
   const machineName = useServers().find((s) => s.id === server)?.name ?? null;
   const [fixing, setFixing] = useState<string | null>(null);
   const [reading, setReading] = useState<{ step: string; title: string } | null>(null);

@@ -14,6 +14,18 @@ describe("readableStateColor", () => {
     expect(readableStateColor("#e2e2e2", false)).toBe("#e2e2e2");
   });
 
+  it("lifts only a near-black in dark mode", () => {
+    for (const dark of ["#000000", "#0a0a0a", "#1d1d3a"]) {
+      expect(luminance(readableStateColor(dark, false))).toBeGreaterThanOrEqual(0.14);
+    }
+    // GitHub's own darkest labels, which read as they are.
+    expect(readableStateColor("#5319e7", false)).toBe("#5319e7");
+    expect(readableStateColor("#b60205", false)).toBe("#b60205");
+    // The hue comes through the lift.
+    const navy = readableStateColor("#00003a", false);
+    expect(parseInt(navy.slice(5, 7), 16)).toBeGreaterThan(parseInt(navy.slice(1, 3), 16));
+  });
+
   it("darkens what light mode cannot show, and only that", () => {
     // Linear's own "In Progress" yellow and its pale "Todo" grey, the two the
     // page actually draws most.

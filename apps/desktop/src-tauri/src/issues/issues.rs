@@ -45,7 +45,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use ts_rs::TS;
 
-use crate::{settings, store};
+use crate::{
+    orchestration::{IssuesChangedEvent, ISSUES_CHANGED},
+    settings,
+    sink::Sink,
+    store,
+};
 
 /// Who tracks the issue. On the wire and on disk, which is what kept a session
 /// linked to a Linear issue readable when the second variant landed.
@@ -1653,10 +1658,14 @@ pub async fn disconnect_tracker(id: String) -> Result<IntegrationsView, String> 
 pub async fn unlink_issue(
     session_id: String,
     key: String,
+    sink: Sink,
 ) -> Result<Vec<IssueRef>, IssueUnavailable> {
-    store::unlink_session_issue(&session_id, &key)
+    let issues = store::unlink_session_issue(&session_id, &key)
         .await
-        .map_err(IssueUnavailable::other)
+        .map_err(IssueUnavailable::other)?;
+    let event = IssuesChangedEvent { session_id, issues: issues.clone() };
+    sink.emit(ISSUES_CHANGED, &event).ok();
+    Ok(issues)
 }
 
 #[cfg(test)]

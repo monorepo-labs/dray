@@ -219,6 +219,26 @@ export function placeCaret(root: HTMLElement, index: number): void {
   selection?.addRange(range);
 }
 
+/// The selection's two ends as indexes, or `null` for a caret or one elsewhere.
+/// Taken before a rebuild, which throws its nodes away, and put back after by
+/// [`selectBetween`].
+export function heldSelection(root: HTMLElement): { anchor: number; focus: number } | null {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return null;
+
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  if (!anchorNode || !focusNode || !root.contains(anchorNode) || !root.contains(focusNode)) return null;
+
+  return { anchor: offsetOf(root, anchorNode, anchorOffset), focus: offsetOf(root, focusNode, focusOffset) };
+}
+
+/// Selects between two indexes, the way round they were taken.
+export function selectBetween(root: HTMLElement, ends: { anchor: number; focus: number }): void {
+  const anchor = locate(root, ends.anchor);
+  const focus = locate(root, ends.focus);
+  window.getSelection()?.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+}
+
 /// Scrolls the box, and only the box, so the selection's moving end is in view.
 ///
 /// The browser does this for typing but not for a selection set from code —

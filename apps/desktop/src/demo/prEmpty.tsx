@@ -157,6 +157,7 @@ function Demo() {
               acting={null}
               act={async () => {}}
               refresh={() => {}}
+              reread={() => {}}
             />
           </TabBody>
         </RightPanel>
