@@ -888,7 +888,7 @@ From `transcript` or `bot-chat`: draw `Place::Waiting` at the foot of a transcri
 
 Waiting on others: `bot-chat` has the swipe that replies (`useSwipeReply`), for the card's rows to share from a crate; `machines` brings what is held for one that is down (`server_card` takes it) and `store.offline`.
 
-`App::settle_merged` is what follows a merge, for every Merge that settles its task: it asks before unsaved work goes with the worktree. `bot-tasks` and `bot-cards` still delete the tree without asking and should call it. `attach-project` holds one such question, so of two merges close together only the second is asked about.
+`App::settle_merged` is what follows a merge, for every Merge that settles its task: it asks before unsaved work goes with the worktree. `attach-project` holds one such question, so of two merges close together only the second is asked about.
 
 Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components/chat/StalledTasks.tsx` `hooks/useStalledTasks.ts` `lib/stalled.ts` `lib/serverStalls.ts`
 
