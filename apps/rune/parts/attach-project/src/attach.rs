@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use rune::{FileDialogOptions, TextEdit, Tx};
 use ui_base::dray_core::projects::GithubRepo;
-use ui_base::store::place::LOCAL;
 use ui_base::{Action, App, Reply, Value, error_text, json};
 
 use crate::gh;
@@ -63,7 +62,7 @@ pub fn edit(app: &mut App) -> &mut Attach {
 /// not on close, so a clone the reader closed the dialog on still lands, and
 /// reopens on the server it is running on.
 pub fn open(app: &mut App, initial: Server) {
-    let server = initial.filter(|id| servers::remotes(app).iter().any(|r| r.id == *id));
+    let server = initial.filter(|id| servers::remotes(app).any(|r| r.id == *id));
     let a = edit(app);
     if a.cloning.is_none() {
         a.server = server;
@@ -165,8 +164,9 @@ fn refusal(e: &Value) -> Refused {
 }
 
 pub fn progress(app: &mut App, payload: &Value) {
+    let from = app.machines.from().to_string();
     let a = edit(app);
-    if a.cloning.is_some() && payload["slug"].as_str() == a.cloning.as_deref() {
+    if from == servers::id(&a.server) && a.cloning.is_some() && payload["slug"].as_str() == a.cloning.as_deref() {
         // git pads its columns with spaces, which a page draws as one.
         let words = payload["line"].as_str().unwrap_or_default().split_whitespace();
         a.progress = words.collect::<Vec<_>>().join(" ");
@@ -273,7 +273,8 @@ pub fn choose_folder(tx: &mut Tx) {
 fn land(app: &mut App, server: &Server, reply: Reply, tx: &mut Tx) {
     match reply {
         Ok(list) => {
-            app.store.attached(server.as_deref().unwrap_or(LOCAL), list);
+            let server = servers::id(server);
+            app.chats(|store| store.attached(server, list));
             if let Some(path) = app.store.project.clone() {
                 app.act(Action::PickProject(Some(path)), tx);
             }
@@ -286,9 +287,9 @@ fn land(app: &mut App, server: &Server, reply: Reply, tx: &mut Tx) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::servers::{Remote, Remotes};
     use crate::testing::{Heard, app as bare};
     use ui_base::fixture;
+    use ui_base::servers::fixture::server;
 
     const DRAY: &str = fixture::DRAY;
 
@@ -435,10 +436,7 @@ mod tests {
     #[test]
     fn opening_again_resets_everything_but_a_clone_still_running() {
         let mut app = opened(&[("github_repos", repos())]);
-        app.part_mut::<Remotes>().0 = vec![Remote {
-            id: "vps".into(),
-            ..Remote::default()
-        }];
+        app.machines.servers.list = vec![server("vps", json!({}))];
         set_server(&mut app, Some("vps".into()));
         let a = edit(&mut app);
         a.cloning = Some("ada/engine".into());
@@ -446,8 +444,13 @@ mod tests {
         a.typing = true;
         a.failure = Some("no".into());
         close(&mut app);
-        progress(&mut app, &json!({ "slug": "ada/engine", "line": "Receiving" }));
-        progress(&mut app, &json!({ "slug": "ada/other", "line": "Nope" }));
+        let mut said = |server: &str, slug: &str, line: &str| {
+            let payload = json!({ "slug": slug, "line": line });
+            app.heard_from(server, "clone_progress", payload, &mut Tx::default());
+        };
+        said("vps", "ada/engine", "Receiving");
+        said("vps", "ada/other", "Nope");
+        said("local", "ada/engine", "Not here");
         open(&mut app, None);
         let a = state(&app).unwrap();
         assert_eq!(a.server.as_deref(), Some("vps"));
@@ -470,7 +473,7 @@ mod tests {
     fn each_server_keeps_its_own_list_and_a_switch_drops_the_pick() {
         let mut app = opened(&[("github_repos", repos())]);
         pick(&mut app, "ada/engine");
-        app.answers(&[("github_repos", json!([{ "slug": "vps/only" }]))]);
+        app.answer_elsewhere(|_, _, _| Ok(json!([{ "slug": "vps/only" }])));
         set_server(&mut app, Some("vps".into()));
         assert_eq!(slugs(&app), ["vps/only"]);
         assert_eq!(state(&app).unwrap().picked, None);
@@ -494,5 +497,20 @@ mod tests {
             said("Could not read repositories.")
         );
         assert_eq!(refusal(&json!("Dray is closing")), said("Dray is closing"));
+    }
+
+    #[test]
+    fn an_attach_on_another_server_replaces_that_servers_projects_alone() {
+        let mut app = opened(&[("github_repos", repos())]);
+        app.machines.servers.list = vec![server("vps", json!({}))];
+        let here = app.store.projects.len();
+        app.answer_elsewhere(|_, cmd, _| match cmd {
+            "add_project" => Ok(json!([{ "path": "/srv/app", "name": "app", "lastSelected": "2020-01-01T00:00:00Z" }])),
+            _ => Ok(repos()),
+        });
+        add(&mut app, Some("vps".into()), "/srv/app".into());
+        assert_eq!(app.store.projects.len(), here + 1);
+        assert_eq!(app.store.project.as_deref(), Some("dray://vps/srv/app"));
+        assert!(!edit(&mut app).open, "an attach that landed closes the dialog");
     }
 }

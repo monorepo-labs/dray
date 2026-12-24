@@ -9,6 +9,7 @@ use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Item, Menu, grow, pill_segmented, shadows};
 use ui_base::new_task::{last_task_picks, usable_pick};
+use ui_base::store::LOCAL;
 use ui_base::store::time::now_millis;
 use ui_base::{App, ModelPick, Place, Value, error_text, faces, fade, json, new_id, radius, type_};
 
@@ -182,7 +183,7 @@ fn attach(app: &mut App, path: String, ask: Ask) {
         move |app, reply, _| match reply {
             Err(e) => failed(app, &ask, format!("Could not attach {path}: {}", error_text(&e))),
             Ok(list) => {
-                app.store.land_projects(list);
+                app.land_projects(LOCAL, list);
                 reads::sync(app);
                 made(app, |p| p == path, ask);
             }
@@ -204,7 +205,7 @@ fn clone(app: &mut App, slug: String, ask: Ask) {
                 failed(app, &ask, why);
             }
             Ok(list) => {
-                app.store.land_projects(list);
+                app.land_projects(LOCAL, list);
                 reads::sync(app);
                 if let Some(pane) = pane(app, &ask) {
                     pane.cloning = None;
@@ -350,8 +351,10 @@ fn started(app: &mut App, ask: &Ask) {
 /// git's own line while a clone runs. "Cloning into" names a folder the reader never sees.
 pub fn clone_progress(app: &mut App, payload: &Value) {
     let line = payload["line"].as_str().unwrap_or_default();
+    let here = app.machines.from() == LOCAL;
     if let Some((slug, said)) = &mut app.part_mut::<State>().pane.cloning
         && payload["slug"] == slug.as_str()
+        && here
         && !line.starts_with("Cloning into")
     {
         *said = line.into();
@@ -510,7 +513,7 @@ fn bot_menu(app: &App, bot: &Bot) -> El {
 
 /// The composer's model picker on this pick, or, while no part draws one, its words alone.
 fn model(app: &App, pick: &ModelPick) -> El {
-    if let Some(picker) = app.draw(Place::StartModel(pick)) {
+    if let Some(picker) = app.draw(Place::StartModel(pick, LOCAL)) {
         return picker;
     }
     let id: String =

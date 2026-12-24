@@ -2,9 +2,9 @@
 
 use part_attach_project::attach::{self, Refused};
 use part_attach_project::gh::Missing;
-use part_attach_project::servers::{Remote, Remotes};
 use rune::{Side, TextEdit, Tx, col, el, row};
 use ui_base::kit::{Button, Size, Variant};
+use ui_base::servers::fixture::server;
 use ui_base::{Action, App, Value, fixture, json, snapshot};
 
 const SIZE: (f32, f32) = (1200.0, 800.0);
@@ -39,12 +39,9 @@ fn list(app: &mut App) {
 
 fn remote(app: &mut App) {
     world(app);
-    let one = |id: &str, name: &str, kind: &str| Remote {
-        id: id.into(),
-        name: name.into(),
-        kind: kind.into(),
-    };
-    app.part_mut::<Remotes>().0 = vec![one("vps", "Hetzner", "server"), one("mini", "Mac mini", "mac")];
+    let one = |id: &str, name: &str, kind: &str| server(id, json!({ "name": name, "kind": kind }));
+    app.machines.servers.list = vec![one("vps", "Hetzner", "server"), one("mini", "Mac mini", "mac")];
+    app.answer_elsewhere(|_, _, _| Ok(repos()));
     act(app, Action::AttachProject(Some("vps".into())));
 }
 
