@@ -2450,7 +2450,10 @@ dependencies = [
 name = "part-pulls"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -2471,6 +2474,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
 ]
 
 [[package]]
@@ -2620,7 +2624,10 @@ dependencies = [
 name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -4725,6 +4732,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-kit-core",
+ "ui-base",
  "ui-icons",
  "ui-theme",
 ]
@@ -4746,6 +4754,15 @@ dependencies = [
 [[package]]
 name = "ui-open-with"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-pages"
@@ -4812,6 +4829,8 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rune",
+ "rune-kit-core",
+ "ui-base",
 ]
 
 [[package]]

@@ -227,7 +227,7 @@ fn voices_menu(app: &App, my: &Labs) {
             .on_select(move |app: &mut App, _: &mut Tx| pick(app, v))
             .into()
     });
-    let entries = [Entry::Custom(filters), Entry::Separator]
+    let entries = [Entry::El(filters), Entry::Separator]
         .into_iter()
         .chain(rows)
         .collect();
@@ -246,7 +246,7 @@ fn ask_delete(app: &App, my: &Labs) {
         .label("Cancel")
         .variant(Variant::Outline)
         .size(Size::Sm)
-        .ui_text()
+        .font(type_::medium(type_::UI))
         .build(look)
         .autofocus()
         .on_press(close);
@@ -254,7 +254,7 @@ fn ask_delete(app: &App, my: &Labs) {
         .label("Delete")
         .variant(Variant::Danger)
         .size(Size::Sm)
-        .ui_text()
+        .font(type_::medium(type_::UI))
         .build(look)
         .on_press(|app: &mut App, _: &mut Tx| delete_model(app));
     app.float(|layer| {
