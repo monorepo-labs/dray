@@ -1,0 +1,37 @@
+{
+  "account": {
+    "payments": true,
+    "priceCents": 1200,
+    "includedHours": 100,
+    "centsPerHour": 12,
+    "creditDollars": [10, 25, 50],
+    "org": { "id": "o", "name": "Acme", "slug": "acme" },
+    "plan": { "name": "Cloud", "status": "active", "periodEnd": "2026-01-09T12:00:00Z", "ends": false },
+    "hours": { "used": 42.7, "included": 100, "extra": 208.3 },
+    "machine": { "id": "m" }
+  },
+  "machine": {
+    "id": "m1",
+    "name": "Cloud",
+    "on": true,
+    "status": "connected",
+    "release": "0.36.0",
+    "cloud": true,
+    "cloudBot": true,
+    "boat": null
+  },
+  "signedIn": {
+    "agent_accounts": [
+      { "harness": "claude_code", "accounts": [{ "label": "Claude", "state": "logged_in", "detail": "ada@acme.com · Max" }] },
+      { "harness": "codex", "accounts": [{ "label": "Codex", "state": "logged_out", "detail": null }] },
+      { "harness": "grok", "accounts": [{ "label": "Grok", "state": "logged_in", "detail": "ada@x.ai" }] }
+    ],
+    "get_integrations": { "linear": null, "github": { "tracker": "github", "userId": "1", "userName": "ada", "orgName": "" } }
+  },
+  "bots": [
+    { "id": "a", "name": "Developer", "path": "/bots/a", "created": "2025-12-01T09:00:00Z", "avatar": { "shape": "cloud", "hue": 250, "colour": "blue" } },
+    { "id": "b", "name": "Release manager for the desktop app", "path": "/bots/b", "created": "2025-12-02T09:00:00Z", "avatar": { "shape": "ghost", "hue": 25, "colour": "red" } },
+    { "id": "c", "name": "Triage", "path": "/bots/c", "created": "2025-12-03T09:00:00Z", "avatar": { "shape": "boxy", "hue": 145, "colour": "green" } },
+    { "id": "d", "name": "Docs", "path": "/bots/d", "created": "2025-12-04T09:00:00Z", "avatar": { "shape": "clover", "hue": 80, "colour": "yellow" } }
+  ]
+}
