@@ -7,7 +7,19 @@ export const PREVIEW = "data-reply-preview";
 
 /// One end of the selection: where it is, and the text that leads up to it from
 /// the start of `from`, or of its message where that is nearer.
-type End = { node: Node; offset: number; message: Element | null; id: string | null; from: Text | null; lead: string };
+type End = {
+  node: Node;
+  offset: number;
+  message: Element | null;
+  id: string | null;
+  from: Text | null;
+  lead: string;
+  /// The largest element around it to start after `from`, an item or a row say,
+  /// and the text in there up to it. A list set apart keeps its items and draws
+  /// all of their text again.
+  box: Element | null;
+  inBox: string;
+};
 type Ends = { anchor: End; focus: End };
 
 type Props = {
@@ -57,18 +69,21 @@ export default class KeepSelection extends Component<Props, object, Ends | null>
   }
 
   place(root: HTMLElement, end: End): Place | null {
-    const { node, offset, message, from, lead } = end;
+    const { node, offset, message, from, lead, box, inBox } = end;
     if (!message) return node.isConnected ? end : null;
-    if (message.isConnected) {
-      const near = from?.isConnected ? placeIn(message, from, lead) : null;
-      const place = near ?? placeIn(message, null, lead);
-      if (place) return place;
-    }
+    const near =
+      (from?.isConnected ? placeIn(message, from, lead) : null) ??
+      (from && box?.isConnected ? placeIn(box, null, inBox) : null);
+    if (near) return near;
+    // What was taken off the page still holds its text, so more of it can be
+    // read this once: a reply may say the same thing twice. Not where the update
+    // wrote into it first.
+    const size = node instanceof Text ? node.length : node.childNodes.length;
+    const held = offset <= size ? textTo(message.contains(node) ? message : node.getRootNode(), node, offset) : "";
+    const longest = held.endsWith(lead) ? held : lead;
     const id = end.id ?? this.props.landed;
     const landed = id ? root.querySelector(`[data-event-id="${CSS.escape(id)}"]`) : null;
-    // A preview taken off the page still holds its text, so all of it can be
-    // read this once: a reply may say the same thing twice.
-    return landed && placeIn(landed, null, message.contains(node) ? textTo(message, node, offset) : lead);
+    return (message.isConnected ? placeIn(message, null, longest) : null) ?? (landed && placeIn(landed, null, longest));
   }
 }
 
@@ -82,7 +97,7 @@ const LEAD = 200;
 function endOf(root: HTMLElement, node: Node, offset: number): End {
   const element = node instanceof Element ? node : node.parentElement;
   const message = element && root.contains(element) ? element.closest(`[${PREVIEW}], [data-event-id]`) : null;
-  if (!message) return { node, offset, message: null, id: null, from: null, lead: "" };
+  if (!message) return { node, offset, message: null, id: null, from: null, lead: "", box: null, inBox: "" };
   const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
   walker.currentNode = node;
   let from: Text | null = null;
@@ -90,8 +105,18 @@ function endOf(root: HTMLElement, node: Node, offset: number): End {
     from = walker.previousNode() as Text | null;
     if (!from) break;
   }
-  const lead = textTo(from ?? message, node, offset);
-  return { node, offset, message, id: message.getAttribute("data-event-id"), from, lead };
+  let box: Element | null = null;
+  for (let el = element; from && el && el !== message && !el.contains(from); el = el.parentElement) box = el;
+  return {
+    node,
+    offset,
+    message,
+    id: message.getAttribute("data-event-id"),
+    from,
+    lead: textTo(from ?? message, node, offset),
+    box,
+    inBox: box ? textTo(box, node, offset) : "",
+  };
 }
 
 function textTo(from: Node, node: Node, offset: number): string {

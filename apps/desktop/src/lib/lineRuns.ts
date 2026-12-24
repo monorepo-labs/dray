@@ -34,17 +34,22 @@ export class LineRuns {
     };
   }
 
+  /// Takes every break out again, for a paragraph no longer cut.
+  clear() {
+    for (const el of this.breaks) el.remove();
+    this.breaks = [];
+    this.last = null;
+    this.passed = this.since = 0;
+  }
+
   /// Goes over the paragraph's first `count` nodes, none of which change again,
   /// from where it stopped. From the top where the lines have moved since.
   update(count: number) {
     const { box } = this;
     const { left, width } = box.getBoundingClientRect();
     const look = `${width} ${getComputedStyle(box).font}`;
-    if (look !== this.look) {
-      for (const el of this.breaks) el.remove();
-      this.breaks = [];
-      this.last = null;
-      this.passed = this.since = 0;
+    if (look !== this.look || count < this.passed) {
+      this.clear();
       this.look = look;
     }
 

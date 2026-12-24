@@ -164,7 +164,8 @@ function Lines({ box, count, children }: { box: ReactElement; count: number; chi
   const cut = count > 0;
   useLayoutEffect(() => {
     latest.current = count;
-    if (cut && ref.current) (runs.current ??= new LineRuns(ref.current)).update(count);
+    if (!cut) runs.current?.clear();
+    else if (ref.current) (runs.current ??= new LineRuns(ref.current)).update(count);
   }, [cut, count]);
   useEffect(() => (cut ? runs.current?.watch(() => runs.current?.update(latest.current)) : undefined), [cut]);
   return cloneElement(box as ReactElement<{ ref?: Ref<HTMLElement> }>, { ref }, children);
