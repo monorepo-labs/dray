@@ -16,8 +16,8 @@ use rune::{El, Tx};
 use serde_json::Value;
 use ui_base::dray_core::github::PrMark;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::store::Read;
 use ui_base::store::crew::{self, CrewRow, Heard};
+use ui_base::store::{LOCAL, Read};
 use ui_base::{Action, App, Page, PanelTab, Part, Place, error_text};
 
 pub use groups::Counts;
@@ -51,18 +51,13 @@ struct State {
     seen: (Option<String>, u64),
 }
 
-/// The other machines tasks run on, by session id. For `machines` to fill once
-/// it is in; a task it does not name runs here.
-#[derive(Default)]
-pub struct Elsewhere(pub HashMap<String, Machine>);
-
-#[derive(Clone, Debug, Default)]
-pub struct Machine {
-    pub id: String,
+/// A machine other than this one that a task runs on.
+struct Machine {
+    id: String,
     /// What the reader calls it.
-    pub name: String,
+    name: String,
     /// Nothing reaches it now.
-    pub down: bool,
+    down: bool,
 }
 
 impl Part for BotTasks {
@@ -72,7 +67,6 @@ impl Part for BotTasks {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
-        app.part_mut::<Elsewhere>();
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -147,8 +141,14 @@ fn state(app: &App) -> &State {
 }
 
 /// The machine a task runs on, where it is not this one.
-fn machine<'a>(app: &'a App, id: &str) -> Option<&'a Machine> {
-    app.part::<Elsewhere>()?.0.get(id)
+fn machine(app: &App, id: &str) -> Option<Machine> {
+    let id = app.wire().server_of_session(id);
+    let servers = &app.machines.servers;
+    (id != LOCAL).then(|| Machine {
+        name: servers.name(&id),
+        down: servers.shown_offline(&id),
+        id,
+    })
 }
 
 /// Everything `id` started. A bot's chat spans a session for each agent it has

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime, col};
 use serde_json::json;
+use ui_base::servers::fixture::server;
 use ui_base::store::fixture::{event_json, session_json};
 use ui_base::{Reply, Wire, fixture};
 
@@ -92,6 +93,7 @@ fn answers(app: &mut App, over: &[(&str, Reply)]) -> Asked {
         ("delete_session", json!(null)),
         ("detach_session", json!(null)),
         ("fork_session", json!(null)),
+        ("hold_session_settle", json!(null)),
         ("get_session_by_id", json!(null)),
     ];
     let mut replies: HashMap<String, Reply> = ok.map(|(cmd, v)| (cmd.to_string(), Ok(v))).into();
@@ -339,15 +341,17 @@ fn enter_opens_a_row_and_space_does_not() {
     assert!(rt.state.menu(&menu::id("t")).is_some());
 }
 
+/// Puts the task on a machine nothing reaches.
+fn on_studio(app: &mut App) {
+    let studio = server("box", json!({ "name": "Studio", "status": "disconnected" }));
+    app.machines.servers.list = vec![studio];
+    app.wire().note_session("t", "box");
+}
+
 #[test]
 fn a_machine_that_is_down_holds_merge_back_and_says_why() {
     let (mut app, asked) = app(&ready());
-    let machine = Machine {
-        id: "box".into(),
-        name: "Studio".into(),
-        down: true,
-    };
-    app.part_mut::<Elsewhere>().0.insert("t".into(), machine);
+    on_studio(&mut app);
     let rt = drive(app, tab);
     assert!(rt.find("task/t/blocked").is_some());
     assert!(!named(&rt, "button", "Merge") && cmds(&asked).is_empty());
@@ -358,19 +362,24 @@ fn its_repo_is_merged_by_name_once_this_machine_may() {
     let (mut app, _) = app(&ready());
     let may = Ok(json!({ "login": "ada", "canMerge": true }));
     let asked = answers(&mut app, &[("merge_access", may)]);
-    let machine = Machine {
-        id: "box".into(),
-        name: "Studio".into(),
-        down: true,
-    };
-    app.part_mut::<Elsewhere>().0.insert("t".into(), machine);
+    on_studio(&mut app);
     BotTasks.pulls_read(&mut app, &mut Tx::default());
     let mut rt = drive(app, tab);
     merge(&mut rt);
-    let (cmd, args) = last(&asked);
+    let sent = asked.lock().unwrap().clone();
+    let [.., (cmd, args), (held, settle)] = &sent[..] else {
+        panic!("{sent:?}")
+    };
     assert_eq!(
         (cmd.as_str(), &args["cwd"]),
         ("merge_pr", &json!(ui_prs::slug_key("o/r")))
+    );
+    // It settles there once that machine is back.
+    assert_eq!(held, "hold_session_settle");
+    let want = json!({ "machine": "box", "sessionId": "t", "removeWorktree": true });
+    assert!(
+        want.as_object().unwrap().iter().all(|(k, v)| settle[k] == *v),
+        "{settle}"
     );
 }
 

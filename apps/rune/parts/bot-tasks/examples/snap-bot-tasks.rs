@@ -1,9 +1,10 @@
 //! `./snap bot-tasks`. The tasks are React's own demo page's (`tasksPanel.tsx`),
 //! by the same ids, so the two draw the same faces.
 
-use part_bot_tasks::{BotTasks, Elsewhere, Machine};
+use part_bot_tasks::BotTasks;
 use serde_json::{Map, Value, json};
 use ui_base::kit::At;
+use ui_base::servers::fixture::server;
 use ui_base::store::fixture::{event_json, session_json};
 use ui_base::{App, PanelTab, Part, Place, fixture, snapshot, stand_in};
 
@@ -50,6 +51,7 @@ fn task(id: &str, title: &str, n: usize, more: &Value) -> Value {
 fn seed(app: &mut App, tasks: &[Value]) {
     app.use_parts(&[&BotTasks, &Card, &ui_prs::PrData, &ui_vault::Vaults]);
     fixture::world(app);
+    let mut machines = vec![];
     let mut rows = vec![session_json(
         BOT,
         "Developer",
@@ -70,12 +72,11 @@ fn seed(app: &mut App, tasks: &[Value]) {
             marks.push(merged(pr, &t["pr"]));
         }
         if let Some(name) = t["machine"].as_str() {
-            let machine = Machine {
-                id: name.to_lowercase(),
-                name: name.into(),
-                down: t["down"] == true,
-            };
-            app.part_mut::<Elsewhere>().0.insert(id.clone(), machine);
+            let status = if t["down"] == true { "disconnected" } else { "connected" };
+            machines.push((
+                id.clone(),
+                server(&name.to_lowercase(), json!({ "name": name, "status": status })),
+            ));
         }
         if t["ports"].is_array() {
             serving.push(json!({ "sessionId": id, "ports": t["ports"] }));
@@ -87,6 +88,10 @@ fn seed(app: &mut App, tasks: &[Value]) {
     }
     app.store.land_sessions(json!(rows));
     app.answers(&[("pr_marks", json!(marks))]);
+    for (task, machine) in machines {
+        app.wire().note_session(&task, &machine.id);
+        app.machines.servers.list.push(machine);
+    }
     let paths = vec![fixture::DRAY.to_string()];
     ui_prs::watch(
         app,

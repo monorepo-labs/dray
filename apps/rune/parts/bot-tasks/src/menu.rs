@@ -59,9 +59,12 @@ fn items(r: &CrewRow) -> Vec<Entry<App>> {
     let flags = |flags: Value| {
         let id = id.clone();
         move |app: &mut App, _: &mut Tx| {
-            let mut args = flags.clone();
-            args["sessionId"] = id.clone().into();
-            crate::ask(app, "set_session_flags", args, |_, _, _| {});
+            let at = (app.nav.page, app.nav.session.clone());
+            app.write_flags(&id, flags.clone(), move |app, reply, tx| {
+                if let Err(e) = reply {
+                    crate::fail_unless_left(app, &at, &e, tx);
+                }
+            });
         }
     };
     let mut entries = vec![

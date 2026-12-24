@@ -12,7 +12,7 @@ use ui_prs::{MergeMethod, PrStatus, pr_status, ready_to_merge, tone_ink};
 
 use crate::pr;
 use crate::rails::{indent, rails};
-use crate::{Elsewhere, State, crew, menu, merge_via, pr_of, state};
+use crate::{State, crew, menu, merge_via, pr_of, state};
 use ui_base::store::crew::CrewRow;
 
 /// `text-[12px]`, which keeps the row's own leading.
@@ -343,8 +343,8 @@ fn merge(app: &App, r: &CrewRow, pr: &PrMark) -> El {
             None => r.item.project_path.clone(),
         },
         number: pr.number,
-        // Settling would stop its turn, and a machine that is down hears nothing.
-        settles: !r.busy && via.is_none(),
+        // Settling would stop its turn.
+        settles: !r.busy,
     };
     ui_prs::merge_control(app, &run, pr.squash_on_merge, false, false, move |app, method, _| {
         let what = what.clone();
@@ -382,7 +382,7 @@ fn land(app: &mut App, what: Landing, method: MergeMethod) {
 
 /// Keeps asked whether this machine may merge for the tasks under `id` whose own is down.
 pub fn watch_merges(app: &mut App, id: &str) {
-    if app.part::<Elsewhere>().is_none_or(|e| e.0.is_empty()) {
+    if app.machines.servers.list.is_empty() {
         return;
     }
     let merges = crew(app, id)
