@@ -1017,6 +1017,7 @@ mod tests {
     async fn update_for(bin: &std::path::Path, limit: Duration, clean_up: Duration) -> Result<std::process::Output, String> {
         let mut updater = command(bin);
         updater.arg("update");
+        updater.env("AWAY", std::env::current_exe().unwrap()).env("AWAY_ROOT", bin.parent().unwrap().parent().unwrap());
         let copies = bin.with_file_name("copies");
         run_updater(updater, bin, "Test", copies, limit, clean_up).await
     }
@@ -1042,10 +1043,10 @@ mod tests {
         let (root, bin) = npm_agent(
             "trap '' INT\nmv \"$pkg\" \"${pkg%/*}/.agent-Ab12Cd34\"; rm \"$bin\"; mkdir -p \"$pkg/dist\"\n\
              echo 2.0. > \"$pkg/dist/version\"\nsh -c 'echo $$ > \"$0/child\"; sleep 60; touch \"$0/late\"' \"$root\" &\n\
-             perl -MPOSIX -e 'fork and exit; setsid; open F, \">$ARGV[0]/away\"; print F $$; close F; sleep 60' \"$root\" &\nwait; sleep 60",
+             sh -c '\"$AWAY\" agent_updates::tests::leaves_its_group --ignored --exact &'\nwait; sleep 60",
         );
         let mut bystander = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-        let err = update_for(&bin, Duration::from_secs(3), Duration::from_millis(600)).await.unwrap_err();
+        let err = update_for(&bin, Duration::from_secs(5), Duration::from_millis(600)).await.unwrap_err();
         assert_eq!(err, "stopped after 1 minute");
         for helper in ["child", "away"] {
             assert!(stopped(pid_in(&root.join(helper)).await), "{helper} outlived the update");
@@ -1059,6 +1060,20 @@ mod tests {
         assert_eq!(scope, ["agent"], "what npm moved aside was left behind");
         assert!(!root.join("bin/copies").exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Not a test: the helper in a session of its own, whose parent is already
+    /// gone. This binary, since a Mac hides the environment of its own `perl`
+    /// and `sleep`, and so the tag that finds one.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by the test above"]
+    fn leaves_its_group() {
+        let Some(root) = std::env::var_os("AWAY_ROOT") else { return };
+        // SAFETY: only makes this process a session of its own.
+        assert!(unsafe { libc::setsid() } > 0);
+        std::fs::write(std::path::Path::new(&root).join("away"), std::process::id().to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(60));
     }
 
     /// Asked nicely first: npm takes its own half-done work back out.

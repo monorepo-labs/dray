@@ -414,6 +414,9 @@ mod tests {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("dray-keep-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&root).unwrap();
+            // A Mac's temp folder is behind a link, which would be kept too.
+            #[cfg(unix)]
+            let root = root.canonicalize().unwrap();
             Self(root)
         }
 
