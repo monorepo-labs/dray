@@ -188,7 +188,8 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::SandboxChanged(_) => {}
+            Action::Insert(_) | Action::Notice(_) | Action::StartTask { .. } => log::debug!("nobody took {action:?}"),
         }
     }
 

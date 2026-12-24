@@ -69,6 +69,11 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The Default size row of a connected sandbox account's card, by account
+    /// id. `None` where its plan has no sizes.
+    SandboxSize(&'a str),
+    /// A connected sandbox account's project bases, under its sign-ins.
+    SandboxBases(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +103,14 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// A sandbox account's sign-ins, key or upkeep moved: whoever shows it
+    /// reads it again. Offered to every part, so none may take it.
+    SandboxChanged(String),
+    /// Start a task in the project at `cwd` on the picks the last one had, and open it.
+    StartTask {
+        cwd: String,
+        prompt: String,
+    },
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
