@@ -493,7 +493,7 @@ mod tests {
         let mut chat = Chat::default();
         chat.event(delta("block_start", json!({ "blockType": { "type": "text" } })));
         chat.event(delta("text_delta", json!({ "text": "cut sh" })));
-        let over = json!({ "type": "turn_completed", "isError": false, "durationMs": 1 });
+        let over = json!({ "type": "turn_completed", "status": "success" });
         let mut inner = event("sub", 2, over.clone());
         inner.subagent = Some(dray_core::events::Subagent {
             id: "t".into(),

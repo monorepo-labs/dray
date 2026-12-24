@@ -759,8 +759,8 @@ mod tests {
     #[test]
     fn what_arrives_before_the_transcript_is_laid_over_it() {
         let mut store = Store::default();
-        store.event("agent_event", &said("s", "live", 5));
         look(&mut store, Some("s"), 1);
+        store.event("agent_event", &said("s", "live", 5));
         let block = |kind: &str, more: Value| {
             let mut payload = json!({ "type": "delta", "delta": kind, "block": { "messageId": "m", "index": 0 } });
             payload

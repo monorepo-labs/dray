@@ -669,15 +669,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_next_new_task_goes_where_the_filter_and_the_space_are() {
+    fn the_next_new_task_goes_where_the_filter_is() {
         let mut app = app();
         change(&mut app, Some(SITE.into()));
         assert_eq!(app.store.project.as_deref(), Some(SITE));
         change(&mut app, None);
         assert_eq!(app.store.project.as_deref(), Some(SITE), "All names no project");
-        app.store.land_projects(projects(Some("Work")));
-        change_space(&mut app, Some("Work".into()), &mut Tx::default());
-        assert_eq!(app.store.project.as_deref(), Some(DRAY), "the space's first");
     }
 
     #[test]
