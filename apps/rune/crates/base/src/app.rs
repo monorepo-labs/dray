@@ -45,6 +45,7 @@ pub struct WindowFacts {
 }
 
 type View_ = fn(&App) -> El;
+type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 
 /// Everything the app holds. One value, changed only in handlers and drawn by the parts.
 pub struct App {
@@ -61,6 +62,8 @@ pub struct App {
     handle: Option<AppHandle<App>>,
     looks: [Theme; 2],
     layer: RefCell<Layer>,
+    /// What waits on the clock, and until when.
+    later: Vec<(f64, Later)>,
     transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
@@ -91,6 +94,7 @@ impl App {
             handle: None,
             looks: looks(Palette::Default),
             layer: RefCell::default(),
+            later: Vec::new(),
             transcripts: RefCell::default(),
             stage: None,
         }
@@ -267,6 +271,22 @@ impl App {
                 app.act(Action::Notice(error_text(&e)), tx);
             }
         });
+    }
+
+    /// Runs `run` once `seconds` from now, as `setTimeout` does. Nothing takes it
+    /// back, so `run` checks it is still wanted.
+    pub fn after(&mut self, seconds: f64, tx: &mut Tx, run: impl FnOnce(&mut App, &mut Tx) + 'static) {
+        let due = tx.clock() + seconds;
+        self.later.push((due, Box::new(run)));
+        tx.wake_at(due);
+    }
+
+    /// Runs what [`App::after`] has due. Whether anything was.
+    pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let due: Vec<_> = self.later.extract_if(.., |(at, _)| *at <= clock).collect();
+        let any = !due.is_empty();
+        due.into_iter().for_each(|(_, run)| run(self, tx));
+        any
     }
 
     /// Runs `f` on the UI thread from any other, with the app to change.

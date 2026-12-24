@@ -14,6 +14,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         min_size: Some((720.0, 480.0)),
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
+        poll: Some(|app, clock, tx| app.poll(clock, tx)),
         on_key: Some(|app, key, tx| app.key(key, tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
