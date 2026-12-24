@@ -623,13 +623,11 @@ Files: `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` · [cases](port/updates.md) · 1,560 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` · [cases](port/updates.md) · 1,560 lines
 
-The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, a server's update line, the quit question. A merge reaches the star card as `Action::Merged`. The part draws.
+The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, a server's update line. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
 Installing has no answer yet. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles), not Tauri's, so it needs a release pipeline, a key and a feed of Dray's before `updater` can use it. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
-
-From `settings`: About draws what `app.part::<Updater>()` holds. Fill it, and take `Action::CheckUpdates` and `Action::InstallUpdate`.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/ServerUpdateLine.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 

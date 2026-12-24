@@ -3,12 +3,12 @@
 
 use rune::{El, row};
 use ui_base::App;
-use ui_base::faces::{Avatar, Mood, bot_face};
+use ui_base::faces::{Avatar, Face, Mood, Motion};
 
-const BOTS: [(&str, f32, &str, Mood); 3] = [
-    ("round", 250.0, "blue", Mood::Working),
-    ("cloud", 340.0, "pink", Mood::Alive(0.0)),
-    ("brain", 50.0, "orange", Mood::Alive(0.0)),
+const BOTS: [(&str, &str, f32, &str, Mood); 3] = [
+    ("Developer", "round", 250.0, "blue", Mood::Working),
+    ("Designer", "cloud", 340.0, "pink", Mood::Alive(0.5)),
+    ("CTO", "brain", 50.0, "orange", Mood::Alive(0.5)),
 ];
 
 /// Whether the highlight's picture is one the app draws itself, by the still's
@@ -27,13 +27,14 @@ pub fn is_live(url: &str) -> bool {
 /// Three faces straight on white, the first working: 29% of the width each,
 /// midway between the card's title and its foot.
 pub fn view(app: &App, alt: &str, width: f32) -> El {
-    let faces = BOTS.map(|(shape, hue, colour, mood)| {
+    let faces = BOTS.map(|(name, shape, hue, colour, mood)| {
         let avatar = Avatar {
             shape: shape.into(),
             hue,
             colour: Some(colour.into()),
         };
-        bot_face(app.look(), &avatar, width * 0.29, mood)
+        let face = Face::new(name, Some(&avatar)).size(width * 0.29).mood(mood);
+        face.motion(Motion::Full).el(app.look())
     });
     let art = row()
         .w(width)

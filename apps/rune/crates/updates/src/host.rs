@@ -3,7 +3,6 @@
 
 use std::future::Future;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use rune::Tx;
 use serde_json::Value;
@@ -47,11 +46,4 @@ pub fn run_async<T: Send + 'static>(
         let done = work.await;
         handle.update(move |app, tx| land(app, done, tx));
     });
-}
-
-/// Runs `then` once `wait` has passed. Never in a snapshot, whose clock stands still.
-pub fn after(app: &App, wait: Duration, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    // Made inside the future: a timer needs the runtime around it from the start.
-    let wait = async move { tokio::time::sleep(wait).await };
-    run_async(app, wait, move |app, (), tx| then(app, tx));
 }

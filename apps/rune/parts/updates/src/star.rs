@@ -88,7 +88,7 @@ fn give(app: &mut App) {
     star::star(app, |app, starred, tx: &mut Tx| {
         if starred {
             *app.part_mut::<Phase>() = Phase::Thanks;
-            return ui_updates::after(app, THANKS, |app, _| close(app));
+            return app.after(THANKS, |app, _| close(app));
         }
         // The system browser, where the reader's GitHub login is: the click still
         // lands a star one more click away.

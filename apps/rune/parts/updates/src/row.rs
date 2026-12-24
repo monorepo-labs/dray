@@ -4,9 +4,9 @@
 use rune::{Cursor, El, Icon, LoopSpec, Side, TextStyle, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, grow};
-use ui_base::{App, type_};
+use ui_base::{App, ManualCheck, UpdateStatus, type_};
 use ui_updates::server_update;
-use ui_updates::updater::{self, ManualCheck, UpdateStatus, update_failure};
+use ui_updates::updater;
 
 const BLOCKED: &str = "Waiting for the turn running on this machine to finish.";
 
@@ -42,7 +42,10 @@ pub fn view(app: &App, icon_only: bool) -> Option<El> {
             // Over the button, not instead of it: the downloaded update is still
             // held, so pressing again is the cure for one failure and harmless
             // for the other.
-            let failure = update_failure(state.manual).map(|f| note(Glyph::Still(&lucide::TRIANGLE_ALERT), f));
+            let failure = state
+                .manual
+                .failure()
+                .map(|f| note(Glyph::Still(&lucide::TRIANGLE_ALERT), f));
             let button = restart(app, version, icon_only);
             failure.into_iter().chain([button]).collect()
         }

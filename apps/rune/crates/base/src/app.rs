@@ -659,12 +659,6 @@ impl App {
         parts.iter().for_each(|p| p.pulls_read(self, tx));
     }
 
-    /// Whether some part keeps the app open against a quit.
-    pub fn holds_quit(&mut self, tx: &mut Tx) -> bool {
-        let parts = self.parts;
-        parts.iter().any(|p| p.quit(self, tx))
-    }
-
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let parts = self.parts;
         if let Some(top) = self.top_cover() {

@@ -99,6 +99,8 @@ fn land(app: &mut App, url: String, bytes: Vec<u8>) {
 
 /// Lets go of every picture, and stops every video.
 pub fn forget(app: &mut App) {
+    // It holds for every picture in the process, so only while these are up.
+    ImageCache::set_gpu_budget(None);
     *app.part_mut::<Held>() = Held::default();
 }
 

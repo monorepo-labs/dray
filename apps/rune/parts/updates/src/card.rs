@@ -123,5 +123,5 @@ pub(crate) fn rail(app: &App, release: &Release) -> Option<El> {
         app.float(|layer| rail_pop(layer, TRIGGER, card, |app: &mut App, _| app.menu = None));
     }
     let trigger = rail_trigger(trigger, &heading(release), open);
-    Some(row().w_full().justify_center().pb(8.0).child(trigger))
+    Some(trigger)
 }

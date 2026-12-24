@@ -59,11 +59,8 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 **Not done in Rune.**
 - Downloading and installing: no Rune release feed yet (see PARTS.md). Every state of the row is drawn and reached through `updater::report`.
 - `servers_behind` and `update_server` have no answer until the machines job feeds `app.cloud` its server list. The calls go out under React's names.
-- `RailPop` and the row's rail form draw, and wait for the shell to have a rail (`in_rail`).
-- `BotFacesArt` stands still: live faces are the faces job's.
 - Pictures and videos load through a small loader of the part's own (`media.rs`), until the pictures job's takes over.
 - What's New on an onboarding run is not held back until onboarding says it is one.
 - The page's scroll bar overlays the page where React's takes 8px.
 - A focused button shows its ring; Continue's arrow slides on hover alone.
-- Nothing calls `updater::check(app, true)` until the Mac menu and Settings do.
 - Dock > Quit asks on a Mac, where React's quits unasked (its own known issue): Rune can't tell the two apart.

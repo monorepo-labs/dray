@@ -14,9 +14,9 @@ mod stripes;
 
 use rune::{El, Transition, Tx, el};
 use ui_base::kit::{animate_in, popover_surface, shadows};
-use ui_base::{Action, App, Part, Place, radius, shell};
+use ui_base::{Action, App, Part, Place, radius};
 use ui_updates::changelog::{self, Announcement};
-use ui_updates::{quit as quitting, updater};
+use ui_updates::{server_update, updater};
 
 pub struct Updates;
 
@@ -37,7 +37,11 @@ impl Part for Updates {
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
-            Place::SidebarFoot => foot(app, in_rail(app)),
+            Place::SidebarFoot => row::view(app, app.rail()),
+            Place::RailFoot => match shown(app) {
+                Some(Announcement::Card { release, .. }) => card::rail(app, release),
+                _ => None,
+            },
             Place::Overlay => {
                 let corner = overlay(app);
                 // Last, so the questions stand over What's New.
@@ -55,17 +59,24 @@ impl Part for Updates {
         }
     }
 
-    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-        if *action == Action::Merged {
-            ui_updates::star::note_merge(app);
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        match action {
+            Action::Merged => {
+                ui_updates::star::note_merge(app);
+                // Others may count the same merge.
+                return false;
+            }
+            Action::Quit => {
+                tx.animated();
+                return quit::ask(app);
+            }
+            Action::CheckForUpdates => updater::check(app, true),
+            Action::CheckUpdates { by_hand } => updater::check(app, *by_hand),
+            Action::InstallUpdate if !updater::blocked(app) => server_update::request_install(app),
+            Action::InstallUpdate => {}
+            _ => return false,
         }
-        // Others may count the same merge.
-        false
-    }
-
-    fn quit(&self, app: &mut App, tx: &mut Tx) -> bool {
-        tx.animated();
-        quitting::requested(app)
+        true
     }
 }
 
@@ -96,25 +107,9 @@ fn shown(app: &App) -> Option<&Announcement> {
     app.part::<WhatsNew>()?.0.as_ref()
 }
 
-/// Whether the sidebar is its icon rail. The rail itself is the `shell` part's
-/// to draw; nothing is narrower than the sidebar's least width until it does.
-fn in_rail(app: &App) -> bool {
-    app.sidebar_width().is_some_and(|w| w < shell::SIDEBAR_MIN)
-}
-
-/// The sidebar's foot: the update row, and in the rail the button What's New
-/// waits behind.
-pub fn foot(app: &App, rail: bool) -> Option<El> {
-    let row = row::view(app, rail);
-    let Some(Announcement::Card { release, .. }) = shown(app).filter(|_| rail) else {
-        return row;
-    };
-    Some(rune::col().w_full().children(row).children(card::rail(app, release)))
-}
-
 fn overlay(app: &App) -> Option<El> {
     match shown(app) {
-        Some(Announcement::Card { release, .. }) if !in_rail(app) => {
+        Some(Announcement::Card { release, .. }) if !app.rail() => {
             card::view(app, release).map(|e| in_corner(app, "whats-new", e))
         }
         Some(Announcement::Card { .. }) => None,

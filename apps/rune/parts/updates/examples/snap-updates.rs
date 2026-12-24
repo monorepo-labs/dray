@@ -5,11 +5,10 @@ use rune::{El, Side, Tx, el};
 use serde_json::{Value, from_value};
 use ui_base::cloud::{Error, LOCAL, Server, ServerStatus};
 use ui_base::kit::At;
-use ui_base::{Action, App, fixture, json, snapshot};
+use ui_base::{Action, App, ManualCheck, Place, UpdateStatus, Updater, fixture, json, snapshot};
 use ui_updates::changelog::{Announcement, Highlight, Item};
-use ui_updates::quit;
 use ui_updates::server_update;
-use ui_updates::updater::{self, ManualCheck, UpdateStatus, Updater};
+use ui_updates::updater;
 
 const WINDOW: (f32, f32) = (1200.0, 800.0);
 
@@ -37,16 +36,17 @@ fn part(app: &mut App) {
 /// Each state of the row at the sidebar's width, one under the other.
 fn rows(app: &mut App, rail: bool) {
     part(app);
-    let foot = if rail { rail_foot } else { full_foot };
-    app.stage(if rail { (56.0, 44.0) } else { (240.0, 44.0) }, foot);
+    if rail {
+        on_the_rail(app);
+    }
+    let width = if rail { 56.0 } else { 240.0 };
+    app.stage((width, 44.0), |app| {
+        el().w_full().children(app.draw(Place::SidebarFoot))
+    });
 }
 
-fn full_foot(app: &App) -> El {
-    el().w_full().children(part_updates::foot(app, false))
-}
-
-fn rail_foot(app: &App) -> El {
-    el().w_full().children(part_updates::foot(app, true))
+fn on_the_rail(app: &mut App) {
+    app.prefs.set("ade.sidebarWidth", 56);
 }
 
 fn downloading(app: &mut App) {
@@ -93,10 +93,6 @@ fn lines(app: &App) -> El {
 fn card(app: &mut App) {
     part(app);
     app.stage((300.0, 360.0), |_| el());
-    announce_card(app);
-}
-
-fn announce_card(app: &mut App) {
     let mut feed = feed()["card"].take();
     for section in feed["sections"].as_array_mut().into_iter().flatten() {
         for i in section["items"].as_array_mut().into_iter().flatten() {
@@ -202,12 +198,12 @@ fn main() {
         }),
         ("whats-new-card", card),
         ("whats-new-rail", |app| {
-            // Without the part, which would draw the corner's card too: no
-            // sidebar is a rail yet.
-            announce_card(app);
+            card(app);
+            on_the_rail(app);
             app.stage((360.0, 380.0), |app| {
-                let foot = part_updates::foot(app, true).unwrap_or_else(el);
-                el().child(foot.pin(Some(0.0), None, None, Some(0.0)).w(56.0))
+                let foot = rune::col().w(56.0).items_center().pb(12.0);
+                let foot = foot.children(app.draw_all(Place::RailFoot));
+                el().child(foot.pin(Some(0.0), None, None, Some(0.0)))
             });
             app.open_menu("whats-new", At::Key("whats-new/rail".into(), Side::Right));
         }),
@@ -217,7 +213,7 @@ fn main() {
         ("quit-dialog", |app| {
             part(app);
             app.stage(WINDOW, |_| el());
-            quit::requested(app);
+            app.offer(&Action::Quit, &mut Tx::default());
         }),
         ("star-card", asked_for_a_star),
         ("star-card-starring", |app| {

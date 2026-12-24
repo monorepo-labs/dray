@@ -129,7 +129,7 @@ pub const ANIMATE: rune::SpringPair = rune::SpringPair::new(rune::Spring::new(0.
 /// `animate-in` on what React unmounts whole, and so never animates out: `t`
 /// over 150ms of CSS's `ease`.
 pub fn animate_in(e: El, t: Transition) -> El {
-    let ease = Curve::tween(0.15, Easing::cubic(0.25, 0.1, 0.25, 1.0));
+    let ease = Curve::tween(0.15, Easing::EASE);
     e.transition(Transition::asymmetric(t, Transition::none()))
         .transition_motion(ease, Anim::INSTANT)
 }

@@ -12,7 +12,7 @@ use ui_base::icons::dray;
 use ui_base::kit::{Button, Size, spinner};
 use ui_base::{App, type_};
 
-use crate::host::{after, host};
+use crate::host::host;
 use crate::updater::{self, Channel};
 
 type Then = Arc<dyn Fn(&mut App, &mut Tx) + Send + Sync>;
@@ -233,7 +233,7 @@ pub fn update_all(app: &mut App) {
             }
         });
     }
-    after(app, SERVER_WAIT, move |app, tx| {
+    app.after(SERVER_WAIT, move |app, tx| {
         let waiting = behind(app).is_some_and(|b| b.updating);
         if waiting && servers(app).is_some_and(|s| s.round == round) {
             restart(app, tx);
@@ -263,8 +263,9 @@ fn settle(app: &mut App, tx: &mut Tx) {
 
 #[cfg(test)]
 mod tests {
+    use ui_base::ManualCheck;
+
     use super::*;
-    use crate::updater::ManualCheck;
 
     fn vps(release: Option<&str>) -> Server {
         Server {

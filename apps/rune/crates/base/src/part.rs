@@ -525,12 +525,6 @@ pub trait Part: Sync {
         false
     }
 
-    /// Something asked to quit: the close button, the menu, the window manager.
-    /// Answer true to keep the app open; `Tx::quit` ends it later, unasked.
-    fn quit(&self, app: &mut App, tx: &mut Tx) -> bool {
-        false
-    }
-
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false

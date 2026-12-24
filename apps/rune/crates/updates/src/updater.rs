@@ -13,10 +13,10 @@ use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::cloud::{LOCAL, compare_versions};
 use ui_base::store::time::now_millis;
-use ui_base::{App, Reply, error_text};
+use ui_base::{App, ManualCheck, Reply, UpdateStatus, Updater, error_text};
 
 use crate::changelog::APP_VERSION;
-use crate::host::{after, host};
+use crate::host::host;
 
 const HOURLY: Duration = Duration::from_secs(60 * 60);
 /// Coming back to the window is when an update is most worth finding, but
@@ -42,49 +42,15 @@ impl Channel {
     }
 }
 
-/// An update on its way or waiting for a restart.
-#[derive(Clone, Debug, PartialEq)]
-pub enum UpdateStatus {
-    Downloading { version: String, percent: Option<u8> },
-    Ready { version: String, notes: Option<String> },
-}
-
-/// What something the reader asked for is doing. A scheduled check has no such
-/// state: nobody asked it, so it stays silent unless it found something. The
-/// two install failures stay up, since both leave the reader something to do.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ManualCheck {
-    #[default]
-    Idle,
-    Checking,
-    UpToDate,
-    Failed,
-    InstallFailed,
-    RelaunchFailed,
-}
-
-/// Read by the sidebar's row and by Settings', which draw the same verdicts.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Updater {
-    pub status: Option<UpdateStatus>,
-    pub manual: ManualCheck,
+/// What [`Updater`]'s readers have no use for.
+#[derive(Default)]
+struct Checks {
     in_flight: bool,
     /// When the last check started, failed ones included: offline, a check per
     /// window switch would only fail again sooner.
     last_check: Option<i64>,
-    /// Counts what `manual` has been, so a verdict's timer clears only its own.
+    /// Counts what [`Updater::manual`] has been, so a verdict's timer clears only its own.
     said: u64,
-}
-
-/// What a failed install has to say. The first names a swap that did not
-/// complete, so the button beside it is the cure; the second an update that
-/// landed and did not come up.
-pub fn update_failure(manual: ManualCheck) -> Option<&'static str> {
-    match manual {
-        ManualCheck::InstallFailed => Some("Couldn't install the update."),
-        ManualCheck::RelaunchFailed => Some("Update installed. Quit and open Dray again."),
-        _ => None,
-    }
 }
 
 /// Whether regaining focus should check again. `None` is no check yet.
@@ -116,18 +82,11 @@ pub fn channel(app: &App) -> Channel {
     }
 }
 
-/// Moves to `channel` and checks it at once, or once the check in flight lands.
-pub fn set_channel(app: &mut App, channel: Channel) {
-    app.prefs.set(CHANNEL, channel.id());
-    check(app, false);
-}
-
-/// [`local_turn_running`] over every session held. All of them are on this
-/// machine's server until the `machines` part adds others.
+/// [`local_turn_running`] over every session held.
 pub fn blocked(app: &App) -> bool {
     let store = &app.store;
     let sessions = store.sessions.iter().chain(store.settled.iter().flatten());
-    local_turn_running(sessions.map(|s| (store.status_of(&s.session_id), LOCAL)))
+    local_turn_running(sessions.map(|s| (store.status(s), store.server_of(&s.session_id))))
 }
 
 /// The launch check, and one an hour from then on.
@@ -137,7 +96,7 @@ pub fn start(app: &mut App) {
 }
 
 fn hourly(app: &App) {
-    after(app, HOURLY, |app, _| {
+    app.after(HOURLY, |app, _| {
         check(app, false);
         hourly(app);
     });
@@ -145,7 +104,7 @@ fn hourly(app: &App) {
 
 /// The window came back to the reader.
 pub fn focused(app: &mut App) {
-    if due_on_focus(app.part_mut::<Updater>().last_check, now_millis()) {
+    if due_on_focus(app.part_mut::<Checks>().last_check, now_millis()) {
         check(app, false);
     }
 }
@@ -156,15 +115,14 @@ pub fn report(app: &mut App, status: UpdateStatus) {
 }
 
 fn say(app: &mut App, manual: ManualCheck) {
-    let updater = app.part_mut::<Updater>();
-    updater.manual = manual;
-    updater.said += 1;
-    let said = updater.said;
+    app.part_mut::<Updater>().manual = manual;
+    let checks = app.part_mut::<Checks>();
+    checks.said += 1;
+    let said = checks.said;
     if matches!(manual, ManualCheck::UpToDate | ManualCheck::Failed) {
-        after(app, VERDICT, move |app, _| {
-            let updater = app.part_mut::<Updater>();
-            if updater.said == said {
-                updater.manual = ManualCheck::Idle;
+        app.after(VERDICT, move |app, _| {
+            if app.part_mut::<Checks>().said == said {
+                app.part_mut::<Updater>().manual = ManualCheck::Idle;
             }
         });
     }
@@ -174,18 +132,18 @@ fn say(app: &mut App, manual: ManualCheck) {
 /// Settings' button must; one check runs at a time, and a second is ignored.
 pub fn check(app: &mut App, by_hand: bool) {
     let used = channel(app);
-    let updater = app.part_mut::<Updater>();
-    if std::mem::replace(&mut updater.in_flight, true) {
+    let checks = app.part_mut::<Checks>();
+    if std::mem::replace(&mut checks.in_flight, true) {
         return;
     }
-    updater.last_check = Some(now_millis());
+    checks.last_check = Some(now_millis());
     if by_hand {
         say(app, ManualCheck::Checking);
     }
     let args = json!({ "channel": used.id() });
     host(app, "check_update", args, newest(used), move |app, reply, _| {
+        app.part_mut::<Checks>().in_flight = false;
         let updater = app.part_mut::<Updater>();
-        updater.in_flight = false;
         let verdict = match reply {
             Ok(_) if updater.status.is_some() => ManualCheck::Idle,
             Ok(_) => ManualCheck::UpToDate,
