@@ -49,11 +49,11 @@ export function useNetworkOffline(): boolean {
 const CONNECTION_FAILURE =
   /lost the connection to|is not connected|could not reach|error sending request|dns error|failed to lookup address|network is unreachable|error connecting to/i;
 
-/// Whether `message` says the server called `name` could not be reached, which
-/// stops being true once it answers.
-export function unreachableFailure(message: string, server: ServerId, name: string): boolean {
+/// Whether `message` says the server going by any of `known` could not be
+/// reached, which stops being true once it answers.
+export function unreachableFailure(message: string, server: ServerId, ...known: string[]): boolean {
   // This machine's server goes by the name Rust gives it on every platform.
-  const names = server === LOCAL ? [name, "This Mac", "dray-serve"] : [name];
+  const names = server === LOCAL ? [...known, "This Mac", "dray-serve"] : known;
   const said = message.toLowerCase();
   return [...names.map((n) => n.toLowerCase()), "the server"].some((n) =>
     [`${n} is not connected`, `lost the connection to ${n}`, `could not reach ${n}`].some((s) => said.includes(s)),

@@ -81,6 +81,10 @@ describe("a failure to reach a server that is back", () => {
     expect(unreachableFailure("box is not connected", "vps-id", "vps")).toBe(false);
   });
 
+  it("knows a task's machine by the name it is saved under", () => {
+    expect(unreachableFailure("lost the connection to cloud-12345678", "c1", "Instabox", "cloud-12345678")).toBe(true);
+  });
+
   it("knows this machine's server by every name it goes by", () => {
     expect(unreachableFailure("This Mac is not connected", LOCAL, "This machine")).toBe(true);
     expect(unreachableFailure("could not reach dray-serve at ws://127.0.0.1:1", LOCAL, "This machine")).toBe(true);

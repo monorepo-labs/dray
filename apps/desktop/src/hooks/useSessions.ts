@@ -5,7 +5,7 @@ import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, re
 import { isNoProjectPick, isProjectless, noProjectPick } from "@/lib/scratch";
 import { isAttachPick, isStandInPick } from "@/lib/attachPick";
 import { attachSlug, blocksClone, repoAccess, setCloning } from "@/lib/repoAccess";
-import { mergeFrom, remoteServers, serverConnected, serverName, subscribeServers } from "@/lib/servers";
+import { mergeFrom, remoteServers, savedName, serverConnected, serverName, subscribeServers } from "@/lib/servers";
 import { networkOffline, offlineFailure, subscribeNetwork, unreachableFailure } from "@/lib/network";
 import { worktreeClaims } from "@/lib/worktreeClaims";
 import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
@@ -515,7 +515,7 @@ export function useSessions() {
     // A server's `live_state` says it answers again, so a failure to reach it is over.
     useEffect(() => {
       const back = listen("live_state", ({ server }) =>
-        setShownError((now) => (now && unreachableFailure(now, server, serverName(server)) ? null : now)),
+        setShownError((now) => (now && unreachableFailure(now, server, serverName(server), savedName(server)) ? null : now)),
       );
       return () => void back.then((off) => off());
     }, []);
