@@ -79,6 +79,10 @@ impl Part for Dictation {
         engine::audio::restore_other_audio();
     }
 
+    fn reloaded(&self, before: &mut App, app: &mut App) {
+        recorder::carry(before, app);
+    }
+
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // A break covers the app too, and nobody would see the microphone open.
         if !ui_breaks::is_due(app) && pressed(app, Shortcut::Dictate, key, tx) {
@@ -110,7 +114,6 @@ fn composer_up(app: &App) -> bool {
 #[cfg(test)]
 mod tests {
     use rune::{Key, Mods};
-    use serde_json::json;
     use ui_dictation::recorder::Phase;
 
     use super::*;
@@ -200,7 +203,12 @@ mod tests {
     #[test]
     fn a_chord_the_reader_moved_is_the_one_that_works() {
         let mut app = app();
-        app.prefs.set("ade.shortcuts", json!({ "dictate": "mod+shift+m" }));
+        let moved = ui_base::Chord {
+            key: "m".into(),
+            shift: true,
+            ..Shortcut::Dictate.default_chord()
+        };
+        app.set_chord(Shortcut::Dictate, moved);
         assert!(!mod_d(&mut app));
         assert!(press(&mut app, Key::Command('m'), true));
     }

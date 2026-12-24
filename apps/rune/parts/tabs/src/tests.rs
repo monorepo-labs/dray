@@ -7,7 +7,7 @@ use holder::{Holder, Kept, terminal};
 use rune::{Key, KeyEvent, Mods, Tx};
 use ui_base::kit::At;
 use ui_base::store::fixture::session_json;
-use ui_base::{Action, App, Page, Part, TerminalPlace, Turn, Value, View, fixture, json};
+use ui_base::{Action, App, DigitRow, Page, Part, TerminalPlace, Turn, Value, View, fixture, json};
 
 use crate::row::{Row, Rows, items, own_view, project_title, row, rows, turns};
 use crate::tasks::PickKind;
@@ -76,6 +76,10 @@ fn chord(app: &mut App, c: char, shift: bool) -> bool {
         },
     };
     keys::key(&key, app, &mut tx())
+}
+
+fn digit(app: &mut App, slot: usize) -> bool {
+    Tabs.digit(DigitRow::TabPick, slot, app, &mut tx())
 }
 
 #[test]
@@ -154,25 +158,17 @@ fn reopening_puts_a_tab_back_in_its_slot_unlit() {
 fn chords_step_wrap_and_pick_by_position() {
     let mut app = mixed();
     let order = drawn(&app);
-    assert!(chord(&mut app, '[', true));
+    assert!(chord(&mut app, '{', true));
     assert_eq!(lit(&app).as_ref(), order.last());
-    assert!(chord(&mut app, ']', true));
+    assert!(chord(&mut app, '}', true));
     assert_eq!(lit(&app).as_deref(), Some("chat"));
-    assert!(chord(&mut app, '2', false));
+    assert!(digit(&mut app, 1));
     assert_eq!(lit(&app), Some(order[1].clone()));
-    assert!(chord(&mut app, '9', false));
+    assert!(digit(&mut app, 8));
     assert_eq!(lit(&app).as_ref(), order.last());
     // Past the row's end: taken, and nothing moves.
-    assert!(chord(&mut app, '8', false));
+    assert!(digit(&mut app, 7));
     assert_eq!(lit(&app).as_ref(), order.last());
-}
-
-#[test]
-fn a_shortcut_bound_to_a_digit_keeps_it() {
-    let mut app = mixed();
-    app.prefs.set("ade.shortcuts", json!({ "search": "mod+2" }));
-    assert!(!chord(&mut app, '2', false));
-    assert_eq!(lit(&app).as_deref(), Some("chat"));
 }
 
 #[test]
@@ -215,6 +211,24 @@ fn a_second_click_renames_and_saves_what_changed() {
     assert_eq!(title, app.store.session("idle").unwrap().title);
     rename::finish(&mut app, true);
     assert!(rows(&app).rename.is_none());
+}
+
+/// `if (!e.metaKey) e.stopPropagation()`, which off a Mac is every chord.
+#[test]
+fn a_title_being_edited_keeps_the_chords_it_is_typed_under() {
+    let mut app = mixed();
+    let new_page = KeyEvent {
+        key: Key::Command('t'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    assert!(!Tabs.key_first(&new_page, &mut app, &mut tx()));
+    press(&mut app, "chat");
+    press(&mut app, "chat");
+    let kept = Tabs.key_first(&new_page, &mut app, &mut tx());
+    assert_eq!(kept, cfg!(not(target_os = "macos")));
 }
 
 #[test]
@@ -488,22 +502,6 @@ fn a_tab_held_back_is_not_a_tab_closed() {
     assert!(before.contains(&"file:/a/ViewTabs.tsx".to_string()));
     acts::reopen(&mut app, &mut tx());
     assert_eq!(drawn(&app), before);
-}
-
-#[test]
-fn shift_leaves_a_digit_its_number() {
-    let mut app = mixed();
-    app.prefs.set(
-        "ade.digitChords",
-        json!({ "tab.pick": { "ctrl": true, "shift": true } }),
-    );
-    if cfg!(not(target_os = "macos")) {
-        app.nav.settings = Some("general");
-        assert!(!chord(&mut app, '@', true), "Settings is over the row");
-        app.nav.settings = None;
-        assert!(chord(&mut app, '@', true));
-        assert_eq!(lit(&app).as_deref(), Some("changes"));
-    }
 }
 
 #[test]

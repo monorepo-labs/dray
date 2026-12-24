@@ -212,6 +212,30 @@ fn a_second_press_while_the_microphone_opens_does_nothing() {
 }
 
 #[test]
+fn a_recording_goes_on_in_an_app_that_started_over() {
+    let tx = &mut Tx::default();
+    let mut before = app(Some("a"));
+    recorder::toggle(&mut before, tx);
+    // The microphone was still opening.
+    let mut open = app(None);
+    recorder::carry(&mut before, &mut open);
+    answer(&mut open, "start_transcription", Ok(Value::Null));
+    assert_eq!(phase(&open), Phase::Recording);
+    assert!(recorder::escape(&mut open, tx));
+
+    let mut again = app(None);
+    recorder::carry(&mut open, &mut again);
+    assert!(!again.part::<Recorder>().unwrap().discard_armed);
+    recorder::toggle(&mut again, tx);
+    answer(
+        &mut again,
+        "stop_transcription",
+        Ok(json!({ "kind": "text", "value": "hi" })),
+    );
+    assert_eq!(asked(&mut again), [append(Some("a"), "hi")]);
+}
+
+#[test]
 fn a_start_waits_for_the_cancel_before_it() {
     let mut app = app(None);
     let tx = &mut Tx::default();

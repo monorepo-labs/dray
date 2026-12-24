@@ -8,7 +8,7 @@ use ui_base::cloud::join_draft;
 use ui_base::dray_core::harness::Harness;
 use ui_base::kit::Typing as Notes;
 use ui_base::store::place::is_stand_in;
-use ui_base::{Action, App, Page, Start, Typing, View, ask_slash_commands, json, slash_commands};
+use ui_base::{Action, App, Page, Start, Typing, View, ask_slash_commands, composer_field, json, slash_commands};
 use ui_editor::{Editor, Parse};
 use ui_text::slash::inline_names;
 
@@ -57,7 +57,7 @@ pub fn of(app: &App) -> Option<&State> {
 
 /// The box's key in the tree.
 pub fn field(key: &Key) -> String {
-    format!("composer-{}", key.as_deref().unwrap_or("new"))
+    composer_field(key.as_deref())
 }
 
 /// The composer the page up now shows, whether or not its tab is the one drawn.

@@ -100,7 +100,8 @@ pub fn draw<'a>(app: &'a App, at: &Composer) -> Option<El> {
         label,
         groups,
         active,
-        bare: at.is_none(),
+        // An open draft has a key of its own, on the same page.
+        bare: app.nav.page.is_new(),
         loading,
         note,
         header: issue.then(|| header(app, at)),

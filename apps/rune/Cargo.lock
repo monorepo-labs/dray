@@ -3077,7 +3077,6 @@ dependencies = [
 name = "part-bot-panel"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "log",
  "part-runs",
  "rune",
@@ -6155,6 +6154,7 @@ dependencies = [
  "ui-theme",
  "ui-turns",
  "ui-wire",
+ "unicode-segmentation",
  "uuid",
 ]
 
