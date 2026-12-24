@@ -221,7 +221,6 @@ pub fn forget_glab() {
 ///
 /// A dev build takes `<home>/seed/bin/boat` first where `scripts/seed.mjs` put
 /// one, so a seeded Boat row can be stopped with no real sandbox behind it.
-#[cfg(feature = "desktop")]
 pub fn boat() -> Option<PathBuf> {
     if let Some(seeded) = crate::is_dev().then(crate::store::home_override).flatten() {
         let seeded = seeded.join("seed/bin/boat");
