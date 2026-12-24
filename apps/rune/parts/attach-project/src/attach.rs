@@ -69,6 +69,8 @@ pub fn open(app: &mut App, initial: Server) {
     }
     a.open = true;
     a.query = TextEdit::new("");
+    // The dialog focuses it, which Rune writes here only at the first edit.
+    a.query.focused = true;
     a.path = TextEdit::new("");
     a.typing = false;
     a.failure = None;
