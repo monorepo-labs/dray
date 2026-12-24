@@ -1,5 +1,5 @@
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
+use rune::{App as Host, AppSpec, CloseResponse, Cx, El, QuitResponse, Titlebar, col, el};
 use ui_theme::shell;
 
 use crate::{App, Part, Place, Prefs, WindowFacts};
@@ -45,7 +45,17 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
-    host.with_state(app).run();
+    host.with_state(app)
+        .on_focus(|app, focused, tx| app.focus(focused, tx))
+        .on_close_request(|app, tx| match app.holds_quit(tx) {
+            true => CloseResponse::Defer,
+            false => CloseResponse::Close,
+        })
+        .on_quit_request(|app, tx| match app.holds_quit(tx) {
+            true => QuitResponse::Defer,
+            false => QuitResponse::Quit,
+        })
+        .run();
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
