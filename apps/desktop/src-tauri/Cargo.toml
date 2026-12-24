@@ -279,6 +279,7 @@ desktop = [
   "dep:zbus",
   # Windows' speaker mute while dictating. See transcription/audio.rs.
   "dep:windows",
+  "dray-bot",
 ]
 cef = ["desktop", "dep:cef", "dep:gtk", "dep:gdkx11", "dep:x11"]
 # `connect` and TLS: a server reaches other machines too (machines.rs).
@@ -296,6 +297,9 @@ serve = [
   "dep:transcribe-serve",
   "dep:earshot",
 ]
+# A new home starts with Dray Bot. For an app's own server, Tauri or not;
+# `dray-serve` leaves it off, or each one added would bring another. See bots.rs.
+dray-bot = []
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies.cef]
 version = "158.0.0"
