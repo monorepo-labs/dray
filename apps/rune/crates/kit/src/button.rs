@@ -162,7 +162,7 @@ impl Button {
         self
     }
 
-    /// A menu's trigger: holds the hover fill while open, and does not dip when pressed.
+    /// A menu's trigger: lit while open, and does not dip when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
         self
@@ -194,8 +194,14 @@ impl Button {
             }
         };
         let ink = self.ink.unwrap_or(ink);
-        let rest_ink = if self.muted { c.muted_foreground } else { ink };
         let held = self.open == Some(true);
+        let rest_ink = if self.muted && !held { c.muted_foreground } else { ink };
+        // `aria-expanded:bg-*`, which the dark outline's own fill outranks.
+        let open_fill = match self.variant {
+            Variant::Outline if look.dark => fill,
+            Variant::Outline | Variant::Ghost => soft,
+            _ => fill,
+        };
 
         let mut e = row()
             .key(self.key)
@@ -204,7 +210,7 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
+            .fill(if held { open_fill } else { fill })
             .hover_fill(hover)
             .hover_group()
             .cursor(Cursor::Pointer);
