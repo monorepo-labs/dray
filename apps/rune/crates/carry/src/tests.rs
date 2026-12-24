@@ -279,6 +279,23 @@ mod a_home {
         assert_eq!(prefs.get("ade.zoom"), None, "changed there since");
     }
 
+    /// Dray 0.52.0's own files from Linux, its settings changed by hand and most of
+    /// them still in the log. `carried.json` is what they come to.
+    #[test]
+    fn of_a_real_reader_comes_over_as_it_was_left() {
+        let folder = Folder::new("real");
+        let real = |name: &str| std::fs::read(fixture("dray-0.52.0").join(name)).unwrap();
+        folder.put(STORE, real("tauri_localhost_0.localstorage"));
+        folder.put(&format!("{STORE}-wal"), real("tauri_localhost_0.localstorage-wal"));
+        folder.put(".config/com.yogesh.dray/.window-state.json", real("window-state.json"));
+        let mut prefs = Prefs::default();
+        run(&folder, &mut prefs);
+        let carried: Map<String, Value> = serde_json::from_slice(&real("carried.json")).unwrap();
+        let mut held = prefs.all().clone();
+        held.remove(MARK);
+        assert_eq!(held, carried);
+    }
+
     #[test]
     fn of_a_reader_new_to_dray_has_nothing_in_it() {
         let folder = Folder::new("new");
