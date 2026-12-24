@@ -44,6 +44,14 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// An empty one, loading, that counts its versions from `version`.
+    pub(crate) fn at(version: u64) -> Chat {
+        Chat {
+            version,
+            ..Chat::default()
+        }
+    }
+
     /// A first read, or one after a reconnect. Events are matched by id, never
     /// `seq`, which a subagent restarts; what arrived live meanwhile stays.
     pub fn land(&mut self, snapshot: SessionSnapshot) {
