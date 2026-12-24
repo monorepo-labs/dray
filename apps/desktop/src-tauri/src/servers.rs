@@ -2131,6 +2131,8 @@ async fn serve(id: &str, ws: Socket) {
         conn.error = None;
         conn.fix = None;
     }
+    // Any other client on the core says this over its own calls.
+    #[cfg(feature = "desktop")]
     crate::page_batch::connected(id, &outgoing);
     announce();
     // This Mac's server relays the list this app already connects to, and a
@@ -2816,6 +2818,7 @@ pub fn reconnect_servers() {
             let _ = sink.emit("server_event", json!({ "server": LOCAL, "event": "live_state", "payload": state }));
         }
         // The webview drops its previews on any `live_state`.
+        #[cfg(feature = "desktop")]
         if let Some((_, socket)) = connected().into_iter().find(|(id, _)| id == LOCAL) {
             crate::page_batch::again(LOCAL, &socket);
         }
