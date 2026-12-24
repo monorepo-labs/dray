@@ -400,7 +400,7 @@ mod tests {
             "2026-01-02T00:00:00Z",
             json!({ "cwd": "/bots/dev" }),
         );
-        app.store.event("session_created", &fresh);
+        app.chats(|store| store.event("session_created", &fresh));
         answer(&mut app, Value::Null);
         run(&mut app);
         assert!(!posted(&app));
