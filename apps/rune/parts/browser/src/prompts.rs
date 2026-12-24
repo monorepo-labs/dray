@@ -189,8 +189,7 @@ pub fn focus(app: &App, tab: i64, tx: &mut Tx) -> bool {
     let part = match &open.asked.ask {
         Ask::Dialog { kind, .. } => match kind {
             DialogKind::Prompt => "text/text",
-            DialogKind::Alert => "yes",
-            _ => "no",
+            _ => "yes",
         },
         Ask::Password { .. } => "user/text",
         Ask::Permission { .. } => return false,
@@ -299,7 +298,7 @@ fn dialog(look: &Theme, tab: i64, form: &Form, kind: DialogKind, origin: &str, m
         Input::new(key(tab, "text"), &form.text, "")
             .name(if message.is_empty() { title.clone() } else { message })
             .font(type_::UI)
-            .build(look, |e| typed(e, tab, |form| &mut form.text))
+            .build(look, |e| typed(e, tab, |form| &mut form.text).select_all_on_focus(true))
     });
     let stop = repeat.then(|| {
         let who = who.unwrap_or_else(|| "this page".into());
@@ -621,6 +620,33 @@ mod tests {
         assert!(matches!(next.asked.ask, Ask::Dialog { repeat: true, .. }));
         assert!(tell(&mut app, &TabPromptState::default()));
         assert!(web(&mut app).prompts.is_empty());
+    }
+
+    /// Chromium's own dialogs, which the React app has: Enter goes ahead, and
+    /// what a page suggests is there to be typed over.
+    #[test]
+    fn a_question_opens_on_what_enter_answers() {
+        let opened = |kind| {
+            let mut app = App::bare();
+            app.stage((600.0, 400.0), |app| over(app, 7).unwrap_or_else(el));
+            tell(&mut app, &page(&[kind]));
+            let mut window = ui_base::offscreen(app);
+            window.update(|app, tx| assert!(focus(app, 7, tx)));
+            for _ in 0..4 {
+                window.frame(0.1);
+            }
+            window
+        };
+        for kind in [DialogKind::Alert, DialogKind::Confirm, DialogKind::Leave] {
+            let window = opened(kind);
+            let on = window.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+            assert_eq!(on.as_deref(), Some("ask/7/yes"));
+        }
+        let mut window = opened(DialogKind::Prompt);
+        let (key, mods) = (Key::Text("z".into()), Default::default());
+        window.key(KeyEvent { key, mods });
+        window.frame(0.1);
+        assert_eq!(web(&mut window.state).prompts[&7].form.text.text, "z");
     }
 
     #[test]
