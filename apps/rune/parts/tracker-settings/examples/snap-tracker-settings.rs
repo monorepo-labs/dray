@@ -103,11 +103,14 @@ fn main() {
         ("default", |app| settings(app, busy_reader())),
         // The React demo page's "Jira, 312 issues", to lay beside it.
         ("demo", |app| {
+            // From a folder there, so nothing counts its installs.
+            let mut trello = plugin("trello", false);
+            trello["listed"] = Value::Null;
             settings(
                 app,
                 view(json!({
                     "linear": held("linear"), "github": held("github"), "on": ["github"],
-                    "plugins": [plugin("jira", true), plugin("trello", false)],
+                    "plugins": [plugin("jira", true), trello],
                 })),
             )
         }),

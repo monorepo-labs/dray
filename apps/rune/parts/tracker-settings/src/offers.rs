@@ -116,10 +116,9 @@ pub fn draw(app: &App, spot: Spot) -> [El; 2] {
             });
         })
         .on_unmount(move |app: &mut App, _: &mut Tx| {
-            let state = state(app);
-            state.lists[spot as usize] = List::default();
-            if state.dialog.as_ref().is_some_and(|d| d.from == Some(spot)) {
-                connect::drop_dialog(app);
+            // The Issues page is hidden rather than left, so [`tidy_first`] ends that one.
+            if spot == Spot::Settings {
+                forget(app, spot);
             }
         });
     if !shown.is_empty() {
@@ -136,6 +135,32 @@ pub fn draw(app: &App, spot: Spot) -> [El; 2] {
     }
     let copied = list.is_some_and(|l| l.copied);
     [offers, make_your_own(look, spot, copied)]
+}
+
+/// Ends a list, with the dialog raised from it.
+fn forget(app: &mut App, spot: Spot) {
+    let state = state(app);
+    state.lists[spot as usize] = List::default();
+    if state.dialog.as_ref().is_some_and(|d| d.from == Some(spot)) {
+        connect::drop_dialog(app);
+    }
+}
+
+/// Ends the first screen's list once a tracker is on Issues, and until then
+/// the rows it no longer offers.
+pub fn tidy_first(app: &mut App) {
+    let Some(trackers) = app.part::<Trackers>() else { return };
+    let over = !trackers.on_issues().is_empty();
+    let (built_in, plugins) = market::offers(trackers.view.as_ref(), &[]);
+    let listings = app.part::<Market>().and_then(|m| m.listings.as_deref()).unwrap_or(&[]);
+    let mut kept: Vec<String> = listings.iter().map(|l| Spot::First.row(&l.name)).collect();
+    kept.extend(built_in.iter().chain(&plugins).map(|o| Spot::First.row(&o.id)));
+    state(app)
+        .rows
+        .retain(|key, _| !key.starts_with("first/") || (!over && kept.contains(key)));
+    if over {
+        forget(app, Spot::First);
+    }
 }
 
 fn quiet(key: String, label: impl Into<String>) -> Button {
@@ -221,7 +246,11 @@ fn offer_row(app: &App, spot: Spot, offer: &Offer) -> El {
         controls,
     }
     .build(look, &key)
-    .on_unmount(move |app: &mut App, _: &mut Tx| drop(state(app).rows.remove(&gone)))
+    .on_unmount(move |app: &mut App, _: &mut Tx| {
+        if spot == Spot::Settings {
+            state(app).rows.remove(&gone);
+        }
+    })
 }
 
 pub fn listed_icon(offer: &Offer) -> Option<&str> {

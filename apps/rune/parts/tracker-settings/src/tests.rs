@@ -534,11 +534,17 @@ mod pressed {
     fn a_listed_plugin_is_added_then_asks_for_its_fields_in_turn() {
         let (mut rt, server) = open(json!({}), settings);
         press(&mut rt, "Connect jira");
-        press(&mut rt, "Add and continue");
+        // It is the step's own button that has the focus.
+        enter(&mut rt);
         assert_eq!(last(&server, "plugin_add"), Some(json!({ "source": "jira@new" })));
         typed(&mut rt, "acme.example");
-        rt.key(press_of(Key::Tab));
-        rt.frame(0.1);
+        // Past Get it, where buttons are Tab stops.
+        for _ in 0..3 {
+            if rt.presented_focus_key() != Some("connect/field/token/text") {
+                rt.key(press_of(Key::Tab));
+                rt.frame(0.1);
+            }
+        }
         typed(&mut rt, "t0ken");
         enter(&mut rt);
         assert_eq!(
@@ -552,7 +558,7 @@ mod pressed {
     fn check_again_says_so_until_the_cli_is_signed_in() {
         let (mut rt, server) = open(json!({}), settings);
         press(&mut rt, "Connect GitHub");
-        press(&mut rt, "Check again");
+        enter(&mut rt);
         let error = |rt: &mut Runtime<App>| state(&mut rt.state).dialog.as_ref()?.error.clone().map(|e| e.1);
         assert_eq!(error(&mut rt).as_deref(), Some("Not signed in to GitHub yet."));
         server.lock().unwrap().view["github"] = login("github");
@@ -658,6 +664,66 @@ mod pressed {
         assert!(!has(&rt, "Connect d"));
         press(&mut rt, "Show 2 more");
         assert!(has(&rt, "Connect d") && !has(&rt, "Show 2 more"));
+    }
+
+    #[test]
+    fn the_first_tracker_on_leaves_the_list_and_a_dialog_as_they_were() {
+        let (mut rt, server) = open(json!({}), settings);
+        press(&mut rt, "Show 2 more");
+        press(&mut rt, "Connect Linear");
+        typed(&mut rt, "half");
+        server.lock().unwrap().view["on"] = json!(["github"]);
+        rt.update(|app, _| crate::data::read(app));
+        rt.frame(0.1);
+        assert_eq!(on(&rt), ["github"]);
+        assert_eq!(state(&mut rt.state).given["key"].text, "half");
+        // What is behind the dialog can't be found until it goes.
+        press(&mut rt, "Cancel");
+        assert!(has(&rt, "Connect d") && has(&rt, "Disconnect"));
+    }
+
+    #[test]
+    fn a_plugins_question_goes_with_its_menu() {
+        let mut jira = plugin("jira", None);
+        jira["account"] = login("jira");
+        let (mut rt, _) = open(json!({ "plugins": [jira] }), settings);
+        press(&mut rt, "Update or remove the jira plugin");
+        rt.click_by_role("menuitem", "Remove plugin");
+        rt.frame(0.1);
+        press(&mut rt, "Disconnect");
+        press(&mut rt, "Cancel");
+        assert!(has(&rt, "Update or remove the jira plugin") && !has(&rt, "Remove"));
+    }
+
+    #[test]
+    fn the_first_screen_is_as_it_was_left_until_a_tracker_is_on() {
+        let (mut rt, server) = open(json!({ "github": login("github") }), first);
+        server.lock().unwrap().refuses.insert("set_issue_tracker", "No.");
+        press(&mut rt, "Show 2 more");
+        press(&mut rt, "Use GitHub");
+        rt.update(|app, _| app.stage((900.0, 760.0), |_| rune::el()));
+        rt.frame(0.1);
+        rt.frame(0.1);
+        rt.update(|app, _| app.stage((900.0, 760.0), first));
+        rt.frame(0.1);
+        assert!(has(&rt, "Connect d"));
+        assert_eq!(state(&mut rt.state).rows["first/github"].error.as_deref(), Some("No."));
+        server.lock().unwrap().view["on"] = json!(["github"]);
+        rt.update(|app, _| crate::data::read(app));
+        let state = state(&mut rt.state);
+        assert!(state.rows.is_empty() && !state.lists[Spot::First as usize].all);
+    }
+
+    #[test]
+    fn a_sign_in_picks_its_tracker_though_another_landed_first() {
+        let (mut rt, _) = open(json!({}), first);
+        press(&mut rt, "Connect Linear");
+        rt.update(|app, tx| {
+            let landed = connect::landed(app, connect::Step::Form);
+            connect::drop_dialog(app);
+            landed(app, None, tx);
+        });
+        assert_eq!(rt.state.prefs.str("ade.issueTracker"), Some("linear"));
     }
 
     #[test]

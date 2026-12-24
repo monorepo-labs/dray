@@ -394,6 +394,7 @@ fn land(app: &mut App, asked: Asked, view: View) {
 /// the others, so those are asked for again.
 fn settled(app: &mut App) {
     crate::mark::load(app);
+    crate::offers::tidy_first(app);
     let state = held(app);
     let at = state.views;
     if !state.view.as_ref().is_some_and(|v| v.gitlab_reading) {

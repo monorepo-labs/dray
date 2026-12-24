@@ -121,22 +121,23 @@ fn close(app: &mut App, _: &mut Tx) {
     drop_dialog(app);
 }
 
-/// Closes on a tracker connected, and does what the page that asked wants next.
-fn done(app: &mut App, tx: &mut Tx) {
-    if let Some(up) = drop_dialog(app)
-        && let Some(spot) = up.from
-    {
-        spot.connected(app, &up.offer.id, tx);
-    }
-}
-
-/// Lands a try made on `step`: its refusal, or the dialog's end.
-fn landed(step: Step) -> Done {
-    Box::new(move |app, refused, tx| match refused {
-        None => done(app, tx),
-        Some(why) => {
-            if let Some(up) = &mut state(app).dialog {
-                up.error = Some((step, why));
+/// Lands a try made on `step`: its refusal, or the dialog's end and what the
+/// page that asked wants next. The dialog can be gone by then, with its page.
+pub(crate) fn landed(app: &App, step: Step) -> Done {
+    let asked = dialog(app).map(|d| (d.offer.id.clone(), d.from));
+    Box::new(move |app, refused, tx| {
+        let Some((id, from)) = asked else { return };
+        let up = state(app).dialog.as_mut().filter(|d| d.offer.id == id);
+        match (refused, up) {
+            (Some(why), Some(up)) => up.error = Some((step, why)),
+            (Some(_), None) => {}
+            (None, up) => {
+                if up.is_some() {
+                    drop_dialog(app);
+                }
+                if let Some(spot) = from {
+                    spot.connected(app, &id, tx);
+                }
             }
         }
     })
@@ -162,7 +163,8 @@ fn check(app: &mut App, _: &mut Tx) {
     let Some(id) = dialog(app).map(|d| d.offer.id.clone()) else {
         return;
     };
-    data::recheck(app, &id, landed(Step::Cli));
+    let landed = landed(app, Step::Cli);
+    data::recheck(app, &id, landed);
 }
 
 fn submit(app: &mut App, _: &mut Tx) {
@@ -176,7 +178,8 @@ fn submit(app: &mut App, _: &mut Tx) {
     if let Some(up) = &mut state(app).dialog {
         up.error = None;
     }
-    data::connect(app, &id, given, landed(Step::Form));
+    let landed = landed(app, Step::Form);
+    data::connect(app, &id, given, landed);
 }
 
 fn field_key(id: &str) -> String {
@@ -278,7 +281,7 @@ fn main(look: &Look, busy: bool, doing: &str, label: &str, off: bool) -> El {
     if busy {
         button = button.leading(spinner(16.0, look.c.button_primary_foreground));
     }
-    button.build(look)
+    button.build(look).focusable(true).press_on_return()
 }
 
 fn heading(app: &App, up: &Connect) -> El {
@@ -347,7 +350,7 @@ fn cli_line(look: &Look, id: &str) -> El {
         .group_color(look.c.foreground)
         .text_decoration(line)
         .key("connect/get")
-        .role("link")
+        .role("button")
         .cursor(rune::Cursor::Pointer)
         .on_press(move |_: &mut App, tx: &mut Tx| open_url(tx, docs));
     row()
@@ -399,6 +402,11 @@ fn field(app: &App, field: &Field, all: &[Field], given: &BTreeMap<String, Strin
         .unwrap_or(&blank);
     let off = busy || waits(field, all, given);
     let (id, secret, name) = (field.id.clone(), field.secret, field.label.clone());
+    let name = if field.optional {
+        format!("{name} (optional)")
+    } else {
+        name
+    };
     let e = text_input(edit, INPUT)
         .key(format!("{key}/text"))
         .single_line()

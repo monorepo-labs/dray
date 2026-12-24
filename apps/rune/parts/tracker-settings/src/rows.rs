@@ -15,7 +15,9 @@ pub fn section(look: &Look, title: &str, children: impl IntoIterator<Item = El>)
         .font(type_::medium(type_::UI))
         .color(look.c.muted_foreground)
         .truncate();
+    // Keyed, or the one above coming or going would make this one anew.
     col()
+        .key(format!("section/{title}"))
         .w_full()
         .gap(4.0)
         .child(row().role("heading").h(32.0).px(4.0).items_center().child(heading))

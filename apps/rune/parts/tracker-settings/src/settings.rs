@@ -8,7 +8,7 @@ use ui_base::{App, type_};
 use crate::data::{self, OnIssues, Trackers, account_line};
 use crate::offers::{self, Spot, error_line};
 use crate::rows::{CardRow, cancel_or_confirm, card, icon_tile, section};
-use crate::{State, mark, market, on_row, state};
+use crate::{Row, State, mark, market, on_row, state};
 
 pub fn draw(app: &App) -> El {
     let look = app.look();
@@ -70,7 +70,15 @@ fn on_row_el(app: &App, trackers: &Trackers, row: &OnIssues) -> El {
                 .variant(Variant::Outline)
                 .size(Size::Sm)
                 .build(look)
-                .on_press(move |app: &mut App| state(app).rows.entry(ask.clone()).or_default().asking = true),
+                .on_press(move |app: &mut App| {
+                    // The plugin's menu goes meanwhile, and what it was asking with it.
+                    let row = state(app).rows.entry(ask.clone()).or_default();
+                    *row = Row {
+                        asking: true,
+                        error: row.error.take(),
+                        ..Row::default()
+                    };
+                }),
         );
         controls
     };
