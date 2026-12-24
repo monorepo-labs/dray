@@ -394,7 +394,7 @@ fn a_real_engine() {
         r.eval(same, "window.w = open('/two'); 1");
         let child = r.popup_of(same);
         let id = r.pages.cdp(same, "Runtime.evaluate", hung).unwrap();
-        let pid = engine_pid(&r.pages.profile_dir("x").unwrap().parent().unwrap());
+        let pid = engine_pid(r.pages.profile_dir("x").unwrap().parent().unwrap());
         assert!(
             std::process::Command::new("kill")
                 .args(["-9", &pid.to_string()])
