@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
+use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 
@@ -69,6 +70,8 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// One issue under no session: the Issues page's pick, in the pane beside it.
+    Issue(&'a IssueRef),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +101,18 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
+    OpenIssue {
+        session: String,
+        issue: IssueRef,
+    },
+    /// Puts up the New issue form, on this tracker and place. `None` takes it
+    /// down as leaving the page does, keeping what was typed.
+    NewIssue(Option<(IssueTracker, Option<String>)>),
+    /// The form filed one.
+    IssueFiled(Box<Issue>),
+    /// The right panel's Refresh, for the tab it is on.
+    Refresh(PanelTab),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

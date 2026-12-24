@@ -2,6 +2,7 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+use dray_core::issues::IssueRef;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
 use ui_kit::{At, Layer};
@@ -31,6 +32,15 @@ pub struct OpenMenu {
     pub sub: Option<String>,
 }
 
+/// An issue a chat's card opened. It joins the session's links in the Issue
+/// tab, and is not one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardIssue {
+    pub issue: IssueRef,
+    /// Moves with every press, which opens the row even where it was folded.
+    pub click: u64,
+}
+
 /// What the window says of itself, read once a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowFacts {
@@ -48,6 +58,8 @@ pub struct App {
     pub nav: Nav,
     pub prefs: Prefs,
     pub menu: Option<OpenMenu>,
+    /// By session. With the links on its index entry, what its Issue tab holds.
+    pub card_issues: HashMap<String, CardIssue>,
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
@@ -69,6 +81,7 @@ impl App {
             nav: Nav::default(),
             prefs: Prefs::default(),
             menu: None,
+            card_issues: HashMap::new(),
             window: Cell::default(),
             now: crate::fixture::NOW,
             parts: &[],
@@ -188,7 +201,12 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Insert(_)
+            | Action::Notice(_)
+            | Action::OpenIssue { .. }
+            | Action::NewIssue(_)
+            | Action::IssueFiled(_)
+            | Action::Refresh(_) => log::debug!("nobody took {action:?}"),
         }
     }
 
