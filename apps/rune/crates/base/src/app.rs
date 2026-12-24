@@ -1196,7 +1196,13 @@ impl App {
     /// [`key_last`](Part::key_last): for a field that keeps its keys to itself.
     pub fn last_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let parts = self.parts;
-        parts.iter().any(|p| p.key_last(key, self, tx))
+        self.tip_escaped(key, tx) || parts.iter().any(|p| p.key_last(key, self, tx))
+    }
+
+    /// Whether `key` was an Escape that shut the tooltip up, and is spent on it. A
+    /// field that takes Escape asks first: it hears the key ahead of the tooltip.
+    pub fn tip_escaped(&mut self, key: &KeyEvent, tx: &Tx) -> bool {
+        key.key == rune::Key::Escape && self.tips.escape(tx.clock())
     }
 
     fn offer_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
