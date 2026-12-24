@@ -110,8 +110,13 @@ mod tests {
         app.part_mut::<Tab>().0 = "island";
         let mut rt = Runtime::new(app, view, (800.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
+        rt.click("island/hold/label");
         rt.update(|app, _| {
-            assert_eq!(island::pref(app, "island.hold"), Some("on"));
+            assert_eq!(
+                island::pref(app, "island.hold"),
+                Some("off"),
+                "a label turns its switch"
+            );
             app.part_mut::<island::Island>().recording = true;
             app.part_mut::<Tab>().0 = "labs";
         });
