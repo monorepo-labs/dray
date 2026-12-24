@@ -1,5 +1,7 @@
 //! Dray's desktop app on Rune: the window, over every part.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use ui_base::Part;
 
 /// Every part, one line each. Where two answer the same place the first wins,
@@ -76,6 +78,9 @@ fn main() {
     if cfg!(debug_assertions) && std::env::var_os("DRAY_HOME").is_none_or(|v| v.is_empty()) {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
+    }
+    if !part_desktop::start() {
+        return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
     ui_base::run(PARTS);

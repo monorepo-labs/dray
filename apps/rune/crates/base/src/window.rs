@@ -17,6 +17,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
+        poll: Some(|app, _, tx| app.tick(tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -60,6 +61,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     );
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
+    let host = app.window_hooks(host);
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
