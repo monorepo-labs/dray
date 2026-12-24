@@ -831,9 +831,11 @@ These sit inside, or act on, a wave 2 screen. Start one once its needs are merge
 
 `parts/splits` · needs `tabs` `transcript` `composer` · [cases](port/tabs.md) · 893 lines
 
-Two chats side by side, dropping one on another, the grid.
+Two chats side by side, dropping one on another, the grid; and a tab dragged out of the row into a card. **Works**: the grid, its headers, keys and drags, the drop zones, the cards and the gaps between them. What a split is lives in `crates/splits` (`ui-splits`), since the sidebar, the tab row, Files and the composer read it too.
 
-From `shell`: set `app.panes.share` and `app.panes.chat_floor`, and answer `SplitCards`, laying `Theme::frame_scrim` in the gaps between cards. `Over(Page::NewTask)` is where a drop on the new task shows.
+Left to call it, each a few lines (the patches are in the PR): `sidebar-list` makes a row a grip with `session::grip`; `tabs` folds a group with `row::fold`, draws it with `tab::members`, says what the row holds with `row::sync`, drags one out with `row::over` and `row::split_out`, and answers `Place::TabBody` for `pick:`; `files` answers it for `file:`; `composer` shows `groups::composer_target`. `browser` hides its page behind a still while `panes.hint` is up.
+
+`Store::set_panes` takes everything on screen beside the open task, and this part alone calls it: a crew's cards and a bot's earlier chats must join `on_screen` there, or each would wipe the other's.
 
 Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts` `lib/dragSession.ts`
 

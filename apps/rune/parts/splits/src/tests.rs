@@ -1,0 +1,324 @@
+use rune::{Key, KeyEvent, Mods, Runtime, col, el};
+use ui_base::json;
+use ui_base::store::split::GROUPS_KEY;
+use ui_base::{Typing, fixture, offscreen};
+use ui_splits::panes::Side;
+
+use ui_base::store::split::EMPTY_VIEW;
+use ui_splits::session;
+
+use super::*;
+
+/// The parts round this one, each a plain box.
+struct Rest;
+
+impl Part for Rest {
+    fn id(&self) -> &'static str {
+        "rest"
+    }
+
+    fn draw(&self, place: Place, _: &App) -> Option<El> {
+        let key = match place {
+            Place::View(view, id) => format!("{view:?} {id}"),
+            Place::Composer(_) => return Some(el().key("composer").w_full().h(100.0)),
+            Place::TabBody(row, key) => format!("body {row} {key}"),
+            Place::WebPane(row, page) => format!("page {row} {page}"),
+            Place::Page(Page::NewTask) => "new-task".into(),
+            _ => return None,
+        };
+        let button = el().key(format!("{key}/button")).size(80.0, 24.0).role("button");
+        let button = button.on_press(|app: &mut App| app.now += 1);
+        Some(col().key(key).w_full().h_full().child(button))
+    }
+}
+
+fn app() -> App {
+    let mut app = App::with_parts(&[&part_shell::Shell, &Splits, &Rest]);
+    fixture::world(&mut app);
+    app.answer_with(&["get_session_by_id"], |_, _| Err(json!("offline")));
+    app.answers(&[("mark_session_read", json!(null)), ("refresh_session", json!(null))]);
+    app
+}
+
+fn window(app: App) -> Runtime<App> {
+    let mut rt = offscreen(app);
+    settle(&mut rt);
+    rt
+}
+
+/// `idle` over `done`, with `site` to their right, `idle` focused.
+fn grid() -> Runtime<App> {
+    let mut app = app();
+    let group = json!([{ "id": 1, "columns": [["idle", "done"], ["site"]], "space": null }]);
+    app.prefs.set(GROUPS_KEY, group);
+    app.open("idle");
+    window(app)
+}
+
+/// `idle` with a card for each of `keys` right of its chat.
+fn cards(keys: &[&str]) -> Runtime<App> {
+    let mut app = app();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    keys.iter().for_each(|k| panes.add("idle", "chat", k, Side::Right));
+    panes.light("idle", Some("chat".into()));
+    app.open("idle");
+    window(app)
+}
+
+fn settle(rt: &mut Runtime<App>) {
+    (0..60).for_each(|_| drop(rt.frame(1.0 / 60.0)));
+}
+
+fn rect(rt: &Runtime<App>, key: &str) -> Option<[f32; 4]> {
+    let all = rt.elements();
+    let shown = all.iter().filter(|e| e.key.as_deref() == Some(key));
+    shown.map(|e| e.rect).find(|r| r[2] > 0.0 && r[3] > 0.0)
+}
+
+fn middle(rt: &Runtime<App>, key: &str) -> (f32, f32) {
+    let [x, y, w, h] = rect(rt, key).unwrap_or_else(|| panic!("no {key}"));
+    (x + w / 2.0, y + h / 2.0)
+}
+
+fn press(rt: &mut Runtime<App>, key: &str) {
+    let (x, y) = middle(rt, key);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
+    rt.pointer_move(from.0, from.1);
+    rt.pointer_down(from.0, from.1);
+    for i in 1..=4 {
+        let at = |a: f32, b: f32| a + (b - a) * i as f32 / 4.0;
+        rt.pointer_move(at(from.0, to.0), at(from.1, to.1));
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn selected(rt: &Runtime<App>) -> &str {
+    rt.state.nav.session.as_deref().unwrap_or_default()
+}
+
+fn columns(rt: &Runtime<App>) -> Vec<Vec<String>> {
+    groups::active(&rt.state).map(|g| g.columns).unwrap_or_default()
+}
+
+fn typed(rt: &mut Runtime<App>, session: &str, text: &str) {
+    let typing = Typing {
+        session: Some(session.into()),
+        text: text.into(),
+        ..Typing::default()
+    };
+    rt.update(|app, tx| app.act(Action::Typed(typing), tx));
+}
+
+fn chord(key: Key, mods: Mods) -> KeyEvent {
+    KeyEvent { key, mods }
+}
+
+fn accel(alt: bool) -> Mods {
+    Mods {
+        cmd: true,
+        alt,
+        ..Mods::default()
+    }
+}
+
+#[test]
+fn a_grid_draws_every_pane_and_shares_one_panel() {
+    let rt = grid();
+    for id in ["idle", "done", "site"] {
+        assert!(rect(&rt, &format!("Chat {id}")).is_some(), "{id}");
+    }
+    let (idle, site) = (rect(&rt, "pane/idle").unwrap(), rect(&rt, "pane/site").unwrap());
+    assert!(site[0] > idle[0] && site[3] > idle[3] * 1.9, "{idle:?} {site:?}");
+    assert_eq!(rt.state.nav.group.as_deref(), Some("group:1"));
+    assert_eq!(rt.state.panes.chat_floor, 0.0);
+}
+
+#[test]
+fn a_press_in_a_pane_focuses_it_ahead_of_what_it_lands_on() {
+    let mut rt = grid();
+    let visit = rt.state.nav.visit;
+    press(&mut rt, "Chat site/button");
+    assert_eq!(selected(&rt), "site");
+    assert_eq!(rt.state.nav.visit, visit, "it was on screen all along");
+    assert_eq!(columns(&rt).len(), 2);
+}
+
+#[test]
+fn closing_a_pane_does_not_focus_it_and_the_last_pair_dissolves() {
+    let mut rt = grid();
+    press(&mut rt, "pane/site/close");
+    assert_eq!(
+        (selected(&rt), columns(&rt)),
+        ("idle", vec![vec!["idle".into(), "done".into()]])
+    );
+    press(&mut rt, "pane/idle/close");
+    assert_eq!(selected(&rt), "done", "the focused one hands the focus on");
+    assert!(columns(&rt).is_empty());
+    assert_eq!(rt.state.panes.chat_floor, CHAT_MIN);
+}
+
+#[test]
+fn a_header_dragged_onto_another_pane_moves_it_and_a_short_drag_does_not() {
+    let mut rt = grid();
+    let from = middle(&rt, "pane/done/header");
+    drag(&mut rt, from, (from.0 + 3.0, from.1));
+    assert!(ui_splits::of(&rt.state).unwrap().held.is_none());
+    rt.pointer_up(from.0 + 3.0, from.1);
+    let [x, y, w, h] = rect(&rt, "pane/site").unwrap();
+    let foot = (x + w / 2.0, y + h * 0.9);
+    drag(&mut rt, from, foot);
+    let held = ui_splits::of(&rt.state).unwrap().held.clone().expect("in hand");
+    assert_eq!(held.title, "Fix the flaky login test");
+    assert!(rect(&rt, "session-ghost").is_some());
+    assert!(rect(&rt, "drop-zone").is_some());
+    rt.pointer_up(foot.0, foot.1);
+    settle(&mut rt);
+    assert_eq!(columns(&rt), [vec!["idle"], vec!["site", "done"]]);
+    assert_eq!(selected(&rt), "done");
+    assert!(rect(&rt, "session-ghost").is_none());
+}
+
+#[test]
+fn a_side_drop_previews_the_whole_column() {
+    let mut rt = grid();
+    let from = middle(&rt, "pane/site/header");
+    let [x, y, _, h] = rect(&rt, "pane/done").unwrap();
+    drag(&mut rt, from, (x + 8.0, y + h / 2.0));
+    let zone = rect(&rt, "drop-zone").unwrap();
+    assert!(zone[3] > h * 1.9, "{zone:?}");
+}
+
+#[test]
+fn digits_focus_a_pane_and_close_takes_the_focused_one() {
+    let mut rt = grid();
+    // By rows: idle, site, done.
+    rt.key(chord(Key::Command('2'), accel(true)));
+    settle(&mut rt);
+    assert_eq!(selected(&rt), "site");
+    rt.key(chord(Key::Command('7'), accel(true)));
+    assert_eq!(selected(&rt), "site");
+    rt.key(chord(Key::Command('w'), accel(false)));
+    settle(&mut rt);
+    assert_eq!(columns(&rt), [["idle", "done"]]);
+    assert_eq!(selected(&rt), "idle");
+}
+
+#[test]
+fn a_digit_row_unbound_or_rebound_is_kept() {
+    let mut app = app();
+    app.prefs.set("ade.digitChords", json!({ "pane.focus": null }));
+    assert_eq!(keys::caps(&app, 1), None);
+    app.prefs.set(
+        "ade.digitChords",
+        json!({ "pane.focus": { "alt": true, "shift": true } }),
+    );
+    let caps = keys::caps(&app, 3).unwrap().concat();
+    assert_eq!(
+        caps,
+        [if cfg!(target_os = "macos") { "⌥" } else { "Alt" }, "Shift", "3"]
+    );
+}
+
+#[test]
+fn the_others_give_way_while_the_focused_ones_composer_holds_words() {
+    let mut rt = grid();
+    typed(&mut rt, "idle", "And");
+    assert_eq!(rt.state.part::<State>().unwrap().typed.as_deref(), Some("idle"));
+    typed(&mut rt, "done", "");
+    assert_eq!(rt.state.part::<State>().unwrap().typed.as_deref(), Some("idle"));
+    typed(&mut rt, "idle", "");
+    assert_eq!(rt.state.part::<State>().unwrap().typed, None);
+}
+
+#[test]
+fn a_task_deleted_leaves_its_group() {
+    let mut rt = grid();
+    rt.update(|app, _| {
+        app.store.sessions.retain(|i| i.session_id != "done");
+        app.store.list_version += 1;
+    });
+    settle(&mut rt);
+    assert_eq!(columns(&rt), [["idle"], ["site"]]);
+    let saved = rt.state.prefs.get(GROUPS_KEY).unwrap().to_string();
+    assert!(!saved.contains("done"), "{saved}");
+}
+
+#[test]
+fn cards_share_the_width_equally_until_a_gap_is_dragged() {
+    let mut rt = cards(&["changes", "file:/a.rs"]);
+    let width = |rt: &Runtime<App>, key: &str| rect(rt, key).unwrap()[2];
+    let (chat, changes) = (width(&rt, "main-sheet"), width(&rt, "split/changes"));
+    assert!(
+        (chat - changes).abs() < 1.0 || chat >= CHAT_MIN - 1.0,
+        "{chat} {changes}"
+    );
+    assert!(rect(&rt, "Changes idle").is_some());
+    assert!(rect(&rt, "body idle file:/a.rs").is_some());
+
+    let file = width(&rt, "split/file:/a.rs");
+    let at = middle(&rt, "split-gap/changes|file:/a.rs/handle");
+    drag(&mut rt, at, (at.0 - 40.0, at.1));
+    rt.pointer_up(at.0 - 40.0, at.1);
+    settle(&mut rt);
+    assert!((width(&rt, "split/changes") - (changes - 40.0)).abs() < 1.0);
+    assert!((width(&rt, "split/file:/a.rs") - (file + 40.0)).abs() < 1.0);
+    assert!((width(&rt, "main-sheet") - chat).abs() < 1.0, "the rest hold still");
+}
+
+#[test]
+fn a_gap_stops_at_either_cards_floor() {
+    assert_eq!(cards::traded(400.0, 800.0, [200.0, 200.0], -300.0), Some(200.0));
+    assert_eq!(cards::traded(400.0, 800.0, [360.0, 200.0], 500.0), Some(600.0));
+    assert_eq!(cards::traded(250.0, 500.0, [360.0, 200.0], 10.0), None);
+}
+
+#[test]
+fn a_cards_cross_puts_its_tab_back() {
+    let mut rt = cards(&["changes"]);
+    press(&mut rt, "split/changes/close");
+    assert!(rect(&rt, "split/changes").is_none());
+    assert_eq!(rt.state.panes.share, (1.0, 0.0));
+}
+
+#[test]
+fn a_page_closes_by_its_own_bar_and_a_task_is_read_as_a_pane() {
+    let mut rt = cards(&["page:3", "task:done"]);
+    assert!(rect(&rt, "split/page:3/header").is_none());
+    assert!(rect(&rt, "page idle 3").is_some());
+    assert_eq!(rt.state.part::<State>().unwrap().seen, ["done"]);
+    rt.update(|app, tx| app.act(Action::ClosePane("idle".into(), "page:3".into()), tx));
+    settle(&mut rt);
+    assert!(rect(&rt, "page idle 3").is_none());
+    assert!(rect(&rt, "Chat done").is_some());
+}
+
+#[test]
+fn a_task_held_over_the_new_tasks_column_opens_there() {
+    let mut app = app();
+    app.nav.page = Page::NewTask;
+    let mut rt = window(app);
+    let [x, y, w, h] = rect(&rt, "over").unwrap();
+    rt.update(|app, _| {
+        app.part_mut::<ui_splits::Splits>().held = Some(session::Held {
+            session: "done".into(),
+            title: "Fix".into(),
+            at: [x + w / 2.0, y + h / 2.0],
+            over: Some(session::Target {
+                session: EMPTY_VIEW.into(),
+                region: ui_base::store::split::Region::Left,
+            }),
+        });
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rect(&rt, "drop-zone").unwrap()[2],
+        w,
+        "whole, whatever side the pointer is on"
+    );
+}
