@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -28,6 +28,8 @@ pub struct Item<S: 'static> {
     label: String,
     detail: Option<String>,
     icon: Option<&'static Icon>,
+    mark: Option<Box<El>>,
+    digit: Option<u8>,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -43,6 +45,8 @@ impl<S: 'static> Item<S> {
             label: label.into(),
             detail: None,
             icon: None,
+            mark: None,
+            digit: None,
             hint: None,
             checked: None,
             danger: false,
@@ -61,6 +65,19 @@ impl<S: 'static> Item<S> {
     /// What picking it does, on lines of its own under the label.
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// A glyph of the caller's own colours, where an icon stands.
+    pub fn mark(mut self, mark: El) -> Self {
+        self.mark = Some(Box::new(mark));
+        self
+    }
+
+    /// The number key that picks this row, drawn as a cap where its check would
+    /// be: a key for the row already picked does nothing, so that one draws none.
+    pub fn digit(mut self, digit: u8) -> Self {
+        self.digit = Some(digit);
         self
     }
 
@@ -217,6 +234,7 @@ impl<S: 'static> Rows<'_, S> {
             list = list.w(width);
         }
         let mut sub = None;
+        let mut digits = Vec::new();
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
                 Entry::Separator => el()
@@ -240,11 +258,30 @@ impl<S: 'static> Rows<'_, S> {
                         let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
                     }
+                    if let Some(digit) = item.digit.filter(|_| !item.disabled) {
+                        digits.push((digit.to_string(), item.act.clone(), item.keep_open));
+                    }
                     self.row(row_key, item, has_sub, is_open)
                 }
             });
         }
-        let surface = shadows(popover_surface(self.look, list), SHADOW_MD)
+        if !digits.is_empty() {
+            let close = self.close.clone();
+            list = list.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| {
+                let Key::Text(typed) = &key.key else { return false };
+                if key.mods.cmd || key.mods.ctrl || key.mods.alt || key.mods.logo {
+                    return false;
+                }
+                let Some((_, act, keep)) = digits.iter().find(|(d, ..)| d == typed) else {
+                    return false;
+                };
+                pick(s, tx, &close, act.as_ref(), *keep);
+                true
+            });
+        }
+        // The list scrolls inside, or a submenu would be cut by its parent's edge.
+        let list = list.scroll(ScrollSpec::default()).shrink().min_h(0.0);
+        let surface = shadows(popover_surface(self.look, col().child(list)), SHADOW_MD)
             .radius(radius::LG)
             .border(1.0, fade(c.foreground, 0.1))
             .transition(Transition::opacity());
@@ -263,16 +300,32 @@ impl<S: 'static> Rows<'_, S> {
             false => self.look.var("--accent"),
         };
         let rest = if open { lit } else { Color::TRANSPARENT };
+        let marked = item.mark.is_some();
         let mut e = row()
             .gap(6.0)
             .items_center()
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
+            .children(item.mark.map(|m| *m));
+        // `pr-8`, and what ends the row at `right-2` inside it.
+        let slot = marked || item.digit.is_some();
+        let label = text(item.label.clone()).font(self.font).color(ink);
+        e = match slot {
+            true => e.child(label.wrap().grow(1.0).shrink()),
+            false => e.child(label.truncate()).child(crate::grow()),
+        };
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        if item.checked == Some(true) {
+        if slot {
+            let cap = |d: u8| crate::field::keycap(self.look, &d.to_string(), self.look.var("--accent-foreground"));
+            let end = match item.checked {
+                Some(true) => Some(icon(&lucide::CHECK, 16.0).color(ink)),
+                _ => item.digit.map(cap),
+            };
+            e = e
+                .hover_group()
+                .child(row().w(20.0).ml(-2.0).justify_end().children(end));
+        } else if item.checked == Some(true) {
             let size = if item.detail.is_some() { 14.0 } else { 16.0 };
             e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
@@ -288,17 +341,19 @@ impl<S: 'static> Rows<'_, S> {
             e = col().hover_group().child(e).child(detail);
         }
         let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
+        let e = if slot { e.pr(8.0) } else { e };
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
         if let Some(on) = item.checked {
-            wired = wired.radio(on);
+            wired = if slot { wired.checked(on) } else { wired.radio(on) };
         }
         if has_sub {
             wired = wired.expanded(open);
         }
         let mut e = wired
-            .build_menu_item(key, item.checked == Some(true))
+            // The arrows start from the row picked, but from the top in a checkbox menu, as Radix has it.
+            .build_menu_item(key, item.checked == Some(true) && !slot)
             .focus_highlight(lit);
         if item.disabled {
             return e.dim(0.5);
@@ -328,12 +383,90 @@ impl<S: 'static> Rows<'_, S> {
         }
         let (close, act, keep) = (self.close.clone(), item.act, item.keep_open);
         e.on_press(move |s: &mut S, tx: &mut Tx| {
-            if !keep {
-                close(s, tx);
-            }
-            if let Some(act) = &act {
-                act(s, tx);
-            }
+            pick(s, tx, &close, act.as_ref(), keep);
         })
+    }
+}
+
+fn pick<S>(s: &mut S, tx: &mut Tx, close: &Act<S>, act: Option<&Act<S>>, keep: bool) {
+    if !keep {
+        close(s, tx);
+    }
+    if let Some(act) = act {
+        act(s, tx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, KeyEvent, Mods, Runtime};
+    use ui_theme::Palette;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Held {
+        shut: bool,
+        picked: Vec<&'static str>,
+    }
+
+    fn view(held: &Held, _: &mut Cx<Held>) -> El {
+        let look = Look::new(Palette::Default, true, false);
+        let mut layer = Layer::default();
+        if !held.shut {
+            let row = |digit: u8, name: &'static str| {
+                let item = Item::new(name).mark(el()).checked(name == "two").digit(digit);
+                Entry::Item(item.on_select(move |held: &mut Held, _| held.picked.push(name)))
+            };
+            let rows = vec![row(1, "one"), row(2, "two"), row(3, "three")];
+            Menu::new("menu", At::Point(0.0, 0.0), rows)
+                .build(&look, &mut layer, |held: &mut Held, _| held.shut = true);
+        }
+        col().w_full().h_full().children(layer)
+    }
+
+    fn open() -> Runtime<Held> {
+        let mut rt = Runtime::new(Held::default(), view, (300.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<Held>, key: Key) {
+        let mods = Mods::default();
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn a_digit_picks_its_row_and_shuts_the_menu() {
+        let mut rt = open();
+        press(&mut rt, Key::Text("3".into()));
+        assert_eq!(rt.state.picked, ["three"]);
+        assert!(rt.state.shut);
+        let mut rt = open();
+        press(&mut rt, Key::Text("4".into()));
+        assert!(rt.state.picked.is_empty() && !rt.state.shut);
+    }
+
+    #[test]
+    fn a_digit_with_a_modifier_is_somebody_elses() {
+        let mut rt = open();
+        let mods = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        let key = Key::Text("3".into());
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.0);
+        assert!(rt.state.picked.is_empty() && !rt.state.shut);
+    }
+
+    /// Radix starts a menu of checkboxes at its first row, checked or not.
+    #[test]
+    fn the_arrows_start_from_the_top() {
+        let mut rt = open();
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.picked, ["one"]);
     }
 }

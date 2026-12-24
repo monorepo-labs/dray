@@ -94,6 +94,11 @@ pub fn switch(look: &Look, key: &str, name: &str, on: bool) -> El {
 
 /// `kbd.tsx`: one keycap.
 pub fn kbd(look: &Look, label: &str) -> El {
+    keycap(look, label, look.c.muted_foreground)
+}
+
+/// [`kbd`] whose label turns `lit` with the hover group it sits in, as a menu's lit row does.
+pub(crate) fn keycap(look: &Look, label: &str, lit: rune::Color) -> El {
     row()
         .h(20.0)
         .min_w(20.0)
@@ -104,7 +109,8 @@ pub fn kbd(look: &Look, label: &str) -> El {
         .child(
             text(label)
                 .font(type_::medium(type_::XS))
-                .color(look.c.muted_foreground),
+                .color(look.c.muted_foreground)
+                .group_color(lit),
         )
 }
 
