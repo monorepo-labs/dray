@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -27,6 +27,7 @@ pub enum Entry<S: 'static> {
 pub struct Item<S: 'static> {
     label: String,
     icon: Option<&'static Icon>,
+    icon_size: f32,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -41,6 +42,7 @@ impl<S: 'static> Item<S> {
         Item {
             label: label.into(),
             icon: None,
+            icon_size: 16.0,
             hint: None,
             checked: None,
             danger: false,
@@ -53,6 +55,12 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Where a caller writes `size-*` on the glyph itself.
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
         self
     }
 
@@ -108,6 +116,7 @@ pub struct Menu<S: 'static> {
     key: String,
     at: At,
     width: Option<f32>,
+    max_height: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -125,6 +134,7 @@ impl<S: 'static> Menu<S> {
             key: key.into(),
             at,
             width: None,
+            max_height: None,
             font: TEXT,
             entries,
             sub: None,
@@ -134,6 +144,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Scrolls past this height, as a menu with `max-h-*` does.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = Some(height);
         self
     }
 
@@ -158,6 +174,10 @@ impl<S: 'static> Menu<S> {
             on_sub: self.on_sub,
         };
         let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let surface = match self.max_height {
+            Some(height) => surface.max_h(height).scroll(ScrollSpec::default()),
+            None => surface,
+        };
 
         layer.push(
             el().key(format!("{}/scrim", self.key))
@@ -253,7 +273,7 @@ impl<S: 'static> Rows<'_, S> {
             .items_center()
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+            .children(item.icon.map(|i| icon(i, item.icon_size).color(ink)))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
         if let Some(hint) = item.hint {
