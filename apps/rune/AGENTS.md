@@ -83,7 +83,19 @@ node scripts/parts.mjs             # if you moved a file between jobs
 cargo build -p dray-rune           # the whole app still builds
 ```
 
-Update your section of PARTS.md. In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
+Then search the other `rune` PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
+
+```bash
+gh pr list --label rune --state all --limit 100 --json number,title,body
+```
+
+Update your section of PARTS.md, then open the PR, with the label from the start:
+
+```bash
+gh pr create --draft --label rune --base worktree-ivory-topaz-lagoon
+```
+
+The `rune` label keeps Greptile off it; Claude reviews it instead. In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
 
 ## Rune
 
