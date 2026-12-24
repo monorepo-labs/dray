@@ -1,7 +1,7 @@
 //! The readers joined up: what one learns goes to the other, what they ask for
 //! goes to the server, and one thread wakes them when the next thing is due.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -23,6 +23,10 @@ type Then<T> = Box<dyn FnOnce(&mut App, T, &mut Tx) + Send>;
 #[derive(Default)]
 pub(crate) struct Prs {
     marks: Marks,
+    /// What each caller of [`watch_as`] wants read.
+    watches: BTreeMap<&'static str, Watch>,
+    /// Sessions mid-turn, to hear one end.
+    busy: HashSet<String>,
     panels: Panels,
     details: Details,
     access: Access,
@@ -54,6 +58,35 @@ impl Part for PrData {
             prs.panels.focus(on, now);
             prs.access.focus(on, now);
         });
+    }
+
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        let id = payload["sessionId"].as_str().unwrap_or_default();
+        match name {
+            "agent_event" => {
+                let said = &payload["payload"];
+                if said["type"] == "repo_changed" && said["pullRequest"] == true {
+                    match app.store.session(id).map(|i| i.project_path.clone()) {
+                        Some(repo) => refresh_repo(app, &repo),
+                        None => refresh_after_write(app),
+                    }
+                }
+            }
+            // A pull request appears because a turn did something, and on some
+            // agents nothing else says so. Only the one on screen is asked after.
+            "session_status" => {
+                // `completed` ends a turn that began before the app was there to hear.
+                let busy = &mut app.part_mut::<Prs>().busy;
+                if payload["status"] == "in_progress" {
+                    busy.insert(id.into());
+                } else if (busy.remove(id) || payload["status"] == "completed")
+                    && app.nav.session.as_deref() == Some(id)
+                {
+                    refresh(app);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -189,7 +222,22 @@ fn state(app: &App) -> Option<&Prs> {
 
 /// Says which repos to keep read, and how. Call it whenever that set changes.
 pub fn watch(app: &mut App, watch: Watch) {
-    with(app, |prs, now| prs.marks.watch(watch, now));
+    watch_as(app, "", watch);
+}
+
+/// The same for one of several screens, each by a name of its own: what is read
+/// is every one's together, so none has to know the others.
+pub fn watch_as(app: &mut App, who: &'static str, watch: Watch) {
+    with(app, |prs, now| {
+        prs.watches.insert(who, watch);
+        let mut all = Watch::default();
+        for one in prs.watches.values() {
+            all.paths.extend_from_slice(&one.paths);
+            all.background.extend_from_slice(&one.background);
+            all.listed.extend_from_slice(&one.listed);
+        }
+        prs.marks.watch(all, now);
+    });
 }
 
 /// Lists `key`'s pull requests for the `#` menu as it opens.
@@ -663,6 +711,66 @@ mod tests {
             },
         );
         assert_eq!(HEARD.load(Ordering::Relaxed), 1);
+    }
+
+    fn reads() -> (App, Arc<Mutex<Vec<String>>>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let mut app = App::with_parts(&[&PrData]);
+        app.answer_with(&["pr_marks"], move |_, args| {
+            log.lock().unwrap().push(args["cwd"].as_str().unwrap().into());
+            Ok(json!([mark("OPEN")]))
+        });
+        (app, asked)
+    }
+
+    #[test]
+    fn every_screens_repos_are_read_until_it_drops_them() {
+        let (mut app, asked) = reads();
+        let of = |path: &str| Watch {
+            paths: vec![path.into()],
+            ..Watch::default()
+        };
+        watch_as(&mut app, "cards", of("/a"));
+        watch_as(&mut app, "rows", of("/b"));
+        assert_eq!(asked.lock().unwrap().as_slice(), ["/a", "/b"]);
+        watch_as(&mut app, "rows", Watch::default());
+        refresh(&mut app);
+        assert_eq!(asked.lock().unwrap().as_slice(), ["/a", "/b", "/a"]);
+    }
+
+    #[test]
+    fn a_turn_ending_on_screen_and_an_agents_word_read_again() {
+        let (mut app, asked) = reads();
+        app.store.land_sessions(json!([ui_base::store::fixture::session_json(
+            "s",
+            "Fix",
+            "2026-01-01T00:00:00Z",
+            json!({ "projectPath": REPO }),
+        )]));
+        let paths = vec![REPO.to_string()];
+        watch(
+            &mut app,
+            Watch {
+                paths,
+                ..Watch::default()
+            },
+        );
+        let heard = |app: &mut App, name: &str, payload: Value| {
+            PrData.event(name, &payload, app, &mut Tx::default());
+            asked.lock().unwrap().drain(..).count()
+        };
+        let turn = |status: &str| json!({ "sessionId": "s", "status": status });
+        heard(&mut app, "session_status", turn("in_progress"));
+        assert_eq!(heard(&mut app, "session_status", turn("completed")), 0);
+        app.nav.session = Some("s".into());
+        assert_eq!(heard(&mut app, "session_status", turn("completed")), 1);
+        heard(&mut app, "session_status", turn("in_progress"));
+        assert_eq!(heard(&mut app, "session_status", turn("completed")), 1);
+        assert_eq!(heard(&mut app, "session_status", turn("idle")), 0);
+        let said = |of: bool| json!({ "sessionId": "s", "payload": { "type": "repo_changed", "pullRequest": of } });
+        assert_eq!(heard(&mut app, "agent_event", said(false)), 0);
+        assert_eq!(heard(&mut app, "agent_event", said(true)), 1);
     }
 
     #[test]
