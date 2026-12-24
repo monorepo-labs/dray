@@ -8,14 +8,9 @@ import { Heading, Label } from "@/components/account/SignInParts";
 import { SignInShell } from "@/components/account/SignInShell";
 import { auth, emailSignIn, LAST_METHOD_COOKIE } from "@/lib/auth";
 import { MCP_ORIGIN } from "@/lib/mcp-oauth";
+import { safeNext } from "@/lib/safe-next";
 
 export const metadata: Metadata = { title: "Sign in - Dray" };
-
-/// Only a path on this site, so a crafted `?next=` can't send a fresh
-/// sign-in somewhere else. `//host` is a path to the browser's eye too.
-function safeNext(next: string | string[] | undefined): string {
-  return typeof next === "string" && /^\/(?![/\\])/.test(next) ? next : "/app";
-}
 
 /// What a failed try says. Better Auth sends its own codes here
 /// (`onAPIError.errorURL`); `broken_link` is `/api/app/authorize`'s.

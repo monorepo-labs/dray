@@ -76,6 +76,15 @@ export async function mintAppCode(userId: string, req: AppAuthRequest): Promise<
   return code;
 }
 
+/// Drops the codes an account's sign-ins are still on their way back with.
+/// `case` so only ours is read as JSON: Better Auth's own rows may not be.
+export async function dropAppCodes(userId: string): Promise<void> {
+  await pool.query(
+    `delete from verification where case when identifier like 'app-auth:%' then value::jsonb->>'userId' = $1 end`,
+    [userId],
+  );
+}
+
 /// What a code was minted for, once: the row goes whatever the answer, and a
 /// code that is late or whose verifier doesn't match the challenge is refused.
 export async function claimAppCode(
