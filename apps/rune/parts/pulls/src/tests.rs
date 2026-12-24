@@ -581,7 +581,9 @@ fn the_list_comes_back_where_it_was_and_the_panel_follows_the_pick() {
             app.nav.page = page;
             Pulls.frame(0.0, app, tx);
         });
-        (0..5).for_each(|_| window.frame(0.02));
+        for _ in 0..5 {
+            window.frame(0.02);
+        }
     };
     go(&mut window, Page::Pulls);
     window.update(|app, tx| {

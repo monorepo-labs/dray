@@ -381,13 +381,17 @@ fn a_list_comes_back_where_it_was() {
     });
     let mut window = offscreen(app);
     let list = tree::tree_key("working");
-    (0..5).for_each(|_| window.frame(0.02));
+    for _ in 0..5 {
+        window.frame(0.02);
+    }
     window.update(|_, tx| tx.scroll_to_instant(tree::tree_key("working"), 0.0, 20.0));
     window.frame(0.02);
     assert_eq!(window.scroll_offset_f64(&list), Some((0.0, 20.0)));
     for page in [Page::Issues, Page::Task] {
         window.update(move |app, _| app.nav.page = page);
-        (0..5).for_each(|_| window.frame(0.02));
+        for _ in 0..5 {
+            window.frame(0.02);
+        }
     }
     assert_eq!(window.scroll_offset_f64(&list), Some((0.0, 20.0)));
 }
