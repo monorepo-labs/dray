@@ -12,7 +12,7 @@ mod keys;
 mod tests;
 mod zone;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use rune::{Anim, El, KeyEvent, Mods, Transition, Tx, row};
 use ui_base::{Action, App, CHAT_MIN, DigitRow, Page, Part, Place, Value, View};
@@ -32,8 +32,7 @@ struct State {
     seen: Vec<String>,
     /// The version of the list the groups were last checked against.
     list: Option<u64>,
-    /// Where each card was last drawn, and the width each had as a gap was taken.
-    cards: cards::Rects,
+    cards: RefCell<cards::Cards>,
     gap: Option<cards::Pull>,
 }
 

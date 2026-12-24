@@ -1,12 +1,11 @@
 //! The cards of a session's split groups, beside the main one (`SplitPanes.tsx`).
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
-use rune::{Anim, Cursor, Drag, El, Live, Phase, Tx, col, el, row, text};
+use rune::{Anim, Cursor, Drag, El, Live, Phase, Tx, col, el, memo, row, text};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
-use ui_base::kit::frame::{Sheet, split_host};
+use ui_base::kit::frame::{Sheet, left_rests, split_host};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, Place, View, type_};
 use ui_docs::files_key;
@@ -15,8 +14,24 @@ use ui_splits::panes::{CARD_MIN, GAP, Group, Key, own_min};
 
 use crate::{State, chat, state, still, trailing};
 
-/// Where each card was last drawn, by its row and its key.
-pub type Rects = RefCell<HashMap<(String, Key), Live<[f32; 4]>>>;
+/// Every card drawn, by its row and its key.
+pub type Cards = HashMap<(String, Key), Card>;
+
+pub struct Card {
+    /// Where it was last drawn.
+    rect: Live<[f32; 4]>,
+    /// How many times it was drawn on screen.
+    drawn: u64,
+}
+
+impl Default for Card {
+    fn default() -> Card {
+        Card {
+            rect: Live::new([0.0; 4]),
+            drawn: 0,
+        }
+    }
+}
 
 /// A gap in hand: the two cards either side, and what the left one may be.
 pub struct Pull {
@@ -49,32 +64,33 @@ pub fn row_of_page(app: &App, session: &str) -> Option<String> {
 
 /// The cards left or right of the main one, with the gaps to them, as one
 /// element that takes their share of the width. Those of a group not lit hide
-/// rather than unmount, so each keeps its scroll.
+/// on the side they show on, so each keeps its place.
 pub fn beside(app: &App, row_id: &str, left: bool) -> Option<El> {
     let panes = &ui_splits::of(app)?.panes;
+    let on_side = |g: &'_ Group| g.beside()[!left as usize].to_vec();
     let lit = panes.lit_group(row_id);
-    let cards = lit.map_or(&[][..], |g| g.beside()[!left as usize]);
-    // On the right alone: a left one says the main card has company there.
-    let resting = panes
-        .groups(row_id)
-        .iter()
-        .filter(|g| !left && lit.map(|l| &l.lead) != Some(&g.lead));
-    let resting: Vec<&Key> = resting.flat_map(Group::members).filter(|k| keeps(k)).collect();
+    let cards = lit.map(on_side).unwrap_or_default();
+    let resting = panes.groups(row_id).iter();
+    let resting = resting.filter(|g| lit.map(|l| &l.lead) != Some(&g.lead));
+    let resting: Vec<Key> = resting.flat_map(on_side).collect();
     if cards.is_empty() && resting.is_empty() {
         return None;
     }
-    let resting = resting.into_iter().map(|key| card(app, row_id, key, false));
+    let resting = resting.iter().map(|key| card(app, row_id, key, false));
     // The one key either way: under another a card at rest is made again as it is lit.
     let line = still(row().key(if left { "split-cards/left" } else { "split-cards/right" }));
     let line = line.child_exit_motion(Anim::INSTANT);
     let Some(lit) = lit.filter(|_| !cards.is_empty()) else {
+        if left {
+            left_rests();
+        }
         return Some(line.hidden(true).children(resting));
     };
     let gaps = cards.len() as f32 * GAP;
     let shares: f32 = cards.iter().map(|k| panes.weight(row_id, k)).sum();
     let floors: f32 = cards.iter().map(|k| own_min(k)).sum();
     let mut line = line.grow(shares).flex_basis(gaps).min_w(floors + gaps).min_h(0.0);
-    for key in cards {
+    for key in &cards {
         let at = lit.keys.iter().position(|k| k == key).unwrap_or_default();
         let shown = card(app, row_id, key, true);
         line = if left {
@@ -88,44 +104,42 @@ pub fn beside(app: &App, row_id: &str, left: bool) -> Option<El> {
     Some(line.children(resting))
 }
 
-/// Whether a card stays mounted while its group is not lit. A pick reads for as
-/// long as it is mounted, and a page is the engine's to keep.
-fn keeps(key: &str) -> bool {
-    !key.starts_with("pick:") && !key.starts_with("page:")
-}
-
 fn card(app: &App, row_id: &str, key: &Key, shown: bool) -> El {
     let look = app.look();
     // A page closes from its own address bar.
     let header = (!key.starts_with("page:")).then(|| header(app, row_id, key));
-    let body = if shown {
-        body(app, row_id, key)
-    } else {
-        // A menu left open in one off screen would float over the one that is on.
-        let floated = app.take_layer();
-        let drawn = body(app, row_id, key);
-        app.take_layer();
-        app.float(|layer| *layer = floated);
-        drawn
+    let (rect, version) = {
+        let mut cards = state(app).cards.borrow_mut();
+        let held = cards.entry((row_id.into(), key.clone())).or_default();
+        held.drawn += shown as u64;
+        (held.rect.clone(), held.drawn)
     };
+    // Built each time while it shows. At rest what was last built stands, so
+    // nothing in it reads until its group is lit again.
+    let body = memo::memo_unverified(format!("split-body/{row_id}/{key}"), version, || {
+        let floated = (!shown).then(|| app.take_layer());
+        let body = col().w_full().grow(1.0).min_h(0.0).children(body(app, row_id, key));
+        // A menu left open in one off screen would float over the one that is on.
+        if let Some(floated) = floated {
+            app.take_layer();
+            app.float(|layer| *layer = floated);
+        }
+        body
+    });
     let content = col()
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
         .children(header)
-        .child(col().w_full().grow(1.0).min_h(0.0).children(body));
-    let mut rects = state(app).cards.borrow_mut();
-    let rect = rects
-        .entry((row_id.into(), key.clone()))
-        .or_insert_with(|| Live::new([0.0; 4]));
+        .child(body);
     let weight = ui_splits::of(app).map_or(1.0, |s| s.panes.weight(row_id, key));
     still(Sheet::new(content).build(look))
         .key(format!("split/{key}"))
         .grow(weight)
         .min_w(own_min(key))
         .hidden(!shown)
-        .drawn_rect_into(rect)
+        .drawn_rect_into(&rect)
 }
 
 fn body(app: &App, row_id: &str, key: &str) -> Option<El> {
@@ -226,10 +240,10 @@ fn gap(app: &App, row_id: &str, left: &Key, right: &Key) -> El {
 /// Every card's width as drawn, the main one's being what the others leave.
 fn widths(app: &App, row_id: &str) -> Option<Vec<(Key, f32)>> {
     let lit = ui_splits::of(app)?.panes.lit_group(row_id)?;
-    let rects = state(app).cards.borrow();
+    let held = state(app).cards.borrow();
     let mut widths = Vec::new();
     for key in lit.members() {
-        let [_, _, w, _] = rects.get(&(row_id.into(), key.clone()))?.get();
+        let [_, _, w, _] = held.get(&(row_id.into(), key.clone()))?.rect.get();
         widths.push((key.clone(), w));
     }
     let taken: f32 = widths.iter().map(|(_, w)| w + GAP).sum();

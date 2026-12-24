@@ -494,7 +494,6 @@ Its neighbours draw into it: `Place::ComposerModel`, `ComposerTools`, `ComposerS
 
 Left:
 
-- `splits`: a pane's title in the placeholder.
 - `bots`: a half-written message moves server with its bot by `Typed` and `Compose`. `pasted` off screen and `hold_back` say neither, so those words stay behind until that chat is next opened.
 - `machines`: until the store dials others, making, waking and cloning are only unit-tested; an ACP agent isn't carried onto a machine just made (`carryAgent`).
 
@@ -650,7 +649,7 @@ The Files view. **Works**: list, filter, tree, resize, code, pictures, video, fo
 
 Left here: a scrolled spot is kept per session and not per file, so a file opened over a scrolled page can start part way down; a new task does not end the view, so its video keeps playing; `watch_docs` is never sent an empty list; the panes scroll without `Theme::scroll_bar`; a markdown file goes through `ui_markdown::markdown_doc`.
 
-For `splits` and `bot-panel`: `scope()` gives every pick one name, so two on screen would drop each other's tree and watch, where React's split has `pick:<id>`. ⌘⇧←/→ reads only the session on screen.
+A pick in a split card has a `scope()` of its own, `pick:<id>`, so two on screen keep their trees and watches apart; `turn()` stops one reading while its group is not lit. For `bot-panel`: ⌘⇧←/→ reads only the session on screen.
 
 From `shell`: `src/resize.rs` can go for `ui_base::resize`, whose `taken_by` counts the panel's real width. The view loses its scroll place when it is left, until `arrive` and `leave` follow `app.nav` in `Part::frame` rather than the mount; then add it to `keeps` in `parts/shell`.
 
@@ -858,7 +857,9 @@ These sit inside, or act on, a wave 2 screen. Start one once its needs are merge
 
 Two chats side by side, dropping one on another, the grid; and a tab dragged out of the row into a card. **Works**: the grid, its headers, keys and drags, the drop zones, the cards and the gaps between them. What a split is lives in `crates/splits` (`ui-splits`), since the sidebar, the tab row, Files and the composer read it too.
 
-Left to call it, each a few lines (the patches are in the PR): `sidebar-list` makes a row a grip with `session::grip`; `tabs` folds a group with `row::fold`, draws it with `tab::members`, says what the row holds with `row::sync`, drags one out with `row::over` and `row::split_out`, and answers `Place::TabBody` for `pick:`; `files` answers it for `file:`; `composer` shows `groups::composer_target`. `browser` hides its page behind a still while `panes.hint` is up.
+Every tab in a card stays mounted, on its side of the main one, so it keeps its place while its group is not lit; its body is drawn again only once it is. A new kind of tab needs only `Place::TabBody`. While the settled list is up (`nav.settled`) there are no groups, as in React.
+
+Left: `browser` hides its page behind a still while `panes.hint` is up; `changes` reads and steps a Diff in a card at rest, since hiding one does not unmount it; `shell` nests the cards either side of the main one, where React's are its siblings.
 
 `Store::set_panes` takes everything on screen beside the open task, and this part alone calls it: a crew's cards and a bot's earlier chats must join `on_screen` there, or each would wipe the other's.
 

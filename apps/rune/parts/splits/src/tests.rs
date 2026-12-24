@@ -12,16 +12,28 @@ use super::*;
 /// The parts round this one, each a plain box.
 struct Rest;
 
+/// How many times a tab's body was drawn, and any box mounted.
+#[derive(Default)]
+struct Drawn(Cell<u32>, u32);
+
 impl Part for Rest {
     fn id(&self) -> &'static str {
         "rest"
     }
 
-    fn draw(&self, place: Place, _: &App) -> Option<El> {
+    fn init(&self, app: &mut App) {
+        app.part_mut::<Drawn>();
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
         let key = match place {
             Place::View(view, id) => format!("{view:?} {id}"),
             Place::Composer(_) => return Some(el().key("composer").w_full().h(100.0)),
-            Place::TabBody(row, key) => format!("body {row} {key}"),
+            Place::TabBody(row, key) => {
+                let drawn = &app.part::<Drawn>().expect("made in init").0;
+                drawn.set(drawn.get() + 1);
+                format!("body {row} {key}")
+            }
             Place::WebPane(row, page) => format!("page {row} {page}"),
             Place::Page(Page::NewTask) => "new-task".into(),
             Place::Sidebar => {
@@ -32,7 +44,8 @@ impl Part for Rest {
         };
         let button = el().key(format!("{key}/button")).size(80.0, 24.0).role("button");
         let button = button.on_press(|app: &mut App| app.now += 1);
-        Some(col().key(key).w_full().h_full().child(button))
+        let boxed = col().key(key).w_full().h_full().child(button);
+        Some(boxed.on_mount(|app: &mut App, _: &mut Tx| app.part_mut::<Drawn>().1 += 1))
     }
 }
 
@@ -364,22 +377,58 @@ fn a_drag_too_short_for_runes_slop_opens_nothing() {
 }
 
 #[test]
-fn cards_at_rest_stay_mounted_bar_a_page_and_a_pick() {
+fn cards_at_rest_stay_mounted_and_are_drawn_again_once_lit() {
+    let mut app = app();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    for key in ["changes", "pick:1", "page:3"] {
+        panes.add("idle", "chat", key, Side::Left);
+    }
+    panes.add("idle", "chat", "file:/a", Side::Right);
+    panes.light("idle", Some("chat".into()));
+    app.open("idle");
+    let mut rt = window(app);
     let light = |rt: &mut Runtime<App>, lead: Option<&str>| {
-        rt.state
-            .part_mut::<ui_splits::Splits>()
-            .panes
-            .light("idle", lead.map(Into::into));
-        rt.update(|_, _| {});
+        rt.update(|app, _| {
+            app.part_mut::<ui_splits::Splits>()
+                .panes
+                .light("idle", lead.map(Into::into));
+        });
         settle(rt);
     };
-    let mut rt = cards(&["changes", "file:/a", "page:3"]);
-    let mounted = |rt: &Runtime<App>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
+    let all = ["Changes idle", "body idle pick:1", "page idle 3", "body idle file:/a"];
+    let mounts = |rt: &Runtime<App>| rt.state.part::<Drawn>().map_or(0, |d| d.1);
+    let was = mounts(&rt);
+    let main = rect(&rt, "main-sheet").unwrap();
     light(&mut rt, None);
-    assert_eq!(rect(&rt, "Changes idle"), None);
-    let row = &rt.state.part::<ui_splits::Splits>().unwrap().panes;
-    assert_eq!(row.groups("idle").len(), 1);
-    assert!(!mounted(&rt, "page idle 3"));
+    assert_eq!(mounts(&rt), was);
+    all.iter().for_each(|key| assert_eq!(rect(&rt, key), None, "{key}"));
+    let alone = rect(&rt, "main-sheet").unwrap();
+    assert!(alone[0] < main[0] && alone[2] > main[2]);
+    let drawn = |rt: &Runtime<App>| rt.state.part::<Drawn>().map_or(0, |d| d.0.get());
+    let before = drawn(&rt);
+    rt.update(|app, _| app.now += 1);
+    settle(&mut rt);
+    assert_eq!(drawn(&rt), before, "a card at rest was drawn");
     light(&mut rt, Some("chat"));
-    assert!(rect(&rt, "Changes idle").is_some() && rect(&rt, "body idle file:/a").is_some());
+    assert_eq!(mounts(&rt), was);
+    all.iter().for_each(|key| assert!(rect(&rt, key).is_some(), "{key}"));
+    assert!(drawn(&rt) > before);
+}
+
+#[test]
+fn a_grid_comes_down_over_the_settled_list_and_is_kept() {
+    let mut rt = grid();
+    let saved = |rt: &Runtime<App>| rt.state.prefs.get(GROUPS_KEY).cloned();
+    let kept = saved(&rt);
+    rt.update(|app, _| app.nav.settled = true);
+    settle(&mut rt);
+    assert!(groups::shown(&rt.state).is_some(), "the list has not landed");
+    rt.update(|app, _| app.store.settled = Some(Vec::new()));
+    settle(&mut rt);
+    assert!(groups::shown(&rt.state).is_none() && groups::composer_target(&rt.state).is_none());
+    assert!(rect(&rt, "Chat idle").is_some() && rect(&rt, "Chat site").is_none());
+    assert_eq!((saved(&rt), selected(&rt)), (kept, "idle"));
+    rt.update(|app, _| app.nav.settled = false);
+    settle(&mut rt);
+    assert!(rect(&rt, "Chat site").is_some());
 }

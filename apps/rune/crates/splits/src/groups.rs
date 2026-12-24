@@ -38,9 +38,11 @@ fn learn(app: &mut App, groups: &[Split]) {
 
 /// The groups of the space on screen, less the members no longer in it. One
 /// left with fewer than two is no group here. The project filter has no say.
+/// Over the settled list there are none, since no live task is in it.
 pub fn here(app: &App) -> Vec<Split> {
     // Asked on every redraw, and most readers have none.
-    if app.prefs.get(GROUPS_KEY).is_none() {
+    let settled = app.nav.settled && app.store.settled.is_some();
+    if settled || app.prefs.get(GROUPS_KEY).is_none() {
         return Vec::new();
     }
     let space = app.space();
