@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -21,6 +21,8 @@ pub enum At {
 pub enum Entry<S: 'static> {
     Item(Item<S>),
     Label(String),
+    /// A label at the rows' own size and weight, where React writes `text-ui font-normal` on it.
+    Quiet(String),
     Separator,
 }
 
@@ -33,7 +35,10 @@ pub struct Item<S: 'static> {
     disabled: bool,
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
+    sub_width: Option<f32>,
     keep_open: bool,
+    content: Option<El>,
+    tight: bool,
 }
 
 impl<S: 'static> Item<S> {
@@ -47,7 +52,10 @@ impl<S: 'static> Item<S> {
             disabled: false,
             act: None,
             sub: Vec::new(),
+            sub_width: None,
             keep_open: false,
+            content: None,
+            tight: false,
         }
     }
 
@@ -88,8 +96,28 @@ impl<S: 'static> Item<S> {
         self
     }
 
+    /// With [`Item::on_select`] too, hovering opens it and a press picks the row itself.
     pub fn submenu(mut self, entries: Vec<Entry<S>>) -> Self {
         self.sub = entries;
+        self
+    }
+
+    /// The submenu's least width, where the caller writes `min-w-*` on it.
+    pub fn submenu_width(mut self, width: f32) -> Self {
+        self.sub_width = Some(width);
+        self
+    }
+
+    /// Drawn in place of the icon, label and hint, for a row that is more than
+    /// those. The label still names it to a screen reader.
+    pub fn content(mut self, content: El) -> Self {
+        self.content = Some(content);
+        self
+    }
+
+    /// Only the picked row keeps room for its check; the rest end at the menu's edge.
+    pub fn tight(mut self) -> Self {
+        self.tight = true;
         self
     }
 }
@@ -107,11 +135,21 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
-    width: Option<f32>,
+    size: Bounds,
+    head: Option<El>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+}
+
+/// A menu's own size. Unset, it is as wide as its rows and as tall as fits.
+#[derive(Clone, Copy, Default)]
+struct Bounds {
+    width: Option<f32>,
+    min: Option<f32>,
+    max: Option<f32>,
+    height: Option<f32>,
 }
 
 const TEXT: TextStyle = TextStyle {
@@ -124,7 +162,8 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
-            width: None,
+            size: Bounds::default(),
+            head: None,
             font: TEXT,
             entries,
             sub: None,
@@ -133,7 +172,32 @@ impl<S: 'static> Menu<S> {
     }
 
     pub fn width(mut self, width: f32) -> Self {
-        self.width = Some(width);
+        self.size.width = Some(width);
+        self
+    }
+
+    /// As wide as its rows, and no narrower than this.
+    pub fn width_from(mut self, min: f32) -> Self {
+        self.size.min = Some(min);
+        self
+    }
+
+    /// As wide as its rows between these two.
+    pub fn width_between(mut self, min: f32, max: f32) -> Self {
+        self.size.min = Some(min);
+        self.size.max = Some(max);
+        self
+    }
+
+    /// Scrolls past this height.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.size.height = Some(height);
+        self
+    }
+
+    /// Something above the rows that scrolls with them: a filter field.
+    pub fn head(mut self, head: El) -> Self {
+        self.head = Some(head);
         self
     }
 
@@ -157,7 +221,14 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
         };
-        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let (surface, sub) = rows.surface(
+            &self.key,
+            self.head,
+            self.entries,
+            self.size,
+            self.sub.as_deref(),
+            false,
+        );
 
         layer.push(
             el().key(format!("{}/scrim", self.key))
@@ -189,16 +260,31 @@ struct Rows<'a, S: 'static> {
 
 impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
-    fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
+    fn surface(
+        &self,
+        key: &str,
+        head: Option<El>,
+        entries: Vec<Entry<S>>,
+        size: Bounds,
+        open: Option<&str>,
+        nested: bool,
+    ) -> (El, Option<El>) {
         let c = &self.look.c;
         let mut list = col()
             .key(key)
             .role("menu")
             .focus_group()
-            .min_w(width.unwrap_or(128.0))
-            .padding(4.0);
-        if let Some(width) = width {
+            .min_w(size.width.or(size.min).unwrap_or(128.0))
+            .padding(4.0)
+            .children(head);
+        if let Some(width) = size.width {
             list = list.w(width);
+        }
+        if let Some(max) = size.max {
+            list = list.max_w(max);
+        }
+        if let Some(height) = size.height {
+            list = list.max_h(height).scroll(ScrollSpec::default());
         }
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
@@ -215,16 +301,26 @@ impl<S: 'static> Rows<'_, S> {
                     .px(6.0)
                     .py(4.0)
                     .child(text(label).font(type_::medium(type_::XS)).color(c.muted_foreground)),
+                Entry::Quiet(label) => row()
+                    .px(6.0)
+                    .py(4.0)
+                    .child(text(label).font(self.font).color(c.muted_foreground)),
                 Entry::Item(mut item) => {
                     let row_key = format!("{key}/{i}");
                     let entries = std::mem::take(&mut item.sub);
+                    let size = Bounds {
+                        min: Some(item.sub_width.unwrap_or(128.0)),
+                        ..Bounds::default()
+                    };
                     let has_sub = !entries.is_empty();
+                    let usable = |e: &Entry<S>| matches!(e, Entry::Item(item) if !item.disabled);
+                    let first_sub = entries.iter().position(usable).unwrap_or(0);
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
-                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
+                        let (surface, _) = self.surface(&format!("{row_key}/sub"), None, entries, size, None, true);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
                     }
-                    self.row(row_key, item, has_sub, is_open)
+                    self.row(row_key, item, has_sub, first_sub, is_open, nested)
                 }
             });
         }
@@ -235,7 +331,7 @@ impl<S: 'static> Rows<'_, S> {
         (surface, sub)
     }
 
-    fn row(&self, key: String, item: Item<S>, has_sub: bool, open: bool) -> El {
+    fn row(&self, key: String, item: Item<S>, has_sub: bool, first_sub: usize, open: bool, nested: bool) -> El {
         let c = &self.look.c;
         let ink = if item.danger {
             c.destructive
@@ -246,24 +342,44 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
-        let mut e = row()
-            .px(6.0)
-            .py(4.0)
-            .gap(6.0)
-            .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
-        if let Some(hint) = item.hint {
-            e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
+        let picked = item.checked == Some(true);
+        let own = item.content.is_some();
+        let mut e = match item.content {
+            // Stretched by a column, since `grow` would leave its width out of the menu's.
+            Some(content) => col().child(content),
+            None => row()
+                .items_center()
+                .gap(6.0)
+                .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+                .child(text(item.label.clone()).font(self.font).color(ink).truncate())
+                .child(crate::grow())
+                .children(item.hint.map(|h| text(h).font(type_::XS).color(c.muted_foreground))),
         }
-        if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
-        }
+        .px(6.0)
+        .py(4.0)
+        .radius(radius::MD)
+        .hover_group()
+        .fill(if open { lit } else { Color::TRANSPARENT });
         if has_sub {
-            e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
+            // A picked row wears its check in place of the chevron.
+            let (glyph, size) = if picked {
+                (&lucide::CHECK, 14.0)
+            } else {
+                (&lucide::CHEVRON_RIGHT, 16.0)
+            };
+            let mark = icon(glyph, size).color(ink);
+            e = if own {
+                let mark = row().items_center().child(mark);
+                e.pr(12.0 + size).child(mark.pin(None, Some(0.0), Some(6.0), Some(0.0)))
+            } else {
+                e.child(mark)
+            };
+        } else if item.checked.is_some() {
+            e = e.pr(if item.tight && !picked { 8.0 } else { 32.0 });
+            if picked {
+                let check = row().items_center().child(icon(&lucide::CHECK, 16.0).color(ink));
+                e = e.child(check.pin(None, Some(0.0), Some(8.0), Some(0.0)));
+            }
         }
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
@@ -275,7 +391,7 @@ impl<S: 'static> Rows<'_, S> {
             wired = wired.expanded(open);
         }
         let mut e = wired
-            .build_menu_item(key, item.checked == Some(true))
+            .build_menu_item(key.clone(), item.checked == Some(true))
             .focus_highlight(lit);
         if item.disabled {
             return e.dim(0.5);
@@ -284,23 +400,38 @@ impl<S: 'static> Rows<'_, S> {
             let name = has_sub.then(|| item.label.clone());
             let (hover, keys) = (on_sub.clone(), name.clone());
             e = e.on_hover_change(move |s: &mut S, on: bool, _: &mut Tx| {
-                if on {
+                // A submenu's own rows have none to name, and naming none closes it.
+                if on && !nested {
                     hover(s, name.clone());
                 }
             });
-            e = e.on_key(move |s: &mut S, key: &rune::KeyEvent, _: &mut Tx| match key.key {
-                Key::Right if keys.is_some() => {
+            let first = format!("{key}/sub/{first_sub}");
+            let trigger = nested
+                .then(|| key.rsplit_once("/sub/").map(|(row, _)| row.to_string()))
+                .flatten();
+            e = e.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| {
+                // Enter and Space open it too; only a click picks the row itself.
+                let opens = match &key.key {
+                    Key::Right | Key::Enter => true,
+                    Key::Text(t) => t == " ",
+                    _ => false,
+                };
+                if opens && keys.is_some() {
                     on_sub(s, keys.clone());
-                    true
+                    tx.focus(&first, true);
+                    return true;
                 }
-                Key::Left => {
-                    on_sub(s, None);
-                    true
+                match &trigger {
+                    Some(trigger) if key.key == Key::Left => {
+                        on_sub(s, None);
+                        tx.focus(trigger, true);
+                        true
+                    }
+                    _ => false,
                 }
-                _ => false,
             });
         }
-        if has_sub {
+        if has_sub && item.act.is_none() {
             return e;
         }
         let (close, act, keep) = (self.close.clone(), item.act, item.keep_open);
