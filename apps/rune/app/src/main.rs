@@ -10,7 +10,10 @@ use ui_base::Part;
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 /// Pages that take the whole window stack the other way: the last is on top.
 static PARTS: &[&dyn Part] = &[
-    // First at the keys: Escape shuts Settings before anything under it hears one.
+    // Before Settings: a recording holds the microphone open, so it has the first
+    // claim on Escape, and takes it only then.
+    &part_dictation::Dictation,
+    // Then: Escape shuts Settings before anything under it hears one.
     &part_settings::Settings,
     &ui_issues::IssueData,
     &ui_pictures::PictureViewer,
@@ -38,7 +41,6 @@ static PARTS: &[&dyn Part] = &[
     &part_composer::Composer,
     &part_attachments::Attachments,
     &part_pickers::Pickers,
-    &part_dictation::Dictation,
     &part_bot_tasks::BotTasks,
     &part_composer_notices::ComposerNotices,
     &part_bot_waiting::BotWaiting,
@@ -90,6 +92,9 @@ fn main() {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
     }
+    // It sets a variable, so before anything starts a thread.
+    #[cfg(target_os = "linux")]
+    ui_dictation::engine::audio::adopt_pulse_server();
     if !part_desktop::start() {
         return;
     }

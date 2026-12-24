@@ -202,6 +202,10 @@ pub enum Place<'a> {
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
+    /// Left of Send, on Send's side of the composer: the microphone.
+    ComposerSend(Option<&'a str>),
+    /// Laid over the composer's card, under what is in it, on a new task's too.
+    ComposerGlow(Option<&'a str>),
     /// The buttons at the foot of the icon rail, over the space and the gear.
     RailFoot,
     /// The menu open over a composer, `None` while none is. It places itself
@@ -404,6 +408,20 @@ pub enum Action {
     },
     /// Put the caret back in the composer on screen.
     FocusComposer,
+    /// Add text to the end of a composer's draft, a space between, whether or
+    /// not it is on screen. `None` is the new task's.
+    AppendDraft {
+        composer: Option<String>,
+        text: String,
+    },
+    /// Put `new` where `old` last stands in the draft, or at its end if it is gone.
+    ReplaceInDraft {
+        composer: Option<String>,
+        old: String,
+        new: String,
+    },
+    /// The composer's own error line. `None` clears it.
+    ComposerError(Option<String>),
     /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
     /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
     OpenTask {
@@ -700,6 +718,10 @@ pub trait Part: Sync {
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
+
+    /// The app is about to end: put back what would outlive it. Blocks the quit.
+    /// Not `on_quit` in [`Part::window`], which would take every other part's away.
+    fn quit(&self, app: &mut App) {}
 
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
