@@ -465,3 +465,20 @@ fn two_picks_in_cards_each_keep_their_view_and_their_watch() {
     assert!(armed(&app, "pick:1").is_empty());
     assert_eq!(armed(&app, "pick:2"), [at("b.txt")]);
 }
+
+#[test]
+fn a_bots_lit_pick_is_the_files_on_screen_off_its_own_tasks_folder() {
+    let (mut app, _) = shown();
+    let here = |app: &App| app.files_shown();
+    assert_eq!(here(&app), None, "on the chat");
+    app.nav.view = Tab::Files;
+    assert_eq!(here(&app), Some(("working".into(), CWD.into())));
+    app.nav.session = Some("bot-chat".into());
+    app.nav.view = Tab::Pick;
+    assert_eq!(here(&app), None, "a Diff pick, or none yet");
+    let pick = "pick:1:working";
+    arrive(&mut app, pick, &mut Tx::default());
+    assert_eq!(here(&app), Some((pick.into(), CWD.into())));
+    leave(&mut app, pick);
+    assert_eq!(here(&app), None);
+}

@@ -1,7 +1,7 @@
 use rune::{El, Side, Tx, el, icon, row};
 use ui_base::App;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, menu_trigger};
 use ui_plugins::load;
 
 use crate::rows::{CardRow, card, section};
@@ -126,11 +126,7 @@ fn server_pick(app: &App) -> Option<El> {
         .menu_open(open)
         .build(look)
         .pr(9.0);
-    Some(button.on_press(|app: &mut App, _: &mut Tx| {
-        if app.menu(PICK).is_some() {
-            app.menu = None;
-            return;
-        }
+    Some(menu_trigger(button, |app: &mut App, _| {
         app.open_menu(PICK, At::Key(PICK.into(), Side::Bottom));
     }))
 }

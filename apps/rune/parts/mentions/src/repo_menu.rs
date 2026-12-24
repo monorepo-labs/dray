@@ -158,11 +158,9 @@ fn float(app: &App, at: &Composer, folder: &str, repos: &[String], picked: Optio
             .on_press(move |app: &mut App, tx: &mut rune::Tx| pick(app, &at, &folder, &own, tx))
     };
     let list = col()
-        .key("mentions/repo-menu")
-        .role("menu")
-        .label("Repository")
-        .w(256.0)
-        .max_h(room.max(0.0))
+        .w_full()
+        .shrink()
+        .min_h(0.0)
         .padding(4.0)
         .scroll(ScrollSpec::default())
         .focusable(false)
@@ -174,7 +172,15 @@ fn float(app: &App, at: &Composer, folder: &str, repos: &[String], picked: Optio
                     .color(c.muted_foreground),
             ),
         )
-        .children(repos.iter().enumerate().map(option))
+        .children(repos.iter().enumerate().map(option));
+    let list = col()
+        .key("mentions/repo-menu")
+        .role("menu")
+        .label("Repository")
+        .w(256.0)
+        .max_h(room.max(0.0))
+        .preserve_focus_on_press(true)
+        .child(look.scroll_box("mentions/repo-list", list))
         .radius(radius::LG)
         .outline(1.0, 0.0, fade(c.foreground, 0.1))
         .fill(c.popover)

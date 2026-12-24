@@ -90,12 +90,13 @@ impl Store {
     }
 
     /// Every session on screen, the open one first.
-    pub(crate) fn shown(&self) -> Vec<String> {
+    pub fn shown(&self) -> Vec<String> {
         let beside = self.seen.panes.union(&self.seen.drawn);
         self.selected.iter().chain(beside).cloned().collect()
     }
 
-    pub(crate) fn on_screen(&self, id: &str) -> bool {
+    /// Whether that is one of them.
+    pub fn on_screen(&self, id: &str) -> bool {
         self.selected.as_deref() == Some(id) || self.seen.panes.contains(id) || self.seen.drawn.contains(id)
     }
 

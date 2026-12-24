@@ -1,0 +1,59 @@
+# Stands in for Rune's `rune-window`, through `[patch]` in the workspace's Cargo.toml.
+# README.md says why, and how it moves with the pin.
+[package]
+name = "rune-window"
+version = "0.0.1"
+edition.workspace = true
+publish.workspace = true
+license = "MIT"
+
+# Rune's own tests run in Rune.
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "ibus"
+harness = false
+
+# The same as Rune's, bar the web, which this app is not built for.
+[features]
+default = []
+macos = []
+apple-private-apis = []
+windows = ["dep:rune-win32"]
+wayland = ["wayland-core", "wayland-full"]
+wayland-core = ["dep:rune-wayland", "rune-wayland/wayland-core"]
+wayland-full = ["dep:rune-wayland", "rune-wayland/wayland"]
+wayland-dlopen = ["wayland"]
+x11 = ["dep:rune-x11", "dep:rune-unix", "rune-xkb/x11"]
+web = []
+
+[dependencies]
+raw-window-handle = "0.6"
+rune-alloc.workspace = true
+rune-core.workspace = true
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "redox"))))'.dependencies]
+libc = "0.2"
+rune-unix = { workspace = true, optional = true }
+rune-wayland = { workspace = true, optional = true }
+rune-x11 = { workspace = true, optional = true }
+rune-xkb.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune-objc = { workspace = true, features = ["app-kit", "core-graphics", "foundation"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rune-win32 = { workspace = true, optional = true }
+
+# Unused: it changes with the pin, and that is what runs build.rs again.
+[build-dependencies]
+rune-alloc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rune.workspace = true
+
+[lints]
+workspace = true

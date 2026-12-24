@@ -5,7 +5,7 @@
 use dray_proto::is_scratch_path;
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::{App, Page};
-use ui_prs::{PrMarkState, arrive_at_work, pr_for, read_work, session_branch, work_status};
+use ui_prs::{PrMarkState, arrive_at_work, branch_here, pr_for, read_work, work_status};
 
 use crate::actions::{self, Offer};
 
@@ -77,7 +77,7 @@ pub fn offers(app: &App, session: &str) -> Vec<Offer> {
         return Vec::new();
     }
     let status = work_status(app, &item.cwd);
-    let branch = session_branch(item, status.and_then(|s| s.branch.as_deref()));
+    let branch = branch_here(app, item);
     // An open one: a branch whose pull request landed, worked on again, wants another.
     let mark = pr_for(app, &item.project_path, branch.as_deref());
     let has_pr = mark.is_some_and(|pr| pr.state == PrMarkState::Open);

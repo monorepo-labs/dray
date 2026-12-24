@@ -258,7 +258,7 @@ fn list(app: &App, id: &str, cwd: &str, set: &Rc<ChangeSet>) -> El {
             .child(divider(look).key("rule"))
     });
     let at = held(app).panels.get(id).map(|p| &p.scroll);
-    let rows = scroller(format!("changes/files/{id}"), at).children(rows);
+    let rows = scroller(look, format!("changes/files/{id}"), at, rows);
     col().w_full().h_full().min_h(0.0).child(ruled(look, head)).child(rows)
 }
 

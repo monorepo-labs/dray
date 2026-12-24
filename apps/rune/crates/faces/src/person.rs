@@ -209,6 +209,12 @@ pub fn pictured(person: El, size: f32, url: Option<&str>) -> El {
     // Its own key, so another person in its place is seen afresh.
     let picture = over(&photo.pixels, size).key(format!("photo/{url}"));
     let url = url.to_string();
+    // Seen through a picture with clear parts, they would read as part of it.
+    let person = if photo.pixels.size() == (0, 0) {
+        person
+    } else {
+        el().a11y_hidden().size(size, size)
+    };
     person.child(picture.on_visible_any(move |on, tx| {
         if on {
             photo.ask(&url);

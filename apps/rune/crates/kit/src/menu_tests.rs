@@ -582,3 +582,44 @@ fn rows_of_one_label_open_their_own_submenus() {
     click(&mut rt, "m/1/sub/0");
     assert_eq!(rt.state.picked, ["of b"]);
 }
+
+#[test]
+fn a_menu_taller_than_its_room_gives_its_scroll_bar_8_points() {
+    let draw = |_: &App, _: &mut Cx<App>| {
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        let mut layer = Layer::new();
+        for (key, x, max) in [("roomy", 0.0, 400.0), ("tight", 300.0, 100.0)] {
+            let entries = (0..9).map(|_| pick("One").into()).collect();
+            let menu = Menu::new(key, At::Point(x, 0.0), entries).width(200.0);
+            menu.max_height(max).build(&look, &mut layer, |_: &mut App, _| {});
+        }
+        col().w_full().h_full().children(layer)
+    };
+    let mut rt = Runtime::new(App::default(), draw, (800.0, 480.0), Env::new(true, 1.0));
+    wait(&mut rt, 0.3);
+    let width = |key| rect(&rt, key)[2];
+    assert_eq!([width("roomy"), width("tight")], [200.0; 2]);
+    assert_eq!([width("roomy/0"), width("tight/0")], [192.0, 184.0]);
+}
+
+#[test]
+fn a_rows_title_opens_for_the_pointer_and_never_for_the_keyboard() {
+    let draw = |_: &App, cx: &mut Cx<App>| {
+        cx.web_focus();
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        cx.help_look(crate::help_look(&look));
+        let mut layer = Layer::new();
+        let entries = vec![pick("One").title("/home/ada/one").into()];
+        Menu::new("m", At::Point(0.0, 0.0), entries).build(&look, &mut layer, |_: &mut App, _| {});
+        col().w_full().h_full().children(layer)
+    };
+    let mut rt = Runtime::new(App::default(), draw, (800.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    press(&mut rt, Key::Down);
+    wait(&mut rt, 2.0);
+    assert_eq!(focused(&rt).as_deref(), Some("m/0"));
+    assert_eq!(rt.help_tooltip().map(|(t, _)| t), None);
+    point(&mut rt, "m/0");
+    wait(&mut rt, 2.0);
+    assert_eq!(rt.help_tooltip().map(|(t, _)| t), Some("/home/ada/one"));
+}
