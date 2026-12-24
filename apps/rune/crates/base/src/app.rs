@@ -17,6 +17,7 @@ use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
 use crate::appearance::Looks;
+use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
 use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
 
@@ -28,6 +29,9 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// Counts the times a task came on screen. What a row holds only while its
+    /// chat is up is kept under this: a row scrolled away unmounts as well.
+    pub visit: u64,
     /// Settings is up, on this tab. It covers the window and changes nothing
     /// under it, so closing it goes back to what was there.
     pub settings: Option<&'static str>,
@@ -83,9 +87,10 @@ pub struct App {
     /// Search has the icon rail open at full width, for as long as it is up.
     pub unfolded: bool,
     pub window: Cell<WindowFacts>,
+    pub listener: Option<Listener>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
-    parts: &'static [&'static dyn Part],
+    pub(crate) parts: &'static [&'static dyn Part],
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
@@ -120,6 +125,7 @@ impl App {
             jumps: Vec::new(),
             unfolded: false,
             window: Cell::default(),
+            listener: None,
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
@@ -355,6 +361,7 @@ impl App {
             }
             Action::OpenSettings(tab) => self.nav.settings = Some(tab),
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            Action::ShowIssue { .. } => self.nav.panel = Some(PanelTab::Issue),
             // Told rather than asked: nobody has to care.
             Action::FileRead { .. } | Action::TabClosed { .. } => {}
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
@@ -483,6 +490,8 @@ impl App {
 
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
+        let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
+        self.nav.visit += u64::from(!here);
         self.nav.page = Page::Task;
         self.nav.settings = None;
         self.nav.new_bot = None;
@@ -666,6 +675,7 @@ impl App {
             }
             self.window.get_mut().focused = focused;
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+            self.heard(Heard::Front(focused), tx);
         }
     }
 

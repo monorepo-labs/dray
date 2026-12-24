@@ -226,12 +226,7 @@ impl Button {
             )
             .hover_group_pointer()
             .cursor(Cursor::Pointer);
-        // CSS counts the border every button has as 1px of its padding; here it takes none.
-        e = if self.size.square() {
-            e.w(height)
-        } else {
-            e.px(pad + 1.0)
-        };
+        e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
             Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
