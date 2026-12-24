@@ -40,7 +40,6 @@ pub(crate) struct Held {
     /// React's one composer does when it changes task.
     composers: HashMap<Composer, Typed>,
     last: Option<Composer>,
-    pub commands: listing::Commands,
     pub issues: Cache,
     pub trackers: Integrations,
     /// Each folder's GitHub repository, `None` where it has none.

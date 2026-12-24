@@ -46,7 +46,7 @@ pub use confetti::{Paper, burst_confetti, confetti_layer};
 pub use copied::Copied;
 pub use dialog::{Dialog, in_dialog};
 pub use escape::cancels_window;
-pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_disabled};
+pub use field::{FieldState, Input, busy_field, input, input_box, spinner, switch, switch_disabled};
 pub use frame::{CONTROLS_TRAIL, tall_sheet};
 pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys, shortcut_keys_lit};
 pub use list::{

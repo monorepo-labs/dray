@@ -1,4 +1,4 @@
-use rune::{Color, InlineAlign, TextStyle, el};
+use rune::{Color, InlineAlign, SpanBox, TextStyle, el};
 
 use super::{Ink, Run};
 
@@ -55,4 +55,42 @@ fn a_break_with_nothing_after_it_makes_no_line() {
         run.text
     };
     assert_eq!((ends(1), ends(2)), ("one".into(), "one\n".into()));
+}
+
+#[test]
+fn the_room_round_inline_code_counts_on_its_own_line() {
+    let font = TextStyle::new(15.0, 400.0);
+    let lines = |count: usize, pad: f32| {
+        let mut run = Run::default();
+        for i in 0..count {
+            if i > 0 {
+                run.line_break();
+            }
+            let start = run.at();
+            run.push("some_code", &ink());
+            run.boxed(start, SpanBox::new().pad(pad));
+        }
+        run
+    };
+    let (plain, one) = (lines(1, 0.0).natural_width(font), lines(1, 4.0).natural_width(font));
+    assert!((one - plain - 8.0).abs() < 0.6, "{one} from {plain}");
+    assert!(
+        (lines(9, 4.0).natural_width(font) - one).abs() < 0.6,
+        "nine are no wider"
+    );
+
+    let mut wide = Run::default();
+    for i in 0..6 {
+        wide.push(if i > 0 { " " } else { "" }, &ink());
+        let start = wide.at();
+        wide.push("word", &ink());
+        wide.boxed(start, SpanBox::new().pad(4.0));
+    }
+    let width = wide.natural_width(font);
+    let height = |w: f32| wide.height(font, w);
+    assert_eq!(height(width + 1.0), height(9999.0));
+    assert!(
+        height(width - 20.0) > height(9999.0),
+        "it wraps where it is drawn wrapping"
+    );
 }

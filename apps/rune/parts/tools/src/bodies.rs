@@ -1,8 +1,7 @@
 //! What an open row shows under itself.
 
-use rune::{El, ScrollSpec, TextStyle, Tx, col, icon, row, text};
+use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
 use ui_base::dray_core::events::FileEdit;
-use ui_base::icons::lucide;
 use ui_base::kit::Look;
 use ui_base::theme::{ScrollBar, fade};
 use ui_base::{App, radius, type_};
@@ -120,15 +119,4 @@ pub fn file_edits(app: &App, key: &str, edits: &[FileEdit]) -> Option<El> {
     let of = key.to_string();
     let toggle = move |app: &mut App, edit: &str, _: &mut Tx| app.part_mut::<State>().toggle(&of, edit);
     ui_code::file_edits(app.look(), &edits, app.part::<State>()?.edits(key), toggle)
-}
-
-/// The pictures a call came back with, as words until the `pictures` job draws them.
-pub fn pictures(look: &Look, count: usize) -> El {
-    let c = look.c.muted_foreground;
-    let one = |i: usize| {
-        let word = text("image").font(type_::CHAT).color(c);
-        let mark = icon(&lucide::IMAGE, 14.0).color(c);
-        row().key(i.to_string()).gap(6.0).items_center().child(mark).child(word)
-    };
-    row().w_full().wrap().gap(6.0).children((0..count).map(one))
 }

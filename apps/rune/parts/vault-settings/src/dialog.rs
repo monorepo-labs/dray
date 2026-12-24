@@ -4,7 +4,7 @@ use rune::{Color, Cursor, El, Key, KeyEvent, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Dialog, FieldState, Item, Menu, Variant, focus_ring, input_box, switch};
 use ui_base::{App, type_};
-use ui_vault::{locked, machine_name, reachable};
+use ui_vault::{keep_caret, locked, machine_name, reachable, secret_form};
 
 use crate::rows::{self, LOCK, SM};
 use crate::state::{self, Adding, State};
@@ -17,6 +17,25 @@ const PICKER: &str = "secret/machine";
 /// The dialog's own width, less its edge and padding: what a field spans.
 const FIELD: f32 = 400.0 - 2.0 * 21.0;
 
+/// The keys of the dialog's secret fields.
+fn fields(needed: bool) -> Vec<String> {
+    let all = ["secret/value/text", "secret/passphrase/text", "secret/repeat/text"];
+    all[..if needed { 3 } else { 1 }]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// Return in a field, or the button.
+fn submit(app: &mut App, tx: &mut Tx) {
+    let server = app
+        .part::<State>()
+        .and_then(|s| Some(s.dialog.as_ref()?.server.clone()));
+    let needed = server.is_some_and(|server| state::needs_passphrase(app, &server));
+    keep_caret(app, &fields(needed), tx);
+    state::save(app);
+}
+
 /// Floats the dialog, and its machine menu where that is open.
 pub fn float(app: &App, adding: &Adding) {
     let look = app.look();
@@ -24,10 +43,9 @@ pub fn float(app: &App, adding: &Adding) {
     let busy = adding.busy;
     let needed = state::needs_passphrase(app, &adding.server);
     let shown = FieldState {
-        disabled: busy,
+        busy,
         ..FieldState::default()
     };
-    let submit = |app: &mut App, _: &mut Tx| state::save(app);
 
     let mut form = col().w_full().gap(12.0).instant_changes();
     if !replacing {
@@ -38,7 +56,8 @@ pub fn float(app: &App, adding: &Adding) {
         &adding.name,
         FieldState {
             invalid: adding.bad_name(),
-            ..shown
+            disabled: busy,
+            ..FieldState::default()
         },
         replacing,
         |e| {
@@ -50,10 +69,10 @@ pub fn float(app: &App, adding: &Adding) {
     );
     // Return submits from a read-only input in a browser, and not in Rune.
     let name = if replacing {
-        name.on_key_preview(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
+        name.on_key_preview(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
             let submits = key.key == Key::Enter;
             if submits {
-                submit(app, tx);
+                state::save(app);
             }
             submits
         })
@@ -140,6 +159,7 @@ pub fn float(app: &App, adding: &Adding) {
             .child(quiet(save.build(look), !ready).on_press(submit)),
     );
 
+    let form = secret_form(app, form, &fields(needed));
     let title = if replacing { "Replace secret" } else { "Add secret" };
     let mut dialog = Dialog::new("secret", title).no_cross().child(form);
     if busy {

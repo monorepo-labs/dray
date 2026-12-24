@@ -14,8 +14,9 @@ use std::rc::Rc;
 use rune::{El, TextEdit, TextStyle, Tx, col, row, text};
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
-use ui_base::kit::{self, Button, Dialog, Size, Variant, grow, spinner};
+use ui_base::kit::{Button, Dialog, Input, Size, Variant, grow, spinner};
 use ui_base::{App, Reply, Value, error_text, json, radius, type_};
+use ui_vault::{keep_caret, secret_field, secret_form};
 
 use crate::failure::failure_line;
 use crate::machines::{call, machines, name};
@@ -233,7 +234,8 @@ fn start_login(app: &mut App, id: &str) {
     it.login = Some(run);
     it.done = false;
     it.start = None;
-    it.code = TextEdit::new("");
+    // In place, so the field keeps its focus.
+    it.code.clear();
     it.error = None;
     let (id, server) = (id.to_string(), it.server.clone());
     ask_login(app, &server.clone(), agent, move |app, started, tx| {
@@ -344,7 +346,7 @@ pub(crate) fn submit(app: &mut App, id: &str) {
             it.error = Some(refused.clone());
             // Claude takes one code per link: a fresh link for the next try.
             it.start = None;
-            it.code = TextEdit::new("");
+            it.code.clear();
             let Some(agent) = agent else { return };
             ask_login(app, &server, agent, move |app, started, _| {
                 let error = match started {
@@ -413,7 +415,16 @@ pub fn float(app: &App, id: &str) {
     let choices = choices(app, agent.harness());
 
     let (on_pick, on_submit) = (id.to_string(), id.to_string());
-    let send: Act = Rc::new(move |app, _| submit(app, &on_submit));
+    // The one secret field the form can show.
+    let fields = match keyed {
+        true => vec![key("choice/key/text")],
+        false => vec![key("code/text")],
+    };
+    let of = fields.clone();
+    let send: Act = Rc::new(move |app, tx| {
+        keep_caret(app, &of, tx);
+        submit(app, &on_submit);
+    });
     let changed: Act = Rc::new(move |app, _| picked(app, &on_pick));
     let mine = id.to_string();
     let at: PickAt = Rc::new(move |app| dialog(app, &mine).map(|it| &mut it.pick));
@@ -473,8 +484,8 @@ pub fn float(app: &App, id: &str) {
         .label("Cancel")
         .variant(Variant::Outline)
         .build(look)
-        // The keyboard starts here where there is no method to pick: nothing
-        // before it can be used yet.
+        // The keyboard starts here where there is neither a method to pick nor
+        // a code to paste: nothing before it can be used yet.
         .autofocus()
         .on_press(move |app: &mut App, tx: &mut Tx| close(app, &shut, false, tx));
     foot = foot.child(grow()).child(cancel);
@@ -494,7 +505,8 @@ pub fn float(app: &App, id: &str) {
     }));
 
     let shut = id.to_string();
-    let card = Dialog::new(key("dialog"), format!("Sign in to {label}")).child(form.child(foot));
+    let card =
+        Dialog::new(key("dialog"), format!("Sign in to {label}")).child(secret_form(app, form.child(foot), &fields));
     app.float(|layer| card.build(look, layer, move |app: &mut App, tx| close(app, &shut, false, tx)));
 }
 
@@ -545,15 +557,11 @@ fn code_field(app: &App, id: &str, key: &str, it: &SignIn, send: Act) -> El {
     let look = app.look();
     let off = it.start.is_none() || it.busy;
     let mine = id.to_string();
-    let field = kit::input(look, key, &it.code, "Code", |field| {
-        field
-            .disabled(off)
+    Input::new(key, &it.code, "Code").busy(off).build(look, |field| {
+        let field = field
+            .autofocus()
             .on_edit_opt(move |app: &mut App| dialog(app, &mine).map(|it| &mut it.code))
-            .on_submit(move |app: &mut App, tx| send(app, tx))
-    });
-    if !off {
-        return field;
-    }
-    let veil = if look.dark { 0.8 } else { 0.5 };
-    field.fill(ui_base::fade(look.c.input, veil)).dim(0.5)
+            .on_submit(move |app: &mut App, tx| send(app, tx));
+        secret_field(&format!("{key}/text"), field)
+    })
 }

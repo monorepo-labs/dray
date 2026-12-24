@@ -4,6 +4,7 @@ use rune::{ScrollSpec, col};
 use ui_base::store::fixture::event_json;
 use ui_base::turns::Item;
 use ui_base::{App, Page, Place, Value, fixture, json, snapshot};
+use ui_pictures::{Root, watch_scroller};
 
 const REPO: &str = "/home/ada/dray";
 
@@ -100,7 +101,8 @@ fn open(app: &mut App, payloads: Vec<Value>) {
         let turns = app.transcript("idle").expect("it is open");
         let work: &[Item] = turns.turns.last().map_or(&[], |t| &t.work);
         let rows = work.iter().filter_map(|i| app.draw(Place::Work("idle", &turns, i)));
-        col()
+        // As the chat's own scroller does, for the pictures in it.
+        watch_scroller(col(), &Root::chat("idle"))
             .key("page")
             .w_full()
             .h_full()
@@ -242,6 +244,21 @@ fn subagents(app: &mut App) {
     app.store.event("agent_event", &event_json("idle", "held", 99, held));
 }
 
+/// What calls came back with: one picture, and more than a row shows.
+fn pictures(app: &mut App) {
+    let made = |command: &str, names: &[&str]| {
+        let mut call = bash(command).said("ok");
+        let images: Vec<Value> = names.iter().map(|name| picture(name)).collect();
+        call.end.as_mut().expect("it answered")["images"] = json!(images);
+        call
+    };
+    let many = ["square.png", "tall.png", "small.png", "wide.png", "banner.png"];
+    open(
+        app,
+        events(vec![made("pnpm shot", &["banner.png"]), made("pnpm shots", &many)]),
+    );
+}
+
 fn todos(app: &mut App) {
     let list = json!([
         { "content": "Read the list code", "status": "completed", "activeForm": "Reading" },
@@ -273,14 +290,38 @@ fn writing(app: &mut App) {
     });
 }
 
+/// Runs `scenes` with the pictures' own fixtures standing where Dray's are read from.
+fn with_pictures(scenes: impl FnOnce()) {
+    let home = std::env::temp_dir().join(format!("snap-tools-{}", std::process::id()));
+    let shots = home.join("attachments");
+    std::fs::create_dir_all(&shots).expect("a folder to draw from");
+    let from = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/pictures/fixtures");
+    for file in std::fs::read_dir(from).expect("the fixtures").flatten() {
+        std::fs::copy(file.path(), shots.join(file.file_name())).expect("a fixture copied");
+    }
+    // SAFETY: nothing else runs yet.
+    unsafe { std::env::set_var("DRAY_HOME", &home) };
+    scenes();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// One of them, as an event names it.
+fn picture(name: &str) -> Value {
+    let home = std::env::var("DRAY_HOME").expect("set for the scenes");
+    json!({ "path": format!("{home}/attachments/{name}"), "url": null, "mimeType": "image/png" })
+}
+
 fn main() {
-    snapshot::run(&[
-        ("rows-states", states),
-        ("rows-open", bodies),
-        ("patch", patch),
-        ("group", group),
-        ("streaming-write", writing),
-        ("subagents", subagents),
-        ("todos", todos),
-    ]);
+    with_pictures(|| {
+        snapshot::run(&[
+            ("rows-states", states),
+            ("rows-open", bodies),
+            ("patch", patch),
+            ("group", group),
+            ("pictures", pictures),
+            ("streaming-write", writing),
+            ("subagents", subagents),
+            ("todos", todos),
+        ]);
+    });
 }

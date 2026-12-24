@@ -71,7 +71,8 @@ impl Plugins {
         ui_text::borrowed::parse_plugin_address(text, &|id| self.installed(id))
     }
 
-    pub(crate) fn installed(&self, id: &str) -> bool {
+    /// Whether `id` names an installed tracker plugin.
+    pub fn installed(&self, id: &str) -> bool {
         self.all().iter().any(|p| p.id == id)
     }
 }
