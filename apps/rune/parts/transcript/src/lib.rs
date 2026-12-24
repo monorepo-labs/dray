@@ -21,13 +21,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::growth::edge::NO_MASK;
-use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
+use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
 use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::{Chat, Link, Load, is_provisional};
-use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
+use ui_base::{App, Page, PanelTab, Part, Place, QUESTION_FORM, Shortcut, View, kit, pressed, shell::COLUMN, type_};
 use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
 use rows::{GAP, Line, Row, TURN_GAP, fold_key};
@@ -123,8 +123,18 @@ impl Part for Transcript {
         {
             return false;
         }
-        said::send_now(app, &id);
-        true
+        // These answer to ⌘⏎ themselves, and the queue goes after, as in React:
+        // stopping the turn first would take the question away. No other field may
+        // have it: Rune sends a one-line one on any Return.
+        let comment = tx.text_focused() && tx.focused().is_some_and(|on| on.starts_with("comment/"));
+        let theirs = key.key == Key::Enter
+            && (key.mods.cmd || key.mods.ctrl)
+            && (comment || tx.focus_within(QUESTION_FORM) || kit::in_dialog(tx));
+        match app.handle().filter(|_| theirs) {
+            Some(handle) => handle.update(move |app, _| said::send_now(app, &id)),
+            None => said::send_now(app, &id),
+        }
+        !theirs
     }
 
     fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {
@@ -544,6 +554,77 @@ mod tests {
 
     fn block(kind: &str) -> Value {
         json!({ "delta": "block_start", "block": { "messageId": "m", "index": 0 }, "blockType": { "type": kind } })
+    }
+
+    /// Hears a shortcut after the chat, where the chat let it by.
+    struct After;
+
+    #[derive(Default)]
+    struct Heard(usize, [rune::TextEdit; 3]);
+
+    impl Part for After {
+        fn id(&self) -> &'static str {
+            "after"
+        }
+
+        fn key(&self, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+            app.part_mut::<Heard>().0 += 1;
+            false
+        }
+    }
+
+    #[test]
+    fn the_queues_chord_leaves_another_fields_own_to_it() {
+        let mut app = App::with_parts(&[&Transcript, &After]);
+        app.nav.page = Page::Task;
+        app.nav.session = Some("s".into());
+        let mut item = session_json("s", "One", "2026-01-01T00:00:00Z", json!({ "status": "in_progress" }));
+        item["harness"] = json!(Harness::OpenCode);
+        app.store.land_sessions(json!([item]));
+        let queued = json!([{ "id": "q", "sessionId": "s", "text": "next", "attachmentPaths": [] }]);
+        app.store
+            .event("queue_changed", &json!({ "sessionId": "s", "queued": queued }));
+        let key = KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..rune::Mods::NONE
+            },
+        };
+        app.part_mut::<Heard>();
+        app.stage((400.0, 300.0), |app| {
+            let spot = |key: &'static str| row().key(key).size(20.0, 20.0).focusable(true);
+            let field = |i: usize| {
+                rune::text_input(&app.part::<Heard>().unwrap().1[i], type_::PROMPT)
+                    .key(["composer-s", "secret", "comment/DRA-1"][i])
+                    .label("Field")
+                    .w(100.0)
+                    .on_edit(move |app: &mut App| &mut app.part_mut::<Heard>().1[i])
+            };
+            col()
+                .children([0, 1, 2].map(field))
+                .child(spot("button"))
+                .child(col().key(QUESTION_FORM).child(spot("choice")))
+        });
+        let mut window = ui_base::offscreen(app);
+        window.frame(0.0);
+        let heard = |window: &rune::Runtime<App>| window.state.part::<Heard>().map_or(0, |h| h.0);
+        let mut press = |field: Option<&'static str>, at: f64| {
+            window.update(move |_, tx| match field {
+                Some(field) => tx.focus(field, false),
+                None => tx.blur(),
+            });
+            window.frame(at);
+            window.key(key.clone());
+            window.frame(at + 0.1);
+            heard(&window)
+        };
+        assert_eq!(press(None, 1.0), 0);
+        assert_eq!(press(Some("composer-s"), 2.0), 0);
+        assert_eq!(press(Some("button"), 3.0), 0, "or it would be pressed too");
+        assert_eq!(press(Some("secret"), 3.5), 0, "or it would be sent as it is");
+        assert_eq!(press(Some("comment/DRA-1"), 4.0), 1);
+        assert_eq!(press(Some("choice"), 5.0), 2);
     }
 
     #[test]

@@ -1,9 +1,8 @@
 //! The chat tab's title, edited in place of its label (`TitleInput`).
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx, text_input};
-use ui_base::{App, SHORTCUTS, error_text, json, pressed, type_};
+use ui_base::{App, Shortcut, error_text, json, pressed, type_};
 
-use crate::keys;
 use crate::row::{Rename, Rows, item_of, items, row, rows};
 
 const FIELD: &str = "tabs/rename";
@@ -30,12 +29,12 @@ pub fn renaming(app: &App, row: &str) -> Option<El> {
                 leave(app);
             }
         })
-        .on_input_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| {
-            if key.key == Key::Escape {
+        .on_input_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
+            let escape = key.key == Key::Escape;
+            if escape {
                 finish(app, false);
-                return true;
             }
-            kept_from_app(app, key, tx)
+            escape
         });
     Some(field)
 }
@@ -46,14 +45,15 @@ pub fn open(app: &App) -> bool {
 }
 
 /// The field keeps the app's chords to itself, as React's does by stopping any
-/// key without ⌘: off a Mac that is every one of them. The caret's own pass.
-fn kept_from_app(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
+/// key without ⌘: off a Mac that is every one of them, bar the digit rows, which
+/// are read first. The caret's own pass.
+pub fn kept_from_app(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
     let mac = cfg!(target_os = "macos");
     let command = if mac { key.mods.cmd } else { key.mods.logo };
     let editing = matches!(&key.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
     let held = key.mods.cmd || key.mods.ctrl || key.mods.alt;
-    let chord = || SHORTCUTS.iter().any(|(s, ..)| pressed(app, *s, key, tx)) || keys::picks(app, key);
-    held && !command && !editing && chord()
+    let chord = || Shortcut::ALL.iter().any(|s| pressed(app, *s, key, tx));
+    open(app) && held && !command && !editing && chord()
 }
 
 /// Losing the keys saves, unless its tab went first: picking another drops
