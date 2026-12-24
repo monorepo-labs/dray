@@ -87,12 +87,9 @@ pub fn dictating(app: &App) -> bool {
     app.part::<Recorder>().is_some_and(|r| r.phase != Phase::Idle)
 }
 
-/// The composer a shortcut speaks into: the task's, behind whatever covers it.
+/// The composer a shortcut speaks into: the one behind whatever covers it.
 pub fn composer(app: &App) -> Target {
-    match app.nav.page {
-        Page::NewTask => None,
-        _ => app.nav.session.clone(),
-    }
+    app.composer().map(str::to_string)
 }
 
 fn state(app: &mut App) -> &mut Recorder {

@@ -142,6 +142,14 @@ fn the_draft_is_the_one_spoken_into_not_the_one_on_screen() {
 }
 
 #[test]
+fn a_shortcut_over_the_new_task_speaks_into_the_new_task() {
+    let mut app = app(Some("a"));
+    app.nav.page = Page::NewTask;
+    dictate(&mut app, json!({ "kind": "text", "value": "a new idea" }));
+    assert_eq!(asked(&mut app)[0], append(None, "a new idea"));
+}
+
+#[test]
 fn a_second_press_while_the_microphone_opens_does_nothing() {
     let mut app = app(None);
     let tx = &mut Tx::default();

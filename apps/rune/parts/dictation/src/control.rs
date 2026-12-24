@@ -140,8 +140,9 @@ fn armed(app: &App) -> El {
         .variant(Variant::Destructive)
         .size(Size::Sm)
         .build(look)
-        .pl(10.0)
-        .pr(3.0)
+        // Its padding and the button's own clear border.
+        .pl(11.0)
+        .pr(4.0)
         .radius(ROUND)
 }
 

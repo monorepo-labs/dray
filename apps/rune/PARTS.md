@@ -559,6 +559,8 @@ The microphone button, its beam, dictating into the composer. The engine is Rust
 
 The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer and `dictation-settings` read too: `recorder` is `useRecorder`, `settings` is `useTranscriptionSettings`, and `engine` compiles the desktop's own capture, live decode and model by path. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second. Left: transcribing on another server, which waits on `servers`.
 
+For `composer`: draw `Place::ComposerSend` and `Place::ComposerGlow`, take the draft actions (`useDraft.test.ts` holds their rules), call `recorder::draft_written` on every write, and hide Send while `recorder::dictating`. A focused field spends Esc before a part's `key` sees it, so its `on_input_key` must offer it to `recorder::escape` first.
+
 Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.tsx` `hooks/useTranscription.ts` `lib/voiceLevel.ts`
 
 ### sign-in

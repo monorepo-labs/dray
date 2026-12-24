@@ -2,10 +2,11 @@
 //! the second tone answering the first.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
 
 const START: &[u8] = include_bytes!("../../../../desktop/src/assets/dictate-start.wav");
 const STOP: &[u8] = include_bytes!("../../../../desktop/src/assets/dictate-stop.wav");
@@ -21,22 +22,21 @@ pub enum Sound {
 
 /// Plays it from the top. A machine that cannot make a sound says so in the log alone.
 pub fn play(sound: Sound) {
-    let clip = match sound {
-        Sound::Start => START,
-        Sound::Stop => STOP,
+    /// How often each was asked for: again rewinds it, and leaves the other alone.
+    static PLAYING: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    let (clip, playing) = match sound {
+        Sound::Start => (START, &PLAYING[0]),
+        Sound::Stop => (STOP, &PLAYING[1]),
     };
     // A stream lives on the thread that made it, and dropping it cuts the sound.
     std::thread::spawn(move || {
-        if let Err(e) = play_wav(clip, VOLUME) {
+        if let Err(e) = play_wav(clip, playing, VOLUME) {
             log::debug!("no sound: {e:#}");
         }
     });
 }
 
-/// The clip that is playing: a later one ends an earlier, as rewinding one `Audio` did.
-static PLAYING: AtomicU64 = AtomicU64::new(0);
-
-fn play_wav(wav: &[u8], volume: f32) -> Result<()> {
+fn play_wav(wav: &[u8], playing: &AtomicU64, volume: f32) -> Result<()> {
     let clip = decode(wav).context("not 16-bit PCM")?;
     let device = cpal::default_host()
         .default_output_device()
@@ -46,32 +46,34 @@ fn play_wav(wav: &[u8], volume: f32) -> Result<()> {
     let out = clip.at(rate, channels, volume);
     let took = Duration::from_secs_f32(out.len() as f32 / channels.max(1) as f32 / rate as f32);
 
-    let mine = PLAYING.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut samples = out.into_iter();
-    let mut next = move || samples.next().unwrap_or(0.0);
-    let failed = |e| log::debug!("sound: {e}");
+    let mine = playing.fetch_add(1, Ordering::Relaxed) + 1;
     let stream = match config.sample_format() {
-        cpal::SampleFormat::F32 => device.build_output_stream(
-            config.into(),
-            move |data: &mut [f32], _: &_| data.fill_with(&mut next),
-            failed,
-            None,
-        ),
-        cpal::SampleFormat::I16 => device.build_output_stream(
-            config.into(),
-            move |data: &mut [i16], _: &_| data.fill_with(|| (next() * i16::MAX as f32) as i16),
-            failed,
-            None,
-        ),
+        SampleFormat::F32 => stream::<f32>(&device, config, out),
+        SampleFormat::F64 => stream::<f64>(&device, config, out),
+        SampleFormat::I16 => stream::<i16>(&device, config, out),
+        SampleFormat::I24 => stream::<cpal::I24>(&device, config, out),
+        SampleFormat::I32 => stream::<i32>(&device, config, out),
+        SampleFormat::U8 => stream::<u8>(&device, config, out),
         other => anyhow::bail!("unsupported sample format {other:?}"),
     }?;
     stream.play()?;
     // A little over its length, for what the device still holds.
-    let until = std::time::Instant::now() + took + Duration::from_millis(150);
-    while std::time::Instant::now() < until && PLAYING.load(Ordering::Relaxed) == mine {
+    let until = Instant::now() + took + Duration::from_millis(150);
+    while Instant::now() < until && playing.load(Ordering::Relaxed) == mine {
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+fn stream<T: SizedSample + FromSample<f32>>(
+    device: &cpal::Device,
+    config: cpal::SupportedStreamConfig,
+    samples: Vec<f32>,
+) -> Result<cpal::Stream> {
+    let mut samples = samples.into_iter();
+    let fill = move |data: &mut [T], _: &_| data.fill_with(|| T::from_sample(samples.next().unwrap_or(0.0)));
+    let failed = |e| log::debug!("sound: {e}");
+    Ok(device.build_output_stream(config.into(), fill, failed, None)?)
 }
 
 struct Clip {

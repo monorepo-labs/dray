@@ -143,7 +143,7 @@ fn bloom_layer(p: vec2<f32>, box: vec2<f32>, b: Beam, light: bool) -> vec4<f32> 
         c = spike(c, vec2(r.y, 2.0 - up), vec2(7.0 * s, 45.0 * h), vec3(160.0, 30.0, 190.0), 1.0, 0.48, 0.7, 0.94);
         c = spike(c, vec2(r.z, 3.0 - up), vec2(2.0 - s, 60.0 * h), vec3(30.0, 100.0, 200.0), 1.0, 0.42, 0.78, 0.91);
         let t = out(vec2(r.w, -up), vec2(50.0 * b.w, 32.0 * h));
-        return under(c, vec3(0.0), select(stops(t, 0.5, 0.3, 0.18, 0.62), stops(t, 0.18, 0.6, 0.03, 0.85), t > 0.584));
+        return under(c, vec3(0.0), halo(t, vec3(0.5, 0.18, 0.03), vec3(0.3, 0.6, 0.85)));
     }
     c = spike(c, vec2(l.x, 2.0 - up), vec2(0.8 * s, 92.0 * h), vec3(255.0, 60.0, 80.0), 1.0, 0.3, 1.0, 0.88);
     c = spike(c, vec2(l.y, 4.0 - up), vec2(10.0 * s2, 35.0 * h), vec3(40.0, 190.0, 180.0), 0.98, 0.5, 0.49, 0.95);
@@ -154,13 +154,14 @@ fn bloom_layer(p: vec2<f32>, box: vec2<f32>, b: Beam, light: bool) -> vec4<f32> 
     c = spike(c, vec2(r.z, 3.0 - up), vec2(0.6 * (2.0 - s), 60.0 * h), vec3(40.0, 140.0, 255.0), 1.0, 0.42, 1.0, 0.91);
     let core = out(vec2(r.w, -up - 1.0), vec2(21.0 * s, 15.0 * s2));
     c = under(c, vec3(255.0), select(stops(core, 0.9, 0.5, 0.5, 1.0), mix(1.0, 0.9, core / 0.2), core < 0.2));
-    let halo = out(vec2(r.w, -up), vec2(42.0 * b.w, 40.0 * h));
-    return under(c, vec3(255.0), three(halo));
+    let t = out(vec2(r.w, -up), vec2(42.0 * b.w, 40.0 * h));
+    return under(c, vec3(255.0), halo(t, vec3(0.3, 0.12, 0.03), vec3(0.25, 0.55, 0.8)));
 }
-fn three(t: f32) -> f32 {
-    if (t < 0.25) { return mix(0.3, 0.12, t / 0.25); }
-    if (t < 0.55) { return mix(0.12, 0.03, (t - 0.25) / 0.3); }
-    return 0.03 * clamp((0.8 - t) / 0.25, 0.0, 1.0);
+// Alpha `a.x` at 0, `a.y` and `a.z` at `p.x` and `p.y`, nothing from `p.z`.
+fn halo(t: f32, a: vec3<f32>, p: vec3<f32>) -> f32 {
+    if (t < p.x) { return mix(a.x, a.y, t / p.x); }
+    if (t < p.y) { return mix(a.y, a.z, (t - p.x) / (p.y - p.x)); }
+    return a.z * clamp((p.z - t) / (p.z - p.y), 0.0, 1.0);
 }
 
 // CSS `hue-rotate() brightness() saturate()`, clamped between each as a filter is.

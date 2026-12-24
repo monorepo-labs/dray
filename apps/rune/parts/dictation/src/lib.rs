@@ -50,7 +50,8 @@ impl Part for Dictation {
             return true;
         }
         let esc = Chord::parse("escape").is_ok_and(|esc| esc.matches_tx(key, tx));
-        esc && composer_up(app) && recorder::escape(app, tx)
+        // A menu over the composer spends the key first.
+        esc && app.menu.is_none() && composer_up(app) && recorder::escape(app, tx)
     }
 }
 
@@ -59,6 +60,8 @@ fn composer_up(app: &App) -> bool {
     match app.nav.page {
         Page::NewTask => true,
         Page::Task => app.nav.view == View::Chat,
+        // It covers a composer that still listens, as in the React app.
+        Page::Settings => app.composer().is_none() || app.nav.view == View::Chat,
         _ => false,
     }
 }
@@ -126,10 +129,20 @@ mod tests {
         mod_d(&mut app);
         app.nav.page = Page::Issues;
         assert!(!esc(&mut app));
-        app.nav.page = Page::Task;
+        app.nav.session = Some("a".into());
+        app.nav.page = Page::Settings;
         app.nav.view = View::Files;
         assert!(!esc(&mut app));
+        app.nav.page = Page::Task;
+        assert!(!esc(&mut app));
         app.nav.view = View::Chat;
+        app.menu = Some(ui_base::OpenMenu {
+            id: "model".into(),
+            at: ui_base::kit::At::Point(0.0, 0.0),
+            sub: None,
+        });
+        assert!(!esc(&mut app));
+        app.menu = None;
         assert!(esc(&mut app) && phase(&app) == Phase::Recording);
         assert!(esc(&mut app) && phase(&app) == Phase::Idle);
     }
