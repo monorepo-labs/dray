@@ -21,13 +21,16 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare)).app_id("dray-rune").titlebar(
-        // Dray draws its own three buttons off a Mac, as the React app does.
-        Titlebar::new(shell::TITLEBAR)
-            .traffic_lights(9.0, 12.0)
-            .controls(cfg!(target_os = "macos"))
-            .own_frame(true),
-    );
+    let host = Host::new(spec(App::bare))
+        .app_id("dray-rune")
+        .on_focus(|app: &mut App, focused, tx| app.focus(focused, tx))
+        .titlebar(
+            // Dray draws its own three buttons off a Mac, as the React app does.
+            Titlebar::new(shell::TITLEBAR)
+                .traffic_lights(9.0, 12.0)
+                .controls(cfg!(target_os = "macos"))
+                .own_frame(true),
+        );
     let prefs = Prefs::load(
         home_override()
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
@@ -54,6 +57,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        focused: cx.window_focused(),
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));

@@ -4,7 +4,7 @@ use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 
-use crate::App;
+use crate::{App, Notice, NoticeKind, Sound};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -75,6 +75,8 @@ pub enum Place<'a> {
     ComposerTools(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+    /// The foot of the icon rail, while the sidebar is one.
+    RailFoot,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -97,7 +99,33 @@ pub enum Action {
     /// Put text at the composer's caret.
     Insert(String),
     OpenSettings(&'static str),
+    /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    /// Put a card on the notice stack.
+    Raise(Notice),
+    /// Take a card off it: what it was about, and its kind, or every kind.
+    Retire(String, Option<NoticeKind>),
+    Play(Sound),
+    /// A desktop banner that opens `session` when clicked.
+    Banner {
+        session: String,
+        kind: NoticeKind,
+        title: String,
+        body: String,
+    },
+    /// Settle a task as the reader does: the write, then its sound and the
+    /// offer to delete its worktree.
+    Settle(String),
+    /// Delete a session's worktree, already confirmed. A refusal is a card.
+    RemoveWorktree(String),
+    /// Whether each listed session's pull request can merge now, after every
+    /// read of the marks. `None` is GitHub still working it out; a session
+    /// with no mark is left out.
+    PrsRead(Vec<(String, Option<bool>)>),
+    /// Show the sidebar's drafts.
+    OpenDrafts,
+    /// `ade.space` was just changed.
+    SpaceChanged,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -122,6 +150,9 @@ pub trait Part: Sync {
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// The window came to the front, or left it.
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

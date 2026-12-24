@@ -32,12 +32,26 @@ pub struct OpenMenu {
 }
 
 /// What the window says of itself, read once a frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowFacts {
     pub size: (f32, f32),
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    /// It is the front window. Taken to be until the system says otherwise.
+    pub focused: bool,
+}
+
+impl Default for WindowFacts {
+    fn default() -> Self {
+        WindowFacts {
+            size: (0.0, 0.0),
+            maximized: false,
+            full_screen: false,
+            system_dark: false,
+            focused: true,
+        }
+    }
 }
 
 type View_ = fn(&App) -> El;
@@ -188,7 +202,8 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Settle(id) => self.send("set_session_flags", json!({ "sessionId": id, "archived": true })),
+            _ => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -238,6 +253,11 @@ impl App {
             self.store.open(id);
             self.read(Read::Transcript(id.into()));
         }
+        self.mark_read(id);
+    }
+
+    /// Clears a finished turn's unread mark, here and on the server.
+    pub fn mark_read(&mut self, id: &str) {
         if self.store.seen(id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
@@ -327,20 +347,32 @@ impl App {
                     self.read(read);
                 }
                 parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
-                self.see_open(tx);
+                self.see_open();
             }
         }
     }
 
-    /// A turn that ends in the chat being read is read already.
-    fn see_open(&mut self, _tx: &mut Tx) {
-        if self.nav.page != Page::Task {
+    /// The session the reader has in front of them, whatever window is in front.
+    pub fn on_screen(&self) -> Option<&str> {
+        self.nav.session.as_deref().filter(|_| self.nav.page == Page::Task)
+    }
+
+    /// A turn that ends in the chat being read is read already. Reading takes
+    /// looking, so a window behind another reads nothing until it comes back.
+    fn see_open(&mut self) {
+        if !self.window.get().focused {
             return;
         }
-        let Some(id) = self.nav.session.clone() else { return };
-        if self.store.seen(&id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
+        if let Some(id) = self.on_screen().map(str::to_string) {
+            self.mark_read(&id);
         }
+    }
+
+    pub(crate) fn focus(&mut self, focused: bool, tx: &mut Tx) {
+        let window = self.window.get();
+        self.window.set(WindowFacts { focused, ..window });
+        self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+        self.see_open();
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
