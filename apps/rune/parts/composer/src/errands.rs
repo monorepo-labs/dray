@@ -153,7 +153,7 @@ pub fn heard(app: &mut App, action: &Action, tx: &mut Tx) -> bool {
     match action {
         Action::Errand(id, errand) => run(app, *id, errand, tx),
         Action::NotPlaced(why) => failed(app, None, why.clone()),
-        Action::PromptSent(prompt) | Action::PromptDropped(prompt) => {
+        Action::PromptSent(prompt) => {
             let_go(app, prompt);
             return false;
         }
