@@ -63,6 +63,7 @@ pub struct Button {
     icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
+    shadow: Option<&'static [rune::Shadow]>,
     leading: Option<El>,
     busy: bool,
 }
@@ -86,6 +87,7 @@ impl Button {
             icon_ink: None,
             disabled: false,
             open: None,
+            shadow: None,
             leading: None,
             busy: false,
         }
@@ -180,6 +182,12 @@ impl Button {
         self
     }
 
+    /// Where a caller writes `shadow-*` over the variant's own.
+    pub fn shadow(mut self, shadow: &'static [rune::Shadow]) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+
     /// Off without fading (`disabled:opacity-100`), where a write is in flight
     /// and the label says so.
     pub fn busy(mut self, busy: bool) -> Self {
@@ -245,6 +253,7 @@ impl Button {
             .cursor(Cursor::Pointer);
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
+            _ if self.shadow.is_some() => shadows(e, self.shadow.into_iter().flatten().copied()),
             Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),

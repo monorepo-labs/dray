@@ -1,18 +1,158 @@
-//! The page a task starts on, and drafts.
+//! The page a task starts on: which project, machine, worktree and branch it
+//! gets, the drafts saved for later, and warming an agent while it is written.
 //!
-//! A stand-in. PARTS.md, "new-task", says what goes here.
+//! What the next task starts with is [`ui_base::Start`]; the composer sends on it.
 
-use rune::El;
-use ui_base::{App, Page, Part, Place, stand_in};
+mod branches;
+mod drafts;
+mod groups;
+mod marks;
+mod paths;
+mod prewarm;
+mod stance;
+mod state;
+mod tools;
+
+use rune::{El, KeyEvent, ScrollSpec, Tx, col};
+use ui_base::{Action, App, Page, Part, Place, Shortcut, Value, pressed};
 
 pub struct NewTask;
+
+/// How far down the window the composer sits. Held there rather than centred,
+/// so it grows downwards alone as the reader types.
+const DROP: f32 = 0.13;
 
 impl Part for NewTask {
     fn id(&self) -> &'static str {
         "new-task"
     }
 
-    fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::Page(Page::NewTask)).then(|| stand_in(app.look(), "New task"))
+    fn init(&self, app: &mut App) {
+        state::init(app);
     }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        match place {
+            Place::Page(Page::NewTask) => Some(page(app)),
+            Place::ComposerTools(None) => tools::row(app),
+            Place::Overlay => {
+                tools::float(app);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn connected(&self, app: &mut App) {
+        state::connected(app);
+    }
+
+    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        state::event(app, name);
+    }
+
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        state::follow(app, tx)
+    }
+
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        if pressed(app, Shortcut::ComposerDraft, key, tx) {
+            return state::save_draft(app);
+        }
+        if app.nav.page != Page::NewTask {
+            return false;
+        }
+        let is = |s| pressed(app, s, key, tx);
+        let took = if is(Shortcut::ProjectNext) {
+            state::next_project(app)
+        } else if is(Shortcut::ServerNext) {
+            let next = state::next_server(app);
+            next.is_some_and(|path| {
+                state::select(app, Some(path));
+                true
+            })
+        } else if is(Shortcut::WorktreeToggle) && state::offers_worktree(app) {
+            state::toggle_worktree(app);
+            true
+        } else {
+            false
+        };
+        if took {
+            state::settle(app);
+        }
+        took
+    }
+
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        match action {
+            // The rest of the app moves the page; this only tidies up behind it.
+            Action::Open(id) | Action::OpenTask { id, .. } => state::opening(app, id),
+            Action::OpenBot(id) => {
+                // One with no chat comes up on this page, which `follow` sees.
+                let bot = app.store.bots.iter().find(|b| b.id == *id);
+                if let Some(chat) = bot.and_then(|b| app.store.bot_session(b)) {
+                    let chat = chat.session_id.clone();
+                    state::opening(app, &chat);
+                }
+            }
+            Action::Go(Page::NewTask) => state::compose(app),
+            Action::Picked => state::settle(app),
+            Action::Compose { session, text, .. } => state::heard(app, session, text, false),
+            Action::Typed(typing) => state::heard(app, &typing.session, &typing.text, true),
+            Action::Dictating(on) => {
+                state::dictating(app, *on);
+                return true;
+            }
+            Action::Sending(send) => {
+                state::sending(app, send);
+                return true;
+            }
+            Action::SendEnded(send, made) => {
+                state::sent(app, send, *made, tx);
+                return true;
+            }
+            Action::PickProject(path) => {
+                state::select(app, path.clone());
+                state::settle(app);
+                return true;
+            }
+            Action::SwitchBranch { branch, stash } => {
+                state::switch(app, branch.clone(), *stash);
+                return true;
+            }
+            Action::NewTaskIn(path) => {
+                state::compose_in(app, path.clone(), tx);
+                return true;
+            }
+            Action::OpenDraft(id) => {
+                state::open_draft(app, id, tx);
+                return true;
+            }
+            Action::DeleteDraft(id) => {
+                state::delete_draft(app, id, tx);
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+fn page(app: &App) -> El {
+    let composer = col()
+        .w_full()
+        .shrink_by(0.0)
+        .pt(app.window.get().size.1 * DROP)
+        .children(app.draw_all(Place::AboveComposer(None)))
+        .children(app.draw(Place::Composer(None)));
+    // As tall as the page, so what stands at its foot has the room the composer
+    // leaves, and taller where the composer needs it.
+    let column = col().w_full().min_h_frac(1.0).child(composer);
+    col()
+        .key("new-task")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(column.children(app.draw(Place::Foot(Page::NewTask))))
 }
