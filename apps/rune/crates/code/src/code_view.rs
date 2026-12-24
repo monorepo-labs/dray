@@ -6,7 +6,7 @@ use std::rc::Rc;
 use rune::{El, ScrollSpec, Tx, col, memo};
 
 use crate::held::{self, Code, Key};
-use crate::lines::{CodeLine, Lines, OnPress, Press, ch, digits, frame, grouped};
+use crate::lines::{CodeLine, Lines, OnPress, Press, ch, digits, fixed, frame, grouped};
 use crate::look::{CodeLook, READ_FONT};
 use crate::rows::{Kind, Line, Opened};
 use crate::sides::ReadRange;
@@ -36,9 +36,11 @@ pub fn code_view<S: 'static>(
         (look.version(), rune::text::font_epoch()),
     );
     let press: OnPress<S> = Rc::new(press);
-    scrolled.fill(look.bg).child(memo(format!("{key}-lines"), version, || {
-        lines(look, range, opened, &code, of, press)
-    }))
+    scrolled
+        .fill(look.ground())
+        .child(memo(format!("{key}-lines"), version, || {
+            lines(look, range, opened, &code, of, press)
+        }))
 }
 
 fn lines<S: 'static>(
@@ -52,10 +54,11 @@ fn lines<S: 'static>(
     let count = code.text.len();
     let last = range.start_line.max(1) + count as i64 - 1;
     let lines = Lines {
-        look,
+        look: look.inks,
         wrap: true,
         font: READ_FONT,
         ch: ch(READ_FONT),
+        fixed: fixed(READ_FONT),
         digits: digits(count).max(digits(last.max(1) as usize)),
         rule: 2.0,
         press: Some(press),
