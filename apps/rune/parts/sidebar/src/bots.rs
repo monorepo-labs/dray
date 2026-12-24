@@ -1,8 +1,6 @@
 //! The bots' inbox: a face, a name and the last thing said, one row a bot, in
 //! the order the reader dragged them into (`BotList`, `BotRow`, `lib/bots.ts`).
 
-use std::time::Duration;
-
 use rune::{Color, Drag, El, Phase, Side, TextStyle, Tx, col, el, icon, oklch, row, text};
 use ui_base::dray_core::bots::{Bot, BotPreview};
 use ui_base::dray_core::store::SessionStatus;
@@ -13,7 +11,7 @@ use ui_base::store::{Read, Store, in_order};
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, Page, faces, fade, json, radius, type_};
 
-use crate::{State, pressable, scope, state};
+use crate::{State, pressable, state};
 
 const FACE: f32 = 32.0;
 const ROW: f32 = 44.0;
@@ -23,8 +21,6 @@ const STEP: f32 = ROW + GAP;
 /// Travel before a press is a drag.
 const DEAD_ZONE: f32 = 4.0;
 const GLIDE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.15, rune::Easing::cubic(0.0, 0.0, 0.2, 1.0)));
-/// How long a row is rested on before its chat is read ahead of the click.
-pub const PREFETCH: Duration = Duration::from_millis(100);
 
 /// A bot row in hand.
 #[derive(Clone, Debug)]
@@ -266,7 +262,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let nav = &app.nav;
     let chat = app.store.bot_session(bot).filter(|_| !state(app).settled);
     let id = chat.map(|s| s.session_id.as_str());
-    let offline = app.store.offline(scope::server_of(&bot.path));
+    let offline = crate::row::offline(app, &bot.path);
     let status = id.map(|id| app.store.status_of(id)).unwrap_or_default();
     let asking = id.is_some_and(|id| app.store.asking_below(id));
     let unread = id.is_some_and(|id| app.store.unread(id));
@@ -356,10 +352,9 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
         // A press that slips opens the bot all the same, unless it became a drag.
         .click_slop(f32::MAX)
         .on_drag(move |app: &mut App, d: &mut Drag, tx: &mut Tx| drag(app, i, d, tx))
-        .hover_delays(PREFETCH, Duration::ZERO)
         .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {
-            if let Some(id) = warm.as_deref().filter(|_| on) {
-                app.prefetch(id);
+            if let Some(id) = &warm {
+                app.hovers(id, on);
             }
         })
         .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {

@@ -2,7 +2,6 @@
 
 use rune::Side;
 use ui_base::kit::At;
-use ui_base::store::Machine;
 use ui_base::store::fixture::{event_json, project, session_json};
 use ui_base::{App, Page, Place, Value, fixture, json, rune, snapshot};
 
@@ -28,6 +27,10 @@ fn setup(app: &mut App) {
     app.stage((240.0, 764.0), sidebar);
 }
 
+fn gone(app: &mut App, machine: &str, why: &str) {
+    app.store.offline.insert(machine.into(), why.into());
+}
+
 /// One task in each stage, a family three deep, a pin and a split group, on a
 /// machine that is up and one that is not.
 fn stages(app: &mut App) {
@@ -35,12 +38,8 @@ fn stages(app: &mut App) {
     let mut all = read(STAGES);
     app.store.land_sessions(all["sessions"].take());
     part_sidebar::scene::marks(app, all["marks"].take());
-    app.store.machines = [("box", None), ("vps", Some("Boat stopped this sandbox"))]
-        .map(|(id, offline)| {
-            let (name, offline) = (id.to_string(), offline.map(String::from));
-            (id.to_string(), Machine { name, offline })
-        })
-        .into();
+    app.store.machines = ["box", "vps"].map(|id| (id.to_string(), id.to_string())).into();
+    gone(app, "vps", "Boat stopped this sandbox");
     app.nav.session = Some("fix".into());
     app.stage((240.0, 1060.0), sidebar);
 }
@@ -56,13 +55,8 @@ fn settled(app: &mut App) {
     let mut there = project("dray://box/srv/api");
     there.name = "api".into();
     app.store.projects.push(there);
-    app.store.machines.insert(
-        "box".into(),
-        Machine {
-            name: "build-box".into(),
-            offline: Some("Can't reach build-box".into()),
-        },
-    );
+    app.store.machines.insert("box".into(), "build-box".into());
+    gone(app, "box", "Can't reach build-box");
     app.store.land_settled(read(SETTLED));
     part_sidebar::scene::marks(app, read(STAGES)["marks"].take());
     part_sidebar::scene::settled(app);
@@ -126,11 +120,8 @@ fn inbox(app: &mut App) {
         json!({ "type": "questions_asked", "requestId": "r9", "toolUseId": "t9", "questions": [] }),
     );
     app.store.event("agent_event", &ask);
-    let away = Machine {
-        name: "Build box".into(),
-        offline: Some("Build box is offline · it stopped answering".into()),
-    };
-    app.store.machines.insert("box".into(), away);
+    app.store.machines.insert("box".into(), "Build box".into());
+    gone(app, "box", "Build box is offline · it stopped answering");
 }
 
 fn rail(app: &mut App) {

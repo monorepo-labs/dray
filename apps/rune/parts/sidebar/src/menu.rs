@@ -9,7 +9,7 @@ use ui_base::kit::{At, Entry, Item, Menu, grow};
 use ui_base::rune::Icon;
 use ui_base::store::Store;
 use ui_base::store::order::Stage;
-use ui_base::{Action, App, Page, faces, json, type_};
+use ui_base::{Action, App, faces, json, type_};
 
 use crate::runs::{Run, items, runs, settled_shown};
 use crate::scope::server_of;
@@ -98,7 +98,7 @@ fn delete_session(app: &mut App, id: &str) {
     let about = id.to_string();
     app.call("delete_session", gone.clone(), move |app, reply, tx| match reply {
         Ok(_) => {
-            app.store.event("session_deleted", &gone);
+            app.chats(|store| store.event("session_deleted", &gone));
             forget(app, &about);
         }
         Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
@@ -120,7 +120,7 @@ fn session(app: &App, session: &SessionIndexItem, targets: Vec<Target>) -> Vec<E
         let (id, worktree) = (id.clone(), *worktree);
         let name = if worktree { "Fork in new worktree" } else { "Fork here" };
         let pick = Item::new(name).digit(i as u8 + 1);
-        pick.on_select(move |app: &mut App, _: &mut Tx| fork(app, &id, worktree))
+        pick.on_select(move |app: &mut App, _: &mut Tx| app.chats(|store| store.fork(&id, worktree)))
             .into()
     });
     out.push(
@@ -154,13 +154,7 @@ fn session(app: &App, session: &SessionIndexItem, targets: Vec<Target>) -> Vec<E
     if status == SessionStatus::Idle && !session.archived && session.fork_from.is_none() {
         let id = id.clone();
         out.push(item("Mark unread", &lucide::CIRCLE, move |app, _| {
-            app.store.mark_unread(&id);
-            // Nothing to say where it fails: the mark is only the reader's own note.
-            app.call(
-                "mark_session_read",
-                json!({ "sessionId": id, "read": false }),
-                |_, _, _| {},
-            );
+            app.chats(|store| store.mark_unread(&id));
         }));
     }
     // A dot has no room for the button a full row draws. Never mid-turn.
@@ -221,18 +215,6 @@ fn forks(harness: Harness) -> &'static [bool] {
         Harness::OpenCode | Harness::Acp(_) => &[false],
         _ => &[true, false],
     }
-}
-
-fn fork(app: &mut App, id: &str, worktree: bool) {
-    // The app names a fork, as it names every session it makes.
-    let fork = ui_base::new_id();
-    let args = json!({ "sessionId": id, "forkId": fork, "worktree": worktree });
-    app.call("fork_session", args, move |app, reply, tx| match reply {
-        // From behind a page the copy is picked and the page stays, as in React.
-        Ok(_) if !matches!(app.nav.page, Page::Task | Page::NewTask) => app.select(&fork),
-        Ok(_) => app.act(Action::Open(fork), tx),
-        Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
-    });
 }
 
 /// A bot a task can be handed to, and its machine where that is not the task's.
@@ -303,7 +285,7 @@ fn attach_to(app: &App, bot: &Bot, there: Option<&str>) -> El {
 }
 
 fn machine<'a>(app: &'a App, id: &'a str) -> &'a str {
-    app.store.machines.get(id).map_or(id, |m| m.name.as_str())
+    app.store.machines.get(id).map_or(id, String::as_str)
 }
 
 fn face(app: &App, bot: &Bot) -> El {

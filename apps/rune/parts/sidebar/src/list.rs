@@ -4,14 +4,14 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use rune::{
-    ChordMod, El, Icon, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text, text_input,
+    ChordMod, El, Icon, KeyEvent, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text,
+    text_input,
 };
-use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, grow, kbd};
 use ui_base::store::Read;
 use ui_base::store::order::Stage;
-use ui_base::{Action, App, Page, Shortcut, chord, fade, keycaps, radius, type_};
+use ui_base::{Action, App, Page, Shortcut, chord, fade, keycaps, pressed, radius, type_};
 
 use crate::marks::working_under;
 use crate::row::{Spot, TITLE, draft, draft_key, facts, offline, row_key, session};
@@ -24,8 +24,6 @@ const STEP: usize = 40;
 const NEAR: f32 = 240.0;
 /// The width of the buttons at the header's end.
 pub const TOOLS: f32 = 76.0;
-/// How long the pointer rests on a row before its transcript is read ahead.
-const REST: Duration = Duration::from_millis(100);
 /// How long a walk pauses before the rows either side are, so a held chord
 /// doesn't read everything it passes.
 const PAUSE: Duration = Duration::from_millis(150);
@@ -367,7 +365,7 @@ fn heading(app: &App, scope: &Scope, path: &str) -> El {
         false => sole_server(&held),
     };
     let server = server.filter(|s| *s != LOCAL);
-    let server = server.map(|s| app.store.machines.get(s).map_or(s, |m| m.name.as_str()));
+    let server = server.map(|s| app.store.machines.get(s).map_or(s, String::as_str));
     let gone = match held.is_empty() {
         true => offline(app, path).is_some(),
         false => held.iter().all(|p| offline(app, &p.path).is_some()),
@@ -523,7 +521,8 @@ pub fn walk(app: &mut App, delta: isize, tx: &mut Tx) {
     let at = ids.iter().position(|id| current(app) == Some(id));
     let Some(next) = step(at, ids.len(), delta) else { return };
     let id = ids[next].clone();
-    app.part_mut::<State>().stepped = Some(id.clone());
+    let walk = app.part_mut::<State>();
+    (walk.stepped, walk.ready) = (Some(id.clone()), false);
     go(app, &id, tx);
     app.after(PAUSE, move |app, _| {
         if state(app).stepped.as_ref() == Some(&id) && current(app) == Some(&id) {
@@ -568,27 +567,45 @@ pub fn reveal(app: &mut App, id: &str, tx: &mut Tx) {
     tx.scroll_into_view(row_key(id));
 }
 
-/// Reads a row's transcript ahead, once the pointer has rested on it.
-pub fn warm_hovered(app: &App, id: &str) {
-    let id = id.to_string();
-    app.after(REST, move |app, _| {
-        if state(app).hovered.as_ref() == Some(&id) {
-            app.prefetch(&id);
-        }
-    });
-}
-
-/// Warms the rows these steps would land on.
+/// Has the rows these steps would land on held ready.
 fn around(app: &mut App, steps: &[isize]) {
     let ids = ordered(app);
     let at = ids.iter().position(|id| current(app) == Some(id));
     let steps = if at.is_some() { steps } else { &[1] };
-    for next in steps.iter().filter_map(|d| step(at, ids.len(), *d)) {
-        // A running one's transcript is still being written, and is held already if it was seen.
-        let idle = app.store.status_of(&ids[next]) != SessionStatus::InProgress;
-        if Some(next) != at && idle {
-            app.prefetch(&ids[next]);
-        }
+    let near = steps.iter().filter_map(|d| step(at, ids.len(), *d));
+    let near: Vec<String> = near.filter(|n| Some(*n) != at).map(|n| ids[n].clone()).collect();
+    app.chats(|store| store.set_neighbours(&near));
+}
+
+/// The reader opens `to` some other way than by stepping, so the rows either
+/// side of the last step are let go.
+pub fn left_walk(app: &mut App, to: Option<&str>) {
+    let state = app.part_mut::<State>();
+    if state.stepped.is_some() && state.stepped.as_deref() != to {
+        state.stepped = None;
+        app.chats(|store| store.set_neighbours(&[]));
+    }
+}
+
+/// Whether the modifiers held are exactly a step chord's.
+fn chord_held(app: &App, held: Mods) -> bool {
+    [Shortcut::SessionPrev, Shortcut::SessionNext].into_iter().any(|s| {
+        chord(app, s).is_some_and(|c| {
+            let own = [c.has(ChordMod::Primary), c.has(ChordMod::Shift), c.has(ChordMod::Alt)];
+            own.contains(&true) && own == [held.cmd, held.shift, held.alt]
+        })
+    })
+}
+
+/// Any other key under the step chords' modifiers was not a walk.
+pub fn other_key(app: &mut App, key: &KeyEvent, tx: &Tx) {
+    let steps = pressed(app, Shortcut::SessionPrev, key, tx) || pressed(app, Shortcut::SessionNext, key, tx);
+    if steps || !chord_held(app, key.mods) {
+        return;
+    }
+    let state = app.part_mut::<State>();
+    if std::mem::take(&mut state.ready) | state.stepped.take().is_some() {
+        app.chats(|store| store.drop_neighbours());
     }
 }
 
@@ -599,16 +616,14 @@ pub fn arm(app: &mut App, held: Mods) {
     // Letting go of a third key leaves the chord held too, and says nothing of walking.
     let down = |m: Mods| [m.cmd, m.shift, m.alt].iter().filter(|on| **on).count();
     if down(held) <= down(was) {
+        if down(held) < down(was) && std::mem::take(&mut app.part_mut::<State>().ready) {
+            app.chats(|store| store.set_neighbours(&[]));
+        }
         return;
     }
-    let holds = |s: Shortcut| {
-        chord(app, s).is_some_and(|c| {
-            let own = [c.has(ChordMod::Primary), c.has(ChordMod::Shift), c.has(ChordMod::Alt)];
-            own.contains(&true) && own == [held.cmd, held.shift, held.alt]
-        })
-    };
     let walking = state(app).stepped.is_some() && state(app).stepped.as_deref() == current(app);
-    if (holds(Shortcut::SessionPrev) || holds(Shortcut::SessionNext)) && !walking && !drafts_shown(app) {
+    if chord_held(app, held) && !walking && !drafts_shown(app) {
+        app.part_mut::<State>().ready = true;
         around(app, &[1, -1]);
     }
 }
@@ -723,10 +738,20 @@ mod tests {
         assert_eq!(badge(""), "Dev");
     }
 
+    /// Every task there is opens onto an empty chat.
+    fn transcripts(app: &mut App) {
+        app.answer_with(&["get_session_by_id", "mark_session_read"], |cmd, args| {
+            let id = args["sessionId"].as_str().unwrap_or_default();
+            let mut read = session_json(id, id, "2026-01-01T00:00:00Z", json!({}));
+            read["events"] = json!([]);
+            Ok(if cmd == "mark_session_read" { json!(null) } else { read })
+        });
+    }
+
     #[test]
     fn a_group_chord_leaves_the_drafts_for_the_first_task() {
         let mut app = App::with_parts(&[&crate::Sidebar]);
-        app.answers(&[("get_session_by_id", json!(null)), ("mark_session_read", json!(null))]);
+        transcripts(&mut app);
         app.store.sessions = vec![ui_base::store::fixture::session("a", "One", "2026-01-01T00:00:00Z")];
         app.act(Action::Go(Page::NewTask), &mut Tx::default());
         app.part_mut::<State>().drafts_shown = true;
@@ -736,12 +761,45 @@ mod tests {
     }
 
     #[test]
+    fn holding_the_step_chords_modifiers_reads_the_rows_either_side() {
+        let mut app = App::with_parts(&[&crate::Sidebar]);
+        transcripts(&mut app);
+        app.store.sessions = [("a", 4), ("b", 3), ("c", 2), ("d", 1)]
+            .map(|(id, h)| ui_base::store::fixture::session(id, id, &format!("2026-01-01T0{h}:00:00Z")))
+            .into();
+        (app.nav.session, app.nav.page) = (Some("b".into()), Page::Task);
+        let held = Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        };
+        arm(
+            &mut app,
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        );
+        assert!(!state(&app).ready);
+        arm(&mut app, held);
+        assert!(state(&app).ready);
+        let mut read: Vec<_> = app.store.chats.keys().filter(|id| *id != "b").cloned().collect();
+        read.sort();
+        assert_eq!(read, ["a", "c"]);
+        let key = |key| KeyEvent { key, mods: held };
+        other_key(&mut app, &key(rune::Key::Down), &Tx::default());
+        assert!(state(&app).ready, "that is the step");
+        other_key(&mut app, &key(rune::Key::Escape), &Tx::default());
+        assert!(!state(&app).ready, "that was another chord");
+    }
+
+    #[test]
     fn a_step_onto_the_task_already_open_keeps_its_unread_mark() {
         let mut app = App::with_parts(&[&crate::Sidebar]);
-        app.answers(&[("get_session_by_id", json!(null)), ("mark_session_read", json!(null))]);
+        transcripts(&mut app);
         app.store.sessions = vec![ui_base::store::fixture::session("a", "One", "2026-01-01T00:00:00Z")];
         app.open("a");
-        app.store.mark_unread("a");
+        app.chats(|store| store.mark_unread("a"));
         app.nav.page = Page::Issues;
         for step in [walk, walk_runs] {
             step(&mut app, -1, &mut Tx::default());

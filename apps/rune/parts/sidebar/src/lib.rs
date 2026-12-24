@@ -51,6 +51,8 @@ struct State {
     window: list::Window,
     /// Where the step chords last landed, while the selection is still there.
     stepped: Option<String>,
+    /// The step chords' modifiers read the rows either side, and no step has followed.
+    ready: bool,
     jump: jump::Jump,
     /// The checkout a dev build runs from. `None` in a release.
     dev: Option<String>,
@@ -117,11 +119,15 @@ impl Part for Sidebar {
                 app.act(Action::Go(Page::NewTask), tx);
                 return true;
             }
-            Action::Open(id) => list::reveal(app, id, tx),
+            Action::Open(id) => {
+                list::left_walk(app, Some(id));
+                list::reveal(app, id, tx);
+            }
             // Neither the settled list nor the drafts have the bots' chats, so opening one leaves both.
             Action::OpenBot(_) => {
                 let state = app.part_mut::<State>();
                 (state.settled, state.drafts_shown) = (false, false);
+                list::left_walk(app, None);
                 watch::follow(app);
             }
             Action::OpenDraft(id) => tx.scroll_into_view(row::draft_key(id)),
@@ -130,12 +136,14 @@ impl Part for Sidebar {
                 return true;
             }
             Action::Go(Page::Task) => list::show_open(app, tx),
+            Action::Go(Page::NewTask | Page::NewBot) => list::left_walk(app, None),
             _ => {}
         }
         false
     }
 
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        list::other_key(app, key, tx);
         jump::key(app, key, tx)
     }
 
@@ -305,7 +313,7 @@ fn write(app: &mut App, cmd: &'static str, args: Value, then: impl FnOnce(&mut A
     app.call(cmd, args, move |app, reply, tx| match reply {
         Ok(item) => {
             if item["sessionId"].is_string() {
-                app.store.event("session_changed", &item);
+                app.chats(|store| store.event("session_changed", &item));
                 then(app, tx);
             }
         }
@@ -330,7 +338,7 @@ fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
     let cwd = app.store.session(id).map(|s| s.cwd.clone()).unwrap_or_default();
     if settled && row::offline(app, &cwd).is_some() {
         let server = scope::server_of(&cwd);
-        let name = app.store.machines.get(server).map_or(server, |m| m.name.as_str());
+        let name = app.store.machines.get(server).map_or(server, String::as_str);
         let why = format!(
             "{name} isn't connected, so this task can't be settled there. \
              To clear its tasks from here, remove {name} in Settings → Servers."
@@ -412,7 +420,6 @@ pub mod scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ui_base::store::Machine;
     use ui_base::store::fixture::session;
 
     fn app() -> App {
@@ -447,11 +454,7 @@ mod tests {
     fn a_task_on_a_machine_that_is_away_is_not_settled() {
         let mut app = app();
         app.store.sessions[0].cwd = "dray://box/srv/p".into();
-        let away = Machine {
-            name: "Box".into(),
-            offline: Some("Disconnected".into()),
-        };
-        app.store.machines.insert("box".into(), away);
+        app.store.offline.insert("box".into(), "Disconnected".into());
         settle(&mut app, "a", true, &mut Tx::default());
         assert!(app.store.sessions.iter().any(|s| s.session_id == "a"));
         assert!(!app.store.sessions[0].archived);

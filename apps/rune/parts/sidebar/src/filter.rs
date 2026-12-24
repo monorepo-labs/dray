@@ -117,7 +117,7 @@ pub fn change(app: &mut App, next: Option<String>) {
     store_filter(app, &scope, next.clone());
     watch::follow(app);
     if let Some(path) = &next {
-        let up = |server: &str| app.store.offline(server).is_none();
+        let up = |server: &str| !app.store.offline.contains_key(server);
         if let Some(path) = scope.last_used(path, up) {
             select_project(app, path);
         }
@@ -608,7 +608,6 @@ pub(crate) mod tests {
         let mut app = App::with_parts(&[&crate::Sidebar]);
         fixture::world(&mut app);
         app.answers(&[
-            ("get_session_by_id", json!(null)),
             ("set_last_selected_project", json!(null)),
             ("list_projects", projects(None)),
             ("list_bots", json!([])),
@@ -742,7 +741,6 @@ pub(crate) mod tests {
         let mut app = app();
         app.store.land_projects(projects(Some("Work")));
         app.answers(&[
-            ("get_session_by_id", json!(null)),
             ("set_last_selected_project", json!(null)),
             ("list_projects", projects(Some("Work"))),
             ("bot_previews", json!({})),

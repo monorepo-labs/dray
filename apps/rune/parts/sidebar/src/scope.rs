@@ -183,8 +183,7 @@ impl Scope {
             .filter(|s| spaces.iter().any(|n| n == s))
             .map(Into::into);
         let filter = app.prefs.str(FILTER).map(Into::into);
-        let machines = app.store.machines.iter();
-        let machines = machines.map(|(id, m)| (id.clone(), m.name.clone())).collect();
+        let machines = app.store.machines.clone();
         Scope {
             projects,
             spaces,
@@ -578,11 +577,7 @@ mod tests {
             checkout("dray://a1/srv/dray", None),
             checkout("dray://b2/srv/web", None),
         ];
-        let machine = ui_base::store::Machine {
-            name: "vps".into(),
-            offline: None,
-        };
-        app.store.machines.insert("a1".into(), machine);
+        app.store.machines.insert("a1".into(), "vps".into());
         let entries = Scope::of(&app).entries();
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["All Projects", "dray-vps", "web-b2"]);

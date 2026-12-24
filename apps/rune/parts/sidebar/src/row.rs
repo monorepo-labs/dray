@@ -97,7 +97,7 @@ pub struct Spot {
 
 /// Why a path's machine can't be reached, or `None` while it can.
 pub fn offline<'a>(app: &'a App, path: &str) -> Option<&'a str> {
-    app.store.offline(server_of(path))
+    app.store.offline.get(server_of(path)).map(String::as_str)
 }
 
 pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts {
@@ -205,9 +205,7 @@ fn draw(look: &Look, f: Facts) -> El {
     e.on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(press.clone()), tx))
         .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {
             put(&mut app.part_mut::<State>().hovered, &hover, on);
-            if on {
-                crate::list::warm_hovered(app, &hover);
-            }
+            app.hovers(&hover, on);
         })
         .on_focus_within_change(move |app: &mut App, on: bool, tx: &mut Tx| {
             // A click leaves the focus here too, and must not hold the buttons up.

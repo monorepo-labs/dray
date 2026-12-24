@@ -106,12 +106,7 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
     let (press, warm) = (id.clone(), id.clone());
     slot(app, row_key(&id), &item.title, active, open, mark)
         .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(press.clone()), tx))
-        .hover_delays(crate::bots::PREFETCH, std::time::Duration::ZERO)
-        .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {
-            if on {
-                app.prefetch(&warm);
-            }
-        })
+        .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| app.hovers(&warm, on))
         .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
             menu::open(app, menu::id(&id), At::Point(at.x, at.y));
         })
