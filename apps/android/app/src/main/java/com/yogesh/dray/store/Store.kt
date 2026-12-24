@@ -1174,11 +1174,15 @@ class Store(private val context: Context) {
                 decodeOrNull<SessionItem>(read) ?: throw DrayError("Session not found")
             }) { items + (key to merged(key, it)) }
             if (turns > 0) log = withContext(Dispatchers.Default) { Snapshot.decode(read) }?.events.orEmpty()
-            last?.hear(log, queued[key].orEmpty())
-            if (last?.seen == true && (harness == null || harness == item.harness)) {
-                lostCalls.sends.remove(key)
-                sends[key] = (sends[key] ?: 0) + 1
-                return true
+            if (last != null && (harness == null || harness == item.harness)) {
+                last.hear(log, queued[key].orEmpty())
+                // Not there yet is not never: its event may still come.
+                while (!last.seen && last.landing.isActive) delay(100)
+                if (last.seen) {
+                    lostCalls.sends.remove(key)
+                    sends[key] = (sends[key] ?: 0) + 1
+                    return true
+                }
             }
             if (harness != null && harness != item.harness) {
                 switchAgent(c, key, merged(key, item), harness, model ?: item.model, effort, stance, fast)
@@ -1194,6 +1198,7 @@ class Store(private val context: Context) {
             )
             out = LostSend(
                 key, text, replyTo, transcripts[key]?.ids.orEmpty() + log.map { it.id }, queued[key].orEmpty().count { it.text == text },
+                scope.launch { delay(lostCalls.messageLandsMs) },
             )
             lostCalls.sends[key] = out
             val reply = c.call(

@@ -407,6 +407,21 @@ class SyncTest {
         assertNull(store.drafts[chat])
     }
 
+    @Test fun `words still on their way to the log are waited for, not sent again`() {
+        opened("a")
+        loseSend("hi")
+        phone.until("the catch-up") { calls("list_projects") > 1 }
+        server.held += "get_session_by_id"
+        val again = phone.screen { assertTrue(store.send(chat, "hi")) }
+        server.answer(server.next("get_session_by_id"), row("s1", more = arrayOf("events" to listOf(event("a")))))
+        Thread.sleep(300)
+        assertEquals(1, calls("send_msg"))
+        server.event("agent_event", said("m1", "hi"))
+        phone.until("the send ends") { again.isCompleted }
+        assertEquals(1, calls("send_msg"))
+        assertNull(store.drafts[chat])
+    }
+
     @Test fun `a message waiting for the turn is not sent again`() {
         opened("a")
         loseSend("hi")
@@ -418,7 +433,7 @@ class SyncTest {
     }
 
     @Test fun `words that never arrived go again, though an older message said the same`() {
-        store
+        store.lostCalls.messageLandsMs = 0
         logs(said("old", "hi"))
         // Sent before its chat was read, so only its log tells the two apart.
         loseSend("hi")
@@ -430,6 +445,7 @@ class SyncTest {
 
     @Test fun `the same words waiting from before are not the ones sent again`() {
         opened("a")
+        store.lostCalls.messageLandsMs = 0
         server.event("queue_changed", waiting("q1" to "yes"))
         phone.until("the bubble") { store.queued[chat] != null }
         server.live = jsonOf("queued" to listOf(waiting("q1" to "yes")))
@@ -533,6 +549,41 @@ class SyncTest {
         assertFalse(task.hasText)
     }
 
+    @Test fun `a start not listed yet is waited for, not made twice`() {
+        val task = newTask()
+        server.held += "send_msg"
+        val first = phone.screen { task.start() }
+        val id = server.next("send_msg").args["sessionId"].str!!
+        server.drop()
+        phone.until("the drop fails it") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        var asked = 0
+        server.says["get_session_by_id"] = { a ->
+            if (a["sessionId"].str == id && ++asked > 1) row(id, more = arrayOf("events" to listOf(event("fix it")))) else null
+        }
+        val again = phone.screen { assertEquals(SessionKey("box", id), task.start()) }
+        phone.until("the start ends") { again.isCompleted }
+        assertEquals(1, calls("send_msg"))
+    }
+
+    @Test fun `an agent switch not listed yet is waited for, not made twice`() {
+        rows = listOf(row("s1", cwd = "/bot"))
+        server.says["get_session_by_id"] = { a -> if (a["sessionId"].str == "s1") row("s1", cwd = "/bot") else null }
+        store
+        server.held += "send_msg"
+        val first = phone.screen { store.botSend(chat, "hello", "codex", "gpt", null, null, null) }
+        val made = server.next("send_msg").args["sessionId"].str!!
+        server.drop()
+        phone.until("the drop fails it") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        var asked = 0
+        server.says["get_session_by_id"] = { a ->
+            if (a["sessionId"].str == "s1") row("s1", cwd = "/bot")
+            else if (++asked > 1) row(made, cwd = "/bot", harness = "codex", more = arrayOf("events" to listOf(event("hello")))) else null
+        }
+        val again = phone.screen { assertEquals(SessionKey("box", made), store.botSend(chat, "hello", "codex", "gpt", null, null, null)) }
+        phone.until("the send ends") { again.isCompleted }
+        assertEquals(1, calls("send_msg"))
+    }
+
     @Test fun `a draft whose save was lost is saved once`() {
         val task = newTask()
         server.held += "create_draft"
@@ -551,7 +602,7 @@ class SyncTest {
             store.call("box", "start_pr_session", jsonOf("sessionId" to id))
             null
         }
-        store
+        store.lostCalls.startLandsMs = 0
         server.held += "start_pr_session"
         val first = phone.screen { runCatching { start() } }
         server.next("start_pr_session")

@@ -15,6 +15,9 @@ import com.yogesh.dray.wire.Snapshot
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.jsonOf
 import java.util.UUID
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // Calls whose answer the link took with it: the server may have done them all the same. Store.swift's `unsure` and `takenBack`.
 
@@ -25,6 +28,8 @@ class LostSend internal constructor(
     private val held: Set<String> = emptySet(),
     /** How many prompts of these same words already waited there. */
     private val waiting: Int = 0,
+    /** Runs while the server may still be working on it: a cut link stops nothing there. */
+    internal val landing: Job,
 ) {
     private val heard = mutableSetOf<String>()
 
@@ -48,13 +53,19 @@ internal class TakenBack(val held: Set<String>) {
     var count = 0
 }
 
+/** A start meant to make `key`, while nothing has said it did or was refused. `landing` as on [LostSend]. */
+internal class LostStart(val key: SessionKey, val landing: Job)
+
 /** What the store remembers of calls whose answer was lost. */
 class LostCalls {
     /** By the chat whose box the words came from: an agent switch sends to another. */
     internal val sends = mutableMapOf<SessionKey, LostSend>()
     internal val takenBack = mutableMapOf<SessionKey, TakenBack>()
-    /** By the page it was started from: the session it was to make, and what was asked. */
-    internal val starts = mutableMapOf<String, Pair<SessionKey, String>>()
+    /** By the page they were started from, then by what was asked, until one there goes through. */
+    internal val starts = mutableMapOf<String, MutableMap<String, LostStart>>()
+    /** How long after it went out a message may still be on its way to the log, and a start to the list: it may fetch a branch first. */
+    internal var messageLandsMs = 5_000L
+    internal var startLandsMs = 20_000L
 }
 
 /** The messages after the last event held, by event id. */
@@ -96,35 +107,33 @@ internal fun Store.putBack(key: SessionKey, text: String) {
 }
 
 /**
- * The session a start whose answer was lost made, where its words landed there. Its entry alone
- * proves nothing, written before the agent starts: only its log does.
+ * The session the last start of `what` from `page` made, where its answer was lost. Its entry alone proves nothing, written before the agent starts: only its log does.
  */
-internal suspend fun Store.landed(key: SessionKey, kind: String = "task"): SessionItem? {
-    val made = decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0))) ?: return null
-    val log = Snapshot.decode(call(key.server, "get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 1, "lite" to true)))
-    if (log?.events.orEmpty().any { it.payload is Payload.UserMessage }) return made
-    if (made.busy) throw DrayError("The $kind is still starting. Try again in a moment.")
-    return null
-}
-
-/** The session the last start from `page` made, where that asked for the same thing and its answer was lost. */
 internal suspend fun Store.startedBefore(page: String, what: String, kind: String = "task"): SessionKey? {
-    val (key, asked) = lostCalls.starts[page] ?: return null
-    if (asked != what || serverState[key.server] != ConnState.Connected) return null
-    val made = landed(key, kind) ?: return null
-    lostCalls.starts.remove(page)
-    created(key.server, made)
-    return key
+    val last = lostCalls.starts[page]?.get(what)?.takeIf { serverState[it.key.server] == ConnState.Connected } ?: return null
+    val args = jsonOf("sessionId" to last.key.id, "turns" to 1, "lite" to true)
+    while (true) {
+        val landing = last.landing.isActive
+        val read = call(last.key.server, "get_session_by_id", args)
+        val made = decodeOrNull<SessionItem>(read)
+        if (made != null && Snapshot.decode(read)?.events.orEmpty().any { it.payload is Payload.UserMessage }) {
+            lostCalls.starts.remove(page)
+            created(last.key.server, made)
+            return last.key
+        }
+        if (!landing) return if (made?.busy == true) throw DrayError("The $kind is still starting. Try again in a moment.") else null
+        delay(1_000)
+    }
 }
 
 /** Starts a session with `send`, given its id, and remembers it until something says how it went. */
 internal suspend fun Store.startNew(page: String, server: String, what: String, send: suspend (String) -> SessionItem?): SessionKey {
     val key = SessionKey(server, UUID.randomUUID().toString().lowercase())
-    lostCalls.starts[page] = key to what
+    lostCalls.starts.getOrPut(page) { mutableMapOf() }[what] = LostStart(key, scope.launch { delay(lostCalls.startLandsMs) })
     val made = try {
         send(key.id)
     } catch (e: DrayError) {
-        if (e.answered) lostCalls.starts.remove(page)
+        if (e.answered) lostCalls.starts[page]?.remove(what)
         throw e
     }
     lostCalls.starts.remove(page)

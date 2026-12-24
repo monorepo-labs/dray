@@ -34,6 +34,7 @@ import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.sentFrom
 import com.yogesh.dray.wire.parseDate
 import com.yogesh.dray.wire.str
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -347,7 +348,15 @@ private suspend fun Store.botSendNow(
         // One id per switch, kept across retries: a switch whose reply was lost already made its session.
         var to = botState.switches[key] ?: SessionKey(key.server, UUID.randomUUID().toString())
         botState.switches[key] = to
-        val made = runCatching { decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 0))) }.getOrNull()
+        val first = lostCalls.sends[key]?.takeIf { it.to == to }
+        var made: SessionItem?
+        while (true) {
+            val landing = first?.landing?.isActive == true
+            made = runCatching { decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 0))) }.getOrNull()
+            // Not listed yet is not never: a second session would run the words twice.
+            if (made != null || !landing) break
+            delay(1_000)
+        }
         if (made != null) {
             created(key.server, made)
             // The index entry lands before the agent starts: the words landed only if its log holds them.
@@ -370,7 +379,7 @@ private suspend fun Store.botSendNow(
         }
         // The desktop's rule: the old agent's turn would be cut off by the switch.
         if (fresh.busy) throw DrayError("Wait for this turn to end to switch agent.")
-        out = LostSend(to, text, replyTo)
+        out = LostSend(to, text, replyTo, landing = scope.launch { delay(lostCalls.startLandsMs) })
         lostCalls.sends[key] = out
         val reply = call(
             key.server, "send_msg",
