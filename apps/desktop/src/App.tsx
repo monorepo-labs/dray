@@ -2133,10 +2133,8 @@ function App() {
     const made = await makeCheckout(plan, row.repo, onCloning);
     if ("error" in made) return made;
     const projectPath = made.path;
-    const sessionId = crypto.randomUUID();
     try {
       const args = {
-        sessionId,
         prompt,
         ...picks,
         cwd: projectPath,
@@ -2145,8 +2143,8 @@ function App() {
         bot: bot?.id ?? null,
       };
       const words = [projectPath, row.mark.number, picks.harness, bot?.id, prompt].join("|");
-      const started = await startOnce("pr", words, server, sessionId, () =>
-        invoke<SessionIndexItem>("start_pr_session", args, server),
+      const started = await startOnce("pr", words, server, (sessionId) =>
+        invoke<SessionIndexItem>("start_pr_session", { sessionId, ...args }, server),
       );
       // Ahead of `session_created`, so the pane names it the moment it answers.
       setOtherIndexSide((prev) => (prev.some((i) => i.sessionId === started.sessionId) ? prev : [...prev, started]));
@@ -3505,10 +3503,8 @@ function App() {
     if ("error" in made) throw new Error(made.error);
     const body = await readIssueDetail(issue).then((d) => d.description, () => null);
     const { useWorktree: worktree, ...rest } = await usablePicks(serverOfPath(made.path), picks ?? lastTaskPicks());
-    const sessionId = crypto.randomUUID();
     const words = [issue.tracker, issue.identifier, made.path, rest.harness, note].join("|");
     const args = {
-      sessionId,
       prompt: issuePrompt(issue, body, note),
       attachmentPaths: [],
       ...rest,
@@ -3522,7 +3518,7 @@ function App() {
       device: DEVICE,
       sentAt: localNow(),
     };
-    await startOnce("issue", words, serverOfPath(made.path), sessionId, () => invoke("send_msg", args));
+    await startOnce("issue", words, serverOfPath(made.path), (sessionId) => invoke("send_msg", { sessionId, ...args }));
   };
   /// Fix on a base's failed app (#2015): a task on This Mac in the repo's
   /// checkout, cloned into `~/dray` where there is none, told the app, its

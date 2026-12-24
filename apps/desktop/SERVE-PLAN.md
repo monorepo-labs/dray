@@ -155,8 +155,10 @@ socket retries every second while anything listens.
 request may have landed with only its answer gone, so the same words sent again
 ask that server first. A message counts as landed where the queue or the log
 holds it past what was held when it went out; a start, where its session's log
-holds a prompt, since the row is written before the agent starts. A refusal is
-an answer, and is never looked for.
+holds a prompt, since the row is written before the agent starts. A start with
+no row yet goes again under its first id, and the server answers a second start
+of one id with the first's session. A refusal is an answer, and is never looked
+for.
 
 ## Files
 

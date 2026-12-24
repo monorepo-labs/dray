@@ -7,10 +7,13 @@ import type { AgentEvent, SessionSnapshot } from "@/types/events";
 /// words sent again ask that server first (#2494). iOS keeps the same
 /// rule in `Store.send` and `Store.landed`.
 
-type Message = { words: string; held: ReadonlySet<string> };
+type Message = { words: string; held: ReadonlySet<string>; queued: Queued[] };
+type Queued = { id: string; text: string };
 const messages = new Map<string, Message>();
 
-/// One start per place it is made from. A newer start replaces it.
+/// One start per place it is made from. A newer start replaces it. Its words
+/// name the prompt, the place and the agent, never the model or worktree, as on
+/// iOS: a pick changed meanwhile must not run the same words twice.
 export type StartFrom = "task" | "issue" | "pr";
 type Start = { words: string; server: ServerId; sessionId: string; at: number };
 const starts = new Map<StartFrom, Start>();
@@ -22,9 +25,9 @@ const STARTING_MS = 60_000;
 export const wordsOf = (text: string, paths: string[] = []): string => [text, ...paths].join("\n");
 
 /// Remembers a message to `sessionId` as it goes out, with the ids of the events
-/// and queued prompts held then, which tell this send from an older one.
-export function sendingMessage(sessionId: string, words: string, held: Iterable<string>): void {
-  messages.set(sessionId, { words, held: new Set(held) });
+/// and the queued prompts held then, which tell this send from an older one.
+export function sendingMessage(sessionId: string, words: string, held: Iterable<string>, queued: Queued[] = []): void {
+  messages.set(sessionId, { words, held: new Set(held), queued });
 }
 
 /// Remembers a start as it goes out.
@@ -44,23 +47,30 @@ export function sendAnswered(sessionId: string, error?: unknown): void {
 export const messageUnsure = (sessionId: string, words: string): boolean => messages.get(sessionId)?.words === words;
 
 /// Whether that message landed: queued there, or logged after what was held.
+/// `files` are the names of what was attached.
 export function messageLanded(
   sessionId: string,
   text: string,
-  attached: boolean,
-  queued: { id: string; text: string }[],
+  files: string[],
+  queued: Queued[],
   logged: AgentEvent[],
 ): boolean {
-  const held = messages.get(sessionId)?.held;
-  if (!held) return false;
-  if (queued.some((q) => q.text === text && !held.has(q.id))) return true;
-  const since = logged.reduce((at, e, i) => (held.has(e.id) ? i + 1 : at), 0);
-  return logged.slice(since).some(({ payload }) => {
+  const last = messages.get(sessionId);
+  if (!last) return false;
+  const same = (q: Queued) => q.text === text;
+  const older = new Set(last.queued.filter(same).map((q) => q.id));
+  if (queued.some((q) => same(q) && !older.has(q.id))) return true;
+  // The same words queued before it are logged under a new id once they go.
+  const gone = older.size - queued.filter((q) => older.has(q.id)).length;
+  const since = logged.reduce((at, e, i) => (last.held.has(e.id) ? i + 1 : at), 0);
+  const found = logged.slice(since).filter(({ payload }) => {
     if (payload.type !== "user_message" || payload.from) return false;
-    if (!attached) return payload.text === text;
-    // An attached file is named after the words, an image sits beside them.
-    return payload.text.startsWith(text) && (payload.images.length > 0 || payload.text.length > text.length);
+    if (payload.text === text) return files.length === 0 || payload.images.length > 0;
+    // attachments.rs names a file on a line after the words, or alone.
+    const names = text.trim() ? `${text}\n` : "";
+    return payload.text.startsWith(names) && files.some((f) => payload.text.slice(names.length).includes(f));
   });
+  return found.length > gone;
 }
 
 /// The last start from `from`, where it was these words, never answered, and
@@ -71,39 +81,42 @@ export function unsureStart(from: StartFrom, words: string): Start | null {
 }
 
 /// The session that start made, where its prompt landed. The row alone proves
-/// nothing, written before the agent starts: only the log does.
-export async function landedStart(start: Start): Promise<SessionSnapshot | null> {
+/// nothing, written before the agent starts: only the log does. With no row
+/// yet, the id to send again under, since the server answers a second start of
+/// one id with the first's session.
+export async function landedStart(start: Start): Promise<{ made?: SessionSnapshot; again?: string }> {
   const made = await invoke<SessionSnapshot | null>(
     "get_session_by_id",
     { sessionId: start.sessionId, turns: 8 },
     start.server,
   );
-  if (!made) return null;
-  if (made.events.some((e) => e.payload.type === "user_message")) return made;
+  if (!made) return { again: start.sessionId };
+  if (made.events.some((e) => e.payload.type === "user_message")) return { made };
   if (made.status === "in_progress" || Date.now() - start.at < STARTING_MS) {
     throw new Error("The task is still starting. Try again in a moment.");
   }
-  return null;
+  return {};
 }
 
-/// Runs `send`, a start of `sessionId`, unless the last one from `from` was the
-/// same, went unanswered and landed: then that one's session is the answer.
+/// Runs `send`, a start under the id it is given, unless the last one from
+/// `from` was the same, went unanswered and landed: then that one's session is
+/// the answer.
 export async function startOnce<T>(
   from: StartFrom,
   words: string,
   server: ServerId,
-  sessionId: string,
-  send: () => Promise<T>,
+  send: (sessionId: string) => Promise<T>,
 ): Promise<T | SessionSnapshot> {
   const unsure = unsureStart(from, words);
-  const made = unsure && (await landedStart(unsure));
+  const { made, again } = unsure ? await landedStart(unsure) : {};
   if (made) {
     sendAnswered(made.sessionId);
     return made;
   }
+  const sessionId = again ?? crypto.randomUUID();
   sendingStart(from, words, server, sessionId);
   try {
-    const answer = await send();
+    const answer = await send(sessionId);
     sendAnswered(sessionId);
     return answer;
   } catch (e) {

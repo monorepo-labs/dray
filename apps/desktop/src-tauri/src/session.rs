@@ -1314,10 +1314,9 @@ async fn close_open_turn(
 /// reach here after that — where it would write `completed` over the
 /// replacement's running turn.
 ///
-/// Emitted, never logged: a delete may have removed the file, where an append
-/// would quietly recreate it. Bar a child that died before its first word while
-/// the slot still held it, whose prompt would otherwise reopen with no reply
-/// and no reason (#2480).
+/// The turn's end is logged only while the slot still holds this child, so the
+/// prompt reopens with why it has no answer (#2480). Everything else is emitted
+/// alone: a delete may have removed the file, where an append would recreate it.
 ///
 /// Prompts queued behind the dead turn are the exception, and only while the
 /// slot still holds this child: they are stranded first, each as a bubble with
@@ -1368,12 +1367,10 @@ pub async fn settle_dead_child(
         }
         let mut next = None;
         for event in closing {
-            // An agent that died before its first word, saved so the prompt still
-            // says why it has no answer.
-            let unstarted = !tracker.announced && matches!(event.payload, AgentEventPayload::TurnCompleted { .. });
-            if unstarted && held.is_some() && !EXITING.load(SeqCst) {
-                if let Err(err) = append_session_event(session_id, event.clone()).await {
-                    eprintln!("[dead start write err] {err:#}");
+            let ends_turn = matches!(event.payload, AgentEventPayload::TurnCompleted { .. });
+            if ends_turn && held.is_some() && !EXITING.load(SeqCst) {
+                if let Err(err) = append_or_hold(session_id, event.clone()).await {
+                    eprintln!("[dead turn write err] {err:#}");
                 }
             }
             if let Err(err) = app.emit("agent_event", &event) {
@@ -1954,6 +1951,15 @@ impl SessionManager {
                 );
             }
             require_dir(cwd, "The project folder").await?;
+            // Held until the child is in the slot: a send arriving off the row
+            // written below would find the slot empty and start a second child
+            // on the same id. From here, so a start sent again under its own id,
+            // its reply lost, waits for the first and answers with its session.
+            let slot = self.slot(session_id).await;
+            let mut slot_guard = slot.lock().await;
+            if get_session_index_item(session_id).await?.is_some() {
+                return started_already(session_id).await;
+            }
             // A bot whose chat opens on a welcome has it logged ahead of this
             // first prompt; marked here, where "first" is known for certain.
             // An agent switch is marked here too, for the hand-over.
@@ -2180,12 +2186,6 @@ impl SessionManager {
                 (None, None) => None,
             };
             item.claude_id = spare.as_ref().and_then(|s| s.claude_id());
-
-            // Held from before the row exists until the child is in the slot: a
-            // send arriving off that row would find the slot empty and start a
-            // second child on the same id.
-            let slot = self.slot(session_id).await;
-            let mut slot_guard = slot.lock().await;
 
             // The one failure that has to undo the tree, and the row that just
             // failed to be written is exactly why: removal is offered from a
@@ -5201,6 +5201,17 @@ pub async fn kept_outcome(session_id: &str, is_new_session: bool) -> Result<Send
     Ok(SendOutcome { issues: links_now(session_id).await, snapshot, queued: None })
 }
 
+/// The answer to a start whose session is already here: that session, where it
+/// holds the prompt.
+async fn started_already(session_id: &str) -> Result<SendOutcome> {
+    let outcome = kept_outcome(session_id, true).await?;
+    let prompted = |e: &AgentEvent| matches!(e.payload, AgentEventPayload::UserMessage { .. });
+    if !outcome.snapshot.as_ref().is_some_and(|s| s.events.iter().any(prompted)) {
+        bail!("The task could not start. Send it again.");
+    }
+    Ok(outcome)
+}
+
 /// A bot chat's hand-over, taken for one send and put back unless that send
 /// reached the agent, so a retry still carries the conversation. An ask the
 /// prompt armed is taken back the same way, or the next turn would answer it.
@@ -7354,14 +7365,14 @@ mod tests {
         assert_eq!(logged_words(&id).await, vec![("prompt", "hi".to_string()), ("error", error)]);
     }
 
-    /// Claude Code takes the prompt off a pipe, so one that dies as it starts
-    /// has a turn open and nothing said. Its close is saved; a turn that got
-    /// going is closed on screen alone, as before.
+    /// An agent that dies with a turn open leaves why under the prompt, whether
+    /// or not it had said it started. One Dray took out of the slot leaves
+    /// nothing, since its log may be gone.
     #[tokio::test]
     #[cfg(unix)]
-    async fn an_agent_that_died_before_its_first_word_leaves_the_reason() {
-        for (announced, kept) in [(false, 1), (true, 0)] {
-            let id = format!("died-starting-{}", Uuid::now_v7());
+    async fn an_agent_that_died_mid_turn_leaves_the_reason() {
+        for (announced, taken, kept) in [(false, false, 1), (true, false, 1), (true, true, 0)] {
+            let id = format!("died-mid-turn-{}", Uuid::now_v7());
             let mut tracker = StatusTracker::default();
             tracker.on_send();
             tracker.announced = announced;
@@ -7371,11 +7382,32 @@ mod tests {
                 let s = guard.as_ref().unwrap();
                 (s.seq.clone(), s.status.clone(), s.queued.clone())
             };
+            let _gone = match taken {
+                true => slot.lock().await.take(),
+                false => None,
+            };
             settle_dead_child(&id, Harness::ClaudeCode, &seq, &status, &queued, "claude exited", &Sink::new(|_, _| {})).await;
             slot.lock().await.take();
             let logged = logged_words(&id).await;
-            assert_eq!(logged, vec![("turn", "claude exited".to_string()); kept], "announced: {announced}");
+            assert_eq!(logged, vec![("turn", "claude exited".to_string()); kept], "announced: {announced}, taken: {taken}");
         }
+    }
+
+    /// A start sent again under its own id, its reply lost, is the session it
+    /// made. One whose prompt never got there is refused, not listed twice.
+    #[tokio::test]
+    async fn a_start_sent_again_answers_with_its_session() {
+        let id = format!("started-{}", Uuid::now_v7());
+        let item = SessionIndexItem::new(
+            &id, Harness::ClaudeCode, "/tmp", "/tmp", None, None, "hi", ModelId::new("haiku"), None, ApprovalPolicy::Auto, false, None,
+        );
+        append_session_index_item(item).await.unwrap();
+        assert!(started_already(&id).await.is_err());
+        let prompt = AgentEvent::mint(id.clone(), Harness::ClaudeCode, 0, None, None, prompt_event("hi"));
+        append_session_event(&id, prompt).await.unwrap();
+        let outcome = started_already(&id).await.unwrap();
+        assert_eq!(outcome.snapshot.unwrap().index_item.session_id, id);
+        delete_session(&id).await.unwrap();
     }
 
     /// Only a log whose every prompt failed to reach the agent says there is no

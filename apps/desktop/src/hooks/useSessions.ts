@@ -1120,10 +1120,12 @@ const handleSendMsg = async (
     ? `${selected.sessionId}|${harness}|${words}`
     : `${serverOfPath(cwd)}|${repo.toLowerCase()}|${harness}|${words}`;
   const unsure = isNewSession ? unsureStart("task", start) : null;
+  let again: string | undefined;
   if (unsure) {
     setError(null);
     try {
-      const made = await landedStart(unsure);
+      const { made, again: under } = await landedStart(unsure);
+      again = under;
       if (made) {
         sendAnswered(made.sessionId);
         takeStarted(made);
@@ -1222,7 +1224,8 @@ const handleSendMsg = async (
   if (!sessionId) {
     // From the New task page, the id its browser already runs under, so the
     // tabs opened there are this task's. A switch of agent is no such send.
-    sessionId = switching ? crypto.randomUUID() : takeNewTaskId();
+    // One sent again goes under its first id, or both could make a task.
+    sessionId = again ?? (switching ? crypto.randomUUID() : takeNewTaskId());
     // Before the selection moves, so the composer reads this server's models
     // on the very frame it lands on the new session.
     noteSession(sessionId, serverOfPath(cwd));
@@ -1384,7 +1387,8 @@ const handleSendMsg = async (
     // The same words again after a send with no answer: they may have landed.
     if (!isNewSession && !moving && messageUnsure(sessionId, words)) {
       const logged = await lastTurns(8);
-      if (messageLanded(sessionId, message, attachments.length > 0, waiting(), logged)) {
+      const files = attachmentPaths.map((p) => p.split(/[\\/]/).pop() ?? p);
+      if (messageLanded(sessionId, message, files, waiting(), logged)) {
         sendAnswered(sessionId);
         dropProvisional(sessionId, provisional);
         release();
@@ -1408,7 +1412,7 @@ const handleSendMsg = async (
     } else {
       // Not loaded here, its last turn is enough to tell this send from an older one.
       const held = sessionsRef.current.find((s) => s.sessionId === sessionId)?.events ?? (await lastTurns(1));
-      sendingMessage(sessionId, words, [...held, ...waiting()].map((e) => e.id));
+      sendingMessage(sessionId, words, held.map((e) => e.id), waiting());
     }
     out = true;
     // Nothing awaited between here and the dispatch, so a send queued behind

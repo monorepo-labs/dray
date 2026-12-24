@@ -38,11 +38,14 @@ describe("a message whose reply was lost", () => {
   });
 
   it("landed where the log holds it after what was held, or the queue does", () => {
-    sendingMessage("s", "ok", ["old", "q1"]);
+    sendingMessage("s", "ok", ["old"], [{ id: "q1", text: "ok" }]);
     const landed = (logged: AgentEvent[], queued: { id: string; text: string }[] = []) =>
-      messageLanded("s", "ok", false, queued, logged);
+      messageLanded("s", "ok", [], queued, logged);
     expect(landed([prompt("old", "ok")])).toBe(false);
-    expect(landed([prompt("old", "ok"), prompt("new", "ok")])).toBe(true);
+    const still = [{ id: "q1", text: "ok" }];
+    expect(landed([prompt("old", "ok"), prompt("new", "ok")], still)).toBe(true);
+    expect(landed([prompt("old", "ok"), prompt("q1 sent", "ok")]), "the older one, sent meanwhile").toBe(false);
+    expect(landed([prompt("old", "ok"), prompt("q1 sent", "ok"), prompt("new", "ok")])).toBe(true);
     expect(landed([prompt("old", "ok"), prompt("new", "ok then")])).toBe(false);
     expect(landed([], [{ id: "q1", text: "ok" }])).toBe(false);
     expect(landed([], [{ id: "q2", text: "ok" }])).toBe(true);
@@ -52,45 +55,57 @@ describe("a message whose reply was lost", () => {
     const words = wordsOf("look", ["/a.png"]);
     sendingMessage("s", words, []);
     expect(messageUnsure("s", "look")).toBe(false);
-    expect(messageLanded("s", "look", true, [], [prompt("n", "look")])).toBe(false);
-    expect(messageLanded("s", "look", true, [], [prompt("n", "look", 1)])).toBe(true);
-    expect(messageLanded("s", "look", true, [], [prompt("n", "look\n\n@/a.txt")])).toBe(true);
+    const landed = (text: string, file: string, logged: AgentEvent) => messageLanded("s", text, [file], [], [logged]);
+    expect(landed("look", "a.png", prompt("n", "look"))).toBe(false);
+    expect(landed("look", "a.png", prompt("n", "look", 1))).toBe(true);
+    expect(landed("look", "a.txt", prompt("n", "look\n@/up/a.txt"))).toBe(true);
+    expect(landed("look", "a.txt", prompt("n", "look at a.txt"))).toBe(false);
+    expect(landed("", "a.txt", prompt("n", "@/up/a.txt"))).toBe(true);
+    expect(landed("", "a.txt", prompt("n", "something else"))).toBe(false);
+    expect(landed("", "a.png", prompt("n", "", 1))).toBe(true);
   });
 });
 
 describe("a start whose reply was lost", () => {
-  const start = (sessionId: string, send: () => Promise<unknown>, words = "w") => startOnce("issue", words, "box", sessionId, send);
-  const lose = () => start("a", () => Promise.reject(LOST)).catch((e) => e);
+  const start = (send: (id: string) => Promise<unknown>, words = "w") => startOnce("issue", words, "box", send);
+  let lost = "";
+  const lose = () =>
+    start((id) => {
+      lost = id;
+      return Promise.reject(LOST);
+    }).catch((e) => e);
 
   it("opens the task it made rather than making another", async () => {
     await lose();
-    const made = { sessionId: "a", status: "in_progress", events: [prompt("p", "w")] };
+    const made = { sessionId: lost, status: "in_progress", events: [prompt("p", "w")] };
     invoke.mockResolvedValueOnce(made);
     const send = vi.fn(async () => "second");
-    expect(await start("b", send)).toBe(made);
+    expect(await start(send)).toBe(made);
     expect(send).not.toHaveBeenCalled();
-    expect(await start("c", send)).toBe("second");
+    expect(await start(send)).toBe("second");
   });
 
   it("goes again where nothing was made, the words differ or the server refused it", async () => {
     await lose();
     invoke.mockResolvedValueOnce(null);
-    expect(await start("b", async () => "again")).toBe("again");
+    const again = vi.fn(async (_id: string) => "again");
+    expect(await start(again)).toBe("again");
+    expect(again, "under its first id, which its server starts once").toHaveBeenCalledWith(lost);
     await lose();
-    expect(await start("c", async () => "other", "x")).toBe("other");
-    await start("d", () => Promise.reject("no such branch")).catch(() => {});
+    expect(await start(async () => "other", "x")).toBe("other");
+    await start(() => Promise.reject("no such branch")).catch(() => {});
     expect(unsureStart("issue", "w")).toBe(null);
   });
 
   it("waits for one whose row is there and whose prompt is not", async () => {
     vi.useFakeTimers();
     await lose();
-    invoke.mockResolvedValue({ sessionId: "a", status: "idle", events: [] });
+    invoke.mockResolvedValue({ sessionId: lost, status: "idle", events: [] });
     const send = vi.fn(async () => "again");
-    await expect(start("b", send)).rejects.toThrow("still starting");
+    await expect(start(send)).rejects.toThrow("still starting");
     expect(send).not.toHaveBeenCalled();
     vi.advanceTimersByTime(61_000);
-    expect(await start("c", send)).toBe("again");
+    expect(await start(send)).toBe("again");
   });
 
   it("is not asked after while its server is down", async () => {
