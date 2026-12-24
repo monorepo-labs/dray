@@ -4,7 +4,7 @@ import { useSyncExternalStore, type CSSProperties } from "react";
 
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
-import { pushClosedTab } from "@/lib/tabOrder";
+import { forgetClosedPage, pushClosedTab } from "@/lib/tabOrder";
 import type { BrowserVisit } from "@/lib/history";
 import type { ChromiumStatus } from "@/types/events";
 import { zoomLevel } from "@/lib/zoom";
@@ -38,6 +38,9 @@ const EMPTY: BrowserTab[] = [];
 const tabsBySession = new Map<string, BrowserTab[]>();
 const fetched = new Set<string>();
 const { emit: notify, subscribe } = channel<void>();
+/// What puts the reader back on a tab they closed, should its page ask and they
+/// answer Cancel.
+const returns = new Map<number, { sessionId: string; back?: () => void }>();
 let started = false;
 
 function start() {
@@ -67,12 +70,14 @@ function start() {
     tabsBySession.set(sessionId, tabs);
     noteFailures(tabs);
     fetched.add(sessionId);
+    for (const [id, r] of returns) if (r.sessionId === sessionId && !tabs.some((t) => t.id === id)) returns.delete(id);
     // The reader moving on or off a tab under a shot moves the cover with them.
     // Here rather than at the click: the Rust side has switched by now, so
     // the still is taken of the tab that is really on screen.
     if ([...shooting.values()].some((s) => s.sessionId === sessionId)) present();
     notify();
   });
+  void listen<{ sessionId: string; tab: number }>("browser_kept", (e) => tabKept(e.payload.tab));
   void listen<{ sessionId: string; element: PickedElement | null }>("browser_pick", (e) => {
     picking.delete(e.payload.sessionId);
     notify();
@@ -333,12 +338,24 @@ export function moveTab(sessionId: string, id: number, to: number) {
   });
 }
 
-export function closeTab(sessionId: string, id: number) {
+/// A tab's page asked, and the reader answered Cancel.
+export function tabKept(id: number) {
+  forgetClosedPage(id);
+  returns.get(id)?.back?.();
+  returns.delete(id);
+}
+
+/// Closes a tab. Its page may ask first, and Cancel keeps it: `back` then
+/// lights it again, for a caller that moved to the tab beside it.
+export function closeTab(sessionId: string, id: number, back?: () => void) {
   const page = tabsBySession.get(sessionId)?.find((t) => t.id === id);
+  // Pressed again while its page asks: one entry to reopen, and still the way back.
+  forgetClosedPage(id);
   pushClosedTab(sessionId, {
     key: `page:${id}`,
     page: page?.url ? { url: page.url, title: page.title, favicon: page.favicon } : undefined,
   });
+  returns.set(id, { sessionId, back: back ?? returns.get(id)?.back });
   return invoke("browser_close", { sessionId, id });
 }
 
