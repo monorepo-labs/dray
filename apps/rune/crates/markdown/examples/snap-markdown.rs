@@ -92,8 +92,8 @@ fn main() {
         }),
         ("table", |app| reply!(app, 420.0, TABLE, |md, a| md.session(a, "idle"))),
         ("table-menu", |app| {
-            reply!(app, 440.0, TABLE, |md, a| md.session(a, "idle"));
             app.use_parts(&[&TableMenu]);
+            reply!(app, 440.0, TABLE, |md, a| md.session(a, "idle"));
             app.part_mut::<Reading>().menu = Some(Menu {
                 id: "m/1".into(),
                 cells: Vec::new(),
