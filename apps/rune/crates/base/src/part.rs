@@ -75,6 +75,19 @@ pub enum Place<'a> {
     ComposerTools(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+    /// The full-window page of a part whose [`Part::cover`] says it is up.
+    Cover,
+    /// The mute button in the titlebar row of a full-window page. Exactly one part answers it.
+    MuteButton,
+}
+
+/// What a full-window page leaves of the app under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// The app stays as it was, out of reach of keys and the pointer.
+    Over,
+    /// The app is not drawn at all.
+    Instead,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -98,6 +111,14 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Bring the sign-in gate up over the app (`askSignIn`).
+    SignIn,
+    /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
+    SignedOut,
+    /// A task's pull request reads merged (`notePrMerged`).
+    PrMerged,
+    /// A [`Cover`] came down, so what was under it is seen now.
+    Uncovered,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -116,6 +137,15 @@ pub trait Part: Sync {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
     }
+
+    /// Whether this part's page has the window. Of several, the last in the
+    /// registry is on top and alone gets the keys.
+    fn cover(&self, app: &App) -> Option<Cover> {
+        None
+    }
+
+    /// The window came to the front, or left it.
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
 
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}

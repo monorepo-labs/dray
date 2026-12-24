@@ -2,7 +2,7 @@ use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
 use ui_theme::shell;
 
-use crate::{App, Part, Place, Prefs, WindowFacts};
+use crate::{App, Cover, Part, Place, Prefs, WindowFacts};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -17,6 +17,14 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         on_key: Some(|app, key, tx| app.key(key, tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
+}
+
+/// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
+/// `window_focus` reach the app as they would in a real one.
+pub fn offscreen(app: App) -> rune::Runtime<App> {
+    let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
+    window.on_key = Some(|app, key, tx| app.key(key, tx));
+    window
 }
 
 /// Opens the window on `parts` and runs until it closes.
@@ -50,25 +58,41 @@ pub fn run(parts: &'static [&'static dyn Part]) {
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
     app.window.set(WindowFacts {
-        size: cx.window_size(),
+        size: app.stage.map_or_else(|| cx.window_size(), |(size, _)| size),
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
     });
+    // Tab reaches every control and Return presses it, as in a webview.
+    cx.web_focus();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
-    let over = app.draw_all(Place::Overlay);
-    let (body, over) = match app.stage {
-        Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
-        None => (app.draw(Place::Frame).unwrap_or_else(el), over),
+    let cover = app.cover();
+    // Under a page nothing that floats can be seen or pressed, so it is not drawn.
+    let over = if cover.is_none() {
+        app.draw_all(Place::Overlay)
+    } else {
+        Vec::new()
     };
-    col()
+    let (body, over) = match app.stage {
+        Some(((w, h), draw)) => (
+            Some(el().key("stage").size(w, h).child(draw(app)).children(over)),
+            Vec::new(),
+        ),
+        None if cover == Some(Cover::Instead) => (None, over),
+        None => (Some(app.draw(Place::Frame).unwrap_or_else(el)), over),
+    };
+    let layer = app.take_layer();
+    let window = col()
         .key("window")
         .w_full()
         .h_full()
         .fill(look.frame())
         .color(look.c.foreground)
-        .child(body)
-        .children(over)
-        .children(app.take_layer())
+        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx));
+    if cover.is_none() || app.stage.is_some() {
+        return window.children(body).children(over).children(layer);
+    }
+    let body = body.map(|app| el().key("covered").w_full().h_full().inert().child(app));
+    window.children(body).children(app.draw_covers())
 }

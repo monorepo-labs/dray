@@ -51,6 +51,27 @@ impl App {
         self.set_palette(palette);
     }
 
+    /// A server that answers with a function, for a test that counts calls or changes its mind.
+    /// A command not listed fails.
+    pub fn serve(&mut self, commands: &[&str], answer: impl Fn(&str, &Value) -> Reply + Send + Sync + 'static) {
+        let answer = Arc::new(answer);
+        let one = |cmd: &&str| {
+            let (cmd, answer) = (cmd.to_string(), answer.clone());
+            let run = Arc::new({
+                let cmd = cmd.clone();
+                move |args: &Value| answer(&cmd, args)
+            }) as ui_wire::Answer;
+            (cmd, run)
+        };
+        self.fixture_wire(Wire::fixture(commands.iter().map(one).collect()));
+    }
+
+    /// Hands the app an event, as the server would.
+    pub fn server_event(&mut self, name: &str, payload: Value, tx: &mut rune::Tx) {
+        let name = name.to_string();
+        self.signal(ui_wire::Signal::Event { name, payload }, tx);
+    }
+
     /// What the server answers each command with. One missing fails, naming itself.
     pub fn answers(&mut self, answers: &[(&str, Value)]) {
         let answer = |v: &Value| {
