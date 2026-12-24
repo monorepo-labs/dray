@@ -36,6 +36,9 @@ pub mod acp_agent;
 
 pub mod warm;
 
+#[cfg(all(test, unix))]
+pub(crate) mod scripted;
+
 use serde::{Deserialize, Serialize};
 
 /// Reads `null` as the type's default, which `#[serde(default)]` alone will not:
@@ -257,10 +260,8 @@ async fn record(
 
 /// Copies the child's stderr to this process's, for logging only.
 pub async fn read_stderr(harness: Harness, stderr: tokio::process::ChildStderr) -> anyhow::Result<()> {
-    use tokio::io::AsyncBufReadExt;
-
     let name = harness.wire_name();
-    let mut lines = tokio::io::BufReader::new(stderr).lines();
+    let mut lines = rpc::AgentLines::new(stderr);
 
     while let Some(line) = lines.next_line().await? {
         if !line.trim().is_empty() {

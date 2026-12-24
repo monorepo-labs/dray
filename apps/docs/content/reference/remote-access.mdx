@@ -33,7 +33,7 @@ Quitting from the Dock icon's menu skips this question.
 
 **Where:** Settings → Servers (`⌘,` opens Settings).
 
-The list shows every Dray server this app uses. **This Mac** is always first. Each row has a dot: green when connected, yellow while connecting, grey when off or unreachable.
+The list shows every Dray server this app uses. Servers are grouped by the org they are linked to, with **This Mac** first in its group. Each row has a dot: green when connected, yellow while connecting, red when unreachable, none when off.
 
 A remote server's projects and sessions join your sidebar while it is connected. When it disconnects, they stay in the sidebar, dimmed, and its agents keep running there. If the session you have open is on a server that is offline, the composer says `<name> is offline` with **Try again**, or **Turn on** if you switched the server off.
 
@@ -60,12 +60,12 @@ Pick the project in the composer and a new task starts on the machine you used l
 
 Each remote row has a switch and a `⋯` menu:
 
-- **The switch** connects or disconnects the app. Off keeps the row, shows `Off`, and leaves the server and its agents running.
+- **The switch** connects or disconnects the app. Off keeps the row, dimmed, and leaves the server and its agents running.
 - **Rename** changes the name drawn in the sidebar. Leave it empty to go back to the address.
 - **Check for updates**, **Join beta** / **Leave beta**: see [Update remote servers](#update-remote-servers).
 - **Remove** forgets the server, after you confirm in the row. It does not stop or uninstall Dray on that machine. If tasks there last looked unfinished (running, waiting on you, or with an unmerged PR), the row names them first. Removing clears them from this device; anything still running keeps running there. Removing is also how you clear the tasks of a server that is gone for good: a task on a server that isn't connected can't be settled.
 
-When a connect fails, the row shows why and offers **Try again**. Some failures come with a command to copy, such as the `ssh-copy-id` line when SSH asks for a password.
+When a connect fails, the row shows why and offers **Retry**. Some failures come with a command to copy, such as the `ssh-copy-id` line when SSH asks for a password.
 
 You can manage the same list from a terminal with `dray machine`. See [`dray machine`](/cli/servers#dray-machine). Or ask your bot or any session to set a server up for you.
 
@@ -75,7 +75,7 @@ A Boat sandbox you added over SSH stops on its own timer and comes back on a new
 
 - **Stopped.** The row says `Stopped` and offers **Resume**. A task open on it shows "`<name>` is stopped · Sending a message resumes it." above the composer, with **Resume**.
 - **Send to resume.** Send a message to a task there and Dray resumes the machine. Your message shows in the chat, dimmed, until the machine is back and it is delivered. Meanwhile the composer says "Resuming `<name>` · This can take a few minutes. Messages go when it's back." If you quit Dray before then, the message goes back into the composer unsent.
-- **Stops in.** Near its stop time, the row says how many minutes are left, with **Extend**.
+- **Stops in.** Ten minutes before its stop time, a card says how long is left, with **Extend**.
 
 Without the `boat` command, a stopped sandbox is an offline server like any other.
 
@@ -87,23 +87,23 @@ Remote access lets another Mac running Dray, or your iPhone, connect to this Mac
 
 <Steps>
   <Step title="Turn it on">
-    Press **Turn on remote access**. The row says "Starting remote access. The first time takes about 30 seconds."
+    Press **Remote**, then pick **Dray relay**, or **Tailscale** to stay on [your own tailnet](#over-tailscale). With the relay, the row says "Starting remote access. The first time takes about 30 seconds."
   </Step>
   <Step title="Copy the address and token">
-    Once it is up, the row shows the address (`wss://….relay.drayhq.com`) and a hidden token. Use **Copy address** and **Copy token**.
+    Once it is up, **Connect a device** opens with a QR code, the address (`wss://….relay.drayhq.com`) and a hidden token. Use the copy buttons beside the address and the token. The QR code button on the row opens it again.
   </Step>
   <Step title="Add it on the other Mac">
     On the other Mac, open Settings → Servers → **Add server** → **Use an address and token instead**, paste both, and press **Add**.
   </Step>
 </Steps>
 
-{/* screenshot: the This Mac row with Remote access on, showing the address and the Copy address / Copy token buttons */}
+{/* screenshot: the This Mac row with Remote on and Connect a device open */}
 
 What to know:
 
 - **The address stays the same.** It survives restarts of the server and of your Mac, so a Mac that added it once keeps working.
 - **Dray open or closed.** The background server answers, not the app, so other Macs can reach this one while it is awake even with Dray quit. Not while it sleeps.
-- **It stays on.** Dray remembers the setting and turns Remote access back on whenever the server starts. **Stop remote access** turns it off and drops every connected Mac.
+- **It stays on.** Dray remembers the setting and turns Remote access back on whenever the server starts. To turn it off, press **Remote**, then **Turn off Remote Access**. That drops every connected Mac.
 - **The token is the key.** Anyone with the address and the token can use your sessions, run agents and read your code. Share it only with machines you own. The token is kept in `~/.dray/serve-token`. To change it, delete that file and restart the server (Quit → **Quit completely**, then open Dray). Every Mac that used the old token then needs the new one.
 - **The relay cannot read your traffic.** The address is served through Dray's own relay, `relay.drayhq.com`. The encrypted connection ends on your Mac, with a key that never leaves it, so the relay passes bytes it cannot read.
 
@@ -143,7 +143,7 @@ Don't run `tailscale serve` yourself: Dray does that once this is done. Tell the
 
 The [Dray app for iPhone](https://apps.apple.com/app/id6824145317) connects to this Mac through Remote access, or straight to a server's public address.
 
-With Remote access on, press the QR code button at the end of the address row. **Pair a phone** shows a code. Point the iPhone's Camera at it, or scan it from **Add server** in the iPhone app. The code carries the token, so anyone holding it can use this Mac. On a Linux server, `dray server pair` prints the same code in the terminal.
+With Remote access on, press the QR code button on the This Mac row. **Connect a device** shows a code. Point the iPhone's Camera at it, or scan it from **Add server** in the iPhone app. The code carries the token, so anyone holding it can use this Mac. On a Linux server, `dray server pair` prints the same code in the terminal.
 
 ### Remote access on a Linux server
 
@@ -159,7 +159,7 @@ It prints the address and token as one line, ready to paste into **Add server**.
 
 Your phone, or another Mac, can reach every server on this Mac's list through this Mac, with no pairing of their own. Pair with this Mac once, and its sandboxes and VPSes come with it, SSH ones included.
 
-**Where:** Settings → Servers → **Share these servers**, below the list. Off until you turn it on. From a terminal, `dray machine share on` and `dray machine share off` do the same, on a Mac or on a Linux server.
+**Where:** Settings → Servers → **Share servers**, on the This Mac row while Remote access is on. Off until you turn it on. From a terminal, `dray machine share on` and `dray machine share off` do the same, on a Mac or on a Linux server.
 
 - **Each one shows as its own server** on the phone, marked "via" the Mac it goes through. It has no token or Remove of its own: it comes and goes with this Mac's list and the switch.
 - **This Mac carries the connection.** While it sleeps or is off, the servers behind it are out of reach from the phone too.
@@ -195,7 +195,7 @@ Remote servers update from the app. Each one has its own release channel, separa
 
 **On a server's row** in Settings → Servers:
 
-- When a newer release is out on that server's channel, the row says `Update available · v<version>`. **Update** installs it. **Ignore** hides that one release; a newer one is offered again.
+- When a newer release is out on that server's channel, the row shows a button with its version. Press it to install. A computer that runs the Dray app says to update Dray there instead, and **Ignore** hides that release.
 - After an update, the row says "Updated. Restarts once its agents finish." The server restarts by itself once no agent is mid-turn. **Restart now** restarts it at once, after you confirm, and stops running agents.
 - `⋯` → **Check for updates** checks now. It answers "Up to date." when there is nothing newer.
 - `⋯` → **Update agents** updates the server's agent CLIs now. The server also does this by itself every six hours, unless **Update agents automatically** is off in Settings → Agents.
@@ -209,7 +209,7 @@ Remote servers update from the app. Each one has its own release channel, separa
 
 If a server's update fails, the dialog lists why, with **Restart anyway**. On the stable app, every server behind its own channel counts. On the beta app, only beta servers count.
 
-**Channels.** `⋯` → **Join beta** puts a server on the beta channel, and its row shows `Beta`. A beta server takes beta releases and stable ones, whichever is newer. **Leave beta** moves it back to stable without downgrading: it stays on the version it has until a stable release passes it. For the app's own channel, see [Updates](/get-started/updates).
+**Channels.** `⋯` → **Join beta** puts a server on the beta channel. A beta server takes beta releases and stable ones, whichever is newer. **Leave beta** moves it back to stable without downgrading: it stays on the version it has until a stable release passes it. For the app's own channel, see [Updates](/get-started/updates).
 
 A server older than this feature cannot be updated from the app. The app says so. Log in to the server, run `dray update`, and restart the server once. After that, the app can update it.
 

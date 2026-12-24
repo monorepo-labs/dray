@@ -3185,15 +3185,17 @@ pub async fn forward_port(server: String, port: u16) -> Result<u16, String> {
         }
         (conn.saved.ssh.clone(), conn.live.clone(), conn.saved.name.clone())
     };
-    let forward = match (target, live) {
+    let forward = match (target, live.clone()) {
         (Some(target), _) => Forward::Ssh(ssh::forward(&target, port).await?),
         (None, Some((url, token))) => forward_over_dray(url, token, &name, port).await?,
         (None, None) => return Err(format!("{name} is not connected")),
     };
     let mut list = conns();
+    // A server moved meanwhile answers elsewhere now, and a forward kept here
+    // would show the old machine's pages for as long as the new one is up.
     let conn = list
         .iter_mut()
-        .find(|c| c.saved.id == server && c.status == ServerStatus::Connected)
+        .find(|c| c.saved.id == server && c.status == ServerStatus::Connected && (c.saved.ssh.is_some() || c.live == live))
         .ok_or("lost the connection to the server")?;
     // Two clicks racing: the first forward to land wins, so a page already
     // open on it keeps working.
@@ -3929,6 +3931,34 @@ mod tests {
         assert_eq!(late, Err(json!("cancelled")));
         assert!(frames.try_recv().is_err(), "a call cancelled early was still sent");
         conns().retain(|c| c.saved.id != "cancel-test");
+    }
+
+    /// Opening a dev server while its machine's address changes must not leave
+    /// the old address behind the port on the new connection.
+    #[tokio::test]
+    async fn a_forward_opened_to_the_old_address_is_not_kept() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old = format!("ws://{}", listener.local_addr().unwrap());
+        let saved = Saved { id: "moved-test".into(), name: "box".into(), url: old.clone(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
+        let mut conn = Conn::new(saved);
+        conn.status = ServerStatus::Connected;
+        conn.live = Some((old, "t".into()));
+        conns().push(conn);
+
+        let opening = tokio::spawn(forward_port("moved-test".into(), 5173));
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.next().await;
+        set_status("moved-test", ServerStatus::Connecting, None);
+        set_status("moved-test", ServerStatus::Connected, None);
+        if let Some(conn) = conns().iter_mut().find(|c| c.saved.id == "moved-test") {
+            conn.live = Some(("ws://127.0.0.1:1".into(), "t".into()));
+        }
+        ws.send(Message::text(json!({ "v": PROTOCOL, "forwarding": true }).to_string())).await.unwrap();
+
+        assert_eq!(opening.await.unwrap(), Err("lost the connection to the server".into()));
+        assert!(conns().iter().find(|c| c.saved.id == "moved-test").unwrap().forwards.is_empty());
+        conns().retain(|c| c.saved.id != "moved-test");
     }
 
     /// A server that admits, then either reads (so tungstenite answers our

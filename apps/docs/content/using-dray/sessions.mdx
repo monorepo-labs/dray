@@ -49,7 +49,7 @@ Press `Esc` while the drafts or settled view is up to go back to the active list
 
 ### Bots in the sidebar
 
-A bot's row shows its face, its name and its chat's newest line: the bot's reply, your own last message, or the bot's reaction to it. Typing dots stand in for the line while it works. A yellow dot on the face means it is waiting on you, and a number counts replies you have not read. Right-click a bot for **Edit…** and **Delete bot…**. More: [Bots](/using-dray/bots).
+A bot's row shows its face, its name and its chat's newest line: the bot's reply, your own last message, or the bot's reaction to it. The eyes on its face turn into typing dots while it works. A yellow dot on the face means it is waiting on you, and a number counts replies you have not read. Right-click a bot for **Edit…** and **Delete bot…**. More: [Bots](/using-dray/bots).
 
 ### The icon rail
 
@@ -78,10 +78,11 @@ Yellow wins when both apply. Other things the row can show:
 
 - **Working orb** in place of the time: a turn is running.
 - **Pull request glyph** before the title: green open, grey draft, purple merged, red when checks failed on an open one. Hover for the number and state.
+- **Spinning mark** before the title: hidden tasks the session started are working.
 - **Spinning dashed circle** in place of the time: the pull request's checks are running.
 - **Crossed-out signal** in place of the time, row faded: the session's server is not connected. Hover for the reason.
 - **Faded**: the session is set aside, or, in the settled view, last changed before today.
-- **Indented under another row**: a session another session started, for example with `dray new`.
+- **Indented under another row**: a session another session started, for example with `dray session new`.
 
 Hover a row for **Settle** (tick) and **More** (⋯), which opens the same menu as right-clicking.
 
@@ -142,10 +143,10 @@ Click **Show drafts** to see tasks you saved with `⌘S` from the new-task compo
 
 A fork copies a whole conversation into a new session, so you can try a different direction without losing the first. Right-click a row, open **Fork**, and pick:
 
-- **Fork in new worktree** (`1`): the copy runs in a new worktree. The worktree starts from your remote's default branch, so it does not have the original session's file changes, only its conversation.
+- **Fork in new worktree** (`1`): the copy runs in a new worktree. The worktree starts from your remote's default branch, so it does not have the original session's file changes, only its conversation. OpenCode and added ACP agents can't do this one.
 - **Fork here** (`2`): the copy runs in the same folder as the original.
 
-The fork opens selected. It shows the copied conversation at once and starts its agent at your first send. It sits beside the original in the sidebar. Every agent can be forked.
+The fork opens selected. It shows the copied conversation at once and starts its agent at your first send. It sits beside the original in the sidebar. Every built-in agent can be forked; an added ACP agent only where it supports forks.
 
 Fork is disabled while the session's turn is running. If the original takes another turn before you send to the fork, the fork carries that turn too, though its transcript does not show it.
 
@@ -159,7 +160,7 @@ To rename, double-click the chat tab, the first tab above the transcript, or pre
 
 Right-click and choose **Delete**, then **Delete** again at "Are you sure?". This stops the agent and removes the transcript, its attached images and its worktree. It cannot be undone.
 
-**Detach from parent** on a nested row moves it to the top level. **Attach to** hands a session to a bot on the same machine; see [Bots](/using-dray/bots#attach-a-task-to-a-bot).
+**Detach from parent** on a nested row moves it to the top level. **Attach to** hands a session to a bot; see [Bots](/using-dray/bots#attach-a-task-to-a-bot).
 
 ## Tabs
 
@@ -168,12 +169,13 @@ An open session has a row of tabs along the top of the window, drawn like a brow
 {/* screenshot: a session's tab row with the chat, Diff, Files and two page tabs */}
 
 - **The chat** comes first, named by the session's title. It shows a working orb while a turn runs and you are on another tab.
-- **Diff** and **Files** follow by default. See [Files and Diff](#files-and-diff).
+- **Diff** and **Files** join the row when you open them. See [Files and Diff](#files-and-diff).
 - **Pages** in the session's browser, whether you or the agent opened them, each with its favicon.
 - **Files** you open, one tab each. A folder opens as a listing tab.
 - **Subagents** you open from the chat or the **More** tab, each with its whole conversation.
+- **Terminals**, each a shell in the session's folder on its machine.
 
-Click **+** at the end of the row to add a tab: **Diff** or **Files** if you closed them, or **Browser** for a new page (`⌘T`). With Diff and Files both open, **+** is **New tab**. A new tab shows **Diff** and **Files** cards, which turn the tab into that view, plus the session's running dev servers and pages you visited recently.
+Click **+** at the end of the row to add a tab: **Diff** or **Files** if they are not open, **Terminal**, or **Browser** for a new page (`⌘T`). A new page tab shows **Diff**, **Files** and **Terminal** cards, which turn the tab into that view, plus the session's running dev servers and pages you visited recently.
 
 | To | Do |
 |---|---|
@@ -202,7 +204,7 @@ Drag a tab out of the tab row and down into the view to open it beside what is o
 
 {/* screenshot: the chat with a Diff pane beside it, and the group drawn as one tab */}
 
-- **What splits**: Diff, an open file, and in a bot's chat its tasks and its Diff and Files tabs. On a Mac, browser pages split too. A new tab with no page, and Files with no file open, do not.
+- **What splits**: Diff, an open file, and in a bot's chat its tasks and its Diff and Files tabs. On a Mac and on Windows, browser pages split too. A new tab with no page, and Files with no file open, do not.
 - **The group** is one tab in the row, holding each pane's icon and title. Click it to bring the split back after you picked another tab. Hover a pane's title in it for a cross that closes that tab. `⌥`-drag a title to move its pane within the group; a plain drag moves the whole group along the row.
 - **Resize** by dragging the gap between two panes. A drop that would leave a pane too narrow does nothing.
 - **Close a pane** with the cross on its header, or, for a page, at the end of its address bar. Its tab goes back into the row where it was. A Markdown file's pane has its own **Read**/**Edit** and **Save**.

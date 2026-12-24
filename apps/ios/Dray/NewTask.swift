@@ -68,6 +68,11 @@ final class NewTask {
     /// What each machine's `gh` last said about a repo, by `server|slug`: `ok`, `no_cli`,
     /// `not_authenticated`, `no_access` or `unknown`. A sign-in there moves it unannounced, so it goes stale.
     private var access: [String: (kind: String, at: Date)] = [:]
+    /// The last start while nothing has said it landed: a retry of the same words on the same picks asks
+    /// first, or a lost reply runs the task twice.
+    private var unsure: (key: SessionKey, text: String, picks: String)?
+    /// The draft being saved, on one id across retries, which the server saves over.
+    private var saving: (id: String, text: String)?
     /// Why the last start or save failed, said under the orb.
     var failure: String?
     /// The draft this text came from, removed once it starts or is saved again.
@@ -355,7 +360,13 @@ final class NewTask {
         let base = basePick
         let sandbox = sandbox, slug = slug
         let attach = sandbox == nil ? attachSlug : nil
+        // By repo where there is one: a clone the first try made moves the folder.
+        let picks = "\(server)|\(slug ?? cwd)|\(harness)|\(sandbox.map(Sandbox.pick) ?? "")"
         do {
+            if let last = unsure, last.text == sent, last.picks == picks, store.serverState[last.key.server] == .connected,
+               let made = try await store.landed(last.key) {
+                return await started(last.key, made, sent, base: base, draft: opened)
+            }
             // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
             if let sandbox, let slug {
                 let origin = server
@@ -367,6 +378,8 @@ final class NewTask {
             }
             // A sandbox task always gets a worktree, as on the desktop.
             let worktree = (worktree || sandbox != nil) && bot == nil
+            let key = SessionKey(server: server, id: id)
+            unsure = (key, sent, picks)
             let outcome: SendOutcome = try await store.call(server, "send_msg", [
                 "sessionId": .string(id),
                 "prompt": .string(sent),
@@ -386,20 +399,28 @@ final class NewTask {
                 "device": .string(sendingDevice),
                 "sentAt": sentAt(),
             ])
-            if let item = outcome.snapshot { store.created(server, item) }
-            bot = nil
-            // Only the pick this start used: another may have been made while it was out.
-            if basePick?.place == base?.place && basePick?.branch == base?.branch { basePick = nil }
-            await dropDraft(opened)
-            // Words added while the start was out were never sent, so they stay.
-            if text == sent { text = "" }
-            Haptic.success()
-            return SessionKey(server: server, id: id)
+            return await started(key, outcome.snapshot, sent, base: base, draft: opened)
         } catch {
+            // This start's own refusal, never one of the reads before it, which say nothing of the last.
+            if unsure?.key.id == id, (error as? DrayError)?.answered == true { unsure = nil }
             failure = error.localizedDescription
             Haptic.error()
             return nil
         }
+    }
+
+    private func started(_ key: SessionKey, _ item: SessionItem?, _ sent: String, base: (place: String, branch: String)?,
+                         draft: (server: UUID, id: String)?) async -> SessionKey {
+        unsure = nil
+        if let item { store.created(key.server, item) }
+        bot = nil
+        // Only the pick this start used: another may have been made while it was out.
+        if basePick?.place == base?.place && basePick?.branch == base?.branch { basePick = nil }
+        await dropDraft(draft)
+        // Words added while the start was out were never sent, so they stay.
+        if text == sent { text = "" }
+        Haptic.success()
+        return key
     }
 
     /// The desktop's send on an attach pick: `server` clones the repo through its own `gh` and
@@ -431,8 +452,10 @@ final class NewTask {
         defer { sending = false }
         let saved = text
         let opened = draftId
+        let id = saving.flatMap { $0.text == saved ? $0.id : nil } ?? UUID().uuidString.lowercased()
+        saving = (id, saved)
         let draft: [String: JSON] = [
-            "id": .string(UUID().uuidString.lowercased()),
+            "id": .string(id),
             "prompt": .string(saved),
             "created": .string(Date().formatted(.iso8601)),
             "projectPath": .string(cwd),
@@ -450,6 +473,7 @@ final class NewTask {
             failure = error.localizedDescription
             return false
         }
+        saving = nil
         await dropDraft(opened)
         if text == saved { text = "" }
         return true

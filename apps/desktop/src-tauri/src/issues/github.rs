@@ -26,7 +26,7 @@ use serde_json::Value;
 use super::{
     Issue, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePage, IssuePerson,
     IssuePriority, IssueQuery, IssueScope, IssueState, IssueStateKind, IssueTracker,
-    IssueUnavailable, NewIssue, TrackerAccount, optional, pr_numbers, text,
+    IssueUnavailable, Kept, NewIssue, TrackerAccount, optional, pr_numbers, text,
 };
 use crate::{git, github, projects, store::get_home_app_dir};
 
@@ -44,22 +44,18 @@ const VIEW_FIELDS: &str =
 /// `Some(None)` is "asked, and nobody is signed in" — the same shape
 /// [`binpath::gh`](crate::binpath::gh) caches an absence in, and for the same
 /// reason: the *failing* answer is the expensive one, and it is the one a
-/// settings read makes on every open. An `RwLock` rather than a `OnceLock`
+/// settings read makes on every open. Forgettable rather than a `OnceLock`
 /// because this caches an absence the reader is being asked to fix, and
 /// [`forget_account`] is what a sign-in throws it away with.
-static ACCOUNT: RwLock<Option<Option<TrackerAccount>>> = RwLock::new(None);
+static ACCOUNT: Kept<Option<TrackerAccount>> = Kept::new();
 
 /// Forgets who `gh` answered as. Called by `recheck_gh`, which is the button a
 /// reader presses after installing the CLI or signing in.
 pub fn forget_account() {
-    if let Ok(mut held) = ACCOUNT.write() {
-        *held = None;
-    }
+    ACCOUNT.forget();
+    ACCOUNT_REPOS.forget();
     if let Ok(mut held) = REFUSED_FIELDS.write() {
         held.clear();
-    }
-    if let Ok(mut held) = ACCOUNT_REPOS.write() {
-        *held = None;
     }
 }
 
@@ -253,10 +249,9 @@ fn parse(out: &str) -> Result<Value, IssueUnavailable> {
 /// Also what "connected" means, and there is no cheaper call: the token is
 /// `gh`'s, so the only question left is whether it still works.
 pub async fn account() -> Result<TrackerAccount, IssueUnavailable> {
-    if let Ok(held) = ACCOUNT.read() {
-        if let Some(cached) = held.as_ref() {
-            return cached.clone().ok_or(IssueUnavailable::NotConnected);
-        }
+    let (read, held) = ACCOUNT.get();
+    if let Some(cached) = held {
+        return cached.ok_or(IssueUnavailable::NotConnected);
     }
 
     let answer = read_account().await;
@@ -265,30 +260,24 @@ pub async fn account() -> Result<TrackerAccount, IssueUnavailable> {
     // about the machine, where "nobody is signed in" is a state the reader has
     // to go and change and is worth not asking about on every settings open.
     match &answer {
-        Ok(account) => store_account(Some(account.clone())),
-        Err(IssueUnavailable::NotConnected) => store_account(None),
+        Ok(account) => ACCOUNT.keep(read, Some(account.clone())),
+        Err(IssueUnavailable::NotConnected) => ACCOUNT.keep(read, None),
         Err(_) => {}
     }
 
     answer
 }
 
-fn store_account(account: Option<TrackerAccount>) {
-    if let Ok(mut held) = ACCOUNT.write() {
-        *held = Some(account);
-    }
-}
-
 /// Holds "nobody is signed in", as a read before a sign-in leaves it.
 #[cfg(test)]
 pub(crate) fn hold_no_account() {
-    store_account(None);
+    ACCOUNT.keep(ACCOUNT.get().0, None);
 }
 
 /// Whether an answer, "nobody" included, is held.
 #[cfg(test)]
 pub(crate) fn account_held() -> bool {
-    ACCOUNT.read().map(|held| held.is_some()).unwrap_or(false)
+    ACCOUNT.get().1.is_some()
 }
 
 async fn read_account() -> Result<TrackerAccount, IssueUnavailable> {
@@ -350,21 +339,18 @@ const ACCOUNT_REPOS_LIVE: Duration = Duration::from_secs(10 * 60);
 
 /// When [`account_repos`] last answered, and what. Dropped by
 /// [`forget_account`], a sign-in being another account's list.
-static ACCOUNT_REPOS: RwLock<Option<(Instant, Vec<String>)>> = RwLock::new(None);
+static ACCOUNT_REPOS: Kept<(Instant, Vec<String>)> = Kept::new();
 
 async fn account_repos() -> Vec<String> {
-    if let Ok(held) = ACCOUNT_REPOS.read() {
-        if let Some((_, repos)) = held.as_ref().filter(|(at, _)| at.elapsed() < ACCOUNT_REPOS_LIVE) {
-            return repos.clone();
-        }
+    let (read, held) = ACCOUNT_REPOS.get();
+    if let Some((_, repos)) = held.filter(|(at, _)| at.elapsed() < ACCOUNT_REPOS_LIVE) {
+        return repos;
     }
 
     match projects::github_repos().await {
         Ok(found) => {
             let repos: Vec<String> = found.into_iter().map(|repo| repo.slug).collect();
-            if let Ok(mut held) = ACCOUNT_REPOS.write() {
-                *held = Some((Instant::now(), repos.clone()));
-            }
+            ACCOUNT_REPOS.keep(read, (Instant::now(), repos.clone()));
             repos
         }
         Err(e) => {

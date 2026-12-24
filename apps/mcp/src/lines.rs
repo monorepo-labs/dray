@@ -3,9 +3,11 @@
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
+    pin::Pin,
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -13,6 +15,7 @@ use chrono::{DateTime, Utc};
 use dray_mcp::wire::{self, Ask, Reply, Tell};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::{mpsc, oneshot, Notify},
     time::Instant,
 };
@@ -36,6 +39,35 @@ pub struct Lines {
     seen: Mutex<HashMap<String, DateTime<Utc>>>,
     arrived: Notify,
     next: AtomicU64,
+    closed: AtomicBool,
+}
+
+/// A stream counting the bytes read off it. A long answer is one message, and
+/// on a slow uplink its bytes are all that is heard for minutes.
+pub struct Counted<T> {
+    pub io: T,
+    pub read: Arc<AtomicU64>,
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.io).poll_read(cx, buf);
+        self.read.fetch_add((buf.filled().len() - before) as u64, Ordering::Relaxed);
+        polled
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
 }
 
 /// Why a call has no answer.
@@ -58,6 +90,16 @@ impl Lines {
 
     pub fn last_seen(&self, server: &str) -> Option<DateTime<Utc>> {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied()
+    }
+
+    /// Ends every line and takes no more, so each call under way is answered
+    /// that its line went before this process does.
+    pub fn close(&self) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        self.closed.store(true, Ordering::Relaxed);
+        for (_, line) in open.drain() {
+            line.waiting.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
     }
 
     /// Waits for a server that isn't here to come back, as after a restart.
@@ -98,8 +140,9 @@ impl Lines {
     }
 
     /// Runs one server's line until it ends. `renew` reads a fresh ticket and
-    /// answers the server it is for and when it ends.
-    pub async fn hold<S, F>(&self, server: String, mut until: i64, socket: S, renew: impl Fn(String) -> F)
+    /// answers the server it is for and when it ends. `read_so_far` counts
+    /// what arrived, as [`Counted`] does.
+    pub async fn hold<S, F>(&self, server: String, mut until: i64, socket: S, read_so_far: Arc<AtomicU64>, renew: impl Fn(String) -> F)
     where
         S: Stream<Item = Result<Message, Error>> + Sink<Message, Error = Error> + Unpin + Send + 'static,
         F: std::future::Future<Output = Option<(String, i64)>>,
@@ -119,10 +162,17 @@ impl Lines {
         // A server dialling again has lost the line before it, whatever we
         // still think of that one: the newer takes its place.
         let line = Line { turn, out: out.clone(), waiting: waiting.clone() };
-        self.open.lock().unwrap_or_else(|e| e.into_inner()).insert(server.clone(), line);
+        {
+            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            if self.closed.load(Ordering::Relaxed) {
+                return;
+            }
+            open.insert(server.clone(), line);
+        }
         self.arrived.notify_waiters();
 
         let mut quiet = Instant::now() + wire::IDLE;
+        let mut counted = 0;
         let mut check = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
@@ -149,6 +199,11 @@ impl Lines {
                     }
                 }
                 _ = check.tick() => {
+                    let now = read_so_far.load(Ordering::Relaxed);
+                    if now != counted {
+                        counted = now;
+                        quiet = Instant::now() + wire::IDLE;
+                    }
                     let replaced = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(&server).is_none_or(|l| l.turn != turn);
                     if replaced || Instant::now() > quiet || Utc::now().timestamp() > until {
                         break;

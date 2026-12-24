@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use super::{
     Issue, IssueComment, IssueDetail, IssueFilters, IssueGroup, IssueLabel, IssuePage, IssuePerson, IssuePriority, IssueQuery, IssueScope, IssueState,
-    IssueStateKind, IssueTracker, IssueUnavailable, NewIssue, optional, text,
+    IssueStateKind, IssueTracker, IssueUnavailable, Kept, NewIssue, optional, text,
 };
 use crate::gitlab::{self, Project};
 
@@ -306,11 +306,11 @@ fn name_among(project: &Project, several: bool) -> String {
 /// How long the reader's projects are held: several pages on each host, asked
 /// for again on every project pick.
 const PROJECTS_FOR: Duration = Duration::from_secs(600);
-static PROJECTS: Mutex<Option<(Instant, Vec<Project>)>> = Mutex::new(None);
+static PROJECTS: Kept<(Instant, Vec<Project>)> = Kept::new();
 
 /// Drops the held projects, another sign-in having others.
 pub fn forget_projects() {
-    *PROJECTS.lock().unwrap() = None;
+    PROJECTS.forget();
 }
 
 /// Pages of a hundred projects read per host, most recently active first.
@@ -318,8 +318,9 @@ const PROJECT_PAGES: u32 = 5;
 
 /// The projects the reader belongs to, on every host.
 async fn member_projects() -> Vec<Project> {
-    if let Some((_, held)) = PROJECTS.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed() < PROJECTS_FOR) {
-        return held.clone();
+    let (read, held) = PROJECTS.get();
+    if let Some((_, held)) = held.filter(|(at, _)| at.elapsed() < PROJECTS_FOR) {
+        return held;
     }
     let hosts = gitlab::signed_in_hosts().await;
     let reads = futures_util::future::join_all(hosts.iter().map(|host| async move {
@@ -346,7 +347,7 @@ async fn member_projects() -> Vec<Project> {
     let found: Vec<Project> = reads.into_iter().flat_map(|(found, _)| found).collect();
     // One that failed part way is shown and asked for again next time.
     if whole {
-        *PROJECTS.lock().unwrap() = Some((Instant::now(), found.clone()));
+        PROJECTS.keep(read, (Instant::now(), found.clone()));
     }
     found
 }

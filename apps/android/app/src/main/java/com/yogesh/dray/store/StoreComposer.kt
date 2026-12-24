@@ -14,12 +14,15 @@ import java.util.concurrent.ConcurrentHashMap
  * Takes back the newest prompt still queued for a running turn and puts its text in the reply's
  * draft, after whatever is typed there: desktop's `handleCancelQueued`. Null back means the flush
  * won, or the queue died with its child, so the bubble drawn is one the server no longer holds
- * and goes too.
+ * and goes too, unless the server has said what it holds since.
  */
-suspend fun Store.cancelQueued(key: SessionKey): Boolean = try {
+suspend fun Store.cancelQueued(key: SessionKey): Boolean = outlive { takeBack(key) }
+
+private suspend fun Store.takeBack(key: SessionKey): Boolean = try {
+    val moved = queueMoves[key]
     val cancelled = decodeOrNull<Queued>(call(key.server, "cancel_queued", jsonOf("sessionId" to key.id)))
     if (cancelled == null) {
-        queued.remove(key)
+        if (queueMoves[key] == moved) queued.remove(key)
         false
     } else {
         queued[key] = queued[key].orEmpty().filter { it.id != cancelled.id }

@@ -2,6 +2,12 @@
 
 **Shipping one = `apps/desktop/RELEASING.md` (gitignored, local only)** — follow it rather than reconstructing it from here. It says what to type and, more important, what to *check* after: a green tick proves nothing, since the bundler only warn when notarization fails.
 
+**A version bump moves the lockfiles under `tear/` too.** Each crate there is a workspace of its own, so the `cargo check` that moves the app's `Cargo.lock` never reaches them, and one depending on the app by path kept the old version until somebody built it. After the bump, from the repo root:
+
+```bash
+for t in tear/*/Cargo.toml; do cargo update --workspace --manifest-path "$t"; done
+```
+
 **Two signatures, and conflating them is the first mistake to avoid.** The minisign keypair is the updater's own integrity check — public half in `plugins.updater.pubkey`, private half a build-time env var, and a bundle built without it is refused by every client. Apple's Developer ID signature is a different question: it is what stops macOS blocking the download, and says nothing about whether the payload is one this app published. Both set in [release.yml](../../../.github/workflows/release.yml); only the first is needed for a local build.
 
 **Ed25519 is the one signature here with no post-quantum answer yet.** TLS already offers X25519MLKEM768 (aws-lc-rs as rustls' provider, `install_tls` in lib.rs, and the relay's own acceptor). Three Ed25519 keys stay as they are: the minisign key above, which only Tauri's updater verifies; a server's relay identity ([relay.rs](../src-tauri/src/relay.rs)), whose hash is its address; and the relay's attach check on it ([bridge.rs](../../relay/src/bridge.rs)). Each wants a new key and a wire or format change on both ends, and neither minisign nor ring offers ML-DSA. Revisit when the updater does. opentunnel still runs its own TLS on ring, so its tunnels stay classical until it moves.

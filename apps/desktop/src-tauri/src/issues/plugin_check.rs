@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{create_args, filled, project_id, say, scope_name, scopes, secrets, which, Auth, Fault, NewIssue, Reader, COMMANDS, READ, WRITE};
+use super::{create_args, filled, project_id, say, scope_name, scopes, secrets, which, Auth, Fault, Gate, NewIssue, Reader, COMMANDS, READ, WRITE};
 use crate::byo_boat::plugin::{self as envelope, Plugin};
 use crate::issues::IssueStateKind;
 
@@ -42,7 +42,7 @@ pub struct Report {
 struct Check<'a> {
     a: &'static Plugin,
     auth: &'a Auth,
-    cache: PathBuf,
+    gate: Gate,
     report: Report,
 }
 
@@ -83,7 +83,7 @@ pub async fn check(source: &str, given: Auth, write_to: Option<&str>) -> Result<
     report.asked = true;
     let cache = std::env::temp_dir().join(format!("dray-plugin-check-{}", uuid::Uuid::now_v7()));
     private_dir(&cache).map_err(|e| format!("could not make {}: {e}", cache.display()))?;
-    let mut c = Check { a, auth: &auth, cache: cache.clone(), report };
+    let mut c = Check { a, auth: &auth, gate: Gate::new(cache.clone()), report };
     c.reads(write_to).await;
     let _ = tokio::fs::remove_dir_all(&cache).await;
     Ok(c.report)
@@ -154,7 +154,7 @@ impl Check<'_> {
     async fn ask(&mut self, step: &str, auth: &Auth, command: &str, args: Value) -> Result<Value, Fault> {
         let wait = if ["create", "comment", "update"].contains(&command) { WRITE } else { READ };
         let started = Instant::now();
-        let out = say(self.a, auth, &self.cache, command, args, wait).await;
+        let out = say(self.a, auth, &self.gate, command, args, wait).await;
         let took = started.elapsed();
         // The raw print, since what Dray shows has the secret taken out.
         if secrets(self.a, auth).any(|s| s.len() >= 6 && out.printed.contains(s)) {

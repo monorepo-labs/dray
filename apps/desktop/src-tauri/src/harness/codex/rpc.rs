@@ -12,11 +12,11 @@
 //! responses. The writer and the pending map are shared with pi through
 //! [`crate::harness::rpc`]; the JSON-RPC framing is what stays here.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 use tokio::time::Duration;
@@ -90,7 +90,14 @@ pub struct RpcClient {
     tx: mpsc::UnboundedSender<Outbound>,
     next_id: Arc<AtomicI64>,
     pending: Pending<i64, RpcError>,
+    /// The ids the agent asked under that are not integers, each known here as
+    /// [`FOREIGN`] plus its place in the list.
+    foreign: Arc<Mutex<Vec<Value>>>,
 }
+
+/// Where the stand-ins for ids that are not integers start, far from any an
+/// agent counts to.
+const FOREIGN: i64 = i64::MIN;
 
 impl RpcClient {
     /// Takes the child's stdin and spawns the one task allowed to write to it.
@@ -105,6 +112,7 @@ impl RpcClient {
             tx,
             next_id: Arc::new(AtomicI64::new(1)),
             pending: Pending::new(),
+            foreign: Default::default(),
         }
     }
 
@@ -117,6 +125,9 @@ impl RpcClient {
     /// the response off the line itself, by this id, ahead of [`Self::accept`]
     /// — which would otherwise file it as a stray.
     pub fn request_detached(&self, method: &str, params: Value) -> Result<i64> {
+        if self.pending.ended() {
+            bail!("{method} was never sent — the agent exited");
+        }
         let id = self.next_id.fetch_add(1, Relaxed);
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
         Ok(id)
@@ -169,7 +180,7 @@ impl RpcClient {
     /// way Claude's `can_use_tool` does — so every server request must reach
     /// either this or [`Self::respond_err`].
     pub fn respond(&self, id: i64, result: Value) -> Result<()> {
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        self.send(&json!({"jsonrpc": "2.0", "id": self.asked_under(id), "result": result}))
     }
 
     /// Refuses a request the server made of us.
@@ -180,9 +191,36 @@ impl RpcClient {
     pub fn respond_err(&self, id: i64, code: i64, message: &str) -> Result<()> {
         self.send(&json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": self.asked_under(id),
             "error": {"code": code, "message": message},
         }))
+    }
+
+    /// The number an agent's own request is known by here. JSON-RPC lets the id
+    /// be a string, and some ACP agents send a UUID.
+    fn stand_in(&self, id: &Value) -> i64 {
+        if let Some(id) = id.as_i64() {
+            return id;
+        }
+        let mut foreign = self.foreign.lock().expect("foreign ids poisoned");
+        let at = foreign.iter().position(|known| known == id).unwrap_or_else(|| {
+            foreign.push(id.clone());
+            foreign.len() - 1
+        });
+        FOREIGN + at as i64
+    }
+
+    /// The id a request arrived under, which its answer has to carry unchanged.
+    fn asked_under(&self, id: i64) -> Value {
+        let foreign = self.foreign.lock().expect("foreign ids poisoned");
+        let at = usize::try_from(id.wrapping_sub(FOREIGN)).ok();
+        at.and_then(|at| foreign.get(at).cloned()).unwrap_or_else(|| json!(id))
+    }
+
+    /// The number the request `params` names went by, for an agent taking it
+    /// back or saying it is settled.
+    pub fn withdrawn_id(&self, params: &Value) -> Option<i64> {
+        params.get("requestId").filter(|id| !id.is_null()).map(|id| self.stand_in(id))
     }
 
     /// Routes one line off the child's stdout.
@@ -196,9 +234,12 @@ impl RpcClient {
         };
 
         let method = value.get("method").and_then(Value::as_str);
-        // Absent and null are both "no id" here. Only an integer id can be
-        // ours: the counter above mints nothing else.
-        let id = value.get("id").and_then(Value::as_i64);
+        // Absent and null are both "no id" here. An answer under anything but
+        // an integer is to nothing of ours: the counter above mints no other.
+        let id = match method {
+            Some(_) => value.get("id").filter(|id| !id.is_null()).map(|id| self.stand_in(id)),
+            None => value.get("id").and_then(Value::as_i64),
+        };
 
         match (id, method) {
             (Some(id), Some(method)) => Incoming::Request {
@@ -390,5 +431,50 @@ mod tests {
                 matched: false
             }
         ));
+    }
+
+    /// JSON-RPC lets an id be a string, and an ACP agent on the Rust SDK asks
+    /// under a UUID. Read as a notification, its permission request drew no card
+    /// and was never answered, and the turn hung.
+    #[tokio::test]
+    async fn an_ask_under_a_string_id_is_answered_under_that_id() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Outbound>();
+        let client = RpcClient::over(tx);
+        let mut sent = || match rx.try_recv() {
+            Ok(Outbound::Line(line)) => serde_json::from_str::<Value>(&line).unwrap(),
+            _ => panic!("nothing was written"),
+        };
+
+        for id in [json!("6f1c"), json!("9"), json!(""), json!(0)] {
+            let line = json!({"id": id, "method": "session/request_permission", "params": {}}).to_string();
+            let Incoming::Request { id: held, .. } = client.accept(&line).await else {
+                panic!("{id} is not read as a request");
+            };
+            client.respond(held, json!({})).unwrap();
+            assert_eq!(sent()["id"], id);
+            client.respond_err(held, -1, "no").unwrap();
+            assert_eq!(sent()["id"], id);
+        }
+
+        // No id at all is still a notification.
+        assert!(matches!(
+            client.accept(r#"{"id":null,"method":"session/update","params":{}}"#).await,
+            Incoming::Notification { .. }
+        ));
+    }
+
+    /// A prompt sent as the agent dies can go out after its output has ended and
+    /// the open turn was closed. Taken, it opened a turn nothing would end.
+    #[test]
+    fn a_prompt_for_an_agent_that_exited_is_refused() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Outbound>();
+        let client = RpcClient::over(tx);
+        client.request_detached("session/prompt", json!({})).unwrap();
+        assert!(rx.try_recv().is_ok());
+
+        client.fail_pending();
+        let err = client.request_detached("session/prompt", json!({})).unwrap_err();
+        assert!(err.to_string().contains("the agent exited"), "{err}");
+        assert!(rx.try_recv().is_err(), "nothing was written");
     }
 }

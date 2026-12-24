@@ -83,6 +83,24 @@ describe("heldAnswers", () => {
     expect(answerHeld("s1")).toBe(false);
   });
 
+  it("holds an answer the connection dropped under, and through a second drop while resending", async () => {
+    const lost = "lost the connection to box";
+    connected.add("box");
+    invoke.mockRejectedValueOnce(lost);
+    await answerCard("respond_permission", { requestId: "p2" }, permission("p2"));
+    expect(answerHeld("p2")).toBe(true);
+
+    invoke.mockRejectedValueOnce(lost);
+    reconnect("box");
+    await settle();
+    expect(answerHeld("p2")).toBe(true);
+
+    reconnect("box");
+    await settle();
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(answerHeld("p2")).toBe(false);
+  });
+
   it("keeps a refusal that is not about reaching the server", async () => {
     connected.add("box");
     invoke.mockRejectedValueOnce("paste the value first");

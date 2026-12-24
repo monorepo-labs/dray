@@ -34,7 +34,7 @@ import type { IssueAsset } from "@/types/events";
 type Cached = { generation: number; asset: IssueAsset | null };
 
 const cache = new Map<string, Cached>();
-const inFlight = new Map<string, Promise<IssueAsset | null>>();
+const inFlight = new Map<string, { generation: number; request: Promise<IssueAsset | null> }>();
 
 /// Screenshots are base64 in memory, so the cache is held to a byte budget,
 /// least recently used going first — `useChanges`' bargain. Without it every
@@ -73,25 +73,26 @@ function load(url: string): Promise<IssueAsset | null> {
   const entry = cached(url);
   if (entry) return Promise.resolve(entry.asset);
 
-  // Deduped, because one description can name the same image twice and React
-  // may mount both halves in the same frame.
-  const running = inFlight.get(url);
-  if (running) return running;
-
   // Captured before the request goes out. A read that started under the old key
   // is written under the old key, so it is a miss for every later reader rather
   // than an answer standing in for one nobody has asked for yet.
   const generation = issueGeneration();
 
+  // Deduped, because one description can name the same image twice and React
+  // may mount both halves in the same frame. Never onto an older generation's
+  // fetch, whose refusal is what the new one was asked to replace.
+  const running = inFlight.get(url);
+  if (running?.generation === generation) return running.request;
+
   const request = invoke<IssueAsset>("fetch_issue_asset", { url })
     .catch(() => null)
     .then((asset) => {
-      remember(url, { generation, asset });
-      inFlight.delete(url);
+      if (generation === issueGeneration()) remember(url, { generation, asset });
+      if (inFlight.get(url)?.request === request) inFlight.delete(url);
       return asset;
     });
 
-  inFlight.set(url, request);
+  inFlight.set(url, { generation, request });
   return request;
 }
 

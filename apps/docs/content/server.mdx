@@ -1,22 +1,22 @@
 ---
 title: Connect a server
-description: Connect a Linux server to the Mac app over SSH. Dray installs itself there, and your agents run there, not on your laptop.
+description: Connect a Linux server to the Dray app over SSH. Dray installs itself there, and your agents run there, not on your laptop.
 sidebar:
   order: 10
 ---
 
-All you need is a Linux server you can reach over SSH with a key. The Mac app does the rest.
+All you need is a Linux server you can reach over SSH with a key. The app does the rest.
 
 <Steps>
   <Step title="Add the server">
-    In the Mac app, open Settings → Servers → Add server and paste the SSH line, like `ssh root@1.2.3.4`.
+    In the Dray app, open Settings → Servers → Add server and paste the SSH line, like `ssh root@1.2.3.4`.
 
     <Frame>
       <img src="./images/server-add-light.png" alt="The Add server dialog with an SSH line pasted in" width="400" className="dark:hidden" />
       <img src="./images/server-add.png" alt="The Add server dialog with an SSH line pasted in" width="400" className="hidden dark:block" />
     </Frame>
 
-    The app connects with your Mac's own `ssh`. No port is opened, no password is stored, and Dray never sees your key. If SSH asks for a password, the app shows the `ssh-copy-id` line that sets up a key.
+    The app connects with your computer's own `ssh`. No port is opened, no password is stored, and Dray never sees your key. If SSH asks for a password, the app shows the `ssh-copy-id` line that sets up a key.
   </Step>
   <Step title="Install Dray there">
     If Dray is not on the server yet, the app offers to install it. Pick what else to install: Claude Code, Codex, pi, omp, fx, Grok Build, OpenCode and Antigravity, plus git, the GitHub CLI, ffmpeg and a browser for your agents.
@@ -61,5 +61,5 @@ This installs `dray` and `dray-serve` into `~/.local/bin`, then `dray setup` ask
 ## What works today
 
 - Linux on x86_64 and arm64.
-- You use it through the Mac app, or the [Dray app for iPhone](https://apps.apple.com/app/id6824145317): run `dray server tunnel on`, then `dray server pair`, and scan the code it prints. See [Pair your iPhone](/reference/remote-access#pair-your-iphone). There is no browser version.
+- You use it through the Dray app on a Mac, Linux or Windows, or the [Dray app for iPhone](https://apps.apple.com/app/id6824145317): run `dray server tunnel on`, then `dray server pair`, and scan the code it prints. See [Pair your iPhone](/reference/remote-access#pair-your-iphone). There is no browser version.
 - A Mac cannot be set up over SSH like this. To reach one Mac's sessions from another, use [Remote access](/reference/remote-access).

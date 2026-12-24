@@ -30,7 +30,7 @@ struct World {
     /// Agent37's metadata on each fork.
     tags: HashMap<String, Value>,
     /// The next call each [`Fault`] is for.
-    faults: Vec<(&'static str, String, Fault, Gate)>,
+    faults: Vec<(String, String, Fault, Gate)>,
 }
 
 /// What goes wrong with one call.
@@ -54,6 +54,17 @@ pub struct Gate {
     pub go: Arc<tokio::sync::Notify>,
 }
 
+#[allow(dead_code)]
+impl Gate {
+    pub async fn reached(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(20), self.met.notified()).await.expect("the call never came");
+    }
+
+    pub fn release(&self) {
+        self.go.notify_one();
+    }
+}
+
 #[derive(Clone)]
 pub struct Fake {
     world: Arc<Mutex<World>>,
@@ -67,18 +78,31 @@ impl Fake {
 
     /// Has the next `method` call whose path ends in `path` go wrong as `fault`.
     #[allow(dead_code)]
-    pub fn fault(&self, method: &'static str, path: &str, fault: Fault) -> Gate {
+    pub fn fault(&self, method: &str, path: &str, fault: Fault) -> Gate {
         let gate = Gate::default();
-        self.world.lock().unwrap().faults.push((method, path.into(), fault, gate.clone()));
+        self.world.lock().unwrap().faults.push((method.into(), path.into(), fault, gate.clone()));
         gate
+    }
+
+    /// Holds the next `METHOD /path` until released, before it does anything.
+    #[allow(dead_code)]
+    pub fn hold(&self, call: &str) -> Gate {
+        let (method, path) = call.split_once(' ').unwrap();
+        self.fault(method, path, Fault::HeldBefore)
     }
 
     /// A running sandbox on `prefix`'s account.
     #[allow(dead_code)]
     pub fn make(&self, prefix: &str) -> String {
+        self.sandbox(prefix, "running")
+    }
+
+    /// A new sandbox under `prefix`, already in `state`.
+    #[allow(dead_code)]
+    pub fn sandbox(&self, prefix: &str, state: &str) -> String {
         let mut world = self.world.lock().unwrap();
         let id = make(&mut world, prefix, None);
-        set(&mut world, &id, "running");
+        set(&mut world, &id, state);
         id
     }
 
@@ -459,7 +483,6 @@ async fn route(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<ht
     use http_body_util::BodyExt;
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
-
     let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     let (bearer, api_key, a37_key, confirm_boat, confirm_ibx, idempotency) = (
         header("authorization"),

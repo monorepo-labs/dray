@@ -35,7 +35,7 @@ import {
 } from "@/hooks/useNotices";
 import { hiddenChildren, leftToParent } from "@/lib/crew";
 import { repoChanged } from "@/lib/prSync";
-import { dropHeld, dropHeldAsks, heldFor, holdEarlyEvent, isAsk } from "@/lib/earlyEvents";
+import { dropHeld, dropStaleEarly, heldFor, holdEarlyEvent, isAsk } from "@/lib/earlyEvents";
 import { answerCard, answerHeld, onHeldClose } from "@/lib/heldAnswers";
 import { botServerOf, flushHeld, heldFlagFor, holdFlags, noteFlagWrite, onLanded, overlayHeld, settleAfterSend, unholdFlags, useHeldFlags } from "@/lib/heldFlags";
 import { fastFor, fastNotice } from "@/lib/fastMode";
@@ -45,7 +45,7 @@ import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
-import { keepRows, patchRow, withEntry } from "@/lib/keep";
+import { keepRows, overtaken, patchRow, retitled, stillRunning, withEntry, withRow } from "@/lib/keep";
 import { lineUp } from "@/lib/sendLine";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
@@ -55,7 +55,7 @@ import { stanceFor, taskStance } from "@/lib/permission";
 import { setPrewarmPicks, takeWarmBoat } from "@/lib/prewarm";
 import { carryImages, isProvisional, takeOver, nextMainSeq, provisionalId } from "@/lib/provisional";
 import { questionDrafts } from "@/lib/questionDrafts";
-import { appendLive, mergeMissed, missedEvents, type LiveState } from "@/lib/resync";
+import { appendLive, caughtUp, missedEvents, turnOver, type LiveState } from "@/lib/resync";
 import { forgetTranscript, keepTranscript, takeTranscript } from "@/lib/keptTranscripts";
 import { playNotification } from "@/lib/sound";
 import { activeSpace, allowedInSpace, moveSpace, orderProjects, PROJECT_ORDER_KEY, SPACE_KEY, SPACE_LIST_KEY } from "@/lib/space";
@@ -202,6 +202,11 @@ export const sessionsAnswered = (server: ServerId): boolean => answered.has(`${s
 /// events leave on separate queues, so a read can answer after a newer change
 /// and has to be able to tell.
 const indexWrites = new Map<string, number>();
+const noteWrite = (sessionId: string) => indexWrites.set(sessionId, (indexWrites.get(sessionId) ?? 0) + 1);
+
+/// The last title heard for each session, for the same reason: it arrives on
+/// its own, and the rest of the row is still the read's to say.
+const heardTitles = new Map<string, SessionTitleEvent>();
 
 /// Whether a remote server has been taken off the list since a read began.
 const removed = (server: ServerId): boolean =>
@@ -1938,7 +1943,7 @@ const applyIndexItem = (updated: SessionIndexItem) => {
     void retireIfDone(serverOfPath(updated.cwd));
     closeElsewhere(sessionId);
   }
-  indexWrites.set(sessionId, (indexWrites.get(sessionId) ?? 0) + 1);
+  noteWrite(sessionId);
   setSessionIndexItems((prev) => {
     // The ref, not the closure: this runs after the write, and the reader can
     // toggle the split while one is in flight. Judged against the captured
@@ -1963,28 +1968,10 @@ const applyIndexItem = (updated: SessionIndexItem) => {
       ? patchRow(prev, sessionId, () => updated)
       : prev.filter((i) => i.sessionId !== sessionId);
   });
-  // The open transcript keeps its own copy of the index fields, and it's what
-  // the composer reads `archived` from — left alone, settling the session on
-  // screen would swap in the unsettle bar only after a reselect. The location
-  // rides along for `dray session settle --delete-worktree`, which moves `cwd`
-  // out of the deleted tree.
-  setSessions((prev) =>
-    prev.map((s) =>
-      s.sessionId === sessionId
-        ? {
-            ...s,
-            harness: updated.harness,
-            archived: updated.archived,
-            pinned: updated.pinned,
-            hidden: updated.hidden,
-            cwd: updated.cwd,
-            worktreeName: updated.worktreeName,
-            worktreeRemoved: updated.worktreeRemoved,
-            branch: updated.branch,
-          }
-        : s,
-    ),
-  );
+  // Left alone, settling the session on screen would swap in the unsettle bar
+  // only after a reselect, and one renamed while the connection was down would
+  // keep its old name in the titlebar.
+  setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? withRow(s, updated) : s)));
   if (updated.archived) evictSessions({ sessionId });
 };
 
@@ -2417,6 +2404,7 @@ const deleteSession = async (sessionId: string): Promise<boolean> => {
 const forgetDeleted = (sessionId: string) => {
   // Its child dying is the last thing a deleted session says.
   deletedRef.current.add(sessionId);
+  noteWrite(sessionId);
   setSessionIndexItems((prev) => prev.filter((i) => i.sessionId !== sessionId));
   setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
   retireStreamingBlock(sessionId);
@@ -2612,9 +2600,13 @@ useEffect(() => {
 /// its last answer, which the sidebar draws dimmed.
 const readServer = (server: ServerId) => {
   const archived = showArchivedRef.current;
+  const writes = new Map(indexWrites);
+  const titles = new Map(heardTitles);
   invoke<SessionIndexItem[]>("list_session_index_items", { archived }, server)
-    .then((items) => {
+    .then((rows) => {
       if (removed(server)) return;
+      const items = rows.map((i) => retitled(i, titles.get(i.sessionId), heardTitles.get(i.sessionId)));
+      const moved = (id: string) => indexWrites.get(id) !== writes.get(id);
       lastIndex.set(`${server}:${archived}`, items);
       answered.add(`${server}:sessions`);
       // A remote answer noted its rows as it was qualified; This Mac's
@@ -2630,7 +2622,11 @@ const readServer = (server: ServerId) => {
         const was = known.get(item.sessionId);
         if (was && (was.model !== item.model || was.effort !== item.effort)) followModelPickRef.current(item);
       }
-      setSessionIndexItems((prev) => mergeFrom(prev, server, keepRows(prev, items), (i) => i.cwd));
+      setSessionIndexItems((prev) => {
+        const fresh = overtaken(prev.filter((i) => serverOfPath(i.cwd) === server), items, moved);
+        return mergeFrom(prev, server, keepRows(prev, fresh), (i) => i.cwd);
+      });
+      setStatusBySession((prev) => stillRunning(prev, items, serverStatusRef.current));
       if (server === LOCAL) setIndexSide(archived);
     })
     .catch((e) => {
@@ -2952,11 +2948,13 @@ useEffect(() => {
               // subagent could be the one asking. With the set drained and no
               // turn running, nothing is left that could answer them.
               if (tasks.length === 0 && statusOf(agentEvent.sessionId) !== "in_progress") {
-                setAsksBySession((prev) =>
-                  prev[agentEvent.sessionId]?.length
-                    ? { ...prev, [agentEvent.sessionId]: [] }
-                    : prev,
-                );
+                const { sessionId } = agentEvent;
+                void turnOver(
+                  () => serverStatusRef.current[sessionId],
+                  () => invoke<SessionIndexItem | null>("session_index_item", { sessionId }),
+                ).then((over) => {
+                  if (over) setAsksBySession((prev) => (prev[sessionId]?.length ? { ...prev, [sessionId]: [] } : prev));
+                });
               }
             }
 
@@ -3227,13 +3225,7 @@ const catchUp = async (
   if (!fresh) return false;
   if (!fresh.length) return true;
 
-  setSessions((prev) =>
-    prev.map((s) => {
-      if (s.sessionId !== sessionId) return s;
-      const events = mergeMissed(s.events, held, fresh);
-      return events === s.events ? s : { ...s, events };
-    }),
-  );
+  setSessions((prev) => caughtUp(prev, sessionId, held, fresh));
   const flushed = fresh.filter((e) => e.payload.type === "user_message" && e.payload.queued).length;
   if (flushed && !queueKnown) {
     setQueuedBySession((prev) =>
@@ -3346,7 +3338,7 @@ useEffect(() => {
     const ours = (sessionId: string) => serverOfSession(sessionId) === server;
     const without = <T,>(map: Record<string, T>): Record<string, T> =>
       Object.fromEntries(Object.entries(map).filter(([id]) => !ours(id)));
-    dropHeldAsks(ours);
+    dropStaleEarly(ours, !!payload.reply);
     setSessions((prev) => {
       for (const ask of asks) {
         if (!prev.some((s) => s.sessionId === ask.sessionId)) holdEarlyEvent(ask);
@@ -3418,9 +3410,12 @@ useEffect(() => {
       // The list read covers the sidebar alone. An open transcript holds its
       // own flags, and a settle made while the socket was down reached nobody.
       const writes = indexWrites.get(s.sessionId);
+      const title = heardTitles.get(s.sessionId);
       invoke<SessionIndexItem | null>("session_index_item", { sessionId: s.sessionId }, server)
         .then((item) => {
-          if (item && indexWrites.get(s.sessionId) === writes) applyIndexItemRef.current(item);
+          if (item && indexWrites.get(s.sessionId) === writes) {
+            applyIndexItemRef.current(retitled(item, title, heardTitles.get(s.sessionId)));
+          }
         })
         .catch((e) => console.error("could not reread", s.sessionId, e));
     }
@@ -3587,6 +3582,7 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
   // A cloud task whose machine is stopped opens from the copy kept here, and
   // catches up once a send brings the machine back.
   const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
+  const title = heardTitles.get(sessionId);
   const server = item ? serverOfPath(item.cwd) : serverOfSession(sessionId);
   const kept = isCloud(server) && !serverConnected(server) ? keptCloudTranscript(server, sessionId) : null;
   const abort = new AbortController();
@@ -3615,7 +3611,7 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
       // neighbour prefetch is not, so it is the first thing out once it stops
       // being a neighbour.
       if (touch) lastViewedRef.current.set(sessionId, Date.now());
-      upsertSession(snapshot);
+      upsertSession(retitled(snapshot, title, heardTitles.get(sessionId)));
       evictSessionsRef.current();
       return true;
     })
@@ -4193,6 +4189,7 @@ useEffect(() => {
 useEffect(() => {
   const listenerPromise = listen<SessionIndexItem>("session_created", (event) => {
     const item = event.payload;
+    noteWrite(item.sessionId);
     // A new session is never archived, so it belongs to the active list only.
     if (showArchivedRef.current) return;
 
@@ -4336,6 +4333,7 @@ useEffect(() => {
 useEffect(() => {
   const listenerPromise = listen<SessionTitleEvent>("session_title", (event) => {
     const { sessionId, title, titleLocked } = event.payload;
+    heardTitles.set(sessionId, event.payload);
     // A generated title can arrive after the rename that locked the row out of
     // order, so an unlocked one never lands on a locked row.
     const takes = (s: { sessionId: string; titleLocked: boolean }) =>

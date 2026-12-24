@@ -1352,6 +1352,23 @@ pub async fn set_continue_off(session_id: &str, off: bool) -> Result<Option<Sess
     Ok(written.flatten())
 }
 
+/// Drops the continues the runs of routine `routine` have scheduled, answering
+/// the entries it changed.
+pub async fn drop_run_continues(routine: &str) -> Result<Vec<SessionIndexItem>> {
+    let _guard = INDEX_LOCK.lock().await;
+    let mut sessions = read_index().await?;
+    let mut dropped = Vec::new();
+    for item in sessions.iter_mut().filter(|i| i.routine_run.as_deref() == Some(routine) && i.continue_at.is_some()) {
+        item.continue_at = None;
+        item.continue_off = false;
+        dropped.push(item.clone());
+    }
+    if !dropped.is_empty() {
+        write_session_index(sessions).await?;
+    }
+    Ok(dropped)
+}
+
 /// Claims a due continue for its timer: clears it only where it still names
 /// `at`, so a send or a newer schedule landing first wins. Answers the entry
 /// as written and whether to send — not where the reader cancelled it or

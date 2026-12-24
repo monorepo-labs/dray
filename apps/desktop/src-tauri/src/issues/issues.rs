@@ -563,6 +563,39 @@ pub struct TrackerAccount {
     pub org_name: String,
 }
 
+/// An answer about an account, kept until that account may have changed. A read
+/// started before then isn't kept: it lands after the forget, and would put
+/// the last account's answer back for as long as one is held.
+struct Kept<T>(std::sync::Mutex<(u64, Option<T>)>);
+
+impl<T: Clone> Kept<T> {
+    const fn new() -> Self {
+        Kept(std::sync::Mutex::new((0, None)))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (u64, Option<T>)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The answer held, and what [`keep`](Self::keep) wants back from a read
+    /// started now.
+    fn get(&self) -> (u64, Option<T>) {
+        self.lock().clone()
+    }
+
+    fn keep(&self, read: u64, answer: T) {
+        let mut held = self.lock();
+        if held.0 == read {
+            held.1 = Some(answer);
+        }
+    }
+
+    fn forget(&self) {
+        let mut held = self.lock();
+        *held = (held.0 + 1, None);
+    }
+}
+
 /// Why there is nothing to show.
 ///
 /// Typed for [`PrUnavailable`](crate::github::PrUnavailable)'s reason: the

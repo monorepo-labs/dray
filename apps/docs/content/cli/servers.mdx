@@ -83,7 +83,7 @@ Each connect, drop and reconnect of the address is written to the server's log, 
 dray server pair
 ```
 
-Prints a QR code holding the server's public address, its token and the machine's name. Point the iPhone's Camera at it, or scan it from **Add server** in the [Dray app for iPhone](https://apps.apple.com/app/id6824145317). Anyone holding the code can use the server. It needs the public address, so run `dray server tunnel on` first. On a Mac with the app, **Pair a phone** in Settings → Servers does the same; see [Pair your iPhone](/reference/remote-access#pair-your-iphone).
+Prints a QR code holding the server's public address, its token and the machine's name. Point the iPhone's Camera at it, or scan it from **Add server** in the [Dray app for iPhone](https://apps.apple.com/app/id6824145317). Anyone holding the code can use the server. It needs the public address, so run `dray server tunnel on` first. On a Mac with the app, **Connect a device** in Settings → Servers does the same; see [Pair your iPhone](/reference/remote-access#pair-your-iphone).
 
 ### Link to an org
 
@@ -125,12 +125,12 @@ dray machine add vps root@203.0.113.7
 dray machine ls
 ```
 
-Edits the list of machines this one reaches. On a Mac with the app, that is the list in Settings → Servers, and changes show there as you run them. On a Linux server, or a Mac with no app, it is that server's own list. Either way, it is the list `--machine <name>` picks from: any `dray` command run with it, such as `dray session new --machine vps`, runs on that machine instead. `dray machine` and `dray server` themselves act on this machine alone.
+Edits the list of machines this one reaches. On a Mac with the app, that is the list in Settings → Servers, and changes show there as you run them. On a Linux server, or a Mac with no app, it is that server's own list. Either way, it is the list `--machine <name>` picks from: a command run with it, such as `dray session new --machine vps`, runs on that machine instead. See [Other machines](/cli#other-machines) for the commands that take it. `dray machine` and `dray server` themselves act on this machine alone.
 
 | Command | What it does |
 |---|---|
 | `add <name> <address>` | Adds a server. It connects first, and is saved only if that works. |
-| `ls` | Lists the servers: name, address, and `connected`, `connecting`, `disconnected` or `off`, with the last error if it failed. `--json` for scripts. |
+| `ls` | Lists the servers: name, address, and `connected`, `connecting`, `disconnected` or `off`, then its OS, whether it is a sandbox, and the last error if it failed. `--json` for scripts. |
 | `rename <name> <new-name>` | Renames a server. An empty name, `""`, puts back its host. |
 | `connect <name>` | Connects now, or tries again on one that failed. Waits and says how it went. |
 | `disconnect <name>` | Stops connecting. It stays on the list with its token, and its agents keep running. |

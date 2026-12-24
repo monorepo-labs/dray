@@ -43,6 +43,8 @@ struct StartTaskSheet: View {
     @State private var starting = false
     @State private var cloning: (server: UUID, slug: String)?
     @State private var failure: String?
+    /// The last start while nothing has said it landed: the same one again asks first (`NewTask.unsure`).
+    @State private var unsure: (key: SessionKey, start: String)?
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -359,10 +361,16 @@ struct StartTaskSheet: View {
         // A bot's PR task runs in the PR's own checkout, wherever the plain task's picks point.
         guard let at = toBot ? initial : machinePick else { return failure = "No connected machine to start it on." }
         guard let cwd = await checkout(at) else { return }
+        let id = UUID().uuidString.lowercased()
         do {
             let item: SessionItem
-            let id = UUID().uuidString.lowercased()
+            let start = "\(cwd)|\(harness)|\(text)"
+            var landed: SessionItem?
+            if let last = unsure, last.key.server == at.server, last.start == start { landed = try await store.landed(last.key) }
+            if landed == nil { unsure = (SessionKey(server: at.server, id: id), start) }
             switch subject {
+            case _ where landed != nil:
+                item = landed!
             case .pr(let row, let pr):
                 item = try await store.call(at.server, "start_pr_session", [
                     "sessionId": .string(id),
@@ -388,11 +396,13 @@ struct StartTaskSheet: View {
                 item = snap
             }
             store.created(at.server, item)
+            unsure = nil
             text = ""
             Haptic.success()
             started(SessionKey(server: at.server, id: item.sessionId))
             dismiss()
         } catch {
+            if unsure?.key.id == id, (error as? DrayError)?.answered == true { unsure = nil }
             Haptic.error()
             let said = error.localizedDescription
             // Asked before anything is made, so nothing is left to tidy up.

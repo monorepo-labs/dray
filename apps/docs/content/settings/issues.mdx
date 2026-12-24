@@ -95,7 +95,7 @@ You start work from the Issues page itself; it never takes you to the new-task p
 - **Start task**, on a row when you hover it, starts a task at once on the agent, model, effort, permission mode and worktree setting your last new task used. Its prompt is the issue's tag, link and description. The button reads **Started** once it has.
 - **Send to** and a bot's name, beside it, sends the issue to the bot you last sent one to. Its arrow lists your other bots, and picking one sends it there at once. The bot is told in a message you don't see, and starts on it when it is free. Nothing is written to GitHub or Linear.
 - The opened issue ends in the same box the Pull requests page has. Its **Bot** / **Task** switch picks between sending the issue to a bot and starting a task yourself. On the Bot side, the same **Send to** button sends it, its arrow picking another bot. On the Task side, you can change the model, the machine and the worktree switch, then press the arrow or `⌘⏎`. Anything you type in **Anything to add? The issue goes with it.** goes along as a note; the issue itself is sent with it, unseen.
-- A Linear issue names no repository, so on the Task side you pick its project first. **Start task** on its row is greyed out, and its tooltip asks you to open the issue to pick a project.
+- For a Linear, GitLab or plugin issue, you pick the project first on the Task side. **Start task** on its row is greyed out, and its tooltip asks you to open the issue to pick a project.
 
 ### Tasks on an issue
 
@@ -105,7 +105,7 @@ The opened issue lists its tasks at the top, newest first, under **Task** or **T
 
 ### Issue cards in a bot's chat
 
-A bot can show GitHub issues as a card in its chat. Click an issue on the card to open it on this page; ⌘-click opens it on GitHub. The card itself is described on [Bots](/using-dray/bots).
+A bot can show GitHub, GitLab or plugin issues as a card in its chat. Click an issue on the card to open it on this page; ⌘-click opens it in its tracker. The card itself is described on [Bots](/using-dray/bots).
 
 ## Create an issue
 
@@ -134,7 +134,7 @@ A Linear key without write access cannot change either; Linear's refusal appears
 
 Type `#` in the composer. A menu lists your issues from the tracker that is picked. Keep typing to narrow it, then press `Return` to insert the tag.
 
-- Under Linear the menu shows issues assigned to you.
+- Under Linear and GitLab the menu shows issues assigned to you. Under a plugin it shows the first list its page offers, usually the same.
 - Under GitHub it shows every open issue in the session's own repository.
 
 The tag goes into your text with its title, like `#DRA-53 Add issue tracker integration` or `#owner/repo#121 Add a fourth harness`. The agent reads the title. It can fetch more through its own tools — Linear's MCP server, or `gh` for GitHub.
@@ -158,7 +158,7 @@ dray issue link DRA-53 --title "Add issue tracker integration" --url "https://li
 dray issue link owner/repo#12 --title "…" --url "…"
 ```
 
-A GitHub issue is always named `owner/repo#123`; a bare `#123` is refused, because a number alone names no repository. `dray new --issue DRA-53` links an issue to a session as it is created. All the commands and flags are on [Issues in the CLI](/cli/issues).
+A GitHub issue is always named `owner/repo#123`; a bare `#123` is refused, because a number alone names no repository. `dray session new --issue DRA-53` links an issue to a session as it is created. All the commands and flags are on [Issues in the CLI](/cli/issues).
 
 ## Limits
 

@@ -1,4 +1,5 @@
 import type { SessionSnapshot } from "@/types/events";
+import { isProvisional } from "@/lib/provisional";
 
 /// What evicted transcripts may hold between them, in JSON characters.
 const BUDGET = 32 * 1024 * 1024;
@@ -14,9 +15,11 @@ const BUDGET = 32 * 1024 * 1024;
 const kept = new Map<string, string>();
 let used = 0;
 
+/// A pending prompt's row is left out: the real one, or its failure, lands
+/// while this is kept and finds no row here to retire.
 export function keepTranscript(snapshot: SessionSnapshot, budget = BUDGET): void {
   forgetTranscript(snapshot.sessionId);
-  const json = JSON.stringify(snapshot);
+  const json = JSON.stringify({ ...snapshot, events: snapshot.events.filter((e) => !isProvisional(e)) });
   if (json.length > budget) return;
   kept.set(snapshot.sessionId, json);
   used += json.length;

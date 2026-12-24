@@ -233,3 +233,20 @@ async fn a_full_service_turns_new_servers_away_and_keeps_its_own() {
     assert_eq!(dial_in(&at, &ticket(&state, json!({ "sub": "s2" }))).await.err(), Some(503));
     assert!(dial_in(&at, &ticket(&state, json!({}))).await.is_ok());
 }
+
+#[test]
+fn origin_ok_matches_the_host_and_not_a_prefix() {
+    let own = "https://mcp.drayhq.com";
+    for good in ["http://localhost", "http://localhost:3000", "http://127.0.0.1:1", "http://[::1]:5173", own, "https://claude.ai"] {
+        assert!(super::origin_ok(good, own), "{good}");
+    }
+    for bad in [
+        "http://localhost:1@evil.example",
+        "http://localhost.evil.example",
+        "http://127.0.0.1.evil.example",
+        "https://evil.example",
+        "http://localhost@evil.example/",
+    ] {
+        assert!(!super::origin_ok(bad, own), "{bad} passed");
+    }
+}
