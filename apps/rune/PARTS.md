@@ -515,7 +515,7 @@ Files: `components/PrPanel.tsx`
 
 `parts/issues` · needs `issue-data` · [cases](port/issues.md) · 1,604 lines
 
-The issues page, and starting a task from an issue.
+The issues page, and starting a task from an issue. **Done.** It answers `Place::Detail(Page::Issues)` for the panel beside it, and draws `Place::TrackerSwitch`, `FirstTracker`, `Issue` and `StartModel` from the parts that own them. The box in `pane.rs` is the one `pulls` has in its `start.rs`: one of them should move to a crate.
 
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 

@@ -1,0 +1,367 @@
+//! What the page and its pane do under the pointer and the keys, which React has
+//! no tests for, through the real window with a server made of closures.
+
+use std::sync::{Arc, Mutex};
+
+use rune::{El, Key, KeyEvent, Mods, Runtime};
+use ui_base::{Action, App, Page, Part, Place, Reply, Value, fixture, json, offscreen};
+use ui_issues::data;
+
+use crate::page::state;
+use crate::{Issues, is_pull};
+
+/// Stands in for the shell: the page, with its details beside it.
+struct Shell;
+
+impl Part for Shell {
+    fn id(&self) -> &'static str {
+        "shell"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let Place::Frame = place else { return None };
+        let detail = app.draw(Place::Detail(Page::Issues));
+        let page = app.draw(Place::Page(app.nav.page)).unwrap_or_else(rune::el);
+        let page = rune::col().h_full().grow(1.0).min_w(0.0).child(page);
+        Some(
+            rune::row()
+                .w_full()
+                .h_full()
+                .child(page)
+                .children(detail.map(|e| rune::col().h_full().w(400.0).child(e))),
+        )
+    }
+}
+
+static PARTS: &[&dyn Part] = &[&Shell, &ui_issues::IssueData, &Issues];
+const COMMANDS: &[&str] = &[
+    "get_integrations",
+    "list_issues_page",
+    "list_issue_filters",
+    "list_models",
+    "list_session_index_items",
+    "get_issue",
+    "update_issue",
+    "send_issue_to_bot",
+    "send_msg",
+    "clone_github_repo",
+];
+
+#[derive(Default)]
+struct Calls {
+    got: Vec<(String, Value)>,
+    refused: Vec<&'static str>,
+}
+
+/// Every call the server got, and the commands it refuses.
+#[derive(Clone, Default)]
+struct Server(Arc<Mutex<Calls>>);
+
+impl Server {
+    fn refuse(&self, cmd: &'static str) {
+        self.0.lock().unwrap().refused.push(cmd);
+    }
+
+    /// What `cmd` was last called with.
+    fn got(&self, cmd: &str) -> Value {
+        let held = self.0.lock().unwrap();
+        let mut calls = held.got.iter().rev();
+        calls.find(|(c, _)| c == cmd).map_or(Value::Null, |(_, v)| v.clone())
+    }
+
+    fn times(&self, cmd: &str) -> usize {
+        self.0.lock().unwrap().got.iter().filter(|(c, _)| c == cmd).count()
+    }
+}
+
+fn launch(tracker: &str) -> (Runtime<App>, Server) {
+    launch_with(tracker, |_| {})
+}
+
+/// The page open on `tracker`, over the fixture's sessions, bot and issues.
+fn launch_with(tracker: &str, change: impl FnOnce(&mut App)) -> (Runtime<App>, Server) {
+    let all: Value = serde_json::from_str(include_str!("../fixtures/issues.json")).unwrap();
+    let server = Server::default();
+    let mut app = App::with_parts(PARTS);
+    fixture::world(&mut app);
+    app.store.projects[1].remote = Some("github.com/ada/site".into());
+    let half = server.clone();
+    app.answer_with(COMMANDS, move |cmd, args| {
+        let mut held = half.0.lock().unwrap();
+        held.got.push((cmd.into(), args.clone()));
+        if held.refused.contains(&cmd) {
+            return Reply::Err(json!("git said no"));
+        }
+        let of = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        Ok(match cmd {
+            "get_integrations" => all["integrations"]["linear"].clone(),
+            "list_issues_page" => {
+                let settled = args["query"]["settled"] == true;
+                let rows = &all["rows"][of(&args["query"]["tracker"])][if settled { "settled" } else { "open" }];
+                json!({ "issues": rows, "next": null })
+            }
+            "list_issue_filters" => all["filters"][of(&args["tracker"])].clone(),
+            "list_models" => json!([
+                { "id": "sonnet", "label": "Sonnet 5", "arg": "sonnet", "efforts": ["low", "high"], "defaultEffort": "high" },
+            ]),
+            "list_session_index_items" => json!([]),
+            "clone_github_repo" => json!([
+                { "path": "/home/ada/dray/engine", "name": "engine", "remote": "github.com/ada/engine", "lastSelected": "" },
+            ]),
+            "send_msg" => json!({}),
+            _ => Value::Null,
+        })
+    });
+    app.prefs.set("ade.issueTracker", tracker);
+    app.nav.page = Page::Issues;
+    change(&mut app);
+    ui_issues::IssueData.connected(&mut app);
+    let mut window = offscreen(app);
+    for _ in 0..3 {
+        window.frame(0.0);
+    }
+    (window, server)
+}
+
+fn press(window: &mut Runtime<App>, key: Key) {
+    chord(window, key, Mods::default());
+}
+
+fn chord(window: &mut Runtime<App>, key: Key, mods: Mods) {
+    window.key(KeyEvent { key, mods });
+    window.frame(0.0);
+    window.frame(0.0);
+}
+
+fn command() -> Mods {
+    Mods {
+        cmd: true,
+        ctrl: cfg!(not(target_os = "macos")),
+        ..Mods::default()
+    }
+}
+
+fn types(window: &mut Runtime<App>, words: &str) {
+    for c in words.chars() {
+        press(window, Key::Text(c.to_string()));
+    }
+}
+
+fn click(window: &mut Runtime<App>, key: &str) {
+    window.click(key);
+    window.frame(0.0);
+}
+
+fn says(window: &Runtime<App>, words: &str) -> bool {
+    window
+        .elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(words))
+}
+
+fn cursor(window: &Runtime<App>) -> Option<&str> {
+    state(&window.state).cursor.as_ref().map(|i| i.identifier.as_str())
+}
+
+fn picked(window: &Runtime<App>) -> Option<&str> {
+    data(&window.state).picked().map(|i| i.identifier.as_str())
+}
+
+const DRA_168: &str = "issues/list/Open/DRA-168";
+
+#[test]
+fn the_arrows_walk_the_rows_and_return_opens_one() {
+    let (mut window, _) = launch("linear");
+    press(&mut window, Key::Down);
+    assert_eq!((cursor(&window), picked(&window)), (Some("DRA-173"), None));
+    press(&mut window, Key::Down);
+    assert_eq!(cursor(&window), Some("DRA-168"));
+    press(&mut window, Key::Enter);
+    assert_eq!(picked(&window), Some("DRA-168"));
+    // An open pane follows the selection.
+    press(&mut window, Key::Down);
+    assert_eq!(picked(&window), Some("DRA-181"));
+    for _ in 0..9 {
+        press(&mut window, Key::Down);
+    }
+    assert_eq!(picked(&window), Some("DRA-64"), "it stops at the last");
+}
+
+#[test]
+fn the_panel_shuts_the_issue_and_the_key_reopens_it() {
+    let (mut window, _) = launch("linear");
+    click(&mut window, DRA_168);
+    assert_eq!(picked(&window), Some("DRA-168"));
+    window.update(|app, tx| app.act(Action::Panel(None), tx));
+    assert_eq!((picked(&window), cursor(&window)), (None, Some("DRA-168")));
+    chord(&mut window, Key::Text("e".into()), command());
+    assert_eq!(picked(&window), Some("DRA-168"));
+    chord(&mut window, Key::Text("e".into()), command());
+    assert_eq!(picked(&window), None);
+}
+
+#[test]
+fn escape_drops_the_search_and_keeps_the_caret() {
+    let (mut window, _) = launch("linear");
+    click(&mut window, "issues/search");
+    types(&mut window, "nav");
+    let asked = |w: &Runtime<App>| data(&w.state).page().unwrap().query().text.clone();
+    assert_eq!(asked(&window).as_deref(), Some("nav"));
+    press(&mut window, Key::Escape);
+    assert_eq!(asked(&window), None);
+    types(&mut window, "x");
+    assert_eq!(asked(&window).as_deref(), Some("x"), "the caret stayed");
+}
+
+#[test]
+fn another_tracker_starts_its_own_search() {
+    let (mut window, _) = launch("linear");
+    click(&mut window, "issues/search");
+    types(&mut window, "nav");
+    window.update(|app, tx| {
+        app.prefs.set("ade.issueTracker", "github");
+        app.act(Action::TrackerPicked("github".into()), tx);
+    });
+    window.frame(0.0);
+    window.frame(0.0);
+    assert!(says(&window, "#248"));
+    assert_eq!(state(&window.state).search.text, "");
+}
+
+#[test]
+fn a_finished_group_is_read_as_it_opens() {
+    let (mut window, server) = launch("linear");
+    assert_eq!(server.got("list_issues_page")["query"]["settled"], false);
+    click(&mut window, "issues/list/head/Settled/Completed");
+    assert_eq!(server.got("list_issues_page")["query"]["settled"], true);
+    assert_eq!(server.times("list_issues_page"), 2);
+    click(&mut window, "issues/list/head/Open/Started");
+    assert!(!says(&window, "DRA-168"), "folding one takes its rows");
+    // Drawn again, it asks nothing new.
+    click(&mut window, "issues/list/head/Settled/Completed");
+    click(&mut window, "issues/list/head/Settled/Completed");
+    assert_eq!(server.times("list_issues_page"), 2);
+}
+
+#[test]
+fn a_digit_moves_the_status_from_the_row() {
+    let (mut window, server) = launch("linear");
+    click(&mut window, &format!("{DRA_168}/status"));
+    press(&mut window, Key::Text("3".into()));
+    assert_eq!(server.got("update_issue")["stateId"], "s2");
+    assert_eq!(picked(&window), None, "the row under it was not pressed");
+}
+
+#[test]
+fn github_opens_on_what_involves_the_reader_and_a_repository_narrows_it() {
+    let (mut window, server) = launch("github");
+    let asked = |s: &Server| s.got("list_issues_page")["query"].clone();
+    assert_eq!(asked(&server)["scope"], "involved");
+    click(&mut window, "issues/state/1");
+    assert_eq!(asked(&server)["settled"], true);
+    click(&mut window, "issues/repo");
+    click(&mut window, "issues/repo/4");
+    let query = asked(&server);
+    assert_eq!(
+        (&query["teamId"], &query["scope"]),
+        (&json!("ada/site"), &json!("assigned"))
+    );
+}
+
+#[test]
+fn a_row_sends_its_issue_to_the_bot() {
+    let (mut window, server) = launch("linear");
+    window.update(|app, _| crate::start::quick_send(app, issue("DRA-168"), "bot"));
+    let args = server.got("send_issue_to_bot");
+    assert_eq!((&args["botId"], &args["note"]), (&json!("bot"), &Value::Null));
+    assert_eq!(args["issue"]["identifier"], "DRA-168");
+    window.frame(0.0);
+    assert!(says(&window, "Sent to Developer"));
+    assert_eq!(window.state.prefs.str("dray.issueSendBot"), Some("bot"));
+}
+
+#[test]
+fn a_task_starts_in_the_issues_own_checkout() {
+    let (mut window, server) = launch("github");
+    window.update(|app, tx| crate::start::quick_start(app, issue("ada/site#12"), tx));
+    let args = server.got("send_msg");
+    assert_eq!(args["cwd"], window.state.store.projects[1].path.as_str());
+    assert_eq!((&args["model"], &args["effort"]), (&json!("sonnet"), &json!("high")));
+    assert_eq!(args["issueIds"], json!(["ada/site#12"]));
+    assert_eq!(server.times("clone_github_repo"), 0);
+}
+
+#[test]
+fn one_with_no_checkout_is_cloned_first() {
+    let (mut window, server) = launch("github");
+    window.update(|app, tx| crate::start::quick_start(app, issue("ada/engine#7"), tx));
+    assert_eq!(server.got("clone_github_repo")["slug"], "ada/engine");
+    assert_eq!(server.got("send_msg")["cwd"], "/home/ada/dray/engine");
+}
+
+#[test]
+fn a_clone_that_fails_starts_nothing_and_says_why() {
+    let (mut window, server) = launch("github");
+    server.refuse("clone_github_repo");
+    window.update(|app, tx| crate::start::quick_start(app, issue("ada/engine#7"), tx));
+    let act = crate::start::act_of(&window.state, "ada/engine#7", crate::start::Button::Task);
+    let why = "Could not clone ada/engine into ~/dray: git said no";
+    assert_eq!(act, Some(&crate::start::Act::Failed(why.into())));
+    assert_eq!(server.times("send_msg"), 0);
+}
+
+#[test]
+fn the_note_goes_with_the_issue() {
+    let (mut window, server) = launch("github");
+    for key in [Key::Down, Key::Down, Key::Down, Key::Enter] {
+        press(&mut window, key);
+    }
+    assert_eq!(picked(&window), Some("ada/site#12"));
+    click(&mut window, "issue/note");
+    types(&mut window, "keep it small");
+    chord(&mut window, Key::Enter, command());
+    assert_eq!(server.got("send_issue_to_bot")["note"], "keep it small");
+    assert!(says(&window, "Sent to Developer."));
+
+    click(&mut window, "issue/mode/1");
+    click(&mut window, "issue/note");
+    types(&mut window, "and fast");
+    chord(&mut window, Key::Enter, command());
+    let prompt = server.got("send_msg")["prompt"].as_str().unwrap().to_string();
+    assert!(prompt.starts_with("#ada/site#12 "), "{prompt}");
+    assert!(prompt.ends_with("\n\nand fast"), "{prompt}");
+}
+
+#[test]
+fn a_linear_issue_waits_for_a_project() {
+    let (mut window, server) = launch_with("linear", |app| app.prefs.set("dray.prStartMode", "task"));
+    click(&mut window, DRA_168);
+    click(&mut window, "issue/note");
+    chord(&mut window, Key::Enter, command());
+    assert_eq!(server.times("send_msg"), 0);
+    click(&mut window, "issues/composer/project");
+    click(&mut window, "issues/composer/project/0");
+    click(&mut window, "issue/send");
+    assert_eq!(
+        server.got("send_msg")["cwd"],
+        window.state.store.projects[0].path.as_str()
+    );
+}
+
+fn issue(identifier: &str) -> dray_core::issues::IssueRef {
+    let tracker = if identifier.contains('#') { "github" } else { "linear" };
+    let title = "An issue";
+    serde_json::from_value(json!({
+        "tracker": tracker, "id": identifier, "identifier": identifier, "title": title, "url": "",
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_pull_request_is_no_issue() {
+    assert!(is_pull("https://github.com/monorepo-labs/dray/pull/12"));
+    assert!(is_pull("https://gitlab.com/group/sub/app/-/merge_requests/7"));
+    assert!(!is_pull("https://github.com/monorepo-labs/dray/issues/12"));
+    assert!(!is_pull("https://linear.app/dray/issue/DRA-12"));
+    assert!(!is_pull(""));
+}
