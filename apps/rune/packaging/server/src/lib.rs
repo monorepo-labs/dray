@@ -16,6 +16,7 @@ use ui_base::{App, Part, error_text, rune};
 #[cfg(not(target_os = "macos"))]
 mod child;
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod launchd;
 mod run;
 
