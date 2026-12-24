@@ -13,8 +13,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,362 |
-| Wave 2 | 38 | 49,808 |
+| Wave 1 | 26 | 42,439 |
+| Wave 2 | 38 | 49,731 |
 | Wave 3 | 22 | 22,107 |
 | All | 86 | 114,579 in 532 files |
 
@@ -249,11 +249,13 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 
 ### signin
 
-`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 641 lines
+`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 718 lines
 
-Signing an agent in: the method picker, the terminal dialog, the account list behind it. Five screens open it.
+Signing an agent in: the dialog, the method picker, the account list behind it. Five screens open it. **Done.** A screen calls `dialog::open` from a handler and `dialog::float` while drawing. Servers other than This Mac answer through `Machines`, which `machines` and `cloud` fill in. `ServerUpdateLine.tsx`'s lines are here too (`failure`), since a part can't draw another's.
 
-Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `hooks/useAgentAccounts.ts`
+React opens the dialog from `bots`, `cloud-bots`, `composer` (GitHub), `composer-notices` and `onboarding`. Left: number each opening, so after `forget` and `open` on one id a late reply can't reach the new dialog. `cloud` (#2539) has its own `SignInAgent`, login and server update; the second to merge should use the first's.
+
+Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `components/ServerUpdateLine.tsx` `hooks/useAgentAccounts.ts`
 
 ### vault
 
@@ -623,17 +625,19 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 Making and editing a bot.
 
+The new bot dialog calls `ui_signin::dialog::forget` in `on_close`, since React mounts a fresh one each time.
+
 Files: `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,560 lines
+`parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,483 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. Installing an update has no answer in Rune yet: `rune-update` exists and is unread.
 
 From `settings`: About draws what `app.part::<Updater>()` holds. Fill it, and take `Action::CheckUpdates` and `Action::InstallUpdate`.
 
-Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/ServerUpdateLine.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
+Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 
 ### dictation
 
@@ -776,6 +780,8 @@ Files: `components/settings/TranscriptionSettings.tsx`
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
 Settings' Agents tab.
+
+Call `ui_signin`'s `want_options` with no harness as the form closes, or a reopened one keeps its old answer.
 
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 
