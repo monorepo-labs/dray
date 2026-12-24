@@ -107,9 +107,17 @@ Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui
 
 ### kit-lists
 
-`crates/kit` (`menu` `list`, new `picker` `reorder` `confetti`) · needs `theme` `icons` · [cases](port/kit.md) · 1,713 lines
+`crates/kit` (`menu` `list` `picker` `reorder` `search` `pick` `chip` `rail` `confetti` `bullets` `typing`) · needs `theme` `icons` · [cases](port/kit.md) · 1,713 lines
 
-Menus **(done)**, the searchable picker list every composer menu and picker is built on, drag to reorder, page search, the settle confetti.
+Menus, the picker list every composer menu and picker is built on, drag to reorder, page search, the settle confetti. **Done**: `./snap kit`.
+
+- A button that opens a menu goes through `menu_trigger`, or `opens_menu` on a task chip. Both open on the way down, as Radix does.
+- `Picker` never takes focus: the field above it keeps the caret and moves the pick with `step`.
+- `Drags` holds one drag per list. A row that also does something on click gives it to `Drags::clicks`, which a drag swallows.
+- `rail_pop` is for a card at the rail's foot, `Place::SidebarFoot`.
+- `burst_confetti` takes the button's rect. The window draws the paper, and closes menus when it loses focus.
+
+Left, for their callers: `composer` sends `note_typing` when `Typing` says to and calls `continue_list`; whoever settles a task calls `burst_confetti`.
 
 Files: `components/ui/context-menu.tsx` `components/ui/dropdown-menu.tsx` `components/composer/PickerMenu.tsx` `components/ListGroup.tsx` `components/PageSearch.tsx` `components/PickTarget.tsx` `components/RailPop.tsx` `components/TaskChip.tsx` `hooks/useDebouncedSearch.ts` `hooks/useDragReorder.ts` `lib/list.ts` `lib/typing.ts` `lib/confetti.ts`
 

@@ -1,12 +1,14 @@
 //! `NewBotDialog.tsx`: the dialog, its pickers, and the question before a delete.
 
-use rune::{Color, El, Side, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::cloud::{Error, LOCAL, ServerStatus};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::session::Harness;
 use ui_base::faces::{COLOURS, Colour, Mood, SHAPES, bot_face};
 use ui_base::icons::dray;
-use ui_base::kit::{At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, focus_ring, input, spinner};
+use ui_base::kit::{
+    At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, focus_ring, input, menu_trigger, spinner,
+};
 use ui_base::{App, Place, fade, stand_in, type_};
 
 use crate::form::{Form, change, close, harness, shown_server, shut, submit, verb};
@@ -227,11 +229,11 @@ fn built(app: &App, id: &str, trigger: Button) -> El {
     }
 }
 
-fn toggle(id: &'static str) -> impl Fn(&mut App) {
-    move |app| match app.menu(id) {
+fn opens(e: El, id: &'static str) -> El {
+    menu_trigger(e, move |app: &mut App, _: &mut Tx| match app.menu(id) {
         Some(_) => app.menu = None,
         None => app.open_menu(id, At::Key(id.into(), Side::Bottom)),
-    }
+    })
 }
 
 /// Whether there is anywhere but This Mac to put a bot.
@@ -257,12 +259,8 @@ fn server_trigger(app: &App, form: &Form) -> Option<El> {
     // starts that one.
     let button =
         trigger(app, SERVER_MENU, "Server", name(app, &value), Some(glyph)).disabled(form.busy || form.made.is_some());
-    Some(
-        built(app, SERVER_MENU, button)
-            .gap(6.0)
-            .max_w(160.0)
-            .on_press(toggle(SERVER_MENU)),
-    )
+    let e = built(app, SERVER_MENU, button).gap(6.0).max_w(160.0);
+    Some(opens(e, SERVER_MENU))
 }
 
 fn server_menu(app: &App, form: &Form) -> Option<Menu<App>> {
@@ -285,25 +283,24 @@ fn server_menu(app: &App, form: &Form) -> Option<Menu<App>> {
     if has_cloud(app) {
         entries.push(
             pick(CLOUD, "Cloud".into())
-                .icon(&dray::CLOUD)
-                .icon_size(14.0)
-                .gap(8.0)
+                // `gap-2`, over the 6px between a row's parts.
+                .lead(row().pr(2.0).child(icon(&dray::CLOUD, 14.0).color(ink)))
                 .into(),
         );
     }
     entries.push(pick(LOCAL, name(app, LOCAL)).into());
     for server in remotes(app) {
-        let mut item = pick(&server.id, server.name.clone());
+        let mut item = pick(&server.id, server.name.clone()).truncate();
         if server.status != ServerStatus::Connected {
             let note = text("disconnected").font(type_::UI).color(ink).dim(0.7);
-            // `pl-3`, half of it the kit's own gap after its spacer.
-            item = item.disabled(true).trailing(note.pl(6.0));
+            item = item.disabled(true).trail(note.pl(12.0));
         }
         entries.push(item.into());
     }
     Some(
         Menu::new("bot-form/server-menu", open.at.clone(), entries)
             .ui_text()
+            .auto_width()
             .min_width(160.0)
             .max_width(384.0),
     )
@@ -328,9 +325,7 @@ fn stance_trigger(app: &App, form: &Form, harness: Harness) -> El {
     let label = stance::MODES.iter().find(|(mode, _)| *mode == now);
     let label = label.map_or("Permissions", |(_, label)| label);
     let button = trigger(app, STANCE_MENU, "Switch permission", label.into(), None);
-    let e = built(app, STANCE_MENU, button)
-        .help("Switch permission")
-        .on_press(toggle(STANCE_MENU));
+    let e = opens(built(app, STANCE_MENU, button).help("Switch permission"), STANCE_MENU);
     match tint(app, now) {
         Some(tint) if app.menu(STANCE_MENU).is_none() => e.hover_fill(tint),
         _ => e,
