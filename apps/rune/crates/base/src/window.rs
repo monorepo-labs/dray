@@ -52,12 +52,14 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
-        focused: cx.window_focused(),
     });
+    // A focused field that goes takes its focus with it, as in a browser. Rune
+    // would pass it to the next control, and the rest of a passphrase with it.
+    cx.no_focus_rescue();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
-    // As an HTML button takes them.
-    cx.press_on_return();
+    // Tab stops at every button and a click focuses it, as in the React app.
+    cx.web_focus();
     cx.press_on_space_release();
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
@@ -66,7 +68,6 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     };
     col()
         .key("window")
-        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx))
         .w_full()
         .h_full()
         .fill(look.frame())
@@ -74,4 +75,96 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .children(over)
         .children(app.take_layer())
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+    use crate::Page;
+
+    fn stage(app: &App) -> El {
+        let button = |key: &'static str| el().key(key).size(80.0, 30.0).role("button").focusable(true);
+        let gone = app.nav.page != Page::NewTask;
+        col()
+            .children((!gone).then(|| button("going")))
+            .child(button("staying"))
+    }
+
+    #[test]
+    fn focus_goes_with_the_control_that_held_it() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 100.0), stage));
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("going", true));
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("going"));
+        rt.update(|app, _| app.nav.page = Page::Settings);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt), None);
+    }
+
+    #[derive(Default)]
+    struct Marks(ui_kit::Copied<u8>);
+
+    fn copying(app: &App) -> El {
+        let slow = el().key("slow").size(80.0, 30.0).role("button");
+        let tip = ui_kit::Tip::new("After a while").side(rune::Side::Bottom).delay(0.5);
+        col()
+            .child(app.tip("slow", slow, tip))
+            .child(
+                el().key("copy")
+                    .size(80.0, 30.0)
+                    .on_press(|_: &mut App, tx: &mut rune::Tx| {
+                        App::copy("the text", 7, tx, |app| &mut app.part_mut::<Marks>().0)
+                    }),
+            )
+    }
+
+    fn running() -> Runtime<App> {
+        let mut app = App::bare();
+        app.stage = Some(((400.0, 300.0), copying));
+        let mut rt = Runtime::new(app, view, (400.0, 300.0), Env::new(true, 1.0));
+        rt.poll = Some(|app, clock, tx| app.poll(clock, tx));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn a_copy_is_marked_once_written_and_for_a_while() {
+        let mut rt = running();
+        let marked = |rt: &mut Runtime<App>| rt.state.part_mut::<Marks>().0.is(&7);
+        let mut write = |rt: &mut Runtime<App>, answer| {
+            rt.click("copy");
+            rt.frame(0.0);
+            let write = rt.take_copy_request().unwrap();
+            assert_eq!(write.content().text(), "the text");
+            assert!(!marked(rt), "not before it is written");
+            rt.complete_copy(write.id().unwrap(), answer);
+            rt.frame(0.0);
+            marked(rt)
+        };
+        assert!(!write(&mut rt, Err(rune::CopyError::Failed("no".into()))));
+        assert!(write(&mut rt, Ok(())));
+        rt.frame(1.5);
+        assert!(rt.state.part_mut::<Marks>().0.is(&7));
+        rt.frame(0.2);
+        assert!(!rt.state.part_mut::<Marks>().0.is(&7));
+    }
+
+    #[test]
+    fn a_tooltip_with_a_delay_waits_for_it() {
+        let mut rt = running();
+        let (x, y) = rt.find("slow").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.4);
+        assert!(rt.find("slow/tip").is_none());
+        rt.frame(0.2);
+        rt.frame(0.0);
+        assert!(rt.find("slow/tip").is_some());
+    }
 }

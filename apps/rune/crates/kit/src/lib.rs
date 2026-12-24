@@ -22,15 +22,15 @@ pub use alert::Alert;
 pub use button::{Button, Size, Variant};
 pub use copied::{COPIED_SECS, Copied};
 pub use dialog::Dialog;
-pub use escape::{Escape, cancels_window};
-pub use field::{Input, input, spinner, switch, switch_disabled};
+pub use escape::cancels_window;
+pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_disabled};
 pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
 pub use tabs::{Segment, icon_toggle, segmented, tab_button};
 pub use tooltip::{Tip, Tips, truncated};
 
-use rune::{Color, Curve, Easing, El, HelpLook, Side, Spring, el};
+use rune::{Color, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, el};
 pub use rune_kit_core::headless;
 use ui_theme::{Theme, fade, radius, type_};
 
@@ -59,11 +59,17 @@ pub(crate) fn popover_surface(look: &Look, surface: El) -> El {
 pub const TRANSITION: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
 
 /// The same 150ms, for what comes and goes: Rune enters and leaves on springs alone.
-pub(crate) const FADE: Spring = Spring::new(0.15, 0.0);
+pub const ANIMATE: SpringPair = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.15, 0.0));
 
 /// The 3px ring a focused control wears, at half the ring colour.
 pub fn focus_ring(look: &Look, e: El) -> El {
     e.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5))
+}
+
+/// What a control with no focus style of its own wears: the browser's outline,
+/// 2px astride its edge, in half the ring colour.
+pub fn outline(look: &Look, e: El) -> El {
+    e.focus_ring(2.0, -1.0, fade(look.c.ring, 0.5))
 }
 
 /// Tooltips as `tooltip.tsx` draws them, for `El::help`: words alone, or a name

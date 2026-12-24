@@ -1,7 +1,8 @@
 use std::f32::consts::{PI, TAU};
 
-use rune::{Color, Cursor, El, Icon, el, icon, row, text};
-use ui_theme::{fade, radius, type_};
+use rune::{Color, Cursor, El, Icon, LoopSpec, TextStyle, el, icon, row, text};
+use ui_icons::lucide;
+use ui_theme::{Palette, fade, radius, type_};
 
 use crate::{Look, TRANSITION, shadows};
 
@@ -28,8 +29,8 @@ pub enum Size {
     IconXs,
 }
 
-/// Chroma under this is a grey, to CSS.
-const GREY: f32 = 4e-4;
+/// Chroma under this is a grey with no hue, to Chromium, in a colour written as hex.
+const GREY: f32 = 0.02;
 
 /// Every button's 1px border takes room, drawn or not.
 const BORDER: f32 = 1.0;
@@ -128,7 +129,9 @@ impl Variant {
                 hover: if open {
                     c.secondary
                 } else {
-                    mix_oklch(c.foreground, 0.05, c.secondary)
+                    // Default's own light sheet says 2%, where the variant says 5.
+                    let soft = look.palette == Palette::Default && !look.dark;
+                    mix_oklch(c.foreground, if soft { 0.02 } else { 0.05 }, c.secondary)
                 },
                 ink: look.var("--secondary-foreground"),
                 shadow: Some("--shadow-surface"),
@@ -183,8 +186,11 @@ pub struct Button {
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
-    font_size: Option<f32>,
+    font: Option<TextStyle>,
     muted: bool,
+    ink: Option<Color>,
+    icon_ink: Option<Color>,
+    busy: bool,
     disabled: bool,
     autofocus: bool,
     open: Option<bool>,
@@ -204,8 +210,11 @@ impl Button {
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
-            font_size: None,
+            font: None,
             muted: false,
+            ink: None,
+            icon_ink: None,
+            busy: false,
             autofocus: false,
             disabled: false,
             open: None,
@@ -222,7 +231,10 @@ impl Button {
 
     /// `AlertDialogAction`: small, at 13px. [`Variant::Danger`] where it destroys something.
     pub fn action(key: impl Into<String>, label: impl Into<String>) -> Button {
-        Button::new(key).label(label).size(Size::Sm).font_size(13.0)
+        Button::new(key)
+            .label(label)
+            .size(Size::Sm)
+            .font(type_::medium(type_::UI))
     }
 
     /// The words on it.
@@ -263,9 +275,9 @@ impl Button {
         self
     }
 
-    /// Where a caller writes `text-ui` or `text-sm` on the button.
-    pub fn font_size(mut self, size: f32) -> Self {
-        self.font_size = Some(size);
+    /// Where a caller writes `text-ui` or `font-normal` over the size's own type.
+    pub fn font(mut self, font: TextStyle) -> Self {
+        self.font = Some(font);
         self
     }
 
@@ -290,6 +302,25 @@ impl Button {
     /// `text-muted-foreground`, taking the full ink on hover.
     pub fn muted(mut self) -> Self {
         self.muted = true;
+        self
+    }
+
+    /// `text-*`, in place of the variant's own ink, at rest and on hover.
+    pub fn ink(mut self, ink: Color) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// `[&_svg]:text-*`: the glyph's own colour, which hover leaves alone.
+    pub fn icon_ink(mut self, ink: Color) -> Self {
+        self.icon_ink = Some(ink);
+        self
+    }
+
+    /// Its work is under way: `Loader2` turning before the label, no press, and
+    /// full strength, since the spinner is the state.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -346,27 +377,36 @@ impl Button {
             None => e.no_focus_ring(),
         };
 
+        let ink = self.ink.unwrap_or(paint.ink);
         let tint = |e: El| {
             if self.muted {
                 e.color(look.c.muted_foreground)
-                    .group_color(look.c.foreground)
+                    .group_color(ink)
                     .hover_motion(TRANSITION, TRANSITION)
             } else {
-                e.color(paint.ink)
+                e.color(ink)
             }
         };
+        let stain = |e: El| match self.icon_ink {
+            Some(own) => e.color(own),
+            None => tint(e),
+        };
         let glyph = self.icon_size.unwrap_or(m.icon);
-        e = e.children(self.icon.map(|i| tint(icon(i, glyph))));
+        e = if self.busy {
+            e.child(stain(icon(&lucide::LOADER2, glyph)).looping(LoopSpec::rotation(1.0)))
+        } else {
+            e.children(self.icon.map(|i| stain(icon(i, glyph))))
+        };
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
-            let style = rune::TextStyle {
-                size: self.font_size.unwrap_or(m.font),
+            let style = self.font.unwrap_or(TextStyle {
+                size: m.font,
                 line_height: m.line,
                 ..type_::medium(type_::UI)
-            };
+            });
             e = e.child(tint(text(label).font(style)));
         }
-        e = e.children(self.end.map(|(i, opacity)| tint(icon(i, glyph)).opacity(opacity)));
+        e = e.children(self.end.map(|(i, opacity)| stain(icon(i, glyph)).opacity(opacity)));
         e = e.children(self.trailing);
         if let Some(name) = name {
             e = e.label(name);
@@ -378,8 +418,11 @@ impl Button {
         if self.autofocus {
             e = e.autofocus();
         }
+        if self.busy {
+            return e.disabled(true).inert();
+        }
         if self.disabled {
-            return e.disabled(true).inert().dim(0.5);
+            return e.disabled(true).inert().opacity(0.5);
         }
         e.cursor(Cursor::Pointer).hover_motion(TRANSITION, TRANSITION)
     }
@@ -401,4 +444,75 @@ fn mix_oklch(a: Color, p: f32, b: Color) -> Color {
     let at = |a: f32, b: f32| b + (a - b) * p;
     let chroma = at(ac, bc);
     Color::from_oklab([at(al, bl), chroma * hue.cos(), chroma * hue.sin(), at(aa, ba)])
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    const VARIANTS: [(&str, Variant); 6] = [
+        ("default", Variant::Default),
+        ("outline", Variant::Outline),
+        ("secondary", Variant::Secondary),
+        ("ghost", Variant::Ghost),
+        ("destructive", Variant::Destructive),
+        ("danger", Variant::Danger),
+    ];
+
+    /// `c` as it lands on black and on white, which gives its alpha away too.
+    fn landed(c: Color) -> Vec<f32> {
+        let coded = |v: f32| match v <= 0.0031308 {
+            true => 12.92 * v,
+            false => 1.055 * v.powf(1.0 / 2.4) - 0.055,
+        };
+        let on = |bg: f32| [c.r, c.g, c.b].map(|v| 255.0 * (coded(v) * c.a + bg * (1.0 - c.a)));
+        [on(0.0), on(1.0)].concat()
+    }
+
+    /// Every colour the React buttons compute to, read off them in a browser.
+    #[test]
+    fn paints_what_react_does_in_every_look() {
+        let looks: Value = serde_json::from_str(include_str!("../fixtures/buttons.json")).unwrap();
+        let mut wrong = Vec::new();
+        for (name, seen) in looks.as_object().unwrap() {
+            let (id, mode) = name.rsplit_once('-').unwrap();
+            let palette = Palette::ALL.into_iter().find(|p| p.id() == id).unwrap();
+            let look = Look::new(palette, mode == "dark", false);
+            for (state, want) in seen.as_object().unwrap() {
+                let (variant, state) = state.split_once('/').unwrap();
+                let (_, v) = VARIANTS.into_iter().find(|(n, _)| *n == variant).unwrap();
+                let paint = v.paint(&look, state.starts_with("open"));
+                let mut check = |what: &str, ours: Color| {
+                    let want: Vec<f32> = serde_json::from_value::<Vec<Vec<f32>>>(want[what].clone())
+                        .map(|w| w.concat())
+                        .unwrap();
+                    let ours = landed(ours);
+                    if ours.iter().zip(&want).any(|(a, b)| (a - b).abs() > 1.6) {
+                        wrong.push(format!("{name} {variant}/{state} {what}: {ours:.0?}, React {want:?}"));
+                    }
+                };
+                check(
+                    "fill",
+                    if state.ends_with("hover") {
+                        paint.hover
+                    } else {
+                        paint.fill
+                    },
+                );
+                let focus = state == "focus";
+                check("border", if focus { paint.focus_border } else { paint.border });
+                if focus {
+                    check("ring", paint.ring.unwrap_or(Color::TRANSPARENT));
+                }
+                let ink: Vec<f32> = serde_json::from_value(want["ink"].clone()).unwrap();
+                let ours = landed(paint.ink);
+                if ours.iter().zip(&ink).any(|(a, b)| (a - b).abs() > 1.6) {
+                    wrong.push(format!("{name} {variant}/{state} ink: {ours:.0?}, React {ink:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }

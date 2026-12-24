@@ -32,9 +32,7 @@ pub fn kbd(look: &Look, cap: &str) -> El {
     // An arrow in the font sits a pixel high beside ⌘ and thins out this small.
     let key = |key: &str| match arrow(key) {
         Some(arrow) => icon(arrow, 12.0).color(look.c.muted_foreground),
-        None => text(key)
-            .font(type_::medium(type_::XS))
-            .color(look.c.muted_foreground),
+        None => text(key).font(type_::medium(type_::XS)).color(look.c.muted_foreground),
     };
     row()
         .h(20.0)

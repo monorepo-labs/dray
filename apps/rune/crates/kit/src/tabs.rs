@@ -1,7 +1,7 @@
 use rune::{Color, Cursor, Curve, Easing, El, Icon, el, icon, row, text};
 use ui_theme::{fade, radius, type_};
 
-use crate::{Look, field::fades, focus_ring, shadows};
+use crate::{Look, field::fades, outline, shadows};
 
 /// `rounded-full`: more than half of anything here.
 const PILL: f32 = 999.0;
@@ -19,11 +19,7 @@ pub fn tab_button(look: &Look, key: impl rune::IntoMemoKey, label: &str, active:
     let words = if active {
         words.color(look.var("--sidebar-accent-foreground"))
     } else {
-        fades(
-            words
-                .color(look.c.muted_foreground)
-                .group_color(look.c.foreground),
-        )
+        fades(words.color(look.c.muted_foreground).group_color(look.c.foreground))
     };
     row()
         .key(key)
@@ -58,7 +54,8 @@ impl Segment {
         }
     }
 
-    /// One that draws `content`, a glyph say, and says its label to a screen reader.
+    /// One that draws `content` and says its label to a screen reader. A glyph is
+    /// inked with the segment; anything with parts brings inks of its own.
     pub fn content(label: impl Into<String>, content: El) -> Segment {
         Segment {
             content: Some(content),
@@ -116,7 +113,7 @@ pub fn segmented(
             .preserve_focus_on_press(true)
             .children(on.then_some(thumb))
             .child(content);
-        pick(i, focus_ring(look, cell))
+        pick(i, outline(look, cell))
     };
     el().key(key)
         .role("group")
@@ -156,7 +153,7 @@ pub fn icon_toggle(
         } else {
             cell.child(fades(glyph.color(c.muted_foreground).group_color(c.foreground)))
         };
-        pick(i, focus_ring(look, cell))
+        pick(i, outline(look, cell))
     };
     row()
         .key(key)

@@ -1,20 +1,26 @@
-use rune::{Color, Cursor, Curve, Easing, El, SpringPair, Transition, Tx, col, el, icon, row, text};
+use std::ops::Range;
+
+use rune::{Color, Cursor, Curve, Easing, El, Span, Transition, Tx, col, el, icon, rich, row, text};
 use ui_icons::lucide;
 use ui_theme::{radius, type_};
 
-use crate::{FADE, Layer, Look, SHADOW_LG, TRANSITION, focus_ring, headless, popover_surface, shadows};
+use crate::{ANIMATE, Layer, Look, SHADOW_LG, TRANSITION, focus_ring, headless, popover_surface, shadows};
 
 /// The scrim lifts slower than anything else fades.
 const LIFT: Curve = Curve::tween(0.25, Easing::cubic(0.4, 0.0, 0.2, 1.0));
 
 /// `dialog.tsx` and `alert-dialog.tsx`.
 ///
-/// One the reader opened opens on its first field, or its first control where
-/// it has none. An alert opens on its [`crate::Button::cancel`], wherever that sits.
+/// One the reader opened opens on its first field, else on its first button. One
+/// whose body holds buttons and no field says which with `El::autofocus`. An
+/// alert opens on its [`crate::Button::cancel`], wherever that sits.
 pub struct Dialog {
     key: String,
     title: String,
+    title_end: Option<El>,
     description: Option<String>,
+    described: Option<El>,
+    strong: Option<Range<usize>>,
     body: Vec<El>,
     footer: Vec<El>,
     width: f32,
@@ -29,7 +35,10 @@ impl Dialog {
         Dialog {
             key: key.into(),
             title: title.into(),
+            title_end: None,
             description: None,
+            described: None,
+            strong: None,
             body: Vec::new(),
             footer: Vec::new(),
             width: 400.0,
@@ -54,6 +63,27 @@ impl Dialog {
         self
     }
 
+    /// The description where part of it is coloured or in code: `shown` is drawn
+    /// and `text` is what a screen reader says.
+    pub fn described(mut self, text: impl Into<String>, shown: El) -> Self {
+        self.described = Some(shown);
+        self.description(text)
+    }
+
+    /// Bytes of the description in the page's own ink and medium, as a name in it is written.
+    pub fn strong(mut self, range: Range<usize>) -> Self {
+        self.strong = Some(range);
+        self
+    }
+
+    /// A header whose right end holds a control of its own, so there is no
+    /// close cross. The title's row is 28px high with or without one.
+    pub fn title_end(mut self, control: Option<El>) -> Self {
+        self.cross = false;
+        self.title_end = Some(control.unwrap_or_else(el));
+        self
+    }
+
     /// Something under the header, 16px below what came before it.
     pub fn child(mut self, e: El) -> Self {
         self.body.push(e);
@@ -72,15 +102,14 @@ impl Dialog {
         self
     }
 
-    /// No cross, where the header's right end holds a control of its own.
+    /// `showClose={false}`: no cross, where something else closes it or nothing does.
     pub fn no_cross(mut self) -> Self {
         self.cross = false;
         self
     }
 
     /// Neither Escape nor a press outside closes it, while something it started
-    /// still runs. A cross still shows, and still closes: drop it with
-    /// [`Dialog::no_cross`].
+    /// still runs. A cross still shows, and still closes.
     pub fn held(mut self) -> Self {
         self.dismissible = false;
         self
@@ -89,16 +118,27 @@ impl Dialog {
     /// Floats it. `close` runs when the reader dismisses it.
     pub fn build<S: 'static>(self, look: &Look, layer: &mut Layer, close: impl Fn(&mut S, &mut Tx) + Clone + 'static) {
         let c = &look.c;
-        let lines = |words: String, style, ink| text(words).font(style).color(ink).wrap();
-        let title = lines(
-            self.title.clone(),
-            type_::medium(type_::UI),
-            look.var("--popover-foreground"),
-        );
-        let about = self
-            .description
-            .clone()
-            .map(|d| lines(d, type_::UI, c.muted_foreground));
+        let title = text(self.title.clone())
+            .font(type_::medium(type_::UI))
+            .color(look.var("--popover-foreground"))
+            .wrap();
+        let title = match self.title_end {
+            Some(end) => row()
+                .min_h(28.0)
+                .gap(8.0)
+                .items_center()
+                .justify_between()
+                .child(title)
+                .child(end),
+            None => title,
+        };
+        let strong = self.strong.iter();
+        let strong = strong.map(|r| Span::new(r.start, r.end).weight(500.0).color(c.foreground));
+        let about = self.described.or_else(|| {
+            let words = rich(self.description.clone()?, strong.collect());
+            Some(words.font(type_::UI).color(c.muted_foreground).wrap())
+        });
+        let bare = self.body.is_empty();
         let mut card = shadows(col(), SHADOW_LG)
             .w_full()
             .max_w(self.width)
@@ -110,7 +150,15 @@ impl Dialog {
             .child(col().gap(6.0).child(title).children(about))
             .children(self.body);
         if !self.footer.is_empty() {
-            card = card.child(row().justify_end().gap(8.0).children(self.footer));
+            let mut footer = self.footer;
+            if bare && !self.alert {
+                footer = footer
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, e)| if i == 0 { e.autofocus() } else { e })
+                    .collect();
+            }
+            card = card.child(row().justify_end().gap(8.0).children(footer));
         }
         if self.cross {
             let close = close.clone();
@@ -131,26 +179,45 @@ impl Dialog {
         }
 
         let closes = self.dismissible && !self.alert;
-        let fade = SpringPair::new(FADE, FADE);
         let mut scrim = el()
+            .key(format!("{}/scrim", self.key))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .a11y_hidden()
             .fill(Color::BLACK.alpha(0.5))
-            .transition(Transition::opacity().springs(fade));
+            .transition(Transition::opacity().springs(ANIMATE));
         if closes {
             // Lifts under the pointer because a press there closes it. Light lifts
             // less, its scrim already reading thinner over a bright page.
             let lifted = if look.dark { 0.4 } else { 0.48 };
-            scrim = scrim.hover_fill(Color::BLACK.alpha(lifted)).hover_motion(LIFT, LIFT);
+            let close = close.clone();
+            scrim = scrim
+                .hover_fill(Color::BLACK.alpha(lifted))
+                .hover_motion(LIFT, LIFT)
+                .press_on_down()
+                .on_press(move |s: &mut S, tx: &mut Tx| close(s, tx));
         }
+        let card = popover_surface(look, card)
+            // Its own blank room, or a press there falls through to the scrim.
+            .on_press(|_: &mut S, _: &mut Tx| {})
+            .transition(Transition::scale(0.95).springs(ANIMATE));
+        // The scrim is inside the modal: Rune gives nothing outside one its hover.
+        let window = col()
+            .w_full()
+            .h_full()
+            .center()
+            .no_focus_ring()
+            .child(scrim)
+            .child(card);
         headless::Dialog::new(self.key)
             .open(true)
             .role(if self.alert { "alertdialog" } else { "dialog" })
             .label(self.title)
             .description(self.description.unwrap_or_default())
-            .click_outside(closes)
+            .click_outside(false)
             .close_disabled(!self.dismissible)
-            .scrim(scrim)
-            .layer_box(col().center())
-            .content(popover_surface(look, card).transition(Transition::scale(0.95).springs(fade)))
+            .content(window)
             .on_close_tx(close)
             .build(layer);
     }

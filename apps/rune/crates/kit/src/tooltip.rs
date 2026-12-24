@@ -1,8 +1,8 @@
-use rune::{Align, BoolHandler, El, Side, SpringPair, Transition, Tx, Vec2, col, row, text};
+use rune::{Align, BoolHandler, El, Side, Transition, Tx, Vec2, col, row, text};
 use ui_theme::{radius, type_};
 
 use crate::keys::shortcut_keys;
-use crate::{Caps, FADE, Layer, Look, SHADOW_XS, popover_surface, shadows};
+use crate::{ANIMATE, Caps, Layer, Look, SHADOW_XS, popover_surface, shadows};
 
 /// The gap between a tooltip and what it names.
 const GAP: f32 = 6.0;
@@ -176,16 +176,22 @@ impl Tip {
         // skips bare words, so both are.
         let side = if keyed { 6.0 } else { 12.0 };
         let body = if self.lines.is_empty() {
-            row().gap(6.0).items_center().children(self.pieces.into_iter().filter_map(|p| match p {
-                Piece::Words(w) => Some(words(w, type_::XS)),
-                Piece::Keys(caps) => shortcut_keys(look, &caps),
-                Piece::El(e) => Some(e),
-            }))
+            row()
+                .gap(6.0)
+                .items_center()
+                .children(self.pieces.into_iter().filter_map(|p| match p {
+                    Piece::Words(w) => Some(words(w, type_::XS)),
+                    Piece::Keys(caps) => shortcut_keys(look, &caps),
+                    Piece::El(e) => Some(e),
+                }))
         } else {
-            col().gap(2.0).items_start().children(self.lines.into_iter().map(|(w, medium)| {
-                let style = if medium { type_::medium(type_::XS) } else { type_::XS };
-                words(w, style).wrap_anywhere()
-            }))
+            col()
+                .gap(2.0)
+                .items_start()
+                .children(self.lines.into_iter().map(|(w, medium)| {
+                    let style = if medium { type_::medium(type_::XS) } else { type_::XS };
+                    words(w, style).wrap_anywhere()
+                }))
         };
         let body = body
             .px(side)
@@ -269,8 +275,7 @@ fn slide(side: Side) -> Transition {
         _ => (Vec2::new(0.0, 0.5), (-8.0, 0.0)),
     };
     let zoom = Transition::scale_anchor(0.95, edge);
-    Transition::asymmetric(zoom.combined(Transition::offset(from.0, from.1)), zoom)
-        .springs(SpringPair::new(FADE, FADE))
+    Transition::asymmetric(zoom.combined(Transition::offset(from.0, from.1)), zoom).springs(ANIMATE)
 }
 
 /// `TruncatedText.tsx`: `words` cut after `lines`, shown whole in a tooltip

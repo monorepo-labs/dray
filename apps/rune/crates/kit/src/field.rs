@@ -3,6 +3,48 @@ use ui_theme::{fade, radius};
 
 use crate::{Look, TRANSITION, focus_ring};
 
+/// What an input's box shows of the field in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldState {
+    pub focused: bool,
+    pub invalid: bool,
+    pub disabled: bool,
+}
+
+/// `inputClassName`: the box alone, for a caller whose field is not a plain [`input`].
+pub fn input_box(look: &Look, key: &str, state: FieldState, field: El) -> El {
+    let c = &look.c;
+    let (edge, ring) = match (state.invalid, look.dark) {
+        (true, true) => (fade(c.destructive, 0.5), fade(c.destructive, 0.4)),
+        (true, false) => (c.destructive, fade(c.destructive, 0.2)),
+        _ if state.focused => (c.ring, fade(c.ring, 0.5)),
+        _ => (c.input, fade(c.ring, 0.5)),
+    };
+    let fill = match (look.dark, state.disabled) {
+        (true, false) => fade(c.input, 0.3),
+        (true, true) => fade(c.input, 0.8),
+        (false, false) => Color::TRANSPARENT,
+        (false, true) => fade(c.input, 0.5),
+    };
+    let mut e = row()
+        .key(key)
+        .h(32.0)
+        // `px-2.5` and the border, which Rune draws over the padding.
+        .px(11.0)
+        .items_center()
+        .radius(radius::LG)
+        .border(1.0, edge)
+        .fill(fill)
+        .child(field);
+    // A refused value wears its ring with or without focus.
+    e = if state.invalid {
+        e.outline(3.0, 0.0, ring)
+    } else {
+        e.focus_within_ring(3.0, 0.0, ring)
+    };
+    if state.disabled { e.inert().opacity(0.5) } else { e }
+}
+
 /// `input.tsx`: a single-line field.
 ///
 /// Everything past `new` is a class or an attribute some caller puts on it.
@@ -139,42 +181,18 @@ impl<'a> Input<'a> {
             return row().key(self.key).items_center().child(field);
         }
 
-        let faint = match (look.dark, self.disabled) {
-            (true, false) => fade(c.input, 0.3),
-            (true, true) => fade(c.input, 0.8),
-            (false, false) => Color::TRANSPARENT,
-            (false, true) => fade(c.input, 0.5),
+        let state = FieldState {
+            focused: self.edit.focused,
+            invalid: self.invalid,
+            disabled: self.disabled,
         };
-        let (edge, halo) = match (self.invalid, look.dark) {
-            (false, _) => (c.input, None),
-            (true, false) => (c.destructive, Some(fade(c.destructive, 0.2))),
-            (true, true) => (fade(c.destructive, 0.5), Some(fade(c.destructive, 0.4))),
-        };
-        // The second ring lies on the border, to colour it: Rune has no border
-        // that follows a focus inside.
-        let mut line = row()
-            .w_full()
-            .h_full()
-            .pl(1.0 + self.pad_left)
-            .pr(11.0)
-            .items_center()
-            .radius(radius::LG)
-            .child(field);
-        let mut e = row()
-            .key(self.key)
+        let e = input_box(look, &self.key, state, field)
             .h(self.height)
-            .radius(radius::LG)
-            .border(1.0, edge)
-            .fill(self.fill.filter(|_| !look.dark && !self.disabled).unwrap_or(faint));
-        match halo {
-            Some(halo) => e = e.outline(3.0, 0.0, halo),
-            None => {
-                line = line.focus_within_ring(1.0, -1.0, c.ring).focus_ring_radius(radius::LG);
-                e = e.focus_within_ring(3.0, 0.0, fade(c.ring, 0.5));
-            }
+            .pl(1.0 + self.pad_left);
+        match self.fill {
+            Some(fill) if !look.dark && !self.disabled => e.fill(fill),
+            _ => e,
         }
-        let e = e.child(line);
-        if self.disabled { e.inert().dim(0.5) } else { e }
     }
 }
 
@@ -211,7 +229,7 @@ pub fn switch_disabled(look: &Look, key: &str, name: &str, on: bool) -> El {
     switch(look, key, name, on)
         .disabled(true)
         .cursor(rune::Cursor::NotAllowed)
-        .dim(0.5)
+        .opacity(0.5)
 }
 
 /// `spinner.tsx`: a 15% arc on a faint ring, once round in 0.4s. Drawn on a
@@ -221,7 +239,8 @@ pub fn spinner(size: f32, ink: Color) -> El {
         let path = Path::arc([8.0; 2], 6.0, 0.0, std::f32::consts::TAU * share);
         canvas(
             Shape::new()
-                .stroke_path(&path, 2.0, LineCap::Round, color)
+                // The box scales the path and not its stroke.
+                .stroke_path(&path, size / 8.0, LineCap::Round, color)
                 .view_box(16.0, 16.0),
         )
         .absolute(0.0, 0.0)

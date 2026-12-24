@@ -11,7 +11,8 @@ const TEXT: TextStyle = TextStyle {
 /// `alert.tsx`: a boxed note, as wide as it is let be.
 pub struct Alert {
     title: String,
-    description: Option<El>,
+    description: Option<String>,
+    child: Option<El>,
     icon: Option<&'static Icon>,
 }
 
@@ -21,18 +22,20 @@ impl Alert {
         Alert {
             title: title.into(),
             description: None,
+            child: None,
             icon: None,
         }
     }
 
     /// The quiet sentence under the title.
-    pub fn description(self, words: impl Into<String>) -> Self {
-        self.child(text(words.into()).font(TEXT).wrap())
+    pub fn description(mut self, words: impl Into<String>) -> Self {
+        self.description = Some(words.into());
+        self
     }
 
-    /// Anything else under the title, in the quiet ink where it sets none.
+    /// Anything else under the title, in inks of its own.
     pub fn child(mut self, e: El) -> Self {
-        self.description = Some(e);
+        self.child = Some(e);
         self
     }
 
@@ -46,12 +49,15 @@ impl Alert {
     pub fn build(self, look: &Look) -> El {
         let ink = look.var("--popover-foreground");
         let title = text(self.title).font(type_::medium(TEXT)).color(ink).wrap();
+        let quiet = look.c.muted_foreground;
+        let about = self.description.map(|d| text(d).font(TEXT).color(quiet).wrap());
         let words = col()
             .grow(1.0)
             .shrink()
             .gap(2.0)
             .child(title)
-            .children(self.description.map(|d| col().color(look.c.muted_foreground).child(d)));
+            .children(about)
+            .children(self.child);
         let box_ = row()
             .role("alert")
             .w_full()
