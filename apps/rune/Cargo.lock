@@ -2648,9 +2648,12 @@ dependencies = [
 name = "part-bot-cards"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-issues",
+ "ui-prs",
 ]
 
 [[package]]
