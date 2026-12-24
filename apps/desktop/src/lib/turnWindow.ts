@@ -8,3 +8,8 @@
 /// against under 100ms for reading, transferring and parsing the 11MB log they
 /// came from. Eight covers a full pane at any height this app runs at.
 export const FIRST_MOUNT = 8;
+
+/// How many of those the opening draws before the rest, which follow once it
+/// has painted. Three stand taller than the pane in nearly every chat, and
+/// where they don't the rest is drawn before anything shows.
+export const FIRST_DRAWN = 3;

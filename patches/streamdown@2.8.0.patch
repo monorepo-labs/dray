@@ -1,0 +1,9 @@
+diff --git a/dist/highlighted-body-PUFBAJJF.js b/dist/highlighted-body-PUFBAJJF.js
+index 150fed4b1701d404d9a4638bf86b974f11996c29..01401ac5a21520d8ea30b9219ca41f33b79e12da 100644
+--- a/dist/highlighted-body-PUFBAJJF.js
++++ b/dist/highlighted-body-PUFBAJJF.js
+@@ -1,2 +1,2 @@
+ "use client";
+-import {B,f,c}from'./chunk-QFRCQQWI.js';import {useContext,useState,useEffect}from'react';import {jsx}from'react/jsx-runtime';var T=({code:s,isIncomplete:l=false,language:e,maxHeight:d,raw:t,className:a,startLine:c$1,lineNumbers:p,...f$1})=>{let{shikiTheme:r}=useContext(B),o=f(),[H,i]=useState(t);return useEffect(()=>{if(!o){i(t);return}let n=true,u=o.highlight({code:s,isIncomplete:l,language:e,themes:r},B=>{n&&i(B);});return u&&i(u),()=>{n=false;}},[s,l,e,r,o,t]),jsx(c,{className:a,language:e,lineNumbers:p,maxHeight:d,result:H,startLine:c$1,...f$1})};export{T as HighlightedCodeBlockBody};
+\ No newline at end of file
++import {B,f,c}from'./chunk-QFRCQQWI.js';import {useContext,useState,useEffect}from'react';import {jsx}from'react/jsx-runtime';var T=({code:s,isIncomplete:l=false,language:e,maxHeight:d,raw:t,className:a,startLine:c$1,lineNumbers:p,...f$1})=>{let{shikiTheme:r}=useContext(B),o=f(),[H,i]=useState(()=>o&&o.highlight({code:s,isIncomplete:l,language:e,themes:r})||t);return useEffect(()=>{if(!o){i(t);return}let n=true,u=o.highlight({code:s,isIncomplete:l,language:e,themes:r},B=>{n&&i(B);});return u&&i(u),()=>{n=false;}},[s,l,e,r,o,t]),jsx(c,{className:a,language:e,lineNumbers:p,maxHeight:d,result:H,startLine:c$1,...f$1})};export{T as HighlightedCodeBlockBody};

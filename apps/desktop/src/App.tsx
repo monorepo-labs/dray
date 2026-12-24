@@ -1109,18 +1109,25 @@ function App() {
     [subagents, selectedSubagentId],
   );
 
+  // The open session by its index row until its transcript lands. Its folder
+  // and branch are known at the click, and read off the transcript alone they
+  // went blank and came back, redrawing the window each way. Not on a server
+  // that is down: a read there fails, and landing is what asks it again.
+  const openedRow = selectedSession ? null : sessionIndexItems.find((i) => i.sessionId === selectedSessionId);
+  const openedSession = selectedSession ?? (openedRow && serverConnected(serverOfPath(openedRow.cwd)) ? openedRow : null);
+
   // A bot's folder is a git repository only for its own history, which Dray
   // commits, and a scratch folder is none at all — so no Commit button, no
   // branch and no pull request lookup.
-  const noRepoWork = !!selectedSession && (!!botAt(bots, selectedSession.cwd) || isScratchPath(selectedSession.cwd));
+  const noRepoWork = !!openedSession && (!!botAt(bots, openedSession.cwd) || isScratchPath(openedSession.cwd));
 
   // What the composer's handoff row draws itself from, and — one line down —
   // which branch the pull requests are looked up by. Read on the same falling
   // edge as those, since a turn is what moves all of it.
   const { status: workStatus, refresh: refreshWorkStatus } = useWorkStatus(
-    noRepoWork ? "" : selectedSession?.cwd ?? "",
+    noRepoWork ? "" : openedSession?.cwd ?? "",
     busy,
-    selectedSession?.sessionId,
+    openedSession?.sessionId,
   );
   const handoffConfig = useHandoffConfig();
 
@@ -1795,9 +1802,11 @@ function App() {
   // `workStatus.branch` is git's own reading of HEAD and outranks the name the
   // index carries, which is only ever a guess made at creation — see
   // `sessionBranch`. It lands a frame late and the fallback covers that frame.
-  const prBranch = selectedSession && !noRepoWork
-    ? sessionBranch(selectedSession, workStatus?.branch)
+  const prBranch = openedSession && !noRepoWork
+    ? sessionBranch(openedSession, workStatus?.branch)
     : null;
+  const markHere = prMarks.prFor(openedSession?.projectPath ?? "", prBranch);
+  const prTabUp = panelShown && (panelTab === "pr" || panelTab === null);
   // The header's way back from a hidden session, which has no sidebar row. The
   // loaded side first, else asked of the backend: with the sidebar on the other
   // side of the settled split the parent is not in the list, and still exists.
@@ -1826,9 +1835,9 @@ function App() {
   // reads true — harmless, because a merged PR never settles and the poll is
   // gated on that too.
   const pullRequests = usePullRequest(
-    selectedSession?.cwd ?? "",
+    openedSession?.cwd ?? "",
     prBranch,
-    panelShown && (panelTab === "pr" || panelTab === null),
+    prTabUp,
     // No opening the pane when a PR appears: an agent posts a merge card in
     // the chat for that (`dray session merge-card`), and the pane opens by hand.
     // A merge or a reopen changes what the sidebar's mark should say, and that
@@ -1840,6 +1849,8 @@ function App() {
     // has filtered the mutated repo off screen, and a plain refresh only reads
     // what is visible then. See the hook.
     () => prMarks.refreshAfterWrite(),
+    // The tab draws it, and the tab row while the mark stands in for an answer.
+    prTabUp || !!markHere,
   );
   // The pull requests page. Its rows come off the marks above; the picked one
   // is re-found among them on every read, so its pane follows the latest mark.
@@ -2198,7 +2209,6 @@ function App() {
   // this can never leave a tab drawn for a branch it found no PR on. The two
   // can disagree — the mark is looked up by the branch the index remembers and
   // the panel by the one git reports — and the window closes either way.
-  const markHere = prMarks.prFor(selectedSession?.projectPath ?? "", prBranch);
   const hasPrTab =
     prTabVisible(pullRequests.prs, pullRequests.error) || (pullRequests.loading && !!markHere);
 
@@ -2583,7 +2593,7 @@ function App() {
   // pointed — a worktree, or a project switched away from since. The `@` picker
   // resolves against the same directory for the same reason, and off the same
   // expression so the two can't answer for different trees.
-  const composerCwd = selectedSession?.cwd ?? projectPath;
+  const composerCwd = openedSession?.cwd ?? projectPath;
   // What the `&` picker offers: the space's sessions in the repo this composer
   // is aimed at. The **space** is the same outer scope `visibleSessions` takes,
   // and for the same reason — a session another space is running must not be
@@ -2591,7 +2601,7 @@ function App() {
   // deliberately not applied: that is a way of looking at the sidebar, where
   // this follows where the prompt is actually going, and the two come apart the
   // moment a session is open in a project the reader has filtered away.
-  const composerProject = selectedSession?.projectPath ?? projectPath;
+  const composerProject = openedSession?.projectPath ?? projectPath;
   const composerServer = composerProject ? serverOfPath(composerProject) : LOCAL;
   const { reachable: reachableSessions, refresh: refreshReachableSessions } = useReachableSessions(composerServer);
   const connectedServers = useServers();

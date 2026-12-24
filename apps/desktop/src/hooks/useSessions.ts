@@ -3656,21 +3656,20 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
   const kept = isCloud(server) && !serverConnected(server) ? keptCloudTranscript(server, sessionId) : null;
   const abort = new AbortController();
   const entry: TailRead = { read: Promise.resolve(false), abort, hovers: hover ? 1 : 0, kept: !hover, started: Date.now() };
-  entry.read = Promise.resolve(kept)
-    .then(
-      (copy) =>
-        copy ??
-        invoke<SessionSnapshot | null>(
-          "get_session_by_id",
-          {
-            sessionId,
-            turns: FIRST_MOUNT,
-            ...readAs(server, item?.cwd),
-          },
-          undefined,
-          abort.signal,
-        ),
-    )
+  const ask = () =>
+    invoke<SessionSnapshot | null>(
+      "get_session_by_id",
+      {
+        sessionId,
+        turns: FIRST_MOUNT,
+        ...readAs(server, item?.cwd),
+      },
+      undefined,
+      abort.signal,
+    );
+  // Asked in the click itself: a promise tick later, React has already drawn
+  // the whole window for the new selection, and the read waits behind that.
+  entry.read = (kept ? Promise.resolve(kept).then((copy) => copy ?? ask()) : ask())
     .then((snapshot) => {
       if (!snapshot) return false;
       // A read outlived by a delete must not put the transcript back.
