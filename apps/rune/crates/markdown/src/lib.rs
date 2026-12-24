@@ -13,6 +13,8 @@ mod html;
 mod inline_mark;
 mod link_dialog;
 mod marks;
+#[cfg(test)]
+mod message_tests;
 pub mod picture;
 mod remend;
 mod render;
@@ -111,17 +113,20 @@ impl Markdown {
     }
 
     /// Draws it, with its folds, copies and pictures as the app holds them.
-    pub fn render(self, app: &App) -> El {
+    pub fn render(mut self, app: &App) -> El {
         table::float_menu(app, &self.key);
-        self.draw(app.look(), app.part::<Reading>())
+        self.whose.open = self.whose.open.map(|open| state::opens_with(&self.key, open));
+        self.draw(app.look(), Some(app))
     }
 
-    fn draw(&self, look: &Theme, reading: Option<&Reading>) -> El {
-        memo(self.key.as_str(), self.version(look, reading), || {
+    fn draw(&self, look: &Theme, app: Option<&App>) -> El {
+        let reading = app.and_then(|app| app.part::<Reading>());
+        let build = || {
             let mended = self.streaming.then(|| remend::remend(&self.source));
             let nodes = tree::parse(mended.as_deref().unwrap_or(&self.source), self.paths, self.streaming);
-            let draw = render::Draw {
+            let mut draw = render::Draw {
                 look,
+                app,
                 reading,
                 key: &self.key,
                 paths: self.paths,
@@ -131,14 +136,22 @@ impl Markdown {
                 place: Cell::new(render::Place {
                     room: self.width,
                     item: false,
+                    column: false,
                 }),
                 met: Cell::new(0),
                 shown: Cell::new(0),
                 asks: RefCell::default(),
+                all: Vec::new(),
                 widest: Cell::new(0.0),
             };
+            draw.gather(&nodes);
             draw.root(&nodes)
-        })
+        };
+        // A recording plays, and its player is drawn new each frame.
+        if self.paths != Paths::Off && app.is_some() && names_video(&self.source) {
+            return build();
+        }
+        memo(self.key.as_str(), self.version(look, reading), build)
     }
 
     /// Everything a drawing reads, so one that would come out the same is kept.
@@ -153,9 +166,23 @@ impl Markdown {
         )
             .hash(&mut hash);
         (&self.whose.session, &self.whose.cwd, self.whose.local).hash(&mut hash);
+        self.whose.open.is_some().hash(&mut hash);
         reading.map(|r| r.version(&self.key)).hash(&mut hash);
         hash.finish()
     }
+}
+
+/// Whether `source` could name a video. One it only seems to name costs a
+/// redraw; one missed would not play.
+fn names_video(source: &str) -> bool {
+    let ends = ["mp4", "m4v", "mov", "webm"];
+    source.match_indices('.').any(|(i, _)| {
+        let rest = &source.as_bytes()[i + 1..];
+        ends.iter().any(|end| {
+            rest.get(..end.len())
+                .is_some_and(|b| b.eq_ignore_ascii_case(end.as_bytes()))
+        })
+    })
 }
 
 /// `source` as a reply, for a caller with no app to hand: nothing in it folds

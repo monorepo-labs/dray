@@ -4966,6 +4966,7 @@ version = "0.1.0"
 name = "ui-markdown"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "log",
  "regex",
  "rune",
@@ -4976,9 +4977,9 @@ dependencies = [
  "ui-code",
  "ui-icons",
  "ui-kit",
+ "ui-open-with",
  "ui-text",
  "ui-theme",
- "url",
 ]
 
 [[package]]

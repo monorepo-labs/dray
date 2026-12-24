@@ -1,6 +1,7 @@
 //! What reading Markdown leaves behind: folds turned over, copies just made,
 //! fences still growing. Held on the app, changed only in handlers.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -9,9 +10,29 @@ use ui_base::App;
 use ui_text::open_link::LinkQuestion;
 
 use crate::picture::Shelf;
+use crate::render::OpenFile;
 
 /// How long a copy shows its check.
 const COPIED: Duration = Duration::from_secs(2);
+
+thread_local! {
+    /// Where each message on screen opens files, as it was last drawn with. A
+    /// drawing outlives the frame it was made in, so its links ask here.
+    static OPENERS: RefCell<HashMap<String, OpenFile>> = RefCell::default();
+}
+
+/// Has the links of the message `key` open files with `open`, however long ago
+/// they were drawn.
+pub fn opens_with(key: &str, open: OpenFile) -> OpenFile {
+    OPENERS.with_borrow_mut(|all| all.insert(key.into(), open));
+    let key = key.to_string();
+    std::rc::Rc::new(move |app, path, line, tx| {
+        let open = OPENERS.with_borrow(|all| all.get(&key).cloned());
+        if let Some(open) = open {
+            open(app, path, line, tx);
+        }
+    })
+}
 
 /// Everything the crate keeps between draws.
 #[derive(Default)]
@@ -70,6 +91,14 @@ impl Reading {
             self.pictures.version,
             self.changes.get(key).copied().unwrap_or_default(),
         )
+    }
+
+    /// The message `key` left the screen: only the folds the reader turned stay.
+    pub fn forget(&mut self, key: &str) {
+        OPENERS.with_borrow_mut(|all| all.remove(key));
+        self.changes.remove(key);
+        self.fences
+            .retain(|id, _| id.rsplit_once('/').is_none_or(|(message, _)| message != key));
     }
 
     pub fn turn(&mut self, id: &str) {

@@ -65,6 +65,7 @@ pub fn link_dialog(app: &App) {
         .label("Cancel")
         .variant(Variant::Outline)
         .size(Size::Sm)
+        .font(type_::UI)
         .build(look)
         .on_press(dismiss);
     let outside = Button::new("link/outside")
@@ -81,6 +82,7 @@ pub fn link_dialog(app: &App) {
                 .opacity(0.7),
         )
         .size(Size::Sm)
+        .font(type_::UI)
         .build(look)
         .autofocus()
         .on_press(|app: &mut App, tx: &mut Tx| resolve(app, false, tx));

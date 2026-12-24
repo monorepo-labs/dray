@@ -36,11 +36,7 @@ impl Draw<'_> {
             .selectable(true)
             .selection_color(c.primary.alpha(0.25))
             .copy_breaks(2, 2);
-        self.widest.set(
-            self.widest
-                .get()
-                .max(rune::text::measure(shown, &[], type_::CODE, None).0 + 2.0 * PAD),
-        );
+        self.widen(|| rune::text::measure(shown, &[], type_::CODE, None).0 + 2.0 * PAD);
         let thumb = c.border;
         let bar = ScrollBarStyle::table_overlay(thumb, fade(c.muted_foreground, 0.4));
         let scroll = col().key(format!("{id}/scroll")).w_full();

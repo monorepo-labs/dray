@@ -7,7 +7,7 @@ use std::rc::Rc;
 use rune::{
     Align, Color, Curve, Cycle, El, InlineAlign, Pixels, PointerButton, SpanBox, TextStyle, Tx, col, el, row, text,
 };
-use ui_base::{Action, App};
+use ui_base::{Action, App, Place as Spot, Shown};
 use ui_text::borrowed::{MediaKind, media_kind};
 use ui_text::file_path::absolute_path;
 use ui_text::highlight::Kind;
@@ -34,6 +34,7 @@ pub struct Whose {
 /// What a drawing carries down the tree.
 pub struct Draw<'a> {
     pub look: &'a Theme,
+    pub app: Option<&'a App>,
     pub reading: Option<&'a Reading>,
     pub key: &'a str,
     pub paths: Paths,
@@ -48,8 +49,10 @@ pub struct Draw<'a> {
     /// The widest line met on its way to a table's column.
     pub widest: Cell<f32>,
     pub place: Cell<Place>,
-    /// Files whose pictures nobody has read yet.
+    /// Every file shown as a picture here.
     pub asks: RefCell<Vec<String>>,
+    /// The message's pictures and recordings, which the viewer steps through.
+    pub all: Vec<Shown>,
 }
 
 /// Where in the message is being drawn.
@@ -59,6 +62,8 @@ pub struct Place {
     pub room: f32,
     /// Somewhere inside a list's item, where a list is indented.
     pub item: bool,
+    /// In a table's cell, whose column asks how wide this would like to be.
+    pub column: bool,
 }
 
 /// Something that takes a line of its own, and the room it asks for around it.
@@ -175,12 +180,19 @@ impl<'a> Draw<'a> {
         let asks = self.asks.take().into_iter().map(|path| {
             el().key(format!("{}/ask/{path}", self.key))
                 .pin(Some(0.0), Some(0.0), None, None)
-                .on_mount(move |app: &mut App, _: &mut Tx| picture::read(app, &path))
+                .on_mount({
+                    let path = path.clone();
+                    move |app: &mut App, _: &mut Tx| picture::show(app, &path)
+                })
+                .on_unmount(move |app: &mut App, _: &mut Tx| picture::hide(app, &path))
         });
+        let key = self.key.to_string();
+        let gone = move |app: &mut App, _: &mut Tx| app.part_mut::<Reading>().forget(&key);
         col()
             .key(self.key.to_string())
             .w_full()
             .selection_group(true)
+            .on_unmount(gone)
             .children(stack.rows)
             .children(asks.collect::<Vec<_>>())
     }
@@ -221,8 +233,95 @@ impl<'a> Draw<'a> {
         self.place.get().room
     }
 
-    fn widen(&self, width: f32) {
-        self.widest.set(self.widest.get().max(width));
+    /// Says how wide something in a table's column would like to be. Nothing
+    /// else asks, and measuring a text costs as much as laying it out.
+    pub fn widen(&self, width: impl FnOnce() -> f32) {
+        if self.place.get().column {
+            self.widest.set(self.widest.get().max(width()));
+        }
+    }
+
+    /// Lists what the message shows, ahead of drawing it.
+    pub fn gather(&mut self, nodes: &[Node]) {
+        let mut all = Vec::new();
+        self.media(nodes, &mut all);
+        self.all = all;
+    }
+
+    /// The pictures and recordings `nodes` show, in the order a page has them.
+    fn media(&self, nodes: &[Node], out: &mut Vec<Shown>) {
+        for node in nodes {
+            match node {
+                Node::Path { path, kids, .. } => {
+                    self.media(kids, out);
+                    if let Some(path) = self.absolute(path)
+                        && let Some(kind) = self.shows(&path)
+                    {
+                        out.push(shown(&path, kind == MediaKind::Video));
+                    }
+                }
+                Node::Picture { path, .. } => out.extend(self.absolute(path).map(|path| shown(&path, false))),
+                Node::Pictures(kids) => {
+                    self.media(kids, out);
+                    for e in kids.iter().filter_map(Node::el) {
+                        let src = e.attr("src").filter(|src| *src != INCOMPLETE);
+                        let name = e.attr("alt").filter(|alt| !alt.is_empty()).unwrap_or("image");
+                        out.extend(src.map(|src| Shown {
+                            src: src.into(),
+                            name: name.into(),
+                            video: false,
+                        }));
+                    }
+                }
+                Node::El(e) => self.media(&e.kids, out),
+                Node::Text(_) => {}
+            }
+        }
+    }
+
+    /// What a link to `path` shows under itself.
+    fn shows(&self, path: &str) -> Option<MediaKind> {
+        match self.paths {
+            Paths::Written => crate::file_link::filed(path),
+            _ => media_kind(path),
+        }
+    }
+
+    /// What the viewer opens on from `src`: a reply's pictures and recordings
+    /// are one set to look through, and a document's each its own.
+    fn beside(&self, src: &str, name: &str, video: bool) -> (Vec<Shown>, usize) {
+        let there = |s: &&Shown| s.video || !matches!(self.picture(&s.src), Picture::Failed);
+        let set: Vec<Shown> = self.all.iter().filter(there).cloned().collect();
+        match set.iter().position(|s| s.src == src) {
+            Some(at) if self.paths == Paths::Found => (set, at),
+            _ => {
+                let own = Shown {
+                    src: src.into(),
+                    name: name.into(),
+                    video,
+                };
+                (vec![own], 0)
+            }
+        }
+    }
+
+    /// `picture`, which opens the viewer on itself.
+    fn opens(&self, picture: El, src: &str, name: &str, alt: String) -> El {
+        let label = if alt.is_empty() { name.to_string() } else { alt };
+        if self.app.is_none() {
+            return picture.role("img").label(label);
+        }
+        let (items, at) = self.beside(src, name, false);
+        picture
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .press_on_return()
+            .cursor(rune::Cursor::ZoomIn)
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                let items = items.clone();
+                app.act(Action::ViewMedia { items, at }, tx);
+            })
     }
 
     fn ask(&self, path: &str) {
@@ -275,7 +374,7 @@ pub fn follow(app: &mut App, whose: &Whose, id: &str, tx: &mut Tx) {
         return open(app, path, line, tx);
     }
     if away && whose.local {
-        return crate::file_link::open_outside(path, tx);
+        return ui_open_with::open_file(app, path, line);
     }
     let Some(session) = whose.session.clone().or_else(|| app.nav.session.clone()) else {
         return;
@@ -379,7 +478,7 @@ impl<'d, 'a> Flow<'d, 'a> {
             return;
         }
         let draw = self.draw;
-        draw.widen(run.natural_width(draw.font));
+        draw.widen(|| run.natural_width(draw.font));
         let e = linked(run.build(draw.font, ink.color, ink.align, draw.look), &draw.whose).w_full();
         let e = match self.copy {
             Copying::Paragraph => e.copy_breaks(2, 2),
@@ -504,7 +603,11 @@ impl<'d, 'a> Flow<'d, 'a> {
         let mut rows = Vec::new();
         let place = self.draw.place.get();
         let room = if place.item { place.room - 24.0 } else { place.room };
-        let inside = Place { room, item: true };
+        let inside = Place {
+            room,
+            item: true,
+            ..self.draw.place.get()
+        };
         for node in &e.kids {
             let Some(item) = node.el() else { continue };
             if item.tag != "li" {
@@ -686,7 +789,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 .filter(|l| l.starts_with(path))
                 .unwrap_or(&label);
             let locator = read.strip_prefix(path).unwrap_or_default();
-            let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+            let name = name_of(path);
             self.run.face(start, format!("@{name}{locator}"));
         }
         let Some(path) = resolved else { return };
@@ -695,12 +798,23 @@ impl<'d, 'a> Flow<'d, 'a> {
             _ => Underline::OnHover(inside.color),
         };
         self.run.link(start, file_id(&path, line), Some(path.clone()), line_of);
-        let shown = match draw.paths {
-            Paths::Written => crate::file_link::is_shot(&path),
-            _ => media_kind(&path) == Some(MediaKind::Image),
-        };
-        if shown {
-            self.proof(&path, "", ink);
+        match draw.shows(&path) {
+            Some(MediaKind::Image) => drop(self.proof(&path, "", ink)),
+            Some(MediaKind::Video) => self.film(&path, ink),
+            None => {}
+        }
+    }
+
+    /// The recording at `path`, played under the text that names it.
+    fn film(&mut self, path: &str, ink: Ink) {
+        let draw = self.draw;
+        let key = draw.next_picture();
+        let (items, at) = draw.beside(path, name_of(path), true);
+        let player = draw.app.and_then(|app| app.draw(Spot::Player(&key, &items, at)));
+        if let Some(player) = player {
+            self.close(ink);
+            draw.widen(|| draw.room());
+            self.blocks.push(Block::new(player, 0.0, 0.0));
         }
     }
 
@@ -722,21 +836,17 @@ impl<'d, 'a> Flow<'d, 'a> {
     fn proof(&mut self, path: &str, alt: &str, ink: Ink) -> bool {
         let draw = self.draw;
         let key = draw.next_picture();
+        draw.ask(path);
         let (pixels, size) = match draw.picture(path) {
             Picture::Ready { pixels, size } => (pixels, size),
             Picture::Failed => return false,
-            Picture::Loading => {
-                draw.ask(path);
-                return true;
-            }
+            Picture::Loading => return true,
         };
         self.close(ink);
         let size = fit(size, (draw.room() - 2.0, 288.0));
-        draw.widen(size.0 + 2.0);
-        let picture = framed(&pixels, size, radius::XL, draw.look)
-            .role("img")
-            .label(alt.to_string())
-            .key(key);
+        draw.widen(|| size.0 + 2.0);
+        let picture = framed(&pixels, size, radius::XL, draw.look).key(key);
+        let picture = draw.opens(picture, path, name_of(path), alt.into());
         self.blocks.push(Block::new(row().w_full().child(picture), 6.0, 0.0));
         true
     }
@@ -770,28 +880,29 @@ impl<'d, 'a> Flow<'d, 'a> {
             if src == INCOMPLETE {
                 return Some(self.arriving().w(192.0).h(96.0).my(16.0).key(key));
             }
+            if file.is_some() {
+                draw.ask(&src);
+            }
             let tile = match draw.picture(&src) {
                 Picture::Ready { pixels, size } => {
                     let size = fit(size, (draw.room().min(576.0) - 2.0, 286.0));
                     wide += size.0 + 8.0;
-                    let picture = framed(&pixels, size, radius::LG, draw.look)
-                        .group_opacity(1.0, 0.9)
-                        .role("img")
-                        .label(alt);
+                    let picture = framed(&pixels, size, radius::LG, draw.look).group_opacity(1.0, 0.9);
+                    let name = match file {
+                        Some(path) => name_of(path),
+                        None if alt.is_empty() => "image",
+                        None => &alt,
+                    };
+                    let picture = draw.opens(picture, &src, name, alt.clone());
                     col().max_w_full().hover_group().child(picture)
                 }
                 Picture::Failed => missing(),
-                Picture::Loading => {
-                    if file.is_some() {
-                        draw.ask(&src);
-                    }
-                    el()
-                }
+                Picture::Loading => el(),
             };
             Some(tile.key(key))
         });
         let tiles = tiles.collect::<Vec<_>>();
-        draw.widen(wide - 6.0);
+        draw.widen(|| wide - 6.0);
         row().w_full().flex_wrap().gap(6.0).items_start().children(tiles)
     }
 
@@ -973,6 +1084,18 @@ fn framed(pixels: &Pixels, size: (f32, f32), radius: f32, look: &Theme) -> El {
         .radius(radius)
         .border(1.0, look.c.border)
         .child(inner)
+}
+
+fn shown(path: &str, video: bool) -> Shown {
+    Shown {
+        src: path.into(),
+        name: name_of(path).into(),
+        video,
+    }
+}
+
+fn name_of(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
 }
 
 fn fit(size: (f32, f32), room: (f32, f32)) -> (f32, f32) {

@@ -1,7 +1,8 @@
 //! A path anywhere in the chat as something that opens (`FileLink.tsx`), and
 //! the few small shapes a line of text carries.
 
-use rune::{Color, El, Icon, Link, LinkPaint, TextStyle, Tx, el, rich, row};
+use rune::{Color, El, Icon, Link, LinkPaint, TextStyle, el, rich, row};
+use ui_text::borrowed::MediaKind;
 use ui_theme::Theme;
 
 use crate::render::{Whose, file_id, linked};
@@ -20,31 +21,22 @@ pub fn file_link(whose: &Whose, path: &str, line: Option<u32>, label: &str, font
     linked(text, whose)
 }
 
-/// Opens a file on this machine outside Dray. The reader's own pick of editor,
-/// and the line, come with the `open-with` part.
-pub fn open_outside(path: &str, tx: &mut Tx) {
-    let Ok(url) = url::Url::from_file_path(path) else {
-        return;
-    };
-    if let Err(e) = tx.open_url(url.as_str()) {
-        log::warn!("could not open a file: {e:?}");
-    }
-}
-
-/// Whether `path` is a picture `dray` filed beside its recordings, the one kind
-/// a document's own links show in place.
-pub fn is_shot(path: &str) -> bool {
+/// What `path` shows as where `dray` filed it itself, the one place a
+/// document's own links show what they lead to.
+pub fn filed(path: &str) -> Option<MediaKind> {
     let mut parts = path.rsplit('/');
     let name = parts.next().unwrap_or_default();
     let session = parts.next().unwrap_or_default();
-    let picture = [".png", ".jpg", ".gif", ".webp"]
-        .iter()
-        .any(|end| name.strip_suffix(end).is_some_and(|stem| !stem.is_empty()));
-    picture
-        && !session.is_empty()
+    let kind = match name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty())?.1 {
+        "png" | "jpg" | "gif" | "webp" => MediaKind::Image,
+        "mp4" => MediaKind::Video,
+        _ => return None,
+    };
+    let ours = !session.is_empty()
         && parts.next() == Some("recordings")
         && matches!(parts.next(), Some("browser" | "browser-dev"))
-        && parts.next().is_some()
+        && parts.next().is_some();
+    ours.then_some(kind)
 }
 
 static SHUT: Icon = Icon::svg(
@@ -86,20 +78,23 @@ pub fn checkbox(look: &Theme, done: bool) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::is_shot;
+    use super::{MediaKind, filed};
 
     #[test]
-    fn only_a_picture_filed_by_dray_is_a_shot() {
-        assert!(is_shot("/home/ada/.dray/browser/recordings/s-1/after.png"));
-        assert!(is_shot("/home/ada/.dray/browser-dev/recordings/s-1/after.webp"));
+    fn only_what_dray_filed_shows_in_a_document() {
+        let at = |name: &str| filed(&format!("/home/ada/.dray/browser/recordings/s-1/{name}"));
+        assert_eq!(at("after.png"), Some(MediaKind::Image));
+        assert_eq!(at("after.mp4"), Some(MediaKind::Video));
+        assert_eq!(at("after.mov"), None);
+        let dev = filed("/home/ada/.dray/browser-dev/recordings/s-1/after.webp");
+        assert_eq!(dev, Some(MediaKind::Image));
         for path in [
             "/home/ada/.dray/browser/recordings/after.png",
-            "/home/ada/.dray/browser/recordings/s-1/after.mp4",
             "/home/ada/.dray/browser/recordings/s-1/.png",
             "/home/ada/shots/s-1/after.png",
             "after.png",
         ] {
-            assert!(!is_shot(path), "{path}");
+            assert_eq!(filed(path), None, "{path}");
         }
     }
 }

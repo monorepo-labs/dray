@@ -187,6 +187,7 @@ impl Draw<'_> {
             let first = line.cells.is_empty();
             let place = Place {
                 room: CAP,
+                column: true,
                 ..self.place.get()
             };
             let blocks = self.within(place, || self.flow_other(&cell.kids, ink, Copying::Cell { first }));
