@@ -1076,6 +1076,9 @@ impl App {
         }
         let press = Press::of(key, tx);
         let parts = self.parts;
+        if parts.iter().any(|p| p.keeps_key(key, tx)) {
+            return false;
+        }
         let under = self.cover().is_none();
         under && (self.digit(&press, tx) || parts.iter().any(|p| p.key_first(key, self, tx)))
             || (self.is_chord(&press) && self.offer_key(key, tx))

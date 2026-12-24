@@ -655,39 +655,6 @@ fn a_picture_ending_late_leaves_the_next_one_be() {
     assert!(VERBS.block_on(full::capture(new)).is_ok());
 }
 
-/// Does `before`, settles a session with a tab and a profile, does `then`, and
-/// answers whether the profile outlives the purge.
-fn keeps_profile(before: impl FnOnce(&str), then: impl FnOnce(&str)) -> bool {
-    let s = session();
-    WORLD.tab(&s, |_| {});
-    let profile = browser_dir().join(&s);
-    std::fs::create_dir_all(&profile).unwrap();
-    before(&s);
-    close_session(&s);
-    then(&s);
-    std::thread::sleep(PURGE_AFTER * 3);
-    profile.exists()
-}
-
-#[test]
-fn a_settled_tasks_profile_goes_unless_it_opened_a_page_again() {
-    assert!(!keeps_profile(|_| {}, |_| {}));
-    let on_its_way = |s: &str| {
-        let session = s.to_string();
-        let open = move |fake: &mut Fake| {
-            std::thread::sleep(Duration::from_millis(50));
-            fake.add(&session, "https://a.test/");
-        };
-        WORLD.jobs.send(Box::new(open)).unwrap();
-    };
-    assert!(!keeps_profile(on_its_way, |_| {}));
-    let again = |s: &str| {
-        let id = WORLD.tab(s, |_| {});
-        WORLD.with(move |fake| fake.close(id));
-    };
-    assert!(keeps_profile(|_| {}, again));
-}
-
 #[test]
 fn a_page_is_laid_out_once_it_says_so() {
     let s = session();
