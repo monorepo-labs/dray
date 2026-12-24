@@ -77,7 +77,7 @@ fn header(app: &App) -> El {
         let mut entries = vec![prompt_item(app), Entry::Separator];
         entries.extend(app.cloud.sandbox_providers().into_iter().map(|p| {
             Item::new(label(app, &p))
-                .lead(marks::sandbox(app, &p, 14.0).mr(2.0))
+                .lead(marks::sandbox(app, &p, 16.0).mr(2.0))
                 .on_select(move |app: &mut App, _: &mut Tx| connect::add(app, &p))
                 .into()
         }));
