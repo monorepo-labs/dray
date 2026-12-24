@@ -17,7 +17,7 @@ use ui_base::store::Store;
 use ui_base::store::crew::{self, Heard};
 use ui_base::store::place::attach_remote;
 use ui_base::store::time::{millis, now_millis};
-use ui_base::{Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Start, View, error_text};
+use ui_base::{Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Report, Start, View, error_text};
 
 use crate::address::{self, Visit};
 use crate::web::{Ask, Device, Machine, Pane, ParkedPage, Servers, Stopped, Tab, Viewport, Web, tabs_from};
@@ -145,8 +145,7 @@ pub fn visit(app: &mut App, pane: &Pane, url: &str, new_tab: bool, blank: Option
 /// Counts a page the reader opened by its kind alone, never its address.
 pub fn count(app: &mut App, url: &str) {
     if let Some(target) = address::target(url) {
-        let args = json!({ "feature": "browser_open", "target": target });
-        app.call("track_feature", args, |_, _, _| {});
+        app.report(Report::BrowserOpen(target));
     }
 }
 

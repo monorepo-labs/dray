@@ -33,7 +33,7 @@ impl FenceCode {
         let Some(code) = &self.code else { return Vec::new() };
         code.paint
             .on(0..self.upto)
-            .map(|(run, ink)| look.paint(run, ink))
+            .map(|(run, ink)| look.inks.paint(run, ink))
             .collect()
     }
 }

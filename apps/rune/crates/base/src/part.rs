@@ -12,7 +12,7 @@ use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, HostCall, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
+use crate::{App, HostCall, Notice, NoticeKind, Report, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -539,6 +539,17 @@ pub enum Action {
     /// How that send ended: whether the task exists. Where none does, the page
     /// comes back by itself, with its text, for a reader who has not moved on.
     SendEnded(String, bool),
+    /// Count something. It goes unanswered, and a failure is never said.
+    Report(Report),
+}
+
+/// A call the server refused, or that never reached it.
+pub struct FailedCall<'a> {
+    pub cmd: &'a str,
+    pub args: &'a Value,
+    /// It went to another machine than this one.
+    pub remote: bool,
+    pub error: &'a Value,
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
@@ -654,6 +665,9 @@ pub trait Part: Sync {
         None
     }
 
+    /// The window is up. Never runs in a snapshot, or a launch that failed to open one.
+    fn opened(&self, app: &mut App) {}
+
     /// Adds what the whole window hears, such as files dropped anywhere on it.
     fn hears(&self, window: El, app: &App) -> El {
         window
@@ -749,7 +763,9 @@ pub trait Part: Sync {
         false
     }
 
-    /// The app is about to end: put back what would outlive it. Blocks the quit.
+    /// The app is about to end: put back what would outlive it, and save what must.
+    /// Blocks the quit. It may yet run on, where Windows was shutting down and
+    /// another app refused.
     /// Not `on_quit` in [`Part::window`], which would take every other part's away.
     fn quit(&self, app: &mut App) {}
 
@@ -763,4 +779,7 @@ pub trait Part: Sync {
     fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
         Some(call)
     }
+
+    /// Any part's call failed, before whoever made it hears so.
+    fn call_failed(&self, call: &FailedCall, app: &mut App) {}
 }

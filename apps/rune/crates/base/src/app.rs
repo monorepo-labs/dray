@@ -24,7 +24,7 @@ use crate::chats::{News, Timers};
 use crate::hover::Hover;
 use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
-use crate::{Action, Cover, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, TabFacts, View};
+use crate::{Action, Cover, FailedCall, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, Report, TabFacts, View};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -247,6 +247,11 @@ impl App {
         app.restore_picks();
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
+        let handle = host.handle();
+        app.wire.on_failure(move |cmd, args, server, error| {
+            let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());
+            handle.update(move |app, _| app.call_failed(&cmd, &args, &server, &error));
+        });
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         let handle = host.handle();
         ui_icons::on_picture(move || handle.update(|_, _| {}));
@@ -580,6 +585,14 @@ impl App {
         let parts = self.parts;
         let here = server.is_none_or(|server| server == LOCAL);
         if here && let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            // The wire tells of its own failures, and never hears of this call.
+            let cmd = cmd.to_string();
+            let land = move |app: &mut App, reply: Reply, tx: &mut Tx| {
+                if let Err(error) = &reply {
+                    app.call_failed(&cmd, &args, LOCAL, error);
+                }
+                land(app, reply, tx);
+            };
             let Some(handle) = self.handle.clone() else {
                 land(self, work(), &mut Tx::default());
                 return cancellable(|_| {}).1;
@@ -613,6 +626,16 @@ impl App {
                 call
             }
         }
+    }
+
+    fn call_failed(&mut self, cmd: &str, args: &Value, server: &str, error: &Value) {
+        let call = FailedCall {
+            cmd,
+            args,
+            remote: server != LOCAL,
+            error,
+        };
+        self.parts.iter().for_each(|p| p.call_failed(&call, self));
     }
 
     /// The connection itself: files, the network, which server a session is on.
@@ -814,6 +837,15 @@ impl App {
         parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
     }
 
+    pub(crate) fn opened(&mut self) {
+        self.parts.iter().for_each(|p| p.opened(self));
+    }
+
+    /// Has `what` counted, from anywhere: with no part to send it, it goes nowhere.
+    pub fn report(&mut self, what: Report) {
+        self.act(Action::Report(what), &mut Tx::default());
+    }
+
     /// Tells every part that pull requests were read again.
     pub fn pulls_read(&mut self, tx: &mut Tx) {
         let parts = self.parts;
@@ -894,6 +926,7 @@ mod tests {
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
+    use crate::Work;
 
     const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -1007,6 +1040,50 @@ mod tests {
         app.store.chats.clear();
         open(&mut app, json!([secret("b", 1)]));
         assert_eq!(asks(&app), ["b"]);
+    }
+
+    /// Hears every failed call.
+    struct Ear;
+
+    #[derive(Default)]
+    struct Heard(Vec<(String, Value, String)>);
+
+    impl Part for Ear {
+        fn id(&self) -> &'static str {
+            "ear"
+        }
+
+        fn call_failed(&self, call: &FailedCall, app: &mut App) {
+            let heard = (call.cmd.into(), call.args.clone(), error_text(call.error));
+            app.part_mut::<Heard>().0.push(heard);
+        }
+
+        fn answer(&self, cmd: &str, _: &Value, _: &mut App) -> Option<Work> {
+            let reply = match cmd {
+                "network_hint" => Ok(Value::Null),
+                "paste_attachments" => Err("the disk is full".into()),
+                _ => return None,
+            };
+            Some(Box::new(move || reply))
+        }
+    }
+
+    #[test]
+    fn every_part_hears_a_call_the_app_answers_fail_before_its_caller_does() {
+        let mut app = App::with_parts(&[&Ear]);
+        app.call("network_hint", json!({}), |_, _, _| {});
+        assert!(app.part::<Heard>().is_none());
+
+        app.call("paste_attachments", json!({ "paths": [] }), |app, reply, _| {
+            assert!(reply.is_err());
+            assert_eq!(app.part::<Heard>().unwrap().0.len(), 1);
+        });
+        let heard = (
+            "paste_attachments".into(),
+            json!({ "paths": [] }),
+            "the disk is full".into(),
+        );
+        assert_eq!(app.part::<Heard>().unwrap().0, [heard]);
     }
 
     /// The world with its first session finished and selected.

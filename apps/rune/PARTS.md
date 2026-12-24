@@ -14,7 +14,7 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 | | Jobs | React lines |
 |---|---|---|
 | Wave 1 | 26 | 42,413 |
-| Wave 2 | 38 | 50,022 |
+| Wave 2 | 38 | 49,925 |
 | Wave 3 | 22 | 22,120 |
 | All | 86 | 114,908 in 534 files |
 
@@ -97,6 +97,8 @@ The one door to every server. **Done**: attach, call and reconnect; routing by s
 What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). `store-chats` and `store-index` fold with `ui_wire::resync` and `ui_wire::keep`; until then the store has a shorter version of its own.
 
 On Windows nothing notices going offline mid-run yet: the watch there is a remote call failing, `network::suspect`, which nothing calls until `machines` does.
+
+For `machines`: another server also needs `counts: true` in its hello, its sends and starts counted here, and the errors it held while nobody listened. Count into a file of Rune's own: `turns-daily-remote.json` is the installed app's, on the same home.
 
 Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
@@ -197,7 +199,7 @@ Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `compo
 
 `crates/code` · needs `theme` · [cases](port/code.md) · 1,174 lines
 
-Highlighted code and diffs. `diff_view` for a file's diff (`.pane(split)` in the Diff view, `.bare()` in the panel's Changes tab), `code_view` for a ranged read, `file_edits` for a patch, `Fences` and `highlight_fence` for Markdown's code. The caller keeps an `Opened` per diff and hands it each `Press`. Anything memoised round one puts `ui_code::version()` in its version: long code is drawn plain and coloured on a worker. `syntax`, `plain` and `ground` give the code theme's colours to code drawn elsewhere. Left: a diff builds every row, so one column of 6,800 lines takes up to 65 ms a frame, where a virtual list would need the caller's scroll; `syntax`, `plain` and `ground` follow the palette and not a stored code theme (`ade.codeTheme`); `user.profile.component.html` is Angular here and HTML in React, which reads all after the first dot; `file_edits` keeps no `memo` of its own; `colours.txt` is read on first use, not warmed at idle.
+Highlighted code and diffs. `diff_view` for a file's diff (`.pane(split)` in the Diff view, `.bare()` in the panel's Changes tab), `code_view` for a ranged read, `file_edits` for a patch, `Fences` and `highlight_fence` for Markdown's code. The caller keeps an `Opened` per diff and hands it each `Press`. Anything memoised round one puts `ui_code::version()` in its version: long code is drawn plain and coloured on a worker. `syntax`, `plain` and `ground` give the code theme's colours to code drawn elsewhere. A diff builds only the rows near the screen, so put it inside a scroll; `cargo run --release -p ui-code --example frames` times it at 6,800 lines. Left: `code_view` still builds every line of its range; `syntax`, `plain` and `ground` follow the palette and not a stored code theme (`ade.codeTheme`); `user.profile.component.html` is Angular here and HTML in React, which reads all after the first dot; `file_edits` keeps no `memo` of its own; `colours.txt` is read on first use, not warmed at idle.
 
 Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components/chat/FileEdits.tsx` `components/DiffWorkerPool.tsx` `hooks/useCodeTheme.ts` `hooks/useHighlighter.ts` `lib/codePlugin.ts` `lib/codeTheme.ts` `lib/diff.ts`
 
@@ -367,6 +369,8 @@ Files: `lib/chromium.ts`
 What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
 
 It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left, each waiting on another job: `set_present` to other machines (the wire holds one server), and the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
+
+To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
 
 Files: `hooks/useDockBadge.ts` `lib/attention.ts` `lib/presence.ts`
 
@@ -812,13 +816,15 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 ### telemetry
 
-`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 424 lines
+`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 327 lines
 
-Analytics and error reports. The survey pop-up is PostHog's own web widget: ask before writing one.
+Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
-`Wire::on_failure` hands over a failed call's arguments whole. `add_server`'s hold a token, so drop them before anything is reported.
+A failed call comes with its arguments whole, and `add_server`'s hold a token. Only `cloud_api`'s method and path are read off them; keep it so.
 
-Files: `lib/analytics.ts` `lib/surveys.ts` `lib/scriptErrors.ts`
+Left: where another app refuses a Windows shutdown, this one runs on with its crash marker already gone, so a later crash in that run isn't reported.
+
+Files: `lib/analytics.ts` `lib/scriptErrors.ts`
 
 ## Wave 3: on top of the screens
 
@@ -916,7 +922,7 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 
 Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
 
-The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. A second server waits on `machines`.
+The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. Every call names its server, so for a second one `machines` has only to answer `list_servers` and say which server an event came from: `state::event` files a download under this machine until then.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 
@@ -1046,6 +1052,7 @@ Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx
 | `lib/liveChunks.ts` | Splits a live reply so WebKit lays out less of it. Rune draws only what moved. |
 | `lib/utils.ts` | `cn` joins class names. Its `MASKED_INPUT_TYPE` is `TextEdit`'s own password mode. |
 | `components/files/FileTabs.tsx` | Only a demo page imports it. The app's file tabs are drawn by `ViewTabs.tsx` (tabs). |
+| `lib/surveys.ts` | PostHog's web widget, dropped on purpose. |
 | `vite-env.d.ts` | Vite's types. |
 | `test/find.ts` | A React test helper. |
 | `test/renderHook.ts` | A React test helper. |
