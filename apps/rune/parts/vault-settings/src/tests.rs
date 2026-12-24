@@ -292,7 +292,11 @@ fn a_save_sets_auto_after_the_value_lands() {
     state::save(&mut app);
     let saved = json!({ "name": "NEW_TOKEN", "value": "abc", "passphrase": null });
     let auto = json!({ "name": "NEW_TOKEN", "on": true });
-    assert_eq!(sent(), [call("save_secret", saved), call("set_secret_always", auto)]);
+    let read = call("list_secrets", json!({}));
+    assert_eq!(
+        sent(),
+        [read, call("save_secret", saved), call("set_secret_always", auto)]
+    );
     assert!(app.part::<State>().unwrap().dialog.is_none());
 }
 
@@ -305,6 +309,7 @@ fn replacing_leaves_auto_alone_unless_it_moved() {
         ..Secret::default()
     };
     open_dialog(&mut app, Some(LOCAL), Some(github));
+    SENT.take();
     let d = dialog(&mut app);
     assert!(d.auto);
     d.value = SecretInput::new("abc");
@@ -314,9 +319,29 @@ fn replacing_leaves_auto_alone_unless_it_moved() {
 }
 
 #[test]
+fn a_dialog_reads_again_what_is_saved() {
+    let mut app = app("open");
+    let forget = |app: &mut App| state::state(app).cards.get_mut(LOCAL).unwrap().secrets = None;
+    forget(&mut app);
+    open_dialog(&mut app, None, None);
+    assert!(card(&app).secrets.is_some());
+    forget(&mut app);
+    state::pick_machine(&mut app, LOCAL);
+    // Auto on the server and off in the dialog: the save has to turn it off.
+    let d = dialog(&mut app);
+    d.name = TextEdit::new("GITHUB_TOKEN");
+    d.value = SecretInput::new("abc");
+    SENT.take();
+    state::save(&mut app);
+    let off = json!({ "name": "GITHUB_TOKEN", "on": false });
+    assert_eq!(sent().last(), Some(&call("set_secret_always", off)));
+}
+
+#[test]
 fn a_first_save_sets_the_vaults_passphrase() {
     let mut app = app("no_passphrase");
     open_dialog(&mut app, None, None);
+    SENT.take();
     let d = dialog(&mut app);
     d.name = TextEdit::new("NEW_TOKEN");
     d.value = SecretInput::new("abc");
@@ -465,4 +490,15 @@ fn down_opens_a_menu_and_a_lock_takes_it_away() {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.menu(&menu).is_none());
+}
+
+#[test]
+fn a_vaults_menu_with_nothing_left_is_closed() {
+    let mut app = app("open");
+    app.open_menu(format!("vault-menu/{LOCAL}"), ui_base::kit::At::Point(0.0, 0.0));
+    assert!(!crate::card::close_spent_menu(&mut app));
+    state::state(&mut app).cards.get_mut(LOCAL).unwrap().secrets = Some(Vec::new());
+    vault_is(&mut app, "passphrase", "no_passphrase");
+    assert!(crate::card::close_spent_menu(&mut app));
+    assert!(app.menu.is_none());
 }

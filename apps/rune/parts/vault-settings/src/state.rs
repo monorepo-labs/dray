@@ -288,6 +288,7 @@ pub fn delete(app: &mut App, server: &str, name: &str) {
 /// With a secret it replaces that one, its name and machine fixed.
 pub fn open_dialog(app: &mut App, server: Option<&str>, secret: Option<Secret>) {
     let server = server.or_else(|| first_savable(app)).unwrap_or(LOCAL).to_string();
+    vaults::read(app, &server);
     let state = state(app);
     let ticket = state.ticket();
     state.dialog = Some(Adding {
@@ -298,6 +299,15 @@ pub fn open_dialog(app: &mut App, server: Option<&str>, secret: Option<Secret>) 
         secret,
         ..Adding::default()
     });
+}
+
+/// Picks the machine the dialog saves on. What it has saved is read again, since
+/// Save tells by it whether Auto has to be switched off.
+pub fn pick_machine(app: &mut App, server: &str) {
+    vaults::read(app, server);
+    if let Some(adding) = &mut state(app).dialog {
+        adding.server = server.into();
+    }
 }
 
 /// Closes the dialog, unless it is saving.

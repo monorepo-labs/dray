@@ -302,14 +302,33 @@ fn secret_row(app: &App, card: &Card, server: &str, secret: &Secret, locked: boo
             false,
         ));
     }
-    CardRow::new(name.as_str())
-        .detail(line)
-        .dim(locked)
-        .child(apart(out))
-        .build(look)
+    let mut row = CardRow::new(name.as_str()).detail(line).dim(locked);
+    // An empty box would still take the gap before it from a long name.
+    if !out.is_empty() {
+        row = row.child(apart(out));
+    }
+    row.build(look)
         .key(format!("vault/{server}/{name}"))
         // 48 and the title's own 4 put the name under the machine's.
         .pl(48.0)
+}
+
+/// Closes a vault's menu once it has nothing left to offer. Its button stays, so
+/// the menu would otherwise come back by itself with the first entry that does.
+pub fn close_spent_menu(app: &mut App) -> bool {
+    let spent = app
+        .menu
+        .as_ref()
+        .and_then(|open| open.id.strip_prefix(VAULT_MENU))
+        .is_some_and(|server| {
+            let cards = app.part::<State>().map(|s| &s.cards);
+            let count = cards.and_then(|c| c.get(server)?.secrets.as_ref()).map_or(0, Vec::len);
+            can(app, server, count) == (false, false)
+        });
+    if spent {
+        app.menu = None;
+    }
+    spent
 }
 
 /// Draws whichever of the cards' menus is open.

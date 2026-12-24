@@ -238,11 +238,7 @@ fn machine_menu(app: &App, adding: &Adding, at: At, layer: &mut Vec<El>) {
             .truncate()
             .checked(server == adding.server)
             .disabled(locked)
-            .on_select(move |app: &mut App, _: &mut Tx| {
-                if let Some(adding) = &mut app.part_mut::<State>().dialog {
-                    adding.server = id.clone();
-                }
-            });
+            .on_select(move |app: &mut App, _: &mut Tx| state::pick_machine(app, &id));
         if locked {
             item = item.trail(icon(&LOCK, 16.0).color(app.look().c.muted_foreground));
         }

@@ -46,6 +46,10 @@ impl Part for VaultSettings {
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
         hear(app, LOCAL, name);
     }
+
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
+        card::close_spent_menu(app)
+    }
 }
 
 fn add_secret(app: &App) -> El {
