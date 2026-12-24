@@ -65,8 +65,8 @@ static PARTS: &[&dyn Part] = &[
     &part_servers::Servers,
     &part_add_server::AddServer,
     &part_tracker_settings::TrackerSettings,
-    &part_sandboxes::Sandboxes,
     &part_sandbox_bases::SandboxBases,
+    &part_sandboxes::Sandboxes,
     &part_cloud_bots::CloudBots,
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
@@ -77,8 +77,9 @@ static PARTS: &[&dyn Part] = &[
     &part_notices::Notices,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
-    // Last, so a break covers whatever is open.
+    // Last, so a break covers whatever is open, bar the quit question.
     &part_breaks::Breaks,
+    &part_updates::QuitQuestion,
 ];
 
 fn main() {
