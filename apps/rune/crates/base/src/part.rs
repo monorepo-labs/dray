@@ -5,13 +5,14 @@ use dray_core::events::AgentEvent;
 use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
+use dray_core::org_link::LinkedOrg;
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
+use crate::{App, HostCall, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -131,6 +132,8 @@ pub enum Place<'a> {
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
+    /// A Tailscale control inside a server's row.
+    Tailscale(Tailscale<'a>),
     /// The panel beside the issues and pull requests pages: its frame.
     PagePanel(Page),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
@@ -201,6 +204,9 @@ pub enum Place<'a> {
     ComposerTools(Option<&'a str>),
     /// The buttons at the foot of the icon rail, over the space and the gear.
     RailFoot,
+    /// The menu open over a composer, `None` while none is. It places itself
+    /// against its parent, which is the card's own size, and is drawn after it.
+    ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
     /// The full-window page of a part whose [`Part::cover`] says it is up.
@@ -223,6 +229,36 @@ pub enum Cover {
     Over,
     /// The app is not drawn at all.
     Instead,
+}
+
+/// What `add-server` draws for the Servers tab. See [`Place::Tailscale`].
+#[derive(Clone, Copy)]
+pub enum Tailscale<'a> {
+    /// What it still wants on a server: the server's id, and `need` as `RemoteAccess` carries it.
+    Need(&'a str, &'a Value),
+    /// The Tailscale half of turning Remote on for a server. A press is a [`ServerAsk::PickTailscale`].
+    Choice(&'a str),
+    /// The page's own way to the setup guide.
+    Note,
+}
+
+/// What the Servers tab and the dialogs that add a server ask of each other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerAsk {
+    /// Open Add server, over the orgs a new one can go in.
+    Add(Vec<LinkedOrg>),
+    /// The orgs moved, for an Add server that may be open.
+    Orgs(Vec<LinkedOrg>),
+    /// The Servers tab has gone from the screen, and its dialogs go with it.
+    Leave,
+    /// Ask whether a saved server's host key is right, then connect it. `fix` as `ServerInfo` carries it.
+    Trust { id: String, line: String, fix: Value },
+    /// Put Dray on a saved server that has none.
+    SetUp { id: String, line: String, name: String },
+    /// Remote is to come on over Tailscale, on the server with this id.
+    PickTailscale(String),
+    /// Link a server just added to `org`, once it answers.
+    Link { server: String, org: LinkedOrg },
 }
 
 /// What the attachments need to know of the composer they are drawn in.
@@ -286,6 +322,7 @@ pub enum Action {
     OpenSettings(&'static str),
     /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    Server(ServerAsk),
     /// Put a card on the notice stack.
     Raise(Notice),
     /// Take a card off it: what it was about, and its kind, or every kind.
@@ -653,6 +690,12 @@ pub trait Part: Sync {
     /// The pointer was let go, wherever it was, after what it pressed heard so.
     fn released(&self, app: &mut App, tx: &mut Tx) {}
 
+    /// A key typed in a composer, before its editor reads it. Answer true to
+    /// claim it, as an open menu does with the arrows and Enter.
+    fn typing_key(&self, session: Option<&str>, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
@@ -661,5 +704,11 @@ pub trait Part: Sync {
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false
+    }
+
+    /// The server asks this app something, having been told it may with
+    /// [`App::host`]. Hand back what is not this part's: a call nobody keeps is refused.
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        Some(call)
     }
 }
