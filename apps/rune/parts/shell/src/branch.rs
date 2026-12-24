@@ -29,10 +29,7 @@ pub fn of(app: &App, session: &str) -> Option<El> {
     if is_scratch_path(&item.cwd) || app.store.bot_at(&item.cwd).is_some() {
         return None;
     }
-    // The pull request's own branch is git's reading. The index remembers one.
-    let on_screen = app.nav.session.as_deref() == Some(session);
-    let read = ui_prs::prs(app, ui_prs::TASK_VIEW).prs.first().filter(|_| on_screen);
-    let branch = ui_prs::session_branch(item, read.map(|pr| pr.head_ref_name.as_str()))?;
+    let branch = ui_prs::branch_here(app, item)?;
     Some(button(app, &branch, &item.cwd))
 }
 

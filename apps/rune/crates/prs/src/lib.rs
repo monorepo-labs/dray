@@ -36,4 +36,4 @@ pub use repo_access::{attach_slug, blocks_clone, github_slug};
 pub use state::*;
 pub use text::*;
 pub use types::*;
-pub use work::{WorkStatus, arrive_at_work, read_work, work_status};
+pub use work::{WorkStatus, arrive_at_work, branch_here, read_work, work_status};
