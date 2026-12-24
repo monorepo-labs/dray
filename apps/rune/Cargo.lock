@@ -3046,9 +3046,15 @@ dependencies = [
 name = "part-mentions"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "dray-proto",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-prs",
+ "ui-text",
 ]
 
 [[package]]
