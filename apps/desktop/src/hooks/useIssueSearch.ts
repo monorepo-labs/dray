@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { cachedIssues, rememberIssues } from "@/hooks/useIssues";
 import { filterIssues, issueGeneration } from "@/lib/issue";
-import { readIssues } from "@/lib/issuePages";
+import { ISSUE_PAGE, readIssues } from "@/lib/issuePages";
 import { isPluginTracker, pluginScopes } from "@/lib/trackerPlugins";
 
 import type { Issue, IssueQuery, IssueTracker } from "@/types/events";
@@ -224,7 +224,9 @@ export function useIssueSearch(
     const asked = queryFor(query, tracker, repo ?? null);
 
     const run = () => {
-      readIssues(asked)
+      // As deep as the issues page has read it: a shorter answer under the
+      // same key would cut the reader's list back to its first page.
+      readIssues(asked, Math.max(ISSUE_PAGE, exact?.issues.length ?? 0))
         .then((page) => {
           // Filed whether or not this read still has a picker to draw into: the
           // answer is as true for the next `#` as for this one, and the reader
