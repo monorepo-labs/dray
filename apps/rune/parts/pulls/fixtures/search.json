@@ -1,0 +1,198 @@
+{
+ "viewer": "ada",
+ "orgs": [
+  "acme"
+ ],
+ "prs": [
+  {
+   "repo": "acme/dray",
+   "ownerIsOrg": true,
+   "mark": {
+    "number": 412,
+    "url": "https://github.com/acme/dray/pull/412",
+    "headRefName": "sidebar-jump",
+    "isDraft": false,
+    "state": "OPEN",
+    "checksState": "FAILING",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": null,
+    "listing": {
+     "title": "Keep the sidebar still when a pull request merges while the list is scrolled down",
+     "author": "ada",
+     "authorAvatar": null,
+     "updatedAt": "2026-01-01T11:54:00Z",
+     "additions": 184,
+     "deletions": 62,
+     "commentCount": 5,
+     "isCrossRepository": false,
+     "viewerDidAuthor": true,
+     "reviewRequested": false
+    }
+   }
+  },
+  {
+   "repo": "acme/site",
+   "ownerIsOrg": true,
+   "mark": {
+    "number": 88,
+    "url": "https://github.com/acme/site/pull/88",
+    "headRefName": "pricing",
+    "isDraft": false,
+    "state": "OPEN",
+    "checksState": "CLEAR",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": null,
+    "listing": {
+     "title": "New pricing page",
+     "author": "grace",
+     "authorAvatar": null,
+     "updatedAt": "2026-01-01T11:20:00Z",
+     "additions": 920,
+     "deletions": 0,
+     "commentCount": 0,
+     "isCrossRepository": false,
+     "viewerDidAuthor": false,
+     "reviewRequested": true
+    }
+   }
+  },
+  {
+   "repo": "acme/dray",
+   "ownerIsOrg": true,
+   "mark": {
+    "number": 409,
+    "url": "https://github.com/acme/dray/pull/409",
+    "headRefName": "login-test",
+    "isDraft": false,
+    "state": "OPEN",
+    "checksState": "CLEAR",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": null,
+    "listing": {
+     "title": "Fix the flaky login test",
+     "author": "ada",
+     "authorAvatar": null,
+     "updatedAt": "2026-01-01T10:05:00Z",
+     "additions": 12,
+     "deletions": 9,
+     "commentCount": 2,
+     "isCrossRepository": false,
+     "viewerDidAuthor": false,
+     "reviewRequested": false
+    }
+   }
+  },
+  {
+   "repo": "acme/dray",
+   "ownerIsOrg": true,
+   "mark": {
+    "number": 405,
+    "url": "https://github.com/acme/dray/pull/405",
+    "headRefName": "settings-wire",
+    "isDraft": false,
+    "state": "OPEN",
+    "checksState": "RUNNING",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "UNSTABLE",
+    "reviewDecision": null,
+    "listing": {
+     "title": "Port the settings page to the new wire",
+     "author": "linus",
+     "authorAvatar": null,
+     "updatedAt": "2026-01-01T09:40:00Z",
+     "additions": 0,
+     "deletions": 311,
+     "commentCount": 0,
+     "isCrossRepository": false,
+     "viewerDidAuthor": false,
+     "reviewRequested": false
+    }
+   }
+  },
+  {
+   "repo": "acme/dray",
+   "ownerIsOrg": true,
+   "mark": {
+    "number": 398,
+    "url": "https://github.com/acme/dray/pull/398",
+    "headRefName": "slash",
+    "isDraft": false,
+    "state": "OPEN",
+    "checksState": "CLEAR",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "BLOCKED",
+    "reviewDecision": "REVIEW_REQUIRED",
+    "listing": {
+     "title": "Accept a trailing slash in project paths",
+     "author": "margaret",
+     "authorAvatar": null,
+     "updatedAt": "2025-12-30T09:00:00Z",
+     "additions": 7,
+     "deletions": 1,
+     "commentCount": 14,
+     "isCrossRepository": true,
+     "viewerDidAuthor": false,
+     "reviewRequested": false
+    }
+   }
+  },
+  {
+   "repo": "ada/notes",
+   "ownerIsOrg": false,
+   "mark": {
+    "number": 3,
+    "url": "https://github.com/ada/notes/pull/3",
+    "headRefName": "weekly",
+    "isDraft": false,
+    "state": "OPEN",
+    "checksState": "CLEAR",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "BEHIND",
+    "reviewDecision": null,
+    "listing": {
+     "title": "Weekly notes",
+     "author": "ada",
+     "authorAvatar": null,
+     "updatedAt": "2025-12-02T09:00:00Z",
+     "additions": 41,
+     "deletions": 3,
+     "commentCount": 0,
+     "isCrossRepository": false,
+     "viewerDidAuthor": false,
+     "reviewRequested": false
+    }
+   }
+  },
+  {
+   "repo": "acme/dray",
+   "ownerIsOrg": true,
+   "mark": {
+    "number": 380,
+    "url": "https://github.com/acme/dray/pull/380",
+    "headRefName": "spike",
+    "isDraft": true,
+    "state": "OPEN",
+    "checksState": "CLEAR",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": null,
+    "listing": {
+     "title": "Spike: draw the list natively",
+     "author": "ada",
+     "authorAvatar": null,
+     "updatedAt": "2025-12-28T09:00:00Z",
+     "additions": 2210,
+     "deletions": 48,
+     "commentCount": 1,
+     "isCrossRepository": false,
+     "viewerDidAuthor": false,
+     "reviewRequested": false
+    }
+   }
+  }
+ ],
+ "failed": []
+}
