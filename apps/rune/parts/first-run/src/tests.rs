@@ -224,6 +224,21 @@ fn it_stands_over_the_app_only_while_its_pages_are_owed() {
 }
 
 #[test]
+fn it_is_up_as_soon_as_setup_goes_and_not_behind_the_gate() {
+    let after_setup = |gate: Option<Cover>| {
+        let mut app = App::with_parts(PARTS);
+        app.answers(&[]);
+        launch(&mut app, true);
+        app.part_mut::<Heard>().gate = gate;
+        finish_setup(&mut app);
+        app.act(Action::Uncovered, &mut Tx::default());
+        app.part::<Flow>().is_some_and(|f| f.on)
+    };
+    assert!(after_setup(None), "before another frame is drawn");
+    assert!(!after_setup(Some(Cover::Instead)));
+}
+
+#[test]
 fn it_waits_behind_the_gate_and_starts_over_where_one_takes_the_apps_place() {
     let (mut window, _) = opened(|_| ());
     press(&mut window, Key::Enter);

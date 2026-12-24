@@ -251,6 +251,13 @@ pub fn focused(app: &mut App) {
     }
 }
 
+/// Comes up as setup goes, unless the gate is up instead.
+pub fn follow_setup(app: &mut App) {
+    if shown(app).is_none() && onboarding::bot_due(app) && app.cover() != Some(Cover::Instead) {
+        start(app);
+    }
+}
+
 /// Before each frame. Answers whether what is drawn has moved.
 pub fn frame(clock: f64, app: &mut App, tx: &mut Tx) -> bool {
     let on = shown(app).is_some();

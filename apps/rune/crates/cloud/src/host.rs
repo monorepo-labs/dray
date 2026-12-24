@@ -83,7 +83,8 @@ impl Runner {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .thread_name("cloud")
-                .enable_time()
+                // Not the clock alone: a part may wait on a program or a file.
+                .enable_all()
                 .build()
                 .expect("could not start the cloud store's runtime")
         });

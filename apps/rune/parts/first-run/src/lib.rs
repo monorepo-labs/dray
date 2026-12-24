@@ -23,7 +23,7 @@ mod tests;
 mod tween;
 
 use rune::{El, KeyEvent, Tx};
-use ui_base::{App, Cover, Part, Place};
+use ui_base::{Action, App, Cover, Part, Place};
 
 pub use flow::{Step, advance, hold, start};
 
@@ -70,6 +70,15 @@ impl Part for FirstRun {
             Place::Cover => flow::page(app),
             _ => None,
         }
+    }
+
+    // Setup ends after this part's `frame` has had its turn, and the app must not
+    // show in between.
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        if *action == Action::Uncovered {
+            flow::follow_setup(app);
+        }
+        false
     }
 
     fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {

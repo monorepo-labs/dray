@@ -44,14 +44,18 @@ impl Marks {
 
 /// Brings the marks over, once. Before `onboarding` works out what this launch
 /// owes. A debug build is no reader's own, and shares the id with the release
-/// app on the same machine.
+/// app on the same machine; neither is one on a home picked for it.
 pub fn over(app: &mut App) {
-    if cfg!(debug_assertions) || app.handle().is_none() || knows(app) {
+    if cfg!(debug_assertions) || app.handle().is_none() || picked_home() || knows(app) {
         return;
     }
     if let Some(home) = std::env::home_dir() {
         take(app, found(&home));
     }
+}
+
+fn picked_home() -> bool {
+    ui_base::dray_core::store::home_override().is_some()
 }
 
 fn knows(app: &App) -> bool {
