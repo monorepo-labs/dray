@@ -16,7 +16,7 @@ mod scope;
 mod spaces;
 mod swipe;
 
-use rune::{El, KeyEvent, Side, TextEdit, Tx, WheelEvent, col, icon, row as hrow, text};
+use rune::{El, KeyEvent, Side, TextEdit, Tx, col, icon, row as hrow, text};
 use serde_json::Value;
 use ui_base::icons::dray;
 use ui_base::kit::{focus_ring, grow, kbd, list_row};
@@ -24,7 +24,7 @@ use ui_base::store::Read;
 use ui_base::{Action, App, Page, Part, Place, Shortcut, fade, keycaps, pressed, type_};
 
 use crate::scope::Scope;
-use crate::swipe::HAS_SWIPE;
+use crate::swipe::{HAS_SWIPE, swipeable};
 
 pub struct Sidebar;
 
@@ -34,6 +34,8 @@ struct State {
     /// The settled list is up in place of the live one.
     settled: bool,
     search: Option<TextEdit>,
+    /// The empty search lost its focus, and closes once the pointer is let go.
+    fold: bool,
     /// The row under the pointer, which draws its buttons.
     hovered: Option<String>,
     /// Delete was pressed once, on this session's menu.
@@ -98,6 +100,10 @@ impl Part for Sidebar {
         if name == "session_changed" && payload["archived"] == true {
             filter::forget(app, payload["sessionId"].as_str().unwrap_or_default());
         }
+        // The stream moves none of what follows, and never stops.
+        if name == "agent_event" {
+            return;
+        }
         // Whatever moved a session, a project or the reader, what is on screen
         // must be in the space.
         filter::keep_in_space(app, tx);
@@ -107,10 +113,19 @@ impl Part for Sidebar {
         filter::keep_in_space(app, tx);
     }
 
+    fn released(&self, app: &mut App, _tx: &mut Tx) {
+        list::fold_search(app);
+    }
+
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::Follow(path) => filter::follow(app, path),
             Action::Open(id) if !filter::may_show(app, id) => app.act(Action::Go(Page::NewTask), tx),
+            // The settled list has no bots' chats, so opening one leaves it.
+            Action::OpenBot(_) => {
+                app.part_mut::<State>().settled = false;
+                return false;
+            }
             Action::Open(id) => {
                 tx.scroll_into_view(row::row_key(id));
                 return false;
@@ -162,16 +177,7 @@ fn sidebar(app: &App) -> El {
             .child(list::list(app))
             .children(app.draw(Place::SidebarFoot))
     };
-    if !HAS_SWIPE {
-        return column;
-    }
-    column.on_wheel(|app: &mut App, e: WheelEvent, tx: &mut Tx| {
-        let swipe = &mut app.part_mut::<filter::Filter>().swipe;
-        if let Some(delta) = swipe.step(e.phase, e.dx, e.dy, e.momentum) {
-            filter::step(app, delta, tx);
-        }
-        false
-    })
+    if HAS_SWIPE { swipeable(column) } else { column }
 }
 
 /// One of the four rows at the top, drawn as an unselected session row is.

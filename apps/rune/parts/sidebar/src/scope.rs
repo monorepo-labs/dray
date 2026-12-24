@@ -56,7 +56,7 @@ fn is_scratch(path: &str) -> bool {
 }
 
 /// A path that stands for no project, on any machine.
-fn is_projectless(path: &str) -> bool {
+pub fn is_projectless(path: &str) -> bool {
     split(path).1 == NO_PROJECT || is_scratch(path)
 }
 

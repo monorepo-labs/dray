@@ -182,16 +182,17 @@ pub fn step(app: &mut App, delta: isize, tx: &mut Tx) {
     );
 }
 
-/// Moves the whole window to another space, and back to all its projects.
+/// Moves the whole window to another space, and back to all its projects. The
+/// one already up still goes back to them.
 pub fn change_space(app: &mut App, next: Option<String>, tx: &mut Tx) {
     let scope = Scope::of(app);
-    if next == scope.space {
-        return;
-    }
+    let moved = next != scope.space;
     leave(app, &scope, current_pick(app));
     scope::store_space(app, next.as_deref());
     store_filter(app, &scope, None);
-    flash(app, SPACES);
+    if moved {
+        flash(app, SPACES);
+    }
     let scope = Scope::of(app);
     let outside = scope.current().is_some_and(|path| !scope.holds(path));
     if let Some(first) = scope.first().filter(|_| outside) {
@@ -213,8 +214,9 @@ fn leave(app: &mut App, scope: &Scope, pick: Option<Pick>) {
 pub fn follow(app: &mut App, path: &str) {
     let scope = Scope::of(app);
     let Some(filter) = &scope.filter else { return };
-    // Outside the space, `keep_in_space` puts the task away instead.
-    if scope.same_project(path, filter) || !scope.in_space(path) {
+    // Outside the space, `keep_in_space` puts the task away instead. No project
+    // is in every one.
+    if scope.same_project(path, filter) || !(scope::is_projectless(path) || scope.in_space(path)) {
         return;
     }
     leave(app, &scope, current_pick(app));
@@ -590,7 +592,7 @@ fn hint(app: &App) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ui_base::{Part, Place, fixture};
 
@@ -598,7 +600,7 @@ mod tests {
     const SITE: &str = fixture::SITE;
 
     /// Two projects, a bot, and a session in each project.
-    fn app() -> App {
+    pub fn app() -> App {
         let mut app = App::with_parts(&[&crate::Sidebar]);
         fixture::world(&mut app);
         app.answers(&[
@@ -777,6 +779,55 @@ mod tests {
         app.act(Action::Go(Page::NewTask), &mut tx);
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(current_pick(&app), None);
+    }
+
+    #[test]
+    fn a_bot_with_no_chat_is_what_a_filter_remembers() {
+        let mut app = app();
+        let mut tx = Tx::default();
+        app.store.land_bots(json!([
+            { "id": "new", "name": "New", "path": "/bots/new", "created": "2026-01-01T00:00:00Z" },
+        ]));
+        app.open("idle");
+        app.part_mut::<crate::State>().settled = true;
+        app.act(Action::OpenBot("new".into()), &mut tx);
+        assert_eq!(at(&app), (Page::NewTask, None, Some("new".into())));
+        assert!(!state(&app).settled, "the settled list has no bots' chats");
+        app.act(Action::Go(Page::Issues), &mut tx);
+        assert_eq!(
+            current_pick(&app),
+            Some(Pick::Bot("new".into())),
+            "Issues only covers it"
+        );
+        app.act(Action::Go(Page::NewTask), &mut tx);
+        assert_eq!(current_pick(&app), None);
+    }
+
+    #[test]
+    fn a_task_with_no_project_shows_from_under_a_filter_and_a_space() {
+        let mut app = app();
+        app.store.land_projects(projects(Some("Work")));
+        app.prefs.set("ade.space", "Work");
+        app.prefs.set(scope::FILTER, DRAY);
+        follow(&mut app, SITE);
+        assert_eq!(
+            app.prefs.str(scope::FILTER),
+            Some(DRAY),
+            "filed elsewhere, so it is put away"
+        );
+        follow(&mut app, "/:no-project");
+        assert_eq!(app.prefs.str(scope::FILTER), None);
+    }
+
+    #[test]
+    fn the_space_already_up_goes_back_to_all_its_projects() {
+        let mut app = app();
+        app.store.land_projects(projects(Some("Work")));
+        app.prefs.set("ade.space", "Work");
+        app.prefs.set(scope::FILTER, DRAY);
+        change_space(&mut app, Some("Work".into()), &mut Tx::default());
+        assert_eq!(app.prefs.str(scope::FILTER), None);
+        assert!(!flashing(&app, SPACES), "the space did not move");
     }
 
     #[test]

@@ -257,12 +257,6 @@ pub fn bots(app: &App) -> Option<El> {
     )
 }
 
-fn open(app: &mut App, bot: &str, tx: &mut Tx) {
-    // The settled list has no bots' chats, so a bot opened from it leaves it.
-    app.part_mut::<State>().settled = false;
-    app.act(Action::OpenBot(bot.into()), tx);
-}
-
 fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let look = app.look();
     let rail = app.rail();
@@ -353,7 +347,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
         .on_press(move |app: &mut App, tx: &mut Tx| {
             let state = app.part_mut::<State>();
             if !std::mem::take(&mut state.dropped) && state.held.is_none() {
-                open(app, &press, tx);
+                app.act(Action::OpenBot(press.clone()), tx);
             }
         })
         // A press that slips opens the bot all the same, unless it became a drag.

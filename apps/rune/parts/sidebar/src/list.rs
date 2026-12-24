@@ -35,13 +35,18 @@ pub fn header(app: &App) -> Option<El> {
             .build(look)
             .help(name)
     };
-    let search = tool("list/search", "Search", &lucide::SEARCH).on_press(|app: &mut App, tx: &mut Tx| {
-        if state(app).search.is_some() {
-            close_search(app)
-        } else {
-            open_search(app, tx)
-        }
-    });
+    let search = tool("list/search", "Search", &lucide::SEARCH);
+    // Keeps the field's focus, or its blur would close an empty search and this
+    // press would open it straight back up.
+    let search = search
+        .preserve_focus_on_press(true)
+        .on_press(|app: &mut App, tx: &mut Tx| {
+            if state(app).search.is_some() {
+                close_search(app)
+            } else {
+                open_search(app, tx)
+            }
+        });
     let (name, glyph) = if settled {
         ("Show active", &lucide::UNDO2)
     } else {
@@ -68,7 +73,23 @@ pub fn open_search(app: &mut App, tx: &mut Tx) {
 
 fn close_search(app: &mut App) {
     app.unfolded = false;
-    app.part_mut::<State>().search = None;
+    let state = app.part_mut::<State>();
+    (state.search, state.fold) = (None, false);
+}
+
+/// The field took the focus or lost it. An empty one closes, though not until
+/// the pointer is let go: closing moves everything under a press that took the
+/// focus, and the click has to land on what was pressed.
+fn search_focus(app: &mut App, on: bool) {
+    let state = app.part_mut::<State>();
+    state.fold = !on && state.search.as_ref().is_some_and(|e| e.text.is_empty());
+}
+
+/// The pointer was let go, which an emptied search may be waiting for.
+pub fn fold_search(app: &mut App) {
+    if app.part_mut::<State>().fold {
+        close_search(app);
+    }
 }
 
 pub fn search(app: &App) -> Option<El> {
@@ -83,7 +104,8 @@ pub fn search(app: &App) -> Option<El> {
         .label("Search tasks")
         .no_focus_ring()
         .on_edit(|app: &mut App| app.part_mut::<State>().search.get_or_insert_with(|| TextEdit::new("")))
-        .on_escape(|app: &mut App, _| close_search(app));
+        .on_escape(|app: &mut App, _| close_search(app))
+        .on_focus_change(|app: &mut App, on: bool, _: &mut Tx| search_focus(app, on));
     let esc = (!edit.text.is_empty()).then(|| kbd(look, "Esc"));
     Some(
         col()
@@ -212,5 +234,76 @@ pub fn walk(app: &mut App, step: isize, tx: &mut Tx) {
     if let Some(id) = next.and_then(|n| ids.get(n)) {
         tx.scroll_into_view(row_key(id));
         app.act(Action::Open(id.clone()), tx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime};
+
+    use super::*;
+
+    /// The search field over a control that takes the focus from it.
+    fn window() -> Runtime<App> {
+        fn view(app: &App, _: &mut Cx<App>) -> El {
+            let other = el().key("other").size(100.0, 30.0).role("button").focusable(true);
+            let header = header(app).map(|h| h.h(60.0));
+            col()
+                .size(240.0, 400.0)
+                .child(other)
+                .children(header)
+                .children(search(app))
+        }
+        let mut app = crate::filter::tests::app();
+        app.prefs.set("ade.sidebarWidth", 56.0);
+        let mut rt = Runtime::new(app, view, (240.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(open_search);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(!rt.state.rail(), "a search opens the rail out");
+        rt
+    }
+
+    fn middle(rt: &Runtime<App>, key: &str) -> (f32, f32) {
+        let at = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        let [x, y, w, h] = at.expect("drawn").rect;
+        (x + w / 2.0, y + h / 2.0)
+    }
+
+    /// Presses `key`, and answers whether the search was up until the release.
+    fn press(rt: &mut Runtime<App>, key: &str) -> bool {
+        let (x, y) = middle(rt, key);
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        let held = state(&rt.state).search.is_some();
+        rt.pointer_up(x, y);
+        rt.update(|app, _| fold_search(app));
+        rt.frame(0.0);
+        held
+    }
+
+    #[test]
+    fn an_empty_search_folds_away_once_a_press_elsewhere_is_let_go() {
+        let mut rt = window();
+        assert!(press(&mut rt, "other"), "or the click lands on what moved under it");
+        assert!(state(&rt.state).search.is_none());
+        assert!(rt.state.rail());
+    }
+
+    #[test]
+    fn a_query_keeps_the_search_up() {
+        let mut rt = window();
+        rt.update(|app, _| app.part_mut::<State>().search = Some(TextEdit::new("login")));
+        rt.frame(0.0);
+        press(&mut rt, "other");
+        assert!(state(&rt.state).search.is_some());
+    }
+
+    #[test]
+    fn its_own_button_closes_it_rather_than_opening_it_again() {
+        let mut rt = window();
+        press(&mut rt, "list/search");
+        assert!(state(&rt.state).search.is_none());
     }
 }
