@@ -7,7 +7,7 @@ use ui_store::fixture::{event_json, session_json};
 use ui_store::{Load, Prompt};
 
 use super::*;
-use crate::{Part, fixture};
+use crate::{Part, View, fixture};
 
 struct Heard;
 
@@ -228,4 +228,15 @@ fn a_new_task_asked_for_on_the_new_task_page_starts_over() {
     rt.state.store.error = Some("left behind".into());
     rt.state.act(Action::Go(Page::NewTask), &mut Tx::default());
     assert_eq!(rt.state.store.error, None);
+}
+
+#[test]
+fn a_selection_the_store_moves_keeps_the_view_each_row_was_left_on() {
+    let mut app = App::bare();
+    app.open("a");
+    app.nav.view = View::Files;
+    app.show_session(Some("b".into()));
+    assert_eq!((app.nav.view, app.view_of("a")), (View::Chat, View::Files));
+    app.show_session(Some("a".into()));
+    assert_eq!(app.nav.view, View::Files);
 }

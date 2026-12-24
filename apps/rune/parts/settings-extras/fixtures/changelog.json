@@ -1,0 +1,157 @@
+[
+ {
+  "version": "0.51.0",
+  "date": "2026-12-19",
+  "notify": true,
+  "beta": false,
+  "sections": [
+   {
+    "kind": "new",
+    "items": [
+     {
+      "title": "Import your existing sessions into Dray",
+      "body": "Import sessions from Claude Code, Codex, pi, omp, OpenCode, Grok and fx, and carry on any of them here.",
+      "media": [
+       {
+        "kind": "image",
+        "url": "https://example.com/picture.png",
+        "alt": "A picture"
+       }
+      ]
+     },
+     {
+      "title": "Keep your API keys in an encrypted vault",
+      "body": "Save the keys your agents ask for, encrypted on the machine you pick, and use them from your others.",
+      "media": []
+     }
+    ]
+   },
+   {
+    "kind": "improved",
+    "items": [
+     {
+      "title": null,
+      "body": "Imported sessions resume in their own agent with their old context, model and effort. Import works from one machine onto another, and onboarding offers it once.",
+      "media": []
+     },
+     {
+      "title": null,
+      "body": "A server's vault locks after a restart. The secret card asks for the passphrase right there. Settings › Vault shows a card per machine, with Lock, Change passphrase and Reset vault.",
+      "media": []
+     }
+    ]
+   },
+   {
+    "kind": "fixed",
+    "items": [
+     {
+      "title": null,
+      "body": "Dray no longer spikes the CPU while it retries machines that are stopped or gone.",
+      "media": []
+     },
+     {
+      "title": null,
+      "body": "Bot onboarding no longer freezes when What's New opens under it after an update.",
+      "media": []
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "version": "0.28.0-beta.3",
+  "date": "2026-10-15",
+  "notify": true,
+  "beta": true,
+  "sections": [
+   {
+    "kind": "new",
+    "items": [
+     {
+      "title": "Update servers from the app",
+      "body": "A row in Settings → Servers says \"Update available\" when a newer release is out on that server's channel. Update installs it, and the server restarts once its agents finish. The ⋯ menu has Check for updates and Join beta. Restart to update offers to update your servers too. A server on a CLI older than 0.12 needs one `dray update` by hand first. Pairs with CLI 0.12.0-beta.1.",
+      "media": []
+     },
+     {
+      "title": "The sidebar groups sessions by stage",
+      "body": "Needs you, unread and idle first, then open PRs, running checks and merged, across every project.",
+      "media": []
+     }
+    ]
+   },
+   {
+    "kind": "improved",
+    "items": [
+     {
+      "title": null,
+      "body": "The `dray` CLI follows the app's update channel when the app updates. Leaving beta never downgrades it.",
+      "media": []
+     },
+     {
+      "title": null,
+      "body": "A remote server that is down shows Reconnecting… above the composer, with Try again. The transcript loads once the server is back. A connection that goes silent is dropped after 45s and retried.",
+      "media": []
+     }
+    ]
+   },
+   {
+    "kind": "fixed",
+    "items": [
+     {
+      "title": null,
+      "body": "Typing in the composer could crash the app and leave the window empty. It no longer does, and a crash now shows a Reload button.",
+      "media": []
+     },
+     {
+      "title": null,
+      "body": "A video player no longer appears for a path that is not a recording.",
+      "media": []
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "version": "0.0.1",
+  "date": "2026-01-01",
+  "notify": false,
+  "beta": false,
+  "sections": []
+ },
+ {
+  "version": "0.15.0",
+  "date": "2026-09-09",
+  "notify": false,
+  "beta": false,
+  "sections": [
+   {
+    "kind": "new",
+    "items": [
+     {
+      "title": "Markdown in your own messages renders",
+      "body": "`**bold**`, `` `code` `` and `[links](https://example.com)` draw as themselves in the prompt bubble instead of showing their delimiters. Inline marks only — a prompt is a sentence, not a document, so headings and bullets stay the characters you typed.",
+      "media": []
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "version": "0.12.1",
+  "date": null,
+  "notify": false,
+  "beta": false,
+  "sections": [
+   {
+    "kind": "new",
+    "items": [
+     {
+      "title": "Dictate a prompt, transcribed on this machine",
+      "body": "⌘D, or the mic beside send. No audio leaves your computer.\n\n**No model ships with the app** — Settings gains a Transcription tab that downloads one, and pressing the mic with none opens it. Each model lists its languages, size, and speed and accuracy scores.\n\nThe words land in the draft of the session you spoke into, so switching away mid-recording doesn't lose them or file them somewhere else. Stop and cancel are separate controls; Escape cancels.",
+      "media": []
+     }
+    ]
+   }
+  ]
+ }
+]

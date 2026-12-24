@@ -60,9 +60,11 @@ ui-store = { path = "crates/store" }
 ui-base = { path = "crates/base" }
 ui-markdown = { path = "crates/markdown" }
 ui-turns = { path = "crates/turns" }
+ui-updates = { path = "crates/updates" }
 ui-code = { path = "crates/code" }
 ui-breaks = { path = "crates/breaks" }
 ui-cloud = { path = "crates/cloud" }
+ui-docs = { path = "crates/docs" }
 ui-editor = { path = "crates/editor" }
 ui-issues = { path = "crates/issues" }
 ui-machines = { path = "crates/machines" }

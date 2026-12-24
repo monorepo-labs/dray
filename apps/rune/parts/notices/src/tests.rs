@@ -457,7 +457,10 @@ fn a_bots_task_is_never_asked_about() {
 fn a_tree_already_gone_is_tidied_without_a_word() {
     let mut app = app(&[
         ("set_session_flags", settled("idle")),
-        ("worktree_disposition", json!({ "exists": false })),
+        (
+            "worktree_disposition",
+            json!({ "exists": false, "changedFiles": 0, "unpushedCommits": 0 }),
+        ),
     ]);
     with_tree(&mut app, "idle");
     app.act(Action::Settle("idle".into()), &mut tx());

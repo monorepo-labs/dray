@@ -4,19 +4,24 @@
 
 use serde::Deserialize;
 
-/// The core's `WorktreeDisposition`, read leniently: a server from before ignored
-/// files and submodules were counted sends neither, nor `unchecked`.
+/// The core's `WorktreeDisposition`. A server from before ignored files and
+/// submodules were counted sends neither, nor `unchecked`. The rest have no
+/// default: one renamed must fail to read, or it says the tree is gone and it is
+/// deleted without asking.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct Disposition {
     pub exists: bool,
     /// Ignored files among them.
     pub changed_files: u32,
+    #[serde(default)]
     pub ignored_files: u32,
     /// Those only a submodule holds among them.
     pub unpushed_commits: u32,
+    #[serde(default)]
     pub submodule_commits: u32,
     /// Git couldn't say, so the counts are not real.
+    #[serde(default)]
     pub unchecked: Option<bool>,
 }
 
