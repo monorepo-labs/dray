@@ -237,7 +237,7 @@ fn env_row(look: &Look, page: &Page, var: &EnvRow) -> El {
         .icon(&lucide::TRASH2)
         .variant(Variant::Ghost)
         .size(Size::IconXs)
-        .rest(fade(look.c.muted_foreground, 0.7))
+        .rest_ink(fade(look.c.muted_foreground, 0.7))
         .build(look)
         .on_press(on_page(move |p| p.remove_var(id)));
     row()
