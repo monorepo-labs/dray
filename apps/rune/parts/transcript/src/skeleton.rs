@@ -35,7 +35,9 @@ pub fn skeleton(app: &App, session: &str, still: bool) -> El {
         let rows = col().w_full().max_w(COLUMN).px(24.0).pb(24.0).child(rows);
         row().w_full().justify_center().child(rows)
     });
-    crate::measured(col().w_full().h_full()).child(turns).children(held)
+    crate::measured(col().w_full().h_full(), session)
+        .child(turns)
+        .children(held)
 }
 
 fn turns(look: &Look, still: bool) -> El {
