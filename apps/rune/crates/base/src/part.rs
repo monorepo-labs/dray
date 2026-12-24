@@ -115,6 +115,9 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// One server's agents and their sign-ins, by its id: the last step of
+    /// installing Dray there.
+    ServerAgents(&'a str),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
