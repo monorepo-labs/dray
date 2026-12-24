@@ -43,6 +43,7 @@ pub fn rows(app: &App) -> Vec<Entry<App>> {
     let row = |space: Option<String>| {
         Item::new(space.clone().unwrap_or(ALL.into()))
             .checked(space == scope.space)
+            .truncate()
             .on_select(move |app: &mut App, tx| change_space(app, space.clone(), tx))
             .into()
     };

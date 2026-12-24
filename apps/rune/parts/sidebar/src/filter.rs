@@ -529,11 +529,15 @@ pub fn rail_spaces(app: &App, scope: &Scope) -> Option<El> {
 pub fn float(app: &App) {
     tip(app);
     let Some(open) = &app.menu else { return };
-    let (id, entries, align, footer) = match open.id.as_str() {
-        PROJECTS => (PROJECTS, project_rows(app), Align::Start, Some(hint(app))),
+    let (id, entries, align) = match open.id.as_str() {
+        PROJECTS => {
+            let mut rows = project_rows(app);
+            rows.extend([Entry::Separator, Entry::El(hint(app))]);
+            (PROJECTS, rows, Align::Start)
+        }
         SPACES => {
             let align = if app.rail() { Align::End } else { Align::Start };
-            (SPACES, crate::spaces::rows(app), align, None)
+            (SPACES, crate::spaces::rows(app), align)
         }
         _ => return,
     };
@@ -542,15 +546,12 @@ pub fn float(app: &App) {
         Some(width) if id == PROJECTS && !app.rail() => width - 12.0 - 8.0 - crate::list::TOOLS,
         _ => 0.0,
     };
-    let mut menu = Menu::new(id, open.at.clone(), entries)
+    let menu = Menu::new(id, open.at.clone(), entries)
         .width(band.max(208.0))
         .align(align)
         .ui_text()
         .rested(hover::rested(app, id))
         .on_hover(move |app: &mut App, on, _| hover::over_menu(app, id, on));
-    if let Some(footer) = footer {
-        menu = menu.footer(footer);
-    }
     app.float(|layer| menu.build(app.look(), layer, move |app: &mut App, _| hover::shut(app, id)));
 }
 
@@ -562,7 +563,7 @@ fn project_rows(app: &App) -> Vec<Entry<App>> {
     let row = |e: scope::Entry| {
         let on = e.path == stored;
         let to = e.path.clone();
-        let item = Item::new(e.name).checked(on);
+        let item = Item::new(e.name).checked(on).truncate();
         let item = item.on_select(move |app: &mut App, _| change(app, to.clone()));
         // Two projects can share a folder name.
         match e.path {
