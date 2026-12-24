@@ -230,6 +230,8 @@ From `wire`: call `ui_wire::network::suspect` when a remote call fails, and give
 
 From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
 
+From `cloud-bots`: until this lands nobody can start a Cloud machine here, so Subscribe and Buy hours only raise a notice. Undo that: in `intro.rs` press `state::subscribe`, in `page.rs` have Buy hours open `HOURS_MENU` as Add agent opens its own, then drop `state::not_yet` and its test. The set-up steps show again by themselves once `list_servers` answers. `start_cloud_machine`, `carry_bot`, `resume_boat` and `list_servers` are the Tauri app's own commands, so `dray-serve` refuses them until they move. `state::land_machines` does two jobs beside `app.cloud.set_servers`: it says a list has landed (`listed`) and reads the bots of each server that comes up. `catch_up`, which hears a list another part lands, does neither yet: move both there before dropping it, or a Cloud user is asked to set up again. Bring each server's kept bots with the list (`serverCache`), or a machine asleep at launch reads as having none and the page wakes it, and read a remote's bots again on its `bots_changed` and `account_changed`.
+
 From `bots`: once `server::call` can reach another server and `start_cloud_machine` answers, turn `State::cloud` on, or drop the flag, so New bot and Edit offer Cloud, and draw `ui_signin::dialog` where `sign_in` in `parts/bots/src/view.rs` has an empty one, with `forget` in its `on_close`. Never test it with a real checkout.
 
 From `new-task`: `app.cloud.set_servers` is all the machine picker reads of a server, so fill it, with every server's projects in the store, and unwrap the `dray://` arguments its calls carry.
@@ -238,9 +240,13 @@ Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags
 
 ### editor
 
-`crates/editor` · needs `text` `kit-controls` · [cases](port/composer.md) · 1,207 lines
+`crates/editor` · needs `text` `icons` `kit-controls` · [cases](port/composer.md) · 1,207 lines
 
-The rich text field: chips, paste, undo, IME, history. React fights `contenteditable`; Rune has `TextEdit` with inline boxes. The composer, reply box and issue comments all sit on it.
+The rich text field: chips, paste, undo, IME, history. React fights `contenteditable`; Rune has `TextEdit` with inline boxes. The composer and the reply box sit on it. An issue's comment box does not: React's is a plain `<textarea>`.
+
+**Built.** An `Editor` holds the draft (a string and a byte caret); `Field` draws it. Give it a `Parse`: `ui_text::highlight` with the issue titles put in. The owner brings the rest: `on_key` for Return, Escape and the menus, `on_paste` to ask the clipboard for files, `take_key` for typing that starts elsewhere, `window_focused` when the window comes and goes, `reveal` after putting a draft in, and `measure` to choose between one line and two rows (not while something is being composed). One `Editor` per session, each drawn under a key of its own (`editor/<session>`): two under one key would share a focus and neither would hear it move.
+
+Left, both small: a right-click or a middle-click past a tag left open puts the caret by the old layout, since Rune focuses the field without `on_input_press` (wait a frame before opening the tag); and Escape scrolls a long draft back to its caret.
 
 Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `lib/chipCopy.ts` `lib/composerFocus.ts`
 
@@ -688,7 +694,7 @@ Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.t
 
 ### issue-panel
 
-`parts/issue-panel` · needs `issue-data` `markdown` `editor` · [cases](port/issues.md) · 1,136 lines
+`parts/issue-panel` · needs `issue-data` `markdown` · [cases](port/issues.md) · 1,136 lines
 
 One issue: body, comments, files, filing a new one.
 
@@ -824,7 +830,7 @@ Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components
 
 `parts/bot-cards` · needs `prs` `issue-data` `turns` · [cases](port/bot-chat.md) · 918 lines
 
-Merge and issue cards posted in a bot's chat, and the loop that posts a merge card once a task's pull request is ready. **Done**, for one server. What a button says to a task's own agent is `ui_base::to_task`, for `bot-tasks` and `sandbox-bases` to share: `App::send_to_task`, `fix_conflicts_prompt`, `base_fix_prompt`, `fix_asks`.
+Merge and issue cards posted in a bot's chat, and the loop that posts a merge card once a task's pull request is ready. **Done**, for one server. What a button says to a task's own agent is `ui_base::to_task`, for `bot-tasks` and `sandbox-bases` to share: `App::send_to_task`, `fix_conflicts_prompt`, `base_fix_prompt`, `fix_asks`. A button that starts a task calls `App::start_task` (`ui_base::new_task`); `pulls` still has its own copy of those picks.
 
 Waiting on others: `tabs` takes `Action::OpenTask`, which opens the task alone until then; `issue-panel` takes `Action::ShowIssue`, which only shows its tab; `icons` has a plugin tracker's mark; `bot-waiting` calls `record_fix_ask` and `prune_fix_asks`, as `useStalledTasks` does; `machines` brings "Can't merge from here", repositories on another server and a settle held for one that is down.
 
@@ -910,7 +916,9 @@ Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettin
 
 `parts/servers` · needs `settings-rows` `machines` · [cases](port/servers.md) · 1,602 lines
 
-Settings' Servers tab: rows, menus, updates, remote access, the pairing code.
+Settings' Servers tab: rows, menus, updates, remote access, the pairing code. **Done.** The tab puts its filter and Add server beside the title with `header_action`. It asks `add-server` for its dialogs with `Action::Server`, and draws that part's Tailscale controls and `assistants`' section as places.
+
+- `machines` takes over `src/model.rs` and `src/orgs.rs`, and answers `list_servers`, `server_invoke` and the other app-side commands, `server_event` included. Until then the app shows this machine alone. It also calls `ui_vault::hear` for each server, which `state::hear` does today. This machine's dot has no yellow for a try under way: the link says up or down alone.
 
 Files: `components/settings/ServersSettings.tsx`
 
@@ -950,7 +958,11 @@ Files: `components/settings/SandboxesSettings.tsx`
 
 `parts/sandbox-bases` · needs `settings-rows` `cloud` · [cases](port/sandboxes.md) · 1,293 lines
 
-A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed.
+A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed. **Done on This Mac's server.** Draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, and `SettingsTab("sandboxes")` while a base's setup is open. Hears `Action::SandboxChanged` from the sign-ins. See it with `./snap sandbox-bases`.
+
+Left:
+- `updates` could answer `latest_dray` through `Part::answer`; until then no Dray update is offered on a base.
+- `machines`: every call goes to This Mac. `state::call` should go through `app.cloud.sandbox_api(id)` to `boat_key_server(id)`, and `Account::release` take that server's.
 
 Files: `components/settings/CloudSettings.tsx`
 
@@ -958,15 +970,17 @@ Files: `components/settings/CloudSettings.tsx`
 
 `parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 781 lines
 
-Settings' Dray Cloud tab: bots that live there.
+Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell. `agents.rs` is a stand-in for `pickers`.
+
+Left: Move still sends `export_bot` and `import_bot`, which the server refuses since #2503; React now moves a bot in steps it can recover from (`lib/botMove.ts`), and its Move is off while the bot works. `Cloud::move_bot` is the place for it, shared with `bots`. No test has a reply land after the page has closed.
 
 Files: `components/settings/CloudBotsIntro.tsx` `components/settings/CloudBotsSettings.tsx` `components/settings/CloudBotsSetup.tsx`
 
 ### plugin-market
 
-`parts/plugin-market` · needs `settings-rows` · [cases](port/sandboxes.md) · 398 lines
+`parts/plugin-market`, `crates/plugins` · needs `settings-rows` · [cases](port/sandboxes.md) · 398 lines
 
-The marketplace for sandbox and tracker plugins.
+The marketplace for sandbox and tracker plugins. **Done.** The section answers `Place::PluginMarket`, which `sandboxes` draws at the foot of its tab; its Connect button is `Action::ConnectSandbox`. `ui-plugins` holds the listings, install and remove, the install count and every plugin's mark, for `tracker-settings` and `icons` too. Waiting on others: `rows.rs` and the copied prompt give way to `settings-rows`, `ui-plugins`' `installed.rs` to `cloud`, and `state::hold_servers` to `machines`, which is what lets the server menu show.
 
 Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib/pluginMarket.ts`
 

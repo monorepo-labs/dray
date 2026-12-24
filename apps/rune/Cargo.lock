@@ -2902,9 +2902,15 @@ dependencies = [
 name = "part-cloud-bots"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
+ "ui-signin",
+ "ui-wire",
 ]
 
 [[package]]
@@ -3117,9 +3123,12 @@ dependencies = [
 name = "part-plugin-market"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-plugins",
 ]
 
 [[package]]
@@ -3177,9 +3186,13 @@ dependencies = [
 name = "part-sandbox-bases"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -3213,9 +3226,14 @@ dependencies = [
 name = "part-servers"
 version = "0.1.0"
 dependencies = [
+ "icu_normalizer",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -5729,6 +5747,13 @@ dependencies = [
 [[package]]
 name = "ui-editor"
 version = "0.1.0"
+dependencies = [
+ "rune",
+ "ui-base",
+ "ui-icons",
+ "ui-text",
+ "ui-theme",
+]
 
 [[package]]
 name = "ui-faces"
@@ -5832,6 +5857,20 @@ dependencies = [
  "tokio",
  "ui-base",
  "ui-text",
+]
+
+[[package]]
+name = "ui-plugins"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "dray",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
 ]
 
 [[package]]
