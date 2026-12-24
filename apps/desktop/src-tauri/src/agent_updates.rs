@@ -11,10 +11,12 @@
 //! finish without a prompt (measured), and each knows how it was installed —
 //! pi picks npm, pnpm or bun itself — which no table here could.
 
+use crate::agent_keep::Kept;
 use crate::analytics::OnboardingStep;
 use crate::binpath;
 use crate::harness::{agent_path, Harness};
 use crate::install_error::{remember, ErrorKind, InstallError, InstallStep};
+use crate::process_tree::{Tree, CLEAN_UP};
 use serde::Serialize;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -329,13 +331,10 @@ pub(crate) async fn run_update(harness: Harness) -> Result<Option<AgentUpdate>, 
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
     let _updating = crate::idle::Updating::start();
-    let output = tokio::time::timeout(
-        UPDATE_TIMEOUT,
-        command(&bin).args(update_args(harness)).output(),
-    )
-    .await
-    .map_err(|_| format!("{} update took too long", harness.label()))?
-    .map_err(|err| format!("could not run {}: {err}", harness.label()))?;
+    let mut updater = command(&bin);
+    updater.args(update_args(harness));
+    let copies = crate::store::app_subdir("agent-keep").await.map_err(|err| format!("{err:#}"))?;
+    let output = run_updater(updater, &bin, harness.label(), copies, UPDATE_TIMEOUT, CLEAN_UP).await?;
 
     if !output.status.success() {
         // stderr last, since that is where the reason usually is.
@@ -352,6 +351,64 @@ pub(crate) async fn run_update(harness: Harness) -> Result<Option<AgentUpdate>, 
     check(harness)
         .await
         .map_err(|()| format!("{} updated, but its new version could not be read", harness.label()))
+}
+
+/// Runs an updater to its end, or stops it at `limit` with everything it
+/// started and puts back the files it was partway through replacing.
+async fn run_updater(
+    mut updater: Command,
+    bin: &std::path::Path,
+    label: &str,
+    copies: std::path::PathBuf,
+    limit: Duration,
+    clean_up: Duration,
+) -> Result<std::process::Output, String> {
+    let kept = {
+        let bin = bin.to_path_buf();
+        tokio::task::spawn_blocking(move || Kept::take(&bin, copies)).await.map_err(|err| err.to_string())?
+    }
+    .map_err(|err| format!("could not copy {label} before updating: {err}"))?;
+
+    let failed = |err: std::io::Error| format!("could not run {label}: {err}");
+    let (mut child, mut tree) = Tree::spawn(updater.stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(failed)?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+
+    let stop_at = tokio::time::Instant::now() + limit;
+    let mut tick = tokio::time::interval(WATCH_EVERY.min(limit / 4));
+    let status = loop {
+        tokio::select! {
+            biased;
+            status = child.wait() => break Some(status.map_err(failed)?),
+            _ = tokio::time::sleep_until(stop_at) => break None,
+            _ = tick.tick() => tree.look().await,
+        }
+    };
+    if let Some(status) = status {
+        return Ok(std::process::Output { status, stdout: collect(stdout).await, stderr: collect(stderr).await });
+    }
+    let minutes = match limit.as_secs().div_ceil(60) {
+        1 => "1 minute".to_string(),
+        n => format!("{n} minutes"),
+    };
+    // Files put back under a live updater would only be written over again.
+    if !tree.stop(&mut child, clean_up).await {
+        return Err(format!("still running after {minutes} and could not be stopped"));
+    }
+    let put_back = tokio::task::spawn_blocking(move || kept.put_back()).await;
+    if !matches!(put_back, Ok(Ok(()))) {
+        eprintln!("[agents] {label}'s files after a stopped update: {put_back:?}");
+    }
+    Err(match runs(bin).await {
+        true => format!("stopped after {minutes}"),
+        false => format!("stopped after {minutes}. {label} needs reinstalling"),
+    })
+}
+
+/// Whether the agent still starts, asked the cheapest thing it answers.
+async fn runs(bin: &std::path::Path) -> bool {
+    let asked = tokio::time::timeout(CHECK_TIMEOUT, command(bin).arg("--version").output()).await;
+    matches!(asked, Ok(Ok(out)) if out.status.success())
 }
 
 /// Stops what still runs the version an update replaced and has nothing going
@@ -425,14 +482,6 @@ async fn run_watched_with(
             }
         }
     };
-    // A child the installer left running, an updater say, can hold the pipes
-    // open past the installer's own exit: take what came, not until they close.
-    let collect = |(task, read): Drained| async move {
-        let abort = task.abort_handle();
-        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
-        abort.abort();
-        std::mem::take(&mut *read.lock().unwrap())
-    };
     Ok(std::process::Output { status, stdout: collect(stdout).await, stderr: collect(stderr).await })
 }
 
@@ -457,11 +506,25 @@ fn drain(pipe: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>) -> Dr
     (task, read)
 }
 
+/// What was read off a pipe once its process ended. A child left running, an
+/// updater say, can hold the pipe open past that: take what came, not until it
+/// closes.
+async fn collect((task, read): Drained) -> Vec<u8> {
+    let abort = task.abort_handle();
+    let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+    abort.abort();
+    std::mem::take(&mut *read.lock().unwrap())
+}
+
 /// The same updater, in Terminal, for when the in-app run failed and the reader
-/// wants to watch it or answer something it asked.
+/// wants to watch it or answer something it asked. The vendor's installer where
+/// the agent no longer runs, since its updater is the agent itself.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn update_agent_in_terminal(harness: Harness) -> Result<(), String> {
     let bin = binpath::agent_binary(harness).await;
+    if !harness.install_command().is_empty() && !runs(&bin).await {
+        return install_agent_in_terminal(harness).await;
+    }
     // The enriched `PATH` rides the line: Terminal inherits launchd's when Dray
     // was opened from the Dock, where pi's `env node` and npm are not found.
     let mut line = format!(
@@ -797,6 +860,20 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{name}'s terminal line: {said} {}", String::from_utf8_lossy(&out.stderr));
         println!("{name}: its terminal line runs: {}", said.trim());
+
+        // Its installer again over the top, stopped ever later on the way.
+        for seconds in [2, 5, 10, 20, 40] {
+            let copies = std::env::temp_dir().join(format!("dray-live-{}", uuid::Uuid::new_v4()));
+            let script = harness.install_command();
+            let ended = run_updater(installer(script), &bin, name.as_str(), copies, Duration::from_secs(seconds), CLEAN_UP).await;
+            let ended = ended.map(|out| format!("finished, {}", out.status));
+            println!("{name}: reinstalled for {seconds}s: {ended:?}");
+            assert!(runs(&bin).await, "{name} no longer runs");
+            match ended {
+                Ok(_) => break,
+                Err(said) => assert_eq!(said, "stopped after 1 minute"),
+            }
+        }
     }
 
     fn sh(script: &str) -> Command {
@@ -900,6 +977,116 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
+    }
+
+    /// An agent installed as npm does it, whose `update` runs `script` with
+    /// `$pkg` and `$bin` set, and its way in.
+    #[cfg(unix)]
+    fn npm_agent(script: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("dray-stopped-{}", uuid::Uuid::new_v4()));
+        let pkg = root.join("lib/node_modules/@scope/agent");
+        std::fs::create_dir_all(pkg.join("dist")).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(pkg.join("dist/version"), "1.0.0").unwrap();
+        let cli = format!(
+            "#!/bin/sh\nroot='{}'; pkg=$root/lib/node_modules/@scope/agent; bin=$root/bin/agent\nif [ \"$1\" = update ]; then\n{script}\nexit\nfi\ncat \"$pkg/dist/version\"\n",
+            root.display()
+        );
+        std::fs::write(pkg.join("cli"), cli).unwrap();
+        std::fs::set_permissions(pkg.join("cli"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("../lib/node_modules/@scope/agent/cli", root.join("bin/agent")).unwrap();
+        let bin = root.join("bin/agent");
+        (root, bin)
+    }
+
+    #[cfg(unix)]
+    async fn update_for(bin: &std::path::Path, limit: Duration, clean_up: Duration) -> Result<std::process::Output, String> {
+        let mut updater = command(bin);
+        updater.arg("update");
+        let copies = bin.with_file_name("copies");
+        run_updater(updater, bin, "Test", copies, limit, clean_up).await
+    }
+
+    #[cfg(unix)]
+    async fn pid_in(file: &std::path::Path) -> u32 {
+        std::fs::read_to_string(file).unwrap().trim().parse().unwrap()
+    }
+
+    /// Gone, or a zombie waiting on whoever inherited it.
+    #[cfg(unix)]
+    fn stopped(pid: u32) -> bool {
+        let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+        let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        state.is_empty() || state.starts_with('Z')
+    }
+
+    /// npm caught between moving the old version aside and linking the new one,
+    /// deaf to an interrupt, with a helper in a session of its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_past_its_limit_is_stopped_whole_and_the_agent_runs_as_before() {
+        let (root, bin) = npm_agent(
+            "trap '' INT\nmv \"$pkg\" \"${pkg%/*}/.agent-Ab12Cd34\"; rm \"$bin\"; mkdir -p \"$pkg/dist\"\n\
+             echo 2.0. > \"$pkg/dist/version\"\nsh -c 'echo $$ > \"$0/child\"; sleep 60; touch \"$0/late\"' \"$root\" &\n\
+             perl -MPOSIX -e 'fork and exit; setsid; open F, \">$ARGV[0]/away\"; print F $$; close F; sleep 60' \"$root\" &\nwait; sleep 60",
+        );
+        let mut bystander = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let err = update_for(&bin, Duration::from_secs(3), Duration::from_millis(600)).await.unwrap_err();
+        assert_eq!(err, "stopped after 1 minute");
+        for helper in ["child", "away"] {
+            assert!(stopped(pid_in(&root.join(helper)).await), "{helper} outlived the update");
+        }
+        assert!(!stopped(bystander.id()), "a program the update did not start was stopped");
+        bystander.kill().unwrap();
+        bystander.wait().unwrap();
+        let said = command(&bin).output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), "1.0.0");
+        let scope: Vec<_> = std::fs::read_dir(root.join("lib/node_modules/@scope")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(scope, ["agent"], "what npm moved aside was left behind");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Asked nicely first: npm takes its own half-done work back out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_updater_gets_to_clean_up_after_itself() {
+        let (root, bin) = npm_agent("trap 'sleep 1; touch \"$root/cleaned\"; exit 1' INT; touch \"$root/on\"; while :; do sleep 0.1; done");
+        let started = Instant::now();
+        update_for(&bin, Duration::from_secs(1), Duration::from_secs(20)).await.unwrap_err();
+        assert!(root.join("cleaned").exists(), "killed before it could clean up");
+        assert!(started.elapsed() < Duration::from_secs(15), "waited on after it had ended");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// One that finishes keeps the new version, whatever it leaves running.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_update_is_kept() {
+        let (root, bin) = npm_agent("printf 2.0.0 > \"$pkg/dist/version\"; sleep 30 & echo $! > \"$root/child\"; echo done");
+        let started = Instant::now();
+        let out = update_for(&bin, Duration::from_secs(20), Duration::from_secs(1)).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(15));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
+        let said = command(&bin).output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout), "2.0.0");
+        let left = pid_in(&root.join("child")).await;
+        assert!(!stopped(left), "what a finished update left running was stopped");
+        crate::platform::kill(left);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// One that was broken before says what is left to do.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_that_no_longer_runs_is_said_to_need_reinstalling() {
+        let (root, bin) = npm_agent("sleep 60");
+        let cli = root.join("lib/node_modules/@scope/agent/cli");
+        let broken = std::fs::read_to_string(&cli).unwrap().replace("cat ", "exit 1; cat ");
+        std::fs::write(&cli, broken).unwrap();
+        let err = update_for(&bin, Duration::from_secs(1), Duration::from_secs(1)).await.unwrap_err();
+        assert_eq!(err, "stopped after 1 minute. Test needs reinstalling");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Only a machine with wget and no curl is rewritten, and only the fetch.
