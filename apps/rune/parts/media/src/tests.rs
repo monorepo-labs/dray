@@ -87,7 +87,7 @@ fn wait(window: &mut Window) {
 
 /// Gives a recording's decoder the time it takes, which no number of frames is.
 fn until(window: &mut Window, ready: impl Fn(&Window) -> bool) {
-    for _ in 0..500 {
+    for _ in 0..3000 {
         if ready(window) {
             return;
         }

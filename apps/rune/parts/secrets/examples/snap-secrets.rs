@@ -507,6 +507,12 @@ fn main() {
             c.code.replace_text("abc#def");
             c.error = Some("the code was not accepted".into());
         }),
+        ("signin-paste-sending", |app| {
+            chat(app, TASK, 230.0, vec![claude()]);
+            let c = state(app).sign_in("s");
+            c.code.replace_text("abc#def");
+            c.sending = Some(SignAnswer::Send);
+        }),
         ("signin-sending", |app| {
             chat(app, TASK, 240.0, vec![github(None)]);
             state(app).sign_in("s").sending = Some(SignAnswer::Done);
