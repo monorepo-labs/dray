@@ -2,8 +2,16 @@
 
 use rune::Side;
 use ui_base::kit::At;
-use ui_base::store::fixture::{event_json, session_json};
-use ui_base::{App, Place, Value, fixture, json, snapshot};
+use ui_base::store::fixture::{event_json, project, session_json};
+use ui_base::{App, Page, Place, Value, fixture, json, rune, snapshot};
+
+const SETTLED: &str = include_str!("../fixtures/settled.json");
+const STAGES: &str = include_str!("../fixtures/stages.json");
+const DRAFTS: &str = include_str!("../fixtures/drafts.json");
+
+fn read(fixture: &str) -> Value {
+    serde_json::from_str(fixture).expect("a fixture")
+}
 
 const FULL: (f32, f32) = (280.0, 764.0);
 
@@ -14,14 +22,51 @@ fn sidebar(app: &App) -> rune::El {
 fn setup(app: &mut App) {
     app.use_parts(&[&part_sidebar::Sidebar]);
     fixture::world(app);
-    app.nav.page = ui_base::Page::Task;
+    app.nav.page = Page::Task;
     app.nav.session = Some("idle".into());
-    app.stage(FULL, sidebar);
+    app.stage((240.0, 764.0), sidebar);
+}
+
+fn gone(app: &mut App, machine: &str, why: &str) {
+    app.store.offline.insert(machine.into(), why.into());
+}
+
+/// One task in each stage, a family three deep, a pin and a split group, on a
+/// machine that is up and one that is not.
+fn stages(app: &mut App) {
+    setup(app);
+    let mut all = read(STAGES);
+    app.store.land_sessions(all["sessions"].take());
+    part_sidebar::scene::marks(app, all["marks"].take());
+    app.store.machines = ["box", "vps"].map(|id| (id.to_string(), id.to_string())).into();
+    gone(app, "vps", "Boat stopped this sandbox");
+    app.nav.session = Some("fix".into());
+    app.stage((240.0, 1060.0), sidebar);
+}
+
+fn drafts(app: &mut App) {
+    setup(app);
+    part_sidebar::scene::drafts(app, &read(DRAFTS));
+    app.nav.page = Page::NewTask;
+}
+
+fn settled(app: &mut App) {
+    setup(app);
+    let mut there = project("dray://box/srv/api");
+    there.name = "api".into();
+    app.store.projects.push(there);
+    app.store.machines.insert("box".into(), "build-box".into());
+    gone(app, "box", "Can't reach build-box");
+    app.store.land_settled(read(SETTLED));
+    part_sidebar::scene::marks(app, read(STAGES)["marks"].take());
+    part_sidebar::scene::settled(app);
+    app.nav.session = None;
 }
 
 /// A bot in every state its row has, on top of the world's tasks.
 fn inbox(app: &mut App) {
     setup(app);
+    app.stage(FULL, sidebar);
     let path = |id: &str| format!("/home/ada/.dray/bots/{id}");
     let bot = |id: &str, name: &str, avatar: Value| json!({ "id": id, "name": name, "path": path(id), "created": "2025-12-01T09:00:00Z", "avatar": avatar });
     let face = |shape: &str, hue: f32, colour: &str| json!({ "shape": shape, "hue": hue, "colour": colour });
@@ -75,20 +120,18 @@ fn inbox(app: &mut App) {
         json!({ "type": "questions_asked", "requestId": "r9", "toolUseId": "t9", "questions": [] }),
     );
     app.store.event("agent_event", &ask);
-    app.store
-        .offline
-        .insert("box".into(), "Build box is offline · it stopped answering".into());
+    app.store.machines.insert("box".into(), "Build box".into());
+    gone(app, "box", "Build box is offline · it stopped answering");
 }
 
 fn rail(app: &mut App) {
-    inbox(app);
-    app.prefs.set("ade.sidebarWidth", 56.0);
-    app.stage((56.0, 764.0), sidebar);
+    narrow(app, inbox);
 }
 
 /// Enough projects and spaces for both menus, filtered to one project.
 fn spaces(app: &mut App) {
     setup(app);
+    app.stage(FULL, sidebar);
     let project = |path: &str, space: Value| json!({ "path": path, "name": path.rsplit('/').next(), "space": space, "lastSelected": "" });
     app.store.land_projects(json!([
         project(fixture::DRAY, json!("Work")),
@@ -118,12 +161,79 @@ fn titled(app: &App) -> rune::El {
         .child(rune::col().grow(1.0).min_h(0.0).w_full().child(sidebar(app)))
 }
 
+/// The strip of icons, over whatever `set` puts up.
+fn narrow(app: &mut App, set: fn(&mut App)) {
+    set(app);
+    app.prefs.set("ade.sidebarWidth", 56.0);
+    app.stage((56.0, 764.0), sidebar);
+}
+
 fn main() {
     snapshot::run(&[
         ("live", setup),
+        ("stages", stages),
+        ("reached", |app| {
+            stages(app);
+            part_sidebar::scene::reach(app, "long");
+        }),
+        ("reached-live", |app| {
+            stages(app);
+            part_sidebar::scene::reach(app, "checks");
+        }),
+        ("badges", |app| {
+            stages(app);
+            part_sidebar::scene::badges(app);
+        }),
+        ("split", |app| {
+            stages(app);
+            let group = json!([{ "id": 1, "columns": [["asking"], ["idle"]], "space": null }]);
+            app.prefs.set("ade.splitGroups", group);
+        }),
         ("menu", |app| {
-            setup(app);
+            stages(app);
             app.open_menu("session/idle", At::Point(60.0, 380.0));
+        }),
+        ("menu-fork", |app| {
+            stages(app);
+            app.stage((520.0, 1060.0), |app| rune::row().child(sidebar(app).w(240.0)));
+            app.open_menu("session/idle", At::Point(60.0, 380.0));
+            app.menu.iter_mut().for_each(|m| m.sub = Some("Fork".into()));
+        }),
+        ("menu-delete", |app| {
+            stages(app);
+            app.open_menu("session/idle", At::Point(60.0, 380.0));
+            part_sidebar::scene::arm(app, "session/idle");
+        }),
+        ("menu-child", |app| {
+            stages(app);
+            app.open_menu("session/child", At::Point(60.0, 380.0));
+        }),
+        ("settled", settled),
+        ("settled-filter", |app| {
+            settled(app);
+            app.prefs.set("ade.projectFilter", fixture::DRAY);
+        }),
+        ("drafts", drafts),
+        ("drafts-menu", |app| {
+            drafts(app);
+            app.open_menu("draft/d1", At::Point(60.0, 260.0));
+        }),
+        ("search", |app| {
+            stages(app);
+            part_sidebar::scene::search(app, "the");
+        }),
+        ("search-empty", |app| {
+            stages(app);
+            part_sidebar::scene::search(app, "nothing like it");
+        }),
+        ("hundreds", |app| {
+            setup(app);
+            let row = |n: usize| {
+                let at = format!("2026-01-01T{:02}:{:02}:00Z", 11 - n / 60, 59 - n % 60);
+                let more = json!({ "projectPath": fixture::DRAY, "cwd": fixture::DRAY });
+                session_json(&format!("n{n}"), &format!("Task number {n}"), &at, more)
+            };
+            app.store.land_sessions((0..300).map(row).collect());
         }),
         ("empty", |app| {
             setup(app);
@@ -176,6 +286,13 @@ fn main() {
         ("empty-project", |app| {
             spaces(app);
             app.prefs.set("ade.projectFilter", "/home/ada/notes");
+        }),
+        ("rail-stages", |app| narrow(app, stages)),
+        ("rail-drafts", |app| narrow(app, drafts)),
+        ("rail-row-menu", |app| {
+            narrow(app, stages);
+            app.stage((320.0, 764.0), |app| rune::el().w(56.0).h_full().child(sidebar(app)));
+            app.open_menu("session/idle", At::Point(60.0, 380.0));
         }),
     ]);
 }

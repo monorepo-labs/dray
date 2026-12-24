@@ -132,7 +132,7 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str) -> Option<El> {
     let sent = app.part::<State>()?.sent.contains(request);
 
     let words = if plan.is_some() {
-        ui_markdown::reply(look, format!("plan:{request}"), subject.to_string(), false)
+        ui_markdown::Markdown::new(format!("plan:{request}"), subject).render(app)
     } else {
         // That column is narrow, and with no description this is often the whole command.
         let subject = if beside { cut(subject, 140) } else { subject.to_string() };

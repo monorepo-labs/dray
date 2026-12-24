@@ -9,7 +9,7 @@ use dray_core::bots::Bot;
 use dray_core::harness::Harness;
 use dray_core::issues::IssueRef;
 use dray_core::store::SessionStatus;
-use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
+use rune::{App as Host, AppHandle, El, KeyEvent, Mods, Tx, el};
 use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
@@ -492,6 +492,7 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
+            Action::NewTaskIn(_) | Action::OpenDraft(_) => self.act(Action::Go(Page::NewTask), tx),
             // With no page to show it, the tracker's own is the only answer left.
             Action::IssueFailed { identifier, why } => {
                 self.act(Action::Notice(format!("Could not update {identifier}\n{why}")), tx);
@@ -678,6 +679,11 @@ impl App {
         self.nav.visit += u64::from(!here);
         self.nav.page = Page::Task;
         self.nav.settings = None;
+        self.select(id);
+    }
+
+    /// [`App::open`] without leaving the page over the task, if one is up.
+    pub fn select(&mut self, id: &str) {
         self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
             self.leave_session();
@@ -759,6 +765,21 @@ impl App {
         self.chats(|_| ());
     }
 
+    pub(crate) fn key_first(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if let Some(top) = self.top_cover() {
+            return top.key_first(key, self, tx);
+        }
+        let parts = self.parts;
+        parts.iter().any(|p| p.key_first(key, self, tx))
+    }
+
+    pub(crate) fn modifiers(&mut self, held: Mods) {
+        let parts = self.parts;
+        // Under a full-window page the app reads none as held.
+        let held = if self.cover().is_some() { Mods::default() } else { held };
+        parts.iter().for_each(|p| p.modifiers(held, self));
+    }
+
     pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let parts = self.parts;
         // Not `any`: every part's clock runs, whichever asks for a redraw.
@@ -777,8 +798,11 @@ impl App {
             // Held back from the app even where the page has no use for it.
             return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
         }
-        // Taken either way: unhandled, macOS would leave full screen on it.
-        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx) || cancels_window(key)
+        parts.iter().any(|p| p.key(key, self, tx))
+            || self.appearance_key(key, tx)
+            || parts.iter().any(|p| p.key_last(key, self, tx))
+            // Taken either way: unhandled, macOS would leave full screen on it.
+            || cancels_window(key)
     }
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {

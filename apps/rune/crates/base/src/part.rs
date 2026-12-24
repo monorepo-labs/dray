@@ -6,7 +6,7 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
-use rune::{App as Host, El, KeyEvent, Tx};
+use rune::{App as Host, El, KeyEvent, Mods, Tx};
 use serde_json::Value;
 use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
@@ -700,6 +700,21 @@ pub trait Part: Sync {
     /// One event from the server, after the store has folded it in, or one this
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// A key before anything focused hears it, a text field included. Answer
+    /// true to claim it. For what has to beat typing; everything else is [`Part::key`].
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// The modifiers held have changed. None are, once the window loses focus.
+    fn modifiers(&self, held: Mods, app: &mut App) {}
+
+    /// A key nothing else took, every part and the app's own included: what a
+    /// bare Escape falls back to.
+    fn key_last(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
 
     /// Before each frame, with the window's clock in seconds, which a snapshot
     /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`

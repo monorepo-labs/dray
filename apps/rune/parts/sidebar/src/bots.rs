@@ -1,8 +1,6 @@
 //! The bots' inbox: a face, a name and the last thing said, one row a bot, in
 //! the order the reader dragged them into (`BotList`, `BotRow`, `lib/bots.ts`).
 
-use std::time::Duration;
-
 use rune::{Color, Drag, El, Phase, Side, TextStyle, Tx, col, el, icon, oklch, row, text};
 use ui_base::dray_core::bots::{Bot, BotPreview};
 use ui_base::dray_core::store::SessionStatus;
@@ -13,7 +11,7 @@ use ui_base::store::{Read, Store, in_order};
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, Page, faces, fade, json, radius, type_};
 
-use crate::{State, pressable, scope, state};
+use crate::{State, pressable, state};
 
 const FACE: f32 = 32.0;
 const ROW: f32 = 44.0;
@@ -23,8 +21,6 @@ const STEP: f32 = ROW + GAP;
 /// Travel before a press is a drag.
 const DEAD_ZONE: f32 = 4.0;
 const GLIDE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.15, rune::Easing::cubic(0.0, 0.0, 0.2, 1.0)));
-/// How long a row is rested on before its chat is read ahead of the click.
-pub const PREFETCH: Duration = Duration::from_millis(100);
 
 /// A bot row in hand.
 #[derive(Clone, Debug)]
@@ -250,9 +246,12 @@ pub fn bots(app: &App) -> Option<El> {
     let rows = app.store.bots.iter().enumerate();
     Some(
         col()
+            .key("bots")
             .px(8.0)
             .pt(16.0)
             .gap(GAP)
+            // A dragged row's neighbours glide out of its way.
+            .animated_changes()
             .children(rows.map(|(i, bot)| bot_row(app, bot, i))),
     )
 }
@@ -263,7 +262,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let nav = &app.nav;
     let chat = app.store.bot_session(bot).filter(|_| !state(app).settled);
     let id = chat.map(|s| s.session_id.as_str());
-    let offline = app.store.offline.get(scope::server_of(&bot.path));
+    let offline = crate::row::offline(app, &bot.path);
     let status = id.map(|id| app.store.status_of(id)).unwrap_or_default();
     let asking = id.is_some_and(|id| app.store.asking_below(id));
     let unread = id.is_some_and(|id| app.store.unread(id));
@@ -353,10 +352,9 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
         // A press that slips opens the bot all the same, unless it became a drag.
         .click_slop(f32::MAX)
         .on_drag(move |app: &mut App, d: &mut Drag, tx: &mut Tx| drag(app, i, d, tx))
-        .hover_delays(PREFETCH, Duration::ZERO)
         .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {
-            if let Some(id) = warm.as_deref().filter(|_| on) {
-                app.prefetch(id);
+            if let Some(id) = &warm {
+                app.hovers(id, on);
             }
         })
         .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
@@ -423,18 +421,11 @@ fn glimpse(bot: &Bot, chats: bool, preview: Option<&BotPreview>) -> Option<Strin
 
 /// The time, or why there is none, with the jump digit laid over it: the keycap
 /// is wider and taller, and swapping them moved the whole row.
-fn trail(look: &Theme, offline: Option<&String>, when: Option<String>, digit: Option<&str>) -> Option<El> {
+fn trail(look: &Theme, offline: Option<&str>, when: Option<String>, digit: Option<&str>) -> Option<El> {
     let c = &look.c;
     let mark = if let Some(why) = offline {
         let glyph = icon(&hero::SIGNAL_SLASH, 14.0).color(c.muted_foreground);
-        Some(
-            row()
-                .self_center()
-                .child(glyph)
-                .role("img")
-                .label(why.clone())
-                .help(why.clone()),
-        )
+        Some(row().self_center().child(glyph).role("img").label(why).help(why))
     } else {
         let font = TextStyle {
             features: "'tnum' 1",

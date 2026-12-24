@@ -3024,9 +3024,12 @@ dependencies = [
 name = "part-assistants"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -3082,7 +3085,6 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-markdown",
- "ui-text",
 ]
 
 [[package]]
@@ -3175,10 +3177,13 @@ dependencies = [
 name = "part-changes"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
  "ui-code",
+ "ui-prs",
 ]
 
 [[package]]
@@ -3326,10 +3331,12 @@ dependencies = [
  "image",
  "log",
  "rune",
+ "rune-kit-core",
  "rune-markdown",
  "serde",
  "serde_json",
  "ui-base",
+ "ui-code",
  "ui-issues",
  "ui-markdown",
 ]
@@ -3507,9 +3514,13 @@ dependencies = [
 name = "part-secrets"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-turns",
+ "ui-vault",
+ "url",
 ]
 
 [[package]]
@@ -3578,9 +3589,11 @@ dependencies = [
 name = "part-sidebar"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
@@ -3687,9 +3700,13 @@ dependencies = [
 name = "part-vault-settings"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -6255,9 +6272,19 @@ version = "0.1.0"
 name = "ui-markdown"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
  "rune-kit-core",
+ "rune-markdown",
+ "serde_json",
+ "ui-base",
  "ui-code",
+ "ui-icons",
+ "ui-kit",
+ "ui-open-with",
+ "ui-pictures",
+ "ui-text",
  "ui-theme",
 ]
 

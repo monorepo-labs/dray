@@ -1,0 +1,230 @@
+<h1>
+  "One"
+<p>
+  "Two words\non two lines, then a hard"
+  <br>
+  "\nbreak and another"
+  <br>
+  "\none."
+<h2>
+  "Two"
+<h3>
+  "Three"
+<h4>
+  "Four"
+<h5>
+  "Five"
+<h6>
+  "Six"
+<h1>
+  "Setext"
+<h2>
+  "Under"
+<hr>
+=====
+<ul>
+  <li>
+    "a"
+  <li>
+    "b"
+    <ul>
+      <li>
+        "c"
+        <ol>
+          <li>
+            "d"
+          <li>
+            "e"
+  <li>
+    "f"
+<ol start="3">
+  <li>
+    "three"
+  <li>
+    "four"
+=====
+<ul>
+  <li>
+    "loose"
+  <li>
+    <p>
+      "items"
+    <p>
+      "with two paragraphs"
+=====
+<ul class="contains-task-list">
+  <li class="task-list-item">
+    <input disabled="" type="checkbox">
+    " open"
+  <li class="task-list-item">
+    <input checked="" disabled="" type="checkbox">
+    " done "
+    <strong>
+      "now"
+    <ul class="contains-task-list">
+      <li class="task-list-item">
+        <input disabled="" type="checkbox">
+        " nested"
+  <li>
+    "plain"
+=====
+<ol class="contains-task-list">
+  <li class="task-list-item">
+    <input checked="" disabled="" type="checkbox">
+    " first"
+  <li class="task-list-item">
+    <p>
+      <input disabled="" type="checkbox">
+      " second"
+    <p>
+      "more"
+=====
+<blockquote>
+  <p>
+    "quoted\n"
+    <strong>
+      "words"
+  <ul>
+    <li>
+      "in a list"
+  <blockquote>
+    <p>
+      "deeper"
+  <h3>
+    "Head"
+=====
+<pre>
+  <code class="language-rust">
+    "fn main() {\n    println!(\"<b>&amp;\");\n}\n"
+<pre>
+  <code>
+    "indented <b>\ncode\n"
+<pre>
+  <code>
+    "no language\n"
+<ul>
+  <li>
+    <p>
+      "item"
+    <pre>
+      <code class="language-ts">
+        "const a = 1;\n"
+    <p>
+      "after"
+=====
+<table>
+  <thead>
+    <tr>
+      <th align="left">
+        "a"
+      <th align="center">
+        "b"
+      <th align="right">
+        "c"
+  <tbody>
+    <tr>
+      <td align="left">
+        "1"
+      <td align="center">
+        "`x"
+      <td align="right">
+        "y`"
+    <tr>
+      <td align="left">
+        "only"
+      <td align="center">
+      <td align="right">
+    <tr>
+      <td align="left">
+        <a href="https://a.io/">
+          "l"
+      <td align="center">
+        "a|b"
+      <td align="right">
+        "see "
+        <br>
+        " it"
+<table>
+  <thead>
+    <tr>
+      <th>
+        "lone"
+=====
+<p>
+  "A note"
+  <sup>
+    <a datafootnoteref="" href="#user-content-fn-1">
+      "1"
+  " and another"
+  <sup>
+    <a datafootnoteref="" href="#user-content-fn-big">
+      "2"
+  " and again"
+  <sup>
+    <a datafootnoteref="" href="#user-content-fn-1">
+      "1"
+  " and none[^x]."
+<p>
+  "After."
+<section class="footnotes" datafootnotes="">
+  <h2 class="sr-only">
+    "Footnotes"
+  <ol>
+    <li>
+      "The first. "
+      <a arialabel="Back to reference 1" class="data-footnote-backref" datafootnotebackref="" href="#user-content-fnref-1">
+        "↩"
+      " "
+      <a arialabel="Back to reference 1-2" class="data-footnote-backref" datafootnotebackref="" href="#user-content-fnref-1-2">
+        "↩"
+        <sup>
+          "2"
+    <li>
+      <p>
+        "The big one."
+      <p>
+        "With two paragraphs. "
+        <a arialabel="Back to reference 2" class="data-footnote-backref" datafootnotebackref="" href="#user-content-fnref-big">
+          "↩"
+=====
+<p>
+  <a href="https://example.com/a" title="Title">
+    "ref"
+  " and "
+  <a href="https://example.com/a" title="Title">
+    "text"
+  " and "
+  <img alt="pic" src="https://example.com/a" title="Title">
+  " and [missing]."
+=====
+<ul>
+  <li>
+    "one"
+<ul>
+  <li>
+    "two"
+<ul>
+  <li>
+    "three"
+<p>
+  "text"
+<ul>
+  <li>
+    "interrupts"
+<ol>
+  <li>
+    "paren"
+=====
+<blockquote>
+  <p>
+    "[!NOTE]\nA callout is a quote."
+<hr>
+<p>
+  "| not a table"
+<ul>
+  <li>
+  <li>
+    "after an empty one"
+<pre>
+  <code class="language-sh">
+    "never closed\n"

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine;
+use rune_kit_core::markdown::Markdown;
 use serde::Deserialize;
 use ui_base::icons::lucide;
 use ui_base::kit::focus_ring;
@@ -18,7 +19,6 @@ use ui_base::rune::{
 };
 use ui_base::theme::Theme;
 use ui_base::{Action, App, Shown, fade, json, radius, type_};
-use ui_markdown::markdown::Markdown;
 
 use crate::uploads::{self, Upload};
 
@@ -281,7 +281,7 @@ pub fn description(app: &App, key: &str, source: &str) -> El {
         .selectable(true)
         .on_link_tx(|app: &mut App, url, tx| app.act(Action::OpenUrl(url.into()), tx));
     // An issue's own link renderer leaves off the look a link has elsewhere.
-    let style = ui_markdown::style(look)
+    let style = crate::style::style(look)
         .paragraph_margin(0.0, 16.0)
         .image_margin(16.0, 4.0)
         .link(look.c.foreground)
