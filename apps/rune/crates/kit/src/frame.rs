@@ -1,76 +1,20 @@
-use rune::{El, Tx, col, el, icon, row};
-use ui_icons::lucide;
+use rune::{El, col, el};
 use ui_theme::{
-    fade, radius,
+    radius,
     shell::{EDGE, TITLEBAR},
 };
 
-use crate::{Button, Look, Size, Variant, shadows};
-
-const WINDOWS: bool = cfg!(target_os = "windows");
+use crate::{Look, shadows};
 
 /// The room the window's buttons take from its right edge, plus a gap
 /// (`WindowControls.tsx`). `None` on a Mac, which draws its own on the left.
 pub const CONTROLS_TRAIL: Option<f32> = if cfg!(target_os = "macos") {
     None
-} else if WINDOWS {
+} else if cfg!(target_os = "windows") {
     Some(140.0)
 } else {
     Some(108.0)
 };
-
-/// Minimize, maximize and close, padded for the titlebar's right end. `None` on a Mac.
-pub fn window_controls<S: 'static>(look: &Look, maximized: bool) -> Option<El> {
-    CONTROLS_TRAIL?;
-    let glyph = |glyph, size| {
-        let c = &look.c;
-        icon(glyph, size).color(c.muted_foreground).group_color(c.foreground)
-    };
-    let cross = glyph(&lucide::X, 16.0);
-    // White on the red Windows gives it.
-    let cross = if WINDOWS {
-        cross.group_color(rune::Color::WHITE)
-    } else {
-        cross
-    };
-    let button = |name: &str, glyph: El, act: fn(&mut S, &mut Tx)| {
-        let e = Button::new(format!("window/{}", name.to_lowercase()))
-            .name(name)
-            .trailing(glyph)
-            .variant(Variant::Ghost)
-            .size(Size::IconSm)
-            .build(look)
-            .on_press(act);
-        if WINDOWS {
-            e.size(44.0, TITLEBAR)
-                .radius(0.0)
-                .hover_fill(fade(look.c.foreground, 0.1))
-        } else {
-            e
-        }
-    };
-    let (name, square) = match maximized {
-        // Mirrored, so the window behind stands to the right.
-        true => ("Restore", glyph(&lucide::COPY, 14.0).scale_xy(-1.0, 1.0)),
-        false => ("Maximize", glyph(&lucide::SQUARE, 14.0)),
-    };
-    let close = button("Close", cross, |_, tx| tx.close_window());
-    let close = if WINDOWS {
-        close.hover_fill(rune::Color::srgb(0xe81123))
-    } else {
-        close
-    };
-    Some(
-        row()
-            .h_full()
-            .items_center()
-            .gap(if WINDOWS { 0.0 } else { 2.0 })
-            .px(if WINDOWS { 0.0 } else { 12.0 })
-            .child(button("Minimize", glyph(&lucide::MINUS, 16.0), |_, tx| tx.minimize()))
-            .child(button(name, square, |_, tx| tx.toggle_maximized()))
-            .child(close),
-    )
-}
 
 /// The raised sheet of a page with no tabs, for a column that starts at the
 /// window's top and reaches its right edge (`AppShell`'s `tall`).

@@ -3,10 +3,10 @@
 
 use rune::{Color, Cursor, El, ScrollSpec, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Look, Size, Variant, grow, tall_sheet, window_controls};
+use ui_base::kit::{Button, Look, Size, Variant, grow, tall_sheet};
 use ui_base::shell::TITLEBAR;
 use ui_base::theme::{Palette, ScrollBar};
-use ui_base::{App, Place, fade, radius, type_};
+use ui_base::{App, Place, fade, radius, type_, window_controls};
 use ui_settings_rows::with_heading;
 
 use crate::tabs::{Tab, tab_of, tabs};
@@ -61,7 +61,9 @@ fn header(app: &App) -> El {
         // Where the gear that opened this sits: the sidebar's right end.
         .child(row().w(LIST).pr(8.0).justify_end().child(back))
         .child(grow())
-        .children(window_controls::<App>(look, app.window.get().maximized))
+        // Windows' stand flush against the frame.
+        .pr(if cfg!(target_os = "windows") { 0.0 } else { 12.0 })
+        .children(window_controls(app))
 }
 
 /// Scrolls, since the account's card over this many tabs outgrows a window at its shortest.

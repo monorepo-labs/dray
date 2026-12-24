@@ -271,6 +271,11 @@ impl<S: 'static> Rows<'_, S> {
             .key(key)
             .role("menu")
             .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
             .min_w(width.unwrap_or(least))
             .padding(4.0)
             // Only where the window is shorter than the list, which `anchored_fit` then caps.
@@ -279,7 +284,6 @@ impl<S: 'static> Rows<'_, S> {
             list = list.w(width);
         }
         // Named, or the menu keeps the focus itself and the arrows never reach a row.
-        let first = entries.iter().position(|e| matches!(e, Entry::Item(i) if !i.disabled));
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
@@ -305,8 +309,7 @@ impl<S: 'static> Rows<'_, S> {
                         let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, LEAST, None);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, Align::Start, 0.0));
                     }
-                    let row = self.row(row_key, item, has_sub, is_open);
-                    if Some(i) == first { row.autofocus() } else { row }
+                    self.row(row_key, item, has_sub, is_open)
                 }
             });
         }
@@ -434,4 +437,35 @@ fn dotted_rule(ink: Color) -> El {
     .mt(4.0)
     .mb(4.0)
     .role("separator")
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime};
+    use ui_theme::{Palette, Theme};
+
+    use super::*;
+
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        cx.web_focus();
+        let look = Theme::new(Palette::Default, true, false);
+        let items = ["One", "Two"].map(|l| Item::new(l).on_select(|_: &mut (), _| {}).into());
+        let mut layer = Layer::default();
+        Menu::new("menu", At::Point(10.0, 10.0), items.into()).build(&look, &mut layer, |_, _| {});
+        col().w_full().h_full().children(layer)
+    }
+
+    #[test]
+    fn arrows_walk_a_menu_opened_with_the_pointer() {
+        let mut rt = Runtime::new((), view, (300.0, 200.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<()>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/0"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/1"));
+    }
 }
