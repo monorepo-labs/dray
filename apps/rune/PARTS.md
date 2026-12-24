@@ -484,7 +484,7 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 Secret request and sign-in cards.
 
-**Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. Waiting on others: `machines` for the servers themselves (`ui_vault::Machines` and `app.cloud.set_servers`) and for holding a decline while a server is down; whoever starts a bot's first chat, for the press on a bot that has none.
+**Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. Waiting on others: `machines` for the servers themselves (`ui_vault::Machines` and `app.cloud.set_servers`) and for holding a decline while a server is down.
 
 Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 

@@ -65,7 +65,7 @@ fn open(app: &mut App, ask: &Arc<Ask>, tx: &mut Tx) {
     let url = ask.url.clone().unwrap_or_default();
     let (of, failed) = (ask.clone(), format!("Couldn't open {}", host(&url)));
     let said = failed.clone();
-    let asked = tx.open_url_then(&url, move |app: &mut App, opened, _: &mut Tx| {
+    let asked = tx.open_url_then(&bits::openable(&url), move |app: &mut App, opened, _: &mut Tx| {
         if opened.is_err() {
             card(app, &of).error = Some(said);
         }

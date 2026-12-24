@@ -2,7 +2,6 @@
 //! holds and how its vault stands is `ui_vault`'s.
 
 use rune::{Icon, Tx};
-use ui_base::cloud::boat_asleep;
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::icons::dray;
 use ui_base::{App, Reply, Value, error_text, json};
@@ -42,7 +41,7 @@ pub fn mark_named(app: &App, name: &str) -> &'static Icon {
 /// first, since a value can't wait in this app.
 pub fn awake(app: &mut App, session: &str, then: impl FnOnce(&mut App, Result<(), String>) + Send + 'static) {
     let server = server_of_session(app, session);
-    if !app.cloud.server(server).is_some_and(|s| boat_asleep(&s)) {
+    if !app.cloud.asleep_by_id(server) {
         return then(app, Ok(()));
     }
     let woken = app.cloud.wake_if_asleep(server);

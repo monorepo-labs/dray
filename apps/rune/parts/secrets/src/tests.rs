@@ -364,6 +364,35 @@ fn up_stays_in_the_search_and_letters_are_the_searchs() {
 }
 
 #[test]
+fn the_row_under_the_pointer_is_the_one_lit() {
+    let mut s = stage(vec![saved()], |_| {}, yes);
+    s.press("secret/q/another");
+    let point = |s: &mut Stage, key: &str| {
+        let (x, y) = s.rt.find(key).expect("a row");
+        s.rt.pointer_move(x, y);
+        s.settle();
+    };
+    point(&mut s, "secret/q/vault/4");
+    assert_eq!(s.focused(), "secret/q/vault/4");
+    assert!(!s.state().in_search, "so Return's own row goes dark");
+    point(&mut s, "secret/q/vault/2");
+    assert_eq!(s.focused(), "secret/q/vault/2");
+    point(&mut s, "secret/q/vault/search");
+    assert_eq!(s.focused(), "secret/q/vault", "off the rows, none is lit");
+}
+
+#[test]
+fn a_card_that_goes_takes_its_menu_and_search_with_it() {
+    let mut s = stage(vec![saved()], |_| {}, yes);
+    s.press("secret/q/another");
+    s.key(Key::Text("npm".into()));
+    let closed = json!({ "type": "secret_answered", "requestId": "q", "name": "GITHUB_TOKEN", "outcome": "used" });
+    s.go(move |app| event(app, "done", closed));
+    assert!(s.rt.state.menu.is_none());
+    assert!(s.state().query.text.is_empty());
+}
+
+#[test]
 fn a_locked_machines_secret_cannot_be_picked() {
     let set = |app: &mut App| {
         vps(app);
@@ -482,6 +511,19 @@ fn a_card_up_beside_another_chat_takes_the_caret_once_its_own_is_read() {
         s.settle();
         assert_eq!(s.focused(), "composer", "once each time");
     }
+}
+
+#[test]
+fn only_its_own_cards_are_drawn() {
+    let app = App::with_parts(&[&crate::Secrets]);
+    let drawn = |payload| {
+        app.draw(Place::Ask(
+            &serde_json::from_value(event_json(CHAT, "e", 1, payload)).unwrap(),
+        ))
+    };
+    assert!(drawn(ask(json!({}))).is_some());
+    let other = json!({ "type": "questions_asked", "requestId": "q", "toolUseId": "t", "questions": [] });
+    assert!(drawn(other).is_none(), "another part answers for it");
 }
 
 #[test]

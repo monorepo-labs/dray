@@ -10,6 +10,7 @@ use ui_base::icons::{hero, lucide};
 use ui_base::kit::{self, Button, FieldState, Look, Size, Variant};
 use ui_base::{Action, App, fade, radius, type_};
 use ui_vault::passphrase_input;
+use url::{Position, Url};
 
 use crate::state::State;
 
@@ -103,7 +104,7 @@ pub fn reason(look: &Look, key: &str, said: &str, url: Option<&str>) -> El {
         .wrap()
         .max_w_full();
     let link = url.map(|url| {
-        let at = url.to_string();
+        let at = openable(url);
         row()
             .key(format!("{key}/url"))
             .role("button")
@@ -468,16 +469,9 @@ pub fn bot_of(app: &App, session: &str) -> Option<Party> {
 
 /// Opens a party's chat, as a task row or a bot's line does.
 pub fn open_party(app: &mut App, id: &str, tx: &mut Tx) {
-    let bot = app.store.bots.iter().find(|b| b.id == id);
-    let chat = match bot {
-        // React starts a chat for a bot with none. No [`Action`] asks for one
-        // yet, and its own id names no session.
-        Some(bot) => app.store.bot_session(bot).map(|s| s.session_id.clone()),
-        None => Some(id.into()),
-    };
-    if let Some(chat) = chat {
-        app.act(Action::Open(chat), tx);
-    }
+    let bot = app.store.bots.iter().any(|b| b.id == id);
+    let open = if bot { Action::OpenBot } else { Action::Open };
+    app.act(open(id.into()), tx);
 }
 
 /// `MachineMark`: a server glyph saying a task runs elsewhere, on hover where.
@@ -533,7 +527,7 @@ pub fn tile(look: &Look, rows: impl IntoIterator<Item = El>) -> El {
 
 /// `hostOf` for a secret's page: `github.com/settings/tokens`.
 pub fn host_path(url: &str) -> String {
-    split_url(url).map_or_else(
+    host_of(url).map_or_else(
         || url.into(),
         |(host, path)| if path == "/" { host } else { host + &path },
     )
@@ -541,34 +535,32 @@ pub fn host_path(url: &str) -> String {
 
 /// `hostOf` for a sign-in's button: `github.com` for `github.com/login/device`.
 pub fn host(url: &str) -> String {
-    split_url(url).map_or_else(
+    host_of(url).map_or_else(
         || url.into(),
         |(host, _)| host.strip_prefix("www.").map_or(host.clone(), String::from),
     )
 }
 
-/// A web address's `host` and `pathname`, as the browser's `URL` reads them.
-fn split_url(url: &str) -> Option<(String, String)> {
-    let (scheme, rest) = url.trim().split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (host, rest) = rest.split_at(end);
-    let host = host.rsplit('@').next().unwrap_or_default().to_ascii_lowercase();
-    if host.is_empty() || host.contains(char::is_whitespace) {
-        return None;
+/// A web address's `host` and `pathname`, as the browser's `URL` reads them: a
+/// host spelled in look-alike letters shows its `xn--` name.
+fn host_of(url: &str) -> Option<(String, String)> {
+    let url = Url::parse(url).ok()?;
+    let host = &url[Position::BeforeHost..Position::AfterPort];
+    Some((host.into(), url.path().into()))
+}
+
+/// `url` as Rune will open it: it refuses a few characters browsers let through,
+/// like the brackets of `?scopes[]=repo`.
+pub fn openable(url: &str) -> String {
+    let Ok(parsed) = Url::parse(url) else { return url.into() };
+    let mut out = parsed[..Position::BeforePath].to_string();
+    for c in parsed[Position::BeforePath..].chars() {
+        match c {
+            '[' | ']' | '{' | '}' | '|' | '^' | '`' | '\\' => out += &format!("%{:02X}", c as u32),
+            _ => out.push(c),
+        }
     }
-    let default = match scheme.as_str() {
-        "http" => ":80",
-        "https" => ":443",
-        _ => "",
-    };
-    let host = host
-        .strip_suffix(default)
-        .filter(|_| !default.is_empty())
-        .unwrap_or(&host)
-        .to_string();
-    let path = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
-    Some((host, if path.is_empty() { "/".into() } else { path.into() }))
+    out
 }
 
 /// Runs `then` in a while. Never in a snapshot, whose clock stands still.
@@ -599,6 +591,7 @@ mod tests {
         assert_eq!(host_path("https://GitHub.com:443?tab=1"), "github.com");
         assert_eq!(host_path("http://localhost:3000/x#y"), "localhost:3000/x");
         assert_eq!(host_path("not a link"), "not a link");
+        assert_eq!(host_path("https://a:b@github.com/x"), "github.com/x");
     }
 
     #[test]
@@ -606,5 +599,21 @@ mod tests {
         assert_eq!(host("https://www.github.com/login/device"), "github.com");
         assert_eq!(host("https://claude.ai/oauth?x=1"), "claude.ai");
         assert_eq!(host("nope"), "nope");
+    }
+
+    #[test]
+    fn a_host_in_look_alike_letters_is_given_away() {
+        // The second letter is a Cyrillic one.
+        assert_eq!(host("https://g\u{456}thub.com/login"), "xn--gthub-n2e.com");
+    }
+
+    #[test]
+    fn a_link_keeps_its_meaning_and_opens() {
+        assert_eq!(
+            openable("https://example.com/new?scopes[]=repo|x"),
+            "https://example.com/new?scopes%5B%5D=repo%7Cx"
+        );
+        assert_eq!(openable("http://[::1]:3000/a%20b#c"), "http://[::1]:3000/a%20b#c");
+        assert_eq!(openable("nope"), "nope");
     }
 }

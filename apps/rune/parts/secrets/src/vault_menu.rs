@@ -26,8 +26,18 @@ pub fn drops(b: El, id: String, key: String, disabled: bool) -> El {
         return b;
     }
     menu_trigger(b.focusable(true), move |app: &mut App, _: &mut Tx| {
+        app.part_mut::<State>().query.clear();
         app.open_menu(id.clone(), At::Key(key.clone(), Side::Bottom));
     })
+}
+
+/// Closes whatever menu the card of `asks` left open as it went, or it would
+/// be up again the next time the card is.
+pub fn shut(app: &mut App, asks: &[Arc<Ask>]) {
+    let of = |id: &str| asks.iter().any(|a| id.starts_with(&format!("secret/{}/", a.id)));
+    if app.menu.as_ref().is_some_and(|m| of(&m.id)) {
+        close(app);
+    }
 }
 
 /// The split button's ⌄: the menu from under it and over the card.

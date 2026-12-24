@@ -2826,6 +2826,7 @@ dependencies = [
  "ui-base",
  "ui-turns",
  "ui-vault",
+ "url",
 ]
 
 [[package]]

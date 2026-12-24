@@ -5,7 +5,7 @@ use std::sync::Arc;
 use rune::{El, SecretInput, Tx, col, icon, row, secret_edit_access, text};
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{Button, FieldState, Size, Variant};
-use ui_base::{App, json, radius, type_};
+use ui_base::{App, fade, json, radius, type_};
 use ui_vault::{
     LOCAL, machine_label, passphrase_input, read_missing, reset_vault, saved_elsewhere, seal_from, server_of_session,
 };
@@ -549,6 +549,7 @@ pub fn draw(app: &App, ask: Arc<Ask>) -> El {
         read_missing(app);
     })
     .on_unmount(move |app: &mut App, _: &mut Tx| {
+        vault_menu::shut(app, std::slice::from_ref(&leaves));
         unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, false));
     })
 }
@@ -662,16 +663,20 @@ fn reset_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> 
         .child(text(count).font(SM).color(quiet));
     let busy = c.busy();
     let said = if c.reset_sending { "Resetting…" } else { "Reset vault" };
-    // Solid red: the vault reset is the one thing a card deletes.
+    // Solid red, the one thing a card deletes. Not the dialogs' `Danger`, which has a shadow.
+    let red = look.c.destructive;
     let button = Button::new(format!("{key}/reset"))
         .size(Size::Sm)
-        .variant(Variant::Danger)
+        .variant(Variant::Destructive)
         .icon(&hero::TRASH)
         .icon_size(16.0)
         .label(said)
+        .ink(rune::Color::WHITE)
         .disabled(busy)
         .build(look)
-        .h(32.0);
+        .h(32.0)
+        .fill(red)
+        .hover_fill(fade(red, 0.9));
     let (of, backs) = (ask.clone(), ask.clone());
     let button = pressed(button, busy, move |app, _| reset(app, &of));
     let back = pressed(

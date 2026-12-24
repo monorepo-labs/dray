@@ -56,7 +56,8 @@ impl Part for Secrets {
                         takes_caret(app, session),
                     ))
                 }
-                _ => Some(card(app, event)),
+                P::SecretRequested { bot: false, .. } => Some(card(app, event)),
+                _ => None,
             },
             Place::Overlay => state::watch(app),
             Place::Row(_, event) => rows::draw(app, event),

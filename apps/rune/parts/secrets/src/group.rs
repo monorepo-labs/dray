@@ -17,7 +17,7 @@ use crate::machines;
 use crate::picker;
 use crate::single::{Life, VaultPick, machine_of, new_pass_fields, vault_pick};
 use crate::state::{Field, Group, Sharing, State, frame_key, mounted, takes_caret, unmounted};
-use crate::vault_menu::{drops, machine_menu, machine_row};
+use crate::vault_menu::{drops, machine_menu, machine_row, shut};
 use crate::{machine_picker, state::NewPass};
 
 pub type Asks = Arc<Vec<Arc<Ask>>>;
@@ -399,7 +399,7 @@ pub fn draw(app: &App, asks: Asks) -> El {
     if let Some(picking) = asks.iter().find(|a| g.picking.as_ref() == Some(&a.id)) {
         picker::draw(app, &first.id, picking, g, &machine_of(app, &first.session));
     }
-    let (mounts, leaves) = (asks.clone(), first.clone());
+    let (mounts, leaves) = (asks.clone(), asks.clone());
     bits::frame(
         bits::shell(look, 16.0, 12.0, 12.0, 16.0).child(head).child(body),
         Some(bits::foot(look, read.life.line())),
@@ -413,7 +413,8 @@ pub fn draw(app: &App, asks: Asks) -> El {
         take_caret(app, &mounts, tx);
     })
     .on_unmount(move |app: &mut App, _: &mut Tx| {
-        unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, true));
+        shut(app, &leaves);
+        unmounted(app, &leaves[0].session, &leaves[0].id, &frame_key(&leaves[0].id, true));
     })
 }
 
