@@ -4,10 +4,32 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# `examples/drive.rs` alone: the verbs on OpenCode's real engine.
+engine = ["dep:browser-pane"]
+
 [dependencies]
+base64 = "0.23"
+browser-pane = { workspace = true, features = ["engine"], optional = true }
+dray_core.workspace = true
+dray-proto = { path = "../../../../crates/dray-proto" }
+dunce = "1"
+libc = "0.2"
+log.workspace = true
+png = "0.18"
+reqwest = { version = "0.13", default-features = false }
 rune.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 ui-base.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true
+
+[[example]]
+name = "drive"
+required-features = ["engine"]
 
 [lints]
 workspace = true
