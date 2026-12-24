@@ -3,9 +3,10 @@
 
 use std::net::UdpSocket;
 
+use dray_core::sink::Sink;
 use serde_json::Value;
 
-use crate::{Event, LOCAL, OnSignal, Signal, network, sink::Sink};
+use crate::{Event, LOCAL, OnSignal, Signal, network};
 
 /// Follows the network from here on, and says `network_changed` as it goes and comes back.
 pub(crate) fn start(on_signal: OnSignal) {
