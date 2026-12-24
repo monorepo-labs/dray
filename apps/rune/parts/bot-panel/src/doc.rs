@@ -9,7 +9,7 @@ use ui_base::{App, type_};
 use ui_markdown::markdown::Markdown;
 use ui_text::marks::web_link;
 
-use crate::{FOOT, error, follow, state};
+use crate::{error, follow, state};
 
 /// A bar's own Back, at the left of whatever stands over the tab.
 pub fn back(app: &App, key: &str) -> El {
@@ -65,7 +65,7 @@ pub fn page(app: &App, session: &str) -> Option<El> {
                 // The pane's own inset and the document's inside it.
                 .px(12.0 + 12.0)
                 .pt(4.0 + 8.0)
-                .pb(8.0 + 12.0 + FOOT)
+                .pb(8.0 + 12.0 + app.nav.panel_foot)
                 .child(document(look, key, text))
         }
         (None, Some(e)) => col().px(12.0).pt(4.0).child(error(look, e)),

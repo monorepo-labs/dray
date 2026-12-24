@@ -8,7 +8,7 @@ use ui_base::{App, fade, radius, type_};
 
 use crate::routines::{next_run, schedule};
 use crate::state::{self, State};
-use crate::{FOOT, doc, error};
+use crate::{doc, error};
 
 pub fn section(app: &App, session: &str) -> Option<El> {
     let state = state::of(app, session)?;
@@ -182,7 +182,7 @@ pub fn details(app: &App, session: &str) -> Option<El> {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .pb(FOOT)
+            .pb(app.nav.panel_foot)
             .child(bar)
             .child(body),
     )

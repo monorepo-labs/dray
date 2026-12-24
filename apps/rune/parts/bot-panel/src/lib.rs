@@ -72,9 +72,6 @@ impl Part for BotPanel {
     }
 }
 
-/// `--panel-foot`: the room a bot's pane keeps for the band its views switch on.
-const FOOT: f32 = 30.0;
-
 /// A click opens a link in Dray's browser; with ⌘ or Ctrl held, in the system's.
 fn follow(app: &mut App, url: &str, tx: &mut Tx) {
     let mods = tx.mods();

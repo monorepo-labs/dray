@@ -53,6 +53,7 @@ fn open(app: &mut App, library: Value, routines: Value, height: f32) {
 fn open_with(app: &mut App, height: f32, answers: &[(&str, Value)]) {
     app.use_parts(&[&part_bot_panel::BotPanel, &part_runs::Runs]);
     fixture::world(app);
+    app.nav.panel_foot = 30.0;
     app.answers(answers);
     app.act(Action::Open(CHAT.into()), &mut Tx::default());
     state::look(app);
@@ -146,6 +147,7 @@ const OLD: &[&str] = &[
 fn runs(app: &mut App, events: Vec<Value>, older: Value) {
     app.use_parts(&[&part_bot_panel::BotPanel, &part_runs::Runs]);
     fixture::world(app);
+    app.nav.panel_foot = 30.0;
     let mut chat = serde_json::to_value(app.store.session(CHAT)).expect("an entry");
     chat["events"] = events.into();
     chat["olderBefore"] = Value::Null;
