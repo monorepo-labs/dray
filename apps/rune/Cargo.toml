@@ -21,6 +21,7 @@ rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "591bc516d5
 # so nobody else's build pays for it.
 browser-pane = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
 browser-policy = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
+leveldb-ro = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
 opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
 opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
 session-view = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }

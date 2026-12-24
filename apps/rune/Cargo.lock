@@ -3302,9 +3302,14 @@ dependencies = [
 name = "part-first-run"
 version = "0.1.0"
 dependencies = [
+ "leveldb-ro",
+ "log",
  "rune",
+ "rusqlite",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-signin",
 ]
 
 [[package]]
