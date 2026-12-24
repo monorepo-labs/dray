@@ -419,7 +419,14 @@ fn a_card_scrolled_behind_another_is_not_the_one_clicked() {
             let card = |i: usize| app.draw(Place::Ask(&app.store.asks[i])).expect("a card");
             col()
                 .size(768.0, 760.0)
-                .child(col().key("page").w_full().h(300.0).scroll().child(card(0)))
+                .child(
+                    col()
+                        .key("page")
+                        .w_full()
+                        .h(300.0)
+                        .scroll(rune::ScrollSpec::default())
+                        .child(card(0)),
+                )
                 .child(card(1))
         });
     });
