@@ -38,6 +38,7 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    pub focused: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -170,10 +171,32 @@ impl App {
         });
     }
 
+    /// Lets every part set the window up.
+    pub(crate) fn window_hooks(&mut self, host: Host<App>) -> Host<App> {
+        let parts = self.parts;
+        parts.iter().fold(host, |host, p| p.window(host, self))
+    }
+
+    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().fold(false, |drew, p| p.tick(self, tx) | drew)
+    }
+
+    /// Tells every part something this machine noticed, as an event of the server's.
+    pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.event(name, &payload, self, tx));
+    }
+
+    /// Whether some part took `action`. [`App::act`] for one the app has no answer to itself.
+    pub fn offer(&mut self, action: &Action, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.act(action, self, tx))
+    }
+
     /// Asks the rest of the app for something.
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
-        let parts = self.parts;
-        if parts.iter().any(|p| p.act(&action, self, tx)) {
+        if self.offer(&action, tx) {
             return;
         }
         match action {
@@ -188,13 +211,26 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Quit => tx.quit(),
+            Action::Insert(_) | Action::Notice(_) | Action::CheckForUpdates => log::debug!("nobody took {action:?}"),
         }
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
+    /// A command some part answers itself never reaches the server.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
+        let parts = self.parts;
+        if let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            match self.handle.clone() {
+                Some(handle) => drop(std::thread::spawn(move || {
+                    let reply = work();
+                    handle.update(move |app, tx| land(app, reply, tx));
+                })),
+                None => land(self, work(), &mut Tx::default()),
+            }
+            return;
+        }
         match self.handle.clone() {
             Some(handle) => {
                 self.wire.call(cmd, args, move |reply| {
@@ -238,9 +274,7 @@ impl App {
             self.store.open(id);
             self.read(Read::Transcript(id.into()));
         }
-        if self.store.seen(id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
-        }
+        self.mark_seen(id);
     }
 
     /// Reads a page further back in `id`, unless one is on its way or there is none.
@@ -327,18 +361,33 @@ impl App {
                     self.read(read);
                 }
                 parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
-                self.see_open(tx);
+                self.see_open();
+                self.see_hidden(&name, &payload);
             }
         }
     }
 
-    /// A turn that ends in the chat being read is read already.
-    fn see_open(&mut self, _tx: &mut Tx) {
-        if self.nav.page != Page::Task {
-            return;
-        }
+    /// A turn that ends in the chat being read is read already. Nobody reads a
+    /// window they are away from, so coming back to it asks again.
+    pub fn see_open(&mut self) {
+        let shown = !matches!(self.nav.page, Page::NewTask | Page::NewBot);
         let Some(id) = self.nav.session.clone() else { return };
-        if self.store.seen(&id) {
+        if shown && self.window.get().focused {
+            self.mark_seen(&id);
+        }
+    }
+
+    /// A hidden session's finish is left to the one that started it. Unread, it
+    /// would hold the badge up with no row to clear it from.
+    fn see_hidden(&mut self, name: &str, payload: &Value) {
+        let id = payload["sessionId"].as_str().unwrap_or_default();
+        if name == "session_status" && self.store.session(id).is_some_and(|i| i.hidden) {
+            self.mark_seen(id);
+        }
+    }
+
+    fn mark_seen(&mut self, id: &str) {
+        if self.store.seen(id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
     }
@@ -397,4 +446,51 @@ impl App {
 /// The palette in light and in dark. Glass is the Mac window's alone, and not wired yet.
 fn looks(palette: Palette) -> [Theme; 2] {
     [Theme::new(palette, false, false), Theme::new(palette, true, false)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dray_core::store::SessionStatus;
+
+    /// The world with its first session finished and selected.
+    fn finished(focused: bool, page: Page) -> (App, String) {
+        let mut app = App::bare();
+        crate::fixture::world(&mut app);
+        app.answers(&[("mark_session_read", json!(null))]);
+        let id = app.store.sessions[0].session_id.clone();
+        (app.nav.session, app.nav.page) = (Some(id.clone()), page);
+        app.window.set(WindowFacts {
+            focused,
+            ..WindowFacts::default()
+        });
+        app.store
+            .event("session_status", &json!({ "sessionId": id, "status": "completed" }));
+        (app, id)
+    }
+
+    fn read(focused: bool, page: Page) -> bool {
+        let (mut app, id) = finished(focused, page);
+        app.see_open();
+        app.store.status_of(&id) == SessionStatus::Idle
+    }
+
+    #[test]
+    fn a_finish_is_read_only_by_someone_looking() {
+        assert!(read(true, Page::Task));
+        assert!(read(true, Page::Settings), "it is still the selected chat");
+        assert!(!read(false, Page::Task), "they are in another app");
+        assert!(!read(true, Page::NewTask));
+    }
+
+    #[test]
+    fn a_hidden_finish_never_waits_on_the_reader() {
+        let (mut app, id) = finished(false, Page::Task);
+        let status = json!({ "sessionId": id, "status": "completed" });
+        app.see_hidden("session_status", &status);
+        assert_eq!(app.store.status_of(&id), SessionStatus::Completed);
+        app.store.sessions[0].hidden = true;
+        app.see_hidden("session_status", &status);
+        assert_eq!(app.store.status_of(&id), SessionStatus::Idle);
+    }
 }

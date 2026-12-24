@@ -10,12 +10,13 @@ pub mod fixture;
 mod keys;
 mod part;
 mod prefs;
+mod presence;
 pub mod snapshot;
 mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use part::{Action, Page, PanelTab, Part, Place, View, Work};
 pub use prefs::Prefs;
 pub use window::run;
 

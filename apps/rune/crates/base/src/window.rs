@@ -15,6 +15,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
+        poll: Some(|app, _, tx| app.tick(tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -33,7 +34,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
             .join("rune-ui.json"),
     );
-    let app = App::live(parts, prefs, &host);
+    let mut app = App::live(parts, prefs, &host);
+    let host = app.window_hooks(host);
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
@@ -54,6 +56,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        focused: cx.window_focused(),
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
