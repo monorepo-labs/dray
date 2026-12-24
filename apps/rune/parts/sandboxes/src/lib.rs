@@ -30,6 +30,10 @@ impl Part for Sandboxes {
         matches!(place, Place::SettingsTab("sandboxes")).then(|| page::page(app))
     }
 
+    fn connected(&self, app: &mut App) {
+        state::reread(app);
+    }
+
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
         match action {
             Action::ConnectSandbox(provider) => connect::add(app, provider),

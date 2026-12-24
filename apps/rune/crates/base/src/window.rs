@@ -4,6 +4,7 @@ use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, WindowPointerKind, col, el};
 use ui_theme::{fade, shell};
 
+use crate::listener::hearing;
 use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
@@ -17,7 +18,11 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
-        poll: Some(|app, _, tx| app.tick(tx)),
+        poll: Some(|app, clock, tx| {
+            // What faces and orbs move on. It changes no state, so no view is rebuilt.
+            ui_faces::tick(clock, tx);
+            app.tick(tx)
+        }),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -25,7 +30,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = Host::new(spec);
+    let host = hearing(Host::new(spec));
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -79,6 +84,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
+    // Long code is coloured off this thread, and nothing else would draw it once done.
+    let wake = host.handle();
+    ui_code::on_ready(move || wake.update(|_, _| {}));
     let chrome = app.chrome();
     host.color_scheme(chrome)
         .on_visibility(|app, shown, tx| {
@@ -142,6 +150,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         scale: cx.env().scale,
         focused: cx.window_focused(),
     });
+    ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
@@ -214,7 +223,11 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         .children(material)
         .child(dress)
         .child(page);
-    ui_kit::menus_close_on_blur(window, App::window_focus)
+    let window = ui_kit::menus_close_on_blur(window, App::window_focus);
+    if cover == Some(Cover::Instead) {
+        return window;
+    }
+    app.parts.iter().fold(window, |window, part| part.hears(window, app))
 }
 
 #[cfg(test)]

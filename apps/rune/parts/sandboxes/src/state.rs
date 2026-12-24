@@ -217,6 +217,15 @@ pub fn changed(app: &mut App, id: &str) {
     app.act(Action::SandboxChanged(id.into()), &mut Tx::default());
 }
 
+/// The link is back: a read fails while it is down, where React's waits for it.
+pub fn reread(app: &mut App) {
+    let state = app.part_mut::<State>();
+    let shown: Vec<_> = state.overviews.iter().map(|o| o.id.clone()).collect();
+    for id in shown {
+        read(app, &id);
+    }
+}
+
 /// Reads account `id` and, where it is connected, all there is to say of it.
 pub fn read(app: &mut App, id: &str) {
     let Some(server) = overview(app, id).map(|o| o.server.clone()) else {
@@ -444,6 +453,17 @@ mod tests {
         answers_by(&mut app, &[("sandbox_accounts", |_| Ok(json!([])))]);
         changed(&mut app, "boat");
         assert!(app.cloud.sandboxes().is_empty());
+    }
+
+    #[test]
+    fn a_link_that_comes_back_reads_the_page_again() {
+        let mut app = App::bare();
+        answers_by(&mut app, &[("boat_account", |_| Err(json!("not connected")))]);
+        open(&mut app);
+        assert!(overview(&app, "boat").unwrap().account.is_none());
+        answers_by(&mut app, &[("boat_account", |_| Ok(json!({ "connected": true })))]);
+        reread(&mut app);
+        assert!(overview(&app, "boat").unwrap().ready(&app));
     }
 
     #[test]
