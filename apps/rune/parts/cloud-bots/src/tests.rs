@@ -276,6 +276,8 @@ fn create_makes_the_bot_and_its_chat_on_the_agent_signed_in() {
             "m1:list_bots",
             "m1:list_models",
             "m1:start_bot",
+            // The chat opened, for its composer's picker.
+            "m1:list_models",
             "m1:get_session_by_id"
         ]
     );
