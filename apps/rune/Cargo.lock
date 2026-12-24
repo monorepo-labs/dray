@@ -4758,6 +4758,12 @@ version = "0.1.0"
 [[package]]
 name = "ui-text"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "regex",
+ "serde_json",
+ "url",
+]
 
 [[package]]
 name = "ui-theme"
