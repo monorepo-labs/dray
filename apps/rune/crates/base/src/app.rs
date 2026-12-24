@@ -53,6 +53,8 @@ pub struct App {
     pub prefs: Prefs,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
+    /// The new task was the last composer on screen, read once a frame.
+    pub(crate) on_new_task: Cell<bool>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     parts: &'static [&'static dyn Part],
@@ -84,6 +86,7 @@ impl App {
             prefs: Prefs::default(),
             menu: None,
             window: Cell::default(),
+            on_new_task: Cell::default(),
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
@@ -424,6 +427,17 @@ impl App {
             return false;
         }
         true
+    }
+
+    /// The task whose composer is on screen, or was before the page that covers
+    /// it. `None` is the new task's.
+    pub fn composer(&self) -> Option<&str> {
+        let new_task = match self.nav.page {
+            Page::NewTask => true,
+            Page::Task => false,
+            _ => self.on_new_task.get(),
+        };
+        self.nav.session.as_deref().filter(|_| !new_task)
     }
 
     pub fn connected(&self) -> bool {

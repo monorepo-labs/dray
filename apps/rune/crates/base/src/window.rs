@@ -2,7 +2,7 @@ use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
 use ui_theme::shell;
 
-use crate::{App, Part, Place, Prefs, WindowFacts};
+use crate::{App, Page, Part, Place, Prefs, WindowFacts};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -61,6 +61,11 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
+    match app.nav.page {
+        Page::NewTask => app.on_new_task.set(true),
+        Page::Task => app.on_new_task.set(false),
+        _ => {}
+    }
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
     let over = app.draw_all(Place::Overlay);
@@ -84,7 +89,6 @@ mod tests {
     use rune::{Env, Runtime};
 
     use super::*;
-    use crate::Page;
 
     fn stage(app: &App) -> El {
         let button = |key: &'static str| el().key(key).size(80.0, 30.0).role("button").focusable(true);
@@ -92,6 +96,23 @@ mod tests {
         col()
             .children((!gone).then(|| button("going")))
             .child(button("staying"))
+    }
+
+    #[test]
+    fn a_page_over_the_new_task_keeps_its_composer() {
+        let mut app = App::bare();
+        app.nav.session = Some("a".into());
+        app.nav.page = Page::Task;
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let mut over = |under: Page| {
+            for page in [under, Page::Issues] {
+                rt.update(move |app, _| app.nav.page = page);
+                rt.frame(0.0);
+            }
+            rt.state.composer().map(str::to_string)
+        };
+        assert_eq!(over(Page::Task).as_deref(), Some("a"));
+        assert_eq!(over(Page::NewTask), None);
     }
 
     #[test]
