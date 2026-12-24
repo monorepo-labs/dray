@@ -82,7 +82,7 @@ fn row(id: String, name: String, accounts: &[Value]) -> Account {
 
 /// Removes every credential omp stores for `provider`.
 pub async fn sign_out(provider: &str) -> Result<()> {
-    let (mut child, client) = super::spawn_probe(None, "sign-ins").await?;
+    let (mut child, client) = super::spawn_to_sign_out().await?;
     let result = async {
         let listed = client
             .request_within("get_logout_accounts", json!({"providerId": provider}), HANDSHAKE_TIMEOUT)

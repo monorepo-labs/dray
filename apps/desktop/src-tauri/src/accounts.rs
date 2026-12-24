@@ -605,6 +605,18 @@ impl Said {
 /// reader of stdout alone gets a correct yes/no from Codex and no identity at
 /// all, which is the half of the row worth having.
 async fn run(harness: Harness, args: &[&str], cwd: &str) -> anyhow::Result<Said> {
+    finish(harness, command(harness, args, cwd).await).await
+}
+
+/// [`run`], for a question alone: off a keyring that would ask for a password.
+/// Signing out goes through `run`, since that prompt is the reader's to answer.
+async fn look(harness: Harness, args: &[&str], cwd: &str) -> anyhow::Result<Said> {
+    let mut command = command(harness, args, cwd).await;
+    let keyring_locked = crate::keyring::keep_quiet(&mut command).await == crate::keyring::Keyring::Locked;
+    Ok(Said { keyring_locked, ..finish(harness, command).await? })
+}
+
+async fn command(harness: Harness, args: &[&str], cwd: &str) -> tokio::process::Command {
     if harness == Harness::OpenCode {
         crate::harness::opencode::service::touch();
     }
@@ -624,17 +636,16 @@ async fn run(harness: Harness, args: &[&str], cwd: &str) -> anyhow::Result<Said>
     if !cwd.is_empty() && Path::new(cwd).is_dir() {
         command.current_dir(cwd);
     }
+    command
+}
 
-    // Never OpenCode: asking it can start the service its sessions run on.
-    let keyring_locked = matches!(harness, Harness::Codex | Harness::Antigravity)
-        && crate::keyring::keep_quiet(&mut command).await == crate::keyring::Keyring::Locked;
-
+async fn finish(harness: Harness, mut command: tokio::process::Command) -> anyhow::Result<Said> {
     let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
         .await
         .map_err(|_| anyhow::anyhow!("{} took too long to answer", harness.label()))?
         .map_err(|err| anyhow::anyhow!("couldn't run {}: {err}", harness.label()))?;
 
-    Ok(Said { keyring_locked, ..output.into() })
+    Ok(output.into())
 }
 
 #[derive(Deserialize)]
@@ -707,7 +718,7 @@ async fn claude(cwd: &str) -> anyhow::Result<Vec<Account>> {
 /// will saving a key change", and the row says it before the reader finds out
 /// by being billed differently.
 async fn codex(cwd: &str) -> anyhow::Result<Vec<Account>> {
-    let said = run(Harness::Codex, &["login", "status"], cwd).await?;
+    let said = look(Harness::Codex, &["login", "status"], cwd).await?;
     // **stderr first**, measured: `codex login status` leaves stdout empty and
     // writes "Logged in using ChatGPT" to stderr. stdout is kept as the
     // fallback rather than dropped, since a CLI moving its own output back to
@@ -1775,7 +1786,7 @@ async fn antigravity(cwd: &str) -> anyhow::Result<Vec<Account>> {
     let (signed_in, detail) = match &token {
         Some(token) => (true, token.id_token_email.clone()),
         None => {
-            let said = run(Harness::Antigravity, &["login", "--status"], cwd).await?;
+            let said = look(Harness::Antigravity, &["login", "--status"], cwd).await?;
             unread = said.keyring_locked && !said.ok;
             let said_who = said.ok.then(|| agy_signed_in_as(&said.out)).flatten();
             (said.ok, if unread { Some(KEYRING_LOCKED.to_string()) } else { said_who })
