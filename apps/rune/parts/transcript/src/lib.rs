@@ -27,9 +27,7 @@ use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::{Chat, Link, Load, is_provisional};
-use ui_base::{
-    App, Page, PanelTab, Part, Place, QUESTION_FORM, Shortcut, View, composer_field, kit, pressed, shell::COLUMN, type_,
-};
+use ui_base::{App, Page, PanelTab, Part, Place, QUESTION_FORM, Shortcut, View, kit, pressed, shell::COLUMN, type_};
 use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
 use rows::{GAP, Line, Row, TURN_GAP, fold_key};
@@ -125,12 +123,13 @@ impl Part for Transcript {
         {
             return false;
         }
-        // A comment box and a question answer to ⌘⏎ themselves, and the queue goes
-        // after, as in React: stopping the turn first would take the question away.
+        // These answer to ⌘⏎ themselves, and the queue goes after, as in React:
+        // stopping the turn first would take the question away. No other field may
+        // have it: Rune sends a one-line one on any Return.
+        let comment = tx.text_focused() && tx.focused().is_some_and(|on| on.starts_with("comment/"));
         let theirs = key.key == Key::Enter
             && (key.mods.cmd || key.mods.ctrl)
-            && (tx.text_focused() || tx.focus_within(QUESTION_FORM))
-            && tx.focused() != Some(composer_field(Some(&id)).as_str());
+            && (comment || tx.focus_within(QUESTION_FORM) || kit::in_dialog(tx));
         match app.handle().filter(|_| theirs) {
             Some(handle) => handle.update(move |app, _| said::send_now(app, &id)),
             None => said::send_now(app, &id),
@@ -561,7 +560,7 @@ mod tests {
     struct After;
 
     #[derive(Default)]
-    struct Heard(usize, [rune::TextEdit; 2]);
+    struct Heard(usize, [rune::TextEdit; 3]);
 
     impl Part for After {
         fn id(&self) -> &'static str {
@@ -597,13 +596,13 @@ mod tests {
             let spot = |key: &'static str| row().key(key).size(20.0, 20.0).focusable(true);
             let field = |i: usize| {
                 rune::text_input(&app.part::<Heard>().unwrap().1[i], type_::PROMPT)
-                    .key(["composer-s", "comment"][i])
+                    .key(["composer-s", "secret", "comment/DRA-1"][i])
                     .label("Field")
                     .w(100.0)
                     .on_edit(move |app: &mut App| &mut app.part_mut::<Heard>().1[i])
             };
             col()
-                .children([0, 1].map(field))
+                .children([0, 1, 2].map(field))
                 .child(spot("button"))
                 .child(col().key(QUESTION_FORM).child(spot("choice")))
         });
@@ -623,7 +622,8 @@ mod tests {
         assert_eq!(press(None, 1.0), 0);
         assert_eq!(press(Some("composer-s"), 2.0), 0);
         assert_eq!(press(Some("button"), 3.0), 0, "or it would be pressed too");
-        assert_eq!(press(Some("comment"), 4.0), 1);
+        assert_eq!(press(Some("secret"), 3.5), 0, "or it would be sent as it is");
+        assert_eq!(press(Some("comment/DRA-1"), 4.0), 1);
         assert_eq!(press(Some("choice"), 5.0), 2);
     }
 

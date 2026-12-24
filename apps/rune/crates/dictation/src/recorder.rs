@@ -183,6 +183,8 @@ pub fn carry(before: &mut App, app: &mut App) {
     *state(app) = Recorder {
         // Its timer went with the app that set it.
         discard_armed: false,
+        // The drafts are gone, and an empty one reads as done with its recording.
+        kept: HashMap::new(),
         ..std::mem::take(state(before))
     };
 }
