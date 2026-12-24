@@ -8,9 +8,9 @@ mod control;
 use rune::{Chord, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_base::kit::voice_beam;
-use ui_base::{App, Page, Part, Place, Shortcut, View, pressed};
+use ui_base::{App, Page, Part, Place, Shortcut, View, Work, pressed};
 use ui_dictation::recorder::{self, Recorder};
-use ui_dictation::settings;
+use ui_dictation::{engine, settings};
 
 pub struct Dictation;
 
@@ -21,6 +21,13 @@ impl Part for Dictation {
 
     fn init(&self, app: &mut App) {
         ui_dictation::start(app);
+    }
+
+    /// Settings' Transcription tab asks for these as it would ask a server.
+    fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
+        // A snapshot or a test touches nothing of this machine's.
+        app.handle()?;
+        engine::work(cmd, args)
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -40,7 +47,7 @@ impl Part for Dictation {
 
     /// What the speakers were before a recording muted them is known here alone.
     fn quit(&self, _: &mut App) {
-        ui_dictation::engine::audio::restore_other_audio();
+        engine::audio::restore_other_audio();
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

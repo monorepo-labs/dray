@@ -47,7 +47,7 @@ use serde::Serialize;
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use ui_base::{json, Reply, Value};
+use ui_base::{json, Reply, Value, Work};
 
 use audio::Recording;
 use live::Live;
@@ -123,6 +123,29 @@ const START_TONE: Duration = Duration::from_millis(700);
 enum StartRefusal {
     NeedsModel,
     NeedsPermission,
+}
+
+/// The commands [`answer`] knows, which no server is ever asked.
+const COMMANDS: [&str; 13] = [
+    "start_transcription",
+    "stop_transcription",
+    "cancel_transcription",
+    "retry_transcription",
+    "discard_recording",
+    "transcription_status",
+    "download_transcription_model",
+    "cancel_transcription_download",
+    "delete_transcription_model",
+    "select_transcription_model",
+    "select_transcription_device",
+    "set_transcription_mute",
+    "set_transcribe_on",
+];
+
+/// [`answer`], for a part that asks through `App::call`. `None` for any other command.
+pub fn work(cmd: &str, args: &Value) -> Option<Work> {
+    let (cmd, args) = (*COMMANDS.iter().find(|c| **c == cmd)?, args.clone());
+    Some(Box::new(move || RUNTIME.block_on(answer(cmd, args))))
 }
 
 /// Answers one of the app's own dictation commands, with the names, arguments

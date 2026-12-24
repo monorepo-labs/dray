@@ -5880,6 +5880,7 @@ dependencies = [
  "tokio",
  "transcribe-cpp",
  "ui-base",
+ "ui-wire",
  "uuid",
  "windows",
  "windows-sys 0.61.2",

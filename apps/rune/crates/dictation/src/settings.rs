@@ -139,8 +139,7 @@ fn state(app: &mut App) -> &mut Transcription {
     app.part_mut::<Transcription>()
 }
 
-/// [`ask`], of whichever machine. Another server's goes as React's transport
-/// sends it, through `server_invoke`.
+/// [`ask`], of whichever machine.
 fn ask_on(
     app: &mut App,
     server: &str,
@@ -151,11 +150,7 @@ fn ask_on(
     if server == LOCAL {
         return ask(app, cmd, args, land);
     }
-    app.call(
-        "server_invoke",
-        json!({ "server": server, "cmd": cmd, "args": args }),
-        land,
-    );
+    app.call_to(Some(server), cmd, args, land);
 }
 
 /// Settings opened: reads this machine and each of `servers`. Listing the

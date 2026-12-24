@@ -539,3 +539,16 @@ fn only_a_connected_server_that_can_run_a_model_is_listed() {
     let listed = settings::transcription_servers(all);
     assert_eq!(listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["vps"]);
 }
+
+/// Any of these left to the wire would reach a server, which knows none of the
+/// writes and would answer the rest for itself.
+#[test]
+fn the_app_answers_every_dictation_command() {
+    let dictation = |cmd: &&&str| cmd.contains("transcri") && !cmd.contains("cloud") || **cmd == "discard_recording";
+    for cmd in ui_wire::APP_COMMANDS.iter().filter(dictation) {
+        let answered = crate::engine::work(cmd, &json!({})).is_some();
+        // The level is `engine::peak`, read with no call at all.
+        assert!(answered || *cmd == "transcription_level", "{cmd}");
+    }
+    assert!(crate::engine::work("list_projects", &json!({})).is_none());
+}

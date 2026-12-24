@@ -62,7 +62,7 @@ pub fn start(app: &App) {
     let Some(handle) = app.handle() else { return };
     let events = handle.clone();
     engine::listen(move |name, payload| {
-        events.update(move |app, tx| settings::event(app, &name, &payload, tx));
+        events.update(move |app, tx| app.emit(&name, payload, tx));
     });
     sleep::watch(move || handle.update(recorder::interrupted));
     engine::spawn(engine::prune());
