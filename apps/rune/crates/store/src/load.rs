@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::effect::Reply;
-use crate::provisional::Events;
+use crate::provisional::{Events, is_provisional};
 use crate::resync::missed_events;
 use crate::servers::{LOCAL, server_of};
 use crate::{Chat, FIRST_TURNS, Load, PAGE_TURNS, Store};
@@ -61,6 +61,8 @@ pub(crate) struct Loads {
     /// When each transcript was last on screen.
     pub(crate) viewed: HashMap<String, i64>,
     neighbours: HashSet<String>,
+    /// Forks being made, whose child may speak before their snapshot is here.
+    pub(crate) forking: HashSet<String>,
     /// Where the reader was before the click whose read is still out.
     back: Option<String>,
 }
@@ -114,6 +116,13 @@ impl Store {
         if let Some(left) = left {
             self.loads.viewed.insert(left.into(), self.now);
         }
+    }
+
+    /// Whether a transcript of `id` is on its way. What arrives meanwhile may
+    /// not be in it. For any other the log has it: a server writes before it
+    /// sends, and a card is kept apart.
+    pub(crate) fn awaits(&self, id: &str) -> bool {
+        self.chats.contains_key(id) || self.loads.reads.contains_key(id) || self.loads.forking.contains(id)
     }
 
     /// Reads a session's newest turns, one read however many ask at once, so a
@@ -575,13 +584,16 @@ impl Store {
     /// Lets idle transcripts go. The log on disk is whole, so one comes back
     /// through an ordinary read. `settled` names one just put away, which goes now.
     ///
-    /// Never one on screen, one mid-turn, whose live events would pile up in the
-    /// early hold, or one holding a card only its child can raise again.
+    /// Never one on screen, one with a prompt still on its way, or one holding a
+    /// card only its child can raise again. One mid-turn goes on the idle clock
+    /// alone: a task that ran for hours after one look kept growing here.
     pub(crate) fn evict(&mut self, settled: Option<&str>) {
         if let Some(settled) = settled {
             self.kept.forget(settled);
         }
-        let held = |id: &str| self.on_screen(id) || self.status_of(id) == SessionStatus::InProgress || self.asking(id);
+        let running = |id: &str| self.status_of(id) == SessionStatus::InProgress;
+        let sending = |c: &Chat| c.events.iter().any(|e| is_provisional(e));
+        let held = |id: &str, chat: &Chat| self.on_screen(id) || self.asking(id) || sending(chat);
         let viewed = |id: &str| self.loads.viewed.get(id).copied().unwrap_or(0);
         let neighbour = |id: &str| self.loads.neighbours.contains(id);
         let mut drop = Vec::new();
@@ -589,13 +601,16 @@ impl Store {
         // reader opened.
         let mut counted = Vec::new();
         let mut kept = 0usize;
-        for (id, _) in self.chats.iter().filter(|(_, c)| c.load == Load::Ready) {
-            let stays = held(id) || settled != Some(id.as_str()) && (neighbour(id) || self.now - viewed(id) < IDLE_MS);
+        for (id, chat) in self.chats.iter().filter(|(_, c)| c.load == Load::Ready) {
+            let forced = settled == Some(id.as_str());
+            let stays = held(id, chat)
+                || forced && running(id)
+                || settled != Some(id.as_str()) && (neighbour(id) || self.now - viewed(id) < IDLE_MS);
             if !stays {
                 drop.push(id.clone());
             } else if !neighbour(id) {
                 kept += 1;
-                if !held(id) {
+                if !held(id, chat) && !running(id) {
                     counted.push(id.clone());
                 }
             }
@@ -650,7 +665,11 @@ mod tests {
 
     fn look(store: &mut Store, id: Option<&str>, now: i64) {
         let session = id.map(str::to_string);
-        store.look(Looking { session, away: false }, now);
+        let at = Looking {
+            session,
+            ..Looking::default()
+        };
+        store.look(at, now);
     }
 
     fn page(events: Vec<Value>, before: Option<u64>) -> Value {
@@ -740,8 +759,8 @@ mod tests {
     #[test]
     fn what_arrives_before_the_transcript_is_laid_over_it() {
         let mut store = Store::default();
-        store.event("agent_event", &said("s", "live", 5));
         look(&mut store, Some("s"), 1);
+        store.event("agent_event", &said("s", "live", 5));
         let block = |kind: &str, more: Value| {
             let mut payload = json!({ "type": "delta", "delta": kind, "block": { "messageId": "m", "index": 0 } });
             payload
@@ -924,9 +943,43 @@ mod tests {
         assert_eq!(held(&store), "busy card idle near open pane secret");
         look(&mut store, Some("open"), 11 * MINUTE);
         store.sweep();
-        assert_eq!(held(&store), "busy card near open pane secret");
+        assert_eq!(held(&store), "card near open pane secret");
         store.drop_neighbours();
-        assert_eq!(held(&store), "busy card open pane secret");
+        assert_eq!(held(&store), "card open pane secret");
+    }
+
+    #[test]
+    fn the_cap_and_a_settle_leave_one_mid_turn() {
+        let mut store = Store::default();
+        holding(&mut store, "busy", vec![], None);
+        store.set_status("busy", SessionStatus::InProgress);
+        for i in 0..8 {
+            store.now = i + 1;
+            holding(&mut store, &format!("s{i}"), vec![], None);
+        }
+        assert_eq!(held(&store), "busy s1 s2 s3 s4 s5 s6 s7");
+        store.evict(Some("busy"));
+        assert_eq!(held(&store), "busy s1 s2 s3 s4 s5 s6 s7");
+    }
+
+    /// `earlyEvents.test.ts`, "holds a card for any chat, and the rest only for one on its way in".
+    #[test]
+    fn an_event_is_held_only_for_a_transcript_on_its_way() {
+        let mut store = Store::default();
+        store.event("agent_event", &said("s", "a", 1));
+        assert!(store.early.of("s").is_empty(), "the log has it");
+        store.ensure_loaded("s", true);
+        store.event("agent_event", &said("s", "b", 2));
+        Asked::next(&mut store).answers(&mut store, tail("s", vec![said("s", "a", 1)], None));
+        assert_eq!(ids(&store, "s"), "a b");
+        store.fork("s", false);
+        let fork = Asked::next(&mut store);
+        let made = fork.args["forkId"].as_str().unwrap().to_string();
+        store.event("agent_event", &said(&made, "c", 2));
+        assert_eq!(store.early.of(&made).len(), 1);
+        fork.fails(&mut store, "no");
+        store.event("agent_event", &said(&made, "d", 3));
+        assert_eq!(store.early.of(&made).len(), 1);
     }
 
     #[test]

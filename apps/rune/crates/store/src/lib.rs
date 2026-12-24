@@ -311,6 +311,7 @@ impl Store {
 
     pub fn dropped(&mut self, reason: String) {
         self.link = Link::Down(reason);
+        self.unreached(LOCAL);
         self.list_version += 1;
     }
 
@@ -693,11 +694,12 @@ mod tests {
             "list_projects",
             "list_bots",
             "agent_availability",
+            "set_open_chats",
         ];
         assert_eq!(cmds, lists);
         store.land_settled(json!([]));
         store.event("live_state", &json!({}));
-        assert_eq!(Asked::all(&mut store).len(), 5);
+        assert_eq!(Asked::all(&mut store).len(), 6);
         store.read(Read::Bots);
         let bot = json!([{ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT }]);
         store.land_sessions(json!([session_json("chat", "Chat", AT, json!({ "cwd": "/bots/b" }))]));

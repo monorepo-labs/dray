@@ -187,7 +187,9 @@ impl Store {
             if let Some(chat) = held {
                 chat.supersede(&event);
             }
-            self.early.hold(event);
+            if self.awaits(&id) {
+                self.early.hold(event);
+            }
         }
         self.sync_wait(&id);
         self.keep_cloud(&id);
@@ -431,6 +433,7 @@ impl Store {
         self.read_from(server, Read::Bots);
         self.read_from(server, Read::Agents);
         self.resync(server, queue_known);
+        self.untold(server);
     }
 }
 

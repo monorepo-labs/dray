@@ -290,9 +290,18 @@ impl Store {
     pub fn fork(&mut self, session: &str, worktree: bool) {
         let fork = uuid::Uuid::new_v4().to_string();
         let args = json!({ "sessionId": session, "forkId": fork, "worktree": worktree });
-        self.act(session, "fork_session", args, |store, made| {
-            store.error = None;
-            store.forked(made);
+        // Its first events can beat the answer.
+        self.loads.forking.insert(fork.clone());
+        let here = self.moves;
+        self.call(session, "fork_session", args, move |store, reply| {
+            store.loads.forking.remove(&fork);
+            match reply {
+                Ok(made) => {
+                    store.error = None;
+                    store.forked(made);
+                }
+                Err(e) => store.fail(here, e),
+            }
         });
     }
 }

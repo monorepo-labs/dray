@@ -152,7 +152,7 @@ fn what_was_typed_before_the_first_read_keeps_the_rest_of_the_saved_setup() {
     );
     assert_eq!(
         saved["env"],
-        json!([{ "name": "KEY", "value": null }, { "name": "PORT", "value": "80" }])
+        json!([{ "name": "PORT", "value": "80" }, { "name": "KEY", "value": null }])
     );
 }
 
