@@ -5,11 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-leveldb-ro.workspace = true
 log.workspace = true
 rune.workspace = true
-# As the browser's engine takes it, so Cargo builds it once.
-rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
