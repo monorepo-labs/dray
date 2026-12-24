@@ -62,8 +62,11 @@ fn usual(name: &str) -> Reply {
         ]),
         "m1:get_integrations" => json!({ "github": { "userName": "ada" } }),
         "m1:create_bot" => bot("new", "/cloud/new"),
-        "m1:finish_bot_move" => bot("moved", "/cloud/moved"),
-        "m1:list_models" => json!([{ "id": "gpt-6.2-luna" }, { "id": "gpt-6.2-terra" }]),
+        // As the wire hands it over: a snapshot's own answers are never qualified.
+        "m1:finish_bot_move" => bot("moved", "dray://m1/cloud/moved"),
+        "m1:list_models" => ["gpt-6.2-luna", "gpt-6.2-terra"]
+            .map(|id| json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "supportsFast": false }))
+            .into(),
         "m1:start_bot" => chat("started", "/cloud/new", "2026-01-01T12:00:00Z", Value::Null),
         "begin_bot_move" => json!({ "path": "/tmp/packed", "bytes": 1 }),
         "carry_bot" => json!("/cloud/landed"),
@@ -339,15 +342,20 @@ fn moving(over: Over) -> (App, World) {
 fn move_carries_the_bot_over_and_opens_the_chat_it_had() {
     let (app, world) = moving(&[("m1:list_session_index_items", || {
         Ok(json!([
-            chat("newest", "/cloud/moved/", "2026-01-03T00:00:00Z", Value::Null),
-            chat("older", "/cloud/moved", "2026-01-01T00:00:00Z", Value::Null),
+            chat("newest", "dray://m1/cloud/moved/", "2026-01-03T00:00:00Z", Value::Null),
+            chat("older", "dray://m1/cloud/moved", "2026-01-01T00:00:00Z", Value::Null),
             chat(
                 "settled",
-                "/cloud/moved",
+                "dray://m1/cloud/moved",
                 "2026-01-04T00:00:00Z",
                 json!({ "archived": true })
             ),
-            chat("elsewhere", "/cloud/other", "2026-01-05T00:00:00Z", Value::Null),
+            chat(
+                "elsewhere",
+                "dray://m1/cloud/other",
+                "2026-01-05T00:00:00Z",
+                Value::Null
+            ),
         ]))
     })]);
     assert_eq!(

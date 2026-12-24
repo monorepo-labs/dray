@@ -13,7 +13,7 @@ use crate::state;
 
 /// The group the picked path is in.
 fn picked(app: &App) -> Option<Group> {
-    let path = state::start(app).project.as_deref()?;
+    let path = state::project(app)?;
     let holds = |g: &Group| match attach_remote(path) {
         Some(remote) => g.key == remote,
         None => g.checkouts.iter().any(|p| p.path == path),
@@ -22,7 +22,7 @@ fn picked(app: &App) -> Option<Group> {
 }
 
 pub fn trigger(app: &App) -> El {
-    let value = state::start(app).project.as_deref();
+    let value = state::project(app);
     let own = picked(app);
     let label = match value {
         None => "Attach project".to_string(),
@@ -68,7 +68,7 @@ pub fn trigger(app: &App) -> El {
 pub fn menu(app: &App) {
     let Some(open) = app.menu(PROJECT) else { return };
     let look = app.look();
-    let value = state::start(app).project.as_deref();
+    let value = state::project(app);
     let none = value.is_some_and(is_no_project);
     let own = picked(app).map(|g| g.key);
 
@@ -77,7 +77,7 @@ pub fn menu(app: &App) {
             .checked(none)
             .on_select(|app: &mut App, _: &mut Tx| {
                 // Stays on the machine already picked, where it can still send.
-                let server = state::start(app).project.as_deref().map_or(LOCAL, server_of);
+                let server = state::project(app).map_or(LOCAL, server_of);
                 let offered = state::offered(app, server);
                 let server = if offered { server } else { LOCAL }.to_string();
                 pick(app, Some(no_project(&server)));
@@ -111,7 +111,7 @@ pub fn menu(app: &App) {
         Item::new("Attach project…")
             .icon(&lucide::FOLDER_PLUS)
             .on_select(|app: &mut App, tx: &mut Tx| {
-                let server = state::start(app).project.as_deref().map(server_of);
+                let server = state::project(app).map(server_of);
                 let server = server.filter(|s| *s != LOCAL).map(Into::into);
                 app.act(Action::AttachProject(server), tx);
             })

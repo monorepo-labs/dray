@@ -25,6 +25,9 @@ fn reads_an_identifier_as_the_server_spells_it() {
     let read = |text: &str| parse_identifier(text, &|id| id == "jira");
     let read = |text: &str| read(text).unwrap_or_default();
     assert_eq!(read("dra-53, then"), "DRA-53");
+    // A colon is the sentence's unless a tracker's id opens it.
+    assert_eq!(read("DRA-53:"), "DRA-53");
+    assert_eq!(read("note:DRA-53"), "");
     assert_eq!(read("Owner/Repo#12)"), "Owner/Repo#12");
     assert_eq!(read("Git.Corp:8443/G/p#5"), "git.corp:8443/G/p#5");
     assert_eq!(read("Git.Corp/p#5"), "Git.Corp/p#5");

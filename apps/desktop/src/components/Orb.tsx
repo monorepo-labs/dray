@@ -1,6 +1,7 @@
 import { mountOrb, type OrbOptions, type OrbRender } from "@yogesharc/thinking-orbs/vanilla";
 import { useEffect, useRef } from "react";
 
+import { isCovered, onCoverMoved } from "@/lib/covered";
 import { cn } from "@/lib/utils";
 
 /// The thinking orb, in the page's ink and on a layer of its own.
@@ -32,6 +33,7 @@ export default function Orb({
     const svg = host.current!;
     const canvas = paper.current!;
     let timer = 0;
+    let seen = false;
     let shown = false;
     // The library redraws on every animation frame, and in WebKit each one is a
     // whole rendering update — layout, layer positions, event regions — even for
@@ -57,13 +59,18 @@ export default function Orb({
       // After the frame returns, since it asks for the next one once drawn.
       render: painted(canvas, size, () => queueMicrotask(hold)),
     } as OrbOptions);
-    const io = new IntersectionObserver((es) => {
-      shown = es[es.length - 1]!.isIntersecting;
+    const check = () => {
+      shown = seen && !isCovered();
       clearTimeout(timer);
       if (shown) orb.play();
       else orb.pause();
+    };
+    const io = new IntersectionObserver((es) => {
+      seen = es[es.length - 1]!.isIntersecting;
+      check();
     });
     io.observe(svg);
+    const uncover = onCoverMoved(check);
     // A sleeping orb would keep the old theme's ink until its next blink.
     const wake = () => {
       if (!shown) return;
@@ -73,6 +80,7 @@ export default function Orb({
     sleepers.add(wake);
     return () => {
       sleepers.delete(wake);
+      uncover();
       clearTimeout(timer);
       io.disconnect();
       orb.destroy();

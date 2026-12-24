@@ -3414,17 +3414,25 @@ dependencies = [
 name = "part-onboarding"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
+ "tokio",
  "ui-base",
+ "ui-icons",
+ "ui-signin",
+ "ui-store",
 ]
 
 [[package]]
 name = "part-pickers"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
 ]
 
@@ -6391,10 +6399,12 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dray",
+ "dray-proto",
  "icu_calendar",
  "icu_datetime",
  "icu_locale_core",
  "log",
+ "regex",
  "serde",
  "serde_json",
  "sys-locale",

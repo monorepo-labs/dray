@@ -1,12 +1,13 @@
 //! What the reader is looking at, and what they have read. `notices` tells them
 //! about the rest.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dray_core::store::SessionStatus;
 use serde_json::json;
 
 use crate::Store;
+use crate::servers::ServerId;
 
 /// What is on screen, as the app has it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -15,6 +16,8 @@ pub struct Looking {
     pub session: Option<String>,
     /// Another window is in front.
     pub away: bool,
+    /// The window is off screen, so no chat is drawn.
+    pub hidden: bool,
 }
 
 #[derive(Default)]
@@ -24,6 +27,9 @@ pub(crate) struct Seen {
     panes: HashSet<String>,
     /// Marked unread by hand, so coming back to the window leaves it.
     kept_unread: Option<String>,
+    hidden: bool,
+    /// The open chats each connected server was last told of, `None` until it is.
+    told: HashMap<ServerId, Option<Vec<String>>>,
 }
 
 impl Store {
@@ -42,6 +48,37 @@ impl Store {
             if !at.away {
                 self.came_back();
             }
+        }
+        self.seen.hidden = at.hidden;
+        self.name_open();
+    }
+
+    /// A server opened a connection, which has heard of no open chat.
+    pub(crate) fn untold(&mut self, server: &str) {
+        self.seen.told.insert(server.into(), None);
+        self.name_open();
+    }
+
+    /// Its connection dropped.
+    pub(crate) fn unreached(&mut self, server: &str) {
+        self.seen.told.remove(server);
+    }
+
+    /// Names each server its chats on screen, so it leaves out what only an open
+    /// one draws of the rest. A chat just named is caught up by the server. One
+    /// from before the command refuses it, and goes on sending everything.
+    fn name_open(&mut self) {
+        let open = if self.seen.hidden { Vec::new() } else { self.shown() };
+        let news: Vec<_> = { self.seen.told.iter() }
+            .filter_map(|(server, told)| {
+                let its = open.iter().filter(|id| self.servers.of(id) == server);
+                let its: Vec<String> = its.cloned().collect::<BTreeSet<_>>().into_iter().collect();
+                (told.as_ref() != Some(&its)).then(|| (server.clone(), its))
+            })
+            .collect();
+        for (server, its) in news {
+            self.seen.told.insert(server.clone(), Some(its.clone()));
+            self.call_server(server, "set_open_chats", json!({ "sessions": its }), |_, _| {});
         }
     }
 
@@ -76,6 +113,7 @@ impl Store {
                 self.refresh_held(id);
             }
         }
+        self.name_open();
     }
 
     pub(crate) fn opened(&mut self, id: &str) {
@@ -184,6 +222,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::Effect;
     use crate::fixture::{Asked, event_json, session_json};
     use crate::servers::LOCAL;
 
@@ -209,7 +248,12 @@ mod tests {
 
     fn look(store: &mut Store, session: Option<&str>, away: bool) {
         let session = session.map(str::to_string);
-        store.look(Looking { session, away }, 1);
+        let at = Looking {
+            session,
+            away,
+            ..Looking::default()
+        };
+        store.look(at, 1);
     }
 
     fn ends(store: &mut Store, id: &str) {
@@ -230,6 +274,49 @@ mod tests {
         assert_eq!(store.session("s").unwrap().modified, "2026-01-02T00:00:00Z");
         let asked = Asked::next(&mut store);
         assert_eq!((asked.cmd, &asked.args["read"]), ("mark_session_read", &json!(true)));
+    }
+
+    /// What each server was told is open since the last look, `server: chats`.
+    fn named(store: &mut Store) -> Vec<String> {
+        let calls = store.take_effects().into_iter().filter_map(|e| match e {
+            Effect::Call { server, cmd, args, .. } if cmd == "set_open_chats" => Some((server, args)),
+            _ => None,
+        });
+        let mut said: Vec<_> = calls
+            .map(|(server, args)| format!("{server}: {}", args["sessions"]))
+            .collect();
+        said.sort();
+        said
+    }
+
+    #[test]
+    fn a_server_is_told_its_open_chats_on_every_connect_and_change() {
+        let mut store = store();
+        store.set_panes(&["pane".into()]);
+        assert!(named(&mut store).is_empty(), "nobody to tell yet");
+        store.event("live_state", &json!({}));
+        assert_eq!(named(&mut store), [r#"local: ["pane","s"]"#]);
+        look(&mut store, Some("s"), true);
+        assert!(named(&mut store).is_empty(), "behind another window it is still drawn");
+        store.servers.note("pane", "box");
+        store.event_from("box", "live_state", &json!({}));
+        assert_eq!(named(&mut store), [r#"box: ["pane"]"#, r#"local: ["s"]"#]);
+        store.look(Looking { hidden: true, ..on_s() }, 1);
+        assert_eq!(named(&mut store), ["box: []", "local: []"]);
+        look(&mut store, None, false);
+        assert_eq!(named(&mut store), [r#"box: ["pane"]"#]);
+        store.dropped("gone".into());
+        look(&mut store, Some("s"), false);
+        assert!(named(&mut store).is_empty());
+        store.event("live_state", &json!({}));
+        assert_eq!(named(&mut store), [r#"local: ["s"]"#]);
+    }
+
+    fn on_s() -> Looking {
+        Looking {
+            session: Some("s".into()),
+            ..Looking::default()
+        }
     }
 
     #[test]

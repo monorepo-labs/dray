@@ -35,7 +35,7 @@ struct Choices {
 }
 
 fn choices(app: &App) -> Option<Choices> {
-    let path = state::start(app).project.as_deref()?;
+    let path = state::project(app)?;
     let none = is_no_project(path);
     let stand_in = |path: String, name: &str, remote: Option<&str>| {
         let mut p = Project {

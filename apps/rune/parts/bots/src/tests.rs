@@ -115,14 +115,17 @@ fn error(app: &App) -> Option<String> {
     form::form(app)?.error.as_ref().map(|e| e.text.clone())
 }
 
+/// What the new-task composer was last left on.
+fn picked(app: &mut App, prefs: Value) {
+    let kept = |key: &str| (key == ui_base::store::PREFS_KEY).then(|| prefs.clone());
+    app.chats(|store| store.restore_picks(kept));
+}
+
 #[test]
 fn new_bot_opens_over_the_new_task_page_on_auto() {
     let (mut app, _) = app(&[]);
     app.nav.page = Page::Task;
-    app.prefs.set(
-        "ade.composerPrefs",
-        json!({ "harness": "claude_code", "permissionMode": "plan" }),
-    );
+    picked(&mut app, json!({ "harness": "claude_code", "permissionMode": "plan" }));
     new_bot(&mut app, "");
     let form = form::form(&app).expect("open");
     assert_eq!(app.nav.page, Page::NewTask);
@@ -147,8 +150,8 @@ fn create_makes_the_bot_then_starts_its_chat_and_opens_it() {
         ("start_bot", chat()),
         ("list_models", models("haiku")),
     ]);
-    app.prefs.set(
-        "ade.composerPrefs",
+    picked(
+        &mut app,
         json!({ "harness": "claude_code", "modelByHarness": { "claude_code": "haiku" }, "effortByModel": { "haiku": "low" }, "fast": true }),
     );
     new_bot(&mut app, " Ada ");
@@ -196,7 +199,7 @@ fn it_will_not_close_while_it_works() {
 #[test]
 fn a_stance_the_agent_lacks_is_sent_as_what_it_runs() {
     let (mut app, calls) = app(&[("create_bot", made()), ("start_bot", chat())]);
-    app.prefs.set("ade.composerPrefs", json!({ "harness": "pi" }));
+    picked(&mut app, json!({ "harness": "pi" }));
     new_bot(&mut app, "Ada");
     press(&mut app);
     let sent = &asked(&calls, "start_bot")[0];

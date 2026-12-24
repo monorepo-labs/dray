@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { asleepById, resumeToLook } from "@/lib/boat";
 import { agentLogin, harnessOfSignIn, signInLabel, type SignInAgent } from "@/lib/cloudBots";
+import { keepCaret } from "@/lib/secretKeys";
 import { serverName } from "@/lib/servers";
 import { ServerTooOld } from "@/lib/serverUpdate";
 import { invoke, type ServerId } from "@/lib/transport";
@@ -185,6 +186,7 @@ export default function AgentSignIn({
           className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
+            keepCaret(e.currentTarget);
             submit();
           }}
         >
@@ -225,7 +227,8 @@ export default function AgentSignIn({
               autoComplete="off"
               spellCheck={false}
               value={code}
-              disabled={!start || busy}
+              data-secret-field
+              busy={!start || busy}
               onChange={(e) => setCode(e.target.value)}
             />
           )}

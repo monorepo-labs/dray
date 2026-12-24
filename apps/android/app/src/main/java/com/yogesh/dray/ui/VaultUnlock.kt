@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -33,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -65,7 +63,7 @@ internal fun PassphraseField(
     label: String = prompt,
     lock: Boolean = true,
     wrong: Boolean = false,
-    enabled: Boolean = true,
+    busy: Boolean = false,
     ime: ImeAction = ImeAction.Send,
     done: () -> Unit = {},
 ) {
@@ -80,13 +78,11 @@ internal fun PassphraseField(
         if (lock) Icon(Icons.Filled.Lock, null, Modifier.size(16.dp), tint = Dray.secondary)
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (value.isEmpty()) Text(prompt, style = Dray.Font.subhead.copy(color = Dray.tertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicTextField(
+            HoldField(
                 value, change,
                 Modifier.fillMaxWidth().semantics { contentDescription = label },
-                enabled = enabled,
-                singleLine = true,
+                busy = busy,
                 textStyle = Dray.Font.subhead,
-                cursorBrush = SolidColor(Dray.text),
                 // As a secret's value: a password keyboard learns nothing, and no autofill hint is given.
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
@@ -105,18 +101,18 @@ internal fun PassphraseField(
 internal fun NewPassphrase(
     passphrase: String,
     repeat: String,
-    enabled: Boolean,
+    busy: Boolean,
     change: (passphrase: String, repeat: String) -> Unit,
     done: () -> Unit,
     after: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val problem = passphraseProblem(passphrase, repeat)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PassphraseField(passphrase, { change(it, repeat) }, "New passphrase", Modifier.fillMaxWidth(), label = "New vault passphrase", enabled = enabled, ime = ImeAction.Next)
+        PassphraseField(passphrase, { change(it, repeat) }, "New passphrase", Modifier.fillMaxWidth(), label = "New vault passphrase", busy = busy, ime = ImeAction.Next)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PassphraseField(
                 repeat, { change(passphrase, it) }, "Repeat", Modifier.weight(1f), label = "Repeat passphrase",
-                wrong = repeat.isNotEmpty() && passphrase != repeat, enabled = enabled, done = done,
+                wrong = repeat.isNotEmpty() && passphrase != repeat, busy = busy, done = done,
             )
             after?.invoke(this)
         }
@@ -174,18 +170,18 @@ fun UnlockVaultForm(server: String, modifier: Modifier = Modifier) {
         when {
             keystore -> button()
             setting -> {
-                NewPassphrase(passphrase, repeat, !busy, { p, r -> passphrase = p; repeat = r; error = null }, ::submit)
+                NewPassphrase(passphrase, repeat, busy, { p, r -> passphrase = p; repeat = r; error = null }, ::submit)
                 button()
             }
             else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PassphraseField(
                     passphrase, { passphrase = it; error = null }, "Vault passphrase", Modifier.weight(1f),
-                    wrong = wrongPassphrase(error), enabled = !busy, done = ::submit,
+                    wrong = wrongPassphrase(error), busy = busy, done = ::submit,
                 )
                 button()
             }
         }
-        error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
+        error?.let { CardError(it) }
     }
 }
 

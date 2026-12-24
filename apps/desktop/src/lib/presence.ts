@@ -91,7 +91,29 @@ export function setShownChats(ids: readonly (string | null | undefined)[]) {
   const next = [...new Set(ids.filter((id): id is string => !!id))];
   if (next.join("\n") === shown.join("\n")) return;
   shown = next;
+  tellApp();
   report();
+}
+
+/// Which of `shown` each server holds.
+export function byServer(shown: readonly string[], serverOf: (session: string) => ServerId): Record<ServerId, string[]> {
+  const out: Record<ServerId, string[]> = {};
+  for (const id of shown) (out[serverOf(id)] ??= []).push(id);
+  return out;
+}
+
+let told: string | null = null;
+
+/// Tells the app which chats are on screen, so what only an open one draws is
+/// sent at once for those, and for the rest in batches or, by a server that
+/// knows how, not at all (`page_batch.rs`). Hidden, the window draws none, and
+/// coming back has the app send what waited and each server what was missed.
+function tellApp() {
+  const chats = document.hidden ? {} : byServer(shown, serverOfSession);
+  const key = JSON.stringify(chats);
+  if (key === told) return;
+  told = key;
+  void invoke("set_shown_chats", { chats }).catch(() => {});
 }
 
 if (typeof window !== "undefined") {
@@ -104,9 +126,14 @@ if (typeof window !== "undefined") {
     window.addEventListener(type, touched, { capture: true, passive: true });
   }
   onFocusChange(report);
+  document.addEventListener("visibilitychange", tellApp);
+  tellApp();
   onServerConnected(reconnected);
   // A new chat is on screen before its first send says which server it is on.
-  onSessionNoted(report);
+  onSessionNoted(() => {
+    tellApp();
+    report();
+  });
   // Renews the leases, and says "nothing" once the reader goes idle.
   setInterval(report, 10_000);
 }

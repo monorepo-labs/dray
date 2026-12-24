@@ -19,6 +19,7 @@ import "../App.css";
 const sent: { sessionId: string; prompt: string }[] = [];
 let onSent: () => void = () => {};
 (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+  transformCallback: () => 0,
   invoke: async (called: string, given: { cmd?: string; args?: { sessionId: string; prompt: string } }) => {
     // Everything but the app's own commands rides `server_invoke`.
     const cmd = called === "server_invoke" ? given.cmd : called;
@@ -31,9 +32,12 @@ let onSent: () => void = () => {};
     }
     if (cmd === "list_open_apps") return [];
     if (cmd === "recheck_gh") return true;
+    if (cmd?.startsWith("plugin:event|")) return 0;
     throw new Error(`demo: nothing stubbed for ${cmd}`);
   },
 };
+
+(window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
@@ -125,6 +129,7 @@ const session = (sessionId: string, title: string, branch: string, over: Partial
     worktreeRemoved: false,
     archived: false,
     hidden: false,
+    created: ago(90),
     modified: ago(5),
     harness: "claude_code",
     model: "claude-opus-5-5",

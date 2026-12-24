@@ -7,10 +7,7 @@ use dray_core::git::BranchList;
 /// Where the next task runs, and which draft the composer is on.
 #[derive(Clone, Default)]
 pub struct Start {
-    /// A checkout's path, or a stand-in for no project or a machine without one.
-    /// [`Store::project`](ui_store::Store) follows it, which is what a send goes by.
-    pub project: Option<String>,
-    /// Of `project`. `None` until read, and for a folder that is no repo.
+    /// Of the store's `project`. `None` until read, and for a folder that is no repo.
     pub branches: Option<BranchList>,
     pub branch: Option<String>,
     /// Whether the task gets a worktree of its own.

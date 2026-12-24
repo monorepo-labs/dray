@@ -8,9 +8,9 @@ use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::session::Harness;
 use ui_base::{Action, App, ModelPick, Page, faces};
 
-use crate::pick::{pick, usable_pick};
+use crate::State;
+use crate::pick::usable_pick;
 use crate::server::{CLOUD, Then, call, is_cloud_bots, refresh_bots, refused, said};
-use crate::{State, stance::stance_for};
 
 /// The dialog while it is up. Closing drops it, so each opening starts clean.
 pub struct Form {
@@ -132,8 +132,14 @@ struct Asked {
 pub fn harness(app: &App, form: &Form) -> Option<Harness> {
     match &form.editing {
         Some(bot) => app.store.bot_session(bot).map(|chat| chat.harness),
-        None => Some(pick(app).harness),
+        None => Some(app.store.controls.harness),
     }
+}
+
+/// The stance `harness` runs when handed `mode`. An added agent's are read off
+/// whichever server has named them, as React does here.
+pub fn stance_for(app: &App, harness: Harness, mode: ApprovalPolicy) -> ApprovalPolicy {
+    app.store.stance_for(harness, mode, true, "")
 }
 
 /// The server the picker shows: Cloud for the bots' own machine, by either road.
@@ -226,8 +232,8 @@ fn save(app: &mut App, bot: Bot, tx: &mut Tx, then: Then<Bot>) {
     let Some(form) = form(app) else { return };
     let mut args = json!({ "id": bot.id, "name": form.name(), "avatar": form.avatar });
     if let Some(harness) = harness(app, form) {
-        let stance = stance_for(harness, form.stance);
-        if stance != stance_for(harness, form.seeded) {
+        let stance = stance_for(app, harness, form.stance);
+        if stance != stance_for(app, harness, form.seeded) {
             args["permissionMode"] = json!(stance);
         }
     }
@@ -311,9 +317,10 @@ fn make(app: &mut App, on: String, asked: Asked, tx: &mut Tx) {
 /// Starts the bot's chat, the bot speaking first, and opens it.
 fn start(app: &mut App, bot: Bot, asked: Asked, tx: &mut Tx) {
     let pick = asked.pick;
+    let stance = stance_for(app, pick.harness, asked.stance);
     let args = json!({
         "id": bot.id, "harness": pick.harness, "model": pick.model, "effort": pick.effort,
-        "fast": pick.fast, "permissionMode": stance_for(pick.harness, asked.stance),
+        "fast": pick.fast, "permissionMode": stance,
     });
     let at = server_of_path(&bot.path).to_string();
     call(app, &at, "start_bot", args, tx, |app, reply, tx| match reply {

@@ -754,6 +754,11 @@ pub trait Part: Sync {
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
+    /// The same, for a part that needs to know which server said it.
+    fn event_from(&self, server: &str, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        self.event(name, payload, app, tx);
+    }
+
     /// A key before anything focused hears it, a text field included. Answer
     /// true to claim it. For what has to beat typing; everything else is [`Part::key`].
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

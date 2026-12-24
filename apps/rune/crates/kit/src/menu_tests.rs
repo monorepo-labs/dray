@@ -534,3 +534,51 @@ fn below_a_search_the_row_under_the_pointer_takes_the_focus_and_lets_it_go() {
         assert_eq!(focused(&rt).as_deref(), Some(held), "over {over}");
     }
 }
+
+#[test]
+fn the_first_entry_can_settle_the_width() {
+    let draw = |_: &App, _: &mut Cx<App>| {
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        let mut layer = Layer::new();
+        let long = "a-model-with-a-name-far-too-long-for-the-row-it-is-drawn-in";
+        let entries = vec![
+            Entry::El(el().key("head").size(240.0, 24.0)),
+            pick(long).truncate().aside("High").into(),
+            Entry::El(el().key("tail").h(10.0)),
+        ];
+        let menu = Menu::new("m", At::Point(0.0, 0.0), entries).head_width();
+        menu.build(&look, &mut layer, |_: &mut App, _| {});
+        col().w_full().h_full().children(layer)
+    };
+    let mut rt = Runtime::new(App::default(), draw, (800.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(
+        [rect(&rt, "head")[2], rect(&rt, "m/1")[2], rect(&rt, "tail")[2]],
+        [240.0; 3]
+    );
+    let high = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("High"));
+    let [x, _, w, _] = high.expect("its effort").target;
+    let row = rect(&rt, "m/1");
+    assert!(w > 20.0 && x + w <= row[0] + row[2] - 6.0, "whole, and inside the row");
+}
+
+#[test]
+fn rows_of_one_label_open_their_own_submenus() {
+    let draw = |s: &App, _: &mut Cx<App>| {
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        let mut layer = Layer::new();
+        let row = |id: &str, picks| Item::new("Sonnet").id(id).submenu(vec![pick(picks).into()]).into();
+        let entries = vec![row("a", "of a"), row("b", "of b")];
+        Menu::new("m", At::Point(0.0, 0.0), entries)
+            .submenus(s.sub.clone(), |s: &mut App, sub| s.sub = sub)
+            .build(&look, &mut layer, |_: &mut App, _| {});
+        col().w_full().h_full().children(layer)
+    };
+    let mut rt = Runtime::new(App::default(), draw, (800.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    point(&mut rt, "m/1");
+    wait(&mut rt, 0.3);
+    assert_eq!(rt.state.sub.as_deref(), Some("b"));
+    click(&mut rt, "m/1/sub/0");
+    assert_eq!(rt.state.picked, ["of b"]);
+}
