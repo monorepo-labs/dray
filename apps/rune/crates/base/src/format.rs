@@ -3,6 +3,7 @@
 //! `now` is [`crate::App::now`], so a snapshot reads the same every run.
 
 use chrono::{DateTime, Datelike, Local, NaiveDate};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub use ui_store::time::{relative as relative_time, same_day as is_today};
 
@@ -78,11 +79,11 @@ pub fn format_bytes(n: u64) -> String {
 }
 
 /// Cuts `s` to `max` UTF-16 units with an ellipsis, as React counts them, or
-/// answers it whole. Never through the middle of a character.
+/// answers it whole. Never through what reads as one character.
 pub fn truncate(s: &str, max: usize) -> String {
     let mut units = 0;
-    for (at, c) in s.char_indices() {
-        units += c.len_utf16();
+    for (at, drawn) in s.grapheme_indices(true) {
+        units += drawn.encode_utf16().count();
         if units > max {
             return format!("{}…", &s[..at]);
         }

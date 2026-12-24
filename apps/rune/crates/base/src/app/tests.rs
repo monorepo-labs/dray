@@ -20,6 +20,8 @@ struct Set {
     hold: Option<Hold>,
     rows: Option<Vec<String>>,
     broken: bool,
+    /// A dialog that is up.
+    dialog: bool,
     field: Option<TextEdit>,
 }
 
@@ -42,6 +44,23 @@ impl Part for Probe {
         let set = app.part::<Set>()?;
         assert!(!set.broken, "a broken view");
         let Place::Frame = place else { return None };
+        if app.menu("menu").is_some() {
+            let entries = vec![ui_kit::Item::new("One").into()];
+            app.float(|layer| {
+                ui_kit::Menu::new("menu", At::Point(50.0, 50.0), entries).build(
+                    app.look(),
+                    layer,
+                    |app: &mut App, _| app.menu = None,
+                )
+            });
+        }
+        if set.dialog {
+            app.float(|layer| {
+                ui_kit::Dialog::new("dialog", "Sure?").build(app.look(), layer, |app: &mut App, _| {
+                    app.part_mut::<Set>().dialog = false
+                })
+            });
+        }
         let field = set.field.as_ref().map(|edit| {
             ui_kit::input(app.look(), "field", edit, "", |field| {
                 field.on_edit(|app: &mut App| app.part_mut::<Set>().field.as_mut().expect("drawn"))
@@ -51,7 +70,11 @@ impl Part for Probe {
             .key("bad")
             .size(20.0, 20.0)
             .on_press(|_: &mut App, _: &mut Tx| panic!("a broken handler"));
-        Some(rune::col().w_full().h_full().children(field).child(bad))
+        let more = el()
+            .key("more")
+            .size(20.0, 20.0)
+            .on_press(|app: &mut App, _: &mut Tx| app.open_menu("menu", At::Point(50.0, 50.0)));
+        Some(rune::col().w_full().h_full().children(field).child(bad).child(more))
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -272,6 +295,38 @@ mod keys {
         press(&mut rt, "", "Escape", Code::Escape);
         press(&mut rt, "s", "Escape", Code::Escape);
         assert_eq!(said(&mut rt), ["key Escape", "escape", "key Escape"]);
+    }
+}
+
+mod escape {
+    use super::*;
+
+    #[test]
+    fn shuts_a_menu_and_leaves_what_is_under_it() {
+        let mut rt = start(Set::default());
+        click(&mut rt, "more");
+        rt.frame(0.3);
+        assert!(rt.find("menu").is_some());
+        press(&mut rt, "", "Escape", Code::Escape);
+        assert_eq!(rt.state.menu, None);
+        assert_eq!(said(&mut rt), Vec::<String>::new());
+    }
+
+    #[test]
+    fn shuts_a_dialog_and_leaves_what_is_under_it() {
+        let mut rt = start(Set {
+            dialog: true,
+            ..Set::default()
+        });
+        rt.frame(0.3);
+        // A press on its plain text takes the focus off its button.
+        rt.pointer_down(380.0, 300.0);
+        rt.pointer_up(380.0, 300.0);
+        rt.frame(0.1);
+        assert!(rt.state.part_mut::<Set>().dialog);
+        press(&mut rt, "", "Escape", Code::Escape);
+        assert!(!rt.state.part_mut::<Set>().dialog);
+        assert_eq!(said(&mut rt), Vec::<String>::new());
     }
 }
 

@@ -95,6 +95,7 @@ fn cuts_at_the_limit_and_leaves_a_short_string_whole() {
 fn never_cuts_through_an_emoji() {
     assert_eq!(truncate("ab😀cd", 3), "ab…");
     assert_eq!(truncate("ab😀cd", 4), "ab😀…");
+    assert_eq!(truncate("ab👩‍🚀cd", 5), "ab…");
 }
 
 #[test]
