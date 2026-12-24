@@ -311,7 +311,8 @@ Bot rows, the project filter, the space switcher, the 56px rail, swiping through
 - `store-index`: `Action::Tick`, the filter's sound, plays nothing. `app.jumps`, the digits shown while the jump chord is held, is never filled.
 - `machines`: fill `store.offline`, and give a server's name where labels show its id.
 - `faces`: `dots.rs` is a stand-in for `DotTrack`.
-- `notices`: a change of space also dismisses the notices outside it (`App.tsx`'s `changeSpace`), and only `notices` knows them.
+- `notices`: a change of space also dismisses the notices outside it (`App.tsx`'s `changeSpace`), and only `notices` knows them. Its #2548 adds `Action::SpaceChanged` for this: once in, `filter::change_space` sends it.
+- Once `shell`'s #2544 is in, the rail reads its width off `app.panes.sidebar`.
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
 - A card that sits on the rail draws at `Place::RailFoot`.
 - The bot dialogs take `Action::EditBot` and `DeleteBot`; the new task page reads `nav.new_bot`.
