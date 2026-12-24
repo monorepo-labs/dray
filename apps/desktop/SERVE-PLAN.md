@@ -109,9 +109,9 @@ for about 6% more bytes.
 `agent_event`s whose payload is a `delta`, most of what a running turn puts on
 the wire (11 KB/s a writing task). The committed event carries the same text, so
 a client that draws none misses nothing. The phones, Dray Island and a server
-calling another say it; the desktop, the browser and the GPUI app draw them and
-don't. A hello without the field gets them, a server from before it ignores it,
-and a relay passes it on.
+calling another say it; the desktop and the browser draw them and don't. A
+hello without the field gets them, a server from before it ignores it, and a
+relay passes it on.
 
 **The version is checked before anything else in the first frame**, and the
 refusal names which side is behind — `update the Dray app` or

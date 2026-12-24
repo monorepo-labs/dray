@@ -30,7 +30,7 @@ Other parts in scope:
 - **Headless Chromium runs `--no-sandbox`** when the server runs as root. Known.
 
 ## Components that matter least
-- Out of scope: `apps/gpui` (unshipped), `apps/island*`, `apps/ios`, `apps/android`, `apps/docs`, `apps/brand-video`, `charts/`, `apps/desktop/demo` and `src/demo`, and `apps/relay/test`. Third-party agent CLIs are out of scope.
+- Out of scope: `apps/island*`, `apps/ios`, `apps/android`, `apps/docs`, `apps/brand-video`, `charts/`, `apps/desktop/demo` and `src/demo`, and `apps/relay/test`. Third-party agent CLIs are out of scope.
 
 ## How to exercise it
 Everything is built under `/src` with debug info.
