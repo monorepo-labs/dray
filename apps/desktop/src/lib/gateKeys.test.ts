@@ -41,7 +41,10 @@ test("Shift+Tab goes back where the webview names its key otherwise", () => {
 });
 
 test("the gate's own controls keep their keys, and the app gets none", () => {
-  expect(press("Enter", second).preventDefault).not.toHaveBeenCalled();
+  const enter = press("Enter", second);
+  expect(enter.preventDefault).not.toHaveBeenCalled();
+  expect(enter.stopPropagation).toHaveBeenCalled();
+  expect(press("Escape", second).stopPropagation).toHaveBeenCalled();
   expect(press("k", app).preventDefault).toHaveBeenCalled();
   expect(focused).toBeNull();
 });

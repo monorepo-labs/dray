@@ -7,15 +7,16 @@ export function nextStop(at: number, count: number, back: boolean): number {
 
 type Key = Pick<KeyboardEvent, "key" | "code" | "shiftKey" | "target" | "preventDefault" | "stopPropagation">;
 
-/// A key pressed while the sign-in gate covers the app. The gate's own controls
-/// have theirs, and Tab walks those alone, in from wherever focus was: left to
-/// the browser it walks the app underneath, whose keys all stop here.
+/// A key pressed while the sign-in gate covers the app, which hears none of
+/// them. The gate's own controls keep what the browser does with one, and Tab
+/// walks those alone, in from wherever focus was: left to the browser it walks
+/// the app underneath.
 export function gateKey(e: Key, gate: Element | null) {
   const inside = gate?.contains(e.target as Node | null) ?? false;
   // WebKitGTK names Shift+Tab's key otherwise, its code still Tab.
   const tab = e.key === "Tab" || e.code === "Tab";
-  if (inside && !tab) return;
   e.stopPropagation();
+  if (inside && !tab) return;
   e.preventDefault();
   if (!gate || !tab) return;
   const stops = [...gate.querySelectorAll<HTMLElement>("button:not([disabled])")];
