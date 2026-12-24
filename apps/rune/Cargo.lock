@@ -779,6 +779,7 @@ dependencies = [
  "part-vault-settings",
  "rune",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
@@ -4724,6 +4725,15 @@ version = "0.1.0"
 [[package]]
 name = "ui-prs"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "log",
+ "regex",
+ "rune",
+ "serde",
+ "serde_json",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-settings-rows"
