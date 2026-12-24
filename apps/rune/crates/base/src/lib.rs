@@ -30,7 +30,7 @@ pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use new_task::NewTaskBrowser;
 pub use part::{
     Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts,
-    TermAct, View, Work,
+    TermAct, Tray, View, Work,
 };
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};
