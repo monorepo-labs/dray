@@ -61,7 +61,12 @@ export default class KeepSelection extends Component<Props, object, Ends | null>
     }
     const from = this.place(root, anchor);
     const to = this.place(root, focus);
-    if (from && to) selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+    if (!from || !to) return;
+    selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+    for (const { node } of [from, to]) {
+      const box = node.parentElement?.closest('[data-streamdown="code-block"]');
+      box?.addEventListener("contentvisibilityautostatechange", paintSelection, { once: true });
+    }
   }
 
   render() {
@@ -88,6 +93,17 @@ export default class KeepSelection extends Component<Props, object, Ends | null>
 }
 
 type Place = { node: Node; offset: number };
+
+/// Sets the selection as it is. A code block draws nothing until it is found to
+/// be on screen (`content-visibility`), and WebKit never paints a selection made
+/// in one before that.
+function paintSelection() {
+  const selection = window.getSelection();
+  if (!selection?.anchorNode || !selection.focusNode || selection.isCollapsed) return;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  selection.removeAllRanges();
+  selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+}
 
 /// How many text nodes back an end's `lead` reaches. This is read on every
 /// update while something is selected, so it can't be all of a long reply; and
