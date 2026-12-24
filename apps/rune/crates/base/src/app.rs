@@ -16,7 +16,7 @@ use ui_wire::{Reply, Signal, Wire, error_text};
 
 use crate::appearance::Looks;
 use crate::reach::Reach;
-use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, View};
+use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -208,6 +208,11 @@ impl App {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
     }
 
+    /// What the first part with something in that tab says of it.
+    pub fn panel_tab(&self, tab: PanelTab, session: &str) -> Option<TabFacts> {
+        self.parts.iter().find_map(|p| p.panel_tab(tab, session, self))
+    }
+
     /// The part whose full-window page is on top, if one is up.
     fn top_cover(&self) -> Option<&'static dyn Part> {
         self.parts.iter().rev().find(|p| p.cover(self).is_some()).copied()
@@ -306,7 +311,9 @@ impl App {
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
                 self.wire.call(cmd, args, move |reply| drop(send.send(reply)));
-                if let Ok(reply) = reply.try_recv() {
+                if let Ok(reply) = reply.try_recv()
+                    && reply != crate::snapshot::WAITING
+                {
                     land(self, reply, &mut Tx::default());
                 }
             }
