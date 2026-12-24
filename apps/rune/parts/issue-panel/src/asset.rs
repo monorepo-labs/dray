@@ -630,7 +630,9 @@ mod tests {
             let picture = picture(png(3456, 1944));
             assets.land(url, 0, 0, asset().map(|a| Asset { picture, ..a }));
         }
-        urls.map(|url| assets.release(url));
+        for url in urls {
+            assets.release(url);
+        }
         assert_eq!(assets.cache.len(), 4);
     }
 
