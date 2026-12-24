@@ -5,12 +5,13 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rune::{Mark, TextEdit, Tx};
+use rune::{Mark, TextEdit, TextStyle, Tx};
 
 use ui_text::highlight::Segment;
 
 use crate::chip::{Placed, place};
 use crate::drawn;
+use crate::field::{CHIP_PAD, CHIP_SCALE};
 use crate::history::{Entry, diff_range, push_entry};
 
 /// Cuts a prompt into its runs: [`highlight_segments`], then [`with_issue_titles`]
@@ -157,6 +158,26 @@ impl Editor {
     /// The runs as drawn, for whoever reads the tags of the draft.
     pub fn placed(&self) -> &[Placed] {
         &self.placed
+    }
+
+    /// How wide the draft is drawn on one line, its chips as chips and a file's
+    /// with its glyph.
+    pub fn width(&self, font: TextStyle) -> f32 {
+        let wide = |text: &str, font| rune::text::measure(text, &[], font, None).0;
+        let chip = TextStyle {
+            size: font.size * CHIP_SCALE,
+            ..font
+        };
+        // Rune's own room for a pill's picture.
+        let glyph = |p: &Placed| match p.file() {
+            Some(_) => (font.size * 0.95).round() + (font.size * 0.22).max(2.0),
+            None => 0.0,
+        };
+        let run = |p: &Placed| match &p.label {
+            Some(face) => wide(face, chip) + CHIP_PAD * 2.0 + glyph(p),
+            None => wide(&p.run.text, font),
+        };
+        self.placed.iter().map(run).sum()
     }
 
     pub fn focused(&self) -> bool {
