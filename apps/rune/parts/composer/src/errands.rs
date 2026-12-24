@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use rune::Tx;
 use ui_attachments as files;
+use ui_base::agents::agent_label;
 use ui_base::cloud::{CLOUD_NOUN, CloudFailure, OnStep, Placed, place_task};
 use ui_base::store::place::{LOCAL, server_of};
 use ui_base::store::{Errand, Prompt, Ran};
@@ -75,13 +76,25 @@ fn place(app: &mut App, id: u64, project: String, prompt: &Prompt) {
         None => (CLOUD_NOUN.into(), cloud.cloud_io()),
     };
     let remote = projects.into_iter().find(|p| p.path == project).and_then(|p| p.remote);
-    let work = async move { place_task(remote.as_deref(), &*io, on_step, &noun, warm).await };
+    let harness = app.store.controls.harness;
+    let from = server_of(&project).to_string();
+    let label = agent_label(app, harness, &from).to_string();
+    let carrier = cloud.clone();
+    let work = async move {
+        let placed = place_task(remote.as_deref(), &*io, on_step, &noun, warm).await;
+        let placed = placed.map_err(|e| e.to_string())?;
+        if let Err(e) = carrier.carry_agent(harness, &from, &placed.server).await {
+            io.drop_machine(&placed.server);
+            return Err(format!("Couldn't add {label} on its machine: {e}"));
+        }
+        Ok(placed)
+    };
     app.wait(work, move |app, placed, _| {
         app.cloud.set_placing(None);
         let how = match placed {
             Ok(Placed { path, cloned, .. }) => Ok(Ran::Placed { path, projects: cloned }),
             Err(e) => {
-                failed(app, None, e.to_string());
+                failed(app, None, e);
                 Err(None)
             }
         };
