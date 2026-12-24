@@ -2,13 +2,14 @@
 //! opens its issue in the chat's side panel; the play button hands it to the
 //! agent to work on (`components/chat/IssueCard.tsx`).
 
-use rune::{Color, Cursor, El, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Tx, col, icon, row, text};
 use ui_base::dray_core::events::IssueCardRow;
 use ui_base::dray_core::issues::{IssueLabel, IssueRef, IssueTracker};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, Button, Size, Variant};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, error_text, fade, json, mix, radius, type_};
+use ui_issues::{label_dot, short_identifier, tracker_of};
 
 use crate::card::facts;
 use crate::merge_card::{open_link, surface};
@@ -71,7 +72,7 @@ pub fn draw(
 }
 
 /// A plugin's card names its tracker where a repository goes. Its own mark is
-/// the `issue-data` part's to load; without one it is a letter, as in React.
+/// the `icons` part's to draw; without one it is a letter, as in React.
 fn tracker_icon(look: &Theme, repo: &str, issues: &[IssueCardRow]) -> El {
     let ink = look.c.muted_foreground;
     if issues.first().is_some_and(|i| i.identifier.is_some()) {
@@ -79,7 +80,7 @@ fn tracker_icon(look: &Theme, repo: &str, issues: &[IssueCardRow]) -> El {
         let mark = text(letter).font(type_::medium(type_::XS)).color(ink);
         return row().size(12.0, 12.0).center().child(mark).a11y_hidden();
     }
-    let mark = match IssueTracker::of(&format!("{repo}#1")) {
+    let mark = match tracker_of(&format!("{repo}#1")) {
         IssueTracker::Gitlab => &dray::GIT_LAB,
         _ => &dray::GIT_HUB,
     };
@@ -93,7 +94,7 @@ fn row_ref(repo: &str, issue: &IssueCardRow) -> IssueRef {
         .clone()
         .unwrap_or_else(|| format!("{repo}#{}", issue.number));
     IssueRef {
-        tracker: IssueTracker::of(&identifier),
+        tracker: tracker_of(&identifier),
         id: String::new(),
         identifier,
         title: issue.title.clone(),
@@ -103,12 +104,9 @@ fn row_ref(repo: &str, issue: &IssueCardRow) -> IssueRef {
 
 /// `#n`, or a plugin's key without its tracker: `WEB-12` of `jira:WEB-12`.
 fn name(issue: &IssueCardRow) -> String {
-    let Some(address) = &issue.identifier else {
-        return format!("#{}", issue.number);
-    };
-    match IssueTracker::of(address) {
-        IssueTracker::Plugin(id) => address[id.len() + 1..].into(),
-        _ => address.rfind('#').map_or(address.as_str(), |at| &address[at..]).into(),
+    match &issue.identifier {
+        Some(address) => short_identifier(address).into(),
+        None => format!("#{}", issue.number),
     }
 }
 
@@ -175,13 +173,7 @@ fn label_dots(look: &Theme, labels: &[IssueLabel]) -> Option<El> {
     if labels.is_empty() {
         return None;
     }
-    let dots = labels.iter().take(4).map(|label| {
-        let ink = hex(&label.color).map_or(look.c.muted_foreground, |rgb| {
-            let [r, g, b] = if look.dark { rgb } else { readable(rgb) };
-            Color::srgb(u32::from_be_bytes([0, r, g, b]))
-        });
-        el().size(8.0, 8.0).radius(4.0).fill(ink)
-    });
+    let dots = labels.iter().take(4).map(|label| label_dot(look, label));
     let names: Vec<_> = labels.iter().map(|l| l.name.as_str()).collect();
     Some(row().gap(2.0).items_center().children(dots).help(names.join(", ")))
 }
@@ -241,36 +233,6 @@ fn approve(app: &mut App, session: &str, of: (Visit, u64)) {
     });
 }
 
-/// The most luminous a mark may be on light: WCAG's 3:1 against white.
-const MAX_LUMINANCE: f32 = 0.3;
-
-fn hex(color: &str) -> Option<[u8; 3]> {
-    let digits = color.trim().strip_prefix('#').filter(|d| d.len() == 6)?;
-    let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
-}
-
-fn luminance(rgb: [u8; 3]) -> f32 {
-    let [r, g, b] = rgb.map(|c| rune::color::srgb_decode(f32::from(c) / 255.0));
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-/// A tracker's colour, dark enough to read on light: the hue is kept and the
-/// lightness spent (`lib/issueColor.ts`). Measured again after each pass, since
-/// one falls short by a hair on Linear's own yellow.
-fn readable(rgb: [u8; 3]) -> [u8; 3] {
-    let (mut scale, mut out) = (1.0, rgb);
-    for _ in 0..8 {
-        let l = luminance(out);
-        if l <= MAX_LUMINANCE {
-            break;
-        }
-        scale *= (MAX_LUMINANCE / l).powf(1.0 / 2.4);
-        out = rgb.map(|c| (f32::from(c) * scale).round() as u8);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,18 +278,5 @@ mod tests {
         assert!(matches!(opened.tracker, IssueTracker::Plugin("jira")));
         assert_eq!(name(&jira), "WEB-12");
         assert_eq!(name(&issue(4, None)), "#4");
-    }
-
-    #[test]
-    fn a_pale_label_is_darkened_until_it_reads_on_light_and_keeps_its_hue() {
-        for pale in ["#ffffff", "#f2c94c", "#a2eeef", "#ededed"] {
-            let rgb = hex(pale).expect("a colour");
-            assert!(luminance(readable(rgb)) <= MAX_LUMINANCE, "{pale}");
-        }
-        let deep = hex("#5319e7").expect("a colour");
-        assert_eq!(readable(deep), deep);
-        let [r, g, b] = readable(hex("#f2c94c").expect("a colour"));
-        assert!(r > g && g > b);
-        assert_eq!(hex("red"), None);
     }
 }
