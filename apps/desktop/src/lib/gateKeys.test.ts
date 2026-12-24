@@ -11,8 +11,8 @@ for (const b of all) b.focus = (options) => void (focused = options?.focusVisibl
 const gate = { contains: (n: unknown) => all.includes(n as Button), querySelectorAll: () => all } as unknown as Element;
 const app = {};
 
-const press = (key: string, target: unknown, shiftKey = false) => {
-  const e = { key, shiftKey, target, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+const press = (key: string, target: unknown, shiftKey = false, code = key) => {
+  const e = { key, code, shiftKey, target, preventDefault: vi.fn(), stopPropagation: vi.fn() };
   gateKey(e as never, gate);
   return e;
 };
@@ -33,6 +33,11 @@ test("Tab goes round the gate and never out into the app", () => {
   expect(focused).toBe(first);
   press("Tab", first, true);
   expect(focused).toBe(last);
+});
+
+test("Shift+Tab goes back where the webview names its key otherwise", () => {
+  press("Unidentified", second, true, "Tab");
+  expect(focused).toBe(first);
 });
 
 test("the gate's own controls keep their keys, and the app gets none", () => {
