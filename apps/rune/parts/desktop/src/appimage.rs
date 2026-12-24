@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn mount() -> PathBuf {
     std::env::temp_dir().join(".mount_")
@@ -17,7 +17,43 @@ fn in_mount(path: std::io::Result<PathBuf>) -> bool {
 /// Whether this binary really runs from an AppImage's mount. A terminal started
 /// from some other AppImage hands `$APPIMAGE` down to anything run in it.
 pub fn running() -> bool {
-    std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()) && in_mount(std::env::current_exe())
+    file().is_some()
+}
+
+/// The AppImage itself, which outlives the mount: what to start the app or its
+/// server from, and what an update replaces.
+pub fn file() -> Option<PathBuf> {
+    let file = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty())?;
+    in_mount(std::env::current_exe()).then(|| file.into())
+}
+
+/// Drops the desktop entry this AppImage wrote for `scheme` where it was
+/// before, which Rune takes for another program's and leaves as it is.
+pub fn forget_moved(scheme: &str) {
+    let named = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let data = named.or_else(|| Some(std::env::home_dir()?.join(".local/share")));
+    let (Some(file), Some(data)) = (file(), data) else {
+        return;
+    };
+    let Some(stem) = file.file_stem() else { return };
+    let mut entry = data.join("applications").join(stem).into_os_string();
+    entry.push(".desktop");
+    let written = std::fs::read_to_string(&entry).unwrap_or_default();
+    if is_moved(&written, scheme, &file)
+        && let Err(e) = std::fs::remove_file(&entry)
+    {
+        log::warn!("could not drop the old desktop entry: {e}");
+    }
+}
+
+/// Whether Rune wrote `entry`, to open `scheme` with another file than this
+/// one. A launcher the reader made is theirs.
+fn is_moved(entry: &str, scheme: &str, file: &Path) -> bool {
+    entry.lines().any(|line| line == "X-Rune-Managed=true")
+        && entry.contains(&format!("x-scheme-handler/{scheme}"))
+        && !entry.contains(&*file.to_string_lossy())
 }
 
 /// The environment changes that take back what AppRun added, for what the app
@@ -78,5 +114,26 @@ pub fn cloexec() {
                 libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_its_own_entry_from_before_it_moved() {
+        let entry =
+            "[Desktop Entry]\nExec=\"/old/Dray.AppImage\" %u\nMimeType=x-scheme-handler/dray;\nX-Rune-Managed=true\n";
+        assert!(is_moved(entry, "dray", "/new/Dray.AppImage".as_ref()));
+        assert!(!is_moved(entry, "dray", "/old/Dray.AppImage".as_ref()));
+        assert!(!is_moved(
+            "[Desktop Entry]\nExec=other\n",
+            "dray",
+            "/new/Dray.AppImage".as_ref()
+        ));
+        let by_hand = entry.replace("X-Rune-Managed=true\n", "");
+        assert!(!is_moved(&by_hand, "dray", "/new/Dray.AppImage".as_ref()));
+        assert!(!is_moved("", "dray", "/new/Dray.AppImage".as_ref()), "never written");
     }
 }

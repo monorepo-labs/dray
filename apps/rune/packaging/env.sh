@@ -1,0 +1,43 @@
+# What every platform's scripts share. Sourced by a bash script, from anywhere.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+rune=$repo/apps/rune
+tauri=$repo/apps/desktop/src-tauri
+
+# The shipped app's own name, id and version, read from where Dray keeps them:
+# a package under another id would sit beside a reader's Dray, not replace it.
+read_conf() { sed -n "s/^  \"$1\": \"\(.*\)\",*$/\1/p" "$tauri/tauri.conf.json" | head -1; }
+NAME=$(read_conf productName)
+ID=$(read_conf identifier)
+VERSION=$(read_conf version)
+SUMMARY="Desktop app for coding agents"
+[ -n "$NAME" ] && [ -n "$ID" ] && [ -n "$VERSION" ] || { echo "no name, id or version in tauri.conf.json" >&2; exit 1; }
+
+# `target_flags <triple>`: dictation's engine is linked in and picks its CPU at
+# build time. Unset, it tunes itself to the machine building it and links that
+# machine's BLAS. The floors are cli-build's, for `dray-serve`, which
+# `transcription::unsupported` checks for on the reader's.
+target_flags() {
+  local base="-DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DGGML_NATIVE=OFF"
+  case "$1" in
+    x86_64-unknown-linux-gnu | x86_64-pc-windows-msvc)
+      base="$base -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON" ;;
+    aarch64-unknown-linux-gnu)
+      base="$base -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16" ;;
+  esac
+  export TRANSCRIBE_CMAKE_ARGS="$base"
+  # The app's own workspace sets no release profile. Unwinding stays: a panic
+  # in a view is caught and drawn (ui-base's crash screen).
+  export CARGO_PROFILE_RELEASE_STRIP=true
+  # Off, or the app's server would count itself a `dray-serve` release and be
+  # offered that channel's updates.
+  unset DRAY_CLI_VERSION
+}
+
+# A build with none of these is whole but silent: no analytics, no browser.
+say_missing_keys() {
+  local k
+  for k in POSTHOG_KEY POSTHOG_HOST OPENCODE_BROWSER_ENGINE_SOURCE OPENCODE_BROWSER_ENGINE_TRUST OPENCODE_BROWSER_CEF_TRUST; do
+    [ -n "${!k:-}" ] || echo "note: $k is unset, so this build goes without it" >&2
+  done
+}

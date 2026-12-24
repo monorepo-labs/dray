@@ -999,6 +999,7 @@ dependencies = [
  "part-sandbox-bases",
  "part-sandboxes",
  "part-secrets",
+ "part-server",
  "part-servers",
  "part-settings",
  "part-settings-extras",
@@ -1016,6 +1017,7 @@ dependencies = [
  "part-updates",
  "part-vault-settings",
  "rune",
+ "rune-update",
  "ui-base",
  "ui-carry",
  "ui-dictation",
@@ -3574,6 +3576,19 @@ dependencies = [
  "ui-turns",
  "ui-vault",
  "url",
+]
+
+[[package]]
+name = "part-server"
+version = "0.1.0"
+dependencies = [
+ "dray-proto",
+ "libc",
+ "log",
+ "part-desktop",
+ "serde_json",
+ "tokio",
+ "ui-base",
 ]
 
 [[package]]

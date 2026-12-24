@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "crates/*", "parts/*", "patches/*"]
+members = ["app", "crates/*", "packaging/server", "parts/*", "patches/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +25,9 @@ rune-wayland = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b
 rune-win32 = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-x11 = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-xkb = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+
+# Its resource writer alone, for a build script.
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
 
 # OpenCode's crates (MIT). A part adds the one it wires to its own Cargo.toml,
 # so nobody else's build pays for it.
@@ -102,6 +105,7 @@ part-tools = { path = "parts/tools" }
 part-media = { path = "parts/media" }
 part-cards = { path = "parts/cards" }
 part-secrets = { path = "parts/secrets" }
+part-server = { path = "packaging/server" }
 part-bot-chat = { path = "parts/bot-chat" }
 part-composer = { path = "parts/composer" }
 part-pickers = { path = "parts/pickers" }
