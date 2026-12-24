@@ -51,6 +51,10 @@ fn main() {
             app.prefs.set("ade.updateChannel", "beta");
             changelog::add_picture(app, "https://example.com/picture.png", PICTURE.to_vec());
         }),
+        ("changelog-lost", |app| {
+            changelog(app);
+            changelog::add_picture(app, "https://example.com/picture.png", b"no picture".to_vec());
+        }),
         ("changelog-loading", |app| {
             start(app, &[]);
             app.stage((640.0, 160.0), |app| page(app, "changelog", "Changelog"));

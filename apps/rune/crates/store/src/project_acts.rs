@@ -103,14 +103,16 @@ impl Store {
     }
 
     /// Takes a project off the list. Its sessions keep their own paths.
-    pub fn remove_project(&mut self, path: &str) {
+    pub fn remove_project(&mut self, path: &str, then: Then) {
         let (gone, server) = (path.to_string(), server_of(path).to_string());
         let args = json!({ "path": path });
         self.call_server(server.clone(), "remove_project", args, move |store, reply| {
+            let went = store.projects_back(&server, reply);
             // A pick nothing lists can still be sent in.
-            if store.projects_back(&server, reply) && store.project.as_deref() == Some(&gone) {
+            if went && store.project.as_deref() == Some(&gone) {
                 store.pick_newest(&server);
             }
+            then(store, went);
         });
     }
 

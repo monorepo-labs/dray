@@ -443,10 +443,12 @@ impl<'a> Draw<'a> {
 }
 
 /// `e`, whose links go where `whose` say. A middle click does nothing, as in React.
+/// A press takes the caret out of the composer, since a browser's focuses the link.
 pub fn linked(e: El, whose: &Whose) -> El {
     let whose = whose.clone();
     e.on_link::<App>(move |app, id, tx| {
         if tx.button() != PointerButton::Middle {
+            tx.blur();
             follow(app, &whose, id, tx);
         }
     })

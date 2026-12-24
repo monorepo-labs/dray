@@ -3,14 +3,18 @@
 
 use std::collections::HashMap;
 
+use ui_base::servers::SERVER_CONNECTED;
 use ui_base::store::place::LOCAL;
 use ui_base::{App, Value, json};
+
+const SWITCH: &str = "set_prompt_suggestions";
 
 #[derive(Default)]
 struct Suggested {
     by_session: HashMap<String, String>,
     /// Settings' switch, off. Unread counts as on.
     off: bool,
+    read: bool,
 }
 
 pub fn of<'a>(app: &'a App, session: &str) -> Option<&'a str> {
@@ -22,6 +26,8 @@ pub fn connected(app: &mut App) {
     app.call("prompt_suggestions", json!({}), |app, reply, _| {
         if let Some(on) = reply.ok().and_then(|on| on.as_bool()) {
             switch(app, on);
+            app.part_mut::<Suggested>().read = true;
+            app.tell_remotes(SWITCH, json!({ "on": on }));
         }
     });
 }
@@ -50,6 +56,13 @@ pub fn event(app: &mut App, server: &str, name: &str, payload: &Value) {
             held.retain(|id, _| app.store.servers.of(id) != server);
             held.extend(all.filter_map(guess));
             app.part_mut::<Suggested>().by_session = held;
+        }
+        // It spawns its own agents, so it is told This Mac's switch as it connects.
+        SERVER_CONNECTED if server != LOCAL => {
+            if let Some(held) = app.part::<Suggested>().filter(|s| s.read) {
+                let on = !held.off;
+                app.call_to(Some(server), SWITCH, json!({ "on": on }), |_, _, _| {});
+            }
         }
         // Every other server keeps its own copy of the switch.
         "prompt_suggestions_changed" if server == LOCAL => switch(app, *payload != Value::Bool(false)),

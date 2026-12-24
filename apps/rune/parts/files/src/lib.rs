@@ -183,6 +183,20 @@ impl Part for Files {
         }
     }
 
+    fn files_shown(&self, app: &App) -> Option<(String, String)> {
+        let key = match app.nav.view {
+            _ if app.nav.page != Page::Task => None,
+            Tab::Files => app.nav.session.clone(),
+            Tab::Pick => {
+                let on = |k: &&String| card(k).is_some_and(|c| !in_card(app, c)) && state(app).views[*k].on_screen;
+                state(app).views.keys().find(on).cloned()
+            }
+            _ => None,
+        }?;
+        let cwd = cwd(app, &key);
+        Some((key, cwd))
+    }
+
     fn connected(&self, app: &mut App) {
         back(app, LOCAL);
     }

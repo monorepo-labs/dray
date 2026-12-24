@@ -50,7 +50,7 @@ struct State {
     folded: u64,
     /// Thoughts and long prompts shown whole, by event.
     opened: HashSet<String>,
-    scroll: scroll::Scroll,
+    scroll: scroll::Scrolls,
     jump: Option<jump::Jump>,
     cards: Cards,
     heights: HashMap<String, f32>,
@@ -454,7 +454,7 @@ fn chat(app: &App, id: &str) -> El {
         },
     );
     let (mounted, moved) = (id.to_string(), id.to_string());
-    let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter());
+    let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter(id));
     let scroller = watch_scroller(col(), &root(id))
         .key(scroll::key(id))
         .scroll(ScrollSpec::stick_bottom())
@@ -470,7 +470,7 @@ fn chat(app: &App, id: &str) -> El {
         })
         .on_scroll_offset_state(move |app: &mut App, pos, tx| scroll::moved(app, &moved, pos, tx));
     // Here and not on the scroller, whose own watch is for its pictures.
-    measured(col())
+    measured(col(), id)
         .key(format!("pane-{id}"))
         // Rune eases what appears, goes or moves. A page does none of it: not for
         // a row, not for another chat. What does move here asks to.
@@ -484,13 +484,12 @@ fn chat(app: &App, id: &str) -> El {
 }
 
 /// Has `pane` say how wide it is, which the reading column follows.
-fn measured(pane: El) -> El {
-    pane.on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
-        let scroll = &mut app.part_mut::<State>().scroll;
-        if scroll.width == w {
+fn measured(pane: El, id: &str) -> El {
+    let id = id.to_string();
+    pane.on_layout_tx(move |app: &mut App, [_, _, w, _], tx: &mut Tx| {
+        if !app.part_mut::<State>().scroll.laid_out(&id, w) {
             tx.live_only();
         }
-        scroll.width = w;
     })
 }
 
@@ -499,9 +498,9 @@ fn root(session: &str) -> Root {
     Root::chat(session)
 }
 
-/// The reading column's width in the pane as it is now.
-fn column_width(app: &App) -> f32 {
-    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column())
+/// The reading column's width in the chat's pane as it is now.
+fn column_width(app: &App, session: &str) -> f32 {
+    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column(session))
 }
 
 /// One row, centred in the reading column under its gap.
@@ -632,7 +631,7 @@ fn replyable(app: &App, session: &str, event: &str, said: &str, body: El) -> El 
             ui_talk::set_reply(app, &session, to, tx);
         }) as ui_talk::Reply
     });
-    let pane = app.part::<State>().map_or(0.0, |s| s.scroll.width);
+    let pane = app.part::<State>().map_or(0.0, |s| s.scroll.width(session));
     ui_talk::reply_beside(app, event, &scroll::key(session), pane, body, reply)
 }
 

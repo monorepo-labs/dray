@@ -58,7 +58,6 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 **Not done in Rune.**
 - Downloading and installing: no Rune release feed yet (see PARTS.md). Every state of the row is drawn and reached through `updater::report`.
 - `servers_behind` and `update_server` have no answer until the machines job feeds `app.cloud` its server list. The calls go out under React's names.
-- What's New on an onboarding run is not held back until onboarding says it is one.
 - The page's scroll bar overlays the page where React's takes 8px.
 - A focused button shows its ring; Continue's arrow slides on hover alone.
 - Dock > Quit asks on a Mac, where React's quits unasked (its own known issue): Rune can't tell the two apart.

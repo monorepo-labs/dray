@@ -4,7 +4,7 @@
 use rune::{El, Icon, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::dray_core::projects::Project;
 use ui_base::icons::{Ink, ServerKind, dray, kind_glyph, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Size, Variant, spinner};
+use ui_base::kit::{At, Button, Entry, Item, Size, Variant, menu_trigger, spinner};
 use ui_base::servers::LOCAL;
 use ui_base::{App, type_};
 
@@ -73,8 +73,10 @@ fn project_row(app: &App, project: &Project) -> El {
         .size(Size::Sm)
         .trailing(trigger)
         .menu_open(open)
-        .build(look)
-        .on_press(move |app: &mut App| app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom)));
+        .build(look);
+    let trigger = menu_trigger(trigger, move |app: &mut App, _| {
+        app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom))
+    });
     if open {
         let entries = choices.into_iter().map(|c| choice_row(app, project, c)).collect();
         spaces::float(app, &id, |menu| menu.width(224.0), entries);

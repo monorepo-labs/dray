@@ -1,13 +1,18 @@
 //! Where the window was and how big, over a restart, as Tauri's window-state
 //! plugin keeps it.
 
-use rune::{App as Host, Tx, WindowPlacement};
+use rune::{App as Host, Display, Tx, WindowPlacement};
 use serde::{Deserialize, Serialize};
 use ui_base::App;
 
 use crate::State;
 
 const KEY: &str = "window";
+/// A Mac places windows in points, one space over displays of any scale.
+const IN_POINTS: bool = cfg!(target_os = "macos");
+/// How much of a window's top edge has to show, in points, for it to be put
+/// back there: as wide, and half as tall. Rune's own rule for a frame it keeps.
+const STRIP: (f64, f64) = (64.0, 32.0);
 
 /// The window's own frame, in physical pixels, and what it was made of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -87,7 +92,7 @@ impl Placed {
 pub fn restore(host: Host<App>, app: &mut App) -> Host<App> {
     let saved: Option<Placed> = app.prefs.get(KEY).and_then(|v| serde_json::from_value(v.clone()).ok());
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let in_points = cfg!(target_os = "macos") || wayland;
+    let in_points = IN_POINTS || wayland;
     let unscaled = saved.filter(|p| in_points && p.unscaled());
     app.part_mut::<State>().place = Placed {
         owed: saved
@@ -99,11 +104,18 @@ pub fn restore(host: Host<App>, app: &mut App) -> Host<App> {
     };
     let host = host.on_placement(|app, now, tx| {
         let place = &mut app.part_mut::<State>().place;
-        place.resize(now.scale, tx);
-        let owed = place.owed.take().filter(|at| *at != now.position && on_a_display(*at));
+        let owed = place.owed.take().filter(|at| *at != now.position);
+        let shown = owed.and_then(|at| {
+            let size = place.owed_size.unwrap_or(now.content_size);
+            scale_there(at, size, &rune::displays()).map(|scale| (at, scale))
+        });
+        place.resize(shown.filter(|_| IN_POINTS).map_or(now.scale, |(_, scale)| scale), tx);
         place.moved(&now);
-        if let (Some((x, y)), Some(handle)) = (owed, app.handle()) {
-            handle.set_logical_position((f64::from(x) / now.scale, f64::from(y) / now.scale));
+        if let (Some(((x, y), scale)), Some(handle)) = (shown, app.handle()) {
+            // Points are one space over every Mac display, so they are read off
+            // the one the frame was on. X11 turns them back at the window's own scale.
+            let scale = if IN_POINTS { scale } else { now.scale };
+            handle.set_logical_position((f64::from(x) / scale, f64::from(y) / scale));
         }
         false
     });
@@ -126,13 +138,27 @@ pub fn restore(host: Host<App>, app: &mut App) -> Host<App> {
     }
 }
 
-/// Whether the monitor that was there still is.
-fn on_a_display((x, y): (i32, i32)) -> bool {
-    rune::displays().iter().any(|d| {
-        let across = d.position.0..d.position.0 + d.size.0 as i32;
-        let down = d.position.1..d.position.1 + d.size.1 as i32;
-        across.contains(&x) && down.contains(&y)
-    })
+/// The scale of the display a frame in physical pixels has its top edge on,
+/// enough of it to drag. None where every display that had it is gone, and the
+/// window stays where the system opened it.
+fn scale_there((x, y): (i32, i32), (width, _): (u32, u32), displays: &[Display]) -> Option<f64> {
+    let overlap = |a: i32, long: f64, b: i32, side: u32| {
+        (f64::from(a) + long).min(f64::from(b) + f64::from(side)) - f64::from(a).max(f64::from(b))
+    };
+    let shown = |d: &Display| {
+        let strip = (f64::from(width), STRIP.1 * d.scale);
+        let across = overlap(x, strip.0, d.position.0, d.size.0);
+        let down = overlap(y, strip.1, d.position.1, d.size.1);
+        let enough = across >= strip.0.min(STRIP.0 * d.scale) && down >= strip.1 / 2.0;
+        enough.then_some(across * down)
+    };
+    let mut most = None;
+    for d in displays {
+        if let Some(area) = shown(d).filter(|area| most.is_none_or(|(held, _)| *area > held)) {
+            most = Some((area, d.scale));
+        }
+    }
+    most.map(|(_, scale)| scale)
 }
 
 /// Kept as the app quits.
@@ -162,6 +188,45 @@ mod tests {
             scale: 2.0,
             ..WindowPlacement::default()
         }
+    }
+
+    fn display(position: (i32, i32), size: (u32, u32), scale: f64) -> Display {
+        Display {
+            id: None,
+            name: None,
+            position,
+            size,
+            scale,
+            primary: position == (0, 0),
+        }
+    }
+
+    /// An ordinary monitor over a MacBook's own Retina screen: 1080 points down,
+    /// so 2160 of its pixels, which is far below the monitor it would open on.
+    #[test]
+    fn a_frame_is_read_at_the_scale_of_the_display_it_was_on() {
+        let two = [
+            display((0, 0), (1920, 1080), 1.0),
+            display((0, 2160), (3024, 1964), 2.0),
+        ];
+        assert_eq!(scale_there((400, 2300), (2400, 1600), &two), Some(2.0));
+        assert_eq!(scale_there((100, 40), (1200, 800), &two), Some(1.0));
+    }
+
+    #[test]
+    fn a_frame_off_every_display_is_left_to_the_system() {
+        let one = [display((0, 0), (3024, 1964), 2.0)];
+        assert_eq!(scale_there((400, 2300), (2400, 1600), &one), None);
+        // A sliver of the top edge is nothing to drag it back by.
+        assert_eq!(scale_there((400, 1944), (2400, 1600), &one), None);
+        assert_eq!(scale_there((-2300, 40), (2400, 1600), &one), None);
+        assert_eq!(scale_there((400, 40), (2400, 1600), &[]), None);
+    }
+
+    #[test]
+    fn a_frame_half_off_the_side_goes_back_as_it_was() {
+        let one = [display((0, 0), (3024, 1964), 2.0)];
+        assert_eq!(scale_there((-1200, 40), (2400, 1600), &one), Some(2.0));
     }
 
     #[test]

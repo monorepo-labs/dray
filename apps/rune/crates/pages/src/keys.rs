@@ -2,7 +2,8 @@
 //! rules of today's `on_pre_key_event` (`src-tauri/src/cef/cef.rs`).
 
 use browser_pane::PageReload;
-use rune::{Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, Mods, Tx};
+use serde_json::{Value, json};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -83,7 +84,93 @@ pub fn browser_key(ev: &KeyEvent) -> Option<BrowserKey> {
 
 /// Keys the page's element passes up, to its own handler for the browser's and on for the app's.
 pub(crate) fn leaves_page(ev: &KeyEvent, _: &Tx) -> bool {
-    matches!(owner(ev, MAC), Owner::App | Owner::Browser(_))
+    matches!(owner(ev, MAC), Owner::App | Owner::Browser(_)) || edit(ev).is_some()
+}
+
+/// [`leaves_page`] where the client carries the clipboard between Wayland and Chromium itself.
+pub(crate) fn leaves_page_bar_clipboard(ev: &KeyEvent, tx: &Tx) -> bool {
+    leaves_page(ev, tx) && !edit(ev).is_some_and(|(what, ..)| ["copy", "cut", "paste"].contains(&what))
+}
+
+/// An edit a page's chord makes: Chromium's name for it, then the key as [`press`] takes it. The
+/// client sends the edit alone, and a page then never hears the key it could have answered.
+pub(crate) fn edit(ev: &KeyEvent) -> Option<(&'static str, &'static str, &'static str, u32)> {
+    if owner(ev, MAC) != Owner::Page {
+        return None;
+    }
+    let m = ev.mods;
+    let c = match &ev.key {
+        Key::Insert if !MAC && !m.alt && !m.logo => {
+            let what = match (m.ctrl || m.cmd, m.shift) {
+                (true, false) => "copy",
+                (false, true) => "paste",
+                _ => return None,
+            };
+            return Some((what, "Insert", "Insert", 45));
+        }
+        Key::Command(c) if !m.alt => c.to_ascii_lowercase(),
+        _ => return None,
+    };
+    Some(match (c, m.shift) {
+        ('a', false) => ("selectAll", "a", "KeyA", 65),
+        ('c', false) => ("copy", "c", "KeyC", 67),
+        ('v', false) => ("paste", "v", "KeyV", 86),
+        ('x', false) => ("cut", "x", "KeyX", 88),
+        ('z', false) => ("undo", "z", "KeyZ", 90),
+        ('z', true) => ("redo", "Z", "KeyZ", 90),
+        _ => return None,
+    })
+}
+
+/// The modifiers as DevTools counts them. Off a Mac, `cmd` is Rune's word for Ctrl.
+fn bits(m: Mods) -> u32 {
+    let (ctrl, meta) = if MAC {
+        (m.ctrl, m.cmd || m.logo)
+    } else {
+        (m.ctrl || m.cmd, m.logo)
+    };
+    [(m.alt, 1), (ctrl, 2), (meta, 4), (m.shift, 8)]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .fold(0, |bits, (_, bit)| bits | bit)
+}
+
+/// `Input.dispatchKeyEvent`'s params. The edit is done after the page heard the key, unless the
+/// page refused it.
+fn press(key: &str, code: &str, vk: u32, modifiers: u32, down: bool, edit: Option<&str>) -> Value {
+    let mut params = json!({
+        "type": if down { "rawKeyDown" } else { "keyUp" },
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": vk,
+        "nativeVirtualKeyCode": vk,
+        "modifiers": modifiers,
+    });
+    if let Some(edit) = edit.filter(|_| down) {
+        params["commands"] = json!([edit]);
+    }
+    params
+}
+
+/// The key event of an editing chord. `None` for any other key.
+pub(crate) fn edit_press(ev: &KeyEvent, down: bool) -> Option<Value> {
+    let (what, key, code, vk) = edit(ev)?;
+    Some(press(key, code, vk, bits(ev.mods), down, Some(what)))
+}
+
+/// The key events of modifiers going down or up by themselves, which the client never sends.
+pub(crate) fn modifier_presses(before: Mods, held: Mods) -> Vec<Value> {
+    let (before, now) = (bits(before), bits(held));
+    let keys = [
+        (2, "Control", "ControlLeft", 17),
+        (8, "Shift", "ShiftLeft", 16),
+        (1, "Alt", "AltLeft", 18),
+        (4, "Meta", "MetaLeft", 91),
+    ];
+    let moved = keys.into_iter().filter(|(bit, ..)| (before ^ now) & bit != 0);
+    moved
+        .map(|(bit, key, code, vk)| press(key, code, vk, now, now & bit != 0, None))
+        .collect()
 }
 
 pub(crate) fn reload(ev: &KeyEvent, _: &Tx) -> Option<PageReload> {
@@ -101,7 +188,6 @@ pub(crate) fn no_zoom(_: &KeyEvent) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::Mods;
 
     fn key(key: Key, held: &str) -> KeyEvent {
         let held: Vec<&str> = held.split('+').collect();
@@ -216,5 +302,47 @@ mod tests {
     #[test]
     fn altgr_types() {
         assert_eq!(owner(&key(Key::Text("@".into()), "cmd+ctrl+alt"), false), Owner::Page);
+    }
+
+    #[test]
+    fn a_page_hears_the_key_of_an_edit_and_the_edit_goes_with_it() {
+        let accel = if MAC { "cmd" } else { "cmd+ctrl" };
+        let held = if MAC { 4 } else { 2 };
+        let down = edit_press(&chord('v', accel), true).unwrap();
+        assert_eq!(
+            (&down["key"], &down["code"], &down["commands"], &down["modifiers"]),
+            (&json!("v"), &json!("KeyV"), &json!(["paste"]), &json!(held))
+        );
+        let up = edit_press(&chord('v', accel), false).unwrap();
+        assert_eq!((&up["type"], &up["commands"]), (&json!("keyUp"), &Value::Null));
+        for (c, edits) in [
+            ('a', true),
+            ('c', true),
+            ('x', true),
+            ('z', true),
+            ('f', false),
+            ('k', false),
+        ] {
+            assert_eq!(edit(&chord(c, accel)).is_some(), edits, "{c}");
+            assert_eq!(leaves_page(&chord(c, accel), &Tx::default()), edits || c == 'k', "{c}");
+        }
+        assert!(!leaves_page_bar_clipboard(&chord('v', accel), &Tx::default()));
+        assert!(leaves_page_bar_clipboard(&chord('a', accel), &Tx::default()));
+        assert_eq!(edit(&key(Key::Text("a".into()), "")), None);
+        assert_eq!(edit(&key(Key::Insert, "shift")).map(|e| e.0), (!MAC).then_some("paste"));
+    }
+
+    #[test]
+    fn a_modifier_is_a_key_of_its_own() {
+        let (none, shift) = (Mods::default(), key(Key::Tab, "shift").mods);
+        let both = Mods { alt: true, ..shift };
+        let said = |before, held| {
+            let of = |p: Value| (p["type"].clone(), p["key"].clone(), p["modifiers"].clone());
+            modifier_presses(before, held).into_iter().map(of).collect::<Vec<_>>()
+        };
+        assert_eq!(said(none, shift), [(json!("rawKeyDown"), json!("Shift"), json!(8))]);
+        assert_eq!(said(shift, both), [(json!("rawKeyDown"), json!("Alt"), json!(9))]);
+        assert_eq!(said(both, shift), [(json!("keyUp"), json!("Alt"), json!(8))]);
+        assert!(said(both, both).is_empty());
     }
 }

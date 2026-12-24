@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
-use rune::{El, Pixels, SurfaceFit, Tx, el};
+use rune::{El, Mods, Pixels, SurfaceFit, Tx, el};
 use serde_json::{Value, json};
 use ui_base::App;
 use ui_base::pages::Size;
@@ -28,6 +28,13 @@ pub fn focus_key(page: u64) -> String {
 pub fn has_keys(tx: &Tx) -> bool {
     let page = |on: &str| on.starts_with(&format!("{KEY}-")) && on.ends_with("-page");
     tx.focused().is_some_and(page)
+}
+
+/// The modifiers held have changed, which a page with the keyboard hears too.
+pub fn hold(app: &mut App, held: Mods) {
+    if let Some(engine) = find_mut(app) {
+        engine.pages.hold(KEY, held);
+    }
 }
 
 /// A frame a pane holds on to while the page behind it is any size.

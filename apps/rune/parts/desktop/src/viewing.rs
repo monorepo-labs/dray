@@ -99,7 +99,10 @@ pub fn watch(host: Host<App>, app: &mut App) -> Host<App> {
 /// Says what is on screen, where that moved: to the servers, and to the core,
 /// for the island to open on.
 pub fn show(app: &mut App) {
-    let shown: Vec<String> = app.on_screen().map(str::to_string).into_iter().collect();
+    let shown = match app.on_screen() {
+        Some(_) => app.store.shown(),
+        None => Vec::new(),
+    };
     if app.part_mut::<State>().viewing.shown != shown {
         set_app_selection(shown.first().cloned());
         app.part_mut::<State>().viewing.shown = shown;
