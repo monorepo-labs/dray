@@ -244,6 +244,13 @@ impl Pages {
         Ok(())
     }
 
+    /// The app is quitting: ends a download where it is, waiting half a second at
+    /// most for its files to close. An engine writes its own and follows by itself.
+    pub fn quit(&mut self) {
+        installer::quit();
+        installer::quit_wait();
+    }
+
     /// Whether pages can open, starting again an engine that crashed.
     fn check(&mut self) -> Result<(), String> {
         if !has_source() {
