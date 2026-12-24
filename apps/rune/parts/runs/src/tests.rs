@@ -209,13 +209,15 @@ fn an_fx_child_reads_from_what_fx_saved_and_never_the_parents_log() {
 fn all_of(mut app: App, on: &str, shown: fn(&App) -> rune::El) -> Option<String> {
     app.stage((800.0, 600.0), shown);
     let mut rt = ui_base::offscreen(app);
-    (0..5).for_each(|_| drop(rt.frame(0.1)));
+    let wait = |rt: &mut rune::Runtime<App>| (0..10).for_each(|_| drop(rt.frame(0.1)));
+    wait(&mut rt);
     let words = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(on));
     let [x, y, _, h] = words.expect("it is drawn").rect;
     let (x, y) = (x + 4.0, y + h / 2.0);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    wait(&mut rt);
     let mods = rune::Mods {
         cmd: true,
         ctrl: cfg!(not(target_os = "macos")),
@@ -223,6 +225,7 @@ fn all_of(mut app: App, on: &str, shown: fn(&App) -> rune::El) -> Option<String>
     };
     let key = rune::Key::Command('a');
     rt.key(rune::KeyEvent { key, mods });
+    wait(&mut rt);
     rt.selected_text()
 }
 

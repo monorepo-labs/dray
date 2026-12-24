@@ -27,7 +27,7 @@ fn main() {
         ("worktree-long", |app| raise(app, &[worktree(LONG, COST)])),
         ("worktree-deleted", |app| {
             raise(app, &[worktree("Fix the flaky login test", COST), done()]);
-            let gone = json!({ "sessionId": "done" });
+            let gone = serde_json::to_value(app.store.session("done")).expect("an entry");
             app.answers(&[("remove_session_worktree", gone)]);
             part_notices::delete(app, "done");
         }),
