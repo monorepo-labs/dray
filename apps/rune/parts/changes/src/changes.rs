@@ -3,14 +3,7 @@
 use std::borrow::Borrow;
 
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
-
-/// Two trees to diff: a prompt's snapshot, and the one its turn closed on.
-/// No `head` means the working tree as it stands.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Range {
-    pub baseline: String,
-    pub head: Option<String>,
-}
+pub use ui_base::store::older::{WritingRange as Range, writing_turns};
 
 /// The newest turn that changed something, and the one before it, which stands
 /// in while this one's diff is empty.
@@ -24,9 +17,8 @@ pub struct ChangeRange {
 ///
 /// A turn whose head equals its baseline changed nothing and is passed over, so
 /// a question about the code keeps the diff it was about on screen. `older` is
-/// what [`writing_turns`] found above the held events.
-///
-/// `turns` is [`writing_turns`] of the held events, two of them.
+/// what was found above the held events, whose own [`writing_turns`] come first,
+/// two of them.
 pub fn change_range((ranges, newest): &(Vec<Range>, Option<Range>), older: &[Range]) -> ChangeRange {
     let mut all = ranges.iter().chain(older).cloned();
     let shown = all.next();
@@ -34,50 +26,6 @@ pub fn change_range((ranges, newest): &(Vec<Range>, Option<Range>), older: &[Ran
         previous: all.next(),
         shown: shown.or_else(|| newest.clone()),
     }
-}
-
-/// Up to `limit` turns that changed something, newest first, and the newest
-/// turn whatever it did. `running` lets the newest count while it has no head
-/// yet; a page read above a tail never holds it.
-pub fn writing_turns<E: Borrow<AgentEvent>>(events: &[E], limit: usize, running: bool) -> (Vec<Range>, Option<Range>) {
-    let mut head: Option<String> = None;
-    let mut newest: Option<Range> = None;
-    let mut ranges = Vec::new();
-    for event in events.iter().rev() {
-        if ranges.len() >= limit {
-            break;
-        }
-        match &event.borrow().payload {
-            // A subagent's report-back turn closes on a fresher tree than the
-            // prompt's own, and is met first walking back.
-            P::TurnCompleted { head: Some(at), .. } if head.is_none() && !at.is_empty() => {
-                head = Some(at.clone());
-            }
-            P::UserMessage {
-                baseline: Some(baseline),
-                ..
-            } if !baseline.is_empty() => {
-                let range = Range {
-                    baseline: baseline.clone(),
-                    head: head.take(),
-                };
-                let first = newest.is_none();
-                if first {
-                    newest = Some(range.clone());
-                }
-                let wrote = match &range.head {
-                    Some(head) => *head != range.baseline,
-                    // An older turn left open never closed; "now" is not its end.
-                    None => running && first,
-                };
-                if wrote {
-                    ranges.push(range);
-                }
-            }
-            _ => {}
-        }
-    }
-    (ranges, newest)
 }
 
 /// The newest finished tool call's id, or "". Only a tool writes, so this is
@@ -94,16 +42,18 @@ pub fn split_path(path: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use serde_json::{Value, json};
     use ui_base::store::fixture::event_json;
 
     use super::*;
 
-    fn event(id: &str, payload: Value) -> AgentEvent {
-        serde_json::from_value(event_json("s", id, 0, payload)).expect("an event")
+    fn event(id: &str, payload: Value) -> Arc<AgentEvent> {
+        Arc::new(serde_json::from_value(event_json("s", id, 0, payload)).expect("an event"))
     }
 
-    fn prompt(baseline: impl Into<Option<&'static str>>) -> AgentEvent {
+    fn prompt(baseline: impl Into<Option<&'static str>>) -> Arc<AgentEvent> {
         let baseline = baseline.into();
         event(
             "p",
@@ -111,7 +61,7 @@ mod tests {
         )
     }
 
-    fn turn_end(head: impl Into<Option<&'static str>>) -> AgentEvent {
+    fn turn_end(head: impl Into<Option<&'static str>>) -> Arc<AgentEvent> {
         let head = head.into();
         event(
             "t",
@@ -122,7 +72,7 @@ mod tests {
         )
     }
 
-    fn noise() -> AgentEvent {
+    fn noise() -> Arc<AgentEvent> {
         event("n", json!({ "type": "assistant_text", "block": null, "text": "ok" }))
     }
 
@@ -140,7 +90,7 @@ mod tests {
         }
     }
 
-    fn of(events: &[AgentEvent]) -> ChangeRange {
+    fn of(events: &[Arc<AgentEvent>]) -> ChangeRange {
         change_range(&writing_turns(events, 2, true), &[])
     }
 

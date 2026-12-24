@@ -107,8 +107,13 @@ fn start(app: &mut App, answer: fn(&str, &Value) -> Reply) {
 /// The transcript the panel reads its two trees out of.
 fn transcript(app: &mut App, baseline: Option<&str>) {
     let prompt = json!({ "type": "user_message", "text": "Port it", "baseline": baseline });
-    app.store.open(ID);
-    app.store.event("agent_event", &event_json(ID, "p1", 1, prompt));
+    let mut tail = serde_json::to_value(app.store.session(ID)).expect("an entry");
+    tail["events"] = json!([event_json(ID, "p1", 1, prompt)]);
+    tail["olderBefore"] = Value::Null;
+    app.store
+        .open(ID)
+        .land(serde_json::from_value(tail).expect("a transcript"));
+    app.nav.panel = Some(PanelTab::Changes);
 }
 
 fn panel(app: &mut App, answer: fn(&str, &Value) -> Reply, baseline: Option<&str>, rows: &'static [&'static str]) {

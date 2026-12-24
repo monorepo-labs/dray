@@ -1,5 +1,5 @@
 //! Every read behind the two screens, and what they remember of the answers
-//! (`hooks/useChanges.ts`, `useRepo.ts`, `useOlderWrites.ts`).
+//! (`hooks/useChanges.ts`, `useRepo.ts`).
 //!
 //! React runs these from effects. Here a screen draws an element whose key is
 //! the effect's dependencies (`fx` in lib.rs), and its mount calls `sync`.
@@ -10,11 +10,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
-use ui_base::dray_core::store::SessionPage;
 use ui_base::{App, Reply, error_text, json};
 use ui_code::{Opened, Sides};
 
-use crate::changes::{Range, writing_turns};
 use crate::commit::reconcile_log;
 use crate::data::{ChangeSet, ChangedFile, Commit, FileVersions, Unreadable};
 use crate::state;
@@ -31,11 +29,6 @@ const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
 pub const LIVE_REFRESH_GAP: Duration = Duration::from_secs(15);
 /// One page of history.
 const LOG_PAGE: usize = 50;
-/// Pages read back for a turn that wrote before giving up: 256 turns.
-const OLDER_PAGES: usize = 16;
-const OLDER_TURNS: u32 = 16;
-const OLDER_RETRY_MAX: Duration = Duration::from_secs(30);
-const OLDER_ANSWERS: usize = 64;
 
 /// Which of a session's ranges a read is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -214,14 +207,6 @@ impl FileRead {
     }
 }
 
-/// The read back for a turn that wrote above the held events.
-#[derive(Default)]
-struct Older {
-    key: String,
-    live: u64,
-    tries: u32,
-}
-
 /// Where a file's diff is drawn: the session, and the panel row's path or
 /// `None` for the Diff view's pane.
 pub type Spot = (String, Option<String>);
@@ -232,12 +217,10 @@ pub struct Reads {
     change_sets: Vec<(String, Rc<ChangeSet>)>,
     files_read: Vec<(String, Rc<Loaded>)>,
     file_bytes: usize,
-    older_found: Vec<(String, Rc<Vec<Range>>)>,
     pub ranges: HashMap<(String, Slot), RangeRead>,
     pub logs: HashMap<(String, LogKind), LogRead>,
     pub heads: HashMap<String, HeadRead>,
     pub files: HashMap<Spot, FileRead>,
-    older: HashMap<String, Older>,
     /// Numbers requests and timers, so a late one is known for what it is.
     last: u64,
 }
@@ -271,11 +254,6 @@ impl Reads {
         }
     }
 
-    /// What was found above `id`'s held events, for this place in the log.
-    pub fn older(&self, key: &str) -> Option<Rc<Vec<Range>>> {
-        find(&self.older_found, key)
-    }
-
     /// The session's screen is gone from view: nothing of it reads until it is
     /// back, and then everything live does.
     pub fn hide(&mut self, id: &str, slots: &[Slot]) {
@@ -295,9 +273,6 @@ impl Reads {
                 head.polled.timer = 0;
             }
         }
-        if slots.contains(&Slot::Panel) {
-            self.older.remove(id);
-        }
     }
 
     /// Lets go of the panel's files that its list no longer has.
@@ -312,7 +287,6 @@ impl Reads {
         self.logs.retain(|(id, _), _| keep(id));
         self.heads.retain(|id, _| keep(id));
         self.files.retain(|(id, _), _| keep(id));
-        self.older.retain(|id, _| keep(id));
     }
 }
 
@@ -619,99 +593,6 @@ pub fn load_more(app: &mut App, id: &str, kind: LogKind) {
                 log.commits = Rc::new(all);
             }
             Err(e) => log.error = Some(e),
-        }
-    });
-}
-
-/// Where a read back starts, as the key its answer is kept under. `before`
-/// moves only when a page lands, so a session streaming turns asks once.
-pub fn older_key(id: &str, before: Option<u64>, need: usize) -> Option<String> {
-    let before = before.filter(|_| need > 0)?;
-    Some(format!("{id}:{before}:{need}"))
-}
-
-/// Reads back from `before` for `need` more turns that wrote. A transcript
-/// opens on its tail, and the last write can sit above it. The pages are let
-/// go: only the ranges are kept.
-pub fn sync_older(app: &mut App, id: &str, before: Option<u64>, need: usize) {
-    let reads = &mut state(app).reads;
-    let (Some(key), Some(before)) = (older_key(id, before, need), before) else {
-        reads.older.remove(id);
-        return;
-    };
-    if reads.older(&key).is_some() {
-        return;
-    }
-    let live = reads.next();
-    let older = Older { key, live, tries: 0 };
-    reads.older.insert(id.into(), older);
-    read_older(
-        app,
-        id.into(),
-        live,
-        before,
-        Hunt {
-            before,
-            need,
-            pages: 0,
-            ranges: Vec::new(),
-        },
-    );
-}
-
-/// A read back under way: where it is, and what it has.
-struct Hunt {
-    before: u64,
-    need: usize,
-    pages: usize,
-    ranges: Vec<Range>,
-}
-
-fn read_older(app: &mut App, id: String, live: u64, from: u64, mut hunt: Hunt) {
-    let args = json!({ "sessionId": id, "before": hunt.before, "turns": OLDER_TURNS });
-    app.call("get_session_page", args, move |app, reply, _| {
-        let reads = &mut state(app).reads;
-        let Some(older) = reads.older.get_mut(&id).filter(|o| o.live == live) else {
-            return;
-        };
-        let page = match parse::<SessionPage>(reply) {
-            Ok(page) => page,
-            Err(e) => {
-                log::warn!("reading back for the changes panel: {e}");
-                let wait = OLDER_RETRY_MAX.min(Duration::from_secs(1 << older.tries.min(5)));
-                older.tries += 1;
-                let need = hunt.need;
-                app.after(wait, move |app, _| {
-                    let still = state(app).reads.older.get(&id).is_some_and(|o| o.live == live);
-                    if still {
-                        let hunt = Hunt {
-                            before: from,
-                            need,
-                            pages: 0,
-                            ranges: Vec::new(),
-                        };
-                        read_older(app, id, live, from, hunt);
-                    }
-                });
-                return;
-            }
-        };
-        let left = hunt.need - hunt.ranges.len();
-        hunt.ranges.extend(writing_turns(&page.events, left, false).0);
-        hunt.pages += 1;
-        match page.older_before {
-            Some(before) if hunt.pages < OLDER_PAGES && hunt.ranges.len() < hunt.need => {
-                hunt.before = before;
-                read_older(app, id, live, from, hunt);
-            }
-            _ => {
-                let key = std::mem::take(&mut older.key);
-                reads.older.remove(&id);
-                if reads.older_found.len() >= OLDER_ANSWERS {
-                    reads.older_found.remove(0);
-                }
-                reads.older_found.push((key, Rc::new(hunt.ranges)));
-            }
         }
     });
 }

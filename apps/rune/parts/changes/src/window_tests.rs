@@ -1,7 +1,9 @@
 //! What only a window shows: what is drawn again, and where a list is left.
 
+use std::cell::Cell;
+
 use rune::{El, Runtime, WheelEvent};
-use ui_base::store::fixture::event_json;
+use ui_base::store::fixture::{event_json, session_json};
 use ui_base::{App, Page, PanelTab, Part, Place, Reply, Value, View, fixture, json, offscreen};
 
 use crate::panel::BUILT;
@@ -43,11 +45,17 @@ const CODE: &str = "changes/diff/working";
 const PICK: &str = "pick:tab:working";
 const EDITED: &str = "src/file_01.rs";
 
+thread_local! {
+    /// Reads of the working tree so far.
+    static TREES: Cell<usize> = const { Cell::new(0) };
+}
+
 /// Sixty files of two hundred lines, every one new but the second, whose hundredth changed.
 fn many(cmd: &str, args: &Value) -> Reply {
     Ok(match cmd {
         "head_tree" => json!("tree"),
         "changes_since" => {
+            TREES.set(TREES.get() + 1);
             let file = |i| {
                 json!({ "path": format!("src/file_{i:02}.rs"), "oldPath": null, "status": "added",
                 "added": 200, "removed": 0, "binary": false })
@@ -61,6 +69,13 @@ fn many(cmd: &str, args: &Value) -> Reply {
                 .collect();
             let old = (args["path"] == EDITED).then(|| lines.replace("line_100 ", "before "));
             json!({ "oldText": old, "newText": lines, "unreadable": null })
+        }
+        "get_session_by_id" => {
+            let mut tail = session_json("working", "Port it", "2026-01-01T00:00:00Z", Value::Null);
+            let prompt = json!({ "type": "user_message", "text": "Go", "baseline": "tree" });
+            tail["events"] = json!([event_json("working", "p", 1, prompt)]);
+            tail["olderBefore"] = Value::Null;
+            tail
         }
         _ => json!([]),
     })
@@ -76,12 +91,12 @@ fn window(up: &[&'static str]) -> Runtime<App> {
         "file_change",
         "log_commits",
         "log_branch_commits",
+        "get_session_by_id",
+        "mark_session_read",
     ];
     app.answer_with(&every, many);
-    app.store.open("working");
-    let prompt = json!({ "type": "user_message", "text": "Go", "baseline": "tree" });
-    app.store.event("agent_event", &event_json("working", "p", 1, prompt));
-    (app.nav.page, app.nav.session) = (Page::Task, Some("working".into()));
+    app.open("working");
+    (app.nav.page, app.nav.panel) = (Page::Task, Some(PanelTab::Changes));
     let mut window = offscreen(app);
     show(&mut window, up);
     window
@@ -138,6 +153,33 @@ fn the_panel_comes_back_where_it_was_left() {
     show(&mut window, &[]);
     show(&mut window, &["panel"]);
     assert!((left - at(&window, list)).abs() < 1.0);
+}
+
+/// `right-panel` keeps a tab it leaves drawn, and only hides it.
+#[test]
+fn a_tab_left_behind_another_reads_nothing_until_it_is_back() {
+    let mut window = window(&["panel"]);
+    let turn_to = |window: &mut Runtime<App>, tab| {
+        window.update(move |app, _| app.nav.panel = Some(tab));
+        settle(window);
+    };
+    // A turn of its own starts from its own tree, which is read at once.
+    let prompt = |window: &mut Runtime<App>, seq: u64| {
+        window.update(move |app, _| {
+            let said = json!({ "type": "user_message", "text": "Go", "baseline": format!("tree {seq}") });
+            let event = event_json("working", &format!("p{seq}"), seq, said);
+            app.store.event("agent_event", &event);
+        });
+        settle(window);
+    };
+    let first = TREES.get();
+    prompt(&mut window, 2);
+    assert_eq!(TREES.get(), first + 1, "on screen, a new turn is read");
+    turn_to(&mut window, PanelTab::Pull);
+    prompt(&mut window, 3);
+    assert_eq!(TREES.get(), first + 1, "behind another, it is not");
+    turn_to(&mut window, PanelTab::Changes);
+    assert_eq!(TREES.get(), first + 2, "what it missed");
 }
 
 /// Presses the `n`th fold from the top left, by its words.

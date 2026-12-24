@@ -4,7 +4,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use ui_base::store::fixture::event_json;
 use ui_base::{App, Reply, Value, json};
 
 use crate::commit::SubTab;
@@ -39,29 +38,6 @@ fn git(cmd: &str, args: &Value) -> Reply {
                     .collect::<Vec<_>>()
             )
         }
-        // Three pages up, the turn that wrote is on the last.
-        "get_session_page" => {
-            let before = args["before"].as_u64().unwrap();
-            let wrote = json!([
-                event_json(
-                    "s",
-                    "p",
-                    1,
-                    json!({ "type": "user_message", "text": "hi", "baseline": "old" })
-                ),
-                event_json(
-                    "s",
-                    "t",
-                    2,
-                    json!({
-                        "type": "turn_completed", "status": "success", "stopReason": null,
-                        "finalText": null, "usage": null, "durationMs": null, "head": "new",
-                    })
-                ),
-            ]);
-            let last = before == 10;
-            json!({ "events": if last { wrote } else { json!([]) }, "olderBefore": (!last).then(|| before - 10) })
-        }
         _ => return Err(json!("no")),
     })
 }
@@ -78,7 +54,6 @@ fn app() -> App {
         "head_tree",
         "log_commits",
         "log_branch_commits",
-        "get_session_page",
     ];
     app.answer_with(&every, |cmd, args| {
         CALLS.with(|c| c.borrow_mut().push((cmd.into(), args.clone())));
@@ -252,20 +227,6 @@ fn a_page_is_added_once_and_a_repeated_commit_never() {
     // Another folder's list starts from nothing.
     sync_log(&mut app, "s", LogKind::History, "/other", false);
     assert_eq!(log(&mut app), (0, false, false));
-}
-
-#[test]
-fn the_last_write_is_found_above_the_held_events_and_asked_for_once() {
-    let mut app = app();
-    sync_older(&mut app, "s", Some(30), 2);
-    assert_eq!(calls(), 3);
-    let key = older_key("s", Some(30), 2).unwrap();
-    let found = state(&mut app).reads.older(&key).unwrap();
-    assert_eq!((found.len(), found[0].baseline.as_str()), (1, "old"));
-    sync_older(&mut app, "s", Some(30), 2);
-    assert_eq!(calls(), 3);
-    assert_eq!(older_key("s", None, 2), None);
-    assert_eq!(older_key("s", Some(30), 0), None);
 }
 
 #[test]

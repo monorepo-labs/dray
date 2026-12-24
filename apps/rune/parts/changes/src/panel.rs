@@ -9,7 +9,7 @@ use std::rc::Rc;
 use rune::{Cursor, El, col, el, icon, memo, row, text};
 use ui_base::icons::{file_icon, lucide};
 use ui_base::kit::{Button, Size, Variant, divider, focus_ring};
-use ui_base::{Action, App, View, fade, type_};
+use ui_base::{Action, App, PanelTab, View, fade, type_};
 use ui_code::{CODE_THEME_KEY, CodeLook, diff_view};
 use ui_prs::counts;
 
@@ -42,7 +42,6 @@ impl PanelState {
 struct Facts {
     turns: (Vec<Range>, Option<Range>),
     last_tool: String,
-    before: Option<u64>,
 }
 
 /// [`Facts`] by session, for the version of the transcript they came from.
@@ -68,7 +67,6 @@ fn facts(app: &App, id: &str) -> Rc<Facts> {
     let facts = Rc::new(Facts {
         turns: writing_turns(events, 2, true),
         last_tool: last_tool_result(events).into(),
-        before: chat.and_then(|c| c.older_before),
     });
     all.insert(id.into(), (version, facts.clone()));
     facts
@@ -95,9 +93,9 @@ pub fn panel(app: &App, id: &str) -> El {
         Some(_) => 2 - facts.turns.0.len(),
         None => 0,
     };
-    let older_key = reads::older_key(id, facts.before, need);
-    let older = older_key.as_deref().and_then(|k| all.reads.older(k));
-    let range = change_range(&facts.turns, older.as_ref().map_or(&[], |r| &r[..]));
+    let range = change_range(&facts.turns, app.store.older_writes(id, need));
+    // The panel keeps a tab it leaves drawn but hidden, and that one reads nothing.
+    let active = app.nav.panel == Some(PanelTab::Changes);
 
     let cwd = app.store.session(id).map(|i| i.cwd.clone()).unwrap_or_default();
     let mine = all.panels.get(id);
@@ -106,7 +104,7 @@ pub fn panel(app: &App, id: &str) -> El {
         cwd: cwd.clone(),
         head: range.as_ref().and_then(|r| r.head.clone()),
         baseline: range.map(|r| r.baseline),
-        active: true,
+        active,
         ..Want::default()
     };
     let current = Want {
@@ -122,7 +120,7 @@ pub fn panel(app: &App, id: &str) -> El {
         None => current.head.is_none(),
     };
     let previous = Want {
-        active: empty,
+        active: active && empty,
         ..want(range.previous)
     };
     let before = all.reads.ranges.get(&(id.into(), Slot::Previous));
@@ -133,16 +131,22 @@ pub fn panel(app: &App, id: &str) -> El {
     let effects = {
         let of = || id.to_string();
         let (turns, back, now, prev, gone) = (of(), of(), of(), of(), of());
-        let before = facts.before;
         let (current_, previous_) = (current.clone(), previous.clone());
         el().key(format!("changes/panel/{id}"))
             .absolute(0.0, 0.0)
-            .on_unmount(move |app: &mut App, _| state(app).reads.hide(&gone, &[Slot::Panel, Slot::Previous]))
+            .on_unmount(move |app: &mut App, _| {
+                state(app).reads.hide(&gone, &[Slot::Panel, Slot::Previous]);
+                // Not where another task's panel took over, which asks for its own.
+                let (panel, on) = (app.nav.panel, app.nav.session.as_ref());
+                if panel != Some(PanelTab::Changes) || on.is_none_or(|on| *on == gone) {
+                    app.chats(|store| store.watch_writes(None));
+                }
+            })
             .child(fx("turns", busy, move |app, _| {
                 state(app).panels.entry(turns.clone()).or_default().turns.see(busy);
             }))
-            .child(fx("older", &older_key, move |app, _| {
-                reads::sync_older(app, &back, before, need);
+            .child(fx("older", (active, need), move |app, _| {
+                app.chats(|store| store.watch_writes(active.then_some((&back, need))));
             }))
             .child(fx("current", &current, move |app, _| {
                 reads::sync_range(app, &now, Slot::Panel, current_.clone());
