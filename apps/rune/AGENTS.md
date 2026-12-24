@@ -107,7 +107,7 @@ The `rune` label keeps Greptile off it; Claude reviews it instead. In the PR, pu
 - **Sibling keys must differ**, or Rune renames one and its state moves.
 - **The two pins move together**, by one person, in a PR of its own. Never bump one for your job.
 - **On Linux it needs `libasound2-dev`** (dictation's `cpal`): `sudo apt install libasound2-dev`.
-- **The first build is long** (about 10 minutes, 900MB of git). After that a part rebuilds in a second or two. Use `cargo build -p part-<name>`, not the workspace.
+- **The first build is long** (about 10 minutes, 900MB of git), and the terminal's emulator adds 5 to 25 once per machine: it fetches Zig and Ghostty's source and keeps the result in `~/.cache/seer/ghostty-vt`. `GHOSTTY_VT_LIB` names a library already built. After that a part rebuilds in a second or two. Use `cargo build -p part-<name>`, not the workspace.
 
 ## Style
 

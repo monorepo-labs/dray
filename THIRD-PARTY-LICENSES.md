@@ -1,6 +1,6 @@
 # Third-party licences
 
-Other people's work that Dray ships. Each is MIT or Apache-2.0, both of which
+Other people's work that Dray ships. Each is MIT, BSD-3-Clause or Apache-2.0, all of which
 ask that the notice travel with the work, so each licence is reproduced in
 full. Ported palettes live in `apps/desktop/src/App.css`.
 
@@ -475,6 +475,40 @@ Apache License
 
 ---
 
+## xterm.js
+
+<https://github.com/xtermjs/xterm.js>
+
+The terminal in `apps/desktop`. `apps/rune/crates/term` ports its key, mouse,
+selection, link and box-drawing rules, and those of its WebGL and web links
+addons, which are under the same licence.
+
+```
+Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+---
+
 ## thinking-orbs
 
 <https://www.npmjs.com/package/@yogesharc/thinking-orbs>, version 0.1.2
@@ -516,6 +550,95 @@ A trademark note, not a licence. Dray marks a prompt running a Greptile command
 with Greptile Green (`#28e99f`, from <https://www.greptile.com/design>). The
 colour identifies Greptile's own commands and nothing else. It is used with
 their permission. No Greptile artwork is used.
+
+---
+
+## jsdiff
+
+<https://github.com/kpdecker/jsdiff>
+
+Its line and word diffs, ported to Rust in `apps/rune/crates/code`, so a diff
+there is cut where the React app cuts it.
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+---
+
+## Shiki
+
+<https://github.com/shikijs/shiki>, with themes from
+<https://github.com/shikijs/textmate-grammars-themes>
+
+The colours in `apps/rune/crates/code/src/colours.txt` are read from its bundled
+themes: GitHub, Vitesse, One Light, One Dark Pro, Material, Rosé Pine,
+Catppuccin, Nord, Min, Night Owl, Gruvbox, Tokyo Night and Solarized. Each is MIT.
+
+```
+MIT License
+
+Copyright (c) 2021 Pine Wu
+Copyright (c) 2023 Anthony Fu <https://github.com/antfu>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## Pierre
+
+<https://github.com/pierrecomputer/pierre>
+
+`@pierre/diffs`: how `apps/rune/crates/code` lays out and colours a diff, and its
+icons. `@pierre/theme`: the Pierre Light and Pierre Dark colours. Copyright
+Pierre Computer. Changed: rewritten in Rust. Apache-2.0, reproduced in full under
+GPUI above. Its themes began as <https://github.com/primer/github-vscode-theme>,
+Copyright (c) 2020 Primer, under the same MIT licence as Shiki's.
 
 ---
 

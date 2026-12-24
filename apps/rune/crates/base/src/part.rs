@@ -329,6 +329,11 @@ pub enum Action {
     },
     /// The composer's own error line. `None` clears it.
     ComposerError(Option<String>),
+    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
+    ShowIssue {
+        session: String,
+        issue: IssueRef,
+    },
     /// Bring the sign-in gate up over the app (`askSignIn`).
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
