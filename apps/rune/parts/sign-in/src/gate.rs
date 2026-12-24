@@ -12,7 +12,7 @@ use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::sign_in::{ONBOARDED, SIGNED_IN};
 use ui_base::store::time::now_millis;
-use ui_base::{App, Cover, error_text};
+use ui_base::{App, Cover, Nav, error_text};
 
 use crate::nudge::{self, SKIPPED};
 
@@ -312,6 +312,12 @@ pub fn settle(app: &mut App) {
         gate.watching = watching;
         gate.left_at = None;
     }
+    // React's app is unmounted behind such a gate, and starts over on its first page.
+    if gate.cover() == Some(Cover::Instead) {
+        app.nav = Nav::default();
+        app.menu = None;
+    }
+    let gate = app.part_mut::<Gate>();
     let showing = gate.showing();
     if !seen || gate.counted == showing {
         return;

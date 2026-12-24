@@ -272,8 +272,11 @@ fn email_not_open_yet_cannot_be_picked() {
 #[test]
 fn a_sign_in_turned_away_says_so_and_a_sign_out_does_not() {
     let (mut window, server) = launch(&[], user());
+    window.click_by_role("button", "App");
+    assert_eq!(window.state.nav.page, Page::Settings);
     change(&mut window, &server, json!({}));
     assert!(says(&window, "You've been signed out"));
+    assert_eq!(window.state.nav.page, Page::NewTask);
     assert_eq!(server.heard(), ["shown signed_out"]);
 
     let (mut window, server) = launch(&[], user());

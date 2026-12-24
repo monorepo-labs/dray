@@ -359,6 +359,6 @@ fn spinner() -> El {
         .child(
             ink(&marks::ARC, 28.0)
                 .absolute(0.0, 0.0)
-                .looping(LoopSpec::rotation(1.0)),
+                .looping(LoopSpec::rotation(1.0).essential(true)),
         )
 }
