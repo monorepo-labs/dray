@@ -24,6 +24,7 @@ pub fn segmented_radio(
             .role("radio")
             .label(*label)
             .checked(on)
+            .focus_selected(on)
             .px(12.0)
             .py(4.0)
             .radius(radius::SM)
@@ -46,4 +47,31 @@ pub fn segmented_radio(
         .radius(radius::LG)
         .fill(c.muted)
         .children(labels.iter().enumerate().map(segment))
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime, Tx};
+
+    use super::*;
+
+    fn view(at: &usize, cx: &mut Cx<usize>) -> El {
+        cx.web_focus();
+        let look = Look::new(ui_theme::Palette::Default, true, false);
+        segmented_radio(&look, "mode", "Mode", &["System", "Light", "Dark"], *at, |i, e| {
+            e.on_press(move |at: &mut usize, _: &mut Tx| *at = i)
+        })
+    }
+
+    #[test]
+    fn tab_lands_on_the_picked_one_and_an_arrow_steps_from_it() {
+        let mut rt = Runtime::new(1, view, (400.0, 100.0), Env::new(true, 1.0));
+        for key in [Key::Tab, Key::Right] {
+            rt.frame(1.0 / 60.0);
+            let mods = Mods::default();
+            rt.key(KeyEvent { key, mods });
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state, 2);
+    }
 }
