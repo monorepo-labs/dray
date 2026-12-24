@@ -14,6 +14,7 @@ mod app;
 mod art;
 mod file;
 mod generated;
+mod ink;
 mod machine;
 mod pr;
 mod sandbox;
@@ -25,6 +26,7 @@ pub use app::app_icon;
 pub use art::{Art, art, on_picture};
 pub use file::{file_glyph, file_icon, file_pixels};
 pub use generated::*;
+pub use ink::Ink;
 pub use machine::{Machine, ServerKind, kind_glyph, machine_glyph, machine_mark, machine_named};
 pub use pr::{PrMark, checks_running};
 pub use sandbox::sandbox_icon;
@@ -40,15 +42,15 @@ pub static FOLDER_FILLED: Icon = Icon::svg(
 );
 
 /// A glyph with a name for screen readers, as an `<svg role="img">` has.
-fn named(glyph: &'static Icon, size: f32, ink: Color, label: impl Into<String>) -> El {
-    icon(glyph, size).color(ink).role("img").label(label).shrink_by(0.0)
+fn named(glyph: &'static Icon, size: f32, ink: impl Into<Ink>, label: impl Into<String>) -> El {
+    ink.into().on(icon(glyph, size)).role("img").label(label).shrink_by(0.0)
 }
 
 /// Lines in another colour over a shape: React's `var(--card)` strokes.
-fn cut(shape: &'static Icon, lines: &'static Icon, size: f32, ink: Color, line: Color) -> El {
+fn cut(shape: &'static Icon, lines: &'static Icon, size: f32, ink: Ink, line: Color) -> El {
     el().size(size, size)
         .shrink_by(0.0)
-        .child(icon(shape, size).color(ink).absolute(0.0, 0.0))
+        .child(ink.on(icon(shape, size)).absolute(0.0, 0.0))
         .child(icon(lines, size).color(line).absolute(0.0, 0.0))
 }
 

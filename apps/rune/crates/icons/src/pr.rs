@@ -1,4 +1,4 @@
-use dray_core::github::PrChecksState;
+use dray_core::github::{self, PrChecksState, PrMarkState};
 use rune::{Color, El, Icon, LoopSpec, TextStyle, text};
 use ui_theme::{Theme, type_};
 
@@ -32,6 +32,15 @@ impl PrMark {
         // A merged or closed one's checks are history.
         let failing = checks == Some(PrChecksState::Failing) && matches!(state, State::Open | State::Draft);
         Self { state, failing }
+    }
+
+    /// A list's own small record of one.
+    pub fn of(mark: &github::PrMark) -> Self {
+        let state = match mark.state {
+            PrMarkState::Open => "OPEN",
+            PrMarkState::Merged => "MERGED",
+        };
+        Self::new(state, mark.is_draft, Some(mark.checks_state))
     }
 
     /// The state's glyph.
