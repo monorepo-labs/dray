@@ -16,6 +16,15 @@ rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500
 rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 # The kit's own highlighter, for the token names it folds into seventeen kinds.
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+# What our patched `rune-window` is built on: see `[patch]` below.
+rune-alloc = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-unix = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-wayland = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+rune-win32 = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-x11 = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-xkb = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 
 # OpenCode's crates (MIT). A part adds the one it wires to its own Cargo.toml,
 # so nobody else's build pays for it.
@@ -143,6 +152,10 @@ part-splits = { path = "parts/splits" }
 part-telemetry = { path = "parts/telemetry" }
 part-tracker-settings = { path = "parts/tracker-settings" }
 part-vault-settings = { path = "parts/vault-settings" }
+
+# Rune with fixes of ours. Each folder's README.md says what, and how it moves with the pin.
+[patch."https://github.com/anomalyco/rune"]
+rune-window = { path = "patches/rune-window" }
 
 [profile.dev]
 debug = "line-tables-only"
