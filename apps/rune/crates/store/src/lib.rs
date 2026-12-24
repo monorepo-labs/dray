@@ -10,6 +10,7 @@ pub mod files;
 pub mod fixture;
 pub mod order;
 pub mod place;
+pub mod questions;
 pub mod terminals;
 pub mod time;
 pub mod worktree;
@@ -27,6 +28,7 @@ use serde_json::Value;
 pub use agents::Agent;
 pub use chat::{Chat, Load, Streaming};
 pub use files::OpenFiles;
+pub use questions::{OpenQuestion, Questions, card_questions};
 pub use terminals::{TermTab, Terminals};
 
 /// The server on this computer, and what every id with no other server is on.
@@ -75,6 +77,8 @@ pub struct Store {
     /// Open permission and question cards, oldest first.
     pub asks: Vec<AgentEvent>,
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
+    /// Asked in a message or through a card, and still unanswered.
+    pub questions: Questions,
     /// The chats waiting for the model to say something, and how much it has
     /// thought meanwhile, in tokens.
     pub working: HashMap<String, u64>,
@@ -366,6 +370,7 @@ impl Store {
                 self.working.remove(id);
                 self.queued.remove(id);
                 self.secret_asks.remove(id);
+                self.questions.forget(id);
                 self.picked.remove(id);
             }
             "queue_changed" => {
@@ -373,6 +378,10 @@ impl Store {
                 if let Some(chat) = self.chats.get_mut(id) {
                     chat.version += 1;
                 }
+            }
+            "questions_changed" => {
+                self.questions.changed(id, &payload["questions"]);
+                self.list_version += 1;
             }
             "acp_agents_changed" => return vec![Read::Agents],
             "projects_changed" => return vec![Read::Projects],
@@ -508,6 +517,7 @@ impl Store {
                 _ => None,
             })
             .collect();
+        self.questions.connected(&state["questions"]);
         self.secret_asks.clear();
         for card in list("secrets") {
             if let (Some(id), Some(request)) = (card["sessionId"].as_str(), card["payload"]["requestId"].as_str()) {

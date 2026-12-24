@@ -1,8 +1,8 @@
 //! What the server says of accounts. The core only writes these, so they are
 //! spelled again to be read; a test holds the two together.
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use ui_base::Value;
 use ui_base::dray_core::harness::Harness;
 
@@ -69,9 +69,9 @@ pub struct AgentAccounts {
     pub label: String,
     #[serde(default)]
     pub installed: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "each")]
     pub accounts: Vec<Account>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "each")]
     pub providers: Vec<ProviderChoice>,
     #[serde(default)]
     pub provider_freeform: bool,
@@ -96,6 +96,11 @@ pub(crate) fn list<T: DeserializeOwned>(reply: Value) -> Vec<T> {
         Value::Array(all) => all.into_iter().filter_map(read).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The same for a list inside an entry, so one bad account doesn't take its agent.
+fn each<'de, D: Deserializer<'de>, T: DeserializeOwned>(reply: D) -> Result<Vec<T>, D::Error> {
+    Value::deserialize(reply).map(list)
 }
 
 pub(crate) fn read<T: DeserializeOwned>(value: Value) -> Option<T> {

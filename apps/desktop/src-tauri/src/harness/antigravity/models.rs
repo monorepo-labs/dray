@@ -81,18 +81,13 @@ pub fn forget() {
 
 async fn probe() -> Result<Vec<Model>> {
     let bin = crate::binpath::agy().await;
-    let out = tokio::time::timeout(
-        Duration::from_secs(30),
-        Command::new(&bin)
-            .arg("models")
-            .env("PATH", crate::harness::agent_path(&bin))
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .context("agy models timed out")?
-    .context("couldn't run agy models")?;
+    let mut command = Command::new(&bin);
+    command.arg("models").env("PATH", crate::harness::agent_path(&bin)).stdin(Stdio::null()).kill_on_drop(true);
+    crate::keyring::keep_quiet(&mut command).await;
+    let out = tokio::time::timeout(Duration::from_secs(30), command.output())
+        .await
+        .context("agy models timed out")?
+        .context("couldn't run agy models")?;
     if !out.status.success() {
         bail!("agy models: {}", String::from_utf8_lossy(&out.stderr).trim());
     }

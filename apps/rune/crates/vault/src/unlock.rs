@@ -9,7 +9,10 @@ use ui_base::icons::hero;
 use ui_base::kit::{Button, FieldState, Look, Size, input_box, shadows};
 use ui_base::{App, radius, rune, type_};
 
-use crate::{LOCAL, State, machine_name, passphrase_problem, server_of_session, unlock_vault, vault};
+use crate::{
+    LOCAL, State, machine_name, note_wait, passphrase_problem, server_of_session, too_many_tries, unlock_vault, vault,
+    vault_wait,
+};
 
 /// `text-sm leading-5`, which the card and the field are both set in.
 const SM: TextStyle = TextStyle {
@@ -56,9 +59,9 @@ impl Asks {
         }
     }
 
-    fn ready(self, form: &Form) -> bool {
+    fn ready(self, form: &Form, wait: u64) -> bool {
         match self {
-            Asks::Passphrase => !form.passphrase.is_empty(),
+            Asks::Passphrase => wait == 0 && !form.passphrase.is_empty(),
             Asks::New => form.problem().is_none(),
             Asks::Keystore => true,
         }
@@ -100,7 +103,12 @@ pub fn unlock_form(app: &App, key: &str, server: &str, autofocus: bool) -> El {
     let blank = Form::default();
     let form = app.part::<State>().and_then(|s| s.forms.get(key)).unwrap_or(&blank);
     let asks = Asks::of(app, server);
-    let button = button(look, key, server, asks, form);
+    let wait = vault_wait(app, server);
+    let error = match wait {
+        0 => form.error.clone(),
+        wait => Some(too_many_tries(wait)),
+    };
+    let button = button(look, key, server, asks, form, wait);
 
     let mut e = col().key(key).w_full().min_w(0.0).gap(8.0);
     e = match asks {
@@ -123,13 +131,13 @@ pub fn unlock_form(app: &App, key: &str, server: &str, autofocus: bool) -> El {
                 )
         }
         Asks::Passphrase => {
-            let field = field(look, key, server, form, Which::Passphrase, form.error.is_some());
+            let field = field(look, key, server, form, Which::Passphrase, error.is_some());
             let row = row().min_w(0.0).gap(8.0).items_center();
             e.child(row.child(field.grow(1.0)).child(button))
         }
     };
-    e = e.children(form.error.as_ref().map(|error| {
-        text(error.clone())
+    e = e.children(error.map(|error| {
+        text(error)
             .key("error")
             .role("alert")
             .font(type_::UI)
@@ -190,7 +198,7 @@ fn field(look: &Look, form_key: &str, server: &str, form: &Form, which: Which, i
     )
 }
 
-fn button(look: &Look, key: &str, server: &str, asks: Asks, form: &Form) -> El {
+fn button(look: &Look, key: &str, server: &str, asks: Asks, form: &Form, wait: u64) -> El {
     let label = match (asks == Asks::New, form.sending.is_some()) {
         (true, false) => "Set passphrase",
         (true, true) => "Setting…",
@@ -205,9 +213,11 @@ fn button(look: &Look, key: &str, server: &str, asks: Asks, form: &Form) -> El {
         .build(look)
         .px(11.0)
         .h(32.0);
-    // Off the kit's own `disabled`, which dims: this one keeps its full ink.
-    if form.sending.is_some() || !asks.ready(form) {
-        return button.disabled(true).cursor(rune::Cursor::Default);
+    // Off the kit's own `disabled`, which dims: this one keeps its full ink,
+    // but for a wait, which is not the reader's to end by typing.
+    if form.sending.is_some() || !asks.ready(form, wait) {
+        let off = button.disabled(true).cursor(rune::Cursor::Default);
+        return if wait > 0 { off.opacity(0.5) } else { off };
     }
     let (key, server) = (key.to_string(), server.to_string());
     button.on_press(move |app: &mut App, tx: &mut Tx| submit(app, &key, &server, tx))
@@ -215,11 +225,11 @@ fn button(look: &Look, key: &str, server: &str, asks: Asks, form: &Form) -> El {
 
 /// Sends what the form `key` holds, unless it can't be sent yet or is on its way.
 pub(crate) fn submit(app: &mut App, key: &str, server: &str, tx: &mut Tx) {
-    let asks = Asks::of(app, server);
+    let (asks, wait) = (Asks::of(app, server), vault_wait(app, server));
     let Some(form) = app.part_mut::<State>().forms.get_mut(key) else {
         return;
     };
-    if form.sending.is_some() || !asks.ready(form) {
+    if form.sending.is_some() || !asks.ready(form, wait) {
         return;
     }
     let sent = Arc::new(());
@@ -233,14 +243,16 @@ pub(crate) fn submit(app: &mut App, key: &str, server: &str, tx: &mut Tx) {
         _ => form.passphrase.expose_secret(str::to_string),
     };
     let passphrase = rune::SecretString::new(passphrase);
-    let key = key.to_string();
-    let land = move |app: &mut App, done, _: &mut Tx| landed(app, &key, &sent, done);
+    let (key, at) = (key.to_string(), server.to_string());
+    let land = move |app: &mut App, done, _: &mut Tx| landed(app, &key, &at, &sent, done);
     passphrase.expose_secret(|p| unlock_vault(app, server, p, land));
 }
 
 /// The server's answer to `sent`. Its form may have left the screen meanwhile,
 /// with another opened in its place: that one is left alone.
-pub(crate) fn landed(app: &mut App, key: &str, sent: &Arc<()>, done: Result<(), String>) {
+pub(crate) fn landed(app: &mut App, key: &str, server: &str, sent: &Arc<()>, done: Result<(), String>) {
+    // The countdown says it, on every form this vault has.
+    let waits = done.as_ref().is_err_and(|e| note_wait(app, server, e));
     let form = app.part_mut::<State>().forms.get_mut(key);
     let Some(form) = form.filter(|f| f.sending.as_ref().is_some_and(|s| Arc::ptr_eq(s, sent))) else {
         return;
@@ -251,7 +263,7 @@ pub(crate) fn landed(app: &mut App, key: &str, sent: &Arc<()>, done: Result<(), 
             form.passphrase.clear();
             form.repeat.clear();
         }
-        Err(e) => form.error = Some(e),
+        Err(e) => form.error = (!waits).then_some(e),
     }
 }
 
