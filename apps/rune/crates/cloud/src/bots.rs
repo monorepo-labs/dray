@@ -183,6 +183,8 @@ pub struct BotLeft {
 
 /// Each server's sign-ins as last read in full.
 const KEPT: &str = "dray.cloudSignIns";
+/// Each machine's as saved, so one that can't be read costs no other its own.
+type Kept = BTreeMap<String, Value>;
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -325,8 +327,14 @@ impl Cloud {
     /// `server`'s sign-ins as last read in full, kept across launches: a machine
     /// asleep answers nothing, and is no less signed in for it.
     pub fn kept_sign_ins(&self, server: &str) -> Option<MachineSignIns> {
-        let mut kept: BTreeMap<String, MachineSignIns> = self.saved(KEPT)?;
-        kept.remove(server)
+        let kept: Kept = self.saved(KEPT)?;
+        // React saves a signed-out agent as null, and a newer build may name one
+        // this one can't.
+        let named = kept.get(server)?.as_object()?.iter().filter_map(|(agent, who)| {
+            let agent = serde_json::from_value(json!(agent)).ok()?;
+            Some((agent, who.as_str()?.to_string()))
+        });
+        Some(named.collect())
     }
 
     /// Who each agent on `server` is signed in as. A read that fails answers
@@ -355,8 +363,8 @@ impl Cloud {
             if failed {
                 return cloud.kept_sign_ins(&server).unwrap_or(read);
             }
-            cloud.edit(KEPT, |kept: &mut BTreeMap<String, MachineSignIns>| {
-                kept.insert(server, read.clone());
+            cloud.edit(KEPT, |kept: &mut Kept| {
+                kept.insert(server, json!(read));
             });
             read
         }
@@ -441,6 +449,21 @@ mod tests {
         let half = next.signed_in("m2").await;
         assert_eq!(half.keys().collect::<Vec<_>>(), [&SignInAgent::Gh]);
         assert_eq!(next.kept_sign_ins("m2"), None);
+    }
+
+    #[tokio::test]
+    async fn an_entry_this_build_cannot_read_costs_no_other_its_own() {
+        let fake = signed_in_machine();
+        let cloud = fake.cloud();
+        let mac = json!({ "claude": "a@b.dev", "grok": null, "newer": "x" });
+        cloud.edit(KEPT, |kept: &mut Kept| {
+            kept.insert("mac".into(), mac.clone());
+        });
+        let only = MachineSignIns::from([(SignInAgent::Claude, "a@b.dev".to_string())]);
+        assert_eq!(cloud.kept_sign_ins("mac"), Some(only));
+        cloud.signed_in("m1").await;
+        assert!(cloud.kept_sign_ins("m1").is_some());
+        assert_eq!(cloud.saved::<Kept>(KEPT).unwrap()["mac"], mac, "kept as it was");
     }
 
     fn movable() -> (Fake, Cloud) {

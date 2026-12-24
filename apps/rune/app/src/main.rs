@@ -33,10 +33,11 @@ static PARTS: &[&dyn Part] = &[
     &part_media::Media,
     &part_tools::Tools,
     &part_cards::Cards,
+    // Before the composer, whose Escape takes a queued prompt back once no menu is open.
+    &part_mentions::Mentions,
     &part_composer::Composer,
     &part_attachments::Attachments,
     &part_pickers::Pickers,
-    &part_mentions::Mentions,
     &part_dictation::Dictation,
     &part_bot_tasks::BotTasks,
     &part_composer_notices::ComposerNotices,
@@ -65,8 +66,8 @@ static PARTS: &[&dyn Part] = &[
     &part_servers::Servers,
     &part_add_server::AddServer,
     &part_tracker_settings::TrackerSettings,
-    &part_sandboxes::Sandboxes,
     &part_sandbox_bases::SandboxBases,
+    &part_sandboxes::Sandboxes,
     &part_cloud_bots::CloudBots,
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
@@ -77,8 +78,9 @@ static PARTS: &[&dyn Part] = &[
     &part_notices::Notices,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
-    // Last, so a break covers whatever is open.
+    // Last, so a break covers whatever is open, bar the quit question.
     &part_breaks::Breaks,
+    &part_updates::QuitQuestion,
 ];
 
 fn main() {

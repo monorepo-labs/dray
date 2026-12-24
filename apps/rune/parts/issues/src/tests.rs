@@ -318,7 +318,7 @@ fn a_row_sends_its_issue_to_the_bot() {
 #[test]
 fn a_model_newer_than_the_list_held_is_kept() {
     let (mut window, server) = launch("linear");
-    let model = |w: &Runtime<App>| crate::start::model_name(&composed(w).on.model);
+    let model = |w: &Runtime<App>| ui_base::new_task::model_name(&composed(w).on.model);
     window.update(|app, _| compose(app, &issue("DRA-168")));
     window.frame(0.0);
     assert!(!crate::start::start(&window.state).models.is_empty());
@@ -332,7 +332,7 @@ fn a_model_newer_than_the_list_held_is_kept() {
     assert_eq!(model(&window).as_deref(), Some("newer"));
 }
 
-fn composed(window: &Runtime<App>) -> crate::start::Picks {
+fn composed(window: &Runtime<App>) -> ui_base::new_task::TaskPicks {
     crate::start::start(&window.state).composer.picks.clone().unwrap()
 }
 
