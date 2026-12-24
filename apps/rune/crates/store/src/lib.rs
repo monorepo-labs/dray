@@ -17,6 +17,7 @@ pub mod order;
 pub mod path;
 pub mod project;
 mod project_acts;
+pub mod questions;
 pub mod space;
 pub mod split;
 pub mod terminals;
@@ -43,6 +44,7 @@ pub use files::OpenFiles;
 pub use index::Server;
 pub use path::LOCAL;
 pub use project_acts::{BranchList, Branches};
+pub use questions::{OpenQuestion, Questions, card_questions};
 pub use terminals::{TermTab, Terminals};
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
@@ -100,6 +102,8 @@ pub struct Store {
     /// Open permission and question cards, oldest first.
     pub asks: Vec<AgentEvent>,
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
+    /// Asked in a message or through a card, and still unanswered.
+    pub questions: Questions,
     /// The chats waiting for the model to say something, and how much it has
     /// thought meanwhile, in tokens.
     pub working: HashMap<String, u64>,
@@ -374,6 +378,7 @@ impl Store {
                 let read = self.reload_drafts();
                 self.out.extend(read);
             }
+            "questions_changed" => self.questions.changed(id, &payload["questions"]),
             "acp_agents_changed" => return vec![Read::Agents],
             "bots_changed" | "account_changed" => return vec![Read::Bots],
             _ => return Vec::new(),
@@ -500,6 +505,7 @@ impl Store {
                 _ => None,
             })
             .collect();
+        self.questions.connected(&state["questions"]);
         self.secret_asks.clear();
         for card in list("secrets") {
             if let (Some(id), Some(request)) = (card["sessionId"].as_str(), card["payload"]["requestId"].as_str()) {

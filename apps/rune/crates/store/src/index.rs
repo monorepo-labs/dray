@@ -322,6 +322,7 @@ impl Store {
         self.working.remove(id);
         self.queued.remove(id);
         self.secret_asks.remove(id);
+        self.questions.forget(id);
         self.unread_working.remove(id);
         self.picked.remove(id);
         self.index.strays.remove(id);
