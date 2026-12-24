@@ -415,16 +415,17 @@ const LIST_PAGES: usize = 10;
 pub async fn list_conversations() -> Result<Vec<Listed>> {
     let bin = crate::binpath::agy().await;
     let dir = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
-    let mut child = Command::new(&bin)
+    let mut command = Command::new(&bin);
+    command
         .arg("acp")
         .current_dir(&dir)
         .env("PATH", crate::harness::agent_path(&bin))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .context("couldn't start agy")?;
+        .kill_on_drop(true);
+    crate::keyring::keep_quiet(&mut command).await;
+    let mut child = command.spawn().context("couldn't start agy")?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         kill_tree(&mut child).await;
         anyhow::bail!("couldn't take agy's pipes");

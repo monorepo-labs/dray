@@ -561,11 +561,16 @@ async fn probe(harness: Harness, cwd: &str) -> anyhow::Result<Vec<Account>> {
     }
 }
 
+/// A row whose sign-in is kept in a keyring that wants its password first.
+const KEYRING_LOCKED: &str = "The keyring is locked, so its sign-in can't be read";
+
 /// What a CLI said, on whichever stream it chose to say it.
 struct Said {
     ok: bool,
     out: String,
     err: String,
+    /// The keyring wants its password, so the CLI was not let ask it.
+    keyring_locked: bool,
 }
 
 impl From<std::process::Output> for Said {
@@ -574,6 +579,7 @@ impl From<std::process::Output> for Said {
             ok: output.status.success(),
             out: String::from_utf8_lossy(&output.stdout).trim().to_string(),
             err: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            keyring_locked: false,
         }
     }
 }
@@ -619,12 +625,16 @@ async fn run(harness: Harness, args: &[&str], cwd: &str) -> anyhow::Result<Said>
         command.current_dir(cwd);
     }
 
+    // Never OpenCode: asking it can start the service its sessions run on.
+    let keyring_locked = matches!(harness, Harness::Codex | Harness::Antigravity)
+        && crate::keyring::keep_quiet(&mut command).await == crate::keyring::Keyring::Locked;
+
     let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
         .await
         .map_err(|_| anyhow::anyhow!("{} took too long to answer", harness.label()))?
         .map_err(|err| anyhow::anyhow!("couldn't run {}: {err}", harness.label()))?;
 
-    Ok(output.into())
+    Ok(Said { keyring_locked, ..output.into() })
 }
 
 #[derive(Deserialize)]
@@ -703,6 +713,8 @@ async fn codex(cwd: &str) -> anyhow::Result<Vec<Account>> {
     // fallback rather than dropped, since a CLI moving its own output back to
     // the ordinary stream should cost nothing.
     let text = if said.err.is_empty() { said.out } else { said.err };
+    // Its login is in the keyring only where its config says so.
+    let text = if said.keyring_locked && !said.ok && text.contains("keyring") { KEYRING_LOCKED.to_string() } else { text };
     let state = codex_state(said.ok, &text);
     let signed_in = state == AccountState::LoggedIn;
 
@@ -1759,11 +1771,14 @@ async fn antigravity(cwd: &str) -> anyhow::Result<Vec<Account>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(err.into()),
     };
-    let (signed_in, email) = match &token {
+    let mut unread = false;
+    let (signed_in, detail) = match &token {
         Some(token) => (true, token.id_token_email.clone()),
         None => {
             let said = run(Harness::Antigravity, &["login", "--status"], cwd).await?;
-            (said.ok, said.ok.then(|| agy_signed_in_as(&said.out)).flatten())
+            unread = said.keyring_locked && !said.ok;
+            let said_who = said.ok.then(|| agy_signed_in_as(&said.out)).flatten();
+            (said.ok, if unread { Some(KEYRING_LOCKED.to_string()) } else { said_who })
         }
     };
     Ok(vec![Account {
@@ -1771,10 +1786,12 @@ async fn antigravity(cwd: &str) -> anyhow::Result<Vec<Account>> {
         label: "Google".to_string(),
         state: if signed_in {
             AccountState::LoggedIn
+        } else if unread {
+            AccountState::Unknown
         } else {
             AccountState::LoggedOut
         },
-        detail: email,
+        detail,
         auth_type: token.and_then(|t| match t.auth_method.as_deref() {
             Some("consumer") => Some("Google account".to_string()),
             Some(other) if !other.is_empty() => Some(other.to_string()),
