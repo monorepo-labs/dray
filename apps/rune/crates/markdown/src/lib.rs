@@ -15,6 +15,7 @@ mod link_dialog;
 mod marks;
 #[cfg(test)]
 mod message_tests;
+mod pieces;
 mod remend;
 mod render;
 mod run;
@@ -33,6 +34,7 @@ pub use doc::markdown_doc;
 pub use file_link::file_link;
 pub use inline_mark::{inline_button, inline_link, inline_mark};
 pub use link_dialog::{ask_link, link_dialog};
+pub use pieces::copies_whole;
 pub use render::{OpenFile, Whose, file_id, follow, open_url, url_id};
 pub use run::{Ink, Run, Underline};
 pub use state::{Menu, Reading, fold_all};
@@ -192,13 +194,10 @@ impl Markdown {
                 swaps: self.swaps,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
-                    room: match reading.filter(|_| !self.hugs) {
-                        Some(r) => self.width.min(r.width(&self.key)),
-                        // What it takes is no measure of the room it has.
-                        None => self.width,
-                    },
+                    room: self.room(reading),
                     item: false,
                     column: self.hugs,
+                    cell: false,
                     indent: 0.0,
                 }),
                 met: Cell::new(0),
@@ -208,11 +207,16 @@ impl Markdown {
                 nth: Cell::new(0),
                 open_code: None,
                 widest: Cell::new(0.0),
-                fits: Cell::new(false),
+                fits: Cell::new(!self.hugs && pieces::may_cut(&self.source)),
+                names: pieces::Names::new(&self.key),
+                base: self.base(look),
             };
             draw.gather(&nodes);
-            draw.root(&nodes, self.hugs.then_some(self.width))
-                .selection_group(!self.joined)
+            let message = draw.root(&nodes, self.hugs.then_some(self.width));
+            match self.joined {
+                true => message.selection_group(false),
+                false => copies_whole(message.selection_group(true)),
+            }
         };
         if self.swaps.is_some() {
             return build();
@@ -227,10 +231,28 @@ impl Markdown {
         memo(self.key.as_str(), version, build)
     }
 
+    /// How wide it is, as far as is known.
+    fn room(&self, reading: Option<&Reading>) -> f32 {
+        match reading.filter(|_| !self.hugs) {
+            Some(r) => self.width.min(r.width(&self.key)),
+            // What it takes is no measure of the room it has.
+            None => self.width,
+        }
+    }
+
     /// Everything a drawing reads, so one that would come out the same is kept.
     fn version(&self, look: &Theme, reading: Option<&Reading>) -> u64 {
         let mut hash = std::hash::DefaultHasher::new();
-        self.source.hash(&mut hash);
+        (&self.source, self.base(look)).hash(&mut hash);
+        reading
+            .map(|r| (r.version(&self.key), self.room(reading).to_bits()))
+            .hash(&mut hash);
+        hash.finish()
+    }
+
+    /// The same, but for its words and what the reader did with them.
+    fn base(&self, look: &Theme) -> u64 {
+        let mut hash = std::hash::DefaultHasher::new();
         (
             self.streaming,
             self.hugs,
@@ -251,9 +273,6 @@ impl Markdown {
             .hash(&mut hash);
         (&self.whose.session, &self.whose.cwd, self.whose.local).hash(&mut hash);
         self.whose.open.is_some().hash(&mut hash);
-        reading
-            .map(|r| (r.version(&self.key), r.width(&self.key).to_bits()))
-            .hash(&mut hash);
         hash.finish()
     }
 }

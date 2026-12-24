@@ -177,6 +177,7 @@ fn scroller(session: &str, events: Vec<Event>, results: Rc<Transcript>, foot: Op
         .growth(GrowthSpec::default())
         .selection_group(true)
         .virtual_selection_skip_eager(true);
+    let list = ui_markdown::copies_whole(list);
     let list = list.virtual_rows(
         rows,
         80.0,

@@ -35,15 +35,22 @@ pub fn reply_button(app: &App, past: bool, reply: Reply) -> El {
 /// A task chat's message, which has no bubble: Reply rides out to its right on
 /// hover, so the text never moves for it. `pane` is how wide the chat is: 36
 /// points out needs it 12 wider than the column, and in a narrower one the
-/// button tucks into the gutter.
-pub fn reply_beside(app: &App, event: &str, scroller: &str, pane: f32, body: El, reply: Option<Reply>) -> El {
+/// button tucks into the gutter. `name` is the row's own.
+pub fn reply_beside(
+    app: &App,
+    (event, name): (&str, &str),
+    scroller: &str,
+    pane: f32,
+    body: El,
+    reply: Option<Reply>,
+) -> El {
     // Rune takes no width from a negative margin, so what is bordered reaches
     // past the words from behind them.
     let out = |by: f32| Some(-by);
     let ring = el().key("ring").pin(out(8.0), out(4.0), out(8.0), out(4.0)).inert();
     let group: Rc<str> = format!("{scroller}/{event}").into();
     let e = row()
-        .key(event.to_string())
+        .key(name.to_string())
         .w_full()
         .hover_group_shared(group.clone())
         .child(body.w_full().shrink())

@@ -37,6 +37,15 @@ pub fn last_said(turn: &Turn) -> Option<&Event> {
     })
 }
 
+/// The same, where nothing was asked after it. Another's row is its own then,
+/// beside the one at the turn's foot.
+pub fn ends_on(turn: &Turn) -> Option<&Event> {
+    let last = last_said(turn)?;
+    let since = turn.work.iter().rev().take_while(|i| !i.is_prompt());
+    let mut since = since.flat_map(|i| i.events());
+    since.any(|e| e.id == last.id).then_some(last)
+}
+
 /// The row that draws the message `event`. `None` where a fold hides it.
 fn drawn<'a>(turns: &Transcript, lines: &'a [Line], event: &str) -> Option<&'a Row> {
     let is = |item: &Item| match item {
@@ -78,7 +87,7 @@ pub fn go_on(app: &mut App, session: &str, tx: &mut Tx) -> bool {
         return false;
     }
     if let Some(row) = drawn(&turns, &lines(app, &turns), &event) {
-        let row = key(&turns, row);
+        let row = key(app.part_mut::<State>(), &turns, row);
         scroll::leave_end(app, session, tx);
         tx.scroll_center_in(scroll::key(session), row);
         ui_talk::light(app, &event);

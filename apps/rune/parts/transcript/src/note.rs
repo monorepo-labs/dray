@@ -245,6 +245,7 @@ pub fn reply(app: &App, session: &str, key: String, said: &str, streaming: bool)
         .paths(Paths::Found)
         .session(app, session)
         .streaming(streaming)
+        .width(crate::column_width(app, session))
         .joined()
         .render(app)
 }

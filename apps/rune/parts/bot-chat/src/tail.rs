@@ -18,7 +18,7 @@ use ui_base::{Action, App, PanelTab, Place, kit, type_};
 use ui_pictures::Root;
 
 use crate::State;
-use crate::bubble::{WIDEST, bubble};
+use crate::bubble;
 use crate::items::in_review_turn;
 
 /// How long an answered card holds its place. The next one is an event of its
@@ -73,6 +73,7 @@ pub enum Tail {
     /// The reply being written. `tight` under one already said.
     Saying {
         tight: bool,
+        name: String,
     },
     /// The one line its tool calls and its waits show as.
     Doing,
@@ -87,7 +88,7 @@ pub enum Tail {
 impl Tail {
     pub fn key(&self) -> Cow<'static, str> {
         match self {
-            Tail::Saying { .. } => "tail saying".into(),
+            Tail::Saying { name, .. } => name.clone().into(),
             Tail::Doing => "tail doing".into(),
             Tail::Queued => "tail queued".into(),
             Tail::Foot => "tail foot".into(),
@@ -108,7 +109,10 @@ pub fn tails(app: &App, id: &str, after_reply: bool) -> Vec<Tail> {
     let saying = chat.preview() == Some(Preview::Text) && !in_review_turn(&chat.events);
     let mut tails = Vec::new();
     let mut add = |shown: bool, tail: Tail| tails.extend(shown.then_some(tail));
-    add(busy && saying, Tail::Saying { tight: after_reply });
+    if let Some(block) = chat.streaming.as_ref().filter(|_| busy && saying) {
+        let (tight, name) = (after_reply, ui_talk::writing(id, &block.block));
+        add(true, Tail::Saying { tight, name });
+    }
     add(busy && !saying, Tail::Doing);
     let queued = app.store.queued.get(id).into_iter().flatten();
     add(queued.into_iter().any(|q| !q.message.hidden), Tail::Queued);
@@ -132,8 +136,8 @@ pub fn draw(app: &App, id: &str, tail: &Tail, column: f32, root: &Root) -> Optio
         Tail::Saying { .. } => {
             let block = chat.streaming.as_ref()?;
             // By block, or a fold opened in one is the next one's too.
-            let key = format!("live/{id}/{}/{}", block.block.message_id, block.block.index);
-            Some(bubble(app, Some(id), &key, &block.text, column * WIDEST, true).self_start())
+            let name = ui_talk::writing(id, &block.block);
+            Some(bubble::writing(app, id, &name, &block.text, column))
         }
         Tail::Doing => Some(orb(OrbState::Working, &doing(chat))),
         Tail::Queued => ui_talk::queued(app, id, column, Some(root)),

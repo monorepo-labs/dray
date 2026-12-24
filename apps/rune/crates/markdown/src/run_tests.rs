@@ -1,6 +1,6 @@
 use rune::{Color, InlineAlign, SpanBox, TextStyle, el};
 
-use super::{Ink, Run};
+use super::{Ink, Run, Underline};
 
 fn ink() -> Ink {
     Ink::new(TextStyle::new(15.0, 400.0), Color::BLACK)
@@ -148,4 +148,22 @@ fn a_clamp_never_cuts_a_face_in_two() {
     let at = run.clamp_at(font, 3, 400.0).expect("a line is left over");
     run.hide(at);
     assert_eq!(run.drawn().0, "a\nb\n@file.rs c…");
+}
+
+#[test]
+fn a_piece_that_ends_a_line_leaves_nothing_inside_its_mark() {
+    let ink = Ink::new(TextStyle::new(15.0, 400.0), Color::BLACK);
+    let mut run = Run::default();
+    run.push("foo", &Ink { mono: true, ..ink });
+    run.line_break();
+    run.boxed(0, SpanBox::new().pad(6.0));
+    run.link(0, "url:x".into(), None, Underline::Always(Color::BLACK));
+    let end = run.at();
+    run.push("two", &ink);
+    let (first, ends) = run.cut(&[end]).swap_remove(0);
+    assert!(ends);
+    assert_eq!(first.text, "foo\u{2060}");
+    assert_eq!(first.boxes[0].0, 0..3);
+    assert_eq!(first.links[0].end, 3);
+    assert!(first.spans.iter().all(|s| first.text.is_char_boundary(s.end as usize)));
 }
