@@ -1,6 +1,7 @@
 //! The Library section (`LibrarySection.tsx`).
 
-use rune::{Cursor, El, Icon, PointerPress, Side, TextEdit, Tx, col, icon, row, text, text_input};
+use rune::{Color, Cursor, El, Icon, PointerPress, Side, TextEdit, Tx, col, icon, row, text, text_input};
+use ui_base::icons::file_icon;
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{At, Button, Entry as Line, Item, Look, Menu, Size, Variant, focus_ring};
 use ui_base::{Action, App, fade, radius, type_};
@@ -247,15 +248,16 @@ fn foot(look: &Look, key: &str, label: &str, glyph: &'static Icon) -> El {
     focus_ring(look, e)
 }
 
-fn kind_icon(kind: Kind) -> &'static Icon {
-    match kind {
+fn kind_icon(entry: &Entry, ink: Color) -> El {
+    let glyph = match entry.kind {
         Kind::Link => &GLOBE,
         Kind::Doc => &hero::DOCUMENT_TEXT,
-        // `icons` has no file-type glyphs yet; React draws Material's for the extension.
-        Kind::Text | Kind::File => &hero::DOCUMENT,
+        Kind::Text => &hero::DOCUMENT,
         Kind::Image => &hero::PHOTO,
         Kind::Video => &hero::FILM,
-    }
+        Kind::File => return file_icon(&entry.target, false, 14.0),
+    };
+    icon(glyph, 14.0).color(ink)
 }
 
 fn entry_row(app: &App, session: &str, entry: &Entry) -> El {
@@ -288,7 +290,7 @@ fn entry_row(app: &App, session: &str, entry: &Entry) -> El {
         .cursor(Cursor::Default)
         .hover_group()
         .hover_fill(hover(look))
-        .child(tile(look, icon(kind_icon(entry.kind), 14.0).color(c.muted_foreground)))
+        .child(tile(look, kind_icon(entry, c.muted_foreground)))
         .child(words);
     if entry.pinned {
         let pin = icon(&PINNED, 12.0).color(c.muted_foreground);
