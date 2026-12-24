@@ -96,6 +96,8 @@ node bench/mac.mjs round $REACT      # opens it on the bot's chat: front, covere
 node bench/mac.mjs round $RUNE
 ```
 
+Once a newer release is out, the React app downloads it in the background: put `HTTPS_PROXY=http://127.0.0.1:9` before both commands. WindowServer's share moves between sittings, so compare it only within one.
+
 Each reading lands in `~/.dray-bench/mac.jsonl`. One taken while the keyboard or pointer was used, or while something was building, says `dropped` and is taken again.
 
 Then, once each: `open`, `place bot`, and `soak` (15 minutes). For idle: `node bench/load.mjs stop`, then `start` without `--busy`, and `node bench/mac.mjs idle` with each app. Finish with `node bench/load.mjs stop`, `rm -r bench-react`, and a `git checkout` of the files `unhook.mjs` named.
@@ -103,3 +105,4 @@ Then, once each: `open`, `place bot`, and `soak` (15 minutes). For idle: `node b
 - `cpu` is % of one core and `mb` is what Activity Monitor shows, over the app and, for React, its WebKit processes, which `open` picks out as the ones that came up with it. Drawing also costs `WindowServer`, given apart as `windowServer`, and `others` is what the rest of the Mac spent meanwhile.
 - Memory here is `phys_footprint`, not Linux's PSS: compare the two apps on one machine, never one app across two.
 - **Not measured on a Mac:** launch, key to letter, and frame times. `run.mjs` and `xbench` need X11.
+- Readings from an M1 MacBook Pro are in [results/](results/m1-2026-12-24).
