@@ -15,7 +15,7 @@ use crate::{
     events::{now_rfc3339, AgentEvent, AgentEventPayload, ApprovalPolicy},
     issues::IssueRef,
     models::{Effort, ModelId},
-    session::Harness,
+    session::{Harness, QueuedMessage},
     Fail,
 };
 
@@ -1475,6 +1475,12 @@ pub async fn hidden_children(parent_id: &str) -> Result<Vec<SessionIndexItem>> {
         .collect())
 }
 
+/// Every session whose agent runs inside `tree`, a resolved path.
+pub async fn sessions_in_tree(tree: &Path) -> Result<Vec<SessionIndexItem>> {
+    let items = cached_index().await?;
+    Ok(items.iter().filter(|i| crate::git::resolved(Path::new(&i.cwd)).starts_with(tree)).cloned().collect())
+}
+
 /// One step up `item`'s tree: its parent while the index holds it, else the
 /// session that adopted it when the parent was deleted.
 pub async fn tree_parent(item: &SessionIndexItem) -> Result<Option<SessionIndexItem>> {
@@ -1763,6 +1769,10 @@ pub async fn delete_session(session_id: &str) -> Result<bool> {
         }
     };
 
+    if let Some(held) = HELD_LINES.lock().unwrap().as_mut() {
+        held.remove(session_id);
+    }
+    save_queue(session_id, &[]).await?;
     let path = get_session_path(session_id).await?;
     match fs::remove_file(&path).await {
         Ok(()) => {}
@@ -1771,6 +1781,87 @@ pub async fn delete_session(session_id: &str) -> Result<bool> {
     }
 
     Ok(existed)
+}
+
+/// Writes down what a session holds queued, in a file of its own that goes
+/// once nothing is: the queue is otherwise in memory alone, and lost with it.
+pub async fn save_queue(session_id: &str, queued: &[QueuedMessage]) -> Result<()> {
+    let home = get_home_app_dir().await?;
+    let path = home.join("queued").join(format!("{session_id}.json"));
+    // A prompt a full disk kept out of the log is on disk here alone, so the
+    // file stays until the log takes it. [`unlogged`] knows it by then.
+    let (sessions, id) = (home.join("sessions"), session_id.to_string());
+    if let Err(e) = tokio::task::spawn_blocking(move || write_held(&sessions, &id)).await? {
+        return if queued.is_empty() { Ok(()) } else { Err(e) };
+    }
+    if !queued.is_empty() {
+        app_subdir("queued").await?;
+        let json = serde_json::to_string(queued)?;
+        return write_private_atomic(&path, crate::secrets::mask_text(&json).unwrap_or(json).as_bytes())
+            .with_context(|| format!("could not write {}", path.display()));
+    }
+    match fs::remove_file(&path).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("could not remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Every queue the last server left behind, by session. One that cannot be
+/// read is skipped and left where it is.
+pub async fn saved_queues() -> Vec<(String, Vec<QueuedMessage>)> {
+    let Ok(home) = get_home_app_dir().await else { return Vec::new() };
+    let Ok(mut dir) = fs::read_dir(home.join("queued")).await else { return Vec::new() };
+    let mut found = Vec::new();
+    while let Ok(Some(entry)) = dir.next_entry().await {
+        let path = entry.path();
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|_| path.extension().is_some_and(|e| e == "json"))
+        else {
+            continue;
+        };
+        match read_json(&path).await {
+            Ok(held) => found.push((id.to_string(), held)),
+            Err(e) => eprintln!("[queue read err] {e:#}"),
+        }
+    }
+    found
+}
+
+/// The ones of `held` the session's log has no line for, oldest first. A line
+/// answers for one prompt: two that read the same are two.
+pub async fn unlogged(session_id: &str, held: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage>> {
+    let log = match fs::read_to_string(get_session_path(session_id).await?).await {
+        Ok(log) => log,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(held),
+        Err(e) => return Err(e).context("could not read session file"),
+    };
+    let mut said: Vec<(i64, String)> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<AgentEvent>(line).ok())
+        .filter_map(|event| {
+            let AgentEventPayload::UserMessage { text, queued: true, .. } = event.payload else { return None };
+            Some((chrono::DateTime::parse_from_rfc3339(&event.ts).ok()?.timestamp_millis(), text))
+        })
+        .collect();
+    let logged = |message: &QueuedMessage, at: i64, text: &str| {
+        // Its id is a v7, so it says when it was queued.
+        let queued = uuid::Uuid::parse_str(&message.id).ok().and_then(|id| id.get_timestamp()).map(|t| t.to_unix());
+        let since = queued.map(|(secs, nanos)| (secs * 1000 + u64::from(nanos) / 1_000_000) as i64);
+        // Attached files are named after the text.
+        let same = text == message.text || !message.attachment_paths.is_empty() && text.starts_with(&message.text);
+        same && Some(at) >= since
+    };
+    Ok(held
+        .into_iter()
+        .filter(|message| match said.iter().position(|(at, text)| logged(message, *at, text)) {
+            Some(line) => {
+                said.remove(line);
+                false
+            }
+            None => true,
+        })
+        .collect())
 }
 
 /// Sets one entry's status. Returns the entry as written, or `None` if the id
@@ -3378,7 +3469,58 @@ pub async fn append_session_event(session_id: &str, mut event: AgentEvent) -> Re
     let mut line = serde_json::to_vec(&event)?;
     line.push(b'\n');
 
-    tokio::task::spawn_blocking(move || append_line(&dir, &path, &line)).await?
+    let id = session_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        write_held(&dir, &id)?;
+        append_line(&dir, &path, &line)
+    })
+    .await?
+}
+
+/// Lines a full disk refused, by session, oldest first. What an agent said is
+/// on screen by then and nowhere else.
+static HELD_LINES: std::sync::Mutex<Option<HashMap<String, Vec<u8>>>> = std::sync::Mutex::new(None);
+
+const HELD_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// [`append_session_event`] for what an agent said, which nobody can send
+/// again: a line the disk refuses is kept and written once there is room.
+pub async fn append_or_hold(session_id: &str, event: AgentEvent) -> Result<()> {
+    let Err(refused) = append_session_event(session_id, event.clone()).await else { return Ok(()) };
+    let mut event = event;
+    crate::secrets::mask(&mut event);
+    let mut line = serde_json::to_vec(&event)?;
+    line.push(b'\n');
+    let first = {
+        let mut held = HELD_LINES.lock().unwrap();
+        let held = held.get_or_insert_default();
+        let first = held.is_empty();
+        held.entry(session_id.to_string()).or_default().extend(line);
+        first
+    };
+    if first {
+        tokio::spawn(async {
+            while HELD_LINES.lock().unwrap().as_ref().is_some_and(|held| !held.is_empty()) {
+                tokio::time::sleep(HELD_RETRY).await;
+                let Ok(dir) = get_home_app_dir().await.map(|home| home.join("sessions")) else { continue };
+                let ids: Vec<String> = HELD_LINES.lock().unwrap().iter().flat_map(|held| held.keys().cloned()).collect();
+                tokio::task::spawn_blocking(move || ids.iter().for_each(|id| drop(write_held(&dir, id)))).await.ok();
+            }
+        });
+    }
+    Err(refused)
+}
+
+/// Puts a session's held lines in its log. Under the lock throughout, so two
+/// appends never write them twice and a delete never finds them half way.
+fn write_held(dir: &Path, session_id: &str) -> Result<()> {
+    let mut held = HELD_LINES.lock().unwrap();
+    let Some(held) = held.as_mut() else { return Ok(()) };
+    if let Some(lines) = held.get(session_id) {
+        append_line(dir, &dir.join(format!("{session_id}.jsonl")), lines)?;
+        held.remove(session_id);
+    }
+    Ok(())
 }
 
 /// `line` onto `path`, creating `dir` only when the open finds it missing, as
@@ -3401,10 +3543,13 @@ fn append_line(dir: &Path, path: &Path, line: &[u8]) -> Result<()> {
     if file.seek(SeekFrom::End(-1)).is_ok() {
         file.read_exact(&mut last).context("failed to read session file")?;
     }
+    let whole = file.metadata().context("failed to read session file")?.len();
+    let mut line = std::borrow::Cow::Borrowed(line);
     if last[0] != b'\n' {
-        file.write_all(b"\n").context("failed to write session file")?;
+        line.to_mut().insert(0, b'\n');
     }
-    file.write_all(line).context("failed to write session file")
+    // A disk that fills partway keeps none of it, or a retry says the start twice.
+    file.write_all(&line).inspect_err(|_| drop(file.set_len(whole))).context("failed to write session file")
 }
 
 /// One unreadable line, kept for investigation.

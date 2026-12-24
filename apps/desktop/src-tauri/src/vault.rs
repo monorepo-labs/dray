@@ -107,9 +107,16 @@ async fn secrets_root() -> Result<std::path::PathBuf> {
     Ok(root)
 }
 
-async fn read_vault_file() -> VaultFile {
-    let Ok(path) = vault_file_path().await else { return VaultFile::default() };
-    tokio::fs::read(path).await.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// An error for a file that is there and cannot be read: taken for a vault with
+/// no passphrase, the next one set would write a fresh key over the only copy
+/// of the one every saved secret is sealed under.
+async fn read_vault_file() -> Result<VaultFile> {
+    let path = vault_file_path().await?;
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("vault.json is damaged"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(VaultFile::default()),
+        Err(e) => Err(e).with_context(|| format!("could not read {}", path.display())),
+    }
 }
 
 async fn write_vault_file(file: &VaultFile) -> Result<()> {
@@ -139,7 +146,12 @@ fn default_keeper() -> Keeper {
 /// that never used it falls back to a passphrase, so a Linux desktop with no
 /// keyring still gets a vault.
 pub async fn start() -> VaultStatus {
-    let mut file = read_vault_file().await;
+    let read = read_vault_file().await;
+    let unread = read.is_err();
+    let mut file = read.unwrap_or_else(|e| {
+        eprintln!("[vault] {e:#}");
+        VaultFile { keeper: Some(default_keeper()), ..Default::default() }
+    });
     let recorded = file.keeper;
     let mut keeper = recorded.unwrap_or_else(default_keeper);
     if keeper != Keeper::Passphrase {
@@ -167,7 +179,8 @@ pub async fn start() -> VaultStatus {
         }
     }
     *KEEPER.lock().unwrap() = Some(keeper);
-    *PASSPHRASE_SET.lock().unwrap() = file.passphrase.is_some();
+    // Locked, not unset: unlocking reads the file again.
+    *PASSPHRASE_SET.lock().unwrap() = file.passphrase.is_some() || unread;
     if recorded != Some(keeper) && (keeper != Keeper::Passphrase || file.passphrase.is_some()) {
         file.keeper = Some(keeper);
         if let Err(e) = write_vault_file(&file).await {
@@ -273,7 +286,7 @@ pub async fn unlock(passphrase: &str) -> Result<()> {
     if keeper() != Keeper::Passphrase {
         return reopen().await;
     }
-    let mut file = read_vault_file().await;
+    let mut file = read_vault_file().await?;
     let passphrase = passphrase.to_string();
     match file.passphrase.clone() {
         None => {
@@ -318,7 +331,7 @@ pub async fn change_passphrase(old: &str, new: &str) -> Result<()> {
     if new.chars().count() < MIN_PASSPHRASE {
         bail!("use at least {MIN_PASSPHRASE} characters");
     }
-    let mut file = read_vault_file().await;
+    let mut file = read_vault_file().await?;
     let Some(wrapped) = file.passphrase.clone() else { bail!("set a passphrase first") };
     let key = unwrap_key(old, &wrapped).await?;
     file.passphrase = Some(wrap_key(new, &key).await?);
@@ -333,7 +346,8 @@ pub async fn change_passphrase(old: &str, new: &str) -> Result<()> {
 pub async fn reset() -> Result<()> {
     let _setup = SETUP.lock().await;
     let keeper = keeper();
-    let mut file = read_vault_file().await;
+    // Starting over is what a damaged file is left with.
+    let mut file = read_vault_file().await.unwrap_or_default();
     if keeper == Keeper::Passphrase {
         file.keeper = Some(Keeper::Passphrase);
         file.passphrase = None;
