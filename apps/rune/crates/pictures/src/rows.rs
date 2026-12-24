@@ -365,6 +365,12 @@ fn picture_box(app: &App, id: &str, root: Option<&Root>, picture: &Picture, fram
     if frame.dims { e.group_opacity(1.0, 0.9) } else { e }
 }
 
+/// Keeps `picture` read for as long as this empty element is on the page, for a
+/// caller that draws it another way, from [`shown`]. `id` as for a row.
+pub fn watch(id: &str, root: Option<&Root>, picture: &Picture) -> El {
+    watched(el(), id, root, picture, true)
+}
+
 /// Has `e`, copy `id` of `picture`, say when it comes, goes and moves.
 fn watched(e: El, id: &str, root: Option<&Root>, picture: &Picture, probe: bool) -> El {
     let id = copy_id(id, &picture.key);

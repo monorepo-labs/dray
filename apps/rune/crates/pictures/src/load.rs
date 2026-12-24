@@ -341,6 +341,12 @@ pub(crate) fn see(app: &mut App, id: &str, view: View) {
     }
 }
 
+/// Has the web picture at `url` be `bytes`, for a scene that draws one with no
+/// network. No bytes is one that isn't there.
+pub fn supply(app: &mut App, url: &str, bytes: &[u8]) {
+    app.part_mut::<Pictures>().pic(url).body = Some(bytes.into());
+}
+
 /// Lets the picture just sent, now archived at `path`, draw from what the
 /// composer already drew it from, so sending it blanks nothing.
 pub fn carry(app: &mut App, from: &Picture, path: &str) {
