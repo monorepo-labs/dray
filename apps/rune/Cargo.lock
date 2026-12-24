@@ -4949,12 +4949,14 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dray",
+ "icu_calendar",
  "icu_datetime",
  "icu_locale_core",
  "log",
  "serde",
  "serde_json",
  "sys-locale",
+ "writeable",
 ]
 
 [[package]]
