@@ -939,7 +939,7 @@ mod transcripts {
     }
 
     #[test]
-    fn a_chat_nobody_reads_draws_nothing_for_what_only_it_would_show() {
+    fn a_chat_not_held_draws_nothing_for_what_only_it_would_show() {
         let mut app = App::bare();
         let said = |app: &mut App, session: &str, payload: Value| {
             let event = Event {
@@ -952,17 +952,13 @@ mod transcripts {
         let word = || json!({ "type": "assistant_text", "text": "hi" });
         let done = || json!({ "type": "turn_completed", "isError": false });
         open(&mut app, json!([]));
-        app.nav.session = Some("s".into());
-        assert!(said(&mut app, "s", word()), "it is in front");
         app.nav.session = Some("other".into());
-        assert!(!said(&mut app, "s", word()));
-        assert_eq!(app.store.chats["s"].events.len(), 1, "it is taken in all the same");
-        assert!(said(&mut app, "s", done()), "a row may say so");
-        // Beside the chat in front, as a split pane is.
-        app.transcript("s");
-        assert!(said(&mut app, "s", word()));
-        app.view_starts();
-        assert!(!said(&mut app, "s", word()));
+        assert!(
+            said(&mut app, "s", word()),
+            "a pane beside the chat in front may read it"
+        );
+        assert!(!said(&mut app, "never-opened", word()));
+        assert!(said(&mut app, "never-opened", done()), "a row may say so");
     }
 
     #[test]

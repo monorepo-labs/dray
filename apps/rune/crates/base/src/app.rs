@@ -200,8 +200,6 @@ pub struct App {
     /// Transcript reads a leaving pointer may drop, by ticket.
     pub(crate) reads: HashMap<u64, Cancel>,
     transcripts: RefCell<HashMap<String, Built>>,
-    /// The chats the last view read, by session.
-    drawn: RefCell<HashSet<String>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
 }
@@ -269,7 +267,6 @@ impl App {
             followed: 0,
             reads: HashMap::new(),
             transcripts: RefCell::default(),
-            drawn: RefCell::default(),
             stage: None,
         }
     }
@@ -396,9 +393,6 @@ impl App {
     /// draws them. `None` where its chat was never opened; one still loading has
     /// no turns yet.
     pub fn transcript(&self, id: &str) -> Option<Rc<Transcript>> {
-        if !self.drawn.borrow().contains(id) {
-            self.drawn.borrow_mut().insert(id.to_string());
-        }
         let chat = self.store.chats.get(id)?;
         let live = self.store.status_of(id) == SessionStatus::InProgress;
         let tasks = self.store.tasks.get(id).into_iter().flatten();
@@ -1023,14 +1017,9 @@ impl App {
         self.parts.iter().for_each(|p| p.released(self, tx));
     }
 
-    /// Starts a view, which says afresh which chats it reads.
-    pub(crate) fn view_starts(&self) {
-        self.drawn.borrow_mut().clear();
-    }
-
-    /// Whether an event can show nowhere: one only an open chat draws, of a chat
-    /// the last view did not read. Tasks at work in the background send hundreds a
-    /// second, and each would draw the whole window again.
+    /// Whether an event can show nowhere: one only a chat's own events draw, of a
+    /// chat not held, where no view can read them. Tasks at work in the background
+    /// send hundreds a second, and each would draw the whole window again.
     fn unseen(&self, name: &str, payload: &Value) -> bool {
         let of_a_chat = matches!(
             payload["payload"]["type"].as_str(),
@@ -1050,7 +1039,7 @@ impl App {
         else {
             return false;
         };
-        self.nav.session.as_deref() != Some(id) && !self.drawn.borrow().contains(id)
+        !self.store.chats.contains_key(id)
     }
 
     /// Takes in what the wire said. Whether the window has to draw again.
