@@ -75,6 +75,14 @@ pub enum Place<'a> {
     ComposerTools(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+
+    /// Behind a page's contents, on its card, clipped with it and taking no
+    /// click. The card is wrapped in [`crate::over_backdrop`] while there is one.
+    Backdrop(Page),
+    /// The foot of a page, in the room its contents leave above it.
+    Foot(Page),
+    /// Over the new task's wordmark, in its 120 × 40 box.
+    OnWordmark,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -98,6 +106,22 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
+    /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
+    Lies(Landmark, Option<[f32; 4]>),
+    /// The cursor over a page with a backdrop, in window points; `None` as it leaves.
+    PagePointer(Option<[f32; 2]>),
+    /// The window came on screen, or went off it: hidden, minimised, or covered whole.
+    WindowShown(bool),
+}
+
+/// What a page's backdrop keeps clear of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landmark {
+    /// The new task's form: the wordmark, the toolbar and the box.
+    Composer,
+    /// The list open below the box: files, tasks or commands.
+    ComposerList,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

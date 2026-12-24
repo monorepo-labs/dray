@@ -1,8 +1,10 @@
+use std::sync::OnceLock;
+
 use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
 use ui_theme::shell;
 
-use crate::{App, Part, Place, Prefs, WindowFacts};
+use crate::{Action, App, Part, Place, Prefs, WindowFacts};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -45,7 +47,28 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
-    host.with_state(app).run();
+    host.on_visibility(|app, shown, tx| app.act(Action::WindowShown(shown), tx))
+        .with_state(app)
+        .run();
+}
+
+/// Whether no GPU draws this window. A Linux machine without one still has a
+/// software driver that calls itself a GPU, so there the machine itself is asked.
+fn draws_in_software(cx: &Cx<App>) -> bool {
+    static NO_DEVICE: OnceLock<bool> = OnceLock::new();
+    let no_device = || {
+        cfg!(target_os = "linux")
+            && !std::fs::read_dir("/dev/dri").is_ok_and(|nodes| {
+                nodes
+                    .flatten()
+                    .any(|node| node.file_name().to_string_lossy().starts_with("renderD"))
+            })
+    };
+    *NO_DEVICE.get_or_init(no_device)
+        || cx.renderer_kind() == rune::RendererKind::Cpu
+        || cx
+            .gpu_adapter_info()
+            .is_some_and(|gpu| gpu.device_type == rune::DeviceType::Cpu)
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
@@ -54,6 +77,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        reduced_motion: cx.system_reduced_motion(),
+        software: draws_in_software(cx),
+        scale: cx.env().scale,
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));

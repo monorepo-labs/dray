@@ -38,6 +38,12 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    /// The system asks for less motion.
+    pub reduced_motion: bool,
+    /// The window is drawn on the CPU: every frame costs dear.
+    pub software: bool,
+    /// Device pixels to a point.
+    pub scale: f32,
 }
 
 type View_ = fn(&App) -> El;
@@ -188,6 +194,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
             Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
         }
     }

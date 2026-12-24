@@ -6,7 +6,9 @@
 //! by drawing each other's [`Place`]s without knowing who fills them.
 
 mod app;
+mod backdrop;
 pub mod fixture;
+pub mod holiday;
 mod keys;
 mod part;
 mod prefs;
@@ -14,8 +16,9 @@ pub mod snapshot;
 mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
+pub use backdrop::over_backdrop;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use part::{Action, Landmark, Page, PanelTab, Part, Place, View};
 pub use prefs::Prefs;
 pub use window::run;
 
