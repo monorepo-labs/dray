@@ -68,7 +68,8 @@ import { carryAgent } from "@/lib/acpAgents";
 import { githubSlug } from "@/lib/cloud";
 import { newTerminal, type TermTab } from "@/lib/terminal";
 import type { BaseFix } from "@/lib/baseFix";
-import { detectSetup, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { detectSetup, envToSave, typedOverSaved, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { keepCaret } from "@/lib/secretKeys";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
@@ -1209,9 +1210,10 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
     onClose();
   };
 
-  const sendCode = (e: FormEvent) => {
+  const sendCode = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!code.trim() || !progress) return;
+    keepCaret(e.currentTarget);
     setProgress({ ...progress, state: "checking", step: "Checking code", error: null });
     // The server moves the progress on to its answer, which the next read
     // brings; a refusal arrives there in Claude's words.
@@ -1267,7 +1269,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
                     type="password"
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    disabled={checking}
+                    busy={checking}
                     className="flex-1"
                   />
                   <Button type="submit" disabled={checking || !code.trim()}>
@@ -1739,11 +1741,10 @@ function BasePage({
   const machineName = useServers().find((s) => s.id === server)?.name ?? null;
   const [fixing, setFixing] = useState<string | null>(null);
   const [reading, setReading] = useState<{ step: string; title: string } | null>(null);
-  // The base alone, never the setup being edited: a build's failed apps and
-  // status move under the page.
-  useBasesChanged(server, () => {
-    void api.bases(server).then((all) => setBase(all.find((b) => sameRepo(b.repo, repo)) ?? null), () => {});
-  });
+  // Takes a read of the bases. Set by the effect below, whose first fills the
+  // page: one landing without that lit Save over a blank setup.
+  const land = useRef<(all: BoatBase[]) => void>(() => {});
+  useBasesChanged(server, () => void api.bases(server).then((all) => land.current(all), () => {}));
   const [base, setBase] = useState<BoatBase | null | undefined>(undefined);
   const [setup, setSetup] = useState<ProjectSave>(() => withDetected(null, null).setup);
   const [detected, setDetected] = useState<Set<string>>(new Set());
@@ -1755,38 +1756,58 @@ function BasePage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const touched = useRef(false);
+  const now = useRef({ setup, openApps });
+  now.current = { setup, openApps };
+  const everFilled = useRef(false);
 
   useEffect(() => {
     let live = true;
+    let filled = false;
+    land.current = (all) => {
+      if (!live) return;
+      const found = all.find((b) => sameRepo(b.repo, repo)) ?? null;
+      setBase(found);
+      // The base alone from here on, never the setup being edited: a build's
+      // failed apps and status move under the page.
+      if (filled) return;
+      filled = true;
+      const first = !everFilled.current;
+      everFilled.current = true;
+      // A first read that failed left its error up.
+      if (first) setError(null);
+      if (found && (found.snapshot || found.kept)) setFrom("current");
+      const saved = found?.setup
+        ? {
+            slug: repo,
+            branch: found.setup.branch,
+            status: "not_set_up" as const,
+            runtime: found.setup.runtime,
+            install: found.setup.install,
+            workspace: found.setup.workspace,
+            apps: found.setup.apps,
+            env: found.setup.env,
+            build: null,
+          }
+        : null;
+      if (first && touched.current) {
+        const { setup: typed, openApps: open } = now.current;
+        const next = typedOverSaved(withDetected(saved, null).setup, typed);
+        setSetup(next);
+        // Its apps come first, one perhaps under a new path.
+        setOpenApps(new Set(typed.apps.flatMap((a, i) => (open.has(a.path) ? [next.apps[i].path] : []))));
+      }
+      const apply = (detect: Parameters<typeof withDetected>[1]) => {
+        if (!live || touched.current) return;
+        const next = withDetected(saved, detect);
+        setSetup({ ...next.setup, branch: saved?.branch || next.setup.branch });
+        setDetected(next.detected);
+        setOpenApps(new Set(next.setup.apps.filter((a) => a.enabled).slice(0, 1).map((a) => a.path)));
+      };
+      apply(null);
+      detectSetup(repo, checkout).then(apply, () => {});
+    };
     api.bases(server).then(
-      (all) => {
-        if (!live) return;
-        const found = all.find((b) => sameRepo(b.repo, repo)) ?? null;
-        setBase(found);
-        if (found && (found.snapshot || found.kept)) setFrom("current");
-        const saved = found?.setup
-          ? {
-              slug: repo,
-              branch: found.setup.branch,
-              status: "not_set_up" as const,
-              runtime: found.setup.runtime,
-              install: found.setup.install,
-              workspace: found.setup.workspace,
-              apps: found.setup.apps,
-              env: found.setup.env,
-              build: null,
-            }
-          : null;
-        const apply = (detect: Parameters<typeof withDetected>[1]) => {
-          if (!live || touched.current) return;
-          const next = withDetected(saved, detect);
-          setSetup({ ...next.setup, branch: saved?.branch || next.setup.branch });
-          setDetected(next.detected);
-          setOpenApps(new Set(next.setup.apps.filter((a) => a.enabled).slice(0, 1).map((a) => a.path)));
-        };
-        apply(null);
-        detectSetup(repo, checkout).then(apply, () => {});
-      },
+      (all) => land.current(all),
       (e) => live && setError(e),
     );
     return () => {
@@ -1838,7 +1859,7 @@ function BasePage({
       install: setup.install,
       workspace: setup.workspace,
       apps: setup.apps,
-      env: setup.env.filter((e) => e.name.trim()).map((e) => ({ name: e.name.trim(), value: e.value })),
+      env: envToSave(setup.env),
     });
   const run = (work: () => Promise<unknown>, after: () => void) => {
     setBusy(true);
@@ -2019,9 +2040,10 @@ function BasePage({
           {setup.apps.length === 0 ? (
             <CardRow title="None" dim />
           ) : (
-            setup.apps.map((app) => (
+            setup.apps.map((app, i) => (
               <AppRow
-                key={app.path}
+                // By place: a path can change under a name still being typed.
+                key={i}
                 app={app}
                 open={openApps.has(app.path)}
                 detected={detected}

@@ -50,12 +50,12 @@ export default function AgentMissingNotice({ agent }: { agent: AgentAvailability
       {agent.docsUrl && (
         <div className="flex shrink-0 items-center gap-1.5">
           {agent.installCommand && (
-            <Button variant="secondary" size="sm" onClick={() => void copy(agent.installCommand!)}>
+            <Button type="button" variant="secondary" size="sm" onClick={() => void copy(agent.installCommand!)}>
               {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
               {copied ? "Copied" : "Copy command"}
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={() => void openUrl(agent.docsUrl!)}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => void openUrl(agent.docsUrl!)}>
             Install guide
           </Button>
         </div>

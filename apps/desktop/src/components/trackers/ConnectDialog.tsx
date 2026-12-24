@@ -12,6 +12,7 @@ import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Integrations } from "@/hooks/useIntegrations";
 import { installListing } from "@/lib/pluginMarket";
+import { keepCaret } from "@/lib/secretKeys";
 import { pluginMaker, type TrackerOffer } from "@/lib/trackerOffers";
 import { fieldUrl, trackerPlugin, useTrackerPlugins } from "@/lib/trackerPlugins";
 import { LOCAL } from "@/lib/transport";
@@ -50,11 +51,11 @@ export default function ConnectDialog({
   const plugin = offer && trackerPlugin(offer.id);
   const fields = !offer ? null : offer.id === "linear" ? LINEAR : (plugin?.fields ?? null);
   const busy = adding || integrations.busy;
-  // The plugin's fields arrive while the dialog is already open, and every
-  // field drops its focus while it is off.
+  // The plugin's fields arrive while the dialog is already open. A field that
+  // kept focus through a check keeps it.
   const step = !offer ? null : isCli(offer.id) ? "cli" : fields ? "form" : "add";
   useEffect(() => {
-    if (!busy) focusEmpty(body.current);
+    if (!busy && !body.current?.querySelector("[data-slot=input]:focus")) focusEmpty(body.current);
   }, [step, busy]);
   if (!offer) return null;
 
@@ -215,6 +216,7 @@ export function SignInForm({
       onSubmit={async (e) => {
         e.preventDefault();
         if (busy || missing) return;
+        keepCaret(e.currentTarget);
         setError(null);
         const refused = await onConnect(given);
         setError(refused);
@@ -228,7 +230,7 @@ export function SignInForm({
           // Its page is built from another field, so that one comes first.
           waits={fields.some((f) => field.url?.includes(`{${f.id}}`) && !given[f.id]?.trim())}
           given={given}
-          disabled={busy}
+          busy={busy}
           onChange={(value) => setGiven((g) => ({ ...g, [field.id]: value }))}
         />
       ))}
@@ -250,13 +252,13 @@ function Field({
   field,
   waits,
   given,
-  disabled,
+  busy,
   onChange,
 }: {
   field: TrackerField;
   waits: boolean;
   given: Record<string, string>;
-  disabled: boolean;
+  busy: boolean;
   onChange: (value: string) => void;
 }) {
   const id = useId();
@@ -282,7 +284,8 @@ function Field({
         autoComplete="off"
         autoCapitalize="off"
         spellCheck={false}
-        disabled={disabled || waits}
+        disabled={waits}
+        busy={busy}
         onChange={(e) => onChange(e.currentTarget.value)}
       />
     </div>

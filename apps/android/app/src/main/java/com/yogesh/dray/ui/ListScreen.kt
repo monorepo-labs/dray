@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -192,7 +193,7 @@ fun ListScreen(
             val rows = runs.flatMap { it.rows }
             val empty = !settled && !drafts && runs.isEmpty()
             val bots = if (settled || drafts) emptyList() else store.allBots
-            LazyColumn(Modifier.fillMaxSize().onGloballyPositioned { listTop = it.positionInWindow().y }, contentPadding = PaddingValues(top = 12.dp, bottom = 120.dp)) {
+            LazyColumn(Modifier.fillMaxSize().imePadding().onGloballyPositioned { listTop = it.positionInWindow().y }, contentPadding = PaddingValues(top = 12.dp, bottom = 120.dp)) {
                 for (s in store.live) {
                     val h = store.health(s.id) ?: continue
                     if (store.serverState[s.id] != ConnState.Connected && !h.needsYou) continue

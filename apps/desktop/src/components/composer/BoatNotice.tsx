@@ -27,7 +27,7 @@ export default function BoatNotice({ server }: { server: ServerInfo }) {
         </span>
       </p>
       {!waking && (
-        <Button variant="secondary" size="sm" className="shrink-0" onClick={() => void resumeBoat(server.id).catch(console.error)}>
+        <Button type="button" variant="secondary" size="sm" className="shrink-0" onClick={() => void resumeBoat(server.id).catch(console.error)}>
           Resume
         </Button>
       )}
