@@ -226,10 +226,11 @@ fn attach(app: &mut App, path: String, ask: Ask) {
     app.call(
         "add_project",
         json!({ "path": path }),
-        move |app, reply, _| match reply {
+        move |app, reply, tx| match reply {
             Err(e) => failed(app, &ask, format!("Could not attach {path}: {}", error_text(&e))),
             Ok(list) => {
-                app.store.land_projects(list);
+                let picked = app.store.land_projects(list);
+                app.run(picked, tx);
                 reads::sync(app);
                 made(app, |p| p == path, ask);
             }
@@ -245,13 +246,14 @@ fn clone(app: &mut App, slug: String, ask: Ask) {
     app.call(
         "clone_github_repo",
         json!({ "slug": slug }),
-        move |app, reply, _| match reply {
+        move |app, reply, tx| match reply {
             Err(e) => {
                 let why = format!("Could not clone {slug} into ~/dray: {}", error_text(&e));
                 failed(app, &ask, why);
             }
             Ok(list) => {
-                app.store.land_projects(list);
+                let picked = app.store.land_projects(list);
+                app.run(picked, tx);
                 reads::sync(app);
                 if let Some(pane) = pane(app, &ask) {
                     pane.cloning = None;
