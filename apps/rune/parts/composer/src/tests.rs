@@ -8,7 +8,7 @@ use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::fixture::event_json;
 use ui_base::store::{Errand, GiveBack, Load, Prompt, Ran, Store};
-use ui_base::{Action, App, Page, Part, Place, Reply, Start, Value, fixture, json, snapshot};
+use ui_base::{Action, App, Cover, Page, Part, Place, Reply, Start, Value, fixture, json, snapshot};
 
 use crate::state::{self, state, text};
 use crate::{Composer, errands, fit, keys, send};
@@ -20,6 +20,7 @@ struct Around;
 struct Heard {
     said: Vec<String>,
     blocked: bool,
+    covered: bool,
     held: Option<String>,
 }
 
@@ -30,6 +31,10 @@ impl Part for Around {
 
     fn blocks_send(&self, _: Option<&str>, app: &App) -> bool {
         app.part::<Heard>().is_some_and(|h| h.blocked)
+    }
+
+    fn cover(&self, app: &App) -> Option<Cover> {
+        app.part::<Heard>().filter(|h| h.covered).map(|_| Cover::Over)
     }
 
     fn holds_send(&self, _: Option<&str>, app: &App) -> Option<String> {
@@ -521,6 +526,21 @@ fn a_letter_typed_elsewhere_lands_in_the_box() {
     assert!(!keys::elsewhere(&mut app, &c(" "), &mut Tx::default()));
     app.nav.settings = Some("general");
     assert!(!keys::elsewhere(&mut app, &c("d"), &mut Tx::default()));
+}
+
+#[test]
+fn a_page_over_the_app_has_the_keys_till_it_goes() {
+    let (app, _) = app(Some("idle"), sent);
+    let mut on = Window::new(app);
+    on.typed("ab");
+    on.0.state.part_mut::<Heard>().covered = true;
+    on.0.frame(0.5);
+    on.typed("cd");
+    assert_eq!(here(&on.0.state), "ab");
+    on.0.state.part_mut::<Heard>().covered = false;
+    on.0.frame(1.0);
+    on.typed("ef");
+    assert_eq!(here(&on.0.state), "abef");
 }
 
 #[test]

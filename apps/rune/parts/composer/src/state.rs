@@ -75,9 +75,10 @@ pub fn current(app: &App) -> Option<Key> {
     }
 }
 
-/// Whether that composer is drawn: Settings covers it, another tab replaces it.
+/// Whether that composer is in reach: Settings and a full-window page cover it,
+/// another tab replaces it.
 pub fn visible(app: &App) -> bool {
-    !app.nav.settings_open() && (app.nav.page == Page::NewTask || app.nav.view == View::Chat)
+    app.cover().is_none() && !app.nav.settings_open() && (app.nav.page == Page::NewTask || app.nav.view == View::Chat)
 }
 
 pub fn text<'a>(app: &'a App, key: &Key) -> &'a str {
@@ -105,7 +106,16 @@ pub fn sync(app: &mut App, tx: &mut Tx) -> bool {
         return state(app).shown.take().is_some();
     };
     let up = visible(app);
-    let came_up = std::mem::replace(&mut state(app).up, up) != up && up;
+    let was_up = std::mem::replace(&mut state(app).up, up);
+    let came_up = up && !was_up;
+    // A page over the whole app leaves its fields where they were, and focused.
+    if was_up
+        && app.cover().is_some()
+        && let Some(shown) = &state(app).shown
+        && shown.editor.focused()
+    {
+        tx.blur();
+    }
     if state(app).shown.as_ref().is_some_and(|s| s.key == key) {
         if came_up {
             focus(app, tx);

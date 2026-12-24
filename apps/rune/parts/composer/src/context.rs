@@ -27,7 +27,7 @@ pub fn ring(app: &App, (used, max): (u64, u64)) -> El {
     } else {
         look.c.muted_foreground
     };
-    let arc = |sweep| Path::arc([12.0, 12.0], 9.0, -FRAC_PI_2, sweep);
+    let arc = |sweep| Path::arc([12.0, 12.0], 9.0, -FRAC_PI_2, sweep - FRAC_PI_2);
     let mut shape = Shape::new()
         .view_box(24.0, 24.0)
         .stroke_path(&arc(TAU), STROKE, LineCap::Butt, fade(ink, 0.25));
