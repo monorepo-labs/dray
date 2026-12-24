@@ -1,19 +1,18 @@
 //! A block of code (`codePlugin.ts`, and Streamdown's card as `App.css` cuts it down).
 
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use rune::{ColorSpan, Cursor, Curve, El, ScrollSpec, Tx, col, el, rich};
-use rune_kit_core::syntax::Highlighter;
+use rune::{Cursor, Curve, El, ScrollSpec, Tx, col, el, rich};
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
 use ui_base::App;
+use ui_code::{CODE_THEME_KEY, CodeLook, highlight_fence};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
 use crate::render::Draw;
 use crate::state::{self, Reading};
 
-/// How long a growing block rests before it is coloured again.
-const SETTLE: Duration = Duration::from_millis(150);
 /// Its padding and its border, which takes room of its own.
 const PAD: f32 = 17.0;
 /// The tallest a block stands before it scrolls: Streamdown's 400px and the border.
@@ -26,12 +25,19 @@ impl Draw<'_> {
         let id = self.next();
         let c = &self.look.c;
         let shown = code.trim_end_matches('\n');
-        let growing = self.streaming.then_some(self.reading).flatten();
-        let coloured = growing.map_or(shown.len(), |r| r.fences.get(&id).map_or(0, |f| f.coloured));
-        let text = rich(shown, Vec::new())
-            .color_spans_shared(self.colours(shown, coloured, lang).into())
+        let lang = lang.unwrap_or_default();
+        // Only the last can still grow. `Fences` lets go of all but a few.
+        let growing = self.app.is_some() && self.open_code.as_deref() == Some(code);
+        let colours = if growing {
+            let held = self.reading.and_then(|r| r.fences.get(self.key));
+            held.map(|g| g.fences.colours(lang, shown))
+        } else {
+            Some(highlight_fence(lang, shown))
+        };
+        let paint = CodeLook::new(self.look, self.app.and_then(|app| app.prefs.str(CODE_THEME_KEY)));
+        let text = rich(shown, colours.unwrap_or_default().spans(&paint))
             .font(type_::CODE)
-            .color(ui_code::plain(self.look))
+            .color(paint.plain())
             .by_line()
             .selectable(true)
             .selection_color(c.primary.alpha(0.25))
@@ -64,31 +70,15 @@ impl Draw<'_> {
             .hover_group()
             .child(scroll)
             .child(self.copy_code(&id, code));
-        if self.streaming && self.reading.is_some() {
-            let len = shown.len();
+        if growing {
+            let (key, lang, code) = (self.key.to_string(), lang.to_string(), shown.to_string());
             let grown = el()
-                .key(format!("{id}/grown/{len}"))
+                .key(format!("{id}/grown/{}", shown.len()))
                 .pin(Some(0.0), Some(0.0), None, None)
-                .on_mount(move |app: &mut App, _: &mut Tx| grow(app, &id, len));
+                .on_mount(move |app: &mut App, _: &mut Tx| grow(app, &key, &lang, &code));
             card = card.child(grown);
         }
         card
-    }
-
-    /// The colours of `code`'s first `coloured` bytes, less a last line still being written.
-    fn colours(&self, code: &str, coloured: usize, lang: Option<&str>) -> Vec<ColorSpan> {
-        let Some(settled) = code.get(..coloured.min(code.len())) else {
-            return Vec::new();
-        };
-        let done = match settled.len() == code.len() {
-            true => settled.len(),
-            false => settled.rfind('\n').unwrap_or(0),
-        };
-        let lang = lang.map(|l| l.trim().to_lowercase());
-        let theme = ui_code::syntax(self.look);
-        let spans = Highlighter::builtin().shared_color_spans(lang.as_deref(), settled, &theme, 0);
-        let spans = spans.iter().flat_map(|s| s.iter());
-        spans.filter(|s| (s.end as usize) <= done).copied().collect()
     }
 
     fn copy_code(&self, id: &str, code: &str) -> El {
@@ -124,27 +114,38 @@ impl Draw<'_> {
     }
 }
 
-/// Notes that fence `id` is `len` bytes long, and colours it once it rests.
-fn grow(app: &mut App, id: &str, len: usize) {
-    let fence = app.part_mut::<Reading>().fences.entry(id.to_string()).or_default();
-    (fence.len, fence.since) = (len, Some(Instant::now()));
-    if !std::mem::replace(&mut fence.timed, true) {
-        rest(app, id.to_string(), len, SETTLE);
+/// Notes the fence `code` of the message `key` as it stands, and colours it
+/// once it rests.
+fn grow(app: &mut App, key: &str, lang: &str, code: &str) {
+    let growing = app.part_mut::<Reading>().fences.entry(key.to_string()).or_default();
+    growing.fences.grew(lang, code, now());
+    if !std::mem::replace(&mut growing.timed, true) {
+        rest(app, key.to_string());
     }
 }
 
-fn rest(app: &App, id: String, seen: usize, wait: Duration) {
-    state::later(app, wait, move |app, _| {
+fn rest(app: &App, key: String) {
+    let due = |app: &App| app.part::<Reading>()?.fences.get(&key)?.fences.due();
+    let wait = due(app).map_or(0.0, |due| (due - now()).max(0.0));
+    state::later(app, Duration::from_secs_f64(wait), move |app, _| {
         let reading = app.part_mut::<Reading>();
-        let Some(fence) = reading.fences.get_mut(&id) else {
+        let Some(growing) = reading.fences.get_mut(&key) else {
             return;
         };
-        if fence.len != seen {
-            // It grew meanwhile: wait out what is left of its own pause.
-            let (len, rested) = (fence.len, fence.since.map_or(SETTLE, |since| since.elapsed()));
-            return rest(app, id, len, SETTLE.saturating_sub(rested));
+        let moved = growing.fences.settle(now());
+        growing.timed = growing.fences.due().is_some();
+        let more = growing.timed;
+        if moved {
+            reading.touch_message(&key);
         }
-        (fence.coloured, fence.timed) = (seen, false);
-        reading.touch(&id);
+        if more {
+            rest(app, key);
+        }
     });
+}
+
+/// Seconds since some moment, the same one all along.
+fn now() -> f64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_secs_f64()
 }

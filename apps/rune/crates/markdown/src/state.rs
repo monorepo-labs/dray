@@ -3,10 +3,11 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::Tx;
 use ui_base::App;
+use ui_code::Fences;
 use ui_text::open_link::LinkQuestion;
 
 use crate::picture::Shelf;
@@ -42,6 +43,7 @@ pub struct Reading {
     /// What was copied last, which copy it was, and the block it came from.
     copied: Option<(String, u64, String)>,
     copies: u64,
+    /// By the message's key.
     pub fences: HashMap<String, Growing>,
     /// The table whose copy menu is up.
     pub menu: Option<Menu>,
@@ -62,14 +64,10 @@ pub struct Menu {
     pub within: bool,
 }
 
-/// A fence still arriving, coloured only as far as it had got when it last paused.
+/// The fences of a message still arriving, and whether a timer is on them.
 #[derive(Default)]
 pub struct Growing {
-    /// Bytes from the start that have their colours.
-    pub coloured: usize,
-    /// The newest text's length and when it came, and whether a timer is on it.
-    pub len: usize,
-    pub since: Option<Instant>,
+    pub fences: Fences,
     pub timed: bool,
 }
 
@@ -82,7 +80,11 @@ impl Reading {
     /// Has the message holding the block `id` drawn again.
     pub fn touch(&mut self, id: &str) {
         let message = id.rsplit_once('/').map_or(id, |(message, _)| message);
-        *self.changes.entry(message.into()).or_default() += 1;
+        self.touch_message(message);
+    }
+
+    pub fn touch_message(&mut self, key: &str) {
+        *self.changes.entry(key.into()).or_default() += 1;
     }
 
     /// Moves whenever anything the message `key` reads here does.
@@ -93,12 +95,16 @@ impl Reading {
         )
     }
 
-    /// The message `key` left the screen: only the folds the reader turned stay.
-    pub fn forget(&mut self, key: &str) {
+    /// The message `key` left the screen: only the folds the reader turned
+    /// stay. Those of one still arriving go, as the next one takes its key.
+    pub fn forget(&mut self, key: &str, live: bool) {
+        if live {
+            let within = |id: &String| id.rsplit_once('/').is_some_and(|(message, _)| message == key);
+            self.turned.retain(|id| !within(id));
+        }
         OPENERS.with_borrow_mut(|all| all.remove(key));
         self.changes.remove(key);
-        self.fences
-            .retain(|id, _| id.rsplit_once('/').is_none_or(|(message, _)| message != key));
+        self.fences.remove(key);
     }
 
     pub fn turn(&mut self, id: &str) {

@@ -77,11 +77,13 @@ fn main() {
             reply!(app, 420.0, &FENCES[..260], |md, a| md
                 .session(a, "idle")
                 .streaming(true));
-            app.part_mut::<Reading>()
-                .fences
-                .entry("m/1".into())
-                .or_default()
-                .coloured = 120;
+            let growing = app.part_mut::<Reading>().fences.entry("m".into()).or_default();
+            let code = FENCES[..200]
+                .split_once("```")
+                .and_then(|(_, rest)| rest.split_once('\n'));
+            let (lang, code) = code.expect("the scene opens with a fence");
+            growing.fences.grew(lang, code, 0.0);
+            growing.fences.settle(1.0);
         }),
         ("long-fence", |app| {
             reply!(app, 480.0, long_fence(), |md, a| md.session(a, "idle"))

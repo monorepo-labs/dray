@@ -56,7 +56,10 @@ fn message(app: &App) -> El {
 fn window(source: String) -> Runtime<App> {
     let mut app = App::with_parts(&[]);
     app.use_parts(&[&Hears]);
-    app.answers(&[("read_file", json!(null))]);
+    app.answer_with(&["read_file"], |_, args| match args["path"].as_str() {
+        Some(path) if path.ends_with("run.mp4") => Ok(json!({ "kind": "video", "path": path })),
+        _ => Err(json!("No such file.")),
+    });
     app.part_mut::<Heard>().source = source;
     app.part_mut::<Heard>().opener = "first";
     app.stage((700.0, 500.0), message);
@@ -157,21 +160,31 @@ fn a_picture_opens_the_viewer_on_all_the_message_shows() {
     std::fs::write(at("a.svg"), drawing(60, 40)).unwrap();
     std::fs::write(at("b.svg"), drawing(60, 40)).unwrap();
     let said = format!(
-        "![one]({})\n\nand {}\n\n![gone]({}) then ![two]({})",
-        at("a.svg"),
+        "![b first]({b})\n\nand {} then {}\n\n![gone]({}) ![web](https://x.y/w.png) ![one]({})\n\n![two]({b})",
         at("run.mp4"),
+        at("missing.mp4"),
         at("gone.svg"),
-        at("b.svg")
+        at("a.svg"),
+        b = at("b.svg"),
     );
     let mut w = window(said);
-    w.click("m/picture/4");
+    w.click("m/picture/7");
     wait(&mut w);
     let viewed = &w.state.part::<Heard>().unwrap().viewed;
-    let [(items, 2)] = viewed.as_slice() else {
+    let [(items, 4)] = viewed.as_slice() else {
         panic!("{viewed:?}")
     };
     let names: Vec<_> = items.iter().map(|s| (s.name.as_str(), s.video)).collect();
-    assert_eq!(names, [("a.svg", false), ("run.mp4", true), ("b.svg", false)]);
+    assert_eq!(
+        names,
+        [
+            ("b.svg", false),
+            ("run.mp4", true),
+            ("web", false),
+            ("a.svg", false),
+            ("b.svg", false)
+        ]
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -142,6 +142,8 @@ impl Markdown {
                 shown: Cell::new(0),
                 asks: RefCell::default(),
                 all: Vec::new(),
+                nth: Cell::new(0),
+                open_code: None,
                 widest: Cell::new(0.0),
             };
             draw.gather(&nodes);
@@ -151,7 +153,9 @@ impl Markdown {
         if self.paths != Paths::Off && app.is_some() && names_video(&self.source) {
             return build();
         }
-        memo(self.key.as_str(), self.version(look, reading), build)
+        let code_theme = app.and_then(|app| app.prefs.str(ui_code::CODE_THEME_KEY));
+        let version = (self.version(look, reading), code_theme, ui_code::version());
+        memo(self.key.as_str(), version, build)
     }
 
     /// Everything a drawing reads, so one that would come out the same is kept.

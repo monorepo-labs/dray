@@ -49,10 +49,14 @@ pub struct Draw<'a> {
     /// The widest line met on its way to a table's column.
     pub widest: Cell<f32>,
     pub place: Cell<Place>,
-    /// Every file shown as a picture here.
-    pub asks: RefCell<Vec<String>>,
+    /// Every file shown as a picture or a recording here.
+    pub asks: RefCell<Vec<(String, MediaKind)>>,
     /// The message's pictures and recordings, which the viewer steps through.
     pub all: Vec<Shown>,
+    /// How many of `all` are drawn so far.
+    pub nth: Cell<usize>,
+    /// The code a message still arriving ends in, which may yet grow.
+    pub open_code: Option<String>,
 }
 
 /// Where in the message is being drawn.
@@ -177,17 +181,20 @@ impl<'a> Draw<'a> {
     pub fn root(&self, nodes: &[Node]) -> El {
         let ink = Ink::new(self.font, self.look.c.foreground);
         let stack = stack(self.flow(nodes, ink, In::Root, Copying::Paragraph));
-        let asks = self.asks.take().into_iter().map(|path| {
-            el().key(format!("{}/ask/{path}", self.key))
-                .pin(Some(0.0), Some(0.0), None, None)
-                .on_mount({
-                    let path = path.clone();
-                    move |app: &mut App, _: &mut Tx| picture::show(app, &path)
-                })
-                .on_unmount(move |app: &mut App, _: &mut Tx| picture::hide(app, &path))
+        let asks = self.asks.take().into_iter().map(|(path, kind)| {
+            let ask = el()
+                .key(format!("{}/ask/{path}", self.key))
+                .pin(Some(0.0), Some(0.0), None, None);
+            let shown = path.clone();
+            match kind {
+                MediaKind::Image => ask
+                    .on_mount(move |app: &mut App, _: &mut Tx| picture::show(app, &shown))
+                    .on_unmount(move |app: &mut App, _: &mut Tx| picture::hide(app, &path)),
+                MediaKind::Video => ask.on_mount(move |app: &mut App, _: &mut Tx| picture::admit(app, &shown)),
+            }
         });
-        let key = self.key.to_string();
-        let gone = move |app: &mut App, _: &mut Tx| app.part_mut::<Reading>().forget(&key);
+        let (key, live) = (self.key.to_string(), self.streaming);
+        let gone = move |app: &mut App, _: &mut Tx| app.part_mut::<Reading>().forget(&key, live);
         col()
             .key(self.key.to_string())
             .w_full()
@@ -246,6 +253,7 @@ impl<'a> Draw<'a> {
         let mut all = Vec::new();
         self.media(nodes, &mut all);
         self.all = all;
+        self.open_code = self.streaming.then(|| last_code(nodes)).flatten();
     }
 
     /// The pictures and recordings `nodes` show, in the order a page has them.
@@ -262,8 +270,11 @@ impl<'a> Draw<'a> {
                 }
                 Node::Picture { path, .. } => out.extend(self.absolute(path).map(|path| shown(&path, false))),
                 Node::Pictures(kids) => {
-                    self.media(kids, out);
-                    for e in kids.iter().filter_map(Node::el) {
+                    for kid in kids {
+                        let Some(e) = kid.el() else {
+                            self.media(std::slice::from_ref(kid), out);
+                            continue;
+                        };
                         let src = e.attr("src").filter(|src| *src != INCOMPLETE);
                         let name = e.attr("alt").filter(|alt| !alt.is_empty()).unwrap_or("image");
                         out.extend(src.map(|src| Shown {
@@ -290,10 +301,20 @@ impl<'a> Draw<'a> {
     /// What the viewer opens on from `src`: a reply's pictures and recordings
     /// are one set to look through, and a document's each its own.
     fn beside(&self, src: &str, name: &str, video: bool) -> (Vec<Shown>, usize) {
-        let there = |s: &&Shown| s.video || !matches!(self.picture(&s.src), Picture::Failed);
-        let set: Vec<Shown> = self.all.iter().filter(there).cloned().collect();
-        match set.iter().position(|s| s.src == src) {
-            Some(at) if self.paths == Paths::Found => (set, at),
+        let there = |s: &Shown| match s.video {
+            true => self.plays(&s.src),
+            false => !matches!(self.picture(&s.src), Picture::Failed),
+        };
+        // One shown twice stands in two places. Drawn out of turn, it is found
+        // by its address.
+        let nth = self.nth.replace(self.nth.get() + 1);
+        let here = self.all.get(nth).filter(|s| s.src == src).map(|_| nth);
+        let here = here.or_else(|| self.all.iter().position(|s| s.src == src));
+        match here {
+            Some(here) if self.paths == Paths::Found => {
+                let before = self.all[..here].iter().filter(|s| there(s)).count();
+                (self.all.iter().filter(|s| there(s)).cloned().collect(), before)
+            }
             _ => {
                 let own = Shown {
                     src: src.into(),
@@ -305,13 +326,17 @@ impl<'a> Draw<'a> {
         }
     }
 
-    /// `picture`, which opens the viewer on itself.
-    fn opens(&self, picture: El, src: &str, name: &str, alt: String) -> El {
+    /// Whether the file at `path` turned out to be a recording.
+    fn plays(&self, path: &str) -> bool {
+        self.reading.is_some_and(|r| r.pictures.plays(path))
+    }
+
+    /// `picture`, which opens the viewer on `items[at]`, itself.
+    fn opens(&self, picture: El, (items, at): (Vec<Shown>, usize), name: &str, alt: String) -> El {
         let label = if alt.is_empty() { name.to_string() } else { alt };
         if self.app.is_none() {
             return picture.role("img").label(label);
         }
-        let (items, at) = self.beside(src, name, false);
         picture
             .role("button")
             .label(label)
@@ -324,10 +349,10 @@ impl<'a> Draw<'a> {
             })
     }
 
-    fn ask(&self, path: &str) {
+    fn ask(&self, path: &str, kind: MediaKind) {
         let mut asks = self.asks.borrow_mut();
-        if self.whose.local && !asks.iter().any(|p| p == path) {
-            asks.push(path.into());
+        if self.whose.local && !asks.iter().any(|(p, _)| p == path) {
+            asks.push((path.into(), kind));
         }
     }
 
@@ -810,7 +835,10 @@ impl<'d, 'a> Flow<'d, 'a> {
         let draw = self.draw;
         let key = draw.next_picture();
         let (items, at) = draw.beside(path, name_of(path), true);
-        let player = draw.app.and_then(|app| app.draw(Spot::Player(&key, &items, at)));
+        draw.ask(path, MediaKind::Video);
+        // The words that name one stay a line of their own till there is one.
+        let app = draw.app.filter(|_| draw.plays(path));
+        let player = app.and_then(|app| app.draw(Spot::Player(&key, &items, at)));
         if let Some(player) = player {
             self.close(ink);
             draw.widen(|| draw.room());
@@ -836,7 +864,8 @@ impl<'d, 'a> Flow<'d, 'a> {
     fn proof(&mut self, path: &str, alt: &str, ink: Ink) -> bool {
         let draw = self.draw;
         let key = draw.next_picture();
-        draw.ask(path);
+        let set = draw.beside(path, name_of(path), false);
+        draw.ask(path, MediaKind::Image);
         let (pixels, size) = match draw.picture(path) {
             Picture::Ready { pixels, size } => (pixels, size),
             Picture::Failed => return false,
@@ -846,7 +875,7 @@ impl<'d, 'a> Flow<'d, 'a> {
         let size = fit(size, (draw.room() - 2.0, 288.0));
         draw.widen(|| size.0 + 2.0);
         let picture = framed(&pixels, size, radius::XL, draw.look).key(key);
-        let picture = draw.opens(picture, path, name_of(path), alt.into());
+        let picture = draw.opens(picture, set, name_of(path), alt.into());
         self.blocks.push(Block::new(row().w_full().child(picture), 6.0, 0.0));
         true
     }
@@ -881,19 +910,20 @@ impl<'d, 'a> Flow<'d, 'a> {
                 return Some(self.arriving().w(192.0).h(96.0).my(16.0).key(key));
             }
             if file.is_some() {
-                draw.ask(&src);
+                draw.ask(&src, MediaKind::Image);
             }
+            let name = match file {
+                Some(path) => name_of(path),
+                None if alt.is_empty() => "image",
+                None => &alt,
+            };
+            let set = draw.beside(&src, name, false);
             let tile = match draw.picture(&src) {
                 Picture::Ready { pixels, size } => {
                     let size = fit(size, (draw.room().min(576.0) - 2.0, 286.0));
                     wide += size.0 + 8.0;
                     let picture = framed(&pixels, size, radius::LG, draw.look).group_opacity(1.0, 0.9);
-                    let name = match file {
-                        Some(path) => name_of(path),
-                        None if alt.is_empty() => "image",
-                        None => &alt,
-                    };
-                    let picture = draw.opens(picture, &src, name, alt.clone());
+                    let picture = draw.opens(picture, set, name, alt.clone());
                     col().max_w_full().hover_group().child(picture)
                 }
                 Picture::Failed => missing(),
@@ -1120,6 +1150,15 @@ fn lone_picture(e: &Element) -> Option<&Node> {
 /// Whether a `<pre>` holds code and nothing beside it.
 fn is_fence(e: &Element) -> bool {
     matches!(e.kids.as_slice(), [one] if one.is("code"))
+}
+
+/// The code `nodes` end in.
+fn last_code(nodes: &[Node]) -> Option<String> {
+    let last = nodes.iter().rfind(|n| !n.is_blank())?.el()?;
+    if last.tag == "pre" && is_fence(last) {
+        return Some(code_of(last).0);
+    }
+    last_code(&last.kids)
 }
 
 /// The code in a `<pre>` and the language it says it is.

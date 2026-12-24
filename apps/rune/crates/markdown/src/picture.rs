@@ -2,7 +2,7 @@
 //! whole app and has not landed: until it has, a file is read here, and a web
 //! address waits for someone to [`supply`] it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::sync::Arc;
@@ -29,6 +29,8 @@ pub struct Shelf {
     held: HashMap<String, Held>,
     /// How many messages on screen show each file.
     shown: HashMap<String, usize>,
+    /// Files the server says are recordings.
+    films: HashSet<String>,
     /// Moves whenever a picture arrives.
     pub version: u64,
     cache: Option<ImageCache>,
@@ -44,6 +46,8 @@ enum Held {
 struct File {
     /// It is being read, now.
     asking: bool,
+    /// It has been read once, or could not be.
+    landed: bool,
     /// What the bytes behind `image` hash to.
     hash: Option<u64>,
     image: Option<Decoded>,
@@ -92,14 +96,19 @@ impl Shelf {
             Some(Held::File(file)) => file,
         };
         match &file.image {
-            None if file.asking => Picture::Loading,
-            None => Picture::Failed,
+            None if file.landed => Picture::Failed,
+            None => Picture::Loading,
             Some(now) if now.image.error().is_some() => Picture::Failed,
             Some(now) => now
                 .ready()
                 .or_else(|| file.before.as_ref().and_then(Decoded::ready))
                 .unwrap_or_default(),
         }
+    }
+
+    /// Whether the file at `path` is known to be a recording.
+    pub fn plays(&self, path: &str) -> bool {
+        self.films.contains(path)
     }
 
     /// Makes room, once too many files are held that nothing shows.
@@ -135,7 +144,6 @@ pub(crate) fn show(app: &mut App, path: &str) {
         Held::File(file) if !file.asking => file.asking = true,
         _ => return,
     }
-    shelf.version += 1;
     let path = path.to_string();
     match app.handle() {
         Some(handle) => drop(std::thread::spawn(move || {
@@ -144,6 +152,22 @@ pub(crate) fn show(app: &mut App, path: &str) {
         })),
         None => landed_or_asked(app, path.clone(), from_disk(&path)),
     }
+}
+
+/// A message naming a video at `path` came on screen. The server says whether
+/// it is one. A refusal is not kept, so a file written later still plays.
+pub(crate) fn admit(app: &mut App, path: &str) {
+    if app.part_mut::<Reading>().pictures.plays(path) {
+        return;
+    }
+    let asked = path.to_string();
+    app.call("read_file", json!({ "path": path }), move |app, reply, _| {
+        if reply.is_ok_and(|body| body["kind"] == "video") {
+            let shelf = &mut app.part_mut::<Reading>().pictures;
+            shelf.films.insert(asked);
+            shelf.version += 1;
+        }
+    });
 }
 
 /// The message that called [`show`] left the screen.
@@ -189,15 +213,19 @@ fn land(app: &mut App, path: &str, bytes: Option<Vec<u8>>) {
         return;
     };
     file.asking = false;
-    shelf.version += 1;
+    let first = !std::mem::replace(&mut file.landed, true);
     // One gone since stays as it was last seen.
-    let Some(bytes) = bytes else { return };
+    let Some(bytes) = bytes else {
+        shelf.version += u64::from(first);
+        return;
+    };
     let mut hash = std::hash::DefaultHasher::new();
     bytes.hash(&mut hash);
     let hash = Some(hash.finish());
     if file.hash == hash {
         return;
     }
+    shelf.version += 1;
     let cache = shelf.cache.get_or_insert_with(|| {
         ImageCache::new(Arc::new(move || {
             if let Some(handle) = &handle {
@@ -234,6 +262,48 @@ fn decode(cache: &ImageCache, bytes: Arc<[u8]>) -> Decoded {
 
 /// Whether it is an animation, which scaling would stop.
 fn moves(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(64)];
-    head.starts_with(b"GIF8") || (head.starts_with(b"RIFF") && head.windows(4).any(|w| w == b"ANIM"))
+    if let Some(webp) = bytes.strip_prefix(b"RIFF") {
+        return webp.get(8..12) == Some(b"VP8X") && webp.get(16).is_some_and(|flags| flags & 2 != 0);
+    }
+    if let Some(mut chunks) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") {
+        // An animation says so ahead of its first pixels.
+        while let Some((head, rest)) = chunks.split_first_chunk::<8>() {
+            let [a, b, c, d, name @ ..] = head;
+            match name {
+                b"acTL" => return true,
+                b"IDAT" => return false,
+                _ => {}
+            }
+            let len = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+            chunks = rest.get(len.saturating_add(4)..).unwrap_or_default();
+        }
+    }
+    bytes.starts_with(b"GIF8")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moves;
+
+    #[test]
+    fn an_animation_is_told_by_its_header() {
+        let chunk = |name: &[u8], len: usize| {
+            let mut out = (len as u32).to_be_bytes().to_vec();
+            out.extend(name);
+            out.extend(vec![0; len + 4]);
+            out
+        };
+        let png = |names: &[&[u8]]| {
+            let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+            names.iter().for_each(|name| out.extend(chunk(name, 13)));
+            out
+        };
+        let webp = |flags: u8| [&b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0"[..], &[flags, 0, 0, 0]].concat();
+        assert!(moves(b"GIF89a"));
+        assert!(moves(&png(&[b"IHDR", b"iCCP", b"acTL", b"IDAT"])));
+        assert!(!moves(&png(&[b"IHDR", b"IDAT", b"acTL"])));
+        assert!(moves(&webp(0x22)), "with a colour profile");
+        assert!(!moves(&webp(0x20)));
+        assert!(!moves(b"\x89PNG\r\n\x1a\n\xff\xff\xff\xffIHDR"));
+    }
 }

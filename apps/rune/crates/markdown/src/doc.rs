@@ -21,30 +21,23 @@ pub fn markdown_doc(app: &App, key: &str, text: &str, paths: Paths, whose: &Whos
             .render(app);
         if i > 0 { part.mt(16.0) } else { part }
     });
-    let mut doc = col()
+    let doc = col()
         .key(key.to_string())
         .w_full()
         .px(12.0)
         .py(8.0)
         .children(drawn.collect::<Vec<_>>());
-    if held.is_some() {
-        // Opened again, it starts from its top once more.
-        let doc_key = key.to_string();
-        doc = doc.on_unmount(move |app: &mut App, _: &mut Tx| {
-            app.part_mut::<Reading>().sections.remove(&doc_key);
+    if shown == sections.len() {
+        return doc;
+    }
+    let doc_key = key.to_string();
+    // Mounting is what says the last step is on screen. The count outlives the
+    // drawing, so a document come back to is as tall as it was left.
+    let next = el()
+        .key(format!("{key}/more-{shown}"))
+        .on_mount(move |app: &mut App, _: &mut Tx| {
+            let sections = &mut app.part_mut::<Reading>().sections;
+            sections.insert(doc_key.clone(), shown + SECTION_STEP);
         });
-    }
-    if shown < sections.len() {
-        let doc_key = key.to_string();
-        // Mounting is what says the last step is on screen.
-        let next = el()
-            .key(format!("{key}/more-{shown}"))
-            .on_mount(move |app: &mut App, _: &mut Tx| {
-                app.part_mut::<Reading>()
-                    .sections
-                    .insert(doc_key.clone(), shown + SECTION_STEP);
-            });
-        doc = doc.child(next);
-    }
-    doc
+    doc.child(next)
 }

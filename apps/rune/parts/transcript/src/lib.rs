@@ -250,7 +250,7 @@ fn live(app: &App, id: &str) -> El {
         return rune::el();
     };
     match &chat.streaming {
-        Some(s) if matches!(s.kind, BlockType::Text) => reply(app, id, format!("live/{id}"), &s.text)
+        Some(s) if matches!(s.kind, BlockType::Text) => reply(app, id, format!("live/{id}/{}", s.index), &s.text)
             .streaming(true)
             .render(app),
         Some(_) => working(app),
