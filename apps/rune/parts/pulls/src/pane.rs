@@ -9,7 +9,7 @@ use ui_base::theme::Theme;
 use ui_base::{Action, App, Place, PullBody, faces, fade, radius, stand_in, type_};
 
 use crate::inbox::{Checkout, InboxRow, unresolved_keys};
-use crate::lists::{FIGURES, avatar, task_name};
+use crate::lists::{FIGURES, task_name};
 use crate::page::refresh_button;
 use crate::reads::{self, picked_pull, pull_read};
 use crate::{data, start, state};
@@ -112,7 +112,7 @@ fn session_link(app: &App, item: &SessionIndexItem) -> El {
         .label(name.clone())
         .min_w(0.0)
         .gap(4.0)
-        .children(bot.map(|b| faces::bot_face(look, &avatar(b), 14.0, faces::Mood::Idle)))
+        .children(bot.map(|b| faces::bot_face(look, &faces::Avatar::of(b), 14.0, faces::Mood::Idle)))
         .child(text(name).font(type_::UI).color(ink).truncate().min_w(0.0))
         .children(item.archived.then(settled))
         .child(icon(&lucide::CHEVRON_RIGHT, 12.0).color(fade(ink, 0.6)))
@@ -130,7 +130,7 @@ fn earlier_tasks(app: &App, tasks: &[&SessionIndexItem]) -> El {
             let id = task.session_id.clone();
             let mut item = Item::new(task_name(bot, task)).truncate();
             if let Some(bot) = bot {
-                item = item.lead(faces::bot_face(look, &avatar(bot), 16.0, faces::Mood::Idle));
+                item = item.lead(faces::bot_face(look, &faces::Avatar::of(bot), 16.0, faces::Mood::Idle));
             }
             if task.archived {
                 item = item.note("Settled");
