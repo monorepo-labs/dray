@@ -14,6 +14,7 @@ pub enum Mode {
 }
 
 #[derive(Clone)]
+#[expect(clippy::large_enum_variant, reason = "a handful are ever open")]
 pub enum Body {
     Loading,
     Failed(String),
