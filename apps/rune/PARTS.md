@@ -543,7 +543,7 @@ Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/track
 
 The Settings page's frame, and Appearance, Composer and About.
 
-**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. Stand-in: the holiday dates, until `ui_base::holiday` lands. The Browser row shows once `browser` answers `chromium_status`.
+**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. The Browser row shows once `browser` answers `chromium_status`.
 
 Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
