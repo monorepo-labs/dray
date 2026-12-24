@@ -1,16 +1,23 @@
 //! Dray's desktop app on Rune: the window, over every part.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use ui_base::Part;
 
 /// Every part, one line each. Where two answer the same place the first wins,
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
+/// Pages that take the whole window stack the other way: the last is on top.
 static PARTS: &[&dyn Part] = &[
+    // First at the keys: Escape shuts Settings before anything under it hears one.
+    &part_settings::Settings,
+    &ui_issues::IssueData,
     &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,
     &part_tabs::Tabs,
     &part_splits::Splits,
     &part_sidebar::Sidebar,
+    &part_terminal::Terminal,
     &part_new_task::NewTask,
     &part_attach_project::AttachProject,
     &part_bot_chat::BotChat,
@@ -25,25 +32,24 @@ static PARTS: &[&dyn Part] = &[
     &part_pickers::Pickers,
     &part_mentions::Mentions,
     &part_dictation::Dictation,
+    &part_bot_tasks::BotTasks,
     &part_composer_notices::ComposerNotices,
     &part_bot_waiting::BotWaiting,
     &part_handoff::Handoff,
     &part_right_panel::RightPanel,
-    &part_bot_tasks::BotTasks,
     &part_bot_panel::BotPanel,
     &part_runs::Runs,
     &part_changes::Changes,
-    &part_files::Files,
+    // Docs first: it holds a tab open while its edits are unsaved.
     &part_docs::Docs,
+    &part_files::Files,
     &part_pulls::Pulls,
     &part_pr_panel::PrPanel,
     &part_issues::Issues,
     &part_issue_panel::IssuePanel,
-    &part_terminal::Terminal,
     &part_browser::Browser,
     &part_browser_control::BrowserControl,
     &part_bots::Bots,
-    &part_settings::Settings,
     &part_settings_spaces::SettingsSpaces,
     &part_settings_extras::SettingsExtras,
     &part_dictation_settings::DictationSettings,
@@ -59,11 +65,11 @@ static PARTS: &[&dyn Part] = &[
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
     &part_holiday::Holiday,
+    &part_sign_in::SignIn,
     &part_onboarding::Onboarding,
     &part_first_run::FirstRun,
     &part_notices::Notices,
     &part_breaks::Breaks,
-    &part_sign_in::SignIn,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
 ];
@@ -74,6 +80,9 @@ fn main() {
     if cfg!(debug_assertions) && std::env::var_os("DRAY_HOME").is_none_or(|v| v.is_empty()) {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
+    }
+    if !part_desktop::start() {
+        return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
     ui_base::run(PARTS);
