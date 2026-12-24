@@ -33,7 +33,7 @@ pub fn run(scenes: &'static [Scene]) {
         app
     };
     let spec = crate::window::spec(init);
-    Host::new(rune::AppSpec { scenes, ..spec }).run();
+    Host::new(rune::AppSpec { scenes, ..spec }).modifier_keys().run();
 }
 
 impl App {

@@ -73,6 +73,8 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// What that tab hangs at the end of the page's heading.
+    SettingsAction(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),

@@ -21,7 +21,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare)).app_id("dray-rune").titlebar(
+    let host = Host::new(spec(App::bare)).app_id("dray-rune").modifier_keys().titlebar(
         // Dray draws its own three buttons off a Mac, as the React app does.
         Titlebar::new(shell::TITLEBAR)
             .traffic_lights(9.0, 12.0)
