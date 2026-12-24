@@ -273,7 +273,7 @@ export default function SecretRequest({
     </Tooltip>
   );
   const share = (
-    <ShareButton type="submit" disabled={busy || !filled || !passReady}>
+    <ShareButton type="submit" className={cn(wait > 0 && "disabled:opacity-50")} disabled={busy || !filled || !passReady}>
       {sending === "paste" ? "Sharing…" : "Share"}
     </ShareButton>
   );
@@ -354,7 +354,7 @@ export default function SecretRequest({
                   setWrong(false);
                 }}
               />
-              <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={busy || !unlockPass || wait > 0}>
+              <Button type="submit" size="sm" className={cn("h-8 shrink-0", wait === 0 && "disabled:opacity-100")} disabled={busy || !unlockPass || wait > 0}>
                 <LockOpenIcon className="size-4" aria-hidden />
                 {sending === "saved" ? "Unlocking…" : "Unlock and share"}
               </Button>
@@ -936,7 +936,7 @@ export function SecretGroupRequest({
     </Tooltip>
   );
   const share = (className?: string) => (
-    <ShareButton type="submit" className={className} disabled={busy || !ready}>
+    <ShareButton type="submit" className={cn(wait > 0 && "disabled:opacity-50", className)} disabled={busy || !ready}>
       {sending === "share" ? "Sharing…" : "Share"}
     </ShareButton>
   );

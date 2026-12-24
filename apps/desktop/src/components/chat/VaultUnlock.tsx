@@ -118,7 +118,7 @@ export function UnlockVaultForm({
   };
 
   const button = (
-    <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={sending || !ready}>
+    <Button type="submit" size="sm" className={cn("h-8 shrink-0", wait === 0 && "disabled:opacity-100")} disabled={sending || !ready}>
       <LockOpenIcon className="size-4" aria-hidden />
       {setting ? (sending ? "Setting…" : "Set passphrase") : sending ? "Unlocking…" : "Unlock"}
     </Button>
