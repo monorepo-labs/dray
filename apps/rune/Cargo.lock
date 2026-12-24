@@ -2332,6 +2332,8 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
+ "ui-vault",
 ]
 
 [[package]]
@@ -2676,9 +2678,13 @@ dependencies = [
 name = "part-settings"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-open-with",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -4860,6 +4866,7 @@ dependencies = [
  "futures",
  "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-cloud",
  "ui-faces",

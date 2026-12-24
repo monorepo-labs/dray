@@ -7,7 +7,7 @@ use dray_core::issues::IssueRef;
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::TermTab;
+use ui_store::{Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
@@ -113,6 +113,10 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
+    Settings,
+    /// Above Settings' list of tabs: who is signed in.
+    SettingsAccount,
     /// The Issues page before any tracker is on it.
     FirstTracker,
     /// The Issues page's name, which is its tracker, and the menu of the others.
@@ -139,6 +143,8 @@ pub enum Place<'a> {
     /// A model picker over a pick that is no session's. It answers with
     /// [`Action::PickStartModel`].
     StartModel(&'a ModelPick),
+    /// A bot's subagents and background tasks, under its task list.
+    BotRuns(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -186,8 +192,15 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
     Notice(String),
+    /// Looks for a newer Dray. One the reader asked for says what it found.
+    CheckUpdates {
+        by_hand: bool,
+    },
+    /// Restarts into the update already downloaded.
+    InstallUpdate,
     /// Open the attach-project dialog on the server the picker shows. `None` is
     /// this machine.
     AttachProject(Option<String>),
@@ -244,6 +257,12 @@ pub enum Action {
     },
     /// Put the caret back in the composer on screen.
     FocusComposer,
+    /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
+    /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
+    OpenTask {
+        id: String,
+        alone: bool,
+    },
     /// An issue named in a prompt or a card, which the issues page shows.
     OpenIssue(IssueRef),
     /// A status or priority the tracker refused. A notice, unless a part draws it better.
@@ -413,6 +432,10 @@ pub trait Part: Sync {
     /// One event from the server, after the store has folded it in, or one this
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// One of the store's own reads landed: a reconnect brings its lists and
+    /// transcripts as replies, which are no event.
+    fn landed(&self, read: &Read, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

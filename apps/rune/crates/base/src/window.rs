@@ -108,6 +108,20 @@ fn draws_in_software(cx: &Cx<App>) -> Option<bool> {
     ANSWER.get().copied()
 }
 
+/// The frame, or Settings over it. The frame is hidden there rather than gone,
+/// so every transcript and draft is where it was left.
+fn page(app: &App) -> El {
+    let frame = app.draw(Place::Frame).unwrap_or_else(el);
+    let settings = app.nav.settings_open().then(|| app.draw(Place::Settings)).flatten();
+    let layer = |key: &str, e: El| col().key(key).w_full().h_full().child(e);
+    let hidden = settings.is_some();
+    col()
+        .w_full()
+        .h_full()
+        .child(layer("app", frame).hidden(hidden))
+        .children(settings.map(|e| layer("settings", e)))
+}
+
 pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     let zoom = app.zoom() as f32;
     cx.zoom(zoom);
@@ -151,7 +165,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         ),
         None if cover == Some(Cover::Instead) => (None, over),
         None => {
-            let frame = app.draw(Place::Frame).unwrap_or_else(el);
+            let frame = page(app);
             // The same shape covered or not: a new parent would mount the app
             // afresh, and every list in it would lose its place.
             let frame = el().key("app").w_full().h_full().child(frame);
