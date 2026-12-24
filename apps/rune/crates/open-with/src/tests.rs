@@ -248,7 +248,8 @@ struct Screen(Option<fn(&App) -> Option<El>>);
 /// Draws `button`, and what it floats, as the window does.
 fn drive(mut app: App, button: fn(&App) -> Option<El>) -> Runtime<App> {
     app.part_mut::<Screen>().0 = Some(button);
-    let view = |app: &App, _: &mut Cx<App>| {
+    let view = |app: &App, cx: &mut Cx<App>| {
+        cx.web_focus();
         let button = app.part::<Screen>().and_then(|s| s.0).and_then(|draw| draw(app));
         let mut layer = Vec::new();
         app.float(|over| layer = std::mem::take(over));
