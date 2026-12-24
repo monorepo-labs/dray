@@ -17,6 +17,7 @@ use ui_turns::Transcript;
 use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
+use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
 use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
 
@@ -83,6 +84,7 @@ pub struct App {
     /// Search has the icon rail open at full width, for as long as it is up.
     pub unfolded: bool,
     pub window: Cell<WindowFacts>,
+    pub listener: Option<Listener>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     pub(crate) parts: &'static [&'static dyn Part],
@@ -120,6 +122,7 @@ impl App {
             jumps: Vec::new(),
             unfolded: false,
             window: Cell::default(),
+            listener: None,
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
@@ -684,6 +687,7 @@ impl App {
             }
             self.window.get_mut().focused = focused;
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+            self.heard(Heard::Front(focused), tx);
         }
     }
 
