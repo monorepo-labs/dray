@@ -383,7 +383,7 @@ Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `compon
 
 `parts/cards` · needs `kit-controls` `store-chats` · [cases](port/cards.md) · 1,104 lines
 
-Permission and question cards that answer.
+Permission and question cards that answer, drawn at `Place::Ask` for the open chat and, for another session's, beside it: cut shorter, taking no caret, second to the keys. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
 
 Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.tsx` `components/chat/QuestionGlyph.tsx` `components/ui/questionnaire.tsx` `lib/cardKeys.ts` `lib/questionDrafts.ts` `lib/questions.ts`
 
