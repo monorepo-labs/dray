@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use dray_core::bots::{Bot, BotPreview};
 use dray_core::events::{AgentEvent, AgentEventPayload as P, BackgroundTask};
+use dray_core::github::PrMark;
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus};
 use serde::de::DeserializeOwned;
@@ -30,6 +31,14 @@ pub enum Link {
     Connecting,
     Up,
     Down(String),
+}
+
+/// A machine other than this one, as far as a list says anything of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Machine {
+    pub name: String,
+    /// Why it can't be asked anything, in the reader's words. `None` while it can.
+    pub offline: Option<String>,
 }
 
 /// Something to ask the server for.
@@ -60,6 +69,10 @@ pub struct Store {
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
     /// Prompts typed mid-turn, as `queue_changed` carries them.
     pub queued: HashMap<String, Value>,
+    /// Each repo's pull requests by branch: what a row is marked with. The `prs` job fills it.
+    pub marks: HashMap<String, HashMap<String, PrMark>>,
+    /// Every other machine, by the id its paths carry. The `machines` job fills it.
+    pub machines: HashMap<String, Machine>,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
     statuses: HashMap<String, SessionStatus>,
