@@ -1,13 +1,14 @@
-use rune::{El, col, el, memo, row, text};
+use rune::{El, col, el, row, text};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::turns::{Event, Item, Transcript, tools};
 use ui_base::{App, Place, Value, fade, kit, radius, shell::COLUMN, type_};
+use ui_markdown::{Markdown, Paths};
 
 /// One event as the chat draws it on its own (`EventRow.tsx`). The parts that
 /// own the chat's rows draw it; what none of them takes yet is drawn plainly.
 pub fn draw(app: &App, session: &str, transcript: &Transcript, event: &Event) -> El {
     app.draw(Place::Work(session, transcript, &Item::Event(event.clone())))
-        .unwrap_or_else(|| plain(app, event))
+        .unwrap_or_else(|| plain(app, session, event))
 }
 
 /// The call that spawned a run, open on the brief it carries.
@@ -22,7 +23,7 @@ pub fn spawn(app: &App, session: &str, transcript: &Transcript, event: &Event) -
                 .radius(radius::SM)
                 .fill(fade(app.look().c.muted, 0.5))
                 .child(said(app, brief, type_::CODE));
-            col().w_full().gap(4.0).child(plain(app, event)).child(box_)
+            col().w_full().gap(4.0).child(plain(app, session, event)).child(box_)
         })
 }
 
@@ -34,7 +35,7 @@ pub fn input(event: &Event) -> Option<&Value> {
     }
 }
 
-fn plain(app: &App, event: &Event) -> El {
+fn plain(app: &App, session: &str, event: &Event) -> El {
     let look = app.look();
     let c = &look.c;
     match &event.payload {
@@ -49,9 +50,10 @@ fn plain(app: &App, event: &Event) -> El {
                 .child(said(app, text, type_::CHAT).color(ink));
             row().w_full().justify_end().child(bubble)
         }
-        P::AssistantText { text, .. } => memo(event.id.as_str(), look.version(), || {
-            ui_markdown::reply(look, event.id.clone(), text.clone(), false)
-        }),
+        P::AssistantText { text, .. } => Markdown::new(event.id.clone(), text.clone())
+            .paths(Paths::Found)
+            .session(app, session)
+            .render(app),
         P::Reasoning { .. } => quiet(app, "Thought".into()),
         P::ToolCallStarted {
             name,

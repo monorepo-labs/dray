@@ -20,7 +20,7 @@ use ui_issues::{
     IssueName, IssueUnavailable, Pane, Plugins, Spot, data, label_chip, label_dot, priority_icon, priority_menu,
     short_identifier, state_icon, status_menu,
 };
-use ui_markdown::markdown::Markdown;
+use ui_markdown::Markdown;
 
 use crate::{asset, comment};
 
@@ -455,11 +455,7 @@ impl Panel<'_> {
             .child(avatar(look, &comment.author))
             .child(line(comment.author.name.clone(), c.foreground))
             .child(line(relative(&comment.created_at, self.app.now), c.muted_foreground));
-        let body = Markdown::new(comment.body.clone())
-            .key(key)
-            .selectable(true)
-            .on_link_tx(|app: &mut App, url, tx| app.act(Action::OpenUrl(url.into()), tx))
-            .render(&ui_markdown::style(look));
+        let body = Markdown::new(key, comment.body.clone()).render(self.app);
         col()
             .key(format!("{key}/row"))
             .w_full()
