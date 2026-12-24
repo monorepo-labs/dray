@@ -112,25 +112,6 @@ impl Prefs {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn one_that_must_not_be_lost_says_whether_it_was_saved() {
-        let home = std::env::temp_dir().join(format!("dray-prefs-{}", std::process::id()));
-        let path = home.join("prefs.json");
-        let mut prefs = Prefs::load(path.clone());
-        prefs.try_set("kept", "yes").unwrap();
-        assert_eq!(Prefs::load(path.clone()).str("kept"), Some("yes"));
-        // A folder where the file goes is one it can't take the place of.
-        fs::remove_file(&path).unwrap();
-        fs::create_dir_all(path.join("in the way")).unwrap();
-        assert!(prefs.try_set("lost", "yes").is_err());
-        fs::remove_dir_all(home).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod tests {
     use serde_json::json;
 
     use super::*;
@@ -178,5 +159,17 @@ mod tests {
         let mut prefs = Prefs::load(blocker.join("ui.json"));
         prefs.set("ade.theme", "gruvbox");
         assert_eq!(prefs.str("ade.theme"), Some("gruvbox"));
+    }
+
+    #[test]
+    fn one_that_must_not_be_lost_says_whether_it_was_saved() {
+        let path = file("ui.json");
+        let mut prefs = Prefs::load(path.clone());
+        prefs.try_set("kept", "yes").unwrap();
+        assert_eq!(Prefs::load(path.clone()).str("kept"), Some("yes"));
+        // A folder where the file goes is one it can't take the place of.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(path.join("in the way")).unwrap();
+        assert!(prefs.try_set("lost", "yes").is_err());
     }
 }
