@@ -95,10 +95,17 @@ fn id_of(draft: &Value) -> Option<&str> {
     draft.get("id")?.as_str()
 }
 
-/// Every saved draft, in the order they were first saved.
+async fn read_drafts() -> Result<Vec<Value>> {
+    read_json(&drafts_path().await?).await
+}
+
+/// Every saved draft, in the order they were first saved, bar one being
+/// started: it stays in the file until its session holds the prompt.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn list_drafts() -> Result<Vec<Value>, Fail> {
-    Ok(read_json(&drafts_path().await?).await?)
+    let mut drafts = read_drafts().await?;
+    drafts.retain(|d| !id_of(d).is_some_and(|id| with_taken(|t| t.0.contains_key(id))));
+    Ok(drafts)
 }
 
 /// The drafts this build can read the picks of. One it cannot is left out of
@@ -124,7 +131,7 @@ pub async fn save_draft(draft: Value) -> Result<(), Fail> {
 
 /// Caller holds `DRAFTS_LOCK`.
 async fn put(id: &str, draft: Value) -> Result<()> {
-    let mut drafts = list_drafts().await.map_err(|e| e.0)?;
+    let mut drafts = read_drafts().await?;
     match drafts.iter_mut().find(|d| id_of(d) == Some(id)) {
         Some(existing) => *existing = draft,
         None => drafts.push(draft),
@@ -136,24 +143,38 @@ async fn put(id: &str, draft: Value) -> Result<()> {
 /// draft into a session and the reader's own delete can both reach here.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn delete_draft(id: String) -> Result<(), Fail> {
-    take(&id).await?;
+    let _guard = DRAFTS_LOCK.lock().await;
+    let mut drafts = read_drafts().await?;
+    let before = drafts.len();
+    drafts.retain(|d| id_of(d) != Some(&id));
+    if drafts.len() < before {
+        write_drafts(&drafts).await?;
+        with_taken(|t| t.take(&id));
+    }
     Ok(())
 }
 
-/// Removes a draft and hands back what it held, or `None` where there was none.
+/// Takes a draft off the list for a start and hands back what it held, or
+/// `None` where there was none. The file keeps it until [`started`]: a server
+/// stopped in between, cloning a project say, would lose the only copy.
 pub async fn take(id: &str) -> Result<Option<Value>> {
     let _guard = DRAFTS_LOCK.lock().await;
-    let mut drafts = list_drafts().await?;
-    let Some(at) = drafts.iter().position(|d| id_of(d) == Some(id)) else {
-        return Ok(None);
-    };
-    let draft = drafts.remove(at);
-    write_drafts(&drafts).await?;
-    with_taken(|t| t.take(id));
-    Ok(Some(draft))
+    let draft = list_drafts().await?.into_iter().find(|d| id_of(d) == Some(id));
+    if draft.is_some() {
+        with_taken(|t| t.take(id));
+    }
+    Ok(draft)
 }
 
-/// Puts back a draft [`take`] removed, for a start that failed, with any edit
+/// Removes a draft [`take`] held, its session now holding the prompt.
+pub async fn started(id: &str) -> Result<()> {
+    let _guard = DRAFTS_LOCK.lock().await;
+    let mut drafts = read_drafts().await?;
+    drafts.retain(|d| id_of(d) != Some(id));
+    write_drafts(&drafts).await
+}
+
+/// Puts back a draft [`take`] held, for a start that failed, with any edit
 /// saved meanwhile. One lock over both halves, so no autosave lands between
 /// them to be overwritten.
 pub async fn restore(held: Value) -> Result<()> {

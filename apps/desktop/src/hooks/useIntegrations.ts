@@ -32,19 +32,26 @@ export function useIntegrations(enabled: boolean, onOff?: (tracker: IssueTracker
   /// Moved by every write that lands, so a read asked before one can't put
   /// back what it changed.
   const writes = useRef(0);
+  /// The newest read asked, and the newest drawn, so of two out at once the
+  /// older landing last changes nothing.
+  const reads = useRef(0);
+  const drawn = useRef(0);
 
   const read = useCallback(async () => {
     const at = writes.current;
+    const mine = ++reads.current;
     try {
       let next = await invoke<IntegrationsView>("get_integrations");
       // Before it is drawn, or a reader of GitHub issues met the first screen.
       if (carryGithub(next)) {
         next = await invoke<IntegrationsView>("set_issue_tracker", { tracker: "github", on: true }).catch(() => next);
       }
-      if (writes.current === at) setIntegrations(next);
+      if (writes.current !== at || mine < drawn.current) return;
+      drawn.current = mine;
+      setIntegrations(next);
     } catch (e) {
       console.error("[integrations]", e);
-      setFailed(String(e));
+      if (mine > drawn.current) setFailed(String(e));
     }
   }, [setIntegrations]);
 
@@ -125,11 +132,15 @@ export function useIntegrations(enabled: boolean, onOff?: (tracker: IssueTracker
   const change = useCallback(
     async (command: string, args: Record<string, unknown>): Promise<string | null> => {
       setBusy(true);
+      const asked = reads.current;
       try {
         const next = await invokeIssues<IntegrationsView>(command, args);
         writes.current++;
         setIntegrations(next);
         forgetIssues();
+        // Something else moved while this was out, a plugin added say, and this
+        // answer can be from before it.
+        if (reads.current !== asked) void read();
         return null;
       } catch (e) {
         return String(e);
@@ -137,7 +148,7 @@ export function useIntegrations(enabled: boolean, onOff?: (tracker: IssueTracker
         setBusy(false);
       }
     },
-    [setIntegrations],
+    [setIntegrations, read],
   );
   /// Signs in to Linear or a plugin with what its fields ask for, checked by
   /// the tracker before any of it is kept.

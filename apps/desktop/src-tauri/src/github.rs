@@ -901,6 +901,19 @@ pub(crate) async fn gh_with(cwd: &str, args: &[&str], input: &str) -> Result<Str
     said(gh_output(cwd, args, Some(input)).await?)
 }
 
+/// Whether a write that failed with `said`, `gh`'s or `glab`'s words, may have
+/// landed: it went out and nothing whole came back. Both print Go's error,
+/// which names the step it failed at, so one that never left is told apart.
+pub(crate) fn unanswered(said: &str) -> bool {
+    // glab wraps its errors, mid-sentence too.
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let unsent = ["dial tcp", "proxyconnect", "Proxy Authentication Required", "TLS handshake", "tls: ", "x509: "];
+    said.contains("HTTP 502")
+        || said.contains("HTTP 504")
+        || said.trim_end_matches('.').ends_with("unexpected EOF")
+        || (said.contains("Post \"http") && !unsent.iter().any(|step| said.contains(step)))
+}
+
 fn said(out: std::process::Output) -> Result<String, String> {
     if !out.status.success() {
         return Err(git::stderr_or(&out, || "gh exited with an error".to_string()));

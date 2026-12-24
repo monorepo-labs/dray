@@ -11,6 +11,7 @@ mod lines;
 mod protocol;
 mod router;
 mod site;
+mod watch;
 
 use std::{sync::Arc, time::Duration};
 

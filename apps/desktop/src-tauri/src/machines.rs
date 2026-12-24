@@ -747,15 +747,15 @@ impl Line {
 
     /// Runs `cmd` and keeps the connection for the next call. A kept one that
     /// broke before taking the command is replaced once.
-    async fn ask(mut self, saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
+    async fn ask(mut self, saved: &Saved, cmd: &str, args: Value) -> Result<Value, Lost> {
         let mut answer = ask(&mut self.ws, &saved.name, cmd, args.clone()).await;
         if self.kept && matches!(answer, Err(Lost { sent: false, .. })) {
-            self = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+            self = connect_met(saved).await.map_err(|e| Lost::unsent(format!("{}: {e}", saved.name)))?;
             answer = ask(&mut self.ws, &saved.name, cmd, args).await;
         }
-        let answer = answer.map_err(|lost| lost.why)?;
+        let answer = answer?;
         park(&saved.id, self);
-        answer
+        answer.map_err(Lost::unsent)
     }
 }
 
@@ -840,7 +840,13 @@ pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String
 pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
     let line = open(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
     let met = line.welcome.clone();
-    line.ask(saved, cmd, args).await.map(|answer| (answer, met))
+    line.ask(saved, cmd, args).await.map(|answer| (answer, met)).map_err(|lost| lost.why)
+}
+
+/// [`call`], telling a command that may have run there from one that did not.
+pub async fn call_once(saved: &Saved, cmd: &str, args: Value) -> Result<Value, Lost> {
+    let line = open(saved).await.map_err(|e| Lost::unsent(format!("{}: {e}", saved.name)))?;
+    line.ask(saved, cmd, args).await
 }
 
 /// [`call`] as one of every machine asked at once, in [`SWEEP`] in all. A
@@ -856,7 +862,7 @@ pub async fn swept(saved: &Saved, cmd: &str, args: Value) -> Result<Value, Strin
     let line = opened.map_err(|e| format!("{}: {e}", saved.name))?;
     tokio::time::timeout_at(until, line.ask(saved, cmd, args))
         .await
-        .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)))
+        .map_or_else(|_| Err(format!("{} did not answer in time", saved.name)), |answer| answer.map_err(|lost| lost.why))
 }
 
 /// Asks every machine turned on at once, answering each as it comes with its
@@ -908,18 +914,25 @@ pub async fn call_via(parent: &Saved, machine: &str, cmd: &str, args: Value) -> 
     answer.unwrap_or_else(|lost| Err(lost.why))
 }
 
-/// A connection that broke before the reply came.
-struct Lost {
-    why: String,
-    /// The command may have run there, so it is never sent twice.
-    sent: bool,
+/// A call with no answer to use.
+pub struct Lost {
+    pub why: String,
+    /// It went and no reply came, so the command may have run there and is
+    /// never sent twice.
+    pub sent: bool,
+}
+
+impl Lost {
+    fn unsent(why: String) -> Lost {
+        Lost { why, sent: false }
+    }
 }
 
 /// Sends `cmd` on an admitted socket and answers its reply.
 async fn ask(ws: &mut Socket, name: &str, cmd: &str, args: Value) -> Result<Result<Value, String>, Lost> {
     ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": args }).to_string()))
         .await
-        .map_err(|e| Lost { why: e.to_string(), sent: false })?;
+        .map_err(|e| Lost::unsent(e.to_string()))?;
     // Events and the opening `live_state` frame come first and are not ours.
     let answer = async {
         while let Some(message) = ws.next().await {
@@ -1454,6 +1467,45 @@ mod tests {
             }
         });
         url
+    }
+
+    /// A server that takes one command and hangs up, or refuses it.
+    async fn hangs_up(refuses: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.next().await;
+                ws.send(Message::text(json!({ "v": crate::serve::PROTOCOL }).to_string())).await.unwrap();
+                ws.next().await;
+                if refuses {
+                    ws.send(Message::text(json!({ "id": 1, "err": "No." }).to_string())).await.unwrap();
+                }
+            }
+        });
+        url
+    }
+
+    /// `dray --machine vps issue new` whose reply is lost says it may be there.
+    /// A refusal, and a machine never reached, keep their own words.
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    #[tokio::test]
+    async fn an_issue_sent_to_a_machine_that_hung_up_may_be_there() {
+        use crate::orchestration::elsewhere::{forward_to, unanswered};
+        use dray_proto::{encode_line, Envelope, IssueCreate, Request, Response, TrackerRequest};
+        let forward = |verb| crate::orchestration::Forward { line: encode_line(&Envelope::new(Request::Tracker(verb))).unwrap(), ..Default::default() };
+        let create = forward(TrackerRequest::Create(IssueCreate::default()));
+        let unsure = unanswered(&create.line).unwrap();
+
+        let answer = forward_to(&machine("vps", hangs_up(false).await), &create).await.unwrap();
+        assert!(matches!(&answer, Response::Error { message } if message == unsure), "{answer:?}");
+
+        let list = forward(TrackerRequest::Trackers);
+        for (url, forward) in [(hangs_up(true).await, &create), ("ws://127.0.0.1:1".into(), &create), (hangs_up(false).await, &list)] {
+            let said = forward_to(&machine("vps", url), forward).await.unwrap_err().to_string();
+            assert!(!said.contains("may have been"), "{said}");
+        }
     }
 
     /// One errand's calls share a connection, and one the server closed in

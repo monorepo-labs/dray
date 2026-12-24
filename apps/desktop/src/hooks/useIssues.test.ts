@@ -8,6 +8,7 @@ import {
   useIssues,
   useSessionIssues,
 } from "@/hooks/useIssues";
+import { useIssueSearch } from "@/hooks/useIssueSearch";
 import { ISSUE_PAGE } from "@/lib/issuePages";
 import { renderHook } from "@/test/renderHook";
 import type { Issue, IssueDetail, IssuePriority, IssueQuery, IssueState } from "@/types/events";
@@ -244,4 +245,71 @@ test("a pick leaves another tracker's issue with the same id alone", async () =>
   await (await next("update_issue", (a) => a.identifier === "trello:1")).ok({ ...detail(1), ...trello, priority: "high" });
   await (await next("update_issue")).ok({ ...detail(1, DOING), ...jira, state: DOING });
   expect(states(hook.now().issues)).toEqual(["trello:1 Todo"]);
+});
+
+test("a pick that lands after the filter changed stays on the rows still up", async () => {
+  const hook = await issuesPage();
+  await (await list()).ok(page([issue(1)]));
+
+  await act(async () => void updateIssue(issue(1), { state: DOING }));
+  await act(async () => hook.now().setQuery({ ...hook.now().query, scope: "created" }));
+  await (await next("update_issue")).ok(detail(1, DOING));
+  expect(states(hook.now().issues)).toEqual(["DRA-1 Doing"]);
+});
+
+/// The issue's pane, its first read answered.
+async function pane() {
+  const hook = await renderHook(() => useSessionIssues([issue(1)], true), null);
+  open.push(hook);
+  await (await next("get_issue")).ok(detail(1));
+  return hook;
+}
+
+test("a status landing after a comment leaves the comment up", async () => {
+  const hook = await pane();
+  await act(async () => void updateIssue(issue(1), { state: DOING }));
+  const write = await next("update_issue");
+  await act(async () => void commentIssue(issue(1), "Looks right"));
+  await (await next("comment_issue")).ok(null);
+  await (await next("get_issue")).ok(detail(1, DOING, ["Looks right"]));
+  await write.ok(detail(1, DOING));
+  expect(hook.now().details["DRA-1"].comments).toEqual(["Looks right"]);
+});
+
+test("an issue changed from the list opens on what its write answered", async () => {
+  await act(async () => void updateIssue(issue(1), { state: DOING }));
+  await (await next("update_issue")).ok(detail(1, DOING, ["Seen"]));
+  const hook = await renderHook(() => useSessionIssues([issue(1)], true), null);
+  open.push(hook);
+  expect(hook.now().details["DRA-1"].comments).toEqual(["Seen"]);
+  expect(calls).toEqual([]);
+});
+
+test("a write that outlives its account leaves the next one's issue up", async () => {
+  const hook = await pane();
+  await act(async () => void updateIssue(issue(1), { state: DOING }));
+  await act(async () => forgetIssues());
+  await (await next("get_issue")).ok({ ...detail(1), id: "theirs", title: "The next account's" });
+  await (await next("update_issue")).ok(detail(1, DOING));
+  expect(hook.now().details["DRA-1"].title).toBe("The next account's");
+});
+
+test("# reads a list as deep as the page has it", async () => {
+  const hook = await issuesPage();
+  // What # asks for too.
+  await act(async () => hook.now().setQuery({ ...hook.now().query, scope: "assigned", text: null }));
+  await (await list()).ok(full(1));
+  await act(async () => hook.now().loadMore());
+  await (await next("list_issues_page")).ok(page([issue(500)]));
+  expect(hook.now().issues).toHaveLength(ISSUE_PAGE + 1);
+
+  await tick(61_000);
+  open.push(await renderHook(() => useIssueSearch(""), null));
+  await tick(1_000);
+  await (await list()).ok(full(1));
+  for (const more of calls.filter((c) => c.args.after === "2")) await more.ok(page([issue(500)]));
+
+  // The page opened again, off what is held.
+  const back = await issuesPage();
+  expect(back.now().issues).toHaveLength(ISSUE_PAGE + 1);
 });

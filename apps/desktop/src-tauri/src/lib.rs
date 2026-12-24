@@ -996,15 +996,10 @@ async fn session_keeps_children(session_id: &str) -> Result<bool, Fail> {
 /// branch on.
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn worktree_disposition(session_id: &str) -> Result<git::WorktreeDisposition, Fail> {
-    let item = store::get_session_index_item(session_id).await?;
-
-    let Some(item) = item.filter(|i| i.worktree_name.is_some()) else {
-        return Ok(git::WorktreeDisposition::default());
-    };
-
-    let path = store::worktree_path(&item.project_path, item.worktree_name.as_deref().unwrap());
-
-    Ok(git::worktree_disposition(&path, &item.project_path).await)
+    Ok(match store::get_session_index_item(session_id).await? {
+        Some(item) => session::worktree_cost(&item).await?,
+        None => git::WorktreeDisposition::default(),
+    })
 }
 
 /// Deletes the session's worktree and its branch, and moves the session to its
