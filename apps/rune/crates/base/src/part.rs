@@ -100,17 +100,6 @@ pub enum Place<'a> {
     SpaceSwitcher,
     Page(Page),
     View(View, &'a str),
-    /// Diff or Files on a session other than the one on screen, its side column
-    /// led by [`Place::PickTarget`] with the same `tab`.
-    Picked {
-        view: View,
-        tab: &'a str,
-        /// Where Files keeps this tab's open files.
-        store: &'a str,
-        session: &'a str,
-    },
-    /// The row that says which session a picked tab shows, and changes it.
-    PickTarget(&'a str),
     /// The panel beside a session's chat, with its tabs. Its body is a [`Place::Panel`].
     RightPanel(&'a str),
     Panel(PanelTab, &'a str),
