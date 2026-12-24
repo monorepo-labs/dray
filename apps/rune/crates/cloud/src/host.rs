@@ -96,8 +96,9 @@ impl Runner {
 }
 
 impl Cloud {
-    /// Sends `cmd` now, whether or not the reply is waited on.
-    pub(crate) fn invoke<T: DeserializeOwned>(
+    /// Sends `cmd` to `server` now, whether or not the reply is waited on. A
+    /// view waits with `App::wait`; for this machine's own, `App::call` does.
+    pub fn invoke<T: DeserializeOwned>(
         &self,
         server: &str,
         cmd: &str,
