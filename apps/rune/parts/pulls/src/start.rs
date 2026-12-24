@@ -526,6 +526,7 @@ fn bot_menu(app: &App, bot: &Bot) -> El {
             let id = b.id.clone();
             Entry::from(
                 Item::new(b.name.clone())
+                    .truncate()
                     .lead(faces::bot_face(look, &avatar(b), 16.0, faces::Mood::Idle))
                     .checked(b.id == bot.id)
                     .on_select(move |app: &mut App, _| app.prefs.set(BOT, id.as_str())),

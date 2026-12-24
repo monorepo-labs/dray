@@ -127,6 +127,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(ui_kit::help_look(look));
     // `* { outline-ring/50 }`, for whatever sets no ring of its own.
     cx.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5));
+    // Enter presses a focused control, as it does any `<button>`.
+    cx.press_on_return();
     // Tab stops at every button, as in the React app. A click focuses one too,
     // but for WebKit on a Mac, where Return must still reach a waiting card.
     cx.web_focus();
@@ -177,18 +179,20 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(look.window())
         .color(look.c.foreground);
+    let confetti = ui_kit::confetti_layer(cx.is_reduced_motion());
     let page = if cover.is_none() || app.stage.is_some() {
-        page.children(body).children(over).children(layer)
+        page.children(body).children(over).children(layer).child(confetti)
     } else {
         page.children(body).children(app.draw_covers())
     };
-    el().key("window")
+    let window = el()
+        .key("window")
         .w_full()
         .h_full()
-        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx))
         .children(material)
         .child(dress)
-        .child(page)
+        .child(page);
+    ui_kit::menus_close_on_blur(window, App::window_focus)
 }
 
 #[cfg(test)]
