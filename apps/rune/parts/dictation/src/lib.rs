@@ -9,8 +9,8 @@ use rune::{Chord, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_base::kit::voice_beam;
 use ui_base::{Action, App, Page, Part, Place, Shortcut, View, Work, pressed};
+use ui_dictation::engine;
 use ui_dictation::recorder::{self, Recorder};
-use ui_dictation::{engine, settings};
 
 pub struct Dictation;
 
@@ -45,13 +45,9 @@ impl Part for Dictation {
         }
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
-        settings::event(app, name, payload, tx);
-    }
-
     /// Dictating into a new task warms its agent, the way typing does.
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
-        let on = app.composer().is_none() && recorder::dictating(app);
+        let on = app.on_screen().is_none() && recorder::dictating(app);
         let told = std::mem::replace(&mut app.part_mut::<Told>().0, on);
         if told != on {
             app.act(Action::Dictating(on), tx);
@@ -83,7 +79,7 @@ fn composer_up(app: &App) -> bool {
         Page::NewTask => true,
         Page::Task => app.nav.view == View::Chat,
         // The gear's own way in, until it opens Settings over the page.
-        Page::Settings => app.composer().is_none() || app.nav.view == View::Chat,
+        Page::Settings => app.on_screen().is_none() || app.nav.view == View::Chat,
         _ => false,
     }
 }

@@ -4,10 +4,9 @@
 use std::cell::RefCell;
 
 use ui_base::rune::Tx;
-use ui_base::{json, Action, App, Page, Part, Reply, Value};
+use ui_base::{json, Action, App, Page, Part, Reply, Sound, Value};
 
 use crate::recorder::{self, Phase, Recorder, NO_AUDIO};
-use crate::settings::{self, Progress, Transcription, LOCAL};
 
 /// The desktop's files bring tests that save recordings and sweep old ones, so
 /// no test here ever sees this machine's own `~/.dray`. Set before `main`,
@@ -75,10 +74,11 @@ fn app(session: Option<&str>) -> App {
     app
 }
 
-/// What was asked of the composer since the last look, bar errors being cleared.
+/// What was asked of the composer since the last look, bar errors being cleared
+/// and the tones.
 fn asked(app: &mut App) -> Vec<Action> {
     let mut asked = std::mem::take(&mut app.part_mut::<Asked>().0);
-    asked.retain(|a| *a != Action::ComposerError(None));
+    asked.retain(|a| !matches!(a, Action::ComposerError(None) | Action::Play(_)));
     asked
 }
 
@@ -161,6 +161,27 @@ fn a_shortcut_over_the_new_task_speaks_into_the_new_task() {
     app.nav.page = Page::NewTask;
     dictate(&mut app, json!({ "kind": "text", "value": "a new idea" }));
     assert_eq!(asked(&mut app)[0], append(None, "a new idea"));
+}
+
+#[test]
+fn a_tone_marks_the_microphone_open_and_another_the_words() {
+    let mut app = app(None);
+    let tones = |app: &mut App| {
+        let asked = std::mem::take(&mut app.part_mut::<Asked>().0);
+        let tone = |a| if let Action::Play(sound) = a { Some(sound) } else { None };
+        asked.into_iter().filter_map(tone).collect::<Vec<_>>()
+    };
+    recorder::start(&mut app, None, &mut Tx::default());
+    assert!(tones(&mut app).is_empty());
+    answer(&mut app, "start_transcription", Ok(Value::Null));
+    assert_eq!(tones(&mut app), [Sound::DictationStart]);
+    recorder::stop(&mut app);
+    answer(
+        &mut app,
+        "stop_transcription",
+        Ok(json!({ "kind": "text", "value": "hi" })),
+    );
+    assert_eq!(tones(&mut app), [Sound::DictationStop]);
 }
 
 #[test]
@@ -410,134 +431,6 @@ fn a_sleep_stops_a_recording_and_nothing_else() {
         Ok(failed("the Mac went to sleep", Some("/r/1.wav"))),
     );
     assert_eq!(asked(&mut app), said("Transcription failed: the Mac went to sleep"));
-}
-
-fn status(installed: &[&str], downloads: Value) -> Value {
-    json!({
-        "models": [], "installed": installed, "selectedModel": null, "recommended": "p",
-        "devices": [], "selectedDevice": null, "muteWhileRecording": true, "ready": false,
-        "downloads": downloads, "unsupported": null, "transcribeOn": null,
-    })
-}
-
-fn bar(app: &App, model: &str) -> Option<Progress> {
-    app.part::<Transcription>()?.download(LOCAL, model)
-}
-
-fn progress(app: &mut App, received: u64, more: Value) {
-    let mut payload = json!({ "modelId": "p", "received": received, "total": 100, "error": null, "cancelled": false });
-    payload
-        .as_object_mut()
-        .unwrap()
-        .extend(more.as_object().unwrap().clone());
-    settings::event(app, "transcription_download_progress", &payload, &mut Tx::default());
-}
-
-#[test]
-fn a_download_shows_at_once_and_ends_by_being_installed() {
-    let mut app = app(None);
-    settings::download(&mut app, LOCAL, "p");
-    assert_eq!(bar(&app, "p"), Some(Progress { received: 0, total: 1 }));
-    progress(&mut app, 40, json!({}));
-    assert_eq!(
-        bar(&app, "p"),
-        Some(Progress {
-            received: 40,
-            total: 100
-        })
-    );
-    progress(&mut app, 100, json!({}));
-    assert_eq!(bar(&app, "p"), None);
-    assert_eq!(out(), ["download_transcription_model", "transcription_status"]);
-    answer(&mut app, "download_transcription_model", Ok(Value::Null));
-    answer(&mut app, "transcription_status", Ok(status(&["p"], json!([]))));
-    answer(&mut app, "transcription_status", Ok(status(&["p"], json!([]))));
-}
-
-#[test]
-fn a_failed_or_cancelled_download_drops_its_bar() {
-    let mut app = app(None);
-    progress(&mut app, 40, json!({}));
-    progress(&mut app, 40, json!({ "error": "no room" }));
-    assert_eq!(bar(&app, "p"), None);
-    progress(&mut app, 40, json!({}));
-    progress(&mut app, 40, json!({ "cancelled": true }));
-    assert_eq!(bar(&app, "p"), None);
-    assert!(out().is_empty());
-
-    progress(&mut app, 40, json!({}));
-    settings::cancel_download(&mut app, LOCAL, "p");
-    assert_eq!(bar(&app, "p"), None);
-    answer(&mut app, "cancel_transcription_download", Ok(Value::Null));
-
-    settings::download(&mut app, LOCAL, "p");
-    answer(&mut app, "download_transcription_model", Err("no such model"));
-    assert_eq!(bar(&app, "p"), None);
-    answer(
-        &mut app,
-        "transcription_status",
-        Err("unknown command `transcription_status`"),
-    );
-    let machines = &app.part::<Transcription>().unwrap().machines;
-    assert!(settings::too_old(machines[LOCAL].as_ref().unwrap_err()));
-}
-
-#[test]
-fn a_read_draws_downloads_begun_elsewhere_and_keeps_nearer_counts() {
-    let mut app = app(None);
-    settings::open(&mut app, &[]);
-    progress(&mut app, 70, json!({}));
-    let running = json!([
-        { "modelId": "p", "received": 50, "total": 100 },
-        { "modelId": "q", "received": 5, "total": 10 },
-        { "modelId": "done", "received": 1, "total": 10 },
-    ]);
-    answer(&mut app, "transcription_status", Ok(status(&["done"], running)));
-    assert_eq!(
-        bar(&app, "p"),
-        Some(Progress {
-            received: 70,
-            total: 100
-        })
-    );
-    assert_eq!(bar(&app, "q"), Some(Progress { received: 5, total: 10 }));
-    assert_eq!(bar(&app, "done"), None);
-}
-
-#[test]
-fn a_pick_is_read_back_and_so_is_one_made_over_ssh() {
-    let mut app = app(None);
-    settings::select_model(&mut app, LOCAL, Some("p"));
-    assert_eq!(
-        answer(&mut app, "select_transcription_model", Ok(Value::Null)),
-        json!({ "modelId": "p" })
-    );
-    answer(&mut app, "transcription_status", Ok(status(&[], json!([]))));
-    settings::set_transcribe_on(&mut app, LOCAL);
-    assert_eq!(
-        answer(&mut app, "set_transcribe_on", Err("disk full")),
-        json!({ "server": null })
-    );
-    assert!(out().is_empty());
-    settings::event(&mut app, "transcription_changed", &Value::Null, &mut Tx::default());
-    answer(&mut app, "transcription_status", Ok(status(&[], json!([]))));
-}
-
-#[test]
-fn only_a_connected_server_that_can_run_a_model_is_listed() {
-    let server = |id: &str, more: Value| {
-        let mut row = json!({ "id": id, "name": id, "status": "connected", "transcription": true, "cloud": false });
-        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        serde_json::from_value::<settings::Server>(row).unwrap()
-    };
-    let all = vec![
-        server("vps", json!({})),
-        server("off", json!({ "status": "offline" })),
-        server("old", json!({ "transcription": false })),
-        server("task", json!({ "cloud": true })),
-    ];
-    let listed = settings::transcription_servers(all);
-    assert_eq!(listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["vps"]);
 }
 
 /// Any of these left to the wire would reach a server, which knows none of the

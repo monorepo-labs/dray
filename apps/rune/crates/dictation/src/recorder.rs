@@ -11,10 +11,9 @@ use std::time::{Duration, Instant};
 use dray_core::transcription::TranscribeOutcome;
 use ui_base::kit::Voice;
 use ui_base::rune::{AppHandle, Tx};
-use ui_base::{error_text, json, Action, App, Page, Reply};
+use ui_base::{error_text, json, Action, App, Page, Reply, Sound};
 
 use crate::level::{voice_level, Swell, OUT};
-use crate::sound::{play, Sound};
 use crate::{ask, engine, tell};
 
 /// Which composer the words are for: a session's id or a draft's key, `None`
@@ -89,7 +88,7 @@ pub fn dictating(app: &App) -> bool {
 
 /// The composer a shortcut speaks into: the one behind whatever covers it.
 pub fn composer(app: &App) -> Target {
-    app.composer().map(str::to_string)
+    app.on_screen().map(str::to_string)
 }
 
 fn state(app: &mut App) -> &mut Recorder {
@@ -142,7 +141,7 @@ pub fn start(app: &mut App, target: Target, tx: &mut Tx) {
                 r.phase = Phase::Recording;
                 r.beam.light(handle);
                 // After the refusals: the tone says the microphone is open.
-                sound(app, Sound::Start);
+                app.act(Action::Play(Sound::DictationStart), tx);
             }
         }
     });
@@ -250,7 +249,7 @@ pub fn again(app: &mut App, target: Target, tx: &mut Tx) {
         json!({ "path": path }),
         move |app, reply, tx| {
             let replace = |app: &mut App, new: String, tx: &mut Tx| {
-                sound(app, Sound::Stop);
+                app.act(Action::Play(Sound::DictationStop), tx);
                 let composer = target.clone();
                 app.act(Action::ReplaceInDraft { composer, old, new }, tx);
             };
@@ -321,13 +320,6 @@ fn needs_model(app: &mut App, tx: &mut Tx) {
     app.act(Action::OpenSettings("transcription"), tx);
 }
 
-/// A snapshot and a test are silent.
-fn sound(app: &App, which: Sound) {
-    if app.handle().is_some() {
-        play(which);
-    }
-}
-
 fn keep(app: &mut App, target: Target, path: String, words: String) {
     let before = state(app).kept.insert(
         target,
@@ -344,7 +336,7 @@ fn keep(app: &mut App, target: Target, path: String, words: String) {
 /// The one place a stop's or a retry's outcome is read, so the two cannot differ.
 fn apply(app: &mut App, outcome: TranscribeOutcome, tx: &mut Tx) {
     let mut land = |app: &mut App, text: String| {
-        sound(app, Sound::Stop);
+        app.act(Action::Play(Sound::DictationStop), tx);
         state(app).saved_audio = None;
         let target = state(app).target.clone();
         app.act(

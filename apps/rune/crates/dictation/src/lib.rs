@@ -1,8 +1,6 @@
-//! Dictation, under both screens that show it: the composer's microphone
-//! (`parts/dictation`) and Settings' Transcription tab (`parts/dictation-settings`).
+//! Dictation, under the composer's microphone (`parts/dictation`).
 //!
-//! [`recorder`] is `useRecorder` and [`settings`] is `useTranscriptionSettings`.
-//! [`engine`] is the microphone and the model, in this process: a server has no
+//! [`recorder`] is `useRecorder`. [`engine`] is the microphone and the model, in this process: a server has no
 //! microphone, so these commands never go to one.
 #![allow(unexpected_cfgs)]
 
@@ -17,9 +15,7 @@ pub mod async_runtime {
 pub mod engine;
 mod level;
 pub mod recorder;
-pub mod settings;
 mod sleep;
-pub mod sound;
 
 #[cfg(test)]
 mod tests;
