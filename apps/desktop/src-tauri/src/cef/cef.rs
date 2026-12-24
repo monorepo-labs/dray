@@ -398,15 +398,13 @@ fn start() -> Option<bool> {
         ..Default::default()
     };
     let mut cef_app = DrayApp::new();
-    let init = || {
-        keeping_signals(|| {
-            initialize(Some(args.as_main_args()), Some(&settings), Some(&mut cef_app), std::ptr::null_mut()) == 1
-        })
-    };
     #[cfg(target_os = "linux")]
-    let ok = pump_source::without_busy_source(init);
-    #[cfg(not(target_os = "linux"))]
-    let ok = init();
+    let sources = pump_source::mark();
+    let ok = keeping_signals(|| {
+        initialize(Some(args.as_main_args()), Some(&settings), Some(&mut cef_app), std::ptr::null_mut()) == 1
+    });
+    #[cfg(target_os = "linux")]
+    pump_source::remove_busy_since(sources);
     if !ok {
         eprintln!("cef: initialize failed");
         return Some(false);

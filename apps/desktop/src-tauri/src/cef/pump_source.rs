@@ -17,17 +17,20 @@ use gtk::glib::ffi;
 use std::ffi::{c_void, CStr};
 use std::ptr::null_mut;
 
-/// Runs `init`, then destroys the sources libcef.so attached to the default
-/// context during it that keep a poll from sleeping. Main thread, where that
-/// context dispatches and frees its sources, so none goes while it is read.
-pub(super) fn without_busy_source<T>(init: impl FnOnce() -> T) -> T {
+/// Where GTK's main loop stands before CEF starts, for `remove_busy_since`.
+/// Main thread.
+pub(super) fn mark() -> u32 {
+    unsafe { next_id(null_mut()) }
+}
+
+/// Destroys the sources libcef.so attached to GTK's main loop since `mark`
+/// that keep a poll from sleeping. Main thread, where that loop dispatches
+/// and frees its sources, so none goes while it is read.
+pub(super) fn remove_busy_since(mark: u32) {
     unsafe {
-        let first = next_id(null_mut());
-        let out = init();
-        if destroy_busy(null_mut(), first..next_id(null_mut()), in_libcef) == 0 {
+        if destroy_busy(null_mut(), mark..next_id(null_mut()), in_libcef) == 0 {
             eprintln!("cef: no busy GLib source to remove");
         }
-        out
     }
 }
 
