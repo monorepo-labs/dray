@@ -2486,9 +2486,14 @@ dependencies = [
 name = "part-sandboxes"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "futures",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
