@@ -311,6 +311,11 @@ pub enum Action {
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
+    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
+    ShowIssue {
+        session: String,
+        issue: IssueRef,
+    },
     /// Bring the sign-in gate up over the app (`askSignIn`).
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
