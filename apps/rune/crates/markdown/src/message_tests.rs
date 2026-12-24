@@ -284,5 +284,5 @@ fn a_list_numbered_past_counting_still_draws() {
         i64::MIN
     ));
     wait(&mut w);
-    assert!(w.find("m/2/copy").is_some());
+    assert!(w.find("m/1/copy").is_some());
 }
