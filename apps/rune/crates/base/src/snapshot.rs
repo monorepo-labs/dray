@@ -16,6 +16,9 @@ use crate::{App, Part};
 /// A name, and what puts the app in the state to draw.
 pub type Scene = (&'static str, fn(&mut App));
 
+/// A reply that never lands, for what the wait for one looks like.
+pub const WAITING: Reply = Err(Value::Null);
+
 /// Runs Rune's snapshot tool over `scenes`. `DRAY_UI_MODE=light` and
 /// `DRAY_UI_THEME=gruvbox` draw them in another look.
 pub fn run(scenes: &'static [Scene]) {
@@ -63,7 +66,7 @@ impl App {
         self.replies(&own);
     }
 
-    /// [`App::answers`] where some of them are refusals.
+    /// [`App::answers`] where some are refusals, or [`WAITING`] for good.
     pub fn replies(&mut self, replies: &[(&str, Reply)]) {
         let answer = |reply: &Reply| {
             let reply = reply.clone();
