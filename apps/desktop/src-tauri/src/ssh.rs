@@ -25,7 +25,6 @@ const KEYGEN: &str = "/usr/bin/ssh-keygen";
 /// The machine logging in, in a failure's words: a Linux server runs this too.
 pub(crate) const HERE: &str = if cfg!(target_os = "macos") { "This Mac" } else { "This machine" };
 /// `HERE` mid-sentence, for the app's own server and boat errors.
-#[cfg(feature = "desktop")]
 pub(crate) const HERE_MID: &str = if cfg!(target_os = "macos") { "this Mac" } else { "this machine" };
 
 /// Where `dray-serve` listens on the server, as `dray setup` leaves it.
@@ -124,7 +123,7 @@ pub fn parse(line: &str) -> Result<Target, String> {
     Ok(Target { dest: dest.to_string(), port })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -137,7 +136,7 @@ pub enum Stage {
 }
 
 /// What the reader can do about a failure, drawn beside its sentence.
-#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Fix {
@@ -693,7 +692,6 @@ pub async fn trust(target: &Target, fingerprint: &str) -> Result<(), String> {
 /// Replaces what `before` pinned with `key`, filed the way `after` will look it
 /// up. `key` comes from boat's API, never from the connection it will check. No
 /// file changes when it is already what ssh holds; answers whether one did.
-#[cfg(feature = "desktop")]
 pub(crate) async fn pin_key(before: &Resolved, after: &Resolved, key: &str) -> Result<bool, String> {
     let name = after.known_as();
     let file = &after.known_hosts[0];
