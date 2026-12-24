@@ -358,6 +358,25 @@ fn a_probe_that_fails_goes_on_to_the_login() {
 }
 
 #[test]
+fn a_server_is_asked_by_name_and_named_as_the_app_does() {
+    let mut app = App::bare();
+    app.answers(&[("update_server", json!("current"))]);
+    let more = json!({ "name": "Studio", "release": "0.22.1" });
+    app.machines.servers.list = vec![ui_base::servers::fixture::server("box", more)];
+    let machines = Machines::default();
+    assert_eq!((machines.name)(&app, "box"), "Studio");
+    assert!(!(machines.asleep)(&app, "box"));
+    let now = (machines.release)(&app, "box");
+    assert_eq!((now.connected, now.version.as_deref()), (true, Some("0.22.1")));
+    assert_eq!((machines.release)(&app, "gone"), Release::default());
+    (machines.update)(
+        &mut app,
+        "box",
+        Box::new(|_, reply, _| assert_eq!(reply, Ok(json!("current")))),
+    );
+}
+
+#[test]
 fn a_sleeping_machine_is_woken_first() {
     thread_local!(static WAKE: RefCell<Option<Land>> = const { RefCell::new(None) });
     let mut app = app();
