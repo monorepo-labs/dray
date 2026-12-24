@@ -651,6 +651,12 @@ A bot's routines, runs and library.
 
 Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/LibrarySection.tsx` `hooks/useLibrary.ts` `hooks/useRoutines.ts` `lib/library.ts` `lib/routines.ts`
 
+**Done**, bar editing a Library doc. It draws the bot's sections of the More tab at `Place::More(Library | Routines | Detail)`, and its runs at `Place::BotRuns(session)`.
+
+- **bot-tasks** draws `Place::BotRuns(session)` under its task list. `Action::OpenRun` on a run with no tab of its own opens its row there.
+- **runs** takes `Action::OpenRun { session, run }` for a subagent with a tab. `runs_view.rs` draws `RunRow` and `RunHeading` itself, until that job shares them.
+- **docs**: `doc.rs` reads a Library doc. Its Edit, Save and stale strip wait on `ui-docs`.
+
 ### settings-spaces
 
 `parts/settings-spaces` · needs `settings-rows` `store-index` · [cases](port/settings.md) · 937 lines

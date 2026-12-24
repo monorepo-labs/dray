@@ -2173,9 +2173,13 @@ dependencies = [
 name = "part-bot-panel"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-markdown",
 ]
 
 [[package]]
