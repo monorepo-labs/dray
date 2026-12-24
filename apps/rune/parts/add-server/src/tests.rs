@@ -668,6 +668,25 @@ impl Part for Agents {
     }
 }
 
+/// Whether what `is` finds is in the box named `scroller`, and so scrolls with it.
+fn inside(rt: &Runtime<App>, scroller: &str, is: impl Fn(&rune::ElementInfo) -> bool) -> bool {
+    let found = rt.elements().into_iter().find(|e| is(e)).expect("drawn");
+    let names = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(scroller));
+    found.path.starts_with(&format!("{}/", names.expect("drawn").path))
+}
+
+#[test]
+fn the_installers_lines_are_in_the_box_that_scrolls() {
+    let mut app = app(&[("survey_server", survey(false, false, None))]);
+    ask(&mut app, set_up());
+    scene::installing(&mut app, &["Downloading dray"; 40]);
+    app.stage((600.0, 400.0), |_| el());
+    let mut rt = ui_base::offscreen(app);
+    wait(&mut rt);
+    let lines = |e: &rune::ElementInfo| e.text.as_ref().is_some_and(|t| t.contains('\n'));
+    assert!(inside(&rt, "server-setup/log", lines));
+}
+
 #[test]
 fn the_logins_put_their_controls_in_the_footer_and_a_form_hides_done() {
     let mut app = App::with_parts(&[&AddServer, &Agents]);
@@ -679,6 +698,7 @@ fn the_logins_put_their_controls_in_the_footer_and_a_form_hides_done() {
     wait(&mut rt);
     let shown = |rt: &Runtime<App>| ["agents", "refresh", "back", "server-setup/done"].map(|k| shows(rt, k));
     assert_eq!(shown(&rt), [true, true, false, true]);
+    assert!(inside(&rt, "server-setup/logins", |e| e.key.as_deref() == Some("agents")));
     change(&mut rt, |app| app.part_mut::<Form>().0 = true);
     assert_eq!(shown(&rt), [true, false, true, false]);
 }

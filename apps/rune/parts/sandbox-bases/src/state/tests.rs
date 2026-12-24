@@ -364,3 +364,36 @@ fn typing_in_a_hidden_value_ends_with_its_page() {
     rt.frame(0.1);
     assert!(dropped(&mut rt), "and not after it");
 }
+
+#[test]
+fn a_log_and_a_pasted_env_are_in_the_boxes_that_scroll() {
+    let mut app = app(json!([base("acme/web", json!({}))]));
+    page::open(&mut app, "boat", "acme/web");
+    app.stage((800.0, 600.0), |app| {
+        rune::col().size(800.0, 600.0).children(crate::setup::draw(app))
+    });
+    let mut rt = ui_base::offscreen(app);
+    let inside = |rt: &rune::Runtime<App>, scroller: &str, is: &dyn Fn(&rune::ElementInfo) -> bool| {
+        let all = rt.elements();
+        let of = all.iter().find(|e| e.key.as_deref() == Some(scroller)).expect("drawn");
+        let found = all.iter().find(|e| is(e)).expect("drawn");
+        found.path.starts_with(&format!("{}/", of.path))
+    };
+    rt.update(|app, _| {
+        bases(app).page.as_mut().unwrap().pasting = Some(rune::TextEdit::new("KEY=made-up"));
+    });
+    rt.frame(0.1);
+    rt.frame(0.1);
+    let field = |e: &rune::ElementInfo| e.key.as_deref() == Some("bases/env-text");
+    assert!(inside(&rt, "bases/env-box", &field));
+    rt.update(|app, _| {
+        app.answers(&[("boat_base_log", json!("one\ntwo"))]);
+        let page = bases(app).page.as_mut().unwrap();
+        page.pasting = None;
+        read_log(app, "boat", "acme/web", "install", "Install log".into());
+    });
+    rt.frame(0.1);
+    rt.frame(0.1);
+    let lines = |e: &rune::ElementInfo| e.text.as_deref() == Some("one\ntwo");
+    assert!(inside(&rt, "bases/log", &lines));
+}

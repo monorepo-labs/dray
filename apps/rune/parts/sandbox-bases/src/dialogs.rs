@@ -362,8 +362,8 @@ pub fn step_log(app: &App, log: &Log) {
                 .radius(radius::LG)
                 .fill(c.veil_raised)
                 .scroll(ScrollSpec::stick_bottom())
-                .scroll_bar_styled(look.scroll_bar())
-                .child(body),
+                .child(body)
+                .scroll_bar_styled(look.scroll_bar()),
         );
     }
     let button = |key: &str, label: &str| {
@@ -416,8 +416,8 @@ pub fn paste_env(app: &App, edit: &TextEdit) {
         .border(1.0, if edit.focused { c.ring } else { c.input })
         .focus_within_ring(3.0, 0.0, fade(c.ring, 0.5))
         .scroll(ScrollSpec::default())
-        .scroll_bar_styled(look.scroll_bar())
-        .child(field);
+        .child(field)
+        .scroll_bar_styled(look.scroll_bar());
     let shut = move |app: &mut App| {
         if let Some(open) = pasted(app) {
             *open = None;

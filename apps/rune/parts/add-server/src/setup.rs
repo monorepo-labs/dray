@@ -519,7 +519,6 @@ fn log(app: &App, setup: &Setup) -> El {
         .key(LOG)
         .max_h(224.0)
         .scroll(ScrollSpec::stick_bottom())
-        .scroll_bar_styled(look.scroll_bar())
         .radius(radius::MD)
         .border(1.0, if look.dark { look.c.input } else { look.c.border })
         .px(8.0)
@@ -532,6 +531,7 @@ fn log(app: &App, setup: &Setup) -> El {
                 .selection_copy(|picked| Some(picked.text().replace(BREAK, "")))
                 .wrap_anywhere(),
         )
+        .scroll_bar_styled(look.scroll_bar())
 }
 
 /// The accounts job's rows for this one server, in half the window at most.
@@ -543,8 +543,8 @@ fn logins(app: &App, id: &str) -> El {
         .key("server-setup/logins")
         .max_h(app.window.get().size.1 / 2.0)
         .scroll(ScrollSpec::default())
-        .scroll_bar_styled(app.look().scroll_bar())
         .child(rows)
+        .scroll_bar_styled(app.look().scroll_bar())
 }
 
 /// React's `autoFocus`, which takes hold as the button appears. Rune's own only
