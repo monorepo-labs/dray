@@ -204,7 +204,8 @@ impl Button {
             Variant::Outline if look.dark => fill,
             Variant::Ghost | Variant::Outline => soft,
             Variant::Secondary => c.secondary,
-            _ => hover,
+            // The others have no such rule: open, they stay as they are.
+            _ => fill,
         });
         let rest_ink = if self.muted && held.is_none() {
             c.muted_foreground
