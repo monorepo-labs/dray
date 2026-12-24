@@ -21,6 +21,7 @@ mod runs;
 pub mod sign_in;
 pub mod snapshot;
 mod start;
+mod tab;
 pub mod to_task;
 mod updater;
 mod window;
@@ -38,6 +39,7 @@ pub use part::{
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};
 pub use start::{DraftRow, Picks, Start, draft_key};
+pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};
 pub use updater::{ManualCheck, UpdateStatus, Updater};
 pub use window::{offscreen, run};
 pub use window_controls::window_controls;

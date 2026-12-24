@@ -105,7 +105,7 @@ pub fn kbd(look: &Look, label: &str) -> El {
 }
 
 /// [`kbd`] whose label turns `lit` with the hover group it sits in, as a menu's lit row does.
-pub(crate) fn keycap(look: &Look, label: &str, lit: rune::Color) -> El {
+pub fn keycap(look: &Look, label: &str, lit: rune::Color) -> El {
     let ink = look.c.muted_foreground;
     let key = |key: &str| match key {
         "\u{2190}" => icon(&lucide::ARROW_LEFT, 12.0).color(ink).group_color(lit),

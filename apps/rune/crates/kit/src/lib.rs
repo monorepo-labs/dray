@@ -36,7 +36,7 @@ pub use button::{Button, Size, Variant};
 pub use chip::{ChipTask, opens_menu, task_chip, task_chip_menu};
 pub use confetti::{Paper, burst_confetti, confetti_layer};
 pub use dialog::{Dialog, in_dialog};
-pub use field::{FieldState, input, input_box, kbd, spinner, switch};
+pub use field::{FieldState, input, input_box, kbd, keycap, spinner, switch};
 pub use frame::{CONTROLS_TRAIL, tall_sheet};
 pub use list::{
     Folds, ListGroup, divider, empty, fold_heading, group_header, group_header_marked, list_row, section_heading,
