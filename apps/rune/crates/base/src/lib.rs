@@ -21,6 +21,7 @@ mod reach;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
+mod start;
 pub mod to_task;
 mod updater;
 mod window;
@@ -33,10 +34,11 @@ pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use part::{
     Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts,
-    TermAct, Tray, View, Work,
+    TermAct, Tray, Typing, View, Work,
 };
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};
+pub use start::{DraftRow, Picks, Start, draft_key};
 pub use updater::{ManualCheck, UpdateStatus, Updater};
 pub use window::{offscreen, run};
 pub use window_controls::window_controls;
