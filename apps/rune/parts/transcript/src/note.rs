@@ -2,9 +2,8 @@
 //! thought, a notice, a failure, and what the agent is doing now (`EventRow.tsx`).
 
 use chrono::{DateTime, Local};
-use rune::{Cursor, El, TextStyle, col, icon, memo, row, text};
+use rune::{Cursor, El, TextStyle, col, memo, row, text};
 use ui_base::dray_core::events::AgentEventPayload as P;
-use ui_base::icons::lucide;
 use ui_base::store::{Chat, time};
 use ui_base::theme::{Theme, fade};
 use ui_base::{Action, App, PanelTab, faces, kit, type_};
@@ -59,20 +58,6 @@ fn truncate(s: &str, max: usize) -> String {
     format!("{}…", kept.collect::<String>())
 }
 
-/// The chevron a fold shows on hover, and keeps while it is open.
-pub fn chevron(look: &Theme, open: bool) -> El {
-    let (turn, rest) = if open {
-        (std::f32::consts::FRAC_PI_2, 1.0)
-    } else {
-        (0.0, 0.0)
-    };
-    icon(&lucide::CHEVRON_RIGHT, 12.0)
-        .color(look.c.muted_foreground)
-        .animated_changes()
-        .rotate(turn)
-        .group_opacity(rest, 1.0)
-}
-
 /// The line a stretch of work folds behind.
 pub fn fold(app: &App, key: &str, label: &str, open: bool) -> El {
     let look = app.look();
@@ -93,7 +78,7 @@ pub fn fold(app: &App, key: &str, label: &str, open: bool) -> El {
         .gap(8.0)
         .items_center()
         .child(words)
-        .child(chevron(look, open))
+        .child(kit::fold_chevron(look, open))
         .on_press(move |app: &mut App| app.part_mut::<State>().fold(&of, !open));
     kit::focus_ring(look, e)
 }
@@ -123,7 +108,7 @@ pub fn thought(app: &App, id: &str, said: &str, encrypted: bool, streaming: bool
             .expanded(open)
             .hover_group()
             .cursor(Cursor::Default)
-            .child(chevron(look, open))
+            .child(kit::fold_chevron(look, open))
             .on_press(move |app: &mut App| app.part_mut::<State>().toggle(&of));
         kit::focus_ring(look, head)
     } else {

@@ -169,7 +169,7 @@ Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `compo
 
 `crates/code` · needs `theme` · [cases](port/code.md) · 1,174 lines
 
-Highlighted code and diffs. **Wires `rune-highlights` and `rune-kit-core`'s `DiffView`** (see *Libraries*); the colours are set and match. Left: the 13 code themes, the ranged read, many edits in one call, highlighting off the UI thread.
+Highlighted code and diffs. **Wires `rune-highlights` and `rune-kit-core`'s `DiffView`** (see *Libraries*); the colours are set and match. `Lines` is the ranged read, `sides` is `lib/diff.ts`, and `diff::drawn` puts several diffs in one list. A patch's own edits are drawn by `tools`. Left: the 13 code themes, highlighting off the UI thread, and what `DiffView` can't do yet: one column of numbers in a unified diff, rounded folds, a dashed bar on what was removed, word marks as soft as React's.
 
 Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components/chat/FileEdits.tsx` `components/DiffWorkerPool.tsx` `hooks/useCodeTheme.ts` `hooks/useHighlighter.ts` `lib/codePlugin.ts` `lib/codeTheme.ts` `lib/diff.ts`
 
@@ -349,12 +349,11 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
 `parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
 
-One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Three draw their own: secret lines (`secrets`), the orb's shapes (`faces`), the row of a call still being written (`tools`). The rest is still this job's to wire, once the crate it needs has landed:
+One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Two draw their own: secret lines (`secrets`) and the orb's shapes (`faces`). The rest is still this job's to wire, once the crate it needs has landed:
 
 - `text`: marks, tags, paths and links in a bubble, sent and queued.
 - `pictures`: the pictures on a prompt, sent and queued, and the media row under a closed fold.
 - `composer`: a prompt still uploading, dimmed, with "Uploading N%".
-- `tools`: a file edit that no call made, standing alone.
 - `bot-chat`: the Reply button on hover, reply quotes and reactions.
 
 Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `components/chat/UserMessage.tsx` `components/chat/AssistantMessage.tsx` `components/chat/Reasoning.tsx` `components/chat/ClampedBody.tsx` `components/chat/ApiRetryIndicator.tsx` `components/chat/WorkingIndicator.tsx` `components/chat/BackgroundTasksIndicator.tsx` `components/chat/QueuedMessages.tsx` `lib/pluginBrand.ts`
@@ -363,7 +362,12 @@ Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `component
 
 `parts/tools` · needs `turns` `code` · [cases](port/tools.md) · 1,326 lines
 
-Tool calls: one row each, grouped runs, what each expands to, the call still being written.
+Tool calls: one row each, grouped runs, what each expands to, the call still being written. **Done**, but for what waits on other jobs:
+
+- `pictures`: the pictures a call came back with. They are the word "image" till then.
+- `faces`: the shapes of the orb by a running subagent.
+- `markdown`: `file_link` for a path in a row. Rows have their own till then.
+- `code`: one column of line numbers in a diff, the shape of its folds and removed bars, the code themes.
 
 Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `components/chat/StreamingToolCall.tsx` `components/chat/SubagentRow.tsx` `components/chat/TodoList.tsx` `lib/streaming.ts` `lib/todos.ts`
 
