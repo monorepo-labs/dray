@@ -748,7 +748,7 @@ fn stance_for(harness: Harness, mode: ApprovalPolicy, starts: bool) -> ApprovalP
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::session_json;
+    use crate::fixture::{Asked, session_json};
     use crate::seen::Looking;
 
     fn models(of: &[(&str, &[&str], bool)]) -> Vec<Model> {
@@ -792,6 +792,29 @@ mod tests {
             (prefs.permission_mode, prefs.use_worktree),
             (ApprovalPolicy::Plan, true)
         );
+    }
+
+    #[test]
+    fn models_a_dropped_server_never_gave_are_read_when_it_is_back() {
+        let mut store = store();
+        let there = json!({ "cwd": crate::place::qualify("/x", "box") });
+        store.land_sessions(json!([session_json("far", "Far", "2026-01-01T00:00:00Z", there)]));
+        store.look(at(Some("far")), 1);
+        let asks = |store: &mut Store| {
+            let mut calls = Asked::all(store);
+            calls.retain(|c| c.cmd == "list_models");
+            calls
+        };
+        let first = asks(&mut store).pop().expect("read as the task opens");
+        first.fails(&mut store, "box is not connected");
+        store.event_from("den", "live_state", &json!({}));
+        assert!(asks(&mut store).is_empty(), "not for another server");
+        store.event_from("box", "live_state", &json!({}));
+        let again = asks(&mut store).pop().expect("read again");
+        again.answers(&mut store, json!(models(&[("haiku", &["low"], false)])));
+        assert!(store.picks.models.contains_key(&("box".into(), Harness::ClaudeCode)));
+        store.event_from("box", "live_state", &json!({}));
+        assert!(asks(&mut store).is_empty(), "held now");
     }
 
     #[test]
