@@ -33,7 +33,7 @@ use tokio_tungstenite::{
 use crate::{
     guide,
     health::Health,
-    lines::Lines,
+    lines::{Counted, Lines},
     protocol,
     router::{Everywhere, Found},
     site::{No, Site},
@@ -353,13 +353,15 @@ async fn dial(mut req: Request<Incoming>, ticket: Option<String>, service: Arc<S
     let on = hyper::upgrade::on(&mut req);
     tokio::spawn(async move {
         let Ok(io) = on.await else { return };
+        let read = Arc::default();
+        let io = Counted { io: TokioIo::new(io), read: Arc::clone(&read) };
         let config = WebSocketConfig::default().read_buffer_size(LINE_BUFFER).max_message_size(Some(wire::MAX_MESSAGE)).max_frame_size(Some(wire::MAX_MESSAGE));
-        let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(config)).await;
+        let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
         let renew = |ticket: String| {
             let service = service.clone();
             async move { service.site.ticket(&ticket, &service.origin).await }
         };
-        service.lines.hold(server, until, socket, renew).await;
+        service.lines.hold(server, until, socket, read, renew).await;
     });
     let mut answer = reply(StatusCode::SWITCHING_PROTOCOLS, "", "");
     let headers = answer.headers_mut();

@@ -17,14 +17,17 @@ export function useAssistants(account: string | null) {
   // order, and a read while one is out would undo it on screen.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const waiting = useRef(0);
+  // Counts changes made, since a read sent before one can land after it saved.
+  const changes = useRef(0);
   const current = useRef(account);
   current.current = account;
 
   const load = useCallback(async () => {
     if (!account || waiting.current) return;
+    const before = changes.current;
     try {
       const now = await invoke<Assistants>("mcp_assistants", {}, LOCAL);
-      if (waiting.current || current.current !== account) return;
+      if (waiting.current || changes.current !== before || current.current !== account) return;
       saved.current = now;
       setFound(now);
     } catch (e) {
@@ -47,6 +50,7 @@ export function useAssistants(account: string | null) {
     setError(null);
     setFound((all) => all && next(all));
     waiting.current += 1;
+    changes.current += 1;
     queue.current = queue.current
       .then(() => invoke(cmd, args, LOCAL))
       .then(() => {

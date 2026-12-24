@@ -123,8 +123,12 @@ async fn main() {
                     }
                 }
             }
-            _ = term.recv() => return,
-            _ = tokio::signal::ctrl_c() => return,
+            _ = term.recv() => break,
+            _ = tokio::signal::ctrl_c() => break,
         }
     }
+    // Told what became of its call, an assistant checks before trying a change
+    // again; hung up on, it just tries again.
+    service.lines.close();
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }

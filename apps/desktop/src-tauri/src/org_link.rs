@@ -10,12 +10,13 @@
 //! the browser ([`crate::dray_account`]), and hands the result to [`adopt`].
 
 use std::{
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::watch;
 use ts_rs::TS;
 
 use crate::{sink::Sink, store};
@@ -131,13 +132,14 @@ async fn read() -> Option<Held> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Woken each time the link is made, moved or dropped.
-static MOVED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Marked each time the link is made, moved or dropped. A mark waits to be
+/// read: whoever holds a line can be mid-request with the old credential.
+static MOVED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
-/// Waits for the link to be made, moved or dropped, for what holds a line
-/// under it ([`crate::mcp::link`]).
-pub async fn moved() {
-    MOVED.notified().await;
+/// Each time the link is made, moved or dropped from here on, for what holds a
+/// line under it ([`crate::mcp::link`]).
+pub fn moves() -> watch::Receiver<()> {
+    MOVED.subscribe()
 }
 
 async fn write(held: Option<&Held>) -> Result<(), String> {
@@ -152,7 +154,7 @@ async fn write(held: Option<&Held>) -> Result<(), String> {
             _ => Ok(()),
         },
     };
-    MOVED.notify_waiters();
+    MOVED.send_replace(());
     written
 }
 
