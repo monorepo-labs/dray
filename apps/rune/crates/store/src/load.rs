@@ -253,6 +253,20 @@ impl Store {
         self.follow_writes();
     }
 
+    /// A read of a session's newest turns, for a snapshot to land by itself.
+    pub fn land_transcript(&mut self, id: &str, reply: Reply) {
+        self.open(id);
+        self.loads.tickets += 1;
+        let ticket = self.loads.tickets;
+        let read = TailRead {
+            ticket,
+            hovers: 0,
+            kept: true,
+        };
+        self.loads.reads.insert(id.into(), read);
+        self.land_tail(id, ticket, false, self.clock, reply);
+    }
+
     /// Loads a transcript without selecting it: a pane beside the chat, or a
     /// session a key press away.
     pub fn ensure_loaded(&mut self, id: &str, touch: bool) {
