@@ -175,8 +175,13 @@ async fn serve(
             }
         }
     };
-    for done in pending.into_values().chain(waiting.map(|c| c.done)) {
-        done(Err(why.clone().into()));
+    // A write that was sent may have landed, so its error says so in the React
+    // app's words, which `unanswered` in parts/issue-panel reads.
+    for done in pending.into_values() {
+        done(Err("the connection closed before the server answered".into()));
+    }
+    for call in waiting {
+        (call.done)(Err(why.clone().into()));
     }
     (!gone).then_some(why)
 }
