@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { PoolClient } from "pg";
 
 import { pool } from "./db";
 import { APP_KINDS, type AppKind, hashSecret, newSecret } from "./link";
@@ -60,8 +61,9 @@ export function backToApp(req: AppAuthRequest, params: Record<string, string>): 
 
 /// Mints the one-time code the app trades for its credentials. Kept in Better
 /// Auth's own `verification` table, keyed by the code's hash, so a leaked
-/// database row can't be replayed.
-export async function mintAppCode(userId: string, req: AppAuthRequest): Promise<string> {
+/// database row can't be replayed. Good only while the browser's `session`
+/// that made it is.
+export async function mintAppCode({ id, userId }: { id: string; userId: string }, req: AppAuthRequest): Promise<string> {
   const code = newSecret("drc_");
   await pool.query(
     `insert into verification (id, identifier, value, "expiresAt", "createdAt", "updatedAt")
@@ -69,7 +71,7 @@ export async function mintAppCode(userId: string, req: AppAuthRequest): Promise<
     [
       crypto.randomUUID(),
       `app-auth:${hashSecret(code)}`,
-      JSON.stringify({ userId, challenge: req.challenge, redirect: req.redirect, name: req.name, app: req.app }),
+      JSON.stringify({ userId, sessionId: id, challenge: req.challenge, redirect: req.redirect, name: req.name, app: req.app }),
       CODE_LIFE_SECS,
     ],
   );
@@ -78,8 +80,8 @@ export async function mintAppCode(userId: string, req: AppAuthRequest): Promise<
 
 /// Drops the codes an account's sign-ins are still on their way back with.
 /// `case` so only ours is read as JSON: Better Auth's own rows may not be.
-export async function dropAppCodes(userId: string): Promise<void> {
-  await pool.query(
+export async function dropAppCodes(userId: string, db: Pick<PoolClient, "query"> = pool): Promise<void> {
+  await db.query(
     `delete from verification where case when identifier like 'app-auth:%' then value::jsonb->>'userId' = $1 end`,
     [userId],
   );
@@ -90,14 +92,21 @@ export async function dropAppCodes(userId: string): Promise<void> {
 export async function claimAppCode(
   code: string,
   verifier: string,
-): Promise<{ userId: string; redirect: string; name: string; app: AppKind } | null> {
+): Promise<{ userId: string; sessionId?: string; redirect: string; name: string; app: AppKind } | null> {
   const { rows } = await pool.query<{ value: string; live: boolean }>(
     `delete from verification where identifier = $1 returning value, "expiresAt" > now() as live`,
     [`app-auth:${hashSecret(code)}`],
   );
   const row = rows[0];
   if (!row?.live) return null;
-  const held = JSON.parse(row.value) as { userId: string; challenge: string; redirect: string; name: string; app?: AppKind };
+  const held = JSON.parse(row.value) as {
+    userId: string;
+    sessionId?: string;
+    challenge: string;
+    redirect: string;
+    name: string;
+    app?: AppKind;
+  };
   const proof = createHash("sha256").update(verifier).digest("base64url");
   // A code minted before `app` was kept says nothing, and only desktop signed in then.
   return proof === held.challenge ? { ...held, app: held.app ?? "desktop" } : null;

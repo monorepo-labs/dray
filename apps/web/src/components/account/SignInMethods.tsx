@@ -119,7 +119,10 @@ export function SignInMethods({
     go("verify");
   };
   const verify = async (e: FormEvent) => {
-    const error = await run(e, () => authClient.emailOtp.verifyEmail({ email, otp: code.trim() }));
+    // With the password just typed, since proving the address clears any older one.
+    const error = await run(e, () =>
+      authClient.$fetch("/email-otp/verify-email", { method: "POST", body: { email, otp: code.trim(), password } }),
+    );
     if (error) return setError(error.message ?? "That code didn't work");
     signedIn();
   };
