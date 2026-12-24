@@ -10,6 +10,7 @@ pub mod relay;
 #[cfg(test)]
 mod tests;
 pub mod thin;
+pub mod todos;
 pub mod tools;
 mod transcript;
 mod turn;

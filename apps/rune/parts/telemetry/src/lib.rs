@@ -90,11 +90,11 @@ fn tell(app: &mut App, cmd: &str, args: Value) {
 #[cfg(test)]
 mod tests {
     use rune::Tx;
-    use ui_base::Report;
+    use ui_base::{Report, Work};
 
     use super::*;
 
-    /// Hears what is sent by its going unanswered, and nothing else fails here.
+    /// Hears what is sent by refusing it.
     struct Ear;
 
     #[derive(Default)]
@@ -103,6 +103,10 @@ mod tests {
     impl Part for Ear {
         fn id(&self) -> &'static str {
             "ear"
+        }
+
+        fn answer(&self, _: &str, _: &Value, _: &mut App) -> Option<Work> {
+            Some(Box::new(|| Err("heard".into())))
         }
 
         fn call_failed(&self, call: &FailedCall, app: &mut App) {

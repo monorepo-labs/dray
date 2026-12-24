@@ -77,13 +77,6 @@ fn class(error: &Value) -> Option<&'static str> {
             r"(?i)lost the connection to|is not connected|connection closed before|no server named|couldn't reach|error sending request",
         )
     });
-    // This app's own wire words both differently (`wire/src/live.rs`).
-    static WIRE_LATE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^wss?://\S+ did not answer in time"));
-    static WIRE_GONE: LazyLock<Regex> = LazyLock::new(|| {
-        pattern(
-            r"^(no Dray server is running on |could not reach wss?://|the server (closed the connection|stopped answering)$|IO error: |WebSocket protocol error: )",
-        )
-    });
 
     let Some(text) = error.as_str() else { return Some("ipc") };
     if text == "cancelled" {
@@ -103,10 +96,10 @@ fn class(error: &Value) -> Option<&'static str> {
             "http_4xx"
         });
     }
-    if LATE.is_match(text) || WIRE_LATE.is_match(text) {
+    if LATE.is_match(text) {
         return Some("timeout");
     }
-    if GONE.is_match(text) || WIRE_GONE.is_match(text) {
+    if GONE.is_match(text) {
         return Some("unreachable");
     }
     Some("refused")
@@ -149,23 +142,6 @@ mod tests {
             assert_eq!(super::class(&json!(error)), class, "{error}");
         }
         assert_eq!(class(&json!({ "message": "timed out", "code": "x" })), Some("ipc"));
-    }
-
-    #[test]
-    fn knows_this_apps_own_wire_going_away() {
-        for (error, class) in [
-            ("no Dray server is running on /home/ada/.dray", "unreachable"),
-            ("the server closed the connection", "unreachable"),
-            ("the server stopped answering", "unreachable"),
-            (
-                "could not reach ws://127.0.0.1:7341: IO error: Connection refused (os error 111)",
-                "unreachable",
-            ),
-            ("IO error: Connection reset by peer (os error 104)", "unreachable"),
-            ("ws://127.0.0.1:7341 did not answer in time", "timeout"),
-        ] {
-            assert_eq!(super::class(&json!(error)), Some(class), "{error}");
-        }
     }
 
     #[test]
