@@ -13,6 +13,7 @@ publish = false
 # pins there. Any other pair builds Rune twice and their crates' `El` is not ours.
 rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", features = ["markdown", "mermaid", "syntax"] }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 # The kit's own highlighter, for the token names it folds into seventeen kinds.
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 
@@ -65,6 +66,7 @@ ui-updates = { path = "crates/updates" }
 ui-code = { path = "crates/code" }
 ui-breaks = { path = "crates/breaks" }
 ui-cloud = { path = "crates/cloud" }
+ui-dictation = { path = "crates/dictation" }
 ui-docs = { path = "crates/docs" }
 ui-editor = { path = "crates/editor" }
 ui-issues = { path = "crates/issues" }

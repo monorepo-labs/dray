@@ -246,6 +246,36 @@ fn a_file_named_again_once_written_draws_where_it_is_named_again() {
     assert!(seen.image.is_some() && !seen.failed);
 }
 
+/// The place that found the file goes, and the one that never did stays.
+#[test]
+fn a_picture_that_came_is_not_lost_with_the_copy_that_found_it() {
+    let mut app = App::bare();
+    let picture = Picture::file("/tmp/shot.png");
+    mount(&mut app, &picture, "first", None, View::Visible, true);
+    app.answers(&[("read_file", reply("wide.png"))]);
+    mount(&mut app, &picture, "again", None, View::Visible, true);
+    unmount(&mut app, "again");
+    let seen = shown(&app, "/tmp/shot.png");
+    assert!(seen.image.is_some() && !seen.failed);
+    // Scrolled far off for long enough, it holds no pixels to say so.
+    app.part_mut::<Pictures>().pic("/tmp/shot.png").image = None;
+    assert!(!shown(&app, "/tmp/shot.png").failed);
+}
+
+/// A row kept by its version would go on saying there is none.
+#[test]
+fn the_version_moves_when_a_failed_picture_is_asked_for_again() {
+    let mut app = App::bare();
+    let picture = Picture::file("/tmp/gone.png");
+    mount(&mut app, &picture, "a", None, View::Visible, true);
+    hold_work(&mut app);
+    let failed = version(&app);
+    unmount(&mut app, "a");
+    let left = version(&app);
+    mount(&mut app, &picture, "a", None, View::Visible, true);
+    assert!(failed < left && !shown(&app, "/tmp/gone.png").failed);
+}
+
 #[test]
 fn a_missing_file_whose_chat_is_left_mid_read_is_asked_for_no_more() {
     let mut app = App::bare();

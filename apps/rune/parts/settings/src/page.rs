@@ -23,7 +23,7 @@ const TITLE: TextStyle = TextStyle {
 };
 
 pub fn page(app: &App) -> El {
-    let tab = tab_of(app.nav.settings);
+    let tab = tab_of(app);
     let body = row()
         .w_full()
         .h_full()
@@ -78,9 +78,9 @@ fn list(app: &App, at: &'static Tab) -> El {
         // Focus lands on the picked one, so the arrows work at once and nothing
         // behind the page keeps it.
         .on_mount(|app: &mut App, tx: &mut Tx| {
-            tx.focus(tab_key(tab_of(app.nav.settings)), tx.focus_visible());
+            tx.focus(tab_key(tab_of(app)), tx.focus_visible());
         })
-        .children(tabs().map(|tab| tab_row(app, tab, tab.id == at.id)));
+        .children(tabs(app).map(|tab| tab_row(app, tab, tab.id == at.id)));
     let inner = col()
         .w_full()
         .px(8.0)

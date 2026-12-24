@@ -5,7 +5,7 @@ use rune::{Anim, El, Side, Spring, SpringPair, Transition, Tx, el, icon, row, te
 use ui_base::cloud::LOCAL;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Menu, grow, menu_trigger};
-use ui_base::{App, Page, Place, Shortcut, TerminalPlace, View, fade, radius, type_};
+use ui_base::{App, Engine, Page, Place, Shortcut, TerminalPlace, View, fade, radius, type_};
 
 use crate::acts;
 use crate::drag::{LIST, drags};
@@ -369,13 +369,15 @@ fn plus_menu(app: &App, row: &Row) {
             terminal.submenu(list).submenu_min_width(160.0).into()
         }
     });
-    let mut browser = MenuItem::new("Browser")
-        .lead(Mark::Globe.in_menu(app))
-        .on_select(|app: &mut App, tx: &mut Tx| acts::new_page(app, tx));
-    if let Some(caps) = shortcut_keys(app, &[Shortcut::BrowserNewTab], app.look().var("--accent-foreground")) {
-        browser = browser.trail(caps.pl(16.0));
+    if Engine::here(app) {
+        let mut browser = MenuItem::new("Browser")
+            .lead(Mark::Globe.in_menu(app))
+            .on_select(|app: &mut App, tx: &mut Tx| acts::new_page(app, tx));
+        if let Some(caps) = shortcut_keys(app, &[Shortcut::BrowserNewTab], app.look().var("--accent-foreground")) {
+            browser = browser.trail(caps.pl(16.0));
+        }
+        entries.push(browser.into());
     }
-    entries.push(browser.into());
     float_plus(app, entries, true);
 }
 

@@ -4,9 +4,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use rune::{Color, El, GrowthSpec, Icon, ScrollSpec, Span, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::dray_core::projects::GithubRepo;
-use ui_base::icons::lucide;
+use ui_base::icons::{FOLDER_FILLED, lucide};
 use ui_base::kit::{self, At, Button, Dialog, Entry, Item, Menu, Size, Variant, spinner};
 use ui_base::{App, fade, radius, type_};
 
@@ -15,12 +15,6 @@ use crate::{gh, servers};
 
 /// `text-ui`'s line, which a repo's row has one or two of.
 const LINE: f32 = type_::UI.line_height;
-
-/// lucide's folder with `fill-current`, which its outline can't be given here.
-static FOLDER: Icon = Icon::svg(
-    "lucide-folder-filled",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>"##,
-);
 
 pub fn float(app: &App) {
     let Some(a) = attach::state(app) else { return };
@@ -318,7 +312,9 @@ fn footer(app: &App, a: &Attach, place: &str) -> El {
         });
         line = line.child(field.grow(1.0).mr(4.0).dim(if held { 0.5 } else { 1.0 }));
     } else if local {
-        let folder = ghost("attach/folder", "Select folder").icon(&FOLDER).icon_size(14.0);
+        let folder = ghost("attach/folder", "Select folder")
+            .icon(&FOLDER_FILLED)
+            .icon_size(14.0);
         line = line.child(press(folder.build(look), |_, tx| attach::choose_folder(tx)));
     }
     let toggle = ghost("attach/typing", if a.typing { "Cancel" } else { "Enter path" });

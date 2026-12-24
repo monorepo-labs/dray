@@ -5,9 +5,20 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23"
+log.workspace = true
 rune.workspace = true
+rune-kit-core.workspace = true
+rune-markdown.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
+ui-code.workspace = true
+ui-issues.workspace = true
+ui-markdown.workspace = true
+
+[dev-dependencies]
+image.workspace = true
 
 [lints]
 workspace = true
