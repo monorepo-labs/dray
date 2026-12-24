@@ -191,6 +191,34 @@ impl Store {
         self.asks.iter().any(|a| a.session_id == id) || self.secret_asks.contains_key(id)
     }
 
+    /// How many sessions want the reader: the count the dock badge carries.
+    ///
+    /// The rule the sidebar's rail marks a row by, so the badge promises what
+    /// opening the window shows. A session the lists do not hold counts as
+    /// well: unread is unread whichever side of the settled split is read in.
+    pub fn attention(&self) -> usize {
+        // Asked on every change, so each list is walked once: `status_of`
+        // searches them all for a session with no live status.
+        let mut wanting: HashSet<&str> = self
+            .asks
+            .iter()
+            .map(|a| a.session_id.as_str())
+            .chain(self.secret_asks.keys().map(String::as_str))
+            .collect();
+        let live = self.statuses.iter();
+        wanting.extend(
+            live.filter(|(_, s)| **s == SessionStatus::Completed)
+                .map(|(id, _)| id.as_str()),
+        );
+        let listed = self.sessions.iter().chain(self.settled.iter().flatten());
+        wanting.extend(
+            listed
+                .filter(|i| self.status(i) == SessionStatus::Completed)
+                .map(|i| i.session_id.as_str()),
+        );
+        wanting.len()
+    }
+
     pub fn asks_of<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a AgentEvent> {
         self.asks.iter().filter(move |a| a.session_id == id)
     }

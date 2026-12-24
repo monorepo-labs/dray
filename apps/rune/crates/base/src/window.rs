@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, col, el};
+use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, Tx, col, el};
 use ui_store::Store;
 use ui_theme::{fade, shell};
 
@@ -19,7 +19,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
-        poll: Some(|app, clock, tx| app.tick_chats(clock, tx)),
+        poll: Some(poll),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -35,12 +35,17 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
     }
 }
 
+/// The store's timers and news first, so the parts compare what they changed.
+fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    app.tick_chats(clock, tx) | app.tick(tx)
+}
+
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
 pub fn offscreen(app: App) -> rune::Runtime<App> {
     let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
     window.on_key = Some(|app, key, tx| app.key(key, tx));
-    window.poll = Some(|app, clock, tx| app.tick_chats(clock, tx));
+    window.poll = Some(poll);
     window
 }
 
@@ -66,6 +71,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     let prefs = Prefs::load(home().join("rune-ui.json"));
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
+    let host = app.window_hooks(host);
     let clock = host.handle();
     std::thread::spawn(move || {
         let mut swept = false;
@@ -117,6 +123,20 @@ fn draws_in_software(cx: &Cx<App>) -> Option<bool> {
     ANSWER.get().copied()
 }
 
+/// The frame, or Settings over it. The frame is hidden there rather than gone,
+/// so every transcript and draft is where it was left.
+fn page(app: &App) -> El {
+    let frame = app.draw(Place::Frame).unwrap_or_else(el);
+    let settings = app.nav.settings_open().then(|| app.draw(Place::Settings)).flatten();
+    let layer = |key: &str, e: El| col().key(key).w_full().h_full().child(e);
+    let hidden = settings.is_some();
+    col()
+        .w_full()
+        .h_full()
+        .child(layer("app", frame).hidden(hidden))
+        .children(settings.map(|e| layer("settings", e)))
+}
+
 pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     let zoom = app.zoom() as f32;
     cx.zoom(zoom);
@@ -160,7 +180,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         ),
         None if cover == Some(Cover::Instead) => (None, over),
         None => {
-            let frame = app.draw(Place::Frame).unwrap_or_else(el);
+            let frame = page(app);
             // The same shape covered or not: a new parent would mount the app
             // afresh, and every list in it would lose its place.
             let frame = el().key("app").w_full().h_full().child(frame);

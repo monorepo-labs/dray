@@ -77,8 +77,23 @@ pub fn chord(app: &App, shortcut: Shortcut) -> Option<Chord> {
     }
 }
 
-/// Whether `key` is that shortcut.
+/// What still fires while Settings covers the app: these act on the whole of it,
+/// where the rest act on a task or a view nobody can see (`useHotkey.ts`).
+const APP_WIDE: [Shortcut; 7] = [
+    Shortcut::Settings,
+    Shortcut::ThemeNext,
+    Shortcut::ModeToggle,
+    Shortcut::PanelSide,
+    Shortcut::ZoomIn,
+    Shortcut::ZoomOut,
+    Shortcut::ZoomReset,
+];
+
+/// Whether `key` is that shortcut, and it may act now.
 pub fn pressed(app: &App, shortcut: Shortcut, key: &KeyEvent, tx: &Tx) -> bool {
+    if app.nav.settings_open() && !APP_WIDE.contains(&shortcut) {
+        return false;
+    }
     chord(app, shortcut).is_some_and(|c| c.matches_tx(key, tx))
 }
 
@@ -127,6 +142,9 @@ pub fn keycaps(app: &App, shortcut: Shortcut) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use rune::{Key, Mods};
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -167,5 +185,25 @@ mod tests {
         assert_eq!(caps(Shortcut::SessionNew), format!("{m} N"));
         assert_eq!(caps(Shortcut::SessionPrev), format!("{m} Shift ↑"));
         assert_eq!(caps(Shortcut::Settings), format!("{m} ,"));
+    }
+
+    #[test]
+    fn settings_silences_every_chord_but_the_app_wide_ones() {
+        let mut app = App::bare();
+        let tx = Tx::default();
+        let key = KeyEvent {
+            key: Key::Down,
+            mods: Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            },
+        };
+        app.prefs
+            .set("ade.shortcuts", json!({ "theme.next": "mod+shift+down" }));
+        assert!(pressed(&app, Shortcut::SessionNext, &key, &tx));
+        app.nav.settings = Some("about");
+        assert!(!pressed(&app, Shortcut::SessionNext, &key, &tx));
+        assert!(pressed(&app, Shortcut::ThemeNext, &key, &tx));
     }
 }

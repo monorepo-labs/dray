@@ -15,10 +15,12 @@ mod hover;
 mod keys;
 mod part;
 mod prefs;
+mod presence;
 mod reach;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
+mod updater;
 mod window;
 mod window_controls;
 
@@ -27,10 +29,12 @@ pub use backdrop::over_backdrop;
 pub use hover::prefetches;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use part::{
-    Action, Cover, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TermAct, View,
+    Action, Cover, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts, TermAct,
+    View, Work,
 };
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};
+pub use updater::{ManualCheck, UpdateStatus, Updater};
 pub use window::{offscreen, run};
 pub use window_controls::window_controls;
 

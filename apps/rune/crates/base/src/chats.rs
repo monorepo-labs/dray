@@ -29,7 +29,7 @@ impl App {
     /// Changes the store and carries out what that asks for. Every change goes
     /// through here: left on the store, a call it wants waits for the next one.
     pub fn chats<R>(&mut self, change: impl FnOnce(&mut Store) -> R) -> R {
-        if self.nav.page == Page::NewTask {
+        if self.nav.page.is_new() {
             // Left named, the task would open again behind the next page.
             self.nav.session = None;
         }
@@ -49,10 +49,10 @@ impl App {
     /// closing. Reading it takes looking, which another window in front rules
     /// out, and so does a page standing in for the app.
     fn looking(&self) -> Looking {
-        let open = self.nav.page != Page::NewTask;
+        let open = !self.nav.page.is_new();
         Looking {
             session: self.nav.session.clone().filter(|_| open),
-            away: self.focused != Some(true) || self.cover() == Some(Cover::Instead),
+            away: !self.window.get().focused || self.cover() == Some(Cover::Instead),
         }
     }
 
@@ -121,7 +121,7 @@ impl App {
     /// that turned out to be gone.
     fn show_session(&mut self, to: Option<String>) {
         match &to {
-            Some(_) if self.nav.page == Page::NewTask => self.nav.page = Page::Task,
+            Some(_) if self.nav.page.is_new() => self.nav.page = Page::Task,
             None if self.nav.page == Page::Task => self.nav.page = Page::NewTask,
             _ => {}
         }

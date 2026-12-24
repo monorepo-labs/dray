@@ -18,7 +18,7 @@ use crate::appearance::Looks;
 use crate::chats::Timers;
 use crate::hover::Hover;
 use crate::reach::Reach;
-use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, View};
+use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,6 +28,15 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// Settings is up, on this tab. It covers the window and changes nothing
+    /// under it, so closing it goes back to what was there.
+    pub settings: Option<&'static str>,
+}
+
+impl Nav {
+    pub fn settings_open(&self) -> bool {
+        self.settings.is_some() || self.page == Page::Settings
+    }
 }
 
 /// The one menu or popover that is open, whoever drew it. Opening another shuts it.
@@ -229,6 +238,11 @@ impl App {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
     }
 
+    /// What the first part with something in that tab says of it.
+    pub fn panel_tab(&self, tab: PanelTab, session: &str) -> Option<TabFacts> {
+        self.parts.iter().find_map(|p| p.panel_tab(tab, session, self))
+    }
+
     /// The part whose full-window page is on top, if one is up.
     fn top_cover(&self) -> Option<&'static dyn Part> {
         self.parts.iter().rev().find(|p| p.cover(self).is_some()).copied()
@@ -292,18 +306,41 @@ impl App {
         });
     }
 
+    /// Lets every part set the window up.
+    pub(crate) fn window_hooks(&mut self, host: Host<App>) -> Host<App> {
+        let parts = self.parts;
+        parts.iter().fold(host, |host, p| p.window(host, self))
+    }
+
+    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().fold(false, |drew, p| p.tick(self, tx) | drew)
+    }
+
+    /// Tells every part something this machine noticed, as an event of the server's.
+    pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.event(name, &payload, self, tx));
+    }
+
+    /// Whether some part took `action`. [`App::act`] for one the app has no answer to itself.
+    pub fn offer(&mut self, action: &Action, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.act(action, self, tx))
+    }
+
     /// Asks the rest of the app for something.
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
-        let parts = self.parts;
-        if parts.iter().any(|p| p.act(&action, self, tx)) {
+        if self.offer(&action, tx) {
             return;
         }
         match action {
             Action::Open(id) => self.open(&id),
             Action::Go(page) => {
                 self.nav.page = page;
+                self.nav.settings = None;
                 // Asked for with no task open, it starts over all the same.
-                if page == Page::NewTask && self.store.selected().is_none() {
+                if page.is_new() && self.store.selected().is_none() {
                     self.chats(Store::new_task);
                 }
             }
@@ -314,16 +351,29 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
-            Action::OpenSettings(_) => self.nav.page = Page::Settings,
+            Action::OpenSettings(tab) => self.nav.settings = Some(tab),
             Action::OpenFile { .. } => self.nav.view = View::Files,
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
+            Action::Quit => tx.quit(),
             action => log::debug!("nobody took {action:?}"),
         }
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
+    /// A command some part answers itself never reaches the server.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
+        let parts = self.parts;
+        if let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            match self.handle.clone() {
+                Some(handle) => drop(std::thread::spawn(move || {
+                    let reply = work();
+                    handle.update(move |app, tx| land(app, reply, tx));
+                })),
+                None => land(self, work(), &mut Tx::default()),
+            }
+            return;
+        }
         match self.handle.clone() {
             Some(handle) => {
                 self.wire.call(cmd, args, move |reply| {
@@ -336,7 +386,9 @@ impl App {
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
                 self.wire.call(cmd, args, move |reply| drop(send.send(reply)));
-                if let Ok(reply) = reply.try_recv() {
+                if let Ok(reply) = reply.try_recv()
+                    && reply != crate::snapshot::WAITING
+                {
                     land(self, reply, &mut Tx::default());
                 }
             }
@@ -387,6 +439,7 @@ impl App {
     /// Selects a session, reads its transcript or what it missed, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
+        self.nav.settings = None;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
@@ -429,6 +482,12 @@ impl App {
         self.tell(tx);
     }
 
+    /// Tells the store what is on screen now. A turn that ended behind another
+    /// window is read on coming back to it.
+    pub fn see_open(&mut self) {
+        self.chats(|_| ());
+    }
+
     /// Tells every part that pull requests were read again.
     pub fn pulls_read(&mut self, tx: &mut Tx) {
         let parts = self.parts;
@@ -446,11 +505,11 @@ impl App {
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
         if self.focused.replace(focused) != Some(focused) {
-            self.chats(|_| ());
             if focused {
                 crate::holiday::check(self);
             }
             self.window.get_mut().focused = focused;
+            self.chats(|_| ());
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
         }
     }
@@ -469,6 +528,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use dray_core::store::SessionStatus;
     use serde_json::json;
     use ui_store::fixture::{event_json, session_json};
 
@@ -542,5 +602,44 @@ mod tests {
         app.store.chats.clear();
         open(&mut app, json!([secret("b", 1)]));
         assert_eq!(asks(&app), ["b"]);
+    }
+
+    /// The world with its first session finished and selected.
+    fn finished(focused: bool, page: Page) -> (App, String) {
+        let mut app = App::bare();
+        crate::fixture::world(&mut app);
+        app.answers(&[("mark_session_read", json!(null))]);
+        let id = app.store.sessions[0].session_id.clone();
+        (app.nav.session, app.nav.page) = (Some(id.clone()), page);
+        app.window.set(WindowFacts {
+            focused,
+            ..WindowFacts::default()
+        });
+        let done = json!({ "sessionId": id, "status": "completed" });
+        app.chats(|store| store.event("session_status", &done));
+        (app, id)
+    }
+
+    fn read(focused: bool, page: Page) -> bool {
+        let (app, id) = finished(focused, page);
+        app.store.status_of(&id) == SessionStatus::Idle
+    }
+
+    #[test]
+    fn a_finish_is_read_only_by_someone_looking() {
+        assert!(read(true, Page::Task));
+        assert!(read(true, Page::Settings), "it is still the selected chat");
+        assert!(!read(false, Page::Task), "they are in another app");
+        assert!(!read(true, Page::NewTask));
+    }
+
+    #[test]
+    fn a_hidden_finish_never_waits_on_the_reader() {
+        let (mut app, id) = finished(false, Page::Task);
+        assert_eq!(app.store.status_of(&id), SessionStatus::Completed);
+        app.store.sessions[0].hidden = true;
+        let done = json!({ "sessionId": id, "status": "completed" });
+        app.chats(|store| store.event("session_status", &done));
+        assert_eq!(app.store.status_of(&id), SessionStatus::Idle);
     }
 }

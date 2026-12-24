@@ -269,17 +269,6 @@ impl Store {
         });
     }
 
-    /// Every session waiting on the reader or finished unread: the dock's count,
-    /// by the rule the sidebar draws its marks from. The live words cover what
-    /// the list leaves out, and the list what survived the last run.
-    pub fn attention(&self) -> usize {
-        let listed = self.sessions.iter().map(|i| &i.session_id);
-        let asked = self.asks.iter().map(|a| &a.session_id).chain(self.secret_asks.keys());
-        let all: HashSet<&String> = self.statuses.keys().chain(listed).chain(asked).collect();
-        let wants = |id: &&&String| self.asking(id) || self.status_of(id) == SessionStatus::Completed;
-        all.iter().filter(wants).count()
-    }
-
     /// Whether a task in `project` shows in `space`. One with no project shows
     /// in every space, and one on a machine still to be given its project where
     /// that project's checkouts do.
@@ -653,5 +642,52 @@ mod tests {
         start["payload"] = json!({ "type": "delta", "delta": "block_start", "block": block, "blockType": kind });
         store.event("agent_event", &start);
         assert!(store.chats["t"].waiting);
+    }
+
+    /// `attention.test.ts`, case for case.
+    #[test]
+    fn attention_counts_what_the_rail_marks() {
+        let at = "2026-01-01T00:00:00Z";
+        let with = |listed: Value, live: &[(&str, &str)], asks: &[&str]| {
+            let mut store = Store::default();
+            store.land_sessions(listed);
+            for (id, status) in live {
+                store.event("session_status", &json!({ "sessionId": id, "status": status }));
+            }
+            for request in asks {
+                store.event(
+                    "agent_event",
+                    &event_json(
+                        "s",
+                        request,
+                        0,
+                        json!({ "type": "questions_asked", "requestId": request, "toolUseId": "u", "questions": [] }),
+                    ),
+                );
+            }
+            store.attention()
+        };
+        let s = |status: &str| session_json("s", "One", at, json!({ "status": status }));
+        let live = |status| [("s", status)];
+        assert_eq!(with(json!([s("idle")]), &live("idle"), &[]), 0, "all idle");
+        assert_eq!(
+            with(json!([s("completed")]), &live("completed"), &[]),
+            1,
+            "finished unread"
+        );
+        assert_eq!(
+            with(json!([s("in_progress")]), &live("in_progress"), &["a"]),
+            1,
+            "waiting"
+        );
+        assert_eq!(
+            with(json!([s("completed")]), &live("completed"), &["a"]),
+            1,
+            "both, once"
+        );
+        let rest = session_json("t", "Two", at, json!({}));
+        assert_eq!(with(json!([s("completed"), rest]), &[], &[]), 1, "the index, at launch");
+        assert_eq!(with(json!([s("completed")]), &live("idle"), &[]), 0, "live wins");
+        assert_eq!(with(json!([]), &live("completed"), &[]), 1, "in no list held");
     }
 }
