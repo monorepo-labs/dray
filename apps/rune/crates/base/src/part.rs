@@ -49,8 +49,8 @@ pub enum PanelTab {
 
 /// A picture or a recording, by its path on the session's machine, an
 /// `http(s)` address, or a `data:` URL.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MediaItem {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
     pub src: String,
     pub name: String,
     pub video: bool,
@@ -85,9 +85,12 @@ pub enum Place<'a> {
     SettingsTab(&'a str),
     /// A recording played where a message names it: which player, the pictures
     /// and recordings of that message in page order, and this one's place there.
-    Player(&'a str, &'a [MediaItem], usize),
+    Player(&'a str, &'a [Shown], usize),
     /// A picture's or a recording's thumbnail, cropped to fill its box.
-    Thumb(&'a MediaItem),
+    Thumb(&'a Shown),
+    /// The full-window viewer over a set, at one of it. It asks for what comes
+    /// next with [`Action::Viewer`], which whoever drew it takes.
+    Viewer(&'a [Shown], usize),
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
@@ -137,9 +140,19 @@ pub enum Action {
     /// the one at `at`. Sent again while they are up, it changes the set and
     /// stays on the one shown.
     ViewMedia {
-        items: Vec<MediaItem>,
+        items: Vec<Shown>,
         at: usize,
     },
+    /// The open viewer moves to that [`Shown::src`], or `None` to shut.
+    Viewer(Option<String>),
+    /// Look at a composer's pictures full size, starting on the one at `at`.
+    /// Closing them gives the composer its caret back.
+    OpenPictures {
+        pictures: Vec<Picture>,
+        at: usize,
+    },
+    /// Put the caret back in the composer on screen.
+    FocusComposer,
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -151,6 +164,21 @@ pub enum Action {
     PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
+}
+
+/// A picture as its viewer shows it.
+#[derive(Clone, PartialEq)]
+pub struct Picture {
+    /// A `data:` URL, or a path on This Mac's server.
+    pub src: Arc<str>,
+    pub name: String,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Not its source, which can be megabytes of base64.
+        write!(f, "Picture({})", self.name)
+    }
 }
 
 /// What the titlebar asks of a row's terminals. Each names the row first; the
