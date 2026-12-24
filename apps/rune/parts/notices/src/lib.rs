@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use rune::{AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
+use ui_base::servers::flags::WORKTREE_KEPT;
 use ui_base::{Action, App, Notice, NoticeKind, Page, PanelTab, Part, Place, Shortcut, pressed};
 
 use stack::{ANSWERED_BY_OPENING, Key, Stack, key};
@@ -100,6 +101,10 @@ impl Part for Notices {
                         dismiss(app, &id, Some(&[NoticeKind::Asking]));
                     }
                 }
+            }
+            WORKTREE_KEPT => {
+                let text = |key: &str| payload[key].as_str().unwrap_or_default().to_string();
+                worktree::failed(app, id.into(), text("title"), text("error"), tx);
             }
             "servers_changed" => boat::servers_changed(app, payload),
             // A banner's click, which has already brought the window forward.

@@ -105,15 +105,22 @@ pub fn remove(app: &mut App, session: &str) {
             }
             Err(e) => {
                 app.part_mut::<Removing>().0.remove(&id);
-                if gate::can_announce(app, &id, None) {
-                    let card = Notice::new(id, NoticeKind::WorktreeFailed, "Worktree cleanup failed")
-                        .subject(title)
-                        .detail(error_text(&e));
-                    push(app, card, tx);
-                }
+                failed(app, id, title, error_text(&e), tx);
             }
         },
     );
+}
+
+/// A removal that was refused: `remove`'s own, or a held settle's once its
+/// machine came back.
+pub fn failed(app: &mut App, session: String, title: String, why: String, tx: &mut Tx) {
+    if !gate::can_announce(app, &session, None) {
+        return;
+    }
+    let card = Notice::new(session, NoticeKind::WorktreeFailed, "Worktree cleanup failed")
+        .subject(title)
+        .detail(why);
+    push(app, card, tx);
 }
 
 /// Whether `session` is a bot's chat or anything it started, at any depth.
