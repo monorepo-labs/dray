@@ -38,95 +38,104 @@ struct Choice {
 /// for the one it has. No statuses, no menu: one opening empty is worse.
 ///
 /// `key` names this glyph apart from the same issue's elsewhere on screen.
+///
+/// Not for a row of a virtual list, which is built after the window has
+/// gathered what floats: draw [`status_glyph`] there, and [`float_status`]
+/// outside the list.
 pub fn status_menu(app: &App, key: &str, issue: &IssueName, state: &IssueState, states: &[IssueState]) -> El {
+    float_status(app, key, issue, state, states);
+    status_glyph(app, key, state, states)
+}
+
+/// [`status_menu`]'s glyph alone.
+pub fn status_glyph(app: &App, key: &str, state: &IssueState, states: &[IssueState]) -> El {
     let look = app.look();
     let color = Some(state.color.as_str());
     if states.is_empty() {
         return state_icon(look, state.kind, color, Some(&state.name));
     }
-    glyph_menu(
-        app,
-        format!("{key}/status"),
-        issue,
-        &format!("Status: {}", state.name),
-        state_icon(look, state.kind, color, None),
-        || {
-            let choice = |option: &IssueState| Choice {
-                glyph: state_icon(look, option.kind, Some(&option.color), None),
-                label: option.name.clone(),
-                checked: option.id == state.id,
-                patch: IssuePatch {
-                    state: Some(option.clone()),
-                    ..IssuePatch::default()
-                },
-            };
-            states.iter().map(choice).collect()
-        },
-    )
+    let glyph = state_icon(look, state.kind, color, None);
+    glyph_button(app, format!("{key}/status"), &format!("Status: {}", state.name), glyph)
 }
 
-/// The five levels, behind the glyph for the one the issue has.
+/// [`status_menu`]'s menu alone, while it is open.
+pub fn float_status(app: &App, key: &str, issue: &IssueName, state: &IssueState, states: &[IssueState]) {
+    let look = app.look();
+    float(app, &format!("{key}/status"), issue, || {
+        let choice = |option: &IssueState| Choice {
+            glyph: state_icon(look, option.kind, Some(&option.color), None),
+            label: option.name.clone(),
+            checked: option.id == state.id,
+            patch: IssuePatch {
+                state: Some(option.clone()),
+                ..IssuePatch::default()
+            },
+        };
+        states.iter().map(choice).collect()
+    });
+}
+
+/// The five levels, behind the glyph for the one the issue has. As with
+/// [`status_menu`], a virtual list's row wants the two halves.
 pub fn priority_menu(app: &App, key: &str, issue: &IssueName, priority: IssuePriority) -> El {
+    float_priority(app, key, issue, priority);
+    priority_glyph(app, key, priority)
+}
+
+/// [`priority_menu`]'s glyph alone.
+pub fn priority_glyph(app: &App, key: &str, priority: IssuePriority) -> El {
+    let glyph = priority_icon(app.look(), priority);
+    glyph_button(app, format!("{key}/priority"), priority_label(priority), glyph)
+}
+
+/// [`priority_menu`]'s menu alone, while it is open.
+pub fn float_priority(app: &App, key: &str, issue: &IssueName, priority: IssuePriority) {
     let look = app.look();
     let ink = look.var("--accent-foreground");
-    glyph_menu(
-        app,
-        format!("{key}/priority"),
-        issue,
-        priority_label(priority),
-        priority_icon(look, priority),
-        || {
-            let choice = |level: IssuePriority| Choice {
-                glyph: match level {
-                    // The one mark whose colour is what it says keeps it on a lit row.
-                    IssuePriority::Urgent => priority_icon(look, level),
-                    _ => priority_icon(look, level).group_color(ink),
-                },
-                label: priority_label(level).into(),
-                checked: level == priority,
-                patch: IssuePatch {
-                    priority: Some(level),
-                    ..IssuePatch::default()
-                },
-            };
-            PRIORITIES.into_iter().map(choice).collect()
-        },
-    )
+    float(app, &format!("{key}/priority"), issue, || {
+        let choice = |level: IssuePriority| Choice {
+            glyph: match level {
+                // The one mark whose colour is what it says keeps it on a lit row.
+                IssuePriority::Urgent => priority_icon(look, level),
+                _ => priority_icon(look, level).group_color(ink),
+            },
+            label: priority_label(level).into(),
+            checked: level == priority,
+            patch: IssuePatch {
+                priority: Some(level),
+                ..IssuePatch::default()
+            },
+        };
+        PRIORITIES.into_iter().map(choice).collect()
+    });
 }
 
-/// The glyph, and its menu while that is open. At rest it draws the mark and
-/// nothing else, since these are read far more than changed; the pointer over
-/// it is where it admits to being a control.
-fn glyph_menu(
-    app: &App,
-    id: String,
-    issue: &IssueName,
-    label: &str,
-    glyph: El,
-    choices: impl FnOnce() -> Vec<Choice>,
-) -> El {
+fn float(app: &App, id: &str, issue: &IssueName, choices: impl FnOnce() -> Vec<Choice>) {
+    if app.menu(id).is_none() {
+        return;
+    }
+    let entries = choices().into_iter().enumerate().map(|(i, choice)| {
+        let (issue, patch) = (issue.clone(), choice.patch);
+        let mut item = Item::new(choice.label)
+            .lead(choice.glyph)
+            .checkbox(choice.checked)
+            .on_select(move |app: &mut App, _| update_issue(app, issue.clone(), patch.clone()));
+        if i < NUMBERED {
+            item = item.digit(i as u8 + 1);
+        }
+        Entry::Item(item)
+    });
+    let at = At::Key(id.to_string(), Side::Bottom);
+    let menu = Menu::new(format!("{id}/menu"), at, entries.collect()).width(WIDTH);
+    app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
+}
+
+/// The glyph. At rest it draws the mark and nothing else, since these are read
+/// far more than changed; the pointer over it is where it admits to being a
+/// control.
+fn glyph_button(app: &App, id: String, label: &str, glyph: El) -> El {
     let look = app.look();
     let open = app.menu(&id).is_some();
-    if open {
-        let entries = choices().into_iter().enumerate().map(|(i, choice)| {
-            let (issue, patch) = (issue.clone(), choice.patch);
-            let mut item = Item::new(choice.label)
-                .lead(choice.glyph)
-                .checkbox(choice.checked)
-                .on_select(move |app: &mut App, _| update_issue(app, issue.clone(), patch.clone()));
-            if i < NUMBERED {
-                item = item.digit(i as u8 + 1);
-            }
-            Entry::Item(item)
-        });
-        let menu = Menu::new(
-            format!("{id}/menu"),
-            At::Key(id.clone(), Side::Bottom),
-            entries.collect(),
-        )
-        .width(WIDTH);
-        app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
-    }
     let trigger = el()
         .key(id.clone())
         .role("button")
