@@ -1,14 +1,14 @@
 //! The titlebar row's seam. The `tabs` part draws the row and owns its order,
 //! drags, closes and reopens; whoever keeps a view's own tabs (the browser its
-//! pages, Files its files, the terminal its shells) answers for them here.
+//! pages, Files its files) answers for them here. Terminals are the store's, so
+//! the row reads those itself.
 
 use rune::{Color, El, Tx};
 use serde_json::Value;
 
 use crate::{App, Page, View};
 
-/// The new-task page's row, which belongs to no session yet.
-pub const NEW_TASK_ROW: &str = "new-task";
+pub use ui_store::terminals::NEW_TASK_ROW;
 
 /// One tab of a view that can hold several.
 pub struct Tab {
@@ -64,14 +64,6 @@ pub enum TabAct<'a> {
     Reopen(&'a str, &'a Value),
     /// A new browser tab awaiting its address, shown at once.
     NewPage,
-    /// A new shell, shown at once and given the keys. Answers its key. `home` is
-    /// the machine's home folder rather than the row's own; `task` a bot's task
-    /// whose folder and machine it opens in.
-    NewTerminal {
-        server: &'a str,
-        home: bool,
-        task: Option<&'a str>,
-    },
 }
 
 /// Where a new shell can open: what +'s Terminal submenu and the new-tab page list.
