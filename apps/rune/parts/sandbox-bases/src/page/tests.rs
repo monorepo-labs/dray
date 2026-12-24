@@ -1,0 +1,149 @@
+use super::*;
+
+fn saved() -> BaseSetup {
+    serde_json::from_value(json!({
+        "branch": "main", "runtime": "", "install": "pnpm install",
+        "apps": [
+            { "name": "docs", "path": "apps/docs", "enabled": false, "build": "", "test": "" },
+            { "name": "web", "path": "apps/web", "enabled": true, "build": "pnpm build", "test": "" },
+        ],
+        "env": ["DATABASE_URL"],
+    }))
+    .unwrap()
+}
+
+fn found() -> Detected {
+    serde_json::from_value(json!({
+        "runtime": "node 22", "install": "npm ci", "workspace": "pnpm",
+        "apps": [{ "name": "web", "path": "apps/web", "build": "x", "test": "pnpm test" }],
+        "env": ["DATABASE_URL", "STRIPE_KEY"],
+    }))
+    .unwrap()
+}
+
+fn page() -> Page {
+    let mut page = Page::new("boat", "acme/web", None);
+    page.fill(Some(&saved()), Some(&found()));
+    page
+}
+
+fn var(name: &str, value: &str) -> EnvEdit {
+    EnvEdit {
+        name: name.into(),
+        value: Some(value.into()),
+    }
+}
+
+#[test]
+fn fills_the_gaps_and_opens_the_first_app_that_is_on() {
+    let page = page();
+    assert_eq!(page.runtime.text, "node 22");
+    assert_eq!(page.install.text, "pnpm install");
+    assert_eq!(page.open, HashSet::from(["apps/web".to_string()]));
+    assert_eq!(
+        page.detected,
+        HashSet::from(["runtime".to_string(), "apps/web:test".to_string()])
+    );
+    assert!(page.env[0].saved && !page.env[1].saved);
+}
+
+#[test]
+fn detection_never_overwrites_an_edit() {
+    let mut page = Page::new("boat", "acme/web", None);
+    page.fill(Some(&saved()), None);
+    page.install = TextEdit::new("make");
+    page.typed(Field::Install);
+    page.fill(Some(&saved()), Some(&found()));
+    assert_eq!(page.install.text, "make");
+    assert_eq!(page.runtime.text, "");
+}
+
+#[test]
+fn typing_in_a_field_takes_its_detected_mark() {
+    let mut page = page();
+    let id = page.apps[1].id;
+    page.field(Field::Test(id)).unwrap().text = "make test".into();
+    page.typed(Field::Test(id));
+    assert_eq!(page.apps[1].app.test, "make test");
+    assert_eq!(page.detected, HashSet::from(["runtime".to_string()]));
+}
+
+#[test]
+fn a_pasted_name_replaces_the_one_there() {
+    let mut page = page();
+    assert_eq!(page.add_env(vec![var("DATABASE_URL", "pg"), var("NEW", "1")]), None);
+    assert_eq!(page.env.len(), 3);
+    assert_eq!(page.env[0].value.text, "pg");
+    assert!(!page.env[0].saved);
+}
+
+#[test]
+fn one_blank_row_at_a_time() {
+    let mut page = page();
+    let blank = page.add_env(vec![var("", "")]);
+    assert_eq!(blank, page.env.last().map(|v| v.id));
+    assert_eq!(page.add_env(vec![var("", "")]), None);
+    assert_eq!(page.env.len(), 3);
+}
+
+#[test]
+fn a_variables_name_keeps_what_a_shell_takes() {
+    let mut page = page();
+    let id = page.env[1].id;
+    page.var(id).unwrap().name = TextEdit::new("MY-KEY é1");
+    page.var(id).unwrap().name.set_caret(4);
+    page.named_var(id);
+    let name = &page.env[1].name;
+    assert_eq!((name.text.as_str(), name.focus), ("MYKEY1", 3));
+}
+
+#[test]
+fn a_saved_value_shows_and_hides() {
+    let mut page = page();
+    page.revealed = Some(serde_json::from_value(json!({ "DATABASE_URL": "pg" })).unwrap());
+    page.toggle_shown("DATABASE_URL");
+    assert_eq!(page.env[0].value.text, "pg");
+    assert!(page.env[0].saved);
+    page.toggle_shown("DATABASE_URL");
+    assert_eq!(page.env[0].value.text, "");
+}
+
+#[test]
+fn saves_only_what_was_typed() {
+    let mut page = page();
+    page.add_env(vec![var("", "lost")]);
+    let id = page.add_app();
+    page.app(id).unwrap().name = TextEdit::new("api");
+    page.name_app(id);
+    let setup = page.setup();
+    assert_eq!(
+        setup["env"],
+        json!([{ "name": "DATABASE_URL", "value": null }, { "name": "STRIPE_KEY", "value": "" }])
+    );
+    assert_eq!(setup["apps"][2]["name"], "api");
+    assert_eq!(setup["apps"][2]["path"], "app-3");
+    assert_eq!(setup["workspace"], "pnpm");
+    assert_eq!(setup["branch"], "main");
+}
+
+#[test]
+fn nothing_saves_before_the_base_is_read() {
+    let mut page = page();
+    assert!(page.held());
+    page.base = Some(None);
+    assert!(!page.held());
+    page.busy = true;
+    assert!(page.held());
+}
+
+#[test]
+fn a_shown_value_and_its_row_outlive_detection() {
+    let mut page = Page::new("boat", "acme/web", None);
+    page.fill(Some(&saved()), None);
+    page.revealed = Some(serde_json::from_value(json!({ "DATABASE_URL": "pg" })).unwrap());
+    page.toggle_shown("DATABASE_URL");
+    let ids = (page.env[0].id, page.apps[1].id);
+    page.fill(Some(&saved()), Some(&found()));
+    assert_eq!(page.env[0].value.text, "pg");
+    assert_eq!((page.env[0].id, page.apps[1].id), ids);
+}

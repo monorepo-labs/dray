@@ -617,11 +617,11 @@ Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components
 
 ### bot-cards
 
-`parts/bot-cards` · needs `prs` `issue-data` `turns` · [cases](port/bot-chat.md) · 918 lines
+`parts/bot-cards` · needs `prs` `issue-data` `turns` · [cases](port/bot-chat.md) · 885 lines
 
 Merge and issue cards posted in a bot's chat.
 
-Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `components/chat/IssueCard.tsx` `hooks/useAutoMergeCards.ts` `hooks/useFixAsks.ts` `lib/mergeCard.ts` `lib/autoMergeCard.ts` `lib/autoMergeHint.ts` `lib/issueCard.ts` `lib/sendToTask.ts` `lib/baseFix.ts` `lib/fixConflicts.ts`
+Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `components/chat/IssueCard.tsx` `hooks/useAutoMergeCards.ts` `hooks/useFixAsks.ts` `lib/mergeCard.ts` `lib/autoMergeCard.ts` `lib/autoMergeHint.ts` `lib/issueCard.ts` `lib/sendToTask.ts` `lib/fixConflicts.ts`
 
 ### bot-tasks
 
@@ -721,11 +721,11 @@ Files: `components/settings/SandboxesSettings.tsx`
 
 ### sandbox-bases
 
-`parts/sandbox-bases` · needs `settings-rows` `cloud` · [cases](port/sandboxes.md) · 1,293 lines
+`parts/sandbox-bases` · needs `settings-rows` `cloud` · [cases](port/sandboxes.md) · 1,326 lines
 
-A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed.
+A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed. **Done on This Mac's server.** Draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, and `SettingsTab("sandboxes")` while a base's setup is open. Hears `Action::SandboxChanged` from the sign-ins; Fix sends `Action::StartTask`, which the new task page has to take. Left: other machines' servers (with `machines`), and swapping its stand-ins `model.rs` and `rows.rs` for `crates/cloud` and `crates/settings-rows` when those land.
 
-Files: `components/settings/CloudSettings.tsx`
+Files: `components/settings/CloudSettings.tsx` `lib/baseFix.ts`
 
 ### cloud-bots
 
