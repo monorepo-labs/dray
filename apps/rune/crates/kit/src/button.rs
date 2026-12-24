@@ -167,11 +167,17 @@ impl Button {
             .hover_fill(hover)
             .hover_group()
             .cursor(Cursor::Pointer);
-        e = if self.size.square() { e.w(height) } else { e.px(pad) };
+        // CSS counts the border every button has as 1px of its padding; here it takes none.
+        e = if self.size.square() {
+            e.w(height)
+        } else {
+            e.px(pad + 1.0)
+        };
         e = match self.variant {
             Variant::Default => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
-            Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
+            Variant::Outline if look.dark => e.border(1.0, beside(c.input, 0.3)),
+            Variant::Outline => e.border(1.0, c.border),
             _ => e,
         };
         let tint = |e: El| {
@@ -202,8 +208,18 @@ impl Button {
             None => e.press_offset(0.0, 1.0),
         };
         if self.disabled {
-            e = e.disabled(true).dim(0.5);
+            e = e.disabled(true).layer_opacity(0.5);
         }
         focus_ring(look, e)
     }
+}
+
+/// `bg-clip-padding`: what `ink` takes to look as it does off a fill of itself
+/// at `under`, where Rune draws the border over that fill.
+fn beside(ink: rune::Color, under: f32) -> rune::Color {
+    let a = ink.a;
+    if a >= 1.0 {
+        return ink;
+    }
+    fade(ink, (1.0 - (1.0 - a) / (1.0 - a * under)) / a.max(f32::EPSILON))
 }

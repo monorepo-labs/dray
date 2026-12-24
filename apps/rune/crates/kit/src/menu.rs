@@ -34,7 +34,7 @@ pub struct Item<S: 'static> {
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
     keep_open: bool,
-    content: Option<El>,
+    content: Option<Box<El>>,
 }
 
 impl<S: 'static> Item<S> {
@@ -56,7 +56,7 @@ impl<S: 'static> Item<S> {
     /// Draws the row's inside itself, where a caller lays it out its own way.
     /// The label is still what a screen reader says.
     pub fn content(mut self, content: El) -> Self {
-        self.content = Some(content);
+        self.content = Some(Box::new(content));
         self
     }
 
@@ -150,13 +150,13 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// As wide as its rows ask, between these two.
-    pub fn width_between(mut self, least: f32, most: f32) -> Self {
-        self.limits = Some((least, most));
+    /// As wide as its rows between these two.
+    pub fn width_between(mut self, min: f32, max: f32) -> Self {
+        self.limits = Some((min, max));
         self
     }
 
-    /// Lines its right edge up with its trigger's (`align="end"`).
+    /// Lines its right edge up with the trigger's, as `align="end"` does.
     pub fn align_end(mut self) -> Self {
         self.align = rune::Align::End;
         self
@@ -223,6 +223,11 @@ impl<S: 'static> Rows<'_, S> {
             .key(key)
             .role("menu")
             .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
             .min_w(width.unwrap_or(128.0))
             .padding(4.0);
         if let Some(width) = width {
