@@ -125,6 +125,8 @@ pub struct Prompt {
     pub base_ref: Option<String>,
     /// The saved draft this starts.
     pub draft: Option<String>,
+    /// Sent by a button, not typed: no composer takes it back.
+    pub pressed: bool,
     /// What keeps the words on disk until the send is over, one way or another.
     pub held: Option<String>,
 }

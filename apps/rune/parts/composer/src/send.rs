@@ -95,6 +95,7 @@ pub fn prompt(app: &mut App, text: String, tx: &mut Tx) {
         let prompt = Prompt {
             session,
             text,
+            pressed: true,
             ..Prompt::default()
         };
         go(app, prompt, tx);
@@ -110,9 +111,13 @@ fn go(app: &mut App, mut prompt: Prompt, tx: &mut Tx) {
 }
 
 /// Hands a prompt's words, files and reply back to the composer they came from.
-/// The page a new task was written on puts its words back itself.
+/// The page a new task was written on puts its words back itself, and a
+/// button's never were in one.
 pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
     let prompt = &back.prompt;
+    if prompt.pressed {
+        return;
+    }
     let page_has_it = prompt.id.is_some();
     let key = match &back.to {
         Some(id) => Some(id.clone()),
@@ -120,7 +125,7 @@ pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
     };
     let there = state::text(app, &key).to_string();
     let words = match () {
-        _ if page_has_it => None,
+        _ if page_has_it || prompt.text.is_empty() => None,
         _ if there.is_empty() => Some(prompt.text.clone()),
         // One of a chat's own goes under what was typed there since.
         _ if back.append && back.to.is_some() => Some(format!("{there}\n{}", prompt.text)),
@@ -128,7 +133,14 @@ pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
         _ => None,
     };
     if let Some(words) = words {
-        state::write(app, &key, words, tx);
+        // A reader still typing goes on where they were, above what came back.
+        let kept = !back.taken && !there.is_empty();
+        let caret = state::editor(app, &key).filter(|_| kept).map(|e| e.caret());
+        state::write(app, &key, words.clone(), tx);
+        if let Some((editor, caret)) = state::editor(app, &key).zip(caret) {
+            editor.set(words, caret);
+            state::tell(app, tx);
+        }
     }
     if !prompt.attachments.is_empty() {
         let paths: Vec<_> = prompt.attachments.iter().map(|f| f.path.clone()).collect();

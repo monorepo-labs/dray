@@ -460,6 +460,45 @@ fn a_follow_up_that_failed_waits_in_its_own_chat_wherever_the_reader_went() {
 }
 
 #[test]
+fn a_handoff_that_failed_stays_out_of_the_box() {
+    let (mut app, _) = app(Some("idle"), |cmd, _| match cmd {
+        "send_msg" => Err(json!("no")),
+        _ => Ok(Value::Null),
+    });
+    for there in ["half a thought", ""] {
+        write(&mut app, there);
+        app.act(Action::SendPrompt("Commit your changes".into()), &mut Tx::default());
+        told(&mut app);
+        assert_eq!((here(&app), error(&app)), (there, Some("no")));
+    }
+}
+
+#[test]
+fn what_comes_back_leaves_the_caret_where_the_reader_types() {
+    let (mut app, _) = app(Some("idle"), sent);
+    let caret = |app: &mut App| state::editor(app, &idle()).unwrap().caret();
+    let tx = &mut Tx::default();
+    write(&mut app, "typed since");
+    app.act(Action::GiveBack(back(Some("idle"), "a", Some("idle"), true)), tx);
+    assert!(here(&app).starts_with("typed since\n"));
+    assert_eq!(caret(&mut app), "typed since".len());
+
+    // Files alone bring no line of their own.
+    write(&mut app, "typed since");
+    let mut files = back(Some("idle"), "b", Some("idle"), true);
+    files.prompt.text.clear();
+    app.act(Action::GiveBack(files), tx);
+    assert_eq!(here(&app), "typed since");
+    assert!(pinned(&app, Some("idle")).contains(&"b".into()));
+
+    // One the reader took back is theirs to go on with.
+    let mut taken = back(Some("idle"), "c", Some("idle"), true);
+    taken.taken = true;
+    app.act(Action::GiveBack(taken), tx);
+    assert_eq!(caret(&mut app), here(&app).len());
+}
+
+#[test]
 fn a_draft_that_would_not_start_gets_its_files_back() {
     let (mut app, _) = app(None, sent);
     let mut of = back(None, "a", None, false);
