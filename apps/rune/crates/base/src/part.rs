@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
+use ui_turns::{Item, Transcript};
 
 use crate::App;
 
@@ -62,9 +63,11 @@ pub enum Place<'a> {
     Panel(PanelTab, &'a str),
     /// The composer: a session's, or the new task's for `None`.
     Composer(Option<&'a str>),
-    /// One transcript event that is not prose: a tool call with its result, a
-    /// secret card, a relayed message.
+    /// One transcript event that is not prose and not a tool call: a merge or
+    /// issue card, a secret's row.
     Row(&'a str, &'a Arc<AgentEvent>, Option<&'a Arc<AgentEvent>>),
+    /// A tool call or a group of them, in the transcript that holds its results.
+    Work(&'a str, &'a Transcript, &'a Item),
     /// An open permission or question card.
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.

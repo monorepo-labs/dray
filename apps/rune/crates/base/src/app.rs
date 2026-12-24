@@ -1,12 +1,15 @@
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
+use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
+use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
 use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
@@ -57,8 +60,17 @@ pub struct App {
     handle: Option<AppHandle<App>>,
     looks: [Theme; 2],
     layer: RefCell<Layer>,
+    transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
+}
+
+/// A transcript as last worked out, and what it was worked out from.
+struct Built {
+    version: u64,
+    live: bool,
+    tasks: HashSet<String>,
+    transcript: Rc<Transcript>,
 }
 
 impl App {
@@ -77,6 +89,7 @@ impl App {
             handle: None,
             looks: looks(Palette::Default),
             layer: RefCell::default(),
+            transcripts: RefCell::default(),
             stage: None,
         }
     }
@@ -136,6 +149,31 @@ impl App {
     /// The theme to draw with.
     pub fn look(&self) -> &Theme {
         &self.looks[self.dark() as usize]
+    }
+
+    /// A session's turns, runs and results, worked out once for everything that
+    /// draws them. `None` until its log is held.
+    pub fn transcript(&self, id: &str) -> Option<Rc<Transcript>> {
+        let chat = self.store.chats.get(id)?;
+        let live = self.store.status_of(id) == SessionStatus::InProgress;
+        let tasks = self.store.tasks.get(id).into_iter().flatten();
+        let tasks: HashSet<_> = tasks.map(|t| t.task_id.clone()).collect();
+        let mut built = self.transcripts.borrow_mut();
+        if let Some(b) = built.get(id)
+            && (b.version, b.live, &b.tasks) == (chat.version, live, &tasks)
+        {
+            return Some(b.transcript.clone());
+        }
+        built.retain(|id, _| self.store.chats.contains_key(id));
+        let transcript = Rc::new(Transcript::build(&chat.events, live, &tasks));
+        let kept = Built {
+            version: chat.version,
+            live,
+            tasks,
+            transcript: transcript.clone(),
+        };
+        built.insert(id.into(), kept);
+        Some(transcript)
     }
 
     /// The first part that answers `place`.
