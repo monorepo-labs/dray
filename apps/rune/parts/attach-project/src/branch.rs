@@ -4,7 +4,7 @@
 //! fails where one differs across branches, and stashing hides work they can
 //! see. Drawn over the picker, where their pointer already is.
 
-use rune::{Align, El, Side, Span, Transition, Tx, col, text};
+use rune::{Align, El, Key, KeyEvent, Mods, Side, Span, Transition, Tx, col, text};
 use ui_base::kit::{ANIMATE, At, Button, SHADOW_LG, Size, Variant, headless::Dismiss, shadows};
 use ui_base::{Action, App, radius, type_};
 
@@ -33,6 +33,17 @@ fn answer(app: &mut App, stash: bool, tx: &mut Tx) {
 
 fn cancel(app: &mut App, _: &mut Tx) {
     app.menu = None;
+}
+
+/// It opens without the focus, so the next Tab goes to its first answer,
+/// wherever on the page it is pressed.
+pub fn tab_in(app: &App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let tab = key.key == Key::Tab && key.mods == Mods::NONE;
+    let enters = tab && app.menu(MENU).is_some() && !tx.focus_within(MENU);
+    if enters {
+        tx.focus(format!("{MENU}/stash"), true);
+    }
+    enters
 }
 
 pub fn float(app: &App) {
@@ -146,5 +157,28 @@ mod tests {
         let mut app = asked();
         cancel(&mut app, &mut Tx::default());
         assert!(app.menu.is_none() && app.part_mut::<Heard>().0.is_empty());
+    }
+
+    #[test]
+    fn tab_goes_to_the_answers_and_the_page_keeps_the_focus_until_then() {
+        let mut app = asked();
+        app.stage((800.0, 600.0), |app| {
+            let button = |key: &'static str| rune::el().key(key).size(80.0, 24.0).role("button").focusable(true);
+            col().w_full().h_full().child(button("branch")).child(button("after"))
+        });
+        let mut rt = ui_base::snapshot::headless(app);
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("branch", true));
+        rt.frame(0.1);
+        let on = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.focused)?.key;
+        assert_eq!(on(&rt).as_deref(), Some("branch"));
+        for next in ["stash", "bring", "cancel"] {
+            rt.key(Key::Tab.into());
+            rt.frame(0.1);
+            assert_eq!(on(&rt), Some(format!("{MENU}/{next}")));
+        }
+        rt.key(Key::Escape.into());
+        rt.frame(0.1);
+        assert!(rt.state.menu.is_none());
     }
 }

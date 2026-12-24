@@ -2,10 +2,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{Key, KeyEvent, Mods, Tx};
+use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 use ui_base::dray_core::attachments::Attachment;
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::dray_core::store::SessionStatus;
+use ui_base::kit::{Dialog, Input};
 use ui_base::store::fixture::event_json;
 use ui_base::store::{Errand, GiveBack, Load, Prompt, Ran, Store};
 use ui_base::{Action, App, Cover, Page, Part, Place, Reply, Start, Value, fixture, json, snapshot};
@@ -25,6 +26,8 @@ struct Heard {
     covered: bool,
     marks: bool,
     held: Option<String>,
+    /// A dialog with a field is up.
+    asks: Option<TextEdit>,
 }
 
 impl Part for Around {
@@ -33,7 +36,21 @@ impl Part for Around {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<rune::El> {
-        app.part::<Heard>().filter(|h| h.marks)?;
+        let heard = app.part::<Heard>()?;
+        if let (Place::Overlay, Some(words)) = (&place, &heard.asks) {
+            let field = Input::new("asked/name", words, "Name").build(app.look(), |field| {
+                field
+                    .autofocus()
+                    .on_edit_opt(|app: &mut App| app.part_mut::<Heard>().asks.as_mut())
+            });
+            let close = |app: &mut App, _: &mut Tx| app.part_mut::<Heard>().asks = None;
+            app.float(|layer| {
+                Dialog::new("asked", "Name it")
+                    .child(field)
+                    .build(app.look(), layer, close)
+            });
+        }
+        Some(heard).filter(|h| h.marks)?;
         let (what, of) = match place {
             Place::ComposerMenu(of) => ("menu", of),
             Place::ComposerSend(of) => ("microphone", of),
@@ -589,6 +606,29 @@ fn return_sends_and_with_shift_carries_a_list_on() {
     assert_eq!(here(&on.0.state), "");
     // Said now and then, not on every key.
     assert_eq!(calls(&asked, "note_typing").len(), 1);
+}
+
+#[test]
+fn a_box_that_comes_up_behind_a_dialog_waits_for_the_keyboard() {
+    let (app, _) = app(Some("idle"), sent);
+    let mut on = Window::new(app);
+    on.0.update(|app, _| app.part_mut::<Heard>().asks = Some(TextEdit::new("")));
+    on.0.frame(0.1);
+    on.0.update(|app, tx| app.act(Action::Go(Page::NewTask), tx));
+    for _ in 0..3 {
+        on.0.frame(0.1);
+    }
+    let behind = |on: &mut Window| state(&mut on.0.state).shown.as_ref().unwrap().editor.focused();
+    assert!(!behind(&mut on), "it asked over the dialog's field");
+    on.typed("Zed");
+    let name = on.0.state.part::<Heard>().unwrap().asks.as_ref();
+    assert_eq!(name.expect("still up").text.as_str(), "Zed");
+    assert_eq!(here(&on.0.state), "");
+    on.key(Key::Escape, false);
+    on.0.frame(0.2);
+    assert!(behind(&mut on));
+    on.typed("fix");
+    assert_eq!(here(&on.0.state), "fix", "its turn, once the dialog is gone");
 }
 
 #[test]
