@@ -349,7 +349,7 @@ fn pane(app: &App, pane: &Pane) -> El {
                 .draw(Place::WebPage(&pane.session, tab.id))
                 .unwrap_or_else(|| el().grow(1.0));
             match w.viewport(&pane.session).filter(|_| main) {
-                Some(size) => stage.child(device::framed(look, size, page)),
+                Some(size) => stage.child(device::framed(look, size, app.zoom() as f32, page)),
                 None => stage.child(page),
             }
         }

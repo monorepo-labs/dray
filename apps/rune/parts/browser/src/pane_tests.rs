@@ -385,6 +385,25 @@ fn the_new_task_pages_browser_is_filed_under_the_picked_projects_space() {
 }
 
 #[test]
+fn a_settled_task_is_filed_under_its_space_too() {
+    let mut window = browser();
+    window.update(|app, _| {
+        let at = app
+            .store
+            .sessions
+            .iter()
+            .position(|i| i.session_id == ID)
+            .expect("listed");
+        let item = app.store.sessions.remove(at);
+        let project = app.store.projects.iter_mut().find(|p| p.path == item.project_path);
+        project.expect("attached").space = Some("Client".into());
+        app.store.settled = Some(vec![item]);
+        calls::file_spaces(app);
+        assert_eq!(web(app).spaces.get(ID).map(String::as_str), Some("Client"));
+    });
+}
+
+#[test]
 fn a_task_sent_from_the_page_takes_its_tabs_and_a_failed_send_brings_them_back() {
     let mut window = browser();
     let own = |window: &Runtime<App>| {

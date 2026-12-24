@@ -17,7 +17,7 @@ use ui_base::store::Store;
 use ui_base::store::crew::{self, Heard};
 use ui_base::store::place::attach_remote;
 use ui_base::store::time::{millis, now_millis};
-use ui_base::{Action, App, NEW_TASK_ROW, NewTaskBrowser, Page, Start, View, error_text};
+use ui_base::{Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Start, View, error_text};
 
 use crate::address::{self, Visit};
 use crate::web::{Ask, Device, Machine, Pane, ParkedPage, Servers, Stopped, Tab, Viewport, Web, tabs_from};
@@ -293,9 +293,10 @@ pub fn reach(
 /// A link in the app: a new tab in the row's browser, which is shown once the
 /// page is there. A task lit in a bot's row is no exception: the row is the
 /// bot's, so the page lands there and the bot's chat comes up to show it. With no
-/// session to hold it, or none that will take it, the system's browser.
+/// session to hold it, no engine, or none that will take it, the system's browser.
 pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
-    let session = app.nav.session.clone().filter(|_| app.nav.page == Page::Task);
+    let held = app.nav.page == Page::Task && Engine::here(app);
+    let session = app.nav.session.clone().filter(|_| held);
     let Some(session) = session else {
         return reach(
             app,
@@ -613,6 +614,7 @@ pub fn file_spaces(app: &mut App) {
         .store
         .sessions
         .iter()
+        .chain(app.store.settled.iter().flatten())
         .map(|i| (i.session_id.clone(), of(&i.project_path)));
     let mut filed: Vec<_> = sessions.collect();
     if let Some(b) = app.part::<NewTaskBrowser>() {

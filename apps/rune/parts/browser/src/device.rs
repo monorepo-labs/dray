@@ -109,9 +109,10 @@ fn size(w: &Web, session: &str) -> (u32, u32) {
     w.viewport(session).map_or(w.sizes.room, |v| (v.width, v.height))
 }
 
-/// Notes the page's room, which Responsive shows until a size is typed.
+/// Notes the page's room in page pixels, which the app's own zoom scales, and which Responsive shows until a size is typed.
 pub fn room(app: &mut App, session: &str, width: f32, height: f32) {
-    let room = (width.round() as u32, height.round() as u32);
+    let zoom = app.zoom() as f32;
+    let room = ((width * zoom).round() as u32, (height * zoom).round() as u32);
     if web(app).sizes.room != room {
         web(app).sizes.room = room;
         if web(app).viewport(session).is_none() {
@@ -347,8 +348,9 @@ fn size_bar(app: &App, look: &Theme, w: &Web, session: &str, v: &Viewport) -> El
 }
 
 /// The page at a fixed size, centred at the top and clamped to the stage on both
-/// axes: never scrolled, never scaled.
-pub fn framed(look: &Theme, v: &Viewport, page: El) -> El {
+/// axes: never scrolled, never scaled. A size is in page pixels, so `zoom`, the
+/// app's own, comes back off it.
+pub fn framed(look: &Theme, v: &Viewport, zoom: f32, page: El) -> El {
     let ring = Shadow {
         x: 0.0,
         y: 0.0,
@@ -367,9 +369,9 @@ pub fn framed(look: &Theme, v: &Viewport, page: El) -> El {
         .clip_rounded(0.0)
         .child(
             row()
-                .w(v.width as f32)
+                .w(v.width as f32 / zoom)
                 .max_w_full()
-                .h(v.height as f32)
+                .h(v.height as f32 / zoom)
                 .max_h_full()
                 .radius(radius::SM)
                 .fill(Color::TRANSPARENT)
@@ -429,6 +431,17 @@ mod tests {
         let kept = w.viewport("s").map(|v| (v.preset.as_str(), v.width, v.height));
         assert_eq!(kept, Some(("responsive", 200, 600)));
         assert_eq!(w.sizes.width.text, "200");
+    }
+
+    #[test]
+    fn the_room_is_in_page_pixels() {
+        let mut app = App::bare();
+        app.prefs.set("ade.zoom", 1.15);
+        let zoom = app.zoom() as f32;
+        assert!(zoom > 1.0);
+        room(&mut app, "s", 800.0, 600.0);
+        let want = ((800.0 * zoom).round() as u32, (600.0 * zoom).round() as u32);
+        assert_eq!(web(&mut app).sizes.room, want);
     }
 
     #[test]
