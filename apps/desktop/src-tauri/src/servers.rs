@@ -2131,6 +2131,7 @@ async fn serve(id: &str, ws: Socket) {
         conn.error = None;
         conn.fix = None;
     }
+    crate::page_batch::connected(id, &outgoing);
     announce();
     // This Mac's server relays the list this app already connects to, and a
     // relayed machine's own list is two hops away.
@@ -2264,11 +2265,12 @@ async fn serve(id: &str, ws: Socket) {
 /// Every other machine's server connected now, by id, with the channel its
 /// socket's frames go down. A new socket is a new channel.
 pub(crate) fn connected_remotes() -> Vec<(String, mpsc::UnboundedSender<String>)> {
-    conns()
-        .iter()
-        .filter(|c| c.saved.id != LOCAL)
-        .filter_map(|c| Some((c.saved.id.clone(), c.outgoing.clone()?)))
-        .collect()
+    connected().into_iter().filter(|(id, _)| id != LOCAL).collect()
+}
+
+/// The same with This Mac's own server among them.
+pub(crate) fn connected() -> Vec<(String, mpsc::UnboundedSender<String>)> {
+    conns().iter().filter_map(|c| Some((c.saved.id.clone(), c.outgoing.clone()?))).collect()
 }
 
 /// A call no one waits on: its reply finds no pending entry and is dropped.
@@ -2812,6 +2814,10 @@ pub fn reconnect_servers() {
         }
         if let Some(sink) = SINK.get() {
             let _ = sink.emit("server_event", json!({ "server": LOCAL, "event": "live_state", "payload": state }));
+        }
+        // The webview drops its previews on any `live_state`.
+        if let Some((_, socket)) = connected().into_iter().find(|(id, _)| id == LOCAL) {
+            crate::page_batch::again(LOCAL, &socket);
         }
     });
 }

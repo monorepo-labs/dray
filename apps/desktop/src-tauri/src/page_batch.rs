@@ -2,14 +2,17 @@
 //! webview compiles and runs, and a bot's tasks stream hundreds a second, so an
 //! event only an open chat draws waits here and goes with the others, one
 //! script every [`HOLD`]. Nothing is dropped, and each server's events keep
-//! their order.
+//! their order. A server that knows `set_open_chats` never sends the words
+//! among them; one from before it does, and they wait here with the rest.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use tokio::sync::mpsc::UnboundedSender;
 
+use crate::open_chats::join;
 use crate::sink::Sink;
 
 /// Longer saves little more: what is left by then is the page reading them.
@@ -24,9 +27,10 @@ struct Waiting {
 
 #[derive(Default)]
 struct Batches {
-    /// The chats on screen, by the page's word: none while its window is
-    /// hidden, and `None` until it has said, when everything goes at once.
-    shown: Option<HashSet<String>>,
+    /// The chats on screen, by server and by the page's word: none while its
+    /// window is hidden, and `None` until it has said, when everything goes at
+    /// once.
+    shown: Option<HashMap<String, HashSet<String>>>,
     waiting: HashMap<String, Waiting>,
     due: bool,
 }
@@ -37,15 +41,53 @@ fn batches() -> std::sync::MutexGuard<'static, Batches> {
     BATCHES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Which chats are on screen. What waited goes now, so one just opened is whole.
+/// Which chats are on screen, by server. Each server is told its own, so it
+/// sends the rest's words to nobody, and what waited here goes now, so a chat
+/// just opened is whole.
 ///
 /// Not async: Tauri runs these in the order the page sent them, and the last
 /// must win. The flush is spawned, since an emit from the main thread runs at
 /// once, ahead of events other threads have posted to it.
 #[tauri::command]
-pub fn set_shown_chats(sink: Sink, session_ids: HashSet<String>) {
-    batches().shown = Some(session_ids);
-    tauri::async_runtime::spawn(async move { batches().flush(&sink) });
+pub fn set_shown_chats(sink: Sink, chats: HashMap<String, HashSet<String>>) {
+    let mut batches = batches();
+    for (server, socket) in crate::servers::connected() {
+        if batches.shown.as_ref().is_none_or(|was| on(was, &server) != on(&chats, &server)) {
+            say(&socket, on(&chats, &server));
+        }
+    }
+    batches.shown = Some(chats);
+    drop(batches);
+    tauri::async_runtime::spawn(async move { self::batches().flush(&sink) });
+}
+
+fn on(shown: &HashMap<String, HashSet<String>>, server: &str) -> HashSet<String> {
+    shown.get(server).cloned().unwrap_or_default()
+}
+
+/// A server from before it answers `unknown command`, which no one reads, and
+/// goes on sending every chat's words.
+fn say(socket: &UnboundedSender<String>, chats: HashSet<String>) {
+    let _ = socket.send(crate::servers::unanswered_call("set_open_chats", json!({ "sessions": chats })));
+}
+
+/// Tells `server` its open chats on a new socket, which has heard of none.
+/// Nothing until the page has said, or it would miss the words of a chat it is
+/// about to name.
+pub fn connected(server: &str, socket: &UnboundedSender<String>) {
+    // Said under the lock, so a change the page makes meanwhile goes after it.
+    if let Some(shown) = &batches().shown {
+        say(socket, on(shown, server));
+    }
+}
+
+/// Has `server` send its open chats' blocks again, the page having dropped the
+/// copy it held. A server sends one only for a chat it was not told of already.
+pub fn again(server: &str, socket: &UnboundedSender<String>) {
+    if let Some(shown) = &batches().shown {
+        say(socket, HashSet::new());
+        say(socket, on(shown, server));
+    }
 }
 
 /// Hands the page one event of `server`'s, now or with the next batch.
@@ -66,7 +108,7 @@ pub fn send(sink: &Sink, server: &str, event: &str, payload: Value) {
 impl Batches {
     fn take(&mut self, sink: &Sink, server: &str, event: &str, payload: Value) {
         let chat = drawn_in_chat(event, &payload);
-        if chat.is_some_and(|id| self.shown.as_ref().is_some_and(|shown| !shown.contains(id))) {
+        if chat.is_some_and(|id| self.shown.as_ref().is_some_and(|shown| !shown.values().any(|on| on.contains(id)))) {
             self.waiting.entry(server.to_string()).or_default().push(server, event, payload);
             return;
         }
@@ -122,23 +164,6 @@ impl Waiting {
     }
 }
 
-/// Adds `next`'s words to `before` where both are pieces of one block.
-fn join(before: &mut Value, next: &Value) -> bool {
-    let words = match next["delta"].as_str() {
-        Some("text_delta") => "text",
-        Some("input_delta") => "partialJson",
-        _ => return false,
-    };
-    if before["delta"] != next["delta"] || before["block"] != next["block"] {
-        return false;
-    }
-    let (Some(Value::String(held)), Some(more)) = (before.get_mut(words), next[words].as_str()) else {
-        return false;
-    };
-    held.push_str(more);
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,8 +185,12 @@ mod tests {
         event(session, json!({ "type": "delta", "delta": "text_delta", "block": { "messageId": "m", "index": index }, "text": text }))
     }
 
+    fn on_vps(ids: &[&str]) -> HashMap<String, HashSet<String>> {
+        HashMap::from([("vps".into(), ids.iter().map(|id| id.to_string()).collect())])
+    }
+
     fn showing(ids: &[&str]) -> Batches {
-        Batches { shown: Some(ids.iter().map(|id| id.to_string()).collect()), ..Default::default() }
+        Batches { shown: Some(on_vps(ids)), ..Default::default() }
     }
 
     #[test]
@@ -200,7 +229,7 @@ mod tests {
         batches.take(&sink, "vps", "agent_event", words("a", 0, "waits"));
         batches.take(&sink, "vps", "agent_event", words("open", 0, "hi"));
         assert_eq!(sent.lock().unwrap().len(), 1);
-        batches.shown = Some(HashSet::from(["a".to_string()]));
+        batches.shown = Some(on_vps(&["a"]));
         batches.take(&sink, "vps", "agent_event", words("a", 0, "now"));
         let names: Vec<_> = sent.lock().unwrap().iter().map(|(e, _)| e.clone()).collect();
         assert_eq!(names, ["server_event", "server_events", "server_event"]);

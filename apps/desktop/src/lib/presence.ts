@@ -95,11 +95,25 @@ export function setShownChats(ids: readonly (string | null | undefined)[]) {
   report();
 }
 
+/// Which of `shown` each server holds.
+export function byServer(shown: readonly string[], serverOf: (session: string) => ServerId): Record<ServerId, string[]> {
+  const out: Record<ServerId, string[]> = {};
+  for (const id of shown) (out[serverOf(id)] ??= []).push(id);
+  return out;
+}
+
+let told: string | null = null;
+
 /// Tells the app which chats are on screen, so what only an open one draws is
-/// sent at once for those and in batches for the rest (`page_batch.rs`).
-/// Hidden, the window draws none, and coming back has the app send what waited.
+/// sent at once for those, and for the rest in batches or, by a server that
+/// knows how, not at all (`page_batch.rs`). Hidden, the window draws none, and
+/// coming back has the app send what waited and each server what was missed.
 function tellApp() {
-  void invoke("set_shown_chats", { sessionIds: document.hidden ? [] : shown }).catch(() => {});
+  const chats = document.hidden ? {} : byServer(shown, serverOfSession);
+  const key = JSON.stringify(chats);
+  if (key === told) return;
+  told = key;
+  void invoke("set_shown_chats", { chats }).catch(() => {});
 }
 
 if (typeof window !== "undefined") {
@@ -116,7 +130,10 @@ if (typeof window !== "undefined") {
   tellApp();
   onServerConnected(reconnected);
   // A new chat is on screen before its first send says which server it is on.
-  onSessionNoted(report);
+  onSessionNoted(() => {
+    tellApp();
+    report();
+  });
   // Renews the leases, and says "nothing" once the reader goes idle.
   setInterval(report, 10_000);
 }
