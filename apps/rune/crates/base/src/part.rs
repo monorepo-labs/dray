@@ -77,6 +77,10 @@ pub enum Place<'a> {
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
+    /// Left of Send, on Send's side of the composer: the microphone.
+    ComposerSend(Option<&'a str>),
+    /// Laid over the composer's card, under what is in it, on a new task's too.
+    ComposerGlow(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
 }
@@ -102,6 +106,22 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Add text to the end of a composer's draft, a space between, whether or
+    /// not it is on screen. `None` is the new task's.
+    AppendDraft {
+        composer: Option<String>,
+        text: String,
+    },
+    /// Put `new` where `old` last stands in the draft, or at its end if it is gone.
+    ReplaceInDraft {
+        composer: Option<String>,
+        old: String,
+        new: String,
+    },
+    /// Put the caret back in the composer on screen.
+    FocusComposer,
+    /// The composer's own error line. `None` clears it.
+    ComposerError(Option<String>),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -131,6 +151,9 @@ pub trait Part: Sync {
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
+
+    /// The app is about to end: put back what would outlive it. Blocks the quit.
+    fn quit(&self, app: &mut App) {}
 
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
