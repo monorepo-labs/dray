@@ -75,6 +75,9 @@ impl Part for SettingsSpaces {
     }
 
     fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
+        if app.nav.settings == Some("projects") {
+            servers::follow(app);
+        }
         shortcuts::frame(clock, app, tx)
     }
 

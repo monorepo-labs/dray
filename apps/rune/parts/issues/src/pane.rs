@@ -7,12 +7,13 @@ use rune::{Cursor, El, Side, TextStyle, Tx, col, el, icon, row, text, text_input
 use ui_base::agents::effort_label;
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{Button, Entry, Item, Menu, Size, Variant, menu_trigger, pill_segmented, shadows};
+use ui_base::store::server_of_path;
 use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, keycaps, radius, stand_in, type_};
 use ui_issues::data;
 
 use crate::header::{below, segment};
 use crate::issue_start::repo_name;
-use crate::start::{self, Act, Composer, LAST_MODE, Start, start};
+use crate::start::{self, Act, Cloning, Composer, LAST_MODE, Start, start};
 use crate::start_ui;
 use ui_base::new_task::model_name;
 
@@ -104,7 +105,7 @@ fn composer(app: &App, issue: &IssueRef) -> El {
         .child(field)
         .child(controls(app, issue));
     let line = |s: String, ink| col().px(12.0).child(text(s).font(type_::UI).color(ink).wrap());
-    let cloning = box_.cloning.as_ref().map(|(_, at)| {
+    let cloning = box_.cloning.as_ref().map(|Cloning { said: at, .. }| {
         let at = if at.is_empty() {
             "…".into()
         } else {
@@ -154,9 +155,13 @@ fn controls(app: &App, issue: &IssueRef) -> El {
         .gap(2.0)
         .clip_x();
     if !bot {
-        let project = start::machines_for(app, issue).is_none().then(|| project_button(app));
+        let place = start::place(app, issue).unwrap_or_default();
+        let machines = start::machines_for(app, issue);
+        let project = machines.is_none().then(|| project_button(app));
+        let machine = machines.and_then(|m| app.draw(Place::StartMachine(&m.places, &place)));
         picks = picks
-            .children(box_.picks.as_ref().map(|p| model(app, &p.on)))
+            .children(box_.picks.as_ref().map(|p| model(app, &p.on, server_of_path(&place))))
+            .children(machine)
             .children(project)
             .child(worktree_toggle(app));
     }
@@ -231,11 +236,11 @@ fn picker(app: &App, key: &'static str, name: &str, words: El) -> El {
 }
 
 /// The composer's model picker on this pick, or, while no part draws one, its words alone.
-fn model(app: &App, pick: &ModelPick) -> El {
-    if let Some(picker) = app.draw(Place::StartModel(pick)) {
+fn model(app: &App, pick: &ModelPick, server: &str) -> El {
+    if let Some(picker) = app.draw(Place::StartModel(pick, server)) {
         return picker;
     }
-    let known = start(app).models.get(&pick.harness);
+    let known = start(app).models_of(pick.harness);
     let known = known.and_then(|all| all.iter().find(|m| m.id == pick.model));
     let label = match (known, model_name(&pick.model)) {
         (Some(model), _) => model.label.clone(),
@@ -370,7 +375,7 @@ fn project_rows(app: &App) -> Vec<Entry<App>> {
         let on = group.iter().any(|p| Some(p.path.as_str()) == place);
         let last = group.iter().max_by(|a, b| a.last_selected.cmp(&b.last_selected));
         let path = last.unwrap_or(&group[0]).path.clone();
-        let pick = move |app: &mut App, _: &mut Tx| composing(app).place = Some(path.clone());
+        let pick = move |app: &mut App, _: &mut Tx| start::pick_place(app, path.clone());
         Item::new(&group[0].name).checked(on).on_select(pick).into()
     };
     let mut rows: Vec<Entry<App>> = project_groups(app).iter().map(row).collect();

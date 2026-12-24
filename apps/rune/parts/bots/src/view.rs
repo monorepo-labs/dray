@@ -10,10 +10,10 @@ use ui_base::kit::{
     At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, focus_ring, input, menu_trigger, spinner,
 };
 use ui_base::store::STANCES;
-use ui_base::{App, Place, fade, stand_in, type_};
+use ui_base::{App, Place, fade, type_};
 
 use crate::State;
-use crate::form::{Form, can_submit, change, close, harness, shown_server, shut, stance_for, submit, verb, working};
+use crate::form::{Form, SIGN_IN, can_submit, change, close, harness, shown_server, stance_for, submit, verb, working};
 use crate::server::{CLOUD, name, remotes};
 
 const KEY: &str = "bot-form";
@@ -27,6 +27,7 @@ pub fn float(app: &App) {
     let Some(state) = app.part::<State>() else { return };
     if let Some(form) = &state.form {
         app.float(|layer| dialog(app, form, layer));
+        ui_signin::dialog::float(app, SIGN_IN);
     }
     if let Some(bot) = &state.deleting {
         app.float(|layer| ask_delete(app, &bot.name, layer));
@@ -84,9 +85,6 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     }
     if let Some(menu) = harness(app, form).and_then(|h| stance_menu(app, form, h)) {
         menu.build(look, layer, |app: &mut App, _: &mut Tx| app.menu = None);
-    }
-    if let Some(ask) = &form.sign_in {
-        sign_in(app, ask.agent.label(), layer);
     }
 }
 
@@ -243,9 +241,9 @@ pub fn has_choice(app: &App) -> bool {
     has_cloud(app) || !remotes(app).is_empty()
 }
 
-/// Cloud is offered: the reader is signed in, and Cloud for bots is on.
+/// Cloud is offered: the reader is signed in, so its plan could be read.
 fn has_cloud(app: &App) -> bool {
-    app.part::<State>().is_some_and(|s| s.cloud) && app.cloud.cloud_bots().bots.is_some()
+    app.cloud.cloud_bots().bots.is_some()
 }
 
 fn server_trigger(app: &App, form: &Form) -> Option<El> {
@@ -355,15 +353,6 @@ fn stance_menu(app: &App, form: &Form, harness: Harness) -> Option<Menu<App>> {
             .ui_text()
             .min_width(176.0),
     )
-}
-
-/// Signing the moved bot's agent in on its new machine. `ui_signin` draws the
-/// real one (PARTS.md, "signin"); closing it is what closes the form.
-fn sign_in(app: &App, agent: &str, layer: &mut Layer) {
-    let look = app.look();
-    Dialog::new("bot-form/sign-in", format!("Sign in to {agent}"))
-        .child(stand_in(look, "Signing in").h(96.0))
-        .build(look, layer, |app: &mut App, _: &mut Tx| shut(app));
 }
 
 /// `App.tsx`'s own alert: a bot's folder goes with it, so it is asked first.

@@ -17,6 +17,7 @@ mod tests;
 
 use dray_core::issues::{IssueRef, IssueTracker};
 use rune::{El, KeyEvent, Tx};
+use ui_base::store::Read;
 use ui_base::{Action, App, Page, PanelTab, Part, Place, Shortcut, TabFacts, Value, dray_core, pressed};
 use ui_issues::{Spot, data};
 
@@ -56,8 +57,16 @@ impl Part for Issues {
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        if name == "clone_progress" {
-            start::clone_progress(app, payload);
+        match name {
+            "clone_progress" => start::clone_progress(app, payload),
+            "servers_changed" => start::models_moved(app),
+            _ => {}
+        }
+    }
+
+    fn landed(&self, read: &Read, app: &mut App, _: &mut Tx) {
+        if *read == Read::Projects {
+            start::models_moved(app);
         }
     }
 
@@ -96,6 +105,7 @@ impl Part for Issues {
             }
             Action::RefreshPanel(PanelTab::Issue) if here => ui_issues::refresh_pane(app, Spot::Page),
             Action::PickStartModel(pick) if here => start::pick_model(app, pick.clone()),
+            Action::PickStartMachine(path) if here => start::pick_place(app, path.clone()),
             // The panel is shut by whoever keeps it; the page lets go of the issue.
             Action::Panel(None) if here => {
                 ui_issues::pick_issue(app, None);

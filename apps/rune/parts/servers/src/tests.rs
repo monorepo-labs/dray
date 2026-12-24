@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex};
 
 use rune::Tx;
 use serde_json::{Value, json};
+use ui_base::servers::fixture::server_json;
+use ui_base::servers::orgs::OrgFilter as Filter;
 use ui_base::{Action, App, Part, Reply, ServerAsk};
 
-use crate::model::{LOCAL, Status};
-use crate::orgs::Filter;
+use crate::model::LOCAL;
 use crate::state::*;
 
 type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
@@ -23,10 +24,8 @@ fn linked(org: &Value) -> Value {
 }
 
 fn server(id: &str, status: &str) -> Value {
-    json!({
-        "id": id, "name": id, "named": false, "url": "", "ssh": format!("ssh {id}"), "on": true,
-        "status": status, "release": "0.36.0", "kind": "linux",
-    })
+    let more = json!({ "url": "", "ssh": format!("ssh {id}"), "status": status, "release": "0.36.0" });
+    server_json(id, more)
 }
 
 /// `add-server`, as far as this page can tell: it takes the asks that are its own.
@@ -61,8 +60,6 @@ fn open(servers: Value, answer: impl Fn(&str, &str, &Value) -> Option<Reply> + S
     let calls = Calls::default();
     let seen = calls.clone();
     let cmds = [
-        "server_invoke",
-        "list_servers",
         "org_link_state",
         "org_link_start",
         "org_unlink",
@@ -84,27 +81,27 @@ fn open(servers: Value, answer: impl Fn(&str, &str, &Value) -> Option<Reply> + S
         "vault_status",
         "list_secrets",
     ];
-    app.answer_with(&cmds, move |cmd, args| {
-        let (server, cmd, args) = match cmd {
-            "server_invoke" => (
-                args["server"].as_str().unwrap(),
-                args["cmd"].as_str().unwrap(),
-                &args["args"],
-            ),
-            _ => (LOCAL, cmd, args),
-        };
+    let all = move |server: &str, cmd: &str, args: &Value| {
         seen.lock().unwrap().push((server.into(), cmd.into(), args.clone()));
         answer(server, cmd, args).unwrap_or_else(|| match cmd {
-            "list_servers" => Ok(servers.clone()),
             "org_link_state" => Ok(json!({ "linked": null, "pending": null, "error": null })),
             "get_remote_access" => Ok(json!({ "on": false, "tailscale": false, "used": true })),
             "share_machines" => Ok(json!({ "on": true, "machines": [] })),
             _ => Ok(Value::Null),
         })
-    });
-    connect(&mut app);
+    };
+    let all = Arc::new(all);
+    let here = all.clone();
+    app.answer_with(&cmds, move |cmd, args| here(LOCAL, cmd, args));
+    app.answer_elsewhere(move |server, cmd, args| all(server, cmd, args));
+    list(&mut app, servers);
     mount(&mut app);
     (app, calls)
+}
+
+/// The app's list of servers is now `servers`.
+fn list(app: &mut App, servers: Value) {
+    from(app, LOCAL, "servers_changed", servers);
 }
 
 fn asked(calls: &Calls, cmd: &str) -> Vec<(String, Value)> {
@@ -118,14 +115,13 @@ fn tx() -> Tx {
 }
 
 fn from(app: &mut App, server: &str, event: &str, payload: Value) {
-    let args = json!({ "server": server, "event": event, "payload": payload });
-    hear(app, LOCAL, "server_event", &args, &mut tx());
+    app.heard_from(server, event, payload, &mut tx());
 }
 
 #[test]
 fn reads_each_connected_server_and_no_other() {
-    let list = json!([server("up", "connected"), server("down", "disconnected")]);
-    let (mut app, calls) = open(list, |_, _, _| None);
+    let two = json!([server("up", "connected"), server("down", "disconnected")]);
+    let (mut app, calls) = open(two, |_, _, _| None);
     let of = |calls: &Calls| {
         asked(calls, "org_link_state")
             .into_iter()
@@ -134,7 +130,7 @@ fn reads_each_connected_server_and_no_other() {
     };
     assert_eq!(of(&calls), [LOCAL, "up"]);
     let now = json!([server("up", "connected"), server("down", "connected")]);
-    hear(&mut app, LOCAL, "servers_changed", &now, &mut tx());
+    list(&mut app, now);
     assert_eq!(of(&calls), [LOCAL, "up", "down"]);
 }
 
@@ -144,20 +140,12 @@ fn a_shut_page_asks_nothing_and_keeps_only_the_list() {
     page_mut(&mut app).filter = Filter::Unlinked;
     unmount(&mut app, &mut Tx::default());
     let before = calls.lock().unwrap().len();
-    hear(&mut app, LOCAL, "org_link_changed", &json!({}), &mut tx());
+    from(&mut app, LOCAL, "org_link_changed", json!({}));
     from(&mut app, "up", "remote_access_changed", json!({ "on": true }));
     assert_eq!(calls.lock().unwrap().len(), before);
     assert_eq!(servers(&app).len(), 1);
     mount(&mut app);
     assert_eq!(page(&app).unwrap().filter, Filter::All);
-}
-
-#[test]
-fn a_server_this_build_cannot_read_costs_only_its_own_row() {
-    let list = json!([server("up", "connected"), { "id": 7 }, server("odd", "a_new_status")]);
-    let (app, _) = open(list, |_, _, _| None);
-    let ids: Vec<_> = servers(&app).iter().map(|s| (s.id.as_str(), s.status)).collect();
-    assert_eq!(ids, [("up", Status::Connected), ("odd", Status::Disconnected)]);
 }
 
 #[test]
@@ -180,10 +168,10 @@ fn a_filter_on_an_org_nothing_is_in_any_more_shows_every_org() {
         (cmd == "org_link_state").then(|| Ok(linked(&org("o1", "Personal"))))
     });
     page_mut(&mut app).filter = Filter::Org("o1".into());
-    hear(&mut app, LOCAL, "servers_changed", &json!([]), &mut tx());
+    list(&mut app, json!([]));
     assert_eq!(page(&app).unwrap().filter, Filter::Org("o1".into()));
     page_mut(&mut app).filter = Filter::Org("gone".into());
-    hear(&mut app, LOCAL, "servers_changed", &json!([]), &mut tx());
+    list(&mut app, json!([]));
     assert_eq!(page(&app).unwrap().filter, Filter::All);
 }
 
@@ -276,15 +264,9 @@ fn a_code_and_a_menu_go_with_their_server_and_stay_gone() {
     let up = json!([server("up", "connected")]);
     turn_on(&mut app, "up", Way::Relay, &mut tx());
     assert!(!shut_orphan(&mut app) && app.menu.is_some());
-    hear(
-        &mut app,
-        LOCAL,
-        "servers_changed",
-        &json!([server("up", "connecting")]),
-        &mut tx(),
-    );
+    list(&mut app, json!([server("up", "connecting")]));
     assert!(shut_orphan(&mut app) && app.menu.is_none());
-    hear(&mut app, LOCAL, "servers_changed", &up, &mut tx());
+    list(&mut app, up);
     assert!(app.menu.is_none());
 
     let under = |app: &mut App, id: &str| {
@@ -292,15 +274,9 @@ fn a_code_and_a_menu_go_with_their_server_and_stay_gone() {
         app.open_menu(key.clone(), ui_base::kit::At::Key(key, rune::Side::Bottom));
     };
     under(&mut app, "up");
-    hear(
-        &mut app,
-        LOCAL,
-        "servers_changed",
-        &json!([server("up", "disconnected")]),
-        &mut tx(),
-    );
+    list(&mut app, json!([server("up", "disconnected")]));
     assert!(!shut_orphan(&mut app), "a server that is down keeps its menu");
-    hear(&mut app, LOCAL, "servers_changed", &json!([]), &mut tx());
+    list(&mut app, json!([]));
     assert!(shut_orphan(&mut app));
     under(&mut app, LOCAL);
     assert!(!shut_orphan(&mut app));
@@ -317,18 +293,6 @@ fn reads_every_server_again_once_this_ones_link_is_back() {
     connect(&mut app);
     let read: Vec<_> = asked(&calls, "get_remote_access").into_iter().map(|c| c.0).collect();
     assert_eq!(read, [LOCAL, "up"]);
-}
-
-#[test]
-fn a_list_asked_for_before_a_change_does_not_undo_it() {
-    let (mut app, _) = open(json!([]), |_, _, _| None);
-    let ids = |app: &App| servers(app).iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-    let list = |id: &str| json!([server(id, "connected")]);
-    hear(&mut app, LOCAL, "servers_changed", &list("new"), &mut tx());
-    land_list(&mut app, Ok(list("old")), &mut tx());
-    assert_eq!(ids(&app), ["new"]);
-    connect(&mut app);
-    assert!(ids(&app).is_empty(), "a list asked for since is the newest");
 }
 
 #[test]
@@ -351,10 +315,16 @@ fn a_vault_nobody_has_heard_from_is_asked_about_once() {
         (cmd == "vault_status" && id == "up").then(|| Ok(locked.clone()))
     });
     assert!(ui_vault::locked(&app, "up"));
+    let of_up = || {
+        asked(&calls, "vault_status")
+            .into_iter()
+            .filter(|c| c.0 == "up")
+            .count()
+    };
+    let first = of_up();
     unmount(&mut app, &mut tx());
     mount(&mut app);
-    let of_up = asked(&calls, "vault_status").into_iter().filter(|c| c.0 == "up");
-    assert_eq!(of_up.count(), 1);
+    assert_eq!(of_up(), first);
 }
 
 #[test]
@@ -370,10 +340,10 @@ fn a_new_address_field_leaves_with_what_was_in_it() {
     });
     page_mut(&mut app).row("up").address = rune::TextEdit::new("wss://old");
     save_address(&mut app, "up");
-    hear(&mut app, LOCAL, "servers_changed", &moved(ask.clone()), &mut tx());
+    list(&mut app, moved(ask.clone()));
     assert_eq!(page(&app).unwrap().rows["up"].address.text, "wss://old");
-    hear(&mut app, LOCAL, "servers_changed", &moved(Value::Null), &mut tx());
-    hear(&mut app, LOCAL, "servers_changed", &moved(ask), &mut tx());
+    list(&mut app, moved(Value::Null));
+    list(&mut app, moved(ask));
     let row = &page(&app).unwrap().rows["up"];
     assert_eq!((row.address.text.as_str(), &row.address_error), ("", &None));
 }

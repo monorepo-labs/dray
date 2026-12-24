@@ -58,8 +58,7 @@ pub fn draw(app: &App, listing: &PluginListing, server: &str) -> El {
     let look = app.look();
     let name = &listing.name;
     let state = state::row(app, name);
-    let market = ui_plugins::market(app);
-    let copy = market.and_then(|m| m.installed.on(server, name));
+    let copy = ui_plugins::copy_on(app, server, name);
     let key = |what: &str| format!("plugin-market/row/{name}/{what}");
 
     let controls = if state.busy {
@@ -68,7 +67,7 @@ pub fn draw(app: &App, listing: &PluginListing, server: &str) -> El {
         if state.removing {
             vec![confirm(app, listing)]
         } else {
-            let keyed = market.is_some_and(|m| m.installed.connected(server, name));
+            let keyed = ui_plugins::connected_on(app, server, name);
             // One from a folder or git says no commit, so it is offered no update.
             let behind = listed.is_some_and(|at| at != listing.commit);
             installed(app, listing, server, keyed, behind)

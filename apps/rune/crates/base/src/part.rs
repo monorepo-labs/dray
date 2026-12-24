@@ -6,9 +6,12 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
+use dray_core::projects::Project;
+use dray_core::store::SessionIndexItem;
 use rune::{App as Host, El, KeyEvent, Mods, PanicReport, Tx};
 use serde_json::Value;
 use ui_cloud::Unsent;
+use ui_machines::kept::SeenPr;
 use ui_store::{Errand, GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
@@ -212,9 +215,13 @@ pub enum Place<'a> {
     PickHead(&'a str),
     /// One pull request drawn whole, for the pull requests page's pane.
     PullBody(&'a PullBody<'a>),
-    /// A model picker over a pick that is no session's. It answers with
-    /// [`Action::PickStartModel`].
-    StartModel(&'a ModelPick),
+    /// A model picker over a pick that is no session's, on the server its task
+    /// would run on. It answers with [`Action::PickStartModel`].
+    StartModel(&'a ModelPick, &'a str),
+    /// A machine picker over a repo's `checkouts`, for a task that is not the
+    /// new-task page's, and the one it would run in. Nothing where there is no
+    /// choice to name. It answers with [`Action::PickStartMachine`].
+    StartMachine(&'a [Project], &'a str),
     /// A bot's subagents and background tasks, under its task list.
     BotRuns(&'a str),
     /// The agent, model, effort and speed a composer sends on, right after its `+`.
@@ -233,14 +240,19 @@ pub enum Place<'a> {
     AgentUpdate,
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
+    /// What a tab dragged out into a card of its own shows, by its row's session
+    /// and its key there: one open file (`file:<path>`), or a bot's pick
+    /// (`pick:<id>`) whether or not it is the one lit.
+    TabBody(&'a str, &'a str),
     /// "Waiting on you", at the foot of a session's transcript: after a bot
     /// chat's waiting prompts, and before the open cards of either.
     Waiting(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
-    /// Split cards beside a task's own, left of it for `true`.
-    SplitCards(&'a str, bool),
+    /// One of the split cards and gaps beside a task's own card, left of it for
+    /// `true`, counted from the left. Asked for until there is none.
+    SplitCards(&'a str, bool, usize),
     ComposerTools(Option<&'a str>),
     /// Left of Send, on Send's side of the composer: the microphone.
     ComposerSend(Option<&'a str>),
@@ -547,6 +559,8 @@ pub enum Action {
     /// The comments now ticked in a [`Place::PullBody`], by key.
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
+    /// The checkout picked in a [`Place::StartMachine`], by its path.
+    PickStartMachine(String),
     /// Read again what that tab of the panel shows, for the session on screen or
     /// the row a page has open.
     RefreshPanel(PanelTab),
@@ -772,8 +786,19 @@ pub trait Part: Sync {
     /// from them may have moved.
     fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
-    /// One event from the server, after the store has folded it in, or one this
-    /// machine raised with [`App::emit`].
+    /// The pull request a task was last seen with, kept for while its server is
+    /// down. `None` where this part does not know.
+    fn seen_pr(&self, item: &SessionIndexItem, app: &App) -> Option<Option<SeenPr>> {
+        None
+    }
+
+    /// `server`'s `gh` login as last heard, `Some(None)` signed out.
+    fn login_of(&self, server: &str, app: &App) -> Option<Option<String>> {
+        None
+    }
+
+    /// One event from a server, after the store has folded it in, or one this
+    /// machine raised with [`App::emit`]. `app.machines.from()` is whose it was.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
     /// The same, for a part that needs to know which server said it.

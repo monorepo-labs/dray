@@ -14,6 +14,7 @@ ui-base.workspace = true
 ui-plugins.workspace = true
 ui-settings-rows.workspace = true
 ui-vault.workspace = true
+ui-signin.workspace = true
 
 [lints]
 workspace = true

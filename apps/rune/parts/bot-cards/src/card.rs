@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 use ui_base::App;
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, BackgroundTask};
+use ui_base::servers::LOCAL;
+use ui_base::store::place::qualify;
 use ui_base::turns::Event;
 use ui_prs::slug_key;
 
@@ -24,10 +26,14 @@ pub struct Card {
     pub branch: String,
     pub number: u64,
     pub url: String,
+    /// Its task runs where the chat does.
+    pub beside: bool,
 }
 
 impl Card {
-    pub fn read(event: &AgentEvent) -> Option<Card> {
+    /// As the chat `event` is in knows it, `server` being that chat's: its paths
+    /// are that machine's own, and its `gh` reads another's by the repo's key.
+    pub fn read(event: &AgentEvent, server: &str) -> Option<Card> {
         let P::MergeCard {
             task_id,
             title,
@@ -36,6 +42,7 @@ impl Card {
             number,
             url,
             repo,
+            machine,
             ..
         } = &event.payload
         else {
@@ -46,7 +53,12 @@ impl Card {
             id: event.id.clone(),
             task: task_id.clone(),
             title: title.clone(),
-            repo: elsewhere.map_or_else(|| project_path.clone(), slug_key),
+            repo: match elsewhere.map(slug_key) {
+                None => qualify(project_path, server),
+                Some(key) if server == LOCAL => key,
+                Some(key) => qualify(&format!("/{key}"), server),
+            },
+            beside: machine.as_deref().is_none_or(str::is_empty),
             branch: branch.clone(),
             number: *number,
             url: url.clone(),
@@ -66,7 +78,7 @@ pub struct Facts {
 }
 
 impl Facts {
-    fn read(events: &[Event]) -> Facts {
+    fn read(events: &[Event], server: &str) -> Facts {
         let mut facts = Facts::default();
         let mut said = 0;
         for event in events.iter().rev() {
@@ -79,7 +91,7 @@ impl Facts {
                 } => said += 1,
                 P::MergeCard { .. } => {
                     facts.after.insert(event.id.clone(), said);
-                    let repo = Card::read(event).map(|card| card.repo);
+                    let repo = Card::read(event, server).map(|card| card.repo);
                     facts.repos.extend(repo.filter(|r| !facts.repos.contains(r)));
                 }
                 P::IssueApproved { card_id, number } => {
@@ -104,7 +116,7 @@ pub fn facts(app: &App, session: &str) -> Rc<Facts> {
         return facts.clone();
     }
     held.retain(|id, _| app.store.chats.contains_key(id));
-    let facts = Rc::new(Facts::read(&chat.events));
+    let facts = Rc::new(Facts::read(&chat.events, &app.wire().server_of_session(session)));
     held.insert(session.into(), (chat.version, facts.clone()));
     facts
 }
@@ -163,18 +175,29 @@ mod tests {
             card(),
             said(),
         ]);
-        let after = Facts::read(&events).after;
+        let after = Facts::read(&events, LOCAL).after;
         assert_eq!((after["e1"], after["e5"]), (2, 1));
     }
 
     #[test]
     fn a_card_nothing_followed_counts_none() {
-        assert_eq!(Facts::read(&log(vec![said(), card()])).after["e1"], 0);
+        assert_eq!(Facts::read(&log(vec![said(), card()]), LOCAL).after["e1"], 0);
     }
 
     fn repo_of(more: Value) -> String {
+        repo_on(LOCAL, more)
+    }
+
+    fn repo_on(server: &str, more: Value) -> String {
         let events = log(vec![with(card(), more)]);
-        Card::read(&events[0]).expect("a card").repo
+        Card::read(&events[0], server).expect("a card").repo
+    }
+
+    #[test]
+    fn a_card_in_a_chat_elsewhere_is_read_through_that_machine() {
+        assert_eq!(repo_on("box", json!({ "projectPath": "/a" })), "dray://box/a");
+        let slug = json!({ "machine": "sandbox", "repo": "o/r" });
+        assert_eq!(repo_on("box", slug), "dray://box/github:o/r");
     }
 
     #[test]
@@ -190,7 +213,7 @@ mod tests {
     fn a_chat_names_each_repo_once() {
         let at = |path: &str| with(card(), json!({ "projectPath": path }));
         let events = log(vec![at("/a"), said(), at("/a"), at("/b")]);
-        let mut repos = Facts::read(&events).repos;
+        let mut repos = Facts::read(&events, LOCAL).repos;
         repos.sort();
         assert_eq!(repos, ["/a", "/b"]);
     }
@@ -222,7 +245,7 @@ mod tests {
             approve("e2", 1),
             approve("e0", 3),
         ]);
-        let starts = Facts::read(&events).starts;
+        let starts = Facts::read(&events, LOCAL).starts;
         assert_eq!(starts["e0"], HashSet::from([2, 3]));
         assert_eq!(starts["e2"], HashSet::from([1]));
     }

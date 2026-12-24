@@ -18,6 +18,7 @@ mod far;
 mod tests;
 
 use rune::{El, Tx};
+use ui_base::servers::{LOCAL, MACHINES_READ};
 use ui_base::{App, Part, Place, Value};
 
 pub struct CloudBots;
@@ -31,17 +32,13 @@ impl Part for CloudBots {
         matches!(place, Place::SettingsTab("cloud")).then(|| page::draw(app))
     }
 
-    fn connected(&self, app: &mut App) {
-        state::read_machines(app);
-    }
-
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         state::catch_up(app)
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        if name == "servers_changed" {
-            state::hear_machines(app, payload.clone());
+    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        if ["servers_changed", MACHINES_READ].contains(&name) && app.machines.from() == LOCAL {
+            state::settle(app, true);
         }
     }
 }

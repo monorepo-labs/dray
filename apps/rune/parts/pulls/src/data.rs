@@ -7,6 +7,9 @@ use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::github::PrMark;
 use ui_base::dray_core::projects::Project;
 use ui_base::dray_core::store::SessionIndexItem;
+use ui_base::new_task::{Machines, repo_machines};
+use ui_base::servers::kept::kept_repo;
+use ui_base::store::{LOCAL, server_of_path};
 use ui_base::{App, Value};
 
 use crate::inbox::{
@@ -49,10 +52,14 @@ pub fn space_projects(app: &App) -> Vec<&Project> {
     app.store.projects.iter().filter(held).collect()
 }
 
-/// The machine a path is on, or `None` for this one. This app holds the one
-/// connection yet, so anything else is out of reach.
-pub fn server_of(path: &str) -> Option<&str> {
-    path.strip_prefix("dray://")?.split('/').next()
+/// Whether the machine a key is on can't be asked. A `github:` one is this app's.
+fn down(app: &App, key: &str) -> bool {
+    !app.machines.servers.connected(server_of_path(key))
+}
+
+/// The repo a key's pull requests were last read from, `gh`'s spelling.
+fn read_slug(app: &App, key: &str) -> Option<String> {
+    pr_repo_slug(&marks_in(state(app), key)?.first()?.url)
 }
 
 /// The repos of tasks another session started, which every space shows.
@@ -87,30 +94,47 @@ pub fn plan(app: &App) -> Reads {
     };
     let github = |remote: &str| remote.starts_with("github.com/");
     let remote = |key: &str| project(app, key).and_then(|p| p.remote.as_deref());
+    // A task kept while its machine is down says which repo it was in.
+    let kept = |key: &str| {
+        let tasks = app.store.sessions.iter().filter(|i| i.project_path == key);
+        tasks.filter_map(kept_repo).next().map(str::to_string)
+    };
+    let tasks = task_repos(app);
     let mut keys: Vec<String> = Vec::new();
-    for key in scope.into_iter().chain(task_repos(app)) {
+    for key in scope.into_iter().chain(tasks.iter().copied()) {
         // A stopped checkout of a repo on another host has nothing to miss.
-        let known = remote(key).is_none_or(github) || server_of(key).is_none();
+        let known = remote(key).is_none_or(github)
+            || !down(app, key)
+            || read_slug(app, key).is_some()
+            || (tasks.contains(&key) && kept(key).is_some());
         if known && !keys.iter().any(|k| k == key) {
             keys.push(key.into());
         }
     }
     pulls_reads(
         &keys,
-        |key| server_of(key).is_some(),
-        |key| remote(key).filter(|r| github(r)).map(str::to_string),
+        |key| down(app, key),
+        |key| {
+            let remote = || remote(key).filter(|r| github(r)).map(str::to_string);
+            read_slug(app, key).or_else(remote).or_else(|| kept(key))
+        },
     )
+}
+
+/// The repo a key's marks were read as, by this page or the sidebar.
+fn read_repo(app: &App, key: &str) -> Option<String> {
+    let own = state(app).marks.get(key).and_then(|m| marks_repo(m.prs.as_deref()?));
+    own.or_else(|| ui_prs::repo_of(app, key).map(str::to_string))
 }
 
 /// The repo a key is of, off its marks, its slug, or the project's own remote.
 pub fn repo_of(app: &App, key: &str) -> Option<String> {
-    let read = state(app).marks.get(key).and_then(|m| marks_repo(m.prs.as_deref()?));
     let remote = || {
         project(app, key)
             .and_then(|p| p.remote.as_ref())
             .map(|r| r.to_lowercase())
     };
-    read.or_else(|| slug_repo(key)).or_else(remote)
+    read_repo(app, key).or_else(|| slug_repo(key)).or_else(remote)
 }
 
 pub fn marks_in<'a>(state: &'a State, key: &str) -> Option<&'a [PrMark]> {
@@ -171,7 +195,7 @@ pub fn listing(app: &App) -> Listing {
         };
         again.cloned().or_else(|| held.then(|| picked.clone()))
     });
-    let error_for = |key: &String| state.marks.get(key).and_then(|m| m.error.as_ref());
+    let error_for = |key: &String| state.marks.get(key).and_then(|m| m.failed());
     let missing = if !rows.is_empty() {
         None
     } else if search {
@@ -201,9 +225,12 @@ pub fn listing(app: &App) -> Listing {
             .any(|k| marks_in(state, k).is_some() || error_for(k).is_some())
     };
     let mut offline: Vec<String> = Vec::new();
-    for name in plan.unnamed.iter().filter_map(|key| server_of(key)) {
-        if !offline.iter().any(|o| o == name) {
-            offline.push(name.into());
+    // A stopped task machine is expected, so it goes unsaid.
+    let away = plan.unnamed.iter().map(|key| server_of_path(key));
+    for server in away.filter(|s| app.machines.servers.shown_offline(s)) {
+        let name = app.cloud.server_name(server);
+        if !offline.contains(&name) {
+            offline.push(name);
         }
     }
     Listing {
@@ -244,7 +271,7 @@ fn read_error(app: &App, key: &str, error: &Unavailable) -> PullsError {
     let slug = slug_of(key);
     let folder = || key.rsplit('/').next().unwrap_or(key);
     // What its marks were last read as, which names a repo off github.com too.
-    let read = marks_in(state(app), key).and_then(|m| pr_repo_slug(&m.first()?.url));
+    let read = read_slug(app, key);
     let remote = project
         .and_then(|p| p.remote.as_deref())
         .filter(|r| r.starts_with("github.com/"));
@@ -299,15 +326,36 @@ pub fn bot_of<'a>(app: &'a App, item: &SessionIndexItem) -> Option<&'a Bot> {
 }
 
 /// What Start does about a checkout first: uses the one it was read through or
-/// any other of its repo, attaches one on disk nobody added, or clones.
+/// any other read as its repo, attaches one on disk nobody added, or clones. A
+/// checkout known by its remote alone is not taken: its machine may be down.
 pub fn checkout(app: &App, row: &InboxRow) -> Checkout {
-    let projects = || app.store.projects.iter().filter(|p| server_of(&p.path).is_none());
+    let projects = || app.store.projects.iter();
     let here = projects()
         .find(|p| p.path == row.key)
-        .or_else(|| projects().find(|p| repo_of(app, &p.path).as_deref() == Some(&row.repo)));
+        .or_else(|| projects().find(|p| read_repo(app, &p.path).as_deref() == Some(&row.repo)));
     match (here, slug_of(&row.key)) {
         (Some(project), _) => Checkout::Here(project.path.clone()),
         (None, Some(slug)) => Checkout::Clone(slug.into()),
         (None, None) => Checkout::Attach(row.key.clone()),
     }
+}
+
+/// Where a pull request's task runs: its checkout's server, this one for a clone.
+pub fn plan_server(plan: &Checkout) -> &str {
+    match plan {
+        Checkout::Here(path) | Checkout::Attach(path) => server_of_path(path),
+        Checkout::Clone(_) => LOCAL,
+    }
+}
+
+/// The machines a plain task on a pull request can run on, from the checkout it
+/// would use anyway (`prMachines`).
+pub fn machines(app: &App, row: &InboxRow) -> Machines {
+    let plan = match checkout(app, row) {
+        Checkout::Here(path) | Checkout::Attach(path) => Some(path),
+        Checkout::Clone(_) => None,
+    };
+    let also = |p: &Project| p.path == row.key || Some(&p.path) == plan.as_ref();
+    let initial = |_: &[Project], clones: &[Project]| plan.clone().or(clones.first().map(|p| p.path.clone()));
+    repo_machines(app, &row.repo, also, initial)
 }

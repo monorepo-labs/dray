@@ -5,6 +5,7 @@ use rune::{El, Icon, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::dray_core::projects::Project;
 use ui_base::icons::{Ink, ServerKind, dray, kind_glyph, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Size, Variant, spinner};
+use ui_base::servers::LOCAL;
 use ui_base::{App, type_};
 
 use ui_plugins::sandbox_icon;
@@ -125,23 +126,21 @@ fn choice_row(app: &App, project: &Project, choice: Choice) -> Entry<App> {
 
 fn choices(app: &App, project: &Project) -> Vec<Choice> {
     let server = servers::of(&project.path);
-    let known = &state(app).known;
     let own = match server {
         None => &dray::LAPTOP,
-        Some(id) => kind_glyph(servers::machine(app, id).map(|m| ServerKind::from_wire(&m.kind))),
+        Some(id) => machine_mark(app, id),
     };
     let mut choices = vec![Choice {
         id: None,
-        label: servers::name(app, server.unwrap_or(servers::LOCAL)),
+        label: servers::name(app, server.unwrap_or(LOCAL)),
         mark: Mark::Machine(own),
     }];
     // A machine's id is its own server's, so only this machine's list is known here.
     if server.is_none() {
-        let machines = known.machines.iter().filter(|m| !m.hidden && m.id != servers::LOCAL);
-        choices.extend(machines.map(|m| Choice {
+        choices.extend(servers::pickable(app).map(|m| Choice {
             id: Some(m.id.clone()),
             label: m.name.clone(),
-            mark: Mark::Machine(kind_glyph(Some(ServerKind::from_wire(&m.kind)))),
+            mark: Mark::Machine(machine_mark(app, &m.id)),
         }));
     }
     let providers = servers::providers(app).into_iter();
@@ -152,6 +151,10 @@ fn choices(app: &App, project: &Project) -> Vec<Choice> {
         label,
     }));
     choices
+}
+
+fn machine_mark(app: &App, id: &str) -> &'static Icon {
+    kind_glyph(app.cloud.server(id).map(|s| ServerKind::from_wire(&s.kind)))
 }
 
 /// `lit` is its colour on the menu's highlighted row.
@@ -167,7 +170,7 @@ fn mark(app: &App, choice: &Choice, size: f32, ink: rune::Color, lit: rune::Colo
 fn update_line(app: &App, at: &str, id: &str) -> El {
     let look = app.look();
     let stage = servers::stage(app, at, id);
-    let up = servers::connected(app, id);
+    let up = app.machines.servers.connected(id);
     let says = if stage == Stage::Done {
         "is up to date"
     } else {
@@ -227,23 +230,20 @@ mod tests {
     use crate::SettingsSpaces;
     use ui_base::fixture::{self, DRAY};
     use ui_base::json;
+    use ui_base::servers::fixture::server;
 
     #[test]
     fn a_project_here_can_go_to_any_machine_and_any_key_held_here() {
         let mut app = App::with_parts(&[&SettingsSpaces]);
         fixture::world(&mut app);
-        app.answers(&[
-            (
-                "list_servers",
-                json!([
-                    { "id": "mini", "name": "Mini", "kind": "mac", "status": "connected" },
-                    { "id": "task", "name": "A task's own", "kind": "cloud", "cloud": true },
-                    { "id": "far", "name": "Through Mini", "kind": "boat", "via": "mini" },
-                ]),
-            ),
-            ("boat_account", json!({ "connected": true })),
-        ]);
+        app.machines.servers.list = vec![
+            server("mini", json!({ "name": "Mini", "kind": "mac" })),
+            server("task", json!({ "cloud": true })),
+            server("far", json!({ "via": "mini" })),
+        ];
+        app.answers(&[("boat_account", json!({ "connected": true }))]);
         servers::read(&mut app);
+        servers::follow(&mut app);
         let ids = |project: &Project| -> Vec<_> { choices(&app, project).into_iter().map(|c| c.id).collect() };
         let some = |ids: &[&str]| -> Vec<_> {
             std::iter::once(None)
@@ -252,7 +252,8 @@ mod tests {
         };
         let here = ui_base::store::fixture::project(DRAY);
         assert_eq!(ids(&here), some(&["mini", "boat", "instabox", "agent37", "e2b"]));
-        // Another machine's own list is not known here, nor which keys it holds.
+        // Another machine's own list is not known here, and no project there was
+        // listed to ask after its keys.
         let there = Project {
             runs_on: Some("e2b".into()),
             ..ui_base::store::fixture::project("dray://mini/dray")

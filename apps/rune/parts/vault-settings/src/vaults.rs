@@ -6,7 +6,7 @@ use serde_json::json;
 use ui_base::dray_core::vault::VaultState;
 use ui_base::icons::{ServerKind, machine_glyph};
 use ui_base::{App, error_text};
-use ui_vault::{LOCAL, Machines};
+use ui_vault::LOCAL;
 
 use crate::state::state;
 
@@ -23,8 +23,7 @@ pub struct Secret {
 
 /// `MachineIcon.tsx`.
 pub fn machine_icon(app: &App, server: &str) -> &'static Icon {
-    let mut servers = app.part::<Machines>().into_iter().flat_map(|m| &m.servers);
-    let boat = servers.any(|m| m.id == server && m.boat);
+    let boat = app.machines.servers.get(server).is_some_and(|s| s.boat.is_some());
     machine_glyph(server == LOCAL, boat.then_some(ServerKind::Boat))
 }
 

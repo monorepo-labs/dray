@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime, Tx, col};
 use ui_base::dray_core::events::AgentEvent;
+use ui_base::servers::{LOCAL, fixture::server_json as server};
 use ui_base::store::fixture::event_json;
 use ui_base::{App, Page, Part, Place, Value, View, fixture, json, kit, offscreen};
 
@@ -415,11 +416,17 @@ fn a_skip_is_asked_again_after_a_visit_elsewhere() {
 }
 
 #[test]
-fn an_answer_nobody_heard_can_be_given_again() {
+fn an_answer_nobody_heard_closes_its_card_and_goes_once_the_server_is_back() {
     let mut desk = Desk::new(&[("asking", permission("lost"))]);
     desk.press(Key::Enter);
     assert!(desk.sent().is_empty());
-    desk.press(Key::Enter);
+    desk.window.update(|app, tx| {
+        assert!(app.store.asks.is_empty());
+        for status in ["disconnected", "connected"] {
+            let here = server(LOCAL, json!({ "status": status }));
+            app.heard_from(LOCAL, "local_server_changed", json!(here), tx);
+        }
+    });
     assert_eq!(desk.picked(), ("lost".into(), "once".into()));
 }
 

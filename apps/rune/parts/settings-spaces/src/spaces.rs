@@ -41,7 +41,7 @@ pub fn start_naming(app: &mut App, name: String, tx: &mut Tx) {
     tx.focus_when_shown(format!("{FIELD}/text"), false);
 }
 
-fn commit(app: &mut App, tx: &mut Tx) {
+fn commit(app: &mut App) {
     let s = mine(app);
     let to = s.field.text.trim().to_string();
     let Some(from) = s.naming.take() else { return };
@@ -55,7 +55,7 @@ fn commit(app: &mut App, tx: &mut Tx) {
         }
         ops::create(app, to);
     } else {
-        ops::rename(app, from, to, tx);
+        ops::rename(app, from, to);
     }
 }
 
@@ -135,9 +135,9 @@ fn space_cells(app: &App, name: &str) -> Vec<El> {
         let gone = owned();
         ConfirmOrKeep::new(key, format!("Remove {name}"), format!("Keep {name}")).build(
             look,
-            move |app, tx| {
+            move |app, _| {
                 mine(app).removing = None;
-                ops::remove(app, gone.clone(), tx);
+                ops::remove(app, gone.clone());
             },
             |app, _| mine(app).removing = None,
         )
@@ -332,9 +332,9 @@ fn name_field(app: &App, label: &str, action: &str) -> El {
     let field = input(look, FIELD, edit, "Space name", |e| {
         e.label(label.to_string())
             .on_edit(|app: &mut App| &mut mine(app).field)
-            .on_input_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| match key.key {
+            .on_input_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| match key.key {
                 Key::Enter => {
-                    commit(app, tx);
+                    commit(app);
                     true
                 }
                 Key::Escape => {

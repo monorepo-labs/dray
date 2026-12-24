@@ -329,15 +329,15 @@ pub fn groups(app: &App, page: &str, browser: &str, owners: &[Owner]) -> Vec<El>
         let list = held.lists.get(&o.session).filter(|l| !l.is_empty())?;
         let cards = list.iter().map(|s| server(look, w, browser, o, s));
         let section = col().key(format!("servers/{}", o.session)).gap(6.0);
-        Some(section.child(whose(app, look, w, o)).children(cards))
+        Some(section.child(whose(app, look, o)).children(cards))
     });
     lists.collect()
 }
 
 /// A list's heading: where the browser's own session runs, or the task's face,
 /// title and machine.
-fn whose(app: &App, look: &Theme, w: &Web, owner: &Owner) -> El {
-    let machine = w.machines.get(&owner.session).map(|m| m.name.clone());
+fn whose(app: &App, look: &Theme, owner: &Owner) -> El {
+    let machine = calls::machine_of(app, &owner.session).map(|id| app.machines.servers.name(&id));
     let Some(task) = app.store.session(&owner.session).filter(|_| owner.task) else {
         let words = machine.map_or("Running locally".into(), |m| format!("Running on {m}"));
         return heading(look, words);

@@ -41,7 +41,8 @@ impl Part for SandboxBases {
 
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
         if name == "boat_bases_changed" {
-            state::changed(app);
+            let from = app.machines.from().to_string();
+            state::changed(app, &from);
         }
     }
 

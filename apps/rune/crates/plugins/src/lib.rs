@@ -11,7 +11,7 @@ mod market;
 mod pictures;
 
 pub use count::{count_label, install_count};
-pub use installed::{Installed, refresh};
+pub use installed::{connected_on, copy_on, refresh};
 pub use market::{Market, ensure, install, load, remove, show_faces, source};
 
 use rune::El;

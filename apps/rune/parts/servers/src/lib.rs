@@ -1,11 +1,7 @@
 //! Settings' Servers tab: a card per org with a row per server, and what each
 //! row does: its switch and ⋯, updates, Remote access and its pairing code.
-//!
-//! `model` and `orgs` belong in `ui-machines`: they move there once that crate
-//! has something in it.
 
 mod model;
-mod orgs;
 mod page;
 mod remote;
 mod rows;
@@ -41,7 +37,8 @@ impl Part for Servers {
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
-        state::hear(app, model::LOCAL, name, payload, tx);
+        let from = app.machines.from().to_string();
+        state::hear(app, &from, name, payload, tx);
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {

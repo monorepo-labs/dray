@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use ui_base::App;
+use ui_base::dray_core::servers::ServerStatus;
 use ui_base::dray_core::vault::{Keeper::*, VaultState::*};
 use ui_base::rune::Tx;
 
@@ -17,7 +18,6 @@ fn app(answer: impl Fn(&str, &str, &Value) -> ui_base::Reply + Send + Sync + 'st
     let calls = Calls::default();
     let seen = calls.clone();
     let cmds = [
-        "server_invoke",
         "vault_status",
         "list_secrets",
         "unlock_vault",
@@ -27,18 +27,13 @@ fn app(answer: impl Fn(&str, &str, &Value) -> ui_base::Reply + Send + Sync + 'st
         "secret_delivery_key",
         "seal_secret_for",
     ];
-    app.answer_with(&cmds, move |cmd, args| {
-        let (server, cmd, args) = match cmd {
-            "server_invoke" => (
-                args["server"].as_str().unwrap(),
-                args["cmd"].as_str().unwrap(),
-                &args["args"],
-            ),
-            _ => (LOCAL, cmd, args),
-        };
+    let answer = Arc::new(move |server: &str, cmd: &str, args: &Value| {
         seen.lock().unwrap().push((server.into(), cmd.into(), args.clone()));
         answer(server, cmd, args)
     });
+    let here = answer.clone();
+    app.answer_with(&cmds, move |cmd, args| here(LOCAL, cmd, args));
+    app.answer_elsewhere(move |server, cmd, args| answer(server, cmd, args));
     machine(&mut app, "remotebox", "remotebox", "there");
     (app, calls)
 }
@@ -110,7 +105,7 @@ fn names_missed_are_read_when_a_card_wants_them_and_a_cloud_machines_never() {
     read_missing(&mut app);
     assert_eq!(holders(&app, LOCAL, "NPM_TOKEN"), ["remotebox"]);
     assert_eq!(count(&calls, "list_secrets"), 2, "each machine once");
-    app.part_mut::<Machines>().servers[0].cloud = true;
+    app.machines.servers.list[0].cloud = true;
     hear(&mut app, "remotebox", "secrets_changed", &Value::Null);
     assert_eq!(count(&calls, "list_secrets"), 2);
 }
@@ -266,14 +261,14 @@ fn a_machine_out_of_reach_or_too_old_is_no_source() {
     vault_is(&mut app, "remotebox", Passphrase, Open);
     assert_eq!(holders(&app, "remotebox", "NPM_TOKEN"), [LOCAL]);
 
-    app.part_mut::<Machines>().servers[0].cloud = true;
+    app.machines.servers.list[0].cloud = true;
     assert_eq!(
         saved_elsewhere(&app, "remotebox", true).len(),
         2,
         "Cloud is never listed"
     );
-    app.part_mut::<Machines>().servers[0].cloud = false;
-    app.part_mut::<Machines>().servers[0].connected = false;
+    app.machines.servers.list[0].cloud = false;
+    app.machines.servers.list[0].status = ServerStatus::Disconnected;
     assert_eq!(saved_elsewhere(&app, "remotebox", true).len(), 2, "nor one offline");
 }
 
@@ -359,6 +354,19 @@ fn a_refusal_to_seal_names_the_machine_as_the_reader_does() {
         *said.lock().unwrap() = sealed.unwrap_err();
     });
     assert_eq!(*heard.lock().unwrap(), "the vault on remotebox is locked");
+}
+
+#[test]
+fn an_event_is_the_vault_of_the_server_that_sent_it() {
+    let (mut app, _) = app(saved);
+    app.use_parts(&[&Vaults]);
+    app.heard_from(
+        "remotebox",
+        "vault_changed",
+        status(Passphrase, Locked),
+        &mut Tx::default(),
+    );
+    assert!(locked(&app, "remotebox") && vault(&app, LOCAL).is_none());
 }
 
 #[test]

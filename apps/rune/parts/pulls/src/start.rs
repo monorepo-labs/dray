@@ -10,10 +10,11 @@ use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Item, Menu, grow, pill_segmented, shadows};
 use ui_base::new_task::{last_task_picks, usable_pick};
 use ui_base::store::time::now_millis;
+use ui_base::store::{LOCAL, server_of_path, unreached};
 use ui_base::{App, ModelPick, Place, Value, error_text, faces, fade, json, new_id, radius, type_};
 
 use crate::inbox::{Checkout, InboxRow, pr_prompt};
-use crate::prs::PullRequest;
+use crate::prs::{PullRequest, pr_repo_slug, slug_of};
 use crate::reads::{self, picked_pull};
 use crate::{Pane, State, data, state};
 
@@ -24,13 +25,25 @@ const MODE: &str = "dray.prStartMode";
 const BOT: &str = "dray.prStartBot";
 const BOT_MENU: &str = "pulls/start-bot";
 
-/// A start that may have gone out unanswered, so trying again can't make two.
+/// The last start, until its server answers it, so trying again can't make two.
+#[derive(Clone)]
 pub struct Sent {
     words: String,
     session: String,
+    server: String,
     at: i64,
+    /// Still unanswered.
+    pub out: bool,
     /// The link dropped after it went, so its answer may have been lost.
     pub unsure: bool,
+}
+
+/// The repo being cloned for a start, and where.
+pub struct Cloning {
+    pub slug: String,
+    pub on: String,
+    /// git's last word on it, empty before its first.
+    pub said: String,
 }
 
 /// Takes what a plain task would run on from the latest task, since that agent
@@ -67,43 +80,75 @@ pub fn seed(app: &mut App) {
 /// model it no longer runs would reach the server.
 pub fn picks(app: &App) -> ModelPick {
     let pick = state(app).pane.picks.clone().unwrap_or_else(|| last_task_picks(app).on);
-    match state(app).models.get(&pick.harness.wire_name()) {
+    match state(app).models.get(&(server(app), pick.harness.wire_name())) {
         Some(models) => usable_pick(pick, models),
         None => pick,
     }
 }
 
+/// Where a plain task on the open pull request would run.
+fn server(app: &App) -> String {
+    let row = data::listing(app).picked;
+    row.map_or(LOCAL.into(), |row| server_of_path(&place(app, &row)).into())
+}
+
+/// The checkout it would run in, or the stand-in for one still to be cloned.
+fn place(app: &App, row: &InboxRow) -> String {
+    data::machines(app, row).pick(state(app).pane.machine.as_deref()).into()
+}
+
 /// Reads the list the picker and the repair above need: again each time, since
 /// an updated agent runs models the held list lacks. That one is used meanwhile.
 pub fn models(app: &mut App) {
-    if bot(app).is_some() || data::listing(app).picked.is_none() {
+    let Some(row) = data::listing(app).picked.filter(|row| bot(app, row).is_none()) else {
         return;
-    }
+    };
+    let server = server_of_path(&place(app, &row)).to_string();
     let harness = picks(app).harness.wire_name();
-    if !app.part_mut::<State>().asked_models.insert(harness.clone()) {
+    let of = (server.clone(), harness.clone());
+    if !app.part_mut::<State>().asked_models.insert(of.clone()) {
         return;
     }
-    app.call("list_models", json!({ "harness": harness }), move |app, reply, _| {
+    let args = json!({ "harness": harness });
+    app.call_to(Some(&server), "list_models", args, move |app, reply, _| {
         let state = app.part_mut::<State>();
-        state.asked_models.remove(&harness);
+        state.asked_models.remove(&of);
         if let Some(list) = reply.ok().and_then(|v| serde_json::from_value::<Vec<Model>>(v).ok())
             && !list.is_empty()
         {
-            state.models.insert(harness, list);
+            state.models.insert(of, list);
         }
     });
 }
 
-/// The bots a pull request can go to: this machine's, the only one held yet.
-fn chosen(app: &App) -> Option<&Bot> {
+/// The task would run somewhere else now, whose models may be others.
+pub fn models_moved(app: &mut App) {
+    if state(app).open
+        && !state(app)
+            .models
+            .contains_key(&(server(app), picks(app).harness.wire_name()))
+    {
+        models(app);
+    }
+}
+
+/// The bots a pull request can go to: those on the server its task runs on, the
+/// only ones whose task can be made in that checkout.
+fn bots<'a>(app: &'a App, row: &InboxRow) -> Vec<&'a Bot> {
+    let plan = data::checkout(app, row);
+    let there = |b: &&Bot| server_of_path(&b.path) == data::plan_server(&plan);
+    app.store.bots.iter().filter(there).collect()
+}
+
+fn chosen<'a>(app: &App, bots: &[&'a Bot]) -> Option<&'a Bot> {
     let last = app.prefs.str(BOT);
-    let bots = &app.store.bots;
-    bots.iter().find(|b| Some(b.id.as_str()) == last).or(bots.first())
+    let last = bots.iter().find(|b| Some(b.id.as_str()) == last);
+    last.or(bots.first()).copied()
 }
 
 /// The bot the task goes to, or `None` for the reader's own.
-fn bot(app: &App) -> Option<&Bot> {
-    chosen(app).filter(|_| app.prefs.str(MODE) != Some("task"))
+fn bot<'a>(app: &'a App, row: &InboxRow) -> Option<&'a Bot> {
+    chosen(app, &bots(app, row)).filter(|_| app.prefs.str(MODE) != Some("task"))
 }
 
 pub fn draft_mut<'a>(app: &'a mut App, url: &str) -> &'a mut TextEdit {
@@ -125,7 +170,7 @@ pub fn start(app: &mut App) {
     let Some(pr) = picked_pull(app, &row) else { return };
     let prompt = prompt(app, &row, pr);
     let picks = picks(app);
-    let bot = bot(app).map(|b| b.id.clone());
+    let bot = bot(app, &row).map(|b| b.id.clone());
     if let Some(id) = &bot {
         app.prefs.set(BOT, id.as_str());
     }
@@ -139,10 +184,22 @@ pub fn start(app: &mut App) {
         pane: state(app).pane.id,
         row,
     };
+    // A plain task runs on the machine picked: its checkout, or a clone there.
+    if ask.bot.is_none() {
+        let machines = data::machines(app, &ask.row);
+        let place = place(app, &ask.row);
+        let slug = slug_of(&ask.row.key).map(str::to_string);
+        let slug = slug.or_else(|| pr_repo_slug(&ask.row.mark.url));
+        match slug.filter(|_| machines.clones.contains(&place)) {
+            Some(slug) => return clone(app, slug, server_of_path(&place).into(), ask),
+            None if machines.places.iter().any(|p| p.path == place) => return launch(app, place, ask),
+            None => {}
+        }
+    }
     match data::checkout(app, &ask.row) {
         Checkout::Here(path) => launch(app, path, ask),
         Checkout::Attach(path) => attach(app, path, ask),
-        Checkout::Clone(slug) => clone(app, slug, ask),
+        Checkout::Clone(slug) => clone(app, slug, LOCAL.into(), ask),
     }
 }
 
@@ -176,13 +233,14 @@ fn failed(app: &mut App, ask: &Ask, why: String) {
 }
 
 fn attach(app: &mut App, path: String, ask: Ask) {
+    let on = server_of_path(&path).to_string();
     app.call(
         "add_project",
         json!({ "path": path }),
         move |app, reply, _| match reply {
             Err(e) => failed(app, &ask, format!("Could not attach {path}: {}", error_text(&e))),
             Ok(list) => {
-                app.store.land_projects(list);
+                app.land_projects(&on, list);
                 reads::sync(app);
                 made(app, |p| p == path, ask);
             }
@@ -190,12 +248,17 @@ fn attach(app: &mut App, path: String, ask: Ask) {
     );
 }
 
-fn clone(app: &mut App, slug: String, ask: Ask) {
+fn clone(app: &mut App, slug: String, on: String, ask: Ask) {
     if let Some(pane) = pane(app, &ask) {
-        pane.cloning = Some((slug.clone(), String::new()));
+        pane.cloning = Some(Cloning {
+            slug: slug.clone(),
+            on: on.clone(),
+            said: String::new(),
+        });
     }
     let before: Vec<_> = app.store.projects.iter().map(|p| p.path.clone()).collect();
-    app.call(
+    app.call_to(
+        Some(&on.clone()),
         "clone_github_repo",
         json!({ "slug": slug }),
         move |app, reply, _| match reply {
@@ -204,7 +267,7 @@ fn clone(app: &mut App, slug: String, ask: Ask) {
                 failed(app, &ask, why);
             }
             Ok(list) => {
-                app.store.land_projects(list);
+                app.land_projects(&on, list);
                 reads::sync(app);
                 if let Some(pane) = pane(app, &ask) {
                     pane.cloning = None;
@@ -212,7 +275,7 @@ fn clone(app: &mut App, slug: String, ask: Ask) {
                 // The one entry not listed before, else any whose remote is the repo:
                 // two checkouts can share a folder's name.
                 let of_repo = |new: bool| {
-                    let projects = app.store.projects.iter();
+                    let projects = app.store.projects.iter().filter(|p| server_of_path(&p.path) == on);
                     let mut found =
                         projects.filter(|p| p.remote.as_ref().map(|r| r.to_lowercase()) == Some(ask.row.repo.clone()));
                     found
@@ -242,37 +305,43 @@ fn launch(app: &mut App, path: String, ask: Ask) {
     let bot = ask.bot.clone().unwrap_or_default();
     let harness = ask.picks.harness.wire_name();
     let words = format!("{path}|{}|{harness}|{bot}|{}", ask.row.mark.number, ask.prompt);
-    let link_up = app.connected();
-    let last = app.part_mut::<State>().sent.take();
-    let last = last.filter(|s| s.words == words && (s.unsure || !link_up));
+    let unsure = |s: &Sent| match s.server == LOCAL {
+        true => s.out || s.unsure || !app.connected(),
+        false => app.machines.servers.connected(&s.server),
+    };
+    let last = state(app).sent.clone().filter(|s| s.words == words && unsure(s));
     let Some(last) = last else {
         return send(app, path, ask, words, new_id());
     };
     // Only that session's own log says whether the lost start landed.
     let args = json!({ "sessionId": last.session, "turns": 8 });
-    app.call("get_session_by_id", args, move |app, reply, _| match reply {
-        Err(e) => {
-            app.part_mut::<State>().sent = Some(last);
-            failed(app, &ask, error_text(&e));
-        }
-        // The server answers a second start of one id with the first's session.
-        Ok(Value::Null) => send(app, path, ask, words, last.session),
-        Ok(found) => {
-            let prompted = |e: &Value| e["payload"]["type"] == "user_message";
-            if found["events"].as_array().is_some_and(|all| all.iter().any(prompted)) {
-                started(app, &ask);
-            } else if found["status"] == "in_progress" || now_millis() - last.at < STARTING_MS {
-                app.part_mut::<State>().sent = Some(last);
-                let why = "The task is still starting. Try again in a moment.";
-                failed(app, &ask, why.into());
-            } else {
-                send(app, path, ask, words, new_id());
+    let server = last.server.clone();
+    app.call_to(
+        Some(&server),
+        "get_session_by_id",
+        args,
+        move |app, reply, _| match reply {
+            Err(e) => failed(app, &ask, error_text(&e)),
+            // The server answers a second start of one id with the first's session.
+            Ok(Value::Null) => send(app, path, ask, words, last.session),
+            Ok(found) => {
+                let prompted = |e: &Value| e["payload"]["type"] == "user_message";
+                if found["events"].as_array().is_some_and(|all| all.iter().any(prompted)) {
+                    forget(app, &last.session);
+                    started(app, &ask);
+                } else if found["status"] == "in_progress" || now_millis() - last.at < STARTING_MS {
+                    let why = "The task is still starting. Try again in a moment.";
+                    failed(app, &ask, why.into());
+                } else {
+                    send(app, path, ask, words, new_id());
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 fn send(app: &mut App, path: String, ask: Ask, words: String, session: String) {
+    let server = server_of_path(&path).to_string();
     let args = json!({
         "sessionId": session,
         "prompt": ask.prompt,
@@ -290,26 +359,27 @@ fn send(app: &mut App, path: String, ask: Ask, words: String, session: String) {
     app.part_mut::<State>().sent = Some(Sent {
         words,
         session: session.clone(),
+        server: server.clone(),
         at: now_millis(),
+        out: true,
         unsure: false,
     });
     app.call("start_pr_session", args, move |app, reply, _| match reply {
         Ok(item) => {
-            app.part_mut::<State>().sent = None;
+            forget(app, &session);
             if let Ok(item) = serde_json::from_value::<SessionIndexItem>(item) {
                 reads::add_session(app, item);
             }
             started(app, &ask);
         }
         Err(e) => {
-            forget_refused(app, session);
             let said = error_text(&e);
-            let machine = if cfg!(target_os = "macos") { "Mac" } else { "machine" };
+            refused(app, session, &said);
             failed(
                 app,
                 &ask,
                 if said.contains("unknown command") {
-                    format!("This {machine} needs an update")
+                    app.cloud.too_old(&server).text
                 } else {
                     said
                 },
@@ -318,18 +388,31 @@ fn send(app: &mut App, path: String, ask: Ask, words: String, session: String) {
     });
 }
 
-/// A refusal is an answer, so trying again is a new start. A dropped link fails
-/// a call the same way, and says it is down only after, hence the wait.
-fn forget_refused(app: &mut App, session: String) {
+/// A refusal is an answer, so trying again is a new start. This machine's
+/// dropped link fails a call the same way, and says it is down only after, hence
+/// the wait; another's says so itself.
+fn refused(app: &mut App, session: String, error: &str) {
+    let sent = &mut app.part_mut::<State>().sent;
+    let Some(own) = sent.as_mut().filter(|s| s.session == session) else {
+        return;
+    };
+    if own.server != LOCAL {
+        if !unreached(error) {
+            *sent = None;
+        }
+        return;
+    }
+    own.out = false;
     let links = state(app).links;
     reads::later(app, 500, move |app, _| {
-        let up = app.connected();
-        let state = app.part_mut::<State>();
-        let own = state.sent.as_ref().is_some_and(|s| s.session == session);
-        if own && up && state.links == links {
-            state.sent = None;
+        if app.connected() && state(app).links == links {
+            forget(app, &session);
         }
     });
+}
+
+fn forget(app: &mut App, session: &str) {
+    app.part_mut::<State>().sent.take_if(|s| s.session == session);
 }
 
 /// The words and the ticks go only now, so a start that failed keeps both.
@@ -350,8 +433,10 @@ fn started(app: &mut App, ask: &Ask) {
 /// git's own line while a clone runs. "Cloning into" names a folder the reader never sees.
 pub fn clone_progress(app: &mut App, payload: &Value) {
     let line = payload["line"].as_str().unwrap_or_default();
-    if let Some((slug, said)) = &mut app.part_mut::<State>().pane.cloning
+    let from = app.machines.from().to_string();
+    if let Some(Cloning { slug, on, said }) = &mut app.part_mut::<State>().pane.cloning
         && payload["slug"] == slug.as_str()
+        && *on == from
         && !line.starts_with("Cloning into")
     {
         *said = line.into();
@@ -363,10 +448,11 @@ pub fn clone_progress(app: &mut App, payload: &Value) {
 pub fn start_box(app: &App, row_: &InboxRow) -> El {
     let look = app.look();
     let c = &look.c;
-    let to = bot(app);
-    let several = app.store.bots.len() > 1;
+    let to = bot(app, row_);
+    let bots = bots(app, row_);
+    let several = bots.len() > 1;
 
-    let switch = chosen(app).map(|bot| {
+    let switch = chosen(app, &bots).map(|bot| {
         let name = if several { "Bot" } else { bot.name.as_str() };
         let label = |words: &str, on: bool| {
             let words = text(words).font(type_::UI);
@@ -395,9 +481,15 @@ pub fn start_box(app: &App, row_: &InboxRow) -> El {
     });
     let mut tools = row().grow(1.0).min_w(0.0).gap(2.0).items_center().clip_x();
     tools = match to {
-        Some(bot) if several => tools.child(bot_menu(app, bot)),
+        Some(bot) if several => tools.child(bot_menu(app, &bots, bot)),
         Some(_) => tools,
-        None => tools.child(model(app, &picks(app))),
+        None => {
+            let machines = data::machines(app, row_);
+            let place = machines.pick(state(app).pane.machine.as_deref());
+            tools
+                .child(model(app, &picks(app), server_of_path(place)))
+                .children(app.draw(Place::StartMachine(&machines.places, place)))
+        }
     };
     let pane = &state(app).pane;
     let title = match to {
@@ -410,7 +502,7 @@ pub fn start_box(app: &App, row_: &InboxRow) -> El {
     let foot = row()
         .min_w(0.0)
         .gap(4.0)
-        .h(if chosen(app).is_some() { 42.2 } else { 41.0 })
+        .h(if !bots.is_empty() { 42.2 } else { 41.0 })
         .px(12.0)
         .pb(12.0)
         .items_center()
@@ -470,12 +562,12 @@ fn words(app: &App, url: &str) -> El {
 }
 
 /// The switch's bot, beside it where there are several.
-fn bot_menu(app: &App, bot: &Bot) -> El {
+fn bot_menu(app: &App, bots: &[&Bot], bot: &Bot) -> El {
     let look = app.look();
     let c = &look.c;
     let open = app.menu(BOT_MENU).cloned();
     if let Some(open) = &open {
-        let entries = app.store.bots.iter().map(|b| {
+        let entries = bots.iter().map(|b| {
             let id = b.id.clone();
             Entry::from(
                 Item::new(b.name.clone())
@@ -509,13 +601,13 @@ fn bot_menu(app: &App, bot: &Bot) -> El {
 }
 
 /// The composer's model picker on this pick, or, while no part draws one, its words alone.
-fn model(app: &App, pick: &ModelPick) -> El {
-    if let Some(picker) = app.draw(Place::StartModel(pick)) {
+fn model(app: &App, pick: &ModelPick, server: &str) -> El {
+    if let Some(picker) = app.draw(Place::StartModel(pick, server)) {
         return picker;
     }
     let id: String =
         serde_json::to_value(&pick.model).map_or_else(|_| String::new(), |v| v.as_str().unwrap_or_default().into());
-    let models = state(app).models.get(&pick.harness.wire_name());
+    let models = state(app).models.get(&(server.into(), pick.harness.wire_name()));
     let known = models.and_then(|all| all.iter().find(|m| m.id == pick.model));
     let label = match known {
         Some(model) => model.label.clone(),

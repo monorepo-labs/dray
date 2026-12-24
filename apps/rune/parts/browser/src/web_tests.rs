@@ -29,23 +29,12 @@ fn pane(session: &str) -> Pane {
 const REFUSED: Option<&str> = Some("net::ERR_CONNECTION_REFUSED");
 const EMPTY: Option<&str> = Some("net::ERR_EMPTY_RESPONSE");
 
-/// A browser whose session `remote` runs on another machine.
-fn web() -> Web {
-    let mut web = Web::default();
-    let machine = Machine {
-        id: "vps".into(),
-        name: "vps".into(),
-    };
-    web.machines.insert("remote".into(), machine);
-    web
-}
-
 #[test]
 fn a_dropped_forward_names_the_session_and_its_real_port() {
-    let mut web = web();
+    let mut web = Web::default();
     web.serves(52011, "remote", 3000, true);
     let dead = web
-        .stopped(&tab("http://localhost:52011/", EMPTY), "bot", 0)
+        .stopped(&tab("http://localhost:52011/", EMPTY), Some("bot"), 0)
         .expect("stopped");
     assert_eq!(
         (dead.port, dead.session.as_deref(), dead.retrying),
@@ -55,23 +44,23 @@ fn a_dropped_forward_names_the_session_and_its_real_port() {
 
 #[test]
 fn a_refused_port_here_is_the_browsers_own_where_nothing_recorded_it() {
-    let web = web();
-    let dead = |browser| {
-        web.stopped(&tab("http://localhost:4000/", REFUSED), browser, 0)
+    let web = Web::default();
+    let dead = |here| {
+        web.stopped(&tab("http://localhost:4000/", REFUSED), here, 0)
             .expect("stopped")
     };
     assert_eq!(
-        (dead("mine").port, dead("mine").session.as_deref()),
+        (dead(Some("mine")).port, dead(Some("mine")).session.as_deref()),
         (4000, Some("mine"))
     );
     // A remote session's browser on this machine's port: nobody to ask.
-    assert_eq!(dead("remote").session, None);
+    assert_eq!(dead(None).session, None);
 }
 
 #[test]
 fn other_failures_other_hosts_and_healthy_pages_are_not_stopped() {
-    let web = web();
-    let gone = |url, error| web.stopped(&tab(url, error), "mine", 0);
+    let web = Web::default();
+    let gone = |url, error| web.stopped(&tab(url, error), Some("mine"), 0);
     assert_eq!(gone("http://localhost:4001/", EMPTY), None);
     assert_eq!(gone("https://example.com/", REFUSED), None);
     assert_eq!(gone("https://localhost:4001/", REFUSED), None);
@@ -80,7 +69,7 @@ fn other_failures_other_hosts_and_healthy_pages_are_not_stopped() {
 
 #[test]
 fn a_retry_keeps_the_page_and_its_clock() {
-    let mut web = web();
+    let mut web = Web::default();
     let failed = tab("http://localhost:4000/", REFUSED);
     web.land("mine", vec![failed.clone()], 100);
     let retry = Tab {
@@ -88,24 +77,24 @@ fn a_retry_keeps_the_page_and_its_clock() {
         ..tab("http://localhost:4000/", None)
     };
     web.land("mine", vec![retry.clone()], 200);
-    let dead = web.stopped(&retry, "mine", 200).expect("still stopped");
+    let dead = web.stopped(&retry, Some("mine"), 200).expect("still stopped");
     assert_eq!((dead.since, dead.retrying), (100, true));
     web.land("mine", vec![failed.clone()], 300);
-    assert_eq!(web.stopped(&failed, "mine", 300).map(|s| s.since), Some(100));
+    assert_eq!(web.stopped(&failed, Some("mine"), 300).map(|s| s.since), Some(100));
     let back = tab("http://localhost:4000/", None);
     web.land("mine", vec![back], 400);
-    assert_eq!(web.stopped(&retry, "mine", 400), None);
+    assert_eq!(web.stopped(&retry, Some("mine"), 400), None);
 }
 
 #[test]
 fn a_stopped_page_wears_no_colour() {
-    let web = web();
+    let web = Web::default();
     let white = |error| Tab {
         background: Some("rgb(255, 255, 255)".into()),
         ..tab("http://localhost:4002/", error)
     };
-    assert_eq!(web.colour(&white(REFUSED), "mine"), None);
-    assert_eq!(web.colour(&white(None), "mine"), Some([255; 3]));
+    assert_eq!(web.colour(&white(REFUSED)), None);
+    assert_eq!(web.colour(&white(None)), Some([255; 3]));
     assert_eq!(rgb("rgba(12, 34, 56, 0.5)"), [12, 34, 56]);
 }
 

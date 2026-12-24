@@ -31,10 +31,10 @@ pub fn picker(app: &App, of: For) -> El {
     let trigger = trigger(app, &of, &bound);
     match &of {
         // Its list is asked for as it comes on screen, and with each agent.
-        For::Start(pick) => {
-            let harness = pick.harness;
-            let asks = el().key(format!("start/models/{}", harness.wire_name()));
-            let asks = asks.on_mount(move |app: &mut App, _: &mut Tx| read_start(app, harness));
+        For::Start(pick, server) => {
+            let (harness, server) = (pick.harness, server.clone());
+            let asks = el().key(format!("start/models/{server}/{}", harness.wire_name()));
+            let asks = asks.on_mount(move |app: &mut App, _: &mut Tx| read_start(app, &server, harness));
             row().items_center().child(trigger).child(asks)
         }
         _ => trigger,

@@ -99,7 +99,7 @@ fn session_strip(app: &App, of: &Row) -> El {
 
     let mut far = Vec::new();
     // The lit task's, over a bot's row: it can run on another machine than the bot.
-    if let Some(name) = elsewhere(app, shown) {
+    if let Some(name) = elsewhere(app, shown).filter(|_| ui_splits::groups::active(app).is_none()) {
         far.push(row_machine(app, &name));
     }
     if let Some(branch) = app.draw(Place::Branch(shown)) {

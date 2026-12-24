@@ -13,14 +13,14 @@ use rune::{El, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::dray_core::projects::Project;
-use ui_base::store::Store;
 use ui_base::store::crew::{self, Heard};
 use ui_base::store::place::attach_remote;
 use ui_base::store::time::{millis, now_millis};
+use ui_base::store::{LOCAL, Store};
 use ui_base::{Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Report, View, error_text};
 
 use crate::address::{self, Visit};
-use crate::web::{Ask, Device, Machine, Pane, ParkedPage, Servers, Stopped, Tab, Viewport, Web, tabs_from};
+use crate::web::{Ask, Device, Pane, ParkedPage, Servers, Stopped, Tab, Viewport, Web, tabs_from};
 
 /// Where the reader's own sizes are kept.
 const DEVICES: &str = "ade.browserDevices";
@@ -255,6 +255,11 @@ pub fn typing(w: &Web, session: &str) -> El {
     })
 }
 
+/// The machine `session` runs on, where it is not this one.
+pub fn machine_of(app: &App, session: &str) -> Option<String> {
+    Some(app.wire().server_of_session(session)).filter(|id| id != LOCAL)
+}
+
 /// `url` as this machine can reach it. The browser is here, so a remote
 /// session's loopback address names a port on its machine, reached through one
 /// forwarded; anything else stays as it is.
@@ -269,8 +274,7 @@ pub fn reach(
         return then(app, Ok(url.into()), tx);
     };
     let owner = session.map(String::from);
-    let machine = owner.as_ref().and_then(|s| web(app).machines.get(s).cloned());
-    let Some(Machine { id, .. }) = machine else {
+    let Some(id) = owner.as_ref().and_then(|s| machine_of(app, s)) else {
         if let Some(owner) = owner {
             web(app).serves(port, &owner, port, false);
         }
@@ -499,7 +503,10 @@ fn again(app: &mut App, page: String, run: u64) {
 /// The dead dev server under a pane's page.
 pub fn stopped(app: &App, pane: &Pane) -> Option<Stopped> {
     let w = app.part::<Web>()?;
-    w.stopped(w.current(pane)?, &pane.session, now(app))
+    let here = machine_of(app, &pane.session)
+        .is_none()
+        .then_some(pane.session.as_str());
+    w.stopped(w.current(pane)?, here, now(app))
 }
 
 /// One read of each owner's servers. An owner still to answer is not asked
@@ -835,11 +842,7 @@ mod tests {
     fn two_machines() -> App {
         let mut app = App::bare();
         app.answers(&[("forward_port", json!(51234))]);
-        let vps = Machine {
-            id: "vps".into(),
-            name: "vps".into(),
-        };
-        web(&mut app).machines.insert("remote".into(), vps);
+        app.note_session("remote", "vps");
         app
     }
 
@@ -856,7 +859,7 @@ mod tests {
             error: Some("net::ERR_EMPTY_RESPONSE".into()),
             ..Default::default()
         };
-        let gone = web(&mut app).stopped(&tab, "bot", 0).expect("stopped");
+        let gone = web(&mut app).stopped(&tab, Some("bot"), 0).expect("stopped");
         assert_eq!((gone.port, gone.session.as_deref()), (80, Some("remote")));
     }
 
@@ -865,6 +868,7 @@ mod tests {
         let mut app = two_machines();
         // Nothing answers a forward now, so asking for one would fail.
         app.answers(&[]);
+        app.note_session("remote", "vps");
         for (session, url) in [
             ("mine", "http://localhost:3000"),
             ("remote", "https://example.com"),

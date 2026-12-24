@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 use ui_base::store::fixture::session_json;
 
 use super::*;
-use crate::away::{Failure, Phase, Status};
-use crate::{Away, Boat};
+use crate::Failure;
+use crate::away::{Boat, Phase, Status};
 
 fn agents() -> Vec<Agent> {
     let agent = |harness: &str, more: Value| {
@@ -36,7 +36,7 @@ fn harness(name: &str) -> Harness {
 
 fn server(status: Status, phase: Option<Phase>) -> Server {
     Server {
-        id: LOCAL.into(),
+        id: "vps".into(),
         name: "vps".into(),
         on: true,
         status,
@@ -47,24 +47,32 @@ fn server(status: Status, phase: Option<Phase>) -> Server {
     }
 }
 
-fn at(servers: Vec<Server>) -> Notices {
-    Notices {
-        away: Away {
-            servers,
-            ..Away::default()
-        },
-        ..Notices::default()
+fn at(server: Server) -> Reach {
+    Reach {
+        server: Some(server),
+        ..Reach::default()
     }
 }
 
 /// The notice's name, over a session (or the new task) sending to `to`.
 fn name(item: Option<&SessionIndexItem>, to: &str, turn: Option<&str>, held: &Notices) -> (&'static str, bool) {
+    name_at(item, to, turn, held, &Reach::default())
+}
+
+fn name_at(
+    item: Option<&SessionIndexItem>,
+    to: &str,
+    turn: Option<&str>,
+    held: &Notices,
+    reach: &Reach,
+) -> (&'static str, bool) {
     let notice = choose(&Facts {
         session: item,
         harness: harness(to),
         agents: &agents(),
         auth_turn: turn,
         held,
+        reach,
     });
     let name = match &notice {
         None => "none",
@@ -127,55 +135,64 @@ fn an_added_agent_signs_in_without_blocking() {
 
 #[test]
 fn an_unreachable_server_blocks_a_task_and_never_a_new_one() {
+    let held = Notices::default();
     let own = session(json!({ "continueAt": "2026-01-01T15:01:00Z" }));
     for status in [Status::Disconnected, Status::Connecting] {
-        let held = at(vec![server(status, None)]);
-        assert_eq!(name(Some(&own), "claude_code", Some("a"), &held), ("offline", true));
-        assert_eq!(name(None, "claude_code", None, &held).0, "none");
+        let reach = at(server(status, None));
+        assert_eq!(
+            name_at(Some(&own), "claude_code", Some("a"), &held, &reach),
+            ("offline", true)
+        );
+        assert_eq!(name_at(None, "claude_code", None, &held, &reach).0, "none");
     }
-    let held = at(vec![server(Status::Connected, None)]);
-    assert_eq!(name(Some(&own), "claude_code", None, &held).0, "continue");
+    let reach = at(server(Status::Connected, None));
+    assert_eq!(name_at(Some(&own), "claude_code", None, &held, &reach).0, "continue");
     let mut cloud = server(Status::Disconnected, Some(Phase::Stopped));
     cloud.cloud = true;
-    assert_eq!(name(Some(&own), "claude_code", None, &at(vec![cloud])).0, "continue");
-    let mut other = server(Status::Disconnected, None);
-    other.id = "other".into();
-    assert_eq!(name(Some(&own), "claude_code", None, &at(vec![other])).0, "continue");
+    assert_eq!(
+        name_at(Some(&own), "claude_code", None, &held, &at(cloud)).0,
+        "continue"
+    );
 }
 
 #[test]
 fn a_sleeping_sandbox_blocks_nothing_and_hides_every_notice_that_does() {
+    let held = Notices::default();
     let own = session(json!({}));
     for phase in [Phase::Stopped, Phase::Resuming] {
-        let held = at(vec![server(Status::Disconnected, Some(phase))]);
-        assert_eq!(name(Some(&own), "claude_code", Some("a"), &held), ("asleep", false));
-        assert_eq!(name(None, "codex", None, &held), ("asleep", false));
+        let reach = at(server(Status::Disconnected, Some(phase)));
+        assert_eq!(
+            name_at(Some(&own), "claude_code", Some("a"), &held, &reach),
+            ("asleep", false)
+        );
+        assert_eq!(name_at(None, "codex", None, &held, &reach), ("asleep", false));
     }
-    let held = at(vec![server(Status::Disconnected, Some(Phase::Running))]);
-    assert_eq!(name(Some(&own), "claude_code", None, &held).0, "offline");
+    let reach = at(server(Status::Disconnected, Some(Phase::Running)));
+    assert_eq!(name_at(Some(&own), "claude_code", None, &held, &reach).0, "offline");
 }
 
 #[test]
 fn cloud_steps_come_before_a_sleeping_sandbox_in_their_order() {
     let own = session(json!({}));
-    let mut held = at(vec![server(Status::Disconnected, Some(Phase::Stopped))]);
+    let reach = at(server(Status::Disconnected, Some(Phase::Stopped)));
+    let mut held = Notices::default();
     held.away.cloud_task = true;
     held.away.unbuilt = Some("ada/site".into());
-    assert_eq!(name(None, "claude_code", None, &held), ("unbuilt", false));
+    assert_eq!(name_at(None, "claude_code", None, &held, &reach), ("unbuilt", false));
     held.away.placing = Some(Step::Starting);
-    assert_eq!(name(None, "claude_code", None, &held), ("placing", false));
-    assert_eq!(name(Some(&own), "claude_code", None, &held).0, "asleep");
+    assert_eq!(name_at(None, "claude_code", None, &held, &reach), ("placing", false));
+    assert_eq!(name_at(Some(&own), "claude_code", None, &held, &reach).0, "asleep");
     held.away.failure = Some(Failure {
         session: None,
         message: "no".into(),
     });
-    assert_eq!(name(None, "claude_code", None, &held), ("failed", false));
-    assert_eq!(name(Some(&own), "claude_code", None, &held).0, "asleep");
+    assert_eq!(name_at(None, "claude_code", None, &held, &reach), ("failed", false));
+    assert_eq!(name_at(Some(&own), "claude_code", None, &held, &reach).0, "asleep");
     held.away.failure = Some(Failure {
         session: Some("s".into()),
         message: "no".into(),
     });
-    assert_eq!(name(Some(&own), "claude_code", None, &held).0, "failed");
+    assert_eq!(name_at(Some(&own), "claude_code", None, &held, &reach).0, "failed");
 }
 
 #[test]
@@ -200,16 +217,44 @@ fn a_picked_agent_is_named_before_the_scheduled_continue() {
 #[test]
 fn only_the_bots_cloud_machine_signs_claude_and_codex_in_from_here() {
     let mut bots = server(Status::Connected, None);
-    bots.id = "bots".into();
     bots.cloud_bot = true;
-    let mut away = Away {
-        servers: vec![bots],
-        active: "bots".into(),
-        ..Away::default()
-    };
-    assert!(signs_in_here(&away, Harness::ClaudeCode));
-    assert!(signs_in_here(&away, Harness::Codex));
-    assert!(!signs_in_here(&away, Harness::Pi));
-    away.active = LOCAL.into();
-    assert!(!signs_in_here(&away, Harness::ClaudeCode));
+    assert!(signs_in_here(Some(&bots), Harness::ClaudeCode));
+    assert!(signs_in_here(Some(&bots), Harness::Codex));
+    assert!(!signs_in_here(Some(&bots), Harness::Pi));
+    assert!(!signs_in_here(None, Harness::ClaudeCode));
+}
+
+#[test]
+fn a_new_task_is_judged_by_its_projects_machine() {
+    let mut app = App::bare();
+    let down = json!({ "name": "Studio", "status": "disconnected" });
+    app.machines.servers.list = vec![ui_base::servers::fixture::server("vps", down)];
+    let at = |app: &App| Reach::of(app, None).active;
+    assert_eq!(at(&app), "local");
+    app.store.project = Some("dray://vps/repo".into());
+    assert_eq!(at(&app), "vps");
+    // As in React, no card says a new task's machine is down.
+    assert_eq!(current(&app, None), None);
+    let agent = serde_json::to_value(app.harness(None)).unwrap();
+    let missing = json!([{ "harness": agent, "available": false, "label": "Agent" }]);
+    app.store.land_agents_of("vps", missing);
+    assert!(matches!(current(&app, None), Some(Notice::AgentMissing(_))));
+}
+
+#[test]
+fn a_task_on_another_server_is_judged_by_that_servers_link_and_agents() {
+    let mut app = App::bare();
+    let down = json!({ "name": "Studio", "status": "disconnected" });
+    app.machines.servers.list = vec![ui_base::servers::fixture::server("vps", down)];
+    app.store.sessions = vec![session(json!({}))];
+    assert_eq!(current(&app, Some("s")), None);
+    app.wire().note_session("s", "vps");
+    assert!(matches!(current(&app, Some("s")), Some(Notice::ServerOffline(s)) if s.name == "Studio"));
+    app.machines.servers.list[0].status = ui_base::dray_core::servers::ServerStatus::Connected;
+    app.store.picked.insert("s".into(), harness("codex"));
+    app.store.land_agents(serde_json::to_value(Vec::<()>::new()).unwrap());
+    assert_eq!(current(&app, Some("s")), Some(Notice::Moving(harness("codex"))));
+    let missing = json!([{ "harness": "codex", "available": false, "label": "Codex" }]);
+    app.store.land_agents_of("vps", missing);
+    assert!(matches!(current(&app, Some("s")), Some(Notice::AgentMissing(_))));
 }

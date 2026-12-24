@@ -14,6 +14,10 @@ fn stamp(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> String {
         .to_rfc3339()
 }
 
+fn date(y: i32, mo: u32, d: u32) -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(y, mo, d).unwrap()
+}
+
 /// A known afternoon: every case is about which side of a midnight a stamp falls.
 fn now() -> i64 {
     ms(2026, 8, 27, 14, 0)
@@ -34,30 +38,28 @@ fn counts_midnights_not_hours() {
 
 #[test]
 fn falls_back_to_a_date_past_yesterday() {
-    assert_eq!(calendar_day(&stamp(2026, 8, 23, 12, 0), now()), "Aug 23");
+    assert_eq!(
+        calendar_day(&stamp(2026, 8, 23, 12, 0), now()),
+        time::day(date(2026, 8, 23))
+    );
 }
 
 #[test]
 fn adds_the_year_only_once_it_stops_being_obvious() {
-    assert_eq!(calendar_day(&stamp(2025, 8, 23, 12, 0), now()), "Aug 23, 2025");
+    assert_eq!(
+        calendar_day(&stamp(2025, 8, 23, 12, 0), now()),
+        time::dated(date(2025, 8, 23))
+    );
 }
 
 #[test]
 fn is_empty_for_something_that_is_not_a_date() {
     assert_eq!(calendar_day("not a date", now()), "");
-    assert_eq!(reset_time("not a date", now()), "");
 }
 
 #[test]
 fn reads_a_future_stamp_as_today() {
     assert_eq!(calendar_day(&stamp(2026, 8, 28, 9, 0), now()), "Today");
-}
-
-#[test]
-fn a_reset_names_its_day_only_where_it_needs_one() {
-    assert_eq!(reset_time(&stamp(2026, 8, 27, 18, 5), now()), "6:05 PM");
-    assert_eq!(reset_time(&stamp(2026, 8, 28, 1, 0), now()), "1:00 AM tomorrow");
-    assert_eq!(reset_time(&stamp(2026, 9, 1, 0, 30), now()), "12:30 AM on Sep 1");
 }
 
 /// Expected strings are what `toFixed(1)` gives in Node.

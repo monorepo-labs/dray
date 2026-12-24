@@ -114,9 +114,10 @@ fn drops_a_task_that_moved_since_the_server_judged_it() {
 #[test]
 fn leaves_out_a_task_set_aside_or_settled_here_while_its_machine_is_down() {
     let flag = |session: &str, aside, archived| HeldFlag {
-        session: session.into(),
-        aside,
-        archived,
+        session_id: session.into(),
+        aside: Some(aside),
+        archived: Some(archived),
+        ..HeldFlag::default()
     };
     let flags = [
         flag("a", true, false),

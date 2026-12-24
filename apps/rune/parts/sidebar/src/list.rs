@@ -102,7 +102,7 @@ pub fn header(app: &App) -> Option<El> {
     )
     .on_press(toggle_drafts);
     let settled =
-        toggle("list/settled", state(app).settled, "Show settled", &lucide::CHECK_CHECK).on_press(toggle_settled);
+        toggle("list/settled", app.nav.settled, "Show settled", &lucide::CHECK_CHECK).on_press(toggle_settled);
     let tools = row().w(TOOLS).pt(4.0).gap(2.0).children([search, drafts, settled]);
     let band = filter::band(app, &scope);
     let header = row()
@@ -116,14 +116,13 @@ pub fn header(app: &App) -> Option<El> {
 }
 
 fn toggle_settled(app: &mut App, tx: &mut Tx) {
-    let state = app.part_mut::<State>();
-    if std::mem::take(&mut state.drafts_shown) {
-        state.settled = true;
+    if std::mem::take(&mut app.part_mut::<State>().drafts_shown) {
+        app.nav.settled = true;
         leave_draft(app, tx);
     } else {
-        state.settled = !state.settled;
+        app.nav.settled = !app.nav.settled;
     }
-    if app.part_mut::<State>().settled {
+    if app.nav.settled {
         app.read(Read::Settled);
     }
     watch::follow(app);
@@ -137,10 +136,9 @@ fn toggle_drafts(app: &mut App, tx: &mut Tx) {
 
 /// Puts the drafts up in place of the tasks, or takes them down.
 pub fn show_drafts(app: &mut App, show: bool, tx: &mut Tx) {
-    let state = app.part_mut::<State>();
-    state.drafts_shown = show;
+    app.part_mut::<State>().drafts_shown = show;
     if show {
-        state.settled = false;
+        app.nav.settled = false;
     } else {
         leave_draft(app, tx);
     }
@@ -170,7 +168,7 @@ pub fn show_open(app: &mut App, tx: &mut Tx) {
 pub fn back(app: &mut App, tx: &mut Tx) -> bool {
     if state(app).drafts_shown {
         toggle_drafts(app, tx);
-    } else if state(app).settled {
+    } else if app.nav.settled {
         toggle_settled(app, tx);
     } else {
         return false;
@@ -691,7 +689,7 @@ mod tests {
         let stamp = |n: usize| format!("2026-01-01T00:{:02}:{:02}Z", 59 - n / 60, 59 - n % 60);
         let row = |n: usize| session_json(&format!("s{n}"), "Fix it", &stamp(n), json!({ "archived": true }));
         app.store.land_settled((0..settled).map(row).collect());
-        app.part_mut::<State>().settled = true;
+        app.nav.settled = true;
         app
     }
 
@@ -720,11 +718,11 @@ mod tests {
     fn drafts_and_settled_each_turn_the_other_off_and_escape_leaves_either() {
         let mut app = app(1);
         toggle_drafts(&mut app, &mut Tx::default());
-        assert!(drafts_shown(&app) && !state(&app).settled);
+        assert!(drafts_shown(&app) && !app.nav.settled);
         toggle_settled(&mut app, &mut Tx::default());
         assert!(!drafts_shown(&app) && settled_shown(&app));
         assert!(back(&mut app, &mut Tx::default()));
-        assert!(!state(&app).settled);
+        assert!(!app.nav.settled);
         toggle_drafts(&mut app, &mut Tx::default());
         assert!(back(&mut app, &mut Tx::default()));
         assert!(!drafts_shown(&app));

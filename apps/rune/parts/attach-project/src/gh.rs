@@ -5,6 +5,7 @@
 use rune::{El, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, focus_ring};
+use ui_base::servers::ServerKind;
 use ui_base::{Action, App, Reply, json, radius, type_};
 
 use crate::attach;
@@ -50,10 +51,10 @@ impl Cure {
 
 /// A server's OS off its kind. A Boat or Cloud machine is Linux underneath, and
 /// so is one that never said.
-pub fn os_of(kind: Option<&str>) -> Os {
+pub fn os_of(kind: Option<ServerKind>) -> Os {
     match kind {
-        Some("mac") => Os::Mac,
-        Some("windows") => Os::Windows,
+        Some(ServerKind::Mac) => Os::Mac,
+        Some(ServerKind::Windows) => Os::Windows,
         _ => Os::Linux,
     }
 }
@@ -156,7 +157,7 @@ pub fn pane(app: &App, a: &attach::Attach, missing: Missing) -> El {
     let os = if local {
         this_os()
     } else {
-        os_of(servers::remote(app, &a.server).map(|r| r.kind.as_str()))
+        os_of(servers::remote(app, &a.server).map(|r| r.kind))
     };
     let command = fix(missing, local, os);
     let small = |key: &str, label: &str| Button::new(key).label(label).variant(Variant::Ghost).size(Size::Sm);
@@ -238,11 +239,12 @@ mod tests {
 
     #[test]
     fn reads_a_servers_os_off_its_kind_linux_for_sandboxes_and_the_unsaid() {
-        assert_eq!(os_of(Some("mac")), Os::Mac);
-        assert_eq!(os_of(Some("windows")), Os::Windows);
-        for kind in [Some("boat"), Some("cloud"), Some("server"), None] {
-            assert_eq!(os_of(kind), Os::Linux);
+        assert_eq!(os_of(Some(ServerKind::Mac)), Os::Mac);
+        assert_eq!(os_of(Some(ServerKind::Windows)), Os::Windows);
+        for kind in [ServerKind::Boat, ServerKind::Cloud, ServerKind::Server] {
+            assert_eq!(os_of(Some(kind)), Os::Linux);
         }
+        assert_eq!(os_of(None), Os::Linux);
     }
 
     fn missing() -> App {

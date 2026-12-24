@@ -262,3 +262,24 @@ fn a_task_and_a_bot_with_no_chat_have_no_rows() {
     world.look();
     assert!(state(&world.app).by_bot.is_empty());
 }
+
+#[test]
+fn a_task_settled_while_its_machine_is_down_leaves_the_card_at_once() {
+    let mut world = World::new(&[]);
+    let item = session_json("far", "Far", MOVED, json!({ "parentSessionId": BOT }));
+    let row = json!({
+        "key": "far-1", "kind": "waiting", "checking": false, "since": 1, "need": "Pick one", "pr": null,
+        "item": item, "machine": "Studio", "offline": true,
+    });
+    let cards = json!([{
+        "botId": world.app.store.bots[0].id, "chatId": BOT, "tasks": 1, "fixes": [], "judged": [], "rows": [row],
+    }]);
+    world.answers("bot_stalls", Ok(cards.clone()));
+    world.event("live_state", &json!({ "stalls": cards }));
+    world.look();
+    assert_eq!(drawn(&world), ["far"]);
+    let held = json!([{ "machine": "m1", "sessionId": "far", "archived": true }]);
+    world.event("held_flags_changed", &json!({ "held": held, "landed": [] }));
+    world.look();
+    assert!(drawn(&world).is_empty());
+}

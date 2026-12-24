@@ -22,7 +22,9 @@ use rune::{El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, 
 use ui_base::icons::dray;
 use ui_base::kit::{focus_ring, grow, kbd, list_row};
 use ui_base::store::Read;
-use ui_base::{Action, App, DraftRow, Page, Part, Place, Shortcut, Start, Value, fade, json, keycaps, pressed, type_};
+use ui_base::{
+    Action, App, DraftRow, Page, Part, Place, Reply, Shortcut, Start, Value, fade, json, keycaps, pressed, type_,
+};
 
 use crate::scope::Scope;
 use crate::swipe::{HAS_SWIPE, swipeable};
@@ -32,8 +34,6 @@ pub struct Sidebar;
 /// What only the sidebar remembers.
 #[derive(Default)]
 struct State {
-    /// The settled list is asked for in place of the live one.
-    settled: bool,
     drafts_shown: bool,
     search: Option<TextEdit>,
     search_focused: bool,
@@ -63,7 +63,7 @@ struct State {
     /// That drag was let go, so the press it ends in opens nothing.
     dropped: bool,
     /// The bots' order is on its way to their servers.
-    placing: bool,
+    placing: usize,
 }
 
 impl Part for Sidebar {
@@ -123,8 +123,8 @@ impl Part for Sidebar {
             }
             // Neither the settled list nor the drafts have the bots' chats, so opening one leaves both.
             Action::OpenBot(_) => {
-                let state = app.part_mut::<State>();
-                (state.settled, state.drafts_shown) = (false, false);
+                app.nav.settled = false;
+                app.part_mut::<State>().drafts_shown = false;
                 list::left_walk(app, None);
                 watch::follow(app);
             }
@@ -303,16 +303,16 @@ fn pressable(app: &App, e: El) -> El {
 
 /// Writes a session's flags and folds the answer in. `then` runs once they hold.
 fn set_flags(app: &mut App, id: &str, flags: Value, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let mut args = json!({ "sessionId": id });
-    if let (Some(args), Value::Object(flags)) = (args.as_object_mut(), flags) {
-        args.extend(flags);
-    }
-    write(app, "set_session_flags", args, then);
+    app.write_flags(id, flags, |app, reply, tx| wrote(app, reply, then, tx));
 }
 
 /// A command that answers the session as it now is, or null where nothing was changed.
 fn write(app: &mut App, cmd: &'static str, args: Value, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    app.call(cmd, args, move |app, reply, tx| match reply {
+    app.call(cmd, args, |app, reply, tx| wrote(app, reply, then, tx));
+}
+
+fn wrote(app: &mut App, reply: Reply, then: impl FnOnce(&mut App, &mut Tx), tx: &mut Tx) {
+    match reply {
         Ok(item) => {
             if item["sessionId"].is_string() {
                 app.chats(|store| store.event("session_changed", &item));
@@ -320,7 +320,7 @@ fn write(app: &mut App, cmd: &'static str, args: Value, then: impl FnOnce(&mut A
             }
         }
         Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
-    });
+    }
 }
 
 /// Leaves a task that is gone, for the composer rather than a neighbour nobody
@@ -337,16 +337,6 @@ fn forget(app: &mut App, id: &str) {
 
 /// Takes a task off the live list, or puts it back and opens it.
 fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
-    let cwd = app.store.session(id).map(|s| s.cwd.clone()).unwrap_or_default();
-    if settled && row::offline(app, &cwd).is_some() {
-        let server = scope::server_of(&cwd);
-        let name = app.store.machines.get(server).map_or(server, String::as_str);
-        let why = format!(
-            "{name} isn't connected, so this task can't be settled there. \
-             To clear its tasks from here, remove {name} in Settings → Servers."
-        );
-        return app.act(Action::Notice(why), tx);
-    }
     let about = id.to_string();
     if settled {
         return app.act(Action::Settle(about), tx);
@@ -354,8 +344,8 @@ fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
     set_flags(app, id, json!({ "archived": false }), move |app, tx| {
         // The search that found it would hide everything but it in the live list.
         list::close_search(app);
-        let state = app.part_mut::<State>();
-        (state.settled, state.drafts_shown) = (false, false);
+        app.nav.settled = false;
+        app.part_mut::<State>().drafts_shown = false;
         watch::follow(app);
         app.act(Action::Open(about), tx);
     });
@@ -375,7 +365,7 @@ pub mod scene {
     }
 
     pub fn settled(app: &mut App) {
-        app.part_mut::<State>().settled = true;
+        app.nav.settled = true;
     }
 
     /// The drafts view over `list`, its first draft open.
@@ -473,10 +463,10 @@ mod tests {
     #[test]
     fn the_saved_as_draft_card_opens_the_drafts_over_the_settled_list() {
         let mut app = app();
-        app.part_mut::<State>().settled = true;
+        app.nav.settled = true;
         for _ in 0..2 {
             assert!(Sidebar.act(&Action::OpenDrafts, &mut app, &mut Tx::default()));
-            assert!(state(&app).drafts_shown && !state(&app).settled);
+            assert!(state(&app).drafts_shown && !app.nav.settled);
         }
     }
 }

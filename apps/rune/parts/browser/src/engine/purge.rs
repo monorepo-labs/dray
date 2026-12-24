@@ -77,7 +77,7 @@ fn may_go(name: &str, profiles: &Profiles) -> bool {
 fn live(store: &Store) -> Option<HashSet<&str>> {
     let read = |server: &str| store.lists_read.contains(server);
     let known = |(id, remote): (&String, &Remote)| remote.kept.is_some() || !remote.off && read(id);
-    if !read(LOCAL) || !store.servers.remotes.iter().all(known) {
+    if store.servers.unsure || !read(LOCAL) || !store.servers.remotes.iter().all(known) {
         return None;
     }
     let kept = store.servers.remotes.values().filter_map(|r| r.kept.as_ref()).flatten();
@@ -167,6 +167,9 @@ impl Engine {
 mod tests {
     use serde_json::json;
     use ui_base::fixture;
+    use ui_base::rune::Tx;
+    use ui_base::servers::fixture::server_json;
+    use ui_base::store::fixture::session_json;
 
     use super::*;
 
@@ -224,6 +227,33 @@ mod tests {
             },
         );
         assert_eq!(live(store), Some(HashSet::from([active.as_str(), GONE])));
+        store.servers.unsure = true;
+        assert!(live(store).is_none(), "a machine may be missing from the list");
+    }
+
+    #[test]
+    fn a_task_on_a_server_not_yet_connected_keeps_its_folder() {
+        const AT: &str = "2026-01-01T10:00:00Z";
+        let list = |id: &str| json!([session_json(id, id, AT, json!({}))]);
+        let mut app = App::with_parts(&[]);
+        app.answer_with(&["list_session_index_items"], move |_, _| Ok(list("here")));
+        app.answer_elsewhere(move |_, cmd, _| match cmd {
+            "list_session_index_items" => Ok(list(GONE)),
+            _ => Ok(json!([])),
+        });
+        let hear = |app: &mut App, from: &str, name: &str, said| app.heard_from(from, name, said, &mut Tx::default());
+        let status = |status: &str| json!([server_json("box", json!({ "status": status }))]);
+        hear(&mut app, LOCAL, "servers_changed", status("connecting"));
+        hear(&mut app, LOCAL, "live_state", json!({}));
+        assert!(app.store.lists_read.contains(LOCAL));
+        assert!(live(&app.store).is_none(), "its tasks are not known yet");
+
+        hear(&mut app, LOCAL, "servers_changed", status("connected"));
+        hear(&mut app, "box", "live_state", json!({}));
+        assert_eq!(live(&app.store), Some(HashSet::from(["here", GONE])));
+        // Nor is one lost as its server drops again.
+        hear(&mut app, LOCAL, "servers_changed", status("disconnected"));
+        assert!(live(&app.store).is_none_or(|live| live.contains(GONE)));
     }
 
     #[test]

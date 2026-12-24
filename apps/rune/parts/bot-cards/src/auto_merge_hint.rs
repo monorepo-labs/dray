@@ -5,7 +5,7 @@
 use rune::{El, Tx, row, text};
 use ui_base::dray_core::bots::Bot;
 use ui_base::kit::{self, Button, Size, Variant};
-use ui_base::store::Read;
+use ui_base::store::{Read, server_of_path};
 use ui_base::{App, error_text, json, type_};
 
 use crate::merge_card::{WIDTH, offered};
@@ -78,8 +78,8 @@ pub fn draw(app: &App, card: &str, bot: &Bot) -> Option<El> {
         c.muted_foreground
     };
     let flip = |e: El| {
-        let (card, bot) = (card.to_string(), bot.id.clone());
-        e.on_press(move |app: &mut App| toggle(app, &card, &bot, !on))
+        let (card, bot, server) = (card.to_string(), bot.id.clone(), server_of_path(&bot.path).to_string());
+        e.on_press(move |app: &mut App| toggle(app, &card, &bot, &server, !on))
     };
     let switch = kit::switch(look, &format!("auto-merge/{card}"), said, on);
     let label = text(said)
@@ -133,7 +133,7 @@ pub fn draw(app: &App, card: &str, bot: &Bot) -> Option<El> {
     )
 }
 
-fn toggle(app: &mut App, card: &str, bot: &str, on: bool) {
+fn toggle(app: &mut App, card: &str, bot: &str, server: &str, on: bool) {
     if on {
         hide(app);
     }
@@ -141,11 +141,13 @@ fn toggle(app: &mut App, card: &str, bot: &str, on: bool) {
     let hint = app.part_mut::<State>().hints.entry(card.clone()).or_default();
     hint.error = None;
     hint.here |= on;
-    app.call(
+    let of = server.to_string();
+    app.call_to(
+        Some(server),
         "set_bot_auto_merge",
         json!({ "id": bot, "on": on }),
         move |app, reply, _| match reply {
-            Ok(_) => app.read(Read::Bots),
+            Ok(_) => app.read_from(&of, Read::Bots),
             Err(e) => {
                 if let Some(hint) = app.part_mut::<State>().hints.get_mut(&card) {
                     hint.error = Some(error_text(&e));
@@ -186,7 +188,7 @@ mod tests {
     #[test]
     fn the_card_it_was_turned_on_under_keeps_it_and_later_ones_do_not() {
         let mut app = app(json!(false));
-        toggle(&mut app, "e0", "bot", true);
+        toggle(&mut app, "e0", "bot", "local", true);
         app.store.bots[0].auto_merge = Some(true);
         assert!(drawn(&app, "e0"));
         assert!(!drawn(&app, "e1"));
@@ -200,12 +202,12 @@ mod tests {
     fn a_refusal_stays_on_its_card() {
         let mut app = app(json!(false));
         app.answers(&[]);
-        toggle(&mut app, "e0", "bot", true);
+        toggle(&mut app, "e0", "bot", "local", true);
         assert!(state(&app).hints[&visit(&app, "e0")].error.is_some());
-        toggle(&mut app, "e0", "bot", false);
+        toggle(&mut app, "e0", "bot", "local", false);
         assert!(state(&app).hints[&visit(&app, "e0")].error.is_some());
         app.answers(&[("set_bot_auto_merge", Value::Null)]);
-        toggle(&mut app, "e0", "bot", false);
+        toggle(&mut app, "e0", "bot", "local", false);
         assert!(state(&app).hints[&visit(&app, "e0")].error.is_none());
     }
 }

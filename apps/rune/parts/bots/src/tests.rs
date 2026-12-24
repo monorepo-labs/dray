@@ -26,20 +26,13 @@ fn app(answers: &[(&'static str, Value)]) -> (App, Calls) {
     (app, calls)
 }
 
-/// [`app`] with Cloud offered, as it is once `machines` is in.
-fn cloud_app(answers: &[(&'static str, Value)]) -> (App, Calls) {
-    let (mut app, calls) = app(answers);
-    app.part_mut::<State>().cloud = true;
-    (app, calls)
-}
-
 fn answer(app: &mut App, calls: &Calls, answers: &[(&'static str, Value)]) {
     let mut answers = answers.to_vec();
     // A list that will not come empties the store's, so one unsaid stays as it is.
     answers.push(("list_bots", json!(app.store.bots)));
     let cmds: Vec<&str> = answers.iter().map(|(cmd, _)| *cmd).collect();
     let calls = calls.clone();
-    app.answer_with(&cmds, move |cmd, args| {
+    app.answer_everywhere(&cmds, move |cmd, args| {
         calls.lock().unwrap().push((cmd.into(), args.clone()));
         let reply = &answers.iter().find(|(c, _)| *c == cmd).unwrap().1;
         match reply.as_str().and_then(|r| r.strip_prefix('!')) {
@@ -273,24 +266,20 @@ fn a_bot_with_no_chat_has_no_stance_to_pick() {
 }
 
 #[test]
-fn cloud_is_not_offered_until_a_bot_can_live_there() {
-    let (mut app, calls) = app(&[("cloud_api", cloud(Value::Null))]);
-    // Another page may have read the plan already.
-    app.cloud.want_bots();
-    assert!(app.cloud.cloud_bots().bots.is_some());
-    new_bot(&mut app, "Ada");
-    assert!(!has_choice(&app));
-    edit(&mut app);
-    assert!(!has_choice(&app));
-    assert_eq!(asked(&calls, "cloud_api").len(), 1, "the dialog reads no plan");
-    app.part_mut::<State>().cloud = true;
-    assert!(has_choice(&app));
+fn cloud_is_offered_once_the_reader_is_signed_in_to_dray() {
+    let offered = |plan| {
+        let (mut app, _) = app(&[("cloud_api", plan)]);
+        new_bot(&mut app, "Ada");
+        has_choice(&app)
+    };
+    assert!(offered(cloud(Value::Null)));
+    assert!(!offered(json!("!signed_out")));
 }
 
 #[test]
 fn cloud_without_a_plan_says_what_it_costs() {
     let priced = |cents: f64, plan: Value| {
-        let (mut app, _) = cloud_app(&[("cloud_api", json!({ "priceCents": cents, "plan": plan }))]);
+        let (mut app, _) = app(&[("cloud_api", json!({ "priceCents": cents, "plan": plan }))]);
         new_bot(&mut app, "Ada");
         change(&mut app, |f| f.server = CLOUD.into());
         verb(&app, form::form(&app).expect("open"))
@@ -302,7 +291,7 @@ fn cloud_without_a_plan_says_what_it_costs() {
 
 #[test]
 fn no_bot_is_made_until_the_plan_is_paid_for() {
-    let (mut app, calls) = cloud_app(&[("cloud_api", cloud(Value::Null)), ("create_bot", made())]);
+    let (mut app, calls) = app(&[("cloud_api", cloud(Value::Null)), ("create_bot", made())]);
     new_bot(&mut app, "Ada");
     change(&mut app, |f| f.server = CLOUD.into());
     press(&mut app);
@@ -315,7 +304,7 @@ fn no_bot_is_made_until_the_plan_is_paid_for() {
 #[test]
 fn a_failed_create_keeps_the_cloud_machine_for_the_retry() {
     let plan = cloud(json!({ "name": "Cloud" }));
-    let (mut app, calls) = cloud_app(&[
+    let (mut app, calls) = app(&[
         ("cloud_api", plan),
         ("start_cloud_machine", json!("cm")),
         ("create_bot", json!("!disk full")),
@@ -487,12 +476,12 @@ fn a_move_to_cloud_asks_for_the_agents_sign_in() {
     };
     let accounts =
         |state: &str| json!([{ "harness": "claude_code", "accounts": [{ "label": "Ada", "state": state }] }]);
-    let (mut app, calls) = cloud_app(&steps(accounts("logged_out")));
+    let (mut app, calls) = app(&steps(accounts("logged_out")));
     app.cloud.set_servers(vec![cloud_machine()]);
     moving(&mut app, CLOUD);
     press(&mut app);
-    let ask = form::form(&app).and_then(|f| f.sign_in.clone()).expect("asked");
-    assert_eq!((ask.server.as_str(), ask.agent), ("cm", SignInAgent::Claude));
+    assert!(ui_signin::dialog::is_open(&app, form::SIGN_IN));
+    ui_signin::dialog::forget(&mut app, form::SIGN_IN);
     form::shut(&mut app);
     answer(&mut app, &calls, &steps(accounts("logged_in")));
     moving(&mut app, CLOUD);
@@ -528,7 +517,7 @@ fn a_delete_asks_first_then_opens_the_first_bot_left() {
     app.store.land_sessions(json!([chat()]));
     app.act(Action::DeleteBot("bot".into()), &mut Tx::default());
     assert!(asked(&calls, "delete_bot").is_empty());
-    crate::delete(&mut app, &mut Tx::default());
+    crate::delete(&mut app);
     assert_eq!(asked(&calls, "delete_bot"), [json!({ "id": "bot" })]);
     assert_eq!(app.nav.session.as_deref(), Some("chat-2"));
 }
@@ -545,7 +534,7 @@ fn a_delete_goes_by_the_sidebars_own_order() {
     let (mut app, _) = app(&[("delete_bot", json!(null)), ("list_bots", json!([made(), placed]))]);
     app.store.land_sessions(json!([chat(), third]));
     app.act(Action::DeleteBot("bot".into()), &mut Tx::default());
-    crate::delete(&mut app, &mut Tx::default());
+    crate::delete(&mut app);
     assert_eq!(app.nav.session.as_deref(), Some("chat-3"));
 }
 
@@ -553,7 +542,7 @@ fn a_delete_goes_by_the_sidebars_own_order() {
 fn a_delete_opens_a_bot_with_no_chat_on_its_own_page() {
     let (mut app, _) = app(&[("delete_bot", json!(null)), ("list_bots", json!([made()]))]);
     app.act(Action::DeleteBot("bot".into()), &mut Tx::default());
-    crate::delete(&mut app, &mut Tx::default());
+    crate::delete(&mut app);
     assert_eq!(app.nav.new_bot.as_deref(), Some("b2"));
     assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
 }
@@ -563,7 +552,7 @@ fn deleting_the_last_bot_leaves_the_new_task_page() {
     let (mut app, _) = app(&[("delete_bot", json!(null)), ("list_bots", json!([]))]);
     app.nav.page = Page::Task;
     app.act(Action::DeleteBot("bot".into()), &mut Tx::default());
-    crate::delete(&mut app, &mut Tx::default());
+    crate::delete(&mut app);
     assert_eq!(app.nav.page, Page::NewTask);
 }
 
