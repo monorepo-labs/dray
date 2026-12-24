@@ -319,6 +319,25 @@ fn the_new_task_rows_tabs_are_its_own_browsers() {
     });
 }
 
+/// The window draws the page's browser by its row, and a page opened there has to
+/// be the coming task's.
+#[test]
+fn the_new_task_row_draws_the_coming_tasks_browser() {
+    let mut window = window(|app| {
+        let page = app.draw(Place::View(View::Browser, NEW_TASK_ROW)).expect("it draws");
+        col().w_full().h_full().child(page)
+    });
+    window.update(|app, _| app.nav.page = Page::NewTask);
+    let own = Pane {
+        session: window.state.part::<NewTaskBrowser>().expect("made").id().into(),
+        tab: None,
+    };
+    window.click(&crate::chrome::address_key(&own));
+    settle(&mut window);
+    press(&mut window, Key::Text("z".into()));
+    assert_eq!(web(&mut window.state).draft(&own), Some("z"));
+}
+
 /// `NewTaskTabs`: only the new tab being shown is there, so with none and no
 /// page the row is empty, which is what sends the page back to the composer.
 #[test]
