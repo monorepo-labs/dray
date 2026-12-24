@@ -6,6 +6,11 @@ publish.workspace = true
 
 [dependencies]
 dray_core.workspace = true
+regex.workspace = true
+url = "2"
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true
