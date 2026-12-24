@@ -134,3 +134,20 @@ fn nobody_there_leaves_the_initial_and_a_lost_one_may_be_asked_again() {
     assert_eq!(gone_photo.pixels.size(), (0, 0));
     assert!(gone_photo.asked.load(Ordering::SeqCst), "that was its answer");
 }
+
+#[test]
+fn a_picture_too_large_is_dropped_though_it_named_no_length() {
+    // An unnamed length ends where the connection does.
+    let head = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n".to_vec();
+    let (url, _) = serve([head.clone(), vec![0; MOST as usize + 1]].concat());
+    let (small, _) = serve([head, b"face".to_vec()].concat());
+    let asked = |url: &str| {
+        let run = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        run.block_on(get(url)).unwrap()
+    };
+    assert!(matches!(asked(&url), Answer::Nothing));
+    assert!(matches!(asked(&small), Answer::Picture(b) if b == b"face"));
+}

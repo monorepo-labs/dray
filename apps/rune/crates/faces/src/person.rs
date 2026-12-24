@@ -60,7 +60,7 @@ enum Answer {
 }
 
 async fn get(url: &str) -> Result<Answer, Box<dyn std::error::Error + Send + Sync>> {
-    let reply = dray_core::http()
+    let mut reply = dray_core::http()
         .get(url)
         .timeout(Duration::from_secs(20))
         .send()
@@ -71,7 +71,15 @@ async fn get(url: &str) -> Result<Answer, Box<dyn std::error::Error + Send + Syn
     if !reply.status().is_success() || reply.content_length().is_some_and(|n| n > MOST) {
         return Ok(Answer::Nothing);
     }
-    Ok(Answer::Picture(reply.bytes().await?.into()))
+    // One sent in chunks names no length.
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() as u64 > MOST {
+            return Ok(Answer::Nothing);
+        }
+    }
+    Ok(Answer::Picture(bytes))
 }
 
 fn load(url: String, into: Pixels, asked: Arc<AtomicBool>) {
