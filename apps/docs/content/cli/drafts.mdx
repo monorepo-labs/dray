@@ -25,7 +25,7 @@ Prints the draft's id.
 | `--harness <name>` | `claude_code`, `codex`, `pi`, `omp`, `fx`, `grok`, `opencode` or `antigravity`, or `acp:<id>` for an [ACP agent](/using-dray/agents#add-an-acp-agent) added in Settings, like `acp:goose`. |
 | `--fast` | Run at the agent's faster tier once started. |
 | `--base <session\|ref>` | Start its worktree from existing work once started: a session id, a branch, or any git ref, read as [`dray session new`](/cli/sessions#start-from-existing-work) reads it. Committed work only. |
-| `--permission-mode <mode>` | `auto`, `manual` (ask every time), `plan` or `bypassPermissions`, never looser than the calling session's own. |
+| `--permission-mode <mode>` | `auto`, `manual` (ask every time), `plan` or `bypassPermissions`, never looser than the calling session's own. A bot or its task can always pick `auto`, and gets it without the flag. |
 
 The picks inherit from the calling session exactly as [`dray session new`](/cli/sessions#what-a-new-session-inherits) does. A draft made here always starts in its own worktree. A `--base` that cannot be found is refused when you save, and checked again when the draft starts.
 
