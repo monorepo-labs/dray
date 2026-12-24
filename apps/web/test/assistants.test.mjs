@@ -420,6 +420,94 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     assert.equal(again.body.refresh_token, first.body.refresh_token);
   });
 
+  test("two refreshes of one token at once both stay signed in", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const { body } = await signIn({ clientId: client.body.client_id, redirect: "https://grok.example/cb" });
+    const both = await Promise.all([0, 1].map(() => refresh(client.body.client_id, body.refresh_token)));
+    assert.deepEqual(both.map((r) => r.status), [200, 200], JSON.stringify(both.map((r) => r.body)));
+    assert.equal(both[0].body.refresh_token, both[1].body.refresh_token);
+    assert.equal((await refresh(client.body.client_id, "dmr_nope")).status, 400);
+  });
+
+  test("an assistant signed out mid-refresh stays out when it is connected again", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const at = { clientId: client.body.client_id, redirect: "https://grok.example/cb" };
+    const { body } = await signIn(at);
+    // Holds the refresh between spending its token and writing the next.
+    await db.query(`create function slow_${tag}() returns trigger language plpgsql as $f$ begin perform pg_sleep(1.5); return new; end $f$`);
+    await db.query(`create trigger slow_${tag} before insert on "oauthRefreshToken" for each row when (new."clientId" = '${at.clientId}') execute function slow_${tag}()`);
+    let old;
+    try {
+      const waiting = refresh(at.clientId, body.refresh_token);
+      for (let i = 0; i < 100; i++) {
+        const { rowCount } = await db.query(`select 1 from "oauthRefreshToken" where "clientId" = $1 and revoked is not null`, [at.clientId]);
+        if (rowCount) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const { rows } = await db.query(`select id from "oauthConsent" where "clientId" = $1`, [at.clientId]);
+      assert.equal(await lib.signOutAssistant(USER, rows[0].id), true);
+      old = (await waiting).body;
+    } finally {
+      await db.query(`drop function slow_${tag} cascade`);
+    }
+    const now = await signIn(at);
+    assert.equal((await ask(now.body.access_token)).status, 200);
+    if (old.access_token) assert.equal((await ask(old.access_token)).status, 401);
+    if (old.refresh_token) assert.equal((await refresh(at.clientId, old.refresh_token)).status, 400);
+  });
+
+  test("two changes to an assistant's servers at once leave one of them, never both", async () => {
+    await byCode("Pulled agent");
+    const { rows } = await db.query(`select k.id from "oauthConsent" k join "oauthClient" c on c."clientId" = k."clientId" where c.name = 'Pulled agent'`);
+    for (let i = 0; i < 20; i++) {
+      await lib.pickServers(USER, rows[0].id, [WORK]);
+      await Promise.all([lib.pickServers(USER, rows[0].id, "any"), lib.pickServers(USER, rows[0].id, [HOME])]);
+      const left = await db.query(`select "serverId" from connection_server where "connectionId" = $1`, [rows[0].id]);
+      assert.equal(left.rowCount, 1, JSON.stringify(left.rows));
+    }
+  });
+
+  test("a code allowed on two pages at once takes one page's choices whole", async () => {
+    const picks = [{ readOnly: true, servers: [HOME] }, { readOnly: false, servers: "any" }];
+    for (let n = 0; n < 5; n++) {
+      const name = `Twice agent ${n}`;
+      const { body } = await post("/api/mcp/device", form({ client_name: name }));
+      const said = await Promise.all(picks.map((pick) => lib.answerCode(body.user_code, true, pick, as(USER))));
+      assert.equal(said.filter(Boolean).length, 1, "one page is told it was already answered");
+      const { rows } = await db.query(
+        `select k.id, k.scopes, d.scope, d.status from "oauthConsent" k
+           join "oauthClient" c on c."clientId" = k."clientId" join "deviceCode" d on d."oauthClientId" = c."clientId" where c.name = $1`,
+        [name],
+      );
+      assert.equal(rows.length, 1);
+      const won = picks[said.indexOf(true)];
+      assert.equal(rows[0].status, "approved");
+      assert.equal(!rows[0].scope.includes("full"), won.readOnly);
+      assert.equal(!JSON.stringify(rows[0].scopes).includes("full"), won.readOnly);
+      const reached = await db.query(`select "serverId" as id from connection_server where "connectionId" = $1`, [rows[0].id]);
+      assert.deepEqual(reached.rows.map((r) => r.id), won.servers === "any" ? [null] : won.servers);
+    }
+  });
+
+  test("two codes of one assistant are one connection, with the last one's servers", async () => {
+    const first = (await post("/api/mcp/device", form({ client_name: "Again agent" }))).body;
+    const { rows } = await db.query(`select "clientId" from "oauthClient" where name = 'Again agent'`);
+    const { auth } = await import("../src/lib/auth.ts");
+    const codes = [first.user_code];
+    for (let n = 0; n < 2; n++) {
+      const code = await auth.api.deviceCode({ body: { client_id: rows[0].clientId, scope: "dray:read dray:full" } });
+      codes.push(code.user_code);
+    }
+    const allow = (code, servers) => lib.answerCode(code, true, { readOnly: false, servers }, as(USER));
+    assert.deepEqual(await Promise.all(codes.slice(0, 2).map((code) => allow(code, "any"))), [true, true]);
+    assert.equal(await allow(codes[2], [HOME]), true);
+    const held = await db.query(
+      `select p."serverId" as id from "oauthConsent" k left join connection_server p on p."connectionId" = k.id where k."clientId" = $1`,
+      [rows[0].clientId],
+    );
+    assert.deepEqual(held.rows.map((r) => r.id), [HOME]);
+  });
+
   test("signing out of the site leaves an assistant signed in", async () => {
     await db.query(
       `insert into session (id, token, "userId", "expiresAt", "createdAt", "updatedAt") values ($1, $2, $3, now() + interval '7 days', now(), now())`,

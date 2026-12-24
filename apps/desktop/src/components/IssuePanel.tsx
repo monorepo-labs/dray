@@ -32,7 +32,7 @@ import type { IssueDetail, IssueRef, IssueUnavailable } from "@/types/events";
 /// back an issue that now calls itself `ENG-12` — and a write keyed off the
 /// response then patches a cache entry nobody reads.
 function target(link: IssueRef, detail: IssueDetail) {
-  return { id: detail.id, identifier: link.identifier };
+  return { tracker: detail.tracker, id: detail.id, identifier: link.identifier };
 }
 
 /// Uploads inside a description, drawn rather than linked.

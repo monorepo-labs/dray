@@ -67,8 +67,8 @@ Two other ways to tag do look the issue up, and need the tracker connected in th
 ## Read and change issues
 
 ```bash
-dray issue trackers                              # what is connected, and what a plugin needs to connect
-dray issue ls                                    # open issues assigned to you, newest first
+dray issue trackers                              # what is connected, and as whom
+dray issue ls                                    # open issues assigned to you
 dray issue ls "login loop" --tracker jira --scope all --project Website
 dray issue view jira:WEB-12                      # description, comments and the statuses it can move to
 dray issue new "Login loops on Safari" --tracker jira --project Website --body "Steps: …"
@@ -78,11 +78,11 @@ dray issue status jira:WEB-12 --priority high
 dray issue close jira:WEB-12
 ```
 
-`--tracker` names one where several are connected. `--json` on `trackers`, `projects`, `ls` and `view` prints the whole answer.
+`--tracker` names one where several are connected. `--json` on `trackers`, `projects`, `ls`, `view` and `new` prints the whole answer.
 
 These work on every connected tracker: Linear, GitHub through `gh`, GitLab through `glab`, and [tracker plugins](/plugins/issue-trackers). The one exception is `status` and `close` on a GitLab issue, which you change in GitLab.
 
-`--project` says where to look or where a new issue goes: `owner/repo` on GitHub, `group/subgroup/project` on GitLab, a team or a project on Linear. `new` refuses a label that doesn't exist, and a type or priority the tracker doesn't have.
+`--project` says where to look or where a new issue goes: `owner/repo` on GitHub, `group/subgroup/project` on GitLab, a team or a project on Linear. `new` refuses a label that doesn't exist, and a type or priority the tracker doesn't have. A plugin decides that for itself.
 
 `ls` prints 50 issues unless `--limit` names another number, up to 1000.
 

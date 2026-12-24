@@ -33,7 +33,7 @@ use tokio_tungstenite::{
 use crate::{
     guide,
     health::Health,
-    lines::Lines,
+    lines::{Counted, Lines},
     protocol,
     router::{Everywhere, Found},
     site::{No, Site},
@@ -300,11 +300,21 @@ async fn call(req: Request<Incoming>, address: &str, bearer: Option<String>, fro
 }
 
 fn origin_ok(origin: &str, own: &str) -> bool {
-    let host = origin.strip_prefix("http://").unwrap_or_default();
-    let local = ["localhost", "127.0.0.1", "[::1]"]
-        .iter()
-        .any(|l| host.strip_prefix(l).is_some_and(|rest| rest.is_empty() || rest.starts_with(':')));
-    local || origin == own || ASSISTANT_ORIGINS.contains(&origin)
+    if origin == own || ASSISTANT_ORIGINS.contains(&origin) {
+        return true;
+    }
+    let Some(rest) = origin.strip_prefix("http://") else { return false };
+    // The whole authority, and never with a userinfo part: `localhost:80@evil`
+    // names `evil`, not localhost, so match the host itself, not a prefix.
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[').and(authority.find(']')) {
+        Some(end) => &authority[..=end],
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 /// No good token. The pointer is what starts a sign-in: Claude ignores it on
@@ -343,13 +353,15 @@ async fn dial(mut req: Request<Incoming>, ticket: Option<String>, service: Arc<S
     let on = hyper::upgrade::on(&mut req);
     tokio::spawn(async move {
         let Ok(io) = on.await else { return };
+        let read = Arc::default();
+        let io = Counted { io: TokioIo::new(io), read: Arc::clone(&read) };
         let config = WebSocketConfig::default().read_buffer_size(LINE_BUFFER).max_message_size(Some(wire::MAX_MESSAGE)).max_frame_size(Some(wire::MAX_MESSAGE));
-        let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(config)).await;
+        let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
         let renew = |ticket: String| {
             let service = service.clone();
             async move { service.site.ticket(&ticket, &service.origin).await }
         };
-        service.lines.hold(server, until, socket, renew).await;
+        service.lines.hold(server, until, socket, read, renew).await;
     });
     let mut answer = reply(StatusCode::SWITCHING_PROTOCOLS, "", "");
     let headers = answer.headers_mut();

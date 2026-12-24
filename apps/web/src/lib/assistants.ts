@@ -133,7 +133,29 @@ export async function assistantSession(token: string) {
 
 /// As the sign-in plugin keeps a token: its prefix off, hashed.
 function storedToken(token: string): string {
-  return Buffer.from(hashSecret(token.replace(/^dma_/, "")), "hex").toString("base64url");
+  return Buffer.from(hashSecret(token.replace(/^dm[ar]_/, "")), "hex").toString("base64url");
+}
+
+/// Answers a token request, asking again where it lost to another one with the
+/// same refresh token. The plugin hands the second the first's answer, but only
+/// once that is kept; before, it says `invalid_grant`, and the assistant signs out.
+export async function answerToken(req: Request, answer: (req: Request) => Promise<Response>): Promise<Response> {
+  const again = req.clone();
+  const said = await answer(req);
+  if (said.status !== 400) return said;
+  const token = (await again.clone().formData().catch(() => null))?.get("refresh_token");
+  if (typeof token !== "string") return said;
+  for (let tries = 0; tries < 20; tries++) {
+    const { rows } = await pool.query<{ kept: boolean }>(
+      `select "rotationReplayResponse" is not null as kept from "oauthRefreshToken"
+        where token = $1 and "rotationReplayExpiresAt" > now()`,
+      [storedToken(token)],
+    );
+    if (!rows[0]) return said;
+    if (rows[0].kept) return answer(again);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return said;
 }
 
 /// A list column, which the plugin's adapter writes as JSON text.
@@ -205,6 +227,7 @@ export async function answerQuery(query: string, allow: boolean, { readOnly, ser
     .filter((s) => !(readOnly && s === FULL))
     .join(" ");
   const session = await auth.api.getSession({ headers });
+  if (allow && session) await dropLeftovers(session.user.id, asked.get("client_id") ?? "");
   if (allow && session) await openConnection(session.user.id, asked.get("client_id") ?? "");
   const { url } = await auth.api.oauth2Consent({ headers, body: { accept: allow, scope, oauth_query: query } });
   if (allow && session) {
@@ -214,6 +237,18 @@ export async function answerQuery(query: string, allow: boolean, { readOnly, ser
     if (id) await pickServers(session.user.id, id, servers, scope.split(" "));
   }
   return url;
+}
+
+/// Drops tokens no connection stands behind, before a new one does: a refresh
+/// in flight at a sign-out writes its token after the sign-out's delete. One
+/// [`openConnection`] made for an allow that then failed stands behind none.
+async function dropLeftovers(userId: string, clientId: string, db: Pick<PoolClient, "query"> = pool) {
+  for (const table of ["oauthAccessToken", "oauthRefreshToken"])
+    await db.query(
+      `delete from "${table}" where "userId" = $1 and "clientId" = $2
+          and not exists (select 1 from "oauthConsent" where "userId" = $1 and "clientId" = $2 and scopes <> '[]')`,
+      [userId, clientId],
+    );
 }
 
 /// Makes the connection the plugin is about to look for, reaching nothing yet.
@@ -270,8 +305,6 @@ function asServers(ids: (string | null)[]): Servers {
 /// org they were dropped from comes back with them.
 export async function pickServers(userId: string, connectionId: string, servers: Servers, scopes?: string[]): Promise<boolean> {
   const reachable = (await serversFor(userId)).map((s) => s.id);
-  const any = servers === "any";
-  const keep = any ? [null] : reachable.filter((id) => servers.includes(id));
   return inTransaction(async (db) => {
     // Written first, which locks it: two picks at once would each miss the
     // other's rows, and both stay.
@@ -279,23 +312,28 @@ export async function pickServers(userId: string, connectionId: string, servers:
       `update "oauthConsent" set scopes = coalesce($3, scopes) where id = $1 and "userId" = $2`,
       [connectionId, userId, scopes ? JSON.stringify(scopes) : null],
     );
-    if (!mine.rowCount) return false;
-    await db.query(
-      `with dropped as (
-         delete from connection_server
-          where "connectionId" = $1
-            and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
-       )
-       insert into connection_server (id, "connectionId", "serverId")
-       select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
-         -- Held, so one unlinked meanwhile is left out rather than failing the rest.
-         left join lateral (select id from server where id = x for key share) s on true
-        where $4 or (s.id is not null
-          and not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x))`,
-      [connectionId, reachable, keep, any],
-    );
-    return true;
+    if (mine.rowCount) await writePick(db, connectionId, reachable, servers);
+    return !!mine.rowCount;
   });
+}
+
+async function writePick(db: PoolClient, connectionId: string, reachable: string[], servers: Servers) {
+  const any = servers === "any";
+  const keep = any ? [null] : reachable.filter((id) => servers.includes(id));
+  await db.query(
+    `with dropped as (
+       delete from connection_server
+        where "connectionId" = $1
+          and ($4::bool or "serverId" is null or ("serverId" = any($2) and "serverId" <> all($3)))
+     )
+     insert into connection_server (id, "connectionId", "serverId")
+     select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
+       -- Held, so one unlinked meanwhile is left out rather than failing the rest.
+       left join lateral (select id from server where id = x for key share) s on true
+      where $4 or (s.id is not null
+        and not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x))`,
+    [connectionId, reachable, keep, any],
+  );
 }
 
 /// What someone who opened a code's link is asked to allow, and null for a
@@ -331,21 +369,35 @@ export async function answerCode(
     return true;
   }
   const scopes = readOnly ? [READ] : [READ, FULL];
-  const { rows } = await pool.query<{ clientId: string }>(
-    `update "deviceCode" set scope = $3
-      where "userCode" = $1 and "userId" = $2 and status = 'pending' returning "oauthClientId" as "clientId"`,
-    [userCode, session.user.id, scopes.join(" ")],
-  );
-  if (!rows[0]) return false;
-  const id = crypto.randomUUID();
-  await pool.query(
-    `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
-     values ($1, $2, $3, $4, now(), now())`,
-    [id, rows[0].clientId, session.user.id, JSON.stringify(scopes)],
-  );
-  await pickServers(session.user.id, id, servers);
-  await auth.api.deviceApprove({ headers, body: { userCode } });
-  return true;
+  const reachable = (await serversFor(session.user.id)).map((s) => s.id);
+  return inTransaction(async (db) => {
+    // The code is approved here, not by the plugin, so one allowed on two
+    // pages at once takes one page's choices whole.
+    const { rows } = await db.query<{ clientId: string }>(
+      `update "deviceCode" set scope = $3, status = 'approved'
+        where "userCode" = $1 and "userId" = $2 and status = 'pending' and "expiresAt" > now()
+        returning "oauthClientId" as "clientId"`,
+      [userCode, session.user.id, scopes.join(" ")],
+    );
+    if (!rows[0]) return false;
+    const whose = [rows[0].clientId, session.user.id, JSON.stringify(scopes)];
+    // Locked, or two codes of one client allowed at once are two connections.
+    await db.query(`select 1 from "oauthClient" where "clientId" = $1 for update`, [rows[0].clientId]);
+    await dropLeftovers(session.user.id, rows[0].clientId, db);
+    const before = await db.query<{ id: string }>(
+      `update "oauthConsent" set scopes = $3, "updatedAt" = now() where "clientId" = $1 and "userId" = $2 returning id`,
+      whose,
+    );
+    const id = before.rows[0]?.id ?? crypto.randomUUID();
+    if (!before.rows[0])
+      await db.query(
+        `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
+         values ($4, $1, $2, $3, now(), now())`,
+        [...whose, id],
+      );
+    await writePick(db, id, reachable, servers);
+    return true;
+  });
 }
 
 /// A client as the allow page shows it. Marked as just seen, or [`sweep`]

@@ -320,7 +320,7 @@ class NewTask(private val store: Store, context: Context) {
         draftBase = draft.base
         draftRemote = remote
         pickedServer = on
-        draft.harness?.let { harness = it }
+        draft.harness?.let { useHarness(it) }
         draft.model?.let { m ->
             pickModel(m)
             draft.effort?.let { pickEffort(it) }
@@ -372,7 +372,15 @@ class NewTask(private val store: Store, context: Context) {
         prefs.edit().putString("project", name).apply()
     }
 
-    fun pickHarness(h: String) { harness = h; prefs.edit().putString("harness", h).apply() }
+    fun pickHarness(h: String) { useHarness(h); prefs.edit().putString("harness", h).apply() }
+    /** Its model with it, ahead of any list: the old agent's must never go out under the new agent's name. */
+    private fun useHarness(h: String) {
+        harness = h
+        modelId = keptModel(h)
+    }
+
+    private fun keptModel(h: String) = Picks.usableModel(list, modelPicks[h] ?: Picks.defaultModel[h].orEmpty(), h)
+
     fun pickStance(s: String) { stance = s; prefs.edit().putString("stance", s).apply() }
     fun pickFast(on: Boolean) { fast = on; prefs.edit().putBoolean("fast", on).apply() }
     fun pickWorktree(on: Boolean) { worktree = on; prefs.edit().putBoolean("worktree", on).apply() }
@@ -417,8 +425,7 @@ class NewTask(private val store: Store, context: Context) {
                 .onSuccess { models[key] = it; modelsFailed.remove(key) }
                 .onFailure { modelsFailed[key] = true }
         }
-        // At once on the list landing: the old agent's model must never go out under the new agent's name.
-        if (key == modelsKey) modelId = Picks.usableModel(list, modelPicks[harness] ?: Picks.defaultModel[harness].orEmpty(), harness)
+        if (harness == this.harness) modelId = keptModel(harness)
         store.sandboxes.readUnread()
     }
 
@@ -461,7 +468,9 @@ class NewTask(private val store: Store, context: Context) {
     }
 
     /** The argument set `useSessions.ts` sends for a new session, stance and fast narrowed to what this agent and model honour. */
-    suspend fun start(): SessionKey? {
+    suspend fun start(): SessionKey? = store.outlive { startNow() }
+
+    private suspend fun startNow(): SessionKey? {
         var server = server ?: return null
         val attach = attach
         var cwd = cwd ?: attach?.let { "" } ?: return null
@@ -535,7 +544,9 @@ class NewTask(private val store: Store, context: Context) {
     }
 
     /** Saves the text as a draft in Dray's sidebar, on these picks, and clears it. */
-    suspend fun saveDraft(): Boolean {
+    suspend fun saveDraft(): Boolean = store.outlive { saveNow() }
+
+    private suspend fun saveNow(): Boolean {
         if (sending) return false
         val server = server
         // A draft saved on a machine without its project names the repo; `dray draft start` clones it, as the desktop's does.

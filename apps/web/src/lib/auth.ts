@@ -75,7 +75,9 @@ export const auth = betterAuth({
   // never merged into the Google or GitHub account that really owns it.
   emailAndPassword: { enabled: emailSignIn, requireEmailVerification: true, minPasswordLength: 8 },
   emailVerification: { sendOnSignIn: true, autoSignInAfterVerification: true },
-  account: { accountLinking: { enabled: true, trustedProviders: ["google", "github"] } },
+  // No `trustedProviders`: it links on an email the provider says is
+  // unverified, and anyone can put yours on a GitHub account.
+  account: { accountLinking: { enabled: true } },
   // A failed provider sign-in lands back on the sign-in page, which says so,
   // rather than on Better Auth's own unstyled error page.
   onAPIError: { errorURL: "/login" },

@@ -23,14 +23,17 @@ The folder is readable by your user alone, and Dray does not upload it. For what
 | `routines.json` | Every bot's [routines](/using-dray/bots#routines): what each runs, when, and its last result. |
 | `account.json` | Your Dray sign-in: who you are signed in as, and the credential that proves it to drayhq.com (`0600`). Signing out deletes it. See [Sign in](/get-started/install#sign-in). |
 | `org-link.json` | This machine's link to your org at drayhq.com, with its own credential (`0600`). See [Link to an org](/cli/servers#link-to-an-org). |
-| `push.json` | The iPhones that asked this server for alerts, by a sealed handle, and which kinds each turned off. |
-| `settings.json` | Whether analytics is on, the analytics install id, your dictation model and microphone, the Linear account name, and whether Remote access and **Share these servers** are on. |
-| `credentials.json` | Your Linear API key and the tokens for servers you added by address. Readable by your user alone (`0600`). |
+| `push.json` | The phones that asked this server for alerts, by a sealed handle, and which kinds each turned off. |
+| `settings.json` | Whether analytics is on, the analytics install id, your dictation model and microphone, the Linear account name, and whether Remote access and **Share servers** are on, and a few other switches. |
+| `credentials.json` | Your Linear API key, sandbox provider keys and your bases' variables, sign-ins for tracker plugins, and the tokens for servers you added by address. Readable by your user alone (`0600`). |
+| `secrets/` | The secrets in your [Vault](/settings#the-tabs), encrypted. One-time ones are never written here. |
+| `plugins/` | The [plugins](/plugins/marketplace) you added. |
 | `servers.json` | The remote servers in Settings → Servers, or the machines `dray machine` added on a server with no app: name, address, channel. Tokens are in `credentials.json`, not here. |
 | `server-cache/` | What the app last saw of each remote server's sessions, so they stay in the sidebar while it is offline. |
 | `models/` | Dictation models you downloaded in Settings → Transcription. |
-| `recordings/` | Dictation audio, kept only while a transcription failed so you can retry it. Removed once the model answers, and pruned after 7 days. |
-| `browser/<session-id>/` | Each session's browser profile: cookies, cache, history. |
+| `recordings/` | Dictation audio, kept until you send or empty the draft its words went into, or retry a failed one. Pruned after 7 days. |
+| `browser/profile-default/` | The browser profile your sessions share: cookies, cache, history. Profiles you make in Settings → Browser sit beside it as `profile-<id>/`. |
+| `browser/<session-id>/` | The profile of a session with one of its own, or of one on a server with no app. |
 | `browser/recordings/<session-id>/` | Videos an agent recorded of a session's browser, or filed with `dray video add`, and screenshots filed with `dray image add`. |
 | `cef/<version>/` | The Chromium framework Dray's browser runs on, downloaded after the first launch. |
 | `chromium/` | The headless browser `dray browser` drives where the app's own browser is not open, such as on a Linux server. |
@@ -42,7 +45,7 @@ The folder is readable by your user alone, and Dray does not upload it. For what
 | `share-links/` | One folder per public link: its identity, key and certificate, so sharing a port again gives the same link. `pool/` holds addresses ready for the next new links: a settled or deleted session's, with their old key removed, and one made ahead. Deleting it gives you new links. |
 | `serve-token` | The token other Macs use to reach this one through Remote access (`0600`). |
 | `serve-port`, `serve.lock`, `dray.sock` | The running server's port, its lock, and the socket the `dray` command talks to. |
-| `server.log` | The background server's log, Remote access and public links included. It starts over once it passes 10 MB. See [Troubleshooting](/reference/troubleshooting#logs-and-parse-failures). |
+| `server.log` | The background server's log, Remote access and public links included. Once past 10 MB, it starts over the next time the server starts. See [Troubleshooting](/reference/troubleshooting#logs-and-parse-failures). |
 | `parse_failures.jsonl` | Lines from an agent CLI that Dray could not read, with the raw line. Safe to delete. |
 
 Your composer picks, theme, shortcuts, spaces list and other app preferences are not in `~/.dray`. They live in the app's own storage on this Mac.
@@ -60,14 +63,14 @@ Deleting a session removes, from this machine:
 
 - its transcript and its row in the session list,
 - its attachments,
-- its browser profile and any browser recordings,
+- its own browser profile, if it had one, and any browser recordings,
 - pi's or omp's copy of the conversation, for a pi or omp session,
 - its worktree and the worktree's branch, if it had one,
 - any hidden sessions it started, except the tasks a bot's task started, which keep running and report to the nearest task or bot still open.
 
 It does not remove the agent's own record of the conversation. Claude Code, Codex, fx, Grok Build, OpenCode and Antigravity keep their own transcripts in their own folders (below). A pushed branch and any pull request stay on GitHub.
 
-**Settling** a session is not deleting it. Settle stops it and removes its browser profile, so it starts signed out of websites if you unsettle it. The transcript, attachments and worktree stay until you delete the worktree or the session. A bot's task is the exception: settling it or merging its pull request in the app deletes its worktree. See [Sessions](/using-dray/sessions).
+**Settling** a session is not deleting it. Settle stops it and removes its own browser profile, if it had one. The profile your sessions share stays signed in. The transcript, attachments and worktree stay until you delete the worktree or the session. A bot's task is the exception: settling it or merging its pull request in the app deletes its worktree. See [Sessions](/using-dray/sessions).
 
 ## Environment variables
 
@@ -81,8 +84,8 @@ The app passes `DRAY_HOME` and `DRAY_NO_ANALYTICS` on to the background server i
 
 | Variable | Read by | What it does |
 |---|---|---|
-| `DRAY_HOME` | App, server, `dray` | Uses another folder instead of `~/.dray`, with its own sessions, settings and socket. Two Dray servers must never share one folder: each overwrites the other's session list. On a Mac, the browser profiles and Chromium stay in `~/.dray` either way. |
-| `DRAY_NO_ANALYTICS` | App, server | Turns analytics off for that run, whatever **Share usage analytics** in Settings says. Any value counts, even `0`. See [Privacy](/reference/privacy). |
+| `DRAY_HOME` | App, server, `dray` | Uses another folder instead of `~/.dray`, with its own sessions, settings and socket. Two Dray servers must never share one folder: each overwrites the other's session list. The app's Chromium download stays in `~/.dray` either way. |
+| `DRAY_NO_ANALYTICS` | App, server, `dray` | Turns analytics off for that run, whatever **Share usage analytics** in Settings says. Any value counts, even `0`. See [Privacy](/reference/privacy). |
 | `DRAY_ENDPOINT` | `dray` | Which Dray the CLI talks to: a socket path. Dray sets it for every agent it runs, so an agent's `dray` calls reach the right app. |
 | `DRAY_SESSION_ID` | `dray` | The session the CLI acts for. Dray sets it for every agent it runs. |
 | `DRAY_CHANNEL` | `install.sh` | `stable` (default) or `beta`. Which releases the installer picks. |

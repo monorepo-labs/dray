@@ -276,7 +276,10 @@ fun Store.marksRead(server: String, path: String) = marks[ProjectKey(server, pat
  * Lands a bot task's PR. The server settles the task and removes its worktree once it lands
  * (`settle`); a server from before that answers null, and the task is settled from here.
  */
-suspend fun Store.mergeTask(server: String, taskId: String, cwd: String, number: Int, branch: String, method: String): Boolean {
+suspend fun Store.mergeTask(server: String, taskId: String, cwd: String, number: Int, branch: String, method: String): Boolean =
+    outlive { mergeNow(server, taskId, cwd, number, branch, method) }
+
+private suspend fun Store.mergeNow(server: String, taskId: String, cwd: String, number: Int, branch: String, method: String): Boolean {
     val settling = try {
         call(server, "merge_pr", jsonOf("cwd" to cwd, "number" to number, "method" to method, "settle" to taskId), timeoutMs = 120_000)
     } catch (e: Exception) {
@@ -320,6 +323,15 @@ suspend fun Store.approveIssue(key: SessionKey, cardId: String, number: Int): St
 suspend fun Store.botSend(
     key: SessionKey, text: String, harness: String?, model: String?, effort: String?, stance: String?, fast: Boolean?,
     replyTo: ReplyRef? = null,
+): SessionKey? = sending(key) {
+    botSendNow(key, text, harness, model, effort, stance, fast, replyTo).also {
+        // A plain reply's own send emptied the box: twice would take words typed since.
+        if (it != null && it != key) wentOut(key, text, replyTo)
+    }
+}
+
+private suspend fun Store.botSendNow(
+    key: SessionKey, text: String, harness: String?, model: String?, effort: String?, stance: String?, fast: Boolean?, replyTo: ReplyRef?,
 ): SessionKey? {
     val item = items[key] ?: return null
     if (harness == null || harness == item.harness) {
@@ -338,8 +350,11 @@ suspend fun Store.botSend(
         if (made != null) {
             created(key.server, made)
             // The index entry lands before the agent starts: the words landed only if its log holds them.
-            val log = Snapshot.decode(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 1)))
-            if (log?.events?.any { it.payload is Payload.UserMessage } == true) {
+            val log = Snapshot.decode(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 8)))
+            val said = log?.events.orEmpty().mapNotNull { (it.payload as? Payload.UserMessage)?.text?.trim() }
+            if (said.isNotEmpty()) {
+                // Other words than the ones that landed are a message of their own, for the session those made.
+                if (text !in said && !send(to, text, replyTo = replyTo)) return null
                 botState.switches.remove(key)
                 botState.unsent.remove(key)
                 return to
@@ -371,6 +386,29 @@ suspend fun Store.botSend(
         lastError = e.message
         null
     }
+}
+
+/** Where a bot's first message waits, before it has a chat to be the draft of. */
+fun botStartDraft(server: String, bot: Bot) = SessionKey(server, "bot-start-${bot.id}")
+
+/** Starts a bot's chat with its first message, and empties the box it came from. Throws why it could not. */
+suspend fun Store.startBotChat(server: String, bot: Bot, words: String): SessionKey = sending(botStartDraft(server, bot)) {
+    // Claude Code where the machine has it, else the first agent it can run, as the new-task picks fall back.
+    val agents = agents(server).filter { it.available }
+    val harness = agents.firstOrNull { it.harness == "claude_code" }?.harness ?: agents.firstOrNull()?.harness ?: "claude_code"
+    val models = models(server, harness)
+    val model = Picks.defaultModel[harness].orEmpty().let { want -> models.firstOrNull { it.id == want } ?: models.firstOrNull() }
+    val id = UUID.randomUUID().toString()
+    val reply = call(server, "send_msg", jsonOf(
+        "sessionId" to id, "prompt" to words, "attachmentPaths" to emptyList<String>(),
+        "harness" to harness, "model" to (model?.id ?: ""), "effort" to model?.let { Picks.usableEffort(it, null) },
+        "permissionMode" to Picks.stanceFor(harness, "auto"), "fast" to false, "cwd" to bot.path,
+        "branch" to null, "useWorktree" to false, "worktreeName" to null, "baseRef" to null, "isNewSession" to true,
+        *sentFrom(),
+    ))
+    decodeOrNull<SessionItem>(reply["snapshot"])?.let { created(server, it) }
+    drafts.remove(botStartDraft(server, bot))
+    SessionKey(server, id)
 }
 
 /** The card `botId`'s server judged, as rows to draw; null where it is too old to judge or not connected. */

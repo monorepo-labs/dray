@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 
+import { dropAppCodes } from "@/lib/app-auth";
 import { pickServers, type Servers, signOutAssistant } from "@/lib/assistants";
 import { auth, isTaken } from "@/lib/auth";
 import { pool } from "@/lib/db";
@@ -49,8 +50,9 @@ export async function signOutEverywhere(): Promise<string | null> {
   const h = await headers();
   const session = await auth.api.getSession({ headers: h });
   if (!session) return "Sign in again.";
-  await pool.query(`delete from app_session where "userId" = $1`, [session.user.id]);
   await auth.api.revokeOtherSessions({ headers: h });
+  await dropAppCodes(session.user.id);
+  await pool.query(`delete from app_session where "userId" = $1`, [session.user.id]);
   revalidatePath("/app/account");
   return null;
 }

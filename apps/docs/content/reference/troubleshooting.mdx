@@ -14,7 +14,7 @@ Several fixes say **restart the server**. On a Mac that means Quit → **Quit co
 The agent picker in the composer puts a red dot on an agent Dray can't find. Pick it and the composer says "`<Agent>` isn't installed, so this session can't start." with **Copy command** and **Install guide**. Nothing is created until you send, so your prompt stays in the composer.
 
 1. Copy the install command and run it in Terminal, or follow the install guide.
-2. **Restart the server.** Dray looks for each agent once and remembers the answer, so an agent installed while Dray runs still reads as missing until then.
+2. Come back to Dray, or open the agent picker. Dray looks again, and the red dot goes.
 3. Send again.
 
 Dray finds an agent on your `PATH`, in the usual install folders (`~/.local/bin`, Homebrew, nvm and others), or by asking your login shell. If it still can't, make sure `command -v <agent>` works in a new Terminal window.
@@ -51,12 +51,12 @@ The `dray` command line and the app must speak the same version. The message nam
 
 | Message | Fix |
 |---|---|
-| "this dray CLI speaks protocol vN, the app speaks vM — run `dray update`" | The CLI is behind. On a Mac, quit and reopen Dray, which puts its own CLI back in `~/.local/bin`. Elsewhere, run `dray update`. |
+| "this dray CLI speaks protocol vN, the app speaks vM — run `dray update`" | The CLI is behind. On a computer with the Dray app, quit and reopen Dray, which puts its own CLI back in `~/.local/bin`. Elsewhere, run `dray update`. |
 | "… — update the Dray app" | The app is behind. Update it in Settings → About → Updates. |
 | "Dray isn't running. Start the app and try again." | Open Dray. On a Linux server, start it with `dray server start`. |
 | "permission denied reaching Dray at …" | Dray may well be running. A sandbox around the command, or the folder's permissions, blocked it. Run that one command outside the sandbox. |
 
-On a Mac, the app ships the `dray` CLI and installs it each time it starts. See [the dray CLI](/cli).
+The app ships the `dray` CLI and installs it each time it starts. See [the dray CLI](/cli).
 
 ## Dictation records nothing
 
@@ -77,11 +77,11 @@ Dray picks one way to tell you a session finished or needs you, based on where y
 
 | You are | You get |
 |---|---|
-| In another app | A macOS banner. |
+| In another app | [Dray Island](/settings#island) where it runs, or a desktop banner. |
 | In Dray, on another session | A card inside Dray. |
 | Looking at that session | Nothing. The transcript already shows it. |
 
-So a banner never shows while Dray is in front. If you never see banners from another app:
+So a banner never shows while Dray is in front. If Dray Island is off and you never see banners from another app:
 
 1. Open System Settings → Notifications → Dray and allow notifications. macOS asks the first time Dray posts one; if you said no then, nothing more is asked.
 2. Check Focus and Do Not Disturb.
@@ -118,7 +118,7 @@ If you delete a session and its worktree can't be removed, the folder stays behi
 
 ## An update won't install
 
-- **Restart to update stays waiting.** Dray won't restart while any session is mid-turn, since restarting would cut it off. It installs once they finish. Hover the button to see why it waits.
+- **Restart to update stays waiting.** Dray won't restart while a session on this machine is mid-turn, since restarting would cut it off. The button works once it finishes. Hover the button to see why it waits.
 - **"Check for Updates…" from the menu says nothing.** With the sidebar collapsed, the answer has nowhere to show. Open the sidebar, or use Settings → About → Updates.
 - **A remote server won't update from the app.** See [Update remote servers](/reference/remote-access#update-remote-servers).
 
@@ -126,7 +126,7 @@ If you delete a session and its worktree can't be removed, the folder stays behi
 
 | Where | What |
 |---|---|
-| `~/.dray/server.log` | The app's background server, where your sessions run, on a Mac or in the Linux app. Start here. It starts over once it passes 10 MB. |
+| `~/.dray/server.log` | The app's background server, where your sessions run. Start here. Once past 10 MB, it starts over the next time the server starts. |
 | `journalctl --user -u dray -n 50` | A Linux server's log. `dray server status` shows whether it runs. |
 | `~/.dray/parse_failures.jsonl` | Lines from an agent CLI that Dray could not read. A new agent version that changed its output shows up here first, as missing rows in the transcript. |
 
@@ -149,5 +149,4 @@ When you report a bug, those two files are the most useful things to attach. Che
 ## Limits
 
 - Quitting from the Dock's menu skips the quit question.
-- An agent installed while Dray runs needs a server restart to be found.
 - A model or effort change waits silently on background tasks.

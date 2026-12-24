@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::parser::{ElicitationRequest, PermissionRequest, PermissionUpdate};
-use crate::events::{PermissionBehavior, PermissionOption, PermissionOptionKind};
+use crate::events::{AgentEventPayload, PermissionBehavior, PermissionOption, PermissionOptionKind};
 
 /// Shared between the stdout task, which registers requests, and [`Session`],
 /// which answers them.
@@ -61,6 +61,26 @@ pub enum Reply {
     /// ever exist — would take this too, since what varies is the reply shape
     /// and not who asked.
     PiDialog(String),
+}
+
+impl PendingRequest {
+    /// Takes this card down without the reader answering it: the agent has
+    /// stopped waiting, or is gone.
+    pub fn withdrawn(self, request_id: String) -> AgentEventPayload {
+        AgentEventPayload::PermissionDecided {
+            request_id,
+            tool_use_id: self.tool_use_id,
+            behavior: PermissionBehavior::Deny,
+            label: "Withdrawn".to_string(),
+            automatic: true,
+        }
+    }
+}
+
+/// Takes down every card still up, for a child that is gone.
+pub fn withdraw_all(pending: &PendingPermissions) -> Vec<AgentEventPayload> {
+    let cards = std::mem::take(&mut *pending.lock().expect("pending permissions mutex poisoned"));
+    cards.into_iter().map(|(id, card)| card.withdrawn(id)).collect()
 }
 
 /// The id a JSON-RPC peer's request is filed and drawn under, which is never

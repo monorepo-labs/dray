@@ -73,6 +73,11 @@ pub struct Bot {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "first_pick_or_none")]
     #[ts(optional)]
     pub first_pick: Option<FirstPick>,
+    /// Fields a newer build wrote, carried back untouched: `SessionIndexItem`'s
+    /// own `unknown` bargain, since this file is rewritten whole too.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The agent, model and effort a bot's first chat starts on.
@@ -169,7 +174,8 @@ pub(crate) async fn bots_here() -> Vec<Bot> {
     read_list().await.unwrap_or_default()
 }
 
-async fn read_list() -> Result<Vec<Bot>, Fail> {
+/// The saved list, or why it could not be read.
+pub(crate) async fn read_list() -> Result<Vec<Bot>, Fail> {
     Ok(read_json(&list_path().await?).await?)
 }
 
@@ -1901,6 +1907,7 @@ async fn make_bot(
         order: None,
         auto_merge: None,
         first_pick,
+        unknown: Default::default(),
     };
     let mut bots = read_list().await?;
     bots.push(bot.clone());
@@ -2764,7 +2771,7 @@ mod tests {
     use super::*;
 
     fn bot() -> Bot {
-        Bot { id: "b".into(), name: "Ops".into(), path: "/h/bots/b".into(), created: String::new(), avatar: None, welcome: None, greeting: Vec::new(), order: None, auto_merge: None, first_pick: None }
+        Bot { id: "b".into(), name: "Ops".into(), path: "/h/bots/b".into(), created: String::new(), avatar: None, welcome: None, greeting: Vec::new(), order: None, auto_merge: None, first_pick: None, unknown: Default::default() }
     }
 
     /// The real file passes over a log in memory, at chunk sizes that cut
@@ -2947,6 +2954,12 @@ mod tests {
         assert_eq!(old.order, None);
         let placed = Bot { order: Some(3), ..bot() };
         assert!(serde_json::to_string(&placed).unwrap().contains(r#""order":3"#));
+    }
+
+    #[test]
+    fn rewriting_the_list_keeps_what_a_newer_build_wrote() {
+        let bot: Bot = serde_json::from_str(r#"{"id":"b","name":"Ops","path":"/p","created":"","fromLater":[1]}"#).unwrap();
+        assert_eq!(serde_json::to_value(&bot).unwrap()["fromLater"], serde_json::json!([1]));
     }
 
     #[test]

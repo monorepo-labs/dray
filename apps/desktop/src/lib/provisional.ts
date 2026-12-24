@@ -35,15 +35,27 @@ export const provisionalId = () => `${PROVISIONAL_PREFIX}${crypto.randomUUID()}`
 export const nextMainSeq = (events: AgentEvent[]) =>
   events.reduce((max, e) => (e.subagent || e.seq <= max ? max : e.seq), -1) + 1;
 
-/// The real prompt retires the *oldest* provisional, not every one: prompts are
-/// delivered in the order they were sent, so the head of the line is the one
-/// this event is the answer to. Taking them all would blank a prompt still
-/// waiting on a send of its own.
+/// Whether `p` is the provisional row of the real prompt `real`. By its text,
+/// which a logged prompt can carry its attachments' mentions beside.
+export const provisionalOf = (p: AgentEvent, real: AgentEvent) =>
+  isProvisional(p) &&
+  p.payload.type === "user_message" &&
+  real.payload.type === "user_message" &&
+  !!p.payload.text &&
+  !!real.payload.text?.includes(p.payload.text);
+
+/// The real prompt retires its own provisional, else the *oldest*, and never
+/// every one: prompts are delivered in the order they were sent, so the head of
+/// the line is the one this event is the answer to. Taking them all would blank
+/// a prompt still waiting on a send of its own. Its own first, since a dropped
+/// connection can lose the head's real prompt while the next one arrives live,
+/// and that one's row then never went.
 ///
 /// `by` is the real prompt doing the retiring, which takes over the row and
 /// the pictures the provisional one drew — see [rowId] and [carryPreviews].
 export const retireOldestProvisional = (events: AgentEvent[], by?: AgentEvent) => {
-  const i = events.findIndex(isProvisional);
+  const own = by ? events.findIndex((e) => provisionalOf(e, by)) : -1;
+  const i = own < 0 ? events.findIndex(isProvisional) : own;
   if (i < 0) return events;
   if (by) takeOver(events[i], by);
   return [...events.slice(0, i), ...events.slice(i + 1)];

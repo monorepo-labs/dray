@@ -37,7 +37,7 @@ The new session has none of the calling conversation. A good prompt carries the 
 
 ### Hidden sessions
 
-A session started with `--hidden` stays out of the sidebar. You see it only when it asks for permission or asks a question, as a card in the session that started it. The skill has agents hide review sessions by default. Everything a bot starts runs hidden, on any machine, whatever the flag says.
+A session started with `--hidden` stays out of the sidebar. The session that started it lists it in a **Subtasks** card above the composer, where a click opens it. When it asks for permission or asks a question, its card shows there too. The skill has agents hide review sessions by default. Everything a bot starts runs hidden, on any machine, whatever the flag says.
 
 ## Bots
 
@@ -94,7 +94,7 @@ Never use it to edit a repo: the session shares that checkout with you and every
 
 ## Permission prompts
 
-A spawned session inherits the permission mode of the session that started it, and `dray session new` has no flag to change it. If the calling session asks before it edits files or runs commands, so does every session it starts. Each one stops at its first permission card and waits for you.
+A spawned session inherits the permission mode of the session that started it, unless the agent passes `--permission-mode`. That flag never makes a session looser than its caller. A bot's tasks start on Auto, even when the bot's own chat is stricter. If the calling session asks before it edits files or runs commands, so does every session it starts. Each one stops at its first permission card and waits for you.
 
 Answer those cards above the parent's composer, or open the session. To have children run without stopping, change the permission mode of the parent before it fans out.
 
@@ -105,4 +105,4 @@ Answer those cards above the parent's composer, or open the session. To have chi
 - **Two levels deep.** A spawned session may start sessions; those may not. Start the next batch from a top-level session.
 - **No reading transcripts.** A session can create, list and message others, but cannot read what another session wrote. Ask it to send a summary.
 - **No shared worktree.** Every spawned session gets its own worktree, or none with `--no-worktree`. Two sessions never share a worktree.
-- **No permission flag.** Children always take the parent's permission mode.
+- **No looser than the parent.** `--permission-mode` cannot give a child a looser permission mode than its parent's. A bot's tasks can always run on Auto.

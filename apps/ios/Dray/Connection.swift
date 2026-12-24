@@ -82,6 +82,8 @@ final class Connection {
     /// Set by a problem that will not clear on its own, so coming back to the
     /// front does not ask again; Retry still does.
     private var stopped = false
+    /// Its server was switched off or removed: this connection never comes back.
+    private(set) var ended = false
     private var attempt = 0
     private var generation = 0
     private var retry: Double = 1
@@ -121,6 +123,7 @@ final class Connection {
     }
 
     func stop() {
+        ended = true
         generation += 1
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
@@ -267,7 +270,10 @@ final class Connection {
     /// Calls a server command, with arguments named as the desktop's `invoke` names them.
     /// `timeout` is how long a silent socket may hold the call.
     func call<T: Decodable>(_ cmd: String, _ args: [String: JSON] = [:], as: T.Type = T.self, timeout: Duration = .seconds(60)) async throws -> T {
-        try await decodeReply(try await callRaw(cmd, args, timeout: timeout))
+        let value: T = try await decodeReply(try await callRaw(cmd, args, timeout: timeout))
+        // Ended while this decoded: written now, it would bring back what went with the server.
+        if ended { throw DrayError("Disconnected") }
+        return value
     }
 
     /// The reply frame whole, for a caller that keeps it: the store files a transcript's read as it came.

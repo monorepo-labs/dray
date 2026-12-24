@@ -12,11 +12,20 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::{Error, UrlError};
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 /// Opens a WebSocket over a [`Wire`]. `connect_async` with a stream of our own,
 /// which it has no way to take.
 pub async fn open(url: &str) -> Result<crate::machines::Socket, Error> {
-    let request = url.into_client_request()?;
+    // An `ssh -L` is the other end of a loopback connection, and it takes
+    // everything at once however dead the road behind it.
+    dial(url.into_client_request()?, None, true).await
+}
+
+/// [`open`] for a request of the caller's own. `tunnels` says a loopback
+/// address may be one end of a tunnel, whose acknowledgements mean nothing.
+pub async fn dial(request: Request, config: Option<WebSocketConfig>, tunnels: bool) -> Result<crate::machines::Socket, Error> {
     let uri = request.uri();
     let host = uri.host().ok_or(Error::Url(UrlError::NoHostName))?;
     let port = match (uri.port_u16(), uri.scheme_str()) {
@@ -29,12 +38,10 @@ pub async fn open(url: &str) -> Result<crate::machines::Socket, Error> {
     // Without it a small frame after another waits for the server's delayed
     // ACK, ~40ms.
     tcp.set_nodelay(true)?;
-    // An `ssh -L` is the other end of a loopback connection, and it takes
-    // everything at once however dead the road behind it.
-    let far = tcp.peer_addr().is_ok_and(|a| !a.ip().is_loopback());
+    let far = !tunnels || tcp.peer_addr().is_ok_and(|a| !a.ip().is_loopback());
     let line = Line::of(&tcp, far);
     let wire = Wire { tcp, line };
-    Ok(tokio_tungstenite::client_async_tls_with_config(request, wire, None, crate::machines::tls()).await?.0)
+    Ok(tokio_tungstenite::client_async_tls_with_config(request, wire, config, crate::machines::tls()).await?.0)
 }
 
 /// A TCP stream counting what passes through it.
@@ -183,17 +190,18 @@ mod tests {
         bytes as u64
     }
 
-    /// Waits for every byte `far` holds to be heard of. Judged against `far`
+    /// Waits for `far` to hold `least` bytes, and for every byte it holds to
+    /// be heard of: before any arrive the two agree on none. Judged against `far`
     /// and never for standing still: a kernel may fill the last gap in a full
     /// buffer long after the write stalled.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn settled(line: &Line, far: &TcpStream) -> u64 {
+    async fn settled(line: &Line, far: &TcpStream, least: u64) -> u64 {
         for _ in 0..500 {
             // In this order, as `far` may take more between the two.
             let heard = line.heard();
             let held = held(far);
             assert!(heard <= held, "heard {heard} bytes where the other end holds {held}");
-            if heard == held {
+            if heard == held && heard >= least {
                 return heard;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -213,14 +221,12 @@ mod tests {
         let mut wire = Wire { tcp, line: line.clone() };
         assert!(line.sees_acks());
         wire.write_all(b"ping").await.unwrap();
-        far.readable().await.unwrap();
-        assert_eq!(settled(&line, &far).await, 4);
+        assert_eq!(settled(&line, &far, 4).await, 4);
 
         // Until it takes no more, which leaves bytes written and not arrived.
         let chunk = vec![0; 1 << 20];
         while tokio::time::timeout(std::time::Duration::from_millis(200), wire.write_all(&chunk)).await.is_ok() {}
-        let heard = settled(&line, &far).await;
-        assert!(heard > 4);
+        let heard = settled(&line, &far, 5).await;
         assert!(heard < line.written.load(Ordering::Relaxed));
         assert!(!Line::of(&wire.tcp, false).sees_acks());
     }

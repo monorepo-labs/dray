@@ -298,6 +298,15 @@ export function trackerOf(identifier: string): IssueTracker {
   return identifier.slice(0, hash).split("/").length >= 3 ? "gitlab" : "github";
 }
 
+/// What a write needs to name an issue.
+export type IssueName = Pick<IssueRef, "tracker" | "identifier" | "id">;
+
+/// One issue's key across every tracker: an id is unique only within its own,
+/// and two plugins can both answer `1`.
+export function issueKey(issue: Pick<IssueRef, "tracker" | "id">): string {
+  return `${issue.tracker}:${issue.id}`;
+}
+
 /// The status buckets the issues page draws, in the order it draws them.
 ///
 /// Keyed on the state's *kind* rather than its name: a name is per-team prose

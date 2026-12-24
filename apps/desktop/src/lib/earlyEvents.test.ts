@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { dropHeld, heldFor, holdEarlyEvent } from "@/lib/earlyEvents";
+import { dropHeld, dropStaleEarly, heldFor, holdEarlyEvent } from "@/lib/earlyEvents";
 import type { AgentEvent } from "@/types/events";
 
 /// Only the two fields the hold keys on are filled. The payload has no bearing
@@ -76,5 +76,26 @@ describe("earlyEvents", () => {
     for (let i = 0; i < 40; i++) holdEarlyEvent(event("e", `s${i}`));
     expect(heldFor("s0")).toEqual([]);
     expect(heldFor("s39")).toHaveLength(1);
+  });
+
+  const ask = (id: string, sessionId: string) =>
+    ({ ...event(id, sessionId), payload: { type: "permission_requested", requestId: id } }) as unknown as AgentEvent;
+
+  // What a dropped connection never delivered is missing after these, so laid
+  // over a later read they stood above a gap.
+  it("drops all it holds for a server that opened a new connection", () => {
+    holdEarlyEvent(event("e1", "s"));
+    holdEarlyEvent(ask("p1", "s"));
+    holdEarlyEvent(event("e2", "other"));
+    dropStaleEarly((id) => id === "s", false);
+    expect(heldFor("s")).toEqual([]);
+    expect(heldFor("other")).toHaveLength(1);
+  });
+
+  it("drops the cards alone where the connection never dropped", () => {
+    holdEarlyEvent(event("e1", "s"));
+    holdEarlyEvent(ask("p1", "s"));
+    dropStaleEarly(() => true, true);
+    expect(heldFor("s").map((e) => e.id)).toEqual(["e1"]);
   });
 });

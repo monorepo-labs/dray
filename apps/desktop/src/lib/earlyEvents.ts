@@ -62,12 +62,20 @@ export const dropHeld = (sessionId: string) => {
   earlyEvents.delete(sessionId);
 };
 
-/// Drops every held question and permission request of the sessions `ours`
-/// names. A server's `live_state` is the truth about which of its own are
-/// still open, and re-sends those.
-export const dropHeldAsks = (ours: (sessionId: string) => boolean) => {
+/// Drops what is held for the sessions `ours` names, their server having opened
+/// a new connection. Events the old one never delivered are missing after these,
+/// and laid over a later read these stood above a gap: that read has every
+/// logged one, and `live_state` re-sends each card still open.
+///
+/// `asksOnly` for a `live_state` that came as a reply, on a connection that never
+/// dropped: nothing is missing after these, and a read already out may lack them.
+export const dropStaleEarly = (ours: (sessionId: string) => boolean, asksOnly: boolean) => {
   for (const [sessionId, held] of earlyEvents) {
     if (!ours(sessionId)) continue;
+    if (!asksOnly) {
+      earlyEvents.delete(sessionId);
+      continue;
+    }
     for (const [id, event] of held) {
       if (isAsk(event)) held.delete(id);
     }

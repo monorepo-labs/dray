@@ -27,9 +27,10 @@ pub mod parser;
 
 use crate::attachments::PreparedImage;
 use crate::events::{AgentEventPayload, ApprovalPolicy};
-use crate::harness::acp::{self, PermissionChoice};
+use crate::harness::acp::{self, Heard, PermissionChoice};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
+use crate::harness::rpc::AgentLines;
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Antigravity};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
@@ -42,7 +43,7 @@ use std::process::Stdio;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader, Lines},
+    io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout, Command},
     sync::Mutex,
 };
@@ -103,7 +104,7 @@ pub async fn init(
     // its commands where it was started.
     let dir = if std::path::Path::new(session_cwd).is_dir() { session_cwd } else { cwd };
     let (mut child, client, stdout) = spawn(dir, permission_mode, session_id).await?;
-    let reader = Reader::start(BufReader::new(stdout).lines(), &client, session_id, session_cwd, seq_start, app);
+    let reader = Reader::start(AgentLines::new(stdout), &client, session_id, session_cwd, seq_start, app);
 
     let opened = open_session(&client, Some(session_id), session_cwd, open, &rules, model, effort, permission_mode).await;
     let (id, effort) = match opened {
@@ -185,7 +186,7 @@ impl Reader {
     /// Starts reading `lines` as `session_id`'s. Nothing is drawn until the
     /// session is sent on `ready`.
     fn start(
-        lines: Lines<BufReader<ChildStdout>>,
+        lines: AgentLines,
         client: &RpcClient,
         session_id: &str,
         session_cwd: &str,
@@ -563,7 +564,7 @@ impl ReaderHandles {
 }
 
 async fn read_stdout(
-    mut lines: Lines<BufReader<ChildStdout>>,
+    mut lines: AgentLines,
     handles: ReaderHandles,
     ready: tokio::sync::oneshot::Receiver<AgySession>,
 ) -> Result<()> {
@@ -572,12 +573,31 @@ async fn read_stdout(
     let mut transport: Option<Transport> = None;
 
     loop {
-        let line = match lines.next_line().await {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
-            Err(err) => {
-                eprintln!("[agy stdout err] {err}");
-                break;
+        let promptless = || match &transport {
+            Some(Transport::Antigravity(session)) => {
+                mapper.between_steps()
+                    && session.prompt_id.lock().expect("agy prompt id poisoned").is_none()
+                    && handles.pending.lock().expect("pending permissions mutex poisoned").is_empty()
+            }
+            _ => false,
+        };
+        let line = match acp::hear(&mut lines, "agy", promptless()).await {
+            Heard::Line(line) => line,
+            Heard::Ended => break,
+            // A steer handed it a prompt while it was quiet.
+            Heard::Quiet if !promptless() => continue,
+            Heard::Quiet => {
+                let done = parser::AgyEvent::PromptDone(Box::new(parser::PromptResponse {
+                    stop_reason: "end_turn".into(),
+                    ..Default::default()
+                }));
+                if let Some(transport) = transport.as_ref() {
+                    let ingest = handles.ingest(transport);
+                    for agent_event in mapper.map(done) {
+                        crate::session::ingest(&ingest, agent_event, &handles.app).await;
+                    }
+                }
+                continue;
             }
         };
         if line.trim().is_empty() {
@@ -917,5 +937,50 @@ mod tests {
     fn the_rules_name_agys_own_tools() {
         assert!(SYSTEM_PROMPT.contains("You run inside Dray"));
         assert!(SYSTEM_PROMPT.contains("`invoke_subagent` tool"));
+    }
+
+    /// Words landing after the prompt was answered, a Stop's stragglers, open a
+    /// turn no answer will ever close: it ran until the app restarted, holding
+    /// every later prompt in the queue.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn words_after_the_answer_do_not_run_forever() {
+        let id = format!("agy-late-{}", uuid::Uuid::now_v7());
+        let (mut agent, stdout) = crate::harness::scripted::Agent::new(&id);
+        let client = RpcClient::over(tokio::sync::mpsc::unbounded_channel().0);
+        let session = AgySession {
+            client: client.clone(),
+            id: "s1".into(),
+            prompt_id: Arc::new(std::sync::Mutex::new(Some(7))),
+            superseded: Default::default(),
+        };
+        let status: Arc<Mutex<StatusTracker>> = Default::default();
+        let (ready, ready_rx) = tokio::sync::oneshot::channel();
+        let _ = ready.send(session);
+        let handles = ReaderHandles {
+            client,
+            session_id: id,
+            session_cwd: "/".into(),
+            pending: Default::default(),
+            app: agent.sink(),
+            status: status.clone(),
+            queued: Default::default(),
+            seq: Default::default(),
+        };
+        let reader = tokio::spawn(read_stdout(AgentLines::new(stdout), handles, ready_rx));
+
+        let words = |text: &str| json!({"method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "agent_message_chunk", "messageId": text, "content": {"type": "text", "text": text},
+        }}}).to_string();
+        agent.say(words("working")).await;
+        agent.say(r#"{"id":7,"result":{"stopReason":"cancelled"}}"#).await;
+        agent.sends("turn_completed", 1).await;
+        agent.say(words("late")).await;
+        agent.sends("turn_started", 2).await;
+        agent.sends("turn_completed", 2).await;
+        assert!(!status.lock().await.turn_in_flight());
+        assert!(agent.sent("assistant_text").iter().any(|e| e["text"] == "late"));
+        agent.exit();
+        reader.await.unwrap().unwrap();
     }
 }
