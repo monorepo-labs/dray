@@ -120,8 +120,8 @@ enum Command {
     /// carry, and set up, build and rebuild each project's base.
     #[command(arg_required_else_help = true)]
     Sandbox(sandbox::Sandbox),
-    /// Plugins on this machine's server: add, list, remove. A sandbox plugin
-    /// brings in a sandbox provider Dray doesn't build in.
+    /// Plugins on this machine's server: add, list, check, remove. One brings
+    /// in a sandbox provider or an issue tracker Dray doesn't build in.
     #[command(subcommand, arg_required_else_help = true)]
     Plugin(plugin::PluginCommand),
     /// The machines this one reaches: add, list, rename, connect, remove.
@@ -346,7 +346,8 @@ struct New {
     #[arg(long)]
     effort: Option<String>,
 
-    /// Which agent runs it: claude_code, codex, pi, omp, fx, grok, opencode or antigravity.
+    /// Which agent runs it: claude_code, codex, pi, omp, fx, grok, opencode,
+    /// antigravity, or acp:<id> for one added in Settings.
     #[arg(long)]
     harness: Option<String>,
 
@@ -696,12 +697,13 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Ls(_)
         | Command::Send(_)
         | Command::Ask(_)
+        | Command::Transcription(_)
         // The provider's key and the bases live on whichever server holds it.
         | Command::Sandbox(_)
         | Command::Plugin(_) => None,
         Command::Bot(command) => bot::machine_refusal(command),
         // These act on this machine, or on nothing a server answers.
-        _ => Some("--machine takes session, draft, issue, browser, terminal, share, sandbox, plugin and bot commands".into()),
+        _ => Some("--machine takes session, draft, issue, browser, terminal, share, ask, transcription, sandbox, plugin and bot commands".into()),
     }
 }
 
@@ -2323,9 +2325,15 @@ mod tests {
         ] {
             assert_eq!(refusal(argv), None, "{argv:?}");
         }
+        for argv in [
+            &["dray", "--machine", "vps", "ask", "ls"][..],
+            &["dray", "--machine", "vps", "transcription", "ls"],
+        ] {
+            assert_eq!(refusal(argv), None, "{argv:?}");
+        }
         let add = refusal(&["dray", "--machine", "vps", "bot", "routine", "add", "PR", "look", "--every", "2h"]).unwrap();
         assert!(add.contains("--bot"), "{add}");
-        assert!(refusal(&["dray", "--machine", "vps", "skill", "install"]).unwrap().contains("bot"));
+        assert!(refusal(&["dray", "--machine", "vps", "skill", "install"]).unwrap().contains("ask, transcription"));
     }
 
     #[test]

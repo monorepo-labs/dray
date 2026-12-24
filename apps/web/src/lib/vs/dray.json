@@ -98,7 +98,7 @@
     "own_subscription": {
       "value": "yes",
       "label": null,
-      "detail": "Runs the agent CLIs you sign in to. Dray has no model of its own and stores no agent login.",
+      "detail": "Runs the agent CLIs you sign in to. Dray has no model of its own, and the only agent login it stores is a Claude key you give it.",
       "source": "https://www.drayhq.com/docs/using-dray/agents",
       "note": null
     },

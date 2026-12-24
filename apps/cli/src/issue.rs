@@ -13,8 +13,7 @@ use crate::{send, unexpected};
 
 #[derive(Subcommand)]
 pub enum TrackerCommand {
-    /// The issue trackers on this server, who each is signed in as, and what a
-    /// plugin asks for to connect.
+    /// The issue trackers on this server, and who each is signed in as.
     Trackers(Json),
     /// Sign a tracker plugin in. Give each secret in a file, `--file
     /// token=<path>`, the way `dray secret request` hands one over; a value
@@ -26,8 +25,8 @@ pub enum TrackerCommand {
     Disconnect { id: String },
     /// The projects a tracker holds.
     Projects(Projects),
-    /// List or search issues, newest first: open ones assigned to you, unless
-    /// you say otherwise.
+    /// List or search issues: open ones assigned to you, unless you say
+    /// otherwise. Newest first, or by priority for open Linear issues.
     #[command(after_help = "dray issue ls --scope all --project Website\n\
                             dray issue ls \"login loop\" --scope all\n\
                             dray issue ls --tracker github --project owner/repo")]

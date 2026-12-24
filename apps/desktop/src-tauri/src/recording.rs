@@ -9,7 +9,7 @@
 //! and how long it shows, so recording costs a file append per frame and no
 //! encoder. `avconvert` is AVFoundation behind a command line and ships with
 //! every Mac, which is what keeps the app free of ffmpeg and of new crates; a
-//! server asks for ffmpeg in `dray setup` instead.
+//! server asks for ffmpeg in `dray server install` instead.
 
 use base64::Engine;
 use std::fs::File;
@@ -77,7 +77,7 @@ impl Recorder {
             return Err(if cfg!(windows) {
                 "recording needs ffmpeg on this machine; install it with `winget install Gyan.FFmpeg`".into()
             } else {
-                "recording needs ffmpeg on this server; run `dray setup` and pick it".into()
+                "recording needs ffmpeg on this server; run `dray server install` and pick it".into()
             });
         }
         std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
@@ -302,7 +302,7 @@ fn to_mp4(source: &Path, mp4: &Path) -> Result<(), String> {
         Some(ffmpeg) => ffmpeg_convert(&ffmpeg, source, mp4, None),
         None => Err(format!(
             "{refused}. Converting it needs ffmpeg on this machine and there is none: \
-             install ffmpeg (on a server, `dray setup` offers it), or send an H.264 MP4."
+             install ffmpeg (on a server, `dray server install` offers it), or send an H.264 MP4."
         )),
     }
 }
@@ -329,7 +329,7 @@ fn avconvert(mov: &Path, mp4: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "macos"))]
 fn convert(mov: &Path, mp4: &Path) -> Result<(), String> {
-    let ffmpeg = ffmpeg().ok_or("ffmpeg is gone; run `dray setup` and pick it")?;
+    let ffmpeg = ffmpeg().ok_or("ffmpeg is gone; run `dray server install` and pick it")?;
     ffmpeg_convert(&ffmpeg, mov, mp4, Some(&FPS.to_string()))
 }
 
@@ -736,7 +736,7 @@ mod tests {
         match Recorder::start(dir, stem) {
             Ok(recorder) => Some(recorder),
             Err(e) if !cfg!(target_os = "macos") && ffmpeg().is_none() => {
-                assert!(e.contains("dray setup"), "{e}");
+                assert!(e.contains("dray server install"), "{e}");
                 None
             }
             Err(e) => panic!("{e}"),

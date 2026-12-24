@@ -2,7 +2,8 @@ import { readComposerPrefs } from "@/hooks/useComposerPrefs";
 import { issueTag, sameIssueRef, trackerOf } from "@/lib/issue";
 import { rememberedModel, usableEffort, usableModel } from "@/lib/model";
 import { stanceFor } from "@/lib/permission";
-import type { PrPicks } from "@/lib/prInbox";
+import { slugKey } from "@/lib/pr";
+import { slugRepo, type PrPicks } from "@/lib/prInbox";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import type { IssueRef, Model, Project, SessionIndexItem } from "@/types/events";
 
@@ -43,17 +44,30 @@ export function issueRepo(issue: Pick<IssueRef, "tracker" | "identifier">): stri
   return at > 0 ? issue.identifier.slice(0, at) : null;
 }
 
+/// The slug a clone of `issue`'s repository takes: `owner/repo`, or a GitLab
+/// project's `gitlab:host/path`, read off its address since its identifier can
+/// leave the host out. A Linear issue names none.
+export function issueSlug(issue: Pick<IssueRef, "tracker" | "identifier" | "url">): string | null {
+  if (trackerOf(issue.identifier) !== "gitlab") return issueRepo(issue);
+  const at = /^https?:\/\/([^/]+)\/(.+?)\/-\/(?:issues|work_items)\/\d+/.exec(issue.url);
+  return at && `gitlab:${at[1].toLowerCase()}/${at[2]}`;
+}
+
+/// That repository as `Project.remote` spells it: host and path, lowercased.
+export function issueRemote(issue: Pick<IssueRef, "tracker" | "identifier" | "url">): string | null {
+  const slug = issueSlug(issue);
+  return (slug && slugRepo(slugKey(slug))?.toLowerCase()) ?? null;
+}
+
 /// The attached checkout a task for `issue` runs in: the one whose git remote
 /// is the issue's repository. This Mac's leads where several machines hold one,
 /// then the project last picked. None for a Linear issue, or a repo not here.
 export function projectForIssue(
   projects: readonly Project[],
-  issue: Pick<IssueRef, "tracker" | "identifier">,
+  issue: Pick<IssueRef, "tracker" | "identifier" | "url">,
 ): Project | undefined {
-  const repo = issueRepo(issue);
-  if (!repo) return undefined;
-  // `Project.remote` is git.rs's `repo_key`: host and path, lowercased.
-  const key = `github.com/${repo}`.toLowerCase();
+  const key = issueRemote(issue);
+  if (!key) return undefined;
   const rank = (p: Project) => (serverOfPath(p.path) === LOCAL ? 0 : 1);
   return projects
     .filter((p) => p.remote === key)

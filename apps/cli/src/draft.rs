@@ -31,7 +31,8 @@ pub struct NewDraft {
     /// low, medium, high, xhigh, max or ultra.
     #[arg(long)]
     effort: Option<String>,
-    /// claude_code, codex, pi, omp, fx, grok, opencode or antigravity.
+    /// claude_code, codex, pi, omp, fx, grok, opencode, antigravity, or
+    /// acp:<id> for one added in Settings.
     #[arg(long)]
     harness: Option<String>,
     /// Run at the agent's faster tier once started.

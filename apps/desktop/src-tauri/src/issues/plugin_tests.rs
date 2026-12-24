@@ -15,9 +15,13 @@ impl Drop for Fake {
 }
 
 fn fake(id: &'static str, mode: &str) -> Fake {
+    fake_from(id, mode, include_str!("fake_tracker/plugin.json"))
+}
+
+fn fake_from(id: &'static str, mode: &str, manifest: &str) -> Fake {
     let dir = std::env::temp_dir().join(format!("dray-tracker-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).unwrap();
-    let manifest = include_str!("fake_tracker/plugin.json").replace("\"faketracker\"", &format!("{id:?}"));
+    let manifest = manifest.replace("\"faketracker\"", &format!("{id:?}"));
     std::fs::write(dir.join("plugin.py"), include_str!("fake_tracker/plugin.py")).unwrap();
     std::fs::write(dir.join(envelope::MANIFEST), &manifest).unwrap();
     pin(serde_json::from_str(&manifest).unwrap(), dir.clone());
@@ -84,6 +88,8 @@ async fn a_tracker_answers_everything_the_model_asks() {
     assert!(key.starts_with("WEB-"));
     let nowhere = create(f.id, NewIssue { title: "x".into(), project: Some("Nope".into()), ..Default::default() }).await.unwrap_err();
     assert!(nowhere.message.contains("Website, Backend"), "{}", nowhere.message);
+    let odd = create(f.id, NewIssue { title: "x".into(), priority: Some("soon".into()), ..Default::default() }).await.unwrap_err();
+    assert!(odd.message.contains("isn't urgent, high"), "{}", odd.message);
     comment(f.id, &key, None, "Looks right").await.unwrap();
     update(f.id, &key, &made.id, Some("s-done"), Some(IssuePriority::High)).await.unwrap();
     let read = get(f.id, &key, Some(&made.id)).await.unwrap();
@@ -248,6 +254,15 @@ async fn the_check_passes_a_good_plugin() {
     let bad: Vec<_> = report.lines.iter().filter(|l| l.verdict != Verdict::Pass).collect();
     assert!(bad.is_empty(), "{bad:#?}");
     assert!(report.lines.iter().any(|l| l.step == "update" && l.said.contains("Done")));
+}
+
+/// A tracker whose issues have no priority isn't sent one.
+#[tokio::test]
+async fn a_new_issue_names_a_priority_only_where_there_are_some() {
+    let f = fake_from("fakenopriority", "good", &include_str!("fake_tracker/plugin.json").replace(r#", "priority"]"#, "]"));
+    let new = |priority: &str| NewIssue { title: "x".into(), project: Some("website".into()), priority: Some(priority.into()), ..Default::default() };
+    assert_eq!(create(f.id, new("high")).await.unwrap_err().code, "unsupported");
+    create(f.id, new("none")).await.unwrap();
 }
 
 /// A tracker with no list of everything is never asked for one.

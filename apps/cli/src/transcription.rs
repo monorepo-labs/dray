@@ -51,7 +51,7 @@ pub fn run(command: TranscriptionCommand) -> Result<(), String> {
         TranscriptionCommand::Use(m) => {
             let id = m.model.clone();
             let (models, _) = list(Request::SelectTranscription(model(m)))?;
-            eprintln!("Dictation sent to this machine now uses {}.", find(&models, &id)?.name);
+            eprintln!("Dictation there now uses {}.", find(&models, &id)?.name);
             Ok(())
         }
         TranscriptionCommand::Rm(m) => {
