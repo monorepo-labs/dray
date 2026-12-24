@@ -1,6 +1,6 @@
 //! Adding a secret, or replacing one's value (`SecretDialog.tsx`).
 
-use rune::{Cursor, El, Key, KeyEvent, Tx, col, icon, row, text};
+use rune::{Color, Cursor, El, Key, KeyEvent, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Dialog, FieldState, Item, Menu, Variant, focus_ring, input_box, switch};
 use ui_base::{App, type_};
@@ -119,7 +119,16 @@ pub fn float(app: &App, adding: &Adding) {
         .label("Cancel")
         .variant(Variant::Ghost)
         .disabled(busy);
-    let save = Button::new("secret/save").label(verb).disabled(!adding.ready(needed));
+    let ready = adding.ready(needed);
+    let save = Button::new("secret/save").label(verb).disabled(!ready);
+    // A control out of reach would light for the focus the dialog itself takes.
+    let quiet = |e: El, off: bool| {
+        if off {
+            e.no_focus_ring().focus_border(Color::TRANSPARENT)
+        } else {
+            e
+        }
+    };
     form = form.child(
         row()
             .key("buttons")
@@ -127,12 +136,8 @@ pub fn float(app: &App, adding: &Adding) {
             .justify_end()
             .gap(8.0)
             .pt(8.0)
-            .child(
-                cancel
-                    .build(look)
-                    .on_press(|app: &mut App, _: &mut Tx| state::close_dialog(app)),
-            )
-            .child(save.build(look).on_press(submit)),
+            .child(quiet(cancel.build(look), busy).on_press(|app: &mut App, _: &mut Tx| state::close_dialog(app)))
+            .child(quiet(save.build(look), !ready).on_press(submit)),
     );
 
     let title = if replacing { "Replace secret" } else { "Add secret" };

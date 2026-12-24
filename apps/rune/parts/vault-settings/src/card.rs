@@ -5,6 +5,7 @@ use rune::{El, Tx, icon, row, text};
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::icons::{dray, hero, lucide};
 use ui_base::kit::{Button, Entry, FieldState, Item, Menu, Size, Variant};
+use ui_base::store::time;
 use ui_base::{App, fade, type_};
 use ui_settings_rows::{CardRow, IconTile, IconToggle, card as settings_card};
 use ui_vault::{locked, machine_name, reachable, vault};
@@ -380,21 +381,22 @@ pub fn float_menu(app: &App, state: &State) {
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
 }
 
-/// "Nov 20, 2026", in the reader's own zone. Empty where the stamp doesn't parse.
+/// The day of `stamp` in the reader's own zone. Empty where it doesn't parse.
 fn when(stamp: &str) -> String {
-    DateTime::parse_from_rfc3339(stamp).map_or_else(
-        |_| String::new(),
-        |t| t.with_timezone(&Local).format("%b %-d, %Y").to_string(),
-    )
+    DateTime::parse_from_rfc3339(stamp)
+        .map_or_else(|_| String::new(), |t| time::dated(t.with_timezone(&Local).date_naive()))
 }
 
 #[cfg(test)]
 mod tests {
+    use chrono::NaiveDate;
+
     use super::*;
 
     #[test]
     fn a_stamp_reads_as_its_day_and_year() {
-        assert_eq!(when("2026-11-02T12:00:00Z"), "Nov 2, 2026");
+        let day = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+        assert_eq!(when("2026-11-02T12:00:00Z"), time::dated(day));
         assert_eq!(when("soon"), "");
         assert_eq!(when(""), "");
     }
