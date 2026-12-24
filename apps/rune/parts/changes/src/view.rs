@@ -564,12 +564,16 @@ fn file_row(app: &App, id: &str, file: &ChangedFile, selected: Option<&str>, tab
             .grow(1.0)
             .flex_basis(0.0)
             .min_w(0.0)
-            .child(words(name, ink))
-            .children((!dir.is_empty()).then(|| words(dir.trim_end_matches('/'), muted).truncate().shrink().min_w(0.0)))
+            .child(words(name, ink).truncate().shrink().min_w(0.0))
+            // The folder gives way whole before the name does.
+            .children((!dir.is_empty()).then(|| {
+                let dir = words(dir.trim_end_matches('/'), muted);
+                dir.truncate().shrink_by(9999.0).min_w(0.0)
+            }))
             .children(
                 file.old_path
                     .as_ref()
-                    .map(|old| words(&format!("← {}", split_path(old).1), muted)),
+                    .map(|old| words(&format!("← {}", split_path(old).1), muted).shrink_by(0.0)),
             );
         let e = row()
             .role("button")
@@ -588,7 +592,7 @@ fn file_row(app: &App, id: &str, file: &ChangedFile, selected: Option<&str>, tab
             .help_delay(0.5)
             .child(file_icon(&file.path, false, 16.0))
             .child(path)
-            .child(size(look, file));
+            .child(size(look, file).shrink_by(0.0));
         let e = if on {
             e.fill(accent)
         } else {

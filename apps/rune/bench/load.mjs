@@ -4,11 +4,13 @@
 // scripted `claude` (bench/claude) behind every task. No model is called.
 //
 //   node bench/load.mjs start --server <dray|dray-serve> [--home DIR] [--busy 80]
-//   node bench/load.mjs busy 80            set that many hidden tasks working
+//   node bench/load.mjs busy 80            set the first so many hidden tasks working
 //   node bench/load.mjs send stream "stream 30 60"
 //   node bench/load.mjs rate               events a second, over 5 s
 //   node bench/load.mjs stop
 //
+// Every start puts the chats back as they were seeded, or each run would type into
+// a longer one than the last.
 // The home defaults to ~/.dray-bench. Its `home/` is the HOME of the server and
 // of the apps, so nothing of the reader's own is read or written.
 
@@ -18,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { benchEnv } from "./procs.mjs";
+import { benchEnv, serverPid } from "./procs.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -101,7 +103,7 @@ function session(sessionId, title, minutes, payloads, more = {}) {
   };
 }
 
-const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=Bench", "-c", "user.email=bench@example.com", ...args], { encoding: "utf8" }).trim();
+const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=Bench", "-c", "user.email=bench@example.com", ...args], { encoding: "utf8", env: { ...benchEnv(root), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 
 /** Twelve files and the trees either side of a change to most of their lines. */
 function project() {
@@ -147,14 +149,20 @@ function seed() {
 
 /** Both apps past the welcome, sign-in and what's new, and no snow in late December. */
 async function settle() {
-  const { version } = JSON.parse(fs.readFileSync(path.join(HERE, "../../desktop/src-tauri/tauri.conf.json"), "utf8"));
+  const versionIn = (dir) => JSON.parse(fs.readFileSync(path.join(dir, "tauri.conf.json"), "utf8")).version;
+  const version = versionIn(path.join(HERE, "../../desktop/src-tauri"));
+  // The React app comes from a checkout of its own: <src-tauri>/target/release/dray.
+  let theirs = version;
+  try { theirs = versionIn(path.resolve(path.dirname(server), "../..")); } catch {}
   const flags = { "dray.signInSkipped": "1", "dray.onboarded": "1" };
   const mac = process.platform === "darwin";
+  // The server's own copy, which it goes by until an app connects.
+  json(path.join(data, "settings.json"), { auto_update_agents: false });
   // On a Mac either app's very first window is full screen. One frame for both, in physical pixels.
   const frame = { x: 240, y: 100, width: 2400, height: 1600, maximized: false, fullscreen: false };
   json(path.join(data, "rune-ui.json"), { ...flags, "ade.changelogSeen": version, "dray.holidayMode": false, "ade.autoUpdateAgents": false, ...(mac && { window: { ...frame, scale: 2 } }) });
   if (mac) json(path.join(home, "Library/Application Support/com.yogesh.dray.bench/.window-state.json"), { main: { ...frame, prev_x: 0, prev_y: 0, visible: true, decorated: true } });
-  Object.assign(flags, { "ade.changelogSeen": JSON.stringify(version), "dray.holidayMode": "false" });
+  Object.assign(flags, { "ade.changelogSeen": JSON.stringify(theirs), "dray.holidayMode": "false", "ade.autoUpdateAgents": "false" });
   if (process.platform !== "linux") return;
   // Where WebKitGTK keeps the page's `localStorage`: text as UTF-16.
   const { DatabaseSync } = await import("node:sqlite");
@@ -176,6 +184,11 @@ async function connect() {
   const heard = { events: 0, bytes: 0 };
   let next = 0;
   await new Promise((up, down) => {
+    ws.onclose = () => {
+      const gone = new Error("the server closed the connection");
+      down(gone);
+      for (const done of waiting.values()) done(gone);
+    };
     ws.onopen = () => ws.send(JSON.stringify({ v: 1, token }));
     ws.onerror = () => down(new Error("no server"));
     ws.onmessage = ({ data }) => {
@@ -203,30 +216,38 @@ const send = (wire, sessionId, prompt, cwd = repo) =>
   });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const alive = (pid) => { if (!pid) return false; try { return process.kill(pid, 0); } catch { return false; } };
-const running = () => { try { return Number(fs.readFileSync(pidFile, "utf8")); } catch { return 0; } };
+const portFile = path.join(data, "serve-port");
+/** Says the home is the bench's own, whose chats a start may delete. */
+const mark = path.join(root, "set-up");
 
 async function start() {
   if (!server) throw new Error("name the server: --server <dray|dray-serve>");
-  if (alive(running())) throw new Error(`already running on ${root}`);
-  if (!fs.existsSync(path.join(data, "sessions", "index.json"))) {
-    seed();
-    await settle();
-  }
-  fs.rmSync(path.join(data, "serve-port"), { force: true });
+  if (serverPid(root)) throw new Error(`already running on ${root}`);
+  // The window helpers are built into a new home before its first start.
+  const has = fs.existsSync(root) ? fs.readdirSync(root).filter((f) => !["xbench", "macwin"].includes(f)) : [];
+  if (has.length && !fs.existsSync(mark)) throw new Error(`${root} holds other things (${has.slice(0, 3).join(", ")}): name an empty folder`);
+  write(mark, "");
+  // The bots go whole, so the server makes its own again, whose row the clicks count on.
+  for (const old of [path.join(data, "sessions"), path.join(data, "queued"), path.join(data, "bots"), repo]) fs.rmSync(old, { recursive: true, force: true });
+  seed();
+  await settle();
+  fs.rmSync(portFile, { force: true });
   const log = fs.openSync(path.join(root, "server.log"), "a");
   const env = benchEnv(root);
   const app = !path.basename(server).startsWith("dray-serve");
-  const child = spawn(path.resolve(server), app ? ["--serve"] : ["--port", "0"], { env, detached: true, stdio: ["ignore", log, log] });
-  fs.writeFileSync(pidFile, String(child.pid));
+  const binary = path.resolve(server);
+  const child = spawn(binary, app ? ["--serve"] : ["--port", "0"], { env, detached: true, stdio: ["ignore", log, log] });
+  fs.writeFileSync(pidFile, `${child.pid}\n${binary}`);
   child.unref();
-  for (let n = 0; n < 100 && !fs.existsSync(path.join(data, "serve-port")); n++) await sleep(100);
+  for (let n = 0; n < 100 && !fs.existsSync(portFile); n++) await sleep(100);
+  if (!fs.existsSync(portFile)) throw new Error(`the server did not come up: see ${path.join(root, "server.log")}`);
   await sleep(300);
   if (busy) await work(busy);
   console.log(JSON.stringify({ root, home, data, server: child.pid }));
 }
 
 async function work(count) {
+  if (!(count <= TASKS)) throw new Error(`there are ${TASKS} hidden tasks`);
   const wire = await connect();
   for (let n = 0; n < count; n += 8) await Promise.all(Array.from({ length: Math.min(8, count - n) }, (_, k) => send(wire, task(n + k), "Keep working.")));
   wire.close();
@@ -242,10 +263,11 @@ async function rate() {
 }
 
 async function stop() {
-  const pid = running();
-  if (alive(pid)) process.kill(pid);
-  for (let n = 0; n < 50 && alive(pid); n++) await sleep(100);
-  fs.rmSync(pidFile, { force: true });
+  const pid = serverPid(root);
+  if (pid) process.kill(pid);
+  for (let n = 0; n < 300 && serverPid(root); n++) await sleep(100);
+  if (serverPid(root)) throw new Error(`the server (${pid}) has not stopped after 30 s`);
+  for (const file of [pidFile, portFile]) fs.rmSync(file, { force: true });
 }
 
 const verbs = {

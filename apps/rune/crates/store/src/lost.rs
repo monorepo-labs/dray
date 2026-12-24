@@ -2,7 +2,6 @@
 //! sending its words again asks that server first.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use dray_core::events::{AgentEvent, AgentEventPayload as P, ReplyRef};
 use dray_core::session::QueuedMessage;
@@ -14,6 +13,10 @@ use crate::{FIRST_TURNS, Prompt, Store};
 
 /// How long a session with no prompt in its log may still be starting.
 const STARTING_MS: i64 = 60_000;
+
+/// How long a message that left may take to reach the log, its agent having to
+/// start again first.
+const LANDING_MS: i64 = 10_000;
 
 /// Where a task is started from. Each place remembers its last start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +36,9 @@ struct Message {
     /// The events and queued prompts held as it went, which tell it from an older one.
     held: HashSet<String>,
     queued: Vec<(String, String)>,
+    sent_at: i64,
+    /// Whether it left this app at all.
+    left: bool,
     /// When it failed with no answer. `None` while it is out.
     back: Option<u64>,
 }
@@ -92,12 +98,12 @@ pub(crate) fn offline_explains(error: &str) -> bool {
 
 impl Lost {
     /// Remembers a message as it goes out. `at` is when it was sent, by the
-    /// count `back` is in.
+    /// count `back` is in, and `now` by the clock.
     pub(crate) fn sending(
         &mut self,
         (session, row): (&str, &str),
         prompt: &Prompt,
-        at: u64,
+        (at, now): (u64, i64),
         held: HashSet<String>,
         queued: &[QueuedMessage],
     ) {
@@ -113,6 +119,8 @@ impl Lost {
             pressed: prompt.pressed,
             held,
             queued: queued.iter().map(|q| (q.id.clone(), q.text.clone())).collect(),
+            sent_at: now,
+            left: true,
             back: None,
         });
     }
@@ -123,7 +131,10 @@ impl Lost {
             return;
         };
         match messages.iter_mut().find(|m| m.row == row) {
-            Some(message) if error.is_some_and(unreached) => message.back = Some(now),
+            Some(message) if error.is_some_and(unreached) => {
+                message.back = Some(now);
+                message.left = !error.is_some_and(|e| e.contains("is not connected"));
+            }
             _ => messages.retain(|m| m.row != row),
         }
         if messages.is_empty() {
@@ -156,29 +167,79 @@ impl Lost {
         messages.into_iter().any(|m| m.held_by(prompt, at))
     }
 
-    /// Takes out of `prompt` each such message that landed after all, by its
-    /// server's queue and log. Answers whether any did.
+    /// What was held as each such message went, bar the ones found already.
+    pub(crate) fn unsure_held<'a>(
+        &'a self,
+        session: &str,
+        asking: &'a Asking,
+    ) -> impl Iterator<Item = &'a HashSet<String>> {
+        let messages = self.messages.get(session).into_iter().flatten();
+        messages.filter(|m| asking.after(m)).map(|m| &m.held)
+    }
+
+    /// Takes out of what is sent each such message that landed after all, by its
+    /// server's queue and log. Answers how long to wait before reading them
+    /// again, where one may still be on its way, or `None` once all is known.
     pub(crate) fn take_landed(
         &mut self,
         session: &str,
-        prompt: &mut Prompt,
-        at: u64,
+        asking: &mut Asking,
+        now: i64,
         queued: &[QueuedMessage],
-        logged: &[Arc<AgentEvent>],
-    ) -> bool {
-        let Some(messages) = self.messages.get_mut(session) else {
-            return false;
-        };
-        let count = messages.len();
-        let mut claimed = HashSet::new();
-        messages.retain(|m| {
-            let landed = m.held_by(prompt, at) && m.landed(queued, logged, &mut claimed);
-            if landed {
-                m.leave(prompt);
+        logged: &[AgentEvent],
+    ) -> Option<u64> {
+        let messages = self.messages.get(session).map_or(&[][..], Vec::as_slice);
+        let unsure: Vec<&Message> = messages.iter().filter(|m| asking.after(m)).collect();
+        let mut landing = 0;
+        for message in unsure {
+            if message.landed(queued, logged, &mut asking.claimed) {
+                asking.there.insert(message.row.clone());
+                message.leave(&mut asking.prompt);
+            } else if message.left {
+                landing = landing.max(message.sent_at + LANDING_MS - now);
             }
-            !landed
-        });
-        messages.len() < count
+        }
+        let more = messages.iter().any(|m| asking.after(m));
+        if landing > 0 && more {
+            return Some(landing.min(1000) as u64);
+        }
+        // Forgotten only now: a read that fails leaves the reader with every
+        // word, the landed ones too, and the next try has to find them again.
+        for row in &asking.there {
+            self.over(session, row, None, 0);
+        }
+        None
+    }
+}
+
+/// A send that holds words which came back with no answer, while its server is
+/// asked after them.
+pub(crate) struct Asking {
+    /// What is left to send.
+    pub(crate) prompt: Prompt,
+    at: u64,
+    /// The rows found to have landed.
+    there: HashSet<String>,
+    claimed: HashSet<String>,
+}
+
+impl Asking {
+    pub(crate) fn new(prompt: Prompt, at: u64) -> Asking {
+        Asking {
+            prompt,
+            at,
+            there: HashSet::new(),
+            claimed: HashSet::new(),
+        }
+    }
+
+    /// Whether any of what was sent was there already.
+    pub(crate) fn found(&self) -> bool {
+        !self.there.is_empty()
+    }
+
+    fn after(&self, message: &Message) -> bool {
+        !self.there.contains(&message.row) && message.held_by(&self.prompt, self.at)
     }
 }
 
@@ -203,7 +264,7 @@ impl Message {
 
     /// Whether it is queued, or logged after what was held. Each place counts
     /// for one message alone, so two of the same words need two: it goes in `claimed`.
-    fn landed(&self, queued: &[QueuedMessage], logged: &[Arc<AgentEvent>], claimed: &mut HashSet<String>) -> bool {
+    fn landed(&self, queued: &[QueuedMessage], logged: &[AgentEvent], claimed: &mut HashSet<String>) -> bool {
         let text = self.text.as_str();
         let older: HashSet<&str> = self
             .queued
@@ -224,7 +285,7 @@ impl Message {
             .map_or(0, |at| at + 1);
         // By name: its path is another where the file was uploaded.
         let files = self.files.iter().map(|f| f.rsplit(['/', '\\']).next().unwrap_or(f));
-        let same = |event: &&Arc<AgentEvent>| match &event.payload {
+        let same = |event: &&AgentEvent| match &event.payload {
             P::UserMessage {
                 text: said,
                 images,
@@ -378,10 +439,10 @@ mod tests {
 
     const LOST: &str = "lost the connection to box";
 
-    fn prompt(id: &str, text: &str, images: usize) -> Arc<AgentEvent> {
+    fn prompt(id: &str, text: &str, images: usize) -> AgentEvent {
         let image = json!({ "path": null, "url": null, "mimeType": null });
         let said = json!({ "type": "user_message", "text": text, "images": vec![image; images] });
-        Arc::new(event(id, 0, said))
+        event(id, 0, said)
     }
 
     fn queued(id: &str) -> QueuedMessage {
@@ -406,7 +467,7 @@ mod tests {
         let mut lost = Lost::default();
         for (prompt, row) in prompts.iter().zip(["0", "1", "2"]) {
             let held = held.iter().map(|id| id.to_string()).collect();
-            lost.sending(("s", row), prompt, 0, held, waiting);
+            lost.sending(("s", row), prompt, (0, 0), held, waiting);
         }
         for (_, row) in prompts.iter().zip(["0", "1", "2"]) {
             lost.over("s", row, Some(LOST), 1);
@@ -415,21 +476,21 @@ mod tests {
     }
 
     /// What is left to send of `text`.
-    fn left(mut lost: Lost, text: &str, logged: &[Arc<AgentEvent>], waiting: &[QueuedMessage]) -> String {
-        let mut prompt = typed(text, &[]);
-        lost.take_landed("s", &mut prompt, 2, waiting, logged);
-        prompt.text
+    fn left(mut lost: Lost, text: &str, logged: &[AgentEvent], waiting: &[QueuedMessage]) -> String {
+        let mut asking = Asking::new(typed(text, &[]), 2);
+        assert_eq!(lost.take_landed("s", &mut asking, LANDING_MS, waiting, logged), None);
+        asking.prompt.text
     }
 
     #[test]
     fn a_message_is_asked_after_only_where_the_server_never_answered() {
         let hi = typed("hi", &[]);
         let mut out = Lost::default();
-        out.sending(("s", "r"), &hi, 0, HashSet::new(), &[]);
+        out.sending(("s", "r"), &hi, (0, 0), HashSet::new(), &[]);
         assert!(!out.unsure("s", &hi, 9), "still out");
         out.over("s", "r", Some("This task is settled."), 1);
         assert!(!out.unsure("s", &hi, 2));
-        out.sending(("s", "r"), &hi, 0, HashSet::new(), &[]);
+        out.sending(("s", "r"), &hi, (0, 0), HashSet::new(), &[]);
         out.over("s", "r", None, 1);
         assert!(!out.unsure("s", &hi, 2));
 
@@ -456,17 +517,17 @@ mod tests {
             ..typed("commit", &[])
         };
         let mut out = lost(std::slice::from_ref(&hi), &[], &[]);
-        out.sending(("s", "b"), &button, 2, HashSet::new(), &[]);
+        out.sending(("s", "b"), &button, (2, 0), HashSet::new(), &[]);
         assert!(out.unsure("s", &hi, 3), "a button's prompt leaves the box as it is");
-        out.sending(("s", "o"), &other, 0, HashSet::new(), &[]);
+        out.sending(("s", "o"), &other, (0, 0), HashSet::new(), &[]);
         assert!(out.unsure("s", &hi, 3), "one in line behind it knew nothing of it");
-        out.sending(("s", "p"), &other, 2, HashSet::new(), &[]);
+        out.sending(("s", "p"), &other, (2, 0), HashSet::new(), &[]);
         assert!(!out.unsure("s", &hi, 3));
     }
 
     #[test]
     fn it_landed_where_the_log_holds_it_after_what_was_held_or_the_queue_does() {
-        let landed = |logged: &[Arc<AgentEvent>], waiting: &[QueuedMessage]| {
+        let landed = |logged: &[AgentEvent], waiting: &[QueuedMessage]| {
             let out = lost(&[typed("ok", &[])], &["old"], &[queued("q1")]);
             left(out, "ok", logged, waiting).is_empty()
         };
@@ -517,8 +578,9 @@ mod tests {
             let path = format!("/{file}");
             let mut out = lost(&[typed(text, &[&path])], &[], &[]);
             assert!(!out.unsure("s", &typed(text, &[]), 2), "without its file it is another");
-            let mut sent = typed(text, &[&path, "/b.txt"]);
-            let landed = out.take_landed("s", &mut sent, 2, &[], &[prompt("n", said, images)]);
+            let mut asking = Asking::new(typed(text, &[&path, "/b.txt"]), 2);
+            out.take_landed("s", &mut asking, LANDING_MS, &[], &[prompt("n", said, images)]);
+            let (landed, sent) = (asking.found(), asking.prompt);
             let files: Vec<_> = sent.attachments.iter().map(|a| a.path.as_str()).collect();
             match landed {
                 true => assert_eq!((&*sent.text, files), ("", vec!["/b.txt"])),
@@ -533,6 +595,43 @@ mod tests {
         assert!(landed("", "a.txt", "@/up/a.txt", 0));
         assert!(!landed("", "a.txt", "something else", 0));
         assert!(landed("", "a.png", "", 1));
+    }
+
+    #[test]
+    fn it_is_waited_for_a_moment_where_it_may_still_be_landing() {
+        let slow = typed("slow", &[]);
+        let mut out = lost(std::slice::from_ref(&slow), &[], &[]);
+        let mut asking = Asking::new(slow, 2);
+        assert_eq!(out.take_landed("s", &mut asking, 3000, &[], &[]), Some(1000));
+        assert_eq!(out.take_landed("s", &mut asking, 9600, &[], &[]), Some(400));
+        assert_eq!(
+            out.take_landed("s", &mut asking, 9700, &[], &[prompt("n", "slow", 0)]),
+            None
+        );
+        assert_eq!(asking.prompt.text, "");
+
+        let gone = typed("gone", &[]);
+        let mut out = Lost::default();
+        out.sending(("s", "r"), &gone, (0, 0), HashSet::new(), &[]);
+        out.over("s", "r", Some("box is not connected"), 1);
+        let mut asking = Asking::new(gone, 2);
+        assert_eq!(out.take_landed("s", &mut asking, 0, &[], &[]), None, "it never left");
+        assert_eq!(asking.prompt.text, "gone");
+    }
+
+    #[test]
+    fn words_the_server_is_asked_after_in_vain_are_asked_after_again_whole() {
+        let mut out = lost(&[typed("one", &[]), typed("two", &[])], &[], &[]);
+        let both = || Asking::new(typed("one\ntwo", &[]), 2);
+        let logged = [prompt("n", "one", 0)];
+        let mut asking = both();
+        assert!(out.take_landed("s", &mut asking, 0, &[], &logged).is_some());
+        assert_eq!(asking.prompt.text, "two");
+        // The next read fails, so the reader has both again.
+        let mut again = both();
+        assert_eq!(out.take_landed("s", &mut again, LANDING_MS, &[], &logged), None);
+        assert_eq!(again.prompt.text, "two");
+        assert!(!out.unsure("s", &typed("one", &[]), 3), "forgotten once told");
     }
 
     /// Starts `words` from an issue, and answers what the store then asked.

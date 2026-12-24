@@ -22,7 +22,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{El, KeyEvent, Tx, el};
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::{Action, App, Page, PanelTab, Part, Place, Shortcut, TabFacts, View, pressed};
+use ui_base::servers::SERVER_CONNECTED;
+use ui_base::{Action, App, Page, PanelTab, Part, Place, Shortcut, TabFacts, Value, View, pressed};
 
 pub use crate::commit::SubTab;
 use crate::reads::{Reads, Slot};
@@ -74,6 +75,12 @@ impl Part for Changes {
             refreshing: Some(read.is_some_and(|r| r.loading)),
             ..TabFacts::default()
         })
+    }
+
+    fn event_from(&self, server: &str, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        if name == SERVER_CONNECTED {
+            reads::read_again(app, server);
+        }
     }
 
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {

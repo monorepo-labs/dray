@@ -5,8 +5,7 @@
 //! press meant to start talking.
 
 use rune::{
-    Anim, Color, Cursor, Curve, Easing, El, Icon, Key, KeyEvent, Side, TextDecoration, TextStyle, Tx, col, el, icon,
-    row, text,
+    Anim, Color, Cursor, Curve, Easing, El, Icon, Side, TextDecoration, TextStyle, Tx, col, el, icon, row, text,
 };
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Item, Look, Menu, Size, Variant, menu_trigger, switch};
@@ -341,6 +340,7 @@ fn models(app: &App, state: &Transcription, at: &Where) -> El {
                     selected: status.selected_model.as_ref() == Some(&model.id),
                     recommended: status.recommended == model.id,
                     got: state.downloads.get(&at.shown).and_then(|d| d.get(&model.id)).copied(),
+                    failed: state.failed.get(&at.shown).and_then(|d| d.get(&model.id)),
                     confirming: state.confirming.as_ref() == Some(&model.id),
                 };
                 row.draw(look).corners(row_corners(i, count))
@@ -385,6 +385,8 @@ struct ModelRow<'a> {
     selected: bool,
     recommended: bool,
     got: Option<Got>,
+    /// Why its last download failed.
+    failed: Option<&'a String>,
     /// The bin was pressed, and the row waits to be told twice.
     confirming: bool,
 }
@@ -443,7 +445,11 @@ impl ModelRow<'_> {
             .child(match self.got {
                 Some(got) => bar(look, got),
                 None => self.about(look),
-            });
+            })
+            .children(self.failed.map(|why| {
+                let line = text(why.as_str()).font(type_::XS).color(c.destructive);
+                line.wrap_anywhere().selectable(true)
+            }));
         let mut e = row()
             .key(self.key(""))
             .label(self.spoken())
@@ -453,22 +459,13 @@ impl ModelRow<'_> {
             .padding(8.0)
             .items_center();
         if pickable {
-            let (server, id) = (self.server.to_string(), self.model.id.clone());
             e = e
                 .cursor(Cursor::Pointer)
                 .hover_fill(c.veil_raised)
                 .hover_motion(Anim::INSTANT, Anim::INSTANT)
                 .focus_ring(2.0, 0.0, c.ring)
-                .on_press(self.on(pick_model))
-                // React's row hears these before a button inside it does, so
-                // Return on the bin picks the model rather than asks to delete.
-                .on_key(move |app: &mut App, key: &KeyEvent, _: &mut Tx| {
-                    let press = key.key == Key::Enter || key.key == Key::Text(" ".into());
-                    if press {
-                        pick_model(app, &server, &id);
-                    }
-                    press
-                });
+                .press_on_return()
+                .on_press(self.on(pick_model));
         }
         if self.installed {
             e = e.role("radio").checked(self.selected);

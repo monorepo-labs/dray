@@ -474,7 +474,7 @@ fn pick_org(app: &mut App, id: &str) {
 /// Two orgs side by side as a segmented control; past two, a menu. One is a menu of one, as React's is.
 fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
     let look = app.look();
-    let named = |org: &LinkedOrg, ink| text(org.name.clone()).font(type_::UI).color(ink);
+    let named = |org: &LinkedOrg, ink| text(org.name.clone()).font(type_::UI).color(ink).truncate();
     if let [a, b] = add.orgs.as_slice() {
         let option = |org: &LinkedOrg| {
             let name = if org.id == picked.id {
@@ -483,6 +483,8 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
                 crate::tailnet::quiet(look, named(org, look.c.foreground))
             };
             let content = row()
+                .shrink()
+                .min_w(0.0)
                 .gap(6.0)
                 .items_center()
                 .child(org_badge(app.look(), Some(org)))

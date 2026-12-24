@@ -22,7 +22,14 @@ pub fn rename_field(id: &str) -> String {
 /// An empty name puts back the server's own.
 pub fn commit_rename(app: &mut App) {
     if let Some((id, name)) = page_mut(app).renaming.take() {
-        send(app, "rename_server", json!({ "id": id, "name": name.text }));
+        page_mut(app).link_errors.remove(&id);
+        let args = json!({ "id": id, "name": name.text });
+        let land = here(app, move |app, reply, _| {
+            if let Err(e) = reply {
+                page_mut(app).link_errors.insert(id, error_text(&e));
+            }
+        });
+        app.call("rename_server", args, land);
     }
 }
 

@@ -390,6 +390,11 @@ pub fn refresh_prs(app: &mut App, view: &'static str) {
     with(app, |prs, now| prs.panels.refresh(view, now));
 }
 
+/// [`refresh_prs`] with nobody asking: a turn ended, or something was pushed.
+pub fn reread_prs(app: &mut App, view: &'static str) {
+    with(app, |prs, now| prs.panels.reread(view, now));
+}
+
 /// What a view draws.
 pub fn prs<'a>(app: &'a App, view: &str) -> PanelRead<'a> {
     state(app).map_or(PanelRead::default(), |prs| prs.panels.read(view))
@@ -405,10 +410,10 @@ pub fn act(
     action: PrAction,
     changed: impl FnOnce(&mut App, &mut Tx) + Send + 'static,
 ) {
-    let Some(key) = with(app, |prs, _| prs.panels.act(view, number, action)) else {
+    let Some(write) = with(app, |prs, _| prs.panels.act(view, number, action)) else {
         return;
     };
-    let mut args = json!({ "cwd": key.0, "number": number });
+    let mut args = json!({ "cwd": write.key.0, "number": number });
     if let PrAction::Merge(method) = action {
         args["method"] = json!(method);
     }
@@ -423,7 +428,7 @@ pub fn act(
             app.act(Action::PullWritten, tx);
             changed(app, tx);
         }
-        with(app, |prs, now| prs.panels.acted(view, &key, error, now));
+        with(app, |prs, now| prs.panels.acted(view, write, error, now));
     });
 }
 

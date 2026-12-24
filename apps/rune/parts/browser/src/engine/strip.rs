@@ -61,7 +61,7 @@ impl Tab {
             self.committed = false;
         }
         let ended = self.loading && !now.loading;
-        if ended && now.refused.is_some() && !self.committed {
+        if ended && !self.committed {
             self.asked = None;
         }
         if !now.loading {

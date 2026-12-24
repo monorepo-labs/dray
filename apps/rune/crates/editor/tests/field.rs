@@ -670,25 +670,43 @@ fn a_selection_is_replaced_whole_chips_and_all() {
     assert_eq!(app.now(), ("x", 1, vec![]));
 }
 
-/// React's box loses the selection where opening a chip redraws it.
 #[test]
-fn a_selection_starting_at_a_chip_is_lost_to_it_opening() {
+fn a_selection_starting_at_a_chip_outlives_it_opening() {
     let mut app = App::on("@src/a.ts now");
     app.cmd('a', false);
     assert_eq!(app.now(), ("@src/a.ts now", 0, vec![]));
-    assert_eq!(app.0.state.editor.selection(), (0, 0));
-    app.cmd('a', false);
     assert_eq!(app.0.state.editor.selection(), (0, 13));
+    app.press(Key::Backspace);
+    assert_eq!(app.value(), "");
 }
 
 #[test]
-fn a_chip_copies_its_face_as_in_react() {
+fn a_dragged_tag_moves_whole_to_where_it_is_let_go() {
+    let mut app = App::on("see @src/a.ts");
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    app.key(Key::Left, shift);
+    assert_eq!(app.0.state.editor.selection(), (4, 13));
+    let (_, y) = app.0.find("editor").unwrap();
+    app.down(app.measure_of("see ") + 10.0, y);
+    app.drag(20.0, y);
+    app.drag(1.0, y);
+    app.up(1.0, y);
+    app.frame();
+    assert_eq!(app.now(), ("@src/a.ts see ", 9, vec![]));
+    assert_eq!(app.0.state.changes, 1);
+}
+
+#[test]
+fn a_chip_copies_what_it_stands_for() {
     let mut app = App::on("see @src/a.ts now");
     app.cmd('a', false);
     app.cmd('c', false);
-    assert_eq!(app.0.take_copy_request().as_deref(), Some("see a.ts now"));
+    assert_eq!(app.0.take_copy_request().as_deref(), Some("see @src/a.ts now"));
     app.cmd('x', false);
-    assert_eq!(app.0.take_copy_request().as_deref(), Some("see a.ts now"));
+    assert_eq!(app.0.take_copy_request().as_deref(), Some("see @src/a.ts now"));
     assert_eq!(app.now(), ("", 0, vec![]));
 }
 
@@ -780,7 +798,7 @@ fn a_folders_chip_has_no_name_and_still_reads_back() {
     assert_eq!(app.now(), ("in @src/ and", 12, vec![""]));
     app.cmd('a', false);
     app.cmd('c', false);
-    assert_eq!(app.0.take_copy_request().as_deref(), Some("in  and"));
+    assert_eq!(app.0.take_copy_request().as_deref(), Some("in @src/ and"));
     app.press(Key::End);
     app.typed("!");
     assert_eq!(app.value(), "in @src/ and!");

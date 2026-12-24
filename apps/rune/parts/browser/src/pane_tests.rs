@@ -338,8 +338,8 @@ fn the_new_task_row_draws_the_coming_tasks_browser() {
     assert_eq!(web(&mut window.state).draft(&own), Some("z"));
 }
 
-/// `NewTaskTabs`: only the new tab being shown is there, so with none and no
-/// page the row is empty, which is what sends the page back to the composer.
+/// `NewTaskTabs`: with no new tab and no page the row is empty, which is what
+/// sends the page back to the composer.
 #[test]
 fn the_new_task_row_holds_one_new_tab_and_none_once_it_is_closed() {
     let mut window = browser();
@@ -436,7 +436,6 @@ fn back(id: &str) -> GiveBack {
     GiveBack {
         prompt: prompt(id),
         to: None,
-        append: false,
         taken: false,
     }
 }

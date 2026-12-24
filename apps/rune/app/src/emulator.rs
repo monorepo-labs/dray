@@ -41,8 +41,11 @@ fn make(say: Say) -> Box<dyn part_terminal::Engine> {
 struct Screen(Engine);
 
 impl part_terminal::Engine for Screen {
-    fn feed(&mut self, data: &str, parsed: Box<dyn FnOnce() + Send>) {
-        self.0.write(data.as_bytes());
+    fn feed(&mut self, data: &str, again: bool, parsed: Box<dyn FnOnce() + Send>) {
+        match again {
+            true => self.0.replay(data.as_bytes()),
+            false => self.0.write(data.as_bytes()),
+        }
         parsed();
     }
 

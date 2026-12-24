@@ -126,6 +126,8 @@ mod tests {
     fn asked(answers: &[(&str, Value)]) -> App {
         let mut app = app();
         fixture::world(&mut app);
+        let done = app.store.sessions.iter_mut().find(|i| i.session_id == "done");
+        done.unwrap().worktree_name = Some("calm-navy-beacon".into());
         app.answers(answers);
         press(&mut app, true, false);
         app

@@ -231,6 +231,7 @@ fn asking(look: &Look, id: &str, verb: &str, busy: bool) -> El {
         lead: None,
         busy,
         quiet: false,
+        wrap: false,
         keep: |app, _, _| page_mut(app).confirming = None,
         go: |app, _, _| state::confirm(app),
     }
@@ -288,7 +289,7 @@ fn vault_fields(app: &App, page: &PageState, id: &str) -> Option<El> {
 
 /// What Tailscale still wants there, while Remote waits on it.
 fn need(app: &App, page: &PageState, id: &str) -> Option<El> {
-    let remote = page.announced.get(id).filter(|r| r.on && r.tailscale == Some(true))?;
+    let remote = page.remotes.get(id).filter(|r| r.on && r.tailscale == Some(true))?;
     app.draw(Place::Tailscale(Tailscale::Need(id, remote.need.as_ref()?)))
 }
 
@@ -301,7 +302,7 @@ fn this_machine(app: &App, page: &PageState, orgs: &[LinkedOrg]) -> El {
     let detail = match pending_line(look, link) {
         Some(pending) => vec![pending],
         None => {
-            let doing = || remote::status_line(look, page.announced.get(LOCAL).filter(|_| connected)?);
+            let doing = || remote::status_line(look, page.remotes.get(LOCAL).filter(|_| connected)?);
             let first = down.map(|why| wrong(look, why)).or_else(doing);
             let error = link_error(page, LOCAL).map(|e| line(look, e));
             let said: Vec<El> = first.into_iter().chain(error).collect();
@@ -324,10 +325,17 @@ fn this_machine(app: &App, page: &PageState, orgs: &[LinkedOrg]) -> El {
     };
     let need = need(app, page, LOCAL).filter(|_| connected);
     let tile = IconTile::new(&dray::LAPTOP).status(dot(status));
-    let mut row = CardRow::new(name).icon(tile.build(look)).children(controls);
+    let mut row = CardRow::new(name)
+        .icon(tile.build(look))
+        .asking(turning_off(page, LOCAL))
+        .children(controls);
     row = detail.into_iter().fold(row, CardRow::detail);
     let below = need.into_iter().chain(vault_fields(app, page, LOCAL));
     below.fold(row, CardRow::below).build(look).key("servers/local")
+}
+
+fn turning_off(page: &PageState, id: &str) -> bool {
+    page.rows.get(id).is_some_and(|r| r.turning_off)
 }
 
 const fn kind_icon(kind: Kind) -> &'static Icon {
@@ -372,7 +380,7 @@ fn remote_row(app: &App, page: &PageState, server: &ServerInfo, orgs: &[LinkedOr
         below.extend(warning.map(|w| line(look, w)));
     }
     if connected {
-        below.extend(page.announced.get(id).and_then(|r| remote::status_line(look, r)));
+        below.extend(page.remotes.get(id).and_then(|r| remote::status_line(look, r)));
         below.extend(need(app, page, id));
     }
     below.extend(vault_fields(app, page, id));
@@ -387,6 +395,7 @@ fn remote_row(app: &App, page: &PageState, server: &ServerInfo, orgs: &[LinkedOr
     let mut row = CardRow::new(&*server.name)
         .icon(tile.build(look))
         .dim(!server.on)
+        .asking(turning_off(page, id))
         .children(controls);
     row = detail.into_iter().fold(row, CardRow::detail);
     let built = below.into_iter().fold(row, CardRow::below).build(look);
@@ -626,6 +635,7 @@ fn update_line(look: &Look, server: &ServerInfo, update: &Update) -> Option<El> 
                 lead: Some("Stops running agents."),
                 busy: false,
                 quiet: true,
+                wrap: false,
                 keep: |app, id, _| page_mut(app).update(id).asking = false,
                 go: |app, id, _| state::restart(app, id),
             };

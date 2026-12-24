@@ -127,7 +127,8 @@ pub fn details(app: &App, session: &str) -> Option<El> {
         col().gap(6.0).child(label).child(body)
     };
     let (name, prompt) = (d.name.edit.text.trim(), d.prompt.edit.text.trim());
-    let changed = name != routine.name || prompt != routine.prompt;
+    // Both sides trimmed: a bot can write a prompt that ends in a space.
+    let changed = name != routine.name.trim() || prompt != routine.prompt.trim();
     let valid = !name.is_empty() && !prompt.is_empty();
 
     let bar = row()

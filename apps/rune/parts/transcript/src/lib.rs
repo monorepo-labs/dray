@@ -421,7 +421,6 @@ fn key(turns: &Turns, row: &Row) -> String {
         Row::Card(t, i) => turns.turns[*t].cards[*i].id.clone(),
         Row::Final(t) => format!("{}/final", turns.turns[*t].key),
         Row::Failed(t) => format!("{}/failed", turns.turns[*t].key),
-        Row::Empty(t) => format!("{}/empty", turns.turns[*t].key),
     }
 }
 
@@ -459,6 +458,8 @@ fn chat(app: &App, id: &str) -> El {
     // Drawn to know whether it is there, so its row takes that one.
     let waiting = RefCell::new(waiting);
     let count = lines.len();
+    // Nothing of the turn it follows is drawn: it stands off the one before.
+    let apart = lines.last().is_none_or(|l| l.row.turn() + 1 < turns.turns.len());
     let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone());
     let guessed = (turns.clone(), lines.clone(), column_width(app, id));
     let of = id.to_string();
@@ -489,7 +490,12 @@ fn chat(app: &App, id: &str) -> El {
                 let drawn = drawn
                     .or_else(|| draw_tail(app, &of, &asked, tail))
                     .unwrap_or_else(rune::el);
-                column(if i == 0 { 0.0 } else { tail.gap() }, drawn)
+                let gap = match i {
+                    0 => 0.0,
+                    _ if i == count && apart => TURN_GAP,
+                    _ => tail.gap(),
+                };
+                column(gap, drawn)
             }
         },
     );
@@ -625,7 +631,6 @@ fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
             })
         }
         Row::Failed(t) => turns.turns[*t].completed.as_ref().map(|e| note::failed(app, e)),
-        Row::Empty(_) => None,
     };
     drawn.unwrap_or_else(rune::el)
 }

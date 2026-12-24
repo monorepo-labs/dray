@@ -93,6 +93,8 @@ pub struct Transcription {
     /// None for a machine whose first read is still out.
     pub machines: HashMap<String, Machine>,
     pub downloads: HashMap<String, HashMap<String, Got>>,
+    /// Why a model's last download failed, until the next try, so its row can say.
+    pub failed: HashMap<String, HashMap<String, String>>,
     /// The tab is on screen.
     pub shown: bool,
     /// The model whose bin was pressed. One, so two rows never ask at once.
@@ -129,6 +131,10 @@ impl Transcription {
             // download` over SSH, or one from before the app last closed.
             Ok(status) => {
                 let mine = self.downloads.entry(server.into()).or_default();
+                let failed = self.failed.entry(server.into()).or_default();
+                failed.retain(|id, _| {
+                    !status.installed.contains(id) && !status.downloads.iter().any(|d| d.model_id == *id)
+                });
                 for d in &status.downloads {
                     mine.entry(d.model_id.clone()).or_insert(Got {
                         received: d.received,
@@ -146,20 +152,27 @@ impl Transcription {
         if let Some(mine) = self.downloads.get_mut(server) {
             mine.remove(model);
         }
+        if let Some(failed) = self.failed.get_mut(server) {
+            failed.remove(model);
+        }
+    }
+
+    fn fail_download(&mut self, server: &str, model: &str, why: String) {
+        log::warn!("downloading {model} on {server} failed: {why}");
+        self.drop_download(server, model);
+        self.failed.entry(server.into()).or_default().insert(model.into(), why);
     }
 
     /// Answers whether the download is complete. One that finished, failed or
     /// was called off stops being an entry, since the row reads its state from
-    /// `installed`. A cancel says so itself: its closing event counts as less
+    /// `installed` or `failed`. A cancel says so itself: its closing event counts as less
     /// than the total, and would read as ordinary progress.
     fn progress(&mut self, server: &str, p: Progress) -> bool {
         let done = p.received >= p.total;
-        if let Some(e) = &p.error {
-            log::warn!("downloading {} on {server} failed: {e}", p.model_id);
-        }
-        if p.error.is_some() || p.cancelled || done {
-            self.drop_download(server, &p.model_id);
-        } else {
+        self.drop_download(server, &p.model_id);
+        if let Some(e) = p.error {
+            self.fail_download(server, &p.model_id, e);
+        } else if !p.cancelled && !done {
             let got = Got {
                 received: p.received,
                 total: p.total,
@@ -276,14 +289,14 @@ pub fn event(app: &mut App, name: &str, payload: &Value) {
 /// event can be seconds away on a slow link.
 pub fn download(app: &mut App, server: &str, model: &str) {
     let seed = Got { received: 0, total: 1 };
+    state(app).drop_download(server, model);
     let mine = state(app).downloads.entry(server.into()).or_default();
     mine.insert(model.into(), seed);
     let (at, id) = (server.to_string(), model.to_string());
     let args = json!({ "modelId": model });
     ask(app, server, "download_transcription_model", args, move |app, reply| {
         if let Err(e) = reply {
-            log::warn!("download failed: {}", error_text(&e));
-            state(app).drop_download(&at, &id);
+            state(app).fail_download(&at, &id, error_text(&e));
         }
         refresh(app, &at);
     });
@@ -383,6 +396,10 @@ mod tests {
         state(app).downloads.get(LOCAL)?.get(model).copied()
     }
 
+    fn failed(app: &App, model: &str) -> Option<String> {
+        app.part::<Transcription>()?.failed.get(LOCAL)?.get(model).cloned()
+    }
+
     #[test]
     fn lists_connected_servers_that_can_transcribe() {
         let mut state = Transcription::default();
@@ -431,8 +448,10 @@ mod tests {
                 "transcription_download_progress",
                 &progress("m", 50, json!({})),
             );
+            let why = end["error"].as_str().map(String::from);
             event(&mut app, "transcription_download_progress", &progress("m", 0, end));
             assert_eq!(got(&mut app, "m"), None);
+            assert_eq!(failed(&app, "m"), why);
             assert!(names(&asked).is_empty());
         }
     }
@@ -450,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_download_gives_the_row_back() {
+    fn a_refused_download_gives_the_row_back_and_says_why_until_the_next_try() {
         let (mut app, asked) = app(&[
             ("transcription_status", Ok(json!({}))),
             ("download_transcription_model", Err(json!("no room"))),
@@ -458,6 +477,12 @@ mod tests {
         download(&mut app, LOCAL, "m");
         assert_eq!(got(&mut app, "m"), None);
         assert_eq!(names(&asked), ["download_transcription_model", "transcription_status"]);
+        assert_eq!(failed(&app, "m").as_deref(), Some("no room"));
+        let running = json!({ "downloads": [progress("m", 40, json!({}))] });
+        app.answers(&[("transcription_status", running)]);
+        refresh(&mut app, LOCAL);
+        assert_eq!(failed(&app, "m"), None, "another window tried again");
+        assert_eq!(got(&mut app, "m").map(Got::percent), Some(40));
     }
 
     #[test]

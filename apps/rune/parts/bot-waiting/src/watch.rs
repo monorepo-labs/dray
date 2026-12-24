@@ -37,6 +37,8 @@ const NUDGE_HOLD: i64 = 60_000;
 #[derive(Default)]
 pub struct State {
     pub cards: Cards,
+    /// The card's, as last laid out.
+    pub width: Option<f32>,
     /// The servers bots live on, as last asked for their cards.
     asked: BTreeSet<String>,
     /// The clock stalls are judged and aged by, which moves once a minute.

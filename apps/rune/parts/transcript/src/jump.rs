@@ -54,7 +54,7 @@ fn drawn<'a>(turns: &Transcript, lines: &'a [Line], event: &str) -> Option<&'a R
             items.filter(|i| i.draws()).take(LIVE_ROWS).any(is)
         }
         Row::Final(t) => last_said(&turns.turns[*t]).is_some_and(|e| e.id == event),
-        Row::Fold { .. } | Row::Card(..) | Row::Failed(_) | Row::Empty(_) => false,
+        Row::Fold { .. } | Row::Card(..) | Row::Failed(_) => false,
     };
     lines.iter().map(|l| &l.row).find(|row| holds(row))
 }

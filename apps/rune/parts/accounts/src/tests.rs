@@ -366,7 +366,12 @@ fn a_refused_key_keeps_the_form_and_what_was_typed() {
     assert_eq!(error(&app), Some(why));
     land(&mut app, "agent_accounts", Ok(pi()));
     assert_eq!(form(&mut app).key.text.as_str(), "test-ke");
-    // As React has it: a read that works clears whatever was said before.
+    // Coming back with the key whole is no answer to it. Refresh is.
+    assert_eq!(error(&app), Some(why));
+    state::focused(&mut app);
+    land(&mut app, "agent_accounts", Ok(pi()));
+    assert_eq!(error(&app), Some(why));
+    state::refresh(&mut app);
     assert_eq!(error(&app), None);
 }
 

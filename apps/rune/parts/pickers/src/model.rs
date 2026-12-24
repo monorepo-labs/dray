@@ -43,9 +43,10 @@ pub fn picker(app: &App, of: For) -> El {
 
 /// The unset sentinel is no name. A pick the list doesn't hold, as on an agent
 /// that lists none until it is signed in, drops its `provider/` path.
-fn name(bound: &Binding) -> String {
-    match bound.picked() {
-        Some(model) => model.label.clone(),
+pub fn name(bound: &Binding) -> String {
+    let own = bound.picked().map(|model| model.label.as_str());
+    match own.or_else(|| bound.local_name()) {
+        Some(label) => label.into(),
         None if bound.model.is_unset() => "Select Model".into(),
         None => bound.model.as_str().rsplit('/').next().unwrap_or_default().into(),
     }

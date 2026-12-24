@@ -834,6 +834,24 @@ fn the_new_task_row_closes_its_own_tabs_back_to_the_page() {
 }
 
 #[test]
+fn the_last_page_closed_leaves_the_browser_though_an_empty_tab_is_left() {
+    let mut app = on("idle");
+    app.nav.page = Page::NewTask;
+    assert!(chord(&mut app, 't', false));
+    let kept = app.part_mut::<Kept>();
+    kept.add(ui_base::NEW_TASK_ROW, "page:1", "A page");
+    assert!(!new_task::tick(&mut app));
+    let kept = app.part_mut::<Kept>();
+    kept.rows
+        .get_mut(ui_base::NEW_TASK_ROW)
+        .unwrap()
+        .retain(|o| o.key != "page:1");
+    kept.lit.clear();
+    assert!(new_task::tick(&mut app));
+    assert_eq!(app.new_task_view(), View::Chat);
+}
+
+#[test]
 fn a_new_task_terminal_puts_the_page_away_until_it_is_left_or_closed() {
     let mut app = on("idle");
     app.nav.page = Page::NewTask;
@@ -986,4 +1004,42 @@ fn a_hint_does_not_outlive_the_tab_it_was_for() {
     });
     assert!(!acts::held_over(&mut app, "page:gone", None));
     assert_eq!(ui_splits::of(&app).unwrap().panes.hint, None);
+}
+
+#[test]
+fn a_splits_unsaved_file_stays_in_it_until_the_close_goes_ahead() {
+    const FILE: &str = "file:/a/ViewTabs.tsx";
+    let split = |lead: &str, other: &str| {
+        let mut app = mixed();
+        press(&mut app, lead);
+        let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+        panes.add("idle", lead, other, ui_splits::panes::Side::Right);
+        acts::tick(&mut app, &mut tx());
+        app
+    };
+    let together = |app: &App| !ui_splits::of(app).unwrap().panes.groups("idle").is_empty();
+    let mut app = split("chat", FILE);
+    app.part_mut::<Kept>().holds = true;
+    assert!(acts::close_member(&mut app, FILE, &mut tx()));
+    assert!(together(&app));
+    app.part_mut::<Kept>().holds = false;
+    assert!(acts::close_member(&mut app, FILE, &mut tx()));
+    assert!(!together(&app));
+    // The lead hands the main view on, and no sooner.
+    let mut app = split(FILE, "changes");
+    app.part_mut::<Kept>().holds = true;
+    acts::close_member(&mut app, FILE, &mut tx());
+    assert_eq!(lit(&app).as_deref(), Some(FILE));
+    app.part_mut::<Kept>().holds = false;
+    acts::close_member(&mut app, FILE, &mut tx());
+    assert_eq!(lit(&app).as_deref(), Some("changes"));
+    // Kept after all, then closed for good once its split is gone.
+    let mut app = split(FILE, "changes");
+    app.part_mut::<Kept>().holds = true;
+    acts::close_member(&mut app, FILE, &mut tx());
+    app.part_mut::<ui_splits::Splits>().panes.remove("idle", "changes");
+    press(&mut app, "chat");
+    app.part_mut::<Kept>().holds = false;
+    acts::gone(&mut app, "idle", FILE, &mut tx());
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
 }

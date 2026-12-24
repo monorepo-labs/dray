@@ -89,7 +89,7 @@ pub struct Flow {
 pub enum Body {
     #[default]
     Unread,
-    Setup(Setup),
+    Setup(Box<Setup>),
     Machine(Signs),
 }
 
@@ -117,6 +117,8 @@ pub struct Setup {
     /// The bot of this machine's to move. `None` makes a new one.
     pub picked: Option<String>,
     pub add: Flow,
+    /// A bot on Cloud whose chat would not start, so trying again only opens it.
+    pub there: Option<Bot>,
 }
 
 /// The machine the reader's cloud bots share.
@@ -210,6 +212,12 @@ pub fn opened(app: &mut App) {
     refresh(app);
 }
 
+/// Reads it at the reader's word, the last failure gone from the page while it does.
+pub fn retry(app: &mut App) {
+    app.cloud.forget_bots_failure();
+    refresh(app);
+}
+
 /// Reads the account again. A failed read keeps what was last read.
 pub fn refresh(app: &mut App) {
     app.wait(app.cloud.refresh_cloud_bots(), |app, _, _| settle(app, false));
@@ -298,10 +306,10 @@ pub fn settle(app: &mut App, machines_moved: bool) {
         (was, setup) => {
             let first = matches!(was, Body::Unread);
             page.body = match setup {
-                true => Body::Setup(Setup {
+                true => Body::Setup(Box::new(Setup {
                     made,
                     ..Setup::default()
-                }),
+                })),
                 false => Body::Machine(Signs::default()),
             };
             !first
@@ -351,6 +359,7 @@ fn keep_step_3(app: &mut App) {
         && !(machine && setup.can_add(skipped))
     {
         setup.picked = None;
+        setup.there = None;
         setup.add = Flow::default();
     }
 }
@@ -465,9 +474,12 @@ pub fn subscribe(app: &mut App) {
 }
 
 pub fn manage(app: &mut App) {
-    let visit = app.part_mut::<CloudTab>().visit_now();
+    let tab = app.part_mut::<CloudTab>();
+    let visit = tab.visit_now();
+    if let Some(page) = &mut tab.page {
+        page.plan.error = None;
+    }
     app.wait(app.cloud.manage_bots(), move |app, done, _| {
-        // As React leaves it: a failure stays until Subscribe clears it.
         if let (Some(page), Err(e)) = (app.part_mut::<CloudTab>().visit(visit), done) {
             page.plan.error = Some(e.text);
         }
@@ -475,7 +487,11 @@ pub fn manage(app: &mut App) {
 }
 
 pub fn buy_hours(app: &mut App, dollars: f64) {
-    let visit = app.part_mut::<CloudTab>().visit_now();
+    let tab = app.part_mut::<CloudTab>();
+    let visit = tab.visit_now();
+    if let Some(page) = &mut tab.page {
+        page.hours_error = None;
+    }
     app.wait(app.cloud.buy_hours(dollars), move |app, done, _| {
         if let (Some(page), Err(e)) = (app.part_mut::<CloudTab>().visit(visit), done) {
             page.hours_error = Some(e.text);
@@ -497,15 +513,28 @@ pub fn picked(app: &App) -> Option<&Bot> {
     bots_here(app).find(|b| b.id == *picked)
 }
 
+/// The bot already on Cloud, still wanting its chat.
+pub fn there(app: &App) -> Option<&Bot> {
+    match &app.part::<CloudTab>()?.page.as_ref()?.body {
+        Body::Setup(setup) => setup.there.as_ref(),
+        _ => None,
+    }
+}
+
 /// What step 3's button says.
 pub fn add_label(app: &App) -> String {
+    if there(app).is_some() {
+        return "Try again".into();
+    }
     picked(app).map_or_else(|| format!("Create {BOT_NAME}"), |b| format!("Move {}", b.name))
 }
 
-/// Makes Cloud Bot on the machine, or moves the picked bot there, and opens its chat.
+/// Makes Cloud Bot on the machine, or moves the picked bot there, and opens its
+/// chat. One already there only wants its chat.
 pub fn add_bot(app: &mut App) {
-    let bot = picked(app).cloned();
+    let (bot, made) = (picked(app).cloned(), there(app).cloned());
     let Some(to) = machine(app).map(|m| m.id) else { return };
+    let server = to.clone();
     let tab = app.part_mut::<CloudTab>();
     let visit = tab.visit_now();
     let Some(page) = &mut tab.page else { return };
@@ -516,15 +545,17 @@ pub fn add_bot(app: &mut App) {
         busy: true,
         error: None,
     };
-    let done = move |app: &mut App, chat: Reply, tx: &mut Tx| {
+    let done = move |app: &mut App, there: Option<Bot>, chat: Reply, tx: &mut Tx| {
         // The chat opens even where the reader has left the page, as React's does.
         let opened = chat.map(|chat| open_chat(app, chat, tx));
         let tab = app.part_mut::<CloudTab>();
         if let Some(page) = tab.visit(visit) {
-            page.adding = false;
+            // The steps stay for as long as its chat could not open.
+            page.adding = opened.is_err();
             if let Body::Setup(setup) = &mut page.body
                 && setup.add.busy
             {
+                setup.there = there.filter(|_| opened.is_err());
                 setup.add = Flow {
                     busy: false,
                     error: opened.err().map(|e| error_text(&e)),
@@ -533,9 +564,14 @@ pub fn add_bot(app: &mut App) {
         }
         settle(app, false);
     };
-    match bot {
-        Some(bot) => move_here(app, bot, to, agent, done),
-        None => create_here(app, to, agent, done),
+    let landed = move |app: &mut App, bot: Result<Bot, Value>, tx: &mut Tx| match bot {
+        Ok(bot) => chat_there(app, to, bot, agent, done),
+        Err(e) => done(app, None, Err(e), tx),
+    };
+    match (made, bot) {
+        (Some(made), _) => landed(app, Ok(made), &mut Tx::default()),
+        (None, Some(bot)) => move_here(app, bot, server, landed),
+        (None, None) => create_here(app, server, landed),
     }
 }
 
@@ -547,51 +583,57 @@ fn open_chat(app: &mut App, chat: Value, tx: &mut Tx) {
     app.act(Action::Open(id), tx);
 }
 
-fn create_here(
-    app: &mut App,
-    to: String,
-    agent: SignInAgent,
-    done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
-) {
+fn create_here(app: &mut App, to: String, landed: impl FnOnce(&mut App, Result<Bot, Value>, &mut Tx) + Send + 'static) {
     // `DEFAULT_AVATAR`: white, over the hue a build with no colour names draws.
     let avatar = json!({ "shape": "round", "hue": 250, "colour": "white" });
     let args = json!({ "name": BOT_NAME, "avatar": avatar });
     let server = to.clone();
     app.call_to(Some(&server), "create_bot", args, move |app, made, tx| {
-        let id = match made {
-            Ok(bot) => bot["id"].as_str().unwrap_or_default().to_string(),
-            Err(e) => return done(app, Err(e), tx),
-        };
-        let server = to.clone();
-        read_bots(app, &server, move |app, _| start_chat(app, to, id, agent, done));
+        let made = made.and_then(|bot| serde_json::from_value(bot).map_err(|e| e.to_string().into()));
+        match made {
+            Ok(bot) => read_bots(app, &to, move |app, tx| landed(app, Ok(bot), tx)),
+            Err(e) => landed(app, Err(e), tx),
+        }
     });
 }
 
-/// Moves a bot from this machine: its chat there, or a new one where it never had one.
+/// Moves a bot from this machine.
 fn move_here(
     app: &mut App,
     bot: Bot,
     to: String,
-    agent: SignInAgent,
-    done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
+    landed: impl FnOnce(&mut App, Result<Bot, Value>, &mut Tx) + Send + 'static,
 ) {
-    app.wait(app.cloud.move_bot(&bot, LOCAL, &to), move |app, moved, tx| {
-        let moved = match moved {
-            Ok(bot) => bot,
-            Err(Error { text, .. }) => return done(app, Err(text.into()), tx),
-        };
-        app.read(ui_base::store::Read::Bots);
-        let server = to.clone();
-        read_bots(app, &server, move |app, _| {
-            // Read from the machine itself: this app hears of the moved chat in
-            // its own time, and looking too soon would start a second one.
-            let chat = app.cloud.bot_chat(&to, &moved);
-            app.wait(chat, move |app, chat, tx| match chat {
-                Ok(Some(chat)) => done(app, Ok(chat), tx),
-                Ok(None) => start_chat(app, to, moved.id, agent, done),
-                Err(e) => done(app, Err(e.text.into()), tx),
-            });
-        });
+    app.wait(
+        app.cloud.move_bot(&bot, LOCAL, &to),
+        move |app, moved, tx| match moved {
+            Ok(bot) => {
+                app.read(ui_base::store::Read::Bots);
+                read_bots(app, &to, move |app, tx| landed(app, Ok(bot), tx));
+            }
+            Err(Error { text, .. }) => landed(app, Err(text.into()), tx),
+        },
+    );
+}
+
+/// A bot's chat on the machine, or a new one where it has none.
+fn chat_there(
+    app: &mut App,
+    to: String,
+    bot: Bot,
+    agent: SignInAgent,
+    done: impl FnOnce(&mut App, Option<Bot>, Reply, &mut Tx) + Send + 'static,
+) {
+    // Read from the machine itself: this app hears of a moved chat in its own
+    // time, and looking too soon would start a second one.
+    let chat = app.cloud.bot_chat(&to, &bot);
+    app.wait(chat, move |app, chat, tx| match chat {
+        Ok(Some(chat)) => done(app, Some(bot), Ok(chat), tx),
+        Ok(None) => {
+            let id = bot.id.clone();
+            start_chat(app, to, id, agent, move |app, chat, tx| done(app, Some(bot), chat, tx));
+        }
+        Err(e) => done(app, Some(bot), Err(e.text.into()), tx),
     });
 }
 

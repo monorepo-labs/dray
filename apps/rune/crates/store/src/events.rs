@@ -372,6 +372,8 @@ impl Store {
     /// its own sessions, and none of it is news: a card answered while the link
     /// was down must go, and one raised meanwhile must be drawn.
     fn live_state(&mut self, server: &str, state: &Value) {
+        // It answers again, so a failure to reach it is over.
+        self.error.take_if(|e| self.servers.unreached(e, server));
         let list = |key: &str| state[key].as_array().cloned().unwrap_or_default();
         let events = |key: &str| -> Vec<AgentEvent> { list(key).into_iter().filter_map(|e| read(key, e)).collect() };
         let (asks, tasks, secrets) = (events("asks"), events("tasks"), events("secrets"));

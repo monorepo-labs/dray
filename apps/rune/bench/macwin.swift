@@ -8,8 +8,9 @@ let args = CommandLine.arguments
 func num(_ at: Int) -> Double { args.count > at ? Double(args[at]) ?? 0 : 0 }
 func fail(_ why: String) -> Never { FileHandle.standardError.write(Data((why + "\n").utf8)); exit(1) }
 
-/// The window server's answer: `NSWorkspace` in a process with no run loop can be stale.
+/// `NSWorkspace` learns of a change on the run loop, which nothing else turns here.
 func frontPid() -> pid_t {
+    RunLoop.main.run(mode: .default, before: Date())
     let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     let first = all.first { ($0[kCGWindowLayer as String] as? Int) == 0 && ($0[kCGWindowAlpha as String] as? Double ?? 1) > 0 }
     return NSWorkspace.shared.frontmostApplication?.processIdentifier ?? first?[kCGWindowOwnerPID as String] as? pid_t ?? 0
@@ -179,6 +180,7 @@ case "drive":
         default: fail("no step \(step[0])")
         }
     }
+    say(ms(), "idle \(Int(idle() * 1000))")
     fflush(stdout)
     exit(0)
 case "window":

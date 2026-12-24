@@ -8,6 +8,7 @@ use rune::{Cursor, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::cloud::{SIGN_IN_AGENTS, SignInAgent, offers_home_agents, provider_of, signed_in_detail};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, menu_trigger, spinner};
+use ui_base::platform::MACHINE;
 use ui_base::{App, Place, fade, radius, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, Status, card, own_title, prompts};
 
@@ -93,7 +94,7 @@ fn header(app: &App) -> El {
         .color(c.foreground)
         .role("heading")
         .grow(1.0);
-    let says = "Run tasks in the cloud, so they keep going while your Mac is off.";
+    let says = format!("Run tasks in the cloud, so they keep going while your {MACHINE} is off.");
     col()
         .w_full()
         .gap(4.0)

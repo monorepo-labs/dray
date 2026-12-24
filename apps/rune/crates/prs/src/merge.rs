@@ -13,7 +13,7 @@ use ui_base::theme::Theme;
 use ui_base::{App, radius, type_};
 
 use crate::panel::{PrActing, PrAction};
-use crate::pr::{Tone, default_merge_method, merge_readiness};
+use crate::pr::{MergeVerdict, default_merge_method, merge_verdict};
 use crate::state::Prs;
 use crate::types::*;
 
@@ -117,7 +117,9 @@ pub fn merge_button(
         let label = format!("Confirm {}", method.label().to_lowercase());
         return panel_wrapper(key).children(split.confirm(label, Rc::new(on_merge)));
     }
-    let ready = merge_readiness(pr).tone == Tone::Ready;
+    // GitHub's verdict, not the words beside it: a check it does not require
+    // still running leaves the merge open.
+    let ready = merge_verdict(pr) == MergeVerdict::Ready;
     let merging = acting.is_some_and(|a| a.is(pr.number, PrAction::Merge(method)));
     let label = match merging {
         true => PrAction::Merge(method).busy_label(),

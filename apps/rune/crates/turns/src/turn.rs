@@ -219,16 +219,21 @@ impl Open {
         }
     }
 
+    /// What a failed turn's red row says, where the harness gave it words.
+    fn failure_sentence(&self) -> Option<&str> {
+        let completed = self.completed.as_ref().filter(|c| draws_failure(c))?;
+        let P::TurnCompleted { final_text, .. } = &completed.payload else {
+            return None;
+        };
+        final_text.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
     /// The trailing block a failed turn's red row would say again. A harness
     /// sends that sentence twice, and the red row wins. It must be the turn's
     /// last row and equal the sentence whole, so an agent quoting an error it
     /// recovered from keeps its words.
     fn echoed_failure(&self) -> Option<usize> {
-        let completed = self.completed.as_ref().filter(|c| draws_failure(c))?;
-        let P::TurnCompleted { final_text, .. } = &completed.payload else {
-            return None;
-        };
-        let sentence = final_text.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        let sentence = self.failure_sentence()?;
         if !self.ends_on_text {
             return None;
         }
@@ -246,7 +251,12 @@ impl Open {
     fn close(mut self, spawned: &HashSet<&str>) -> Turn {
         let echoed = self.echoed_failure();
         // An interrupted turn closes with no `final_text`, so its last message
-        // stands in. A turn nothing closed never folds and needs none.
+        // stands in. A turn nothing closed never folds and needs none. A failure's
+        // own sentence is no message of the agent's: the red row draws it, and
+        // here it would fold the last real one away.
+        if self.failure_sentence().is_some() {
+            self.final_text = None;
+        }
         let final_text = match echoed {
             Some(_) => None,
             None => self.final_text.take().or_else(|| {
@@ -367,6 +377,11 @@ fn targets(run: &[Event]) -> (usize, Option<String>) {
             ..
         } = &event.payload
         {
+            // One call can ask several questions, and the row counts questions.
+            if let Some(asked) = tools::question_count(name, input) {
+                unnamed += asked;
+                continue;
+            }
             match title.clone().or_else(|| tools::summary(name, *tool_type, input)) {
                 Some(target) => _ = seen.insert(target),
                 None => unnamed += 1,

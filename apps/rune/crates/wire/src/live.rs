@@ -26,8 +26,12 @@ const RETRY: Duration = Duration::from_millis(500);
 /// restarting never reads as sessions gone.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
 
-/// What the connection is called in an error, on every platform.
-const NAME: &str = "This Mac";
+/// What the connection is called in an error.
+pub(crate) const NAME: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This machine"
+};
 const HERE: &str = if cfg!(target_os = "macos") {
     "this Mac"
 } else {

@@ -17,7 +17,7 @@ pub fn make(_: Say) -> Box<dyn Engine> {
 }
 
 impl Engine for Paper {
-    fn feed(&mut self, data: &str, parsed: Box<dyn FnOnce() + Send>) {
+    fn feed(&mut self, data: &str, _: bool, parsed: Box<dyn FnOnce() + Send>) {
         self.0.process(data.as_bytes());
         parsed();
     }

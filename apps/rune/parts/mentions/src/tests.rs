@@ -167,6 +167,19 @@ fn enter_and_tab_pick_and_a_modified_enter_is_left_to_its_chord() {
 }
 
 #[test]
+fn return_is_held_only_on_a_bare_hash_whose_list_is_empty() {
+    let mut app = app(&[("list_issues_page", json!({ "issues": [] }))]);
+    let at = type_in(&mut app, "fix #");
+    assert_eq!(menu::open(&app, &at).expect("a list, saying why").rows.len(), 0);
+    assert!(press(&mut app, Key::Enter));
+    type_in(&mut app, "border #ff0000");
+    assert!(!press(&mut app, Key::Enter));
+    type_in(&mut app, "fix #");
+    press(&mut app, Key::Escape);
+    assert!(!press(&mut app, Key::Enter), "put away, Return sends again");
+}
+
+#[test]
 fn escape_shuts_the_menu_until_the_caret_leaves_the_token() {
     let mut app = app(&[]);
     let at = type_in(&mut app, "/re");

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use rune::Tx;
 use ui_base::{App, Notice, NoticeKind, Sound};
-use ui_prs::{pr_for, ready_to_merge, ready_transitions, session_branch};
+use ui_prs::{pr_for, ready_to_announce, ready_transitions, session_branch};
 
 use crate::{gate, push, sound};
 
@@ -24,7 +24,7 @@ pub fn read(app: &mut App, tx: &mut Tx) {
     let observed = listed.filter_map(|i| {
         let branch = session_branch(i, None);
         let mark = pr_for(app, &i.project_path, branch.as_deref())?;
-        Some((i.session_id.as_str(), ready_to_merge(mark)))
+        Some((i.session_id.as_str(), ready_to_announce(mark)))
     });
     let (next, became) = ready_transitions(&was, observed);
     app.part_mut::<WasReady>().0 = next;

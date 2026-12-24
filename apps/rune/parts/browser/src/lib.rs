@@ -75,13 +75,12 @@ impl Part for Browser {
         }
         let browser = browser_in(app, row)?;
         let w = app.part::<Web>()?;
-        if row == NEW_TASK_ROW {
-            let known = w.tabs.contains_key(&browser) || w.blanks(&browser).active.is_some();
-            return known.then(|| coming_tabs(app, w, &browser));
-        }
         // Not read yet, unless a new tab came first.
         let known = w.tabs.contains_key(&browser) || !w.blanks(&browser).ids.is_empty();
-        known.then(|| row_tabs(app, w, &browser))
+        known.then(|| match row {
+            NEW_TASK_ROW => coming_tabs(app, w, &browser),
+            _ => row_tabs(app, w, &browser),
+        })
     }
 
     fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
@@ -89,12 +88,18 @@ impl Part for Browser {
         let (TabAct::Pick(key) | TabAct::Close(key) | TabAct::Duplicate(key) | TabAct::Reopen(key, _)) = act else {
             return new_page(app, row, &browser, tx);
         };
+        let coming = row == NEW_TASK_ROW;
         match (act, key_of(key)?) {
-            (TabAct::Pick(_), Key::Page(id)) => calls::activate(app, &browser, id),
-            (TabAct::Pick(_), Key::Blank(id)) => calls::pick_blank(app, &browser, id, tx),
+            (TabAct::Pick(_), Key::Page(id)) => {
+                if coming {
+                    web(app).leave_blank(&browser);
+                }
+                calls::pick_page(app, &browser, id);
+            }
+            (TabAct::Pick(_), Key::Blank(id)) => calls::pick_blank(app, &browser, id, coming, tx),
             (TabAct::Close(_), Key::Page(id)) => return calls::close_page(app, &browser, id),
-            // As React, which only leaves it: the task sent from here still has it.
-            (TabAct::Close(_), Key::Blank(_)) if row == NEW_TASK_ROW => web(app).leave_blanks(&browser),
+            // For good, or it would turn up as a tab of the task sent from here.
+            (TabAct::Close(_), Key::Blank(id)) if coming => _ = web(app).close_blank(&browser, id),
             (TabAct::Close(_), Key::Blank(id)) => return Some(json!(web(app).close_blank(&browser, id))),
             (TabAct::Duplicate(_), Key::Page(id)) => calls::duplicate(app, &browser, id),
             (TabAct::Reopen(_, was), _) => {
@@ -274,6 +279,12 @@ fn browser_in(app: &App, row: &str) -> Option<String> {
 /// The row has put the browser up by now, so with no engine it is taken down again.
 fn new_page(app: &mut App, row: &str, browser: &str, tx: &mut Tx) -> Option<Value> {
     if Engine::here(app) {
+        // The new task page's own is shown again, never another beside it.
+        let open = web(app).blanks(browser).active.filter(|_| row == NEW_TASK_ROW);
+        if let Some(open) = open {
+            calls::focus_address(app, browser, tx);
+            return Some(json!(blank_key(open)));
+        }
         return Some(json!(blank_key(calls::new_tab(app, browser, tx))));
     }
     if row == NEW_TASK_ROW {
@@ -331,24 +342,23 @@ fn row_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
     pages.chain(empty).collect()
 }
 
-/// The New task row's, which React draws plainer: no page's colour, glow or
-/// menu, and one new tab at most, there only while it is the one shown.
+/// The New task row's, which React draws plainer: no page's colour, glow or menu.
 fn coming_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
     let look = app.look();
-    let blank = w.blanks(browser).active;
+    let blanks = w.blanks(browser);
     let pages = w.pages(browser).iter().map(|t| RowTab {
-        active: t.active && blank.is_none(),
+        active: t.active && blanks.active.is_none(),
         ..RowTab::new(
             format!("page:{}", t.id),
             icons::of_tab(app, t, look.c.foreground),
             w.label(t),
         )
     });
-    let blank = blank.map(|id| RowTab {
-        active: true,
-        ..RowTab::new(blank_key(id), marks::globe(look), "New tab")
+    let empty = blanks.ids.iter().map(|id| RowTab {
+        active: blanks.active == Some(*id),
+        ..RowTab::new(blank_key(*id), marks::globe(look), "New tab")
     });
-    pages.chain(blank).collect()
+    pages.chain(empty).collect()
 }
 
 /// Elements nobody sees: what has to happen when the session, or where one is

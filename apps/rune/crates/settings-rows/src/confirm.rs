@@ -12,6 +12,7 @@ pub struct CancelOrConfirm {
     busy: bool,
     gap: f32,
     muted: bool,
+    wrap: bool,
     ahead: Vec<El>,
 }
 
@@ -24,6 +25,7 @@ impl CancelOrConfirm {
             busy: false,
             gap: 6.0,
             muted: false,
+            wrap: false,
             ahead: Vec::new(),
         }
     }
@@ -48,6 +50,12 @@ impl CancelOrConfirm {
     /// Among the quiet lines under a row, whose ink Cancel takes.
     pub fn muted(mut self) -> Self {
         self.muted = true;
+        self
+    }
+
+    /// Takes more lines where one is too narrow for it.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
         self
     }
 
@@ -88,13 +96,14 @@ impl CancelOrConfirm {
             .build(look);
         // Not left to `disabled` alone: a second press must not send the write twice.
         let act = if self.busy { act } else { act.on_press(confirm) };
-        row()
+        let ask = row()
             .key(self.key)
             .items_center()
             .gap(self.gap)
             .children(self.ahead)
             .child(keep)
-            .child(act)
+            .child(act);
+        if self.wrap { ask.flex_wrap().justify_end() } else { ask }
     }
 }
 

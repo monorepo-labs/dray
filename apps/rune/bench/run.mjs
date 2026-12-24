@@ -3,10 +3,11 @@
 // how soon it is usable, and how its frames come while somebody uses it. The
 // React app and this one are driven by the same clicks at the same places.
 //
-//   node bench/run.mjs <app binary> <scene>… [--home DIR] [--runs 3] [--json FILE]
+//   node bench/run.mjs <app binary> <scene>… [--home DIR] [--runs 3] [--json FILE] [--browser]
 //
 // Scenes: load (front, covered, minimised), idle, start, cold, chat, switch,
-// type, scroll, diff, soak. See bench/README.md for what each needs and means.
+// type, scroll, diff, soak. `--browser` opens page.html beside load, idle and
+// soak and counts its Chromium. See bench/README.md for what each needs and means.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -14,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { checkBrowser, tree as treeOf } from "./procs.mjs";
+import { benchEnv, checkBrowser, serverPid, tree as treeOf } from "./procs.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -27,6 +28,7 @@ const runs = Number(option("--runs", 3));
 const out = option("--json");
 const secs = Number(option("--secs", 12));
 const minutes = Number(option("--minutes", 15));
+const browser = argv.includes("--browser") && !!argv.splice(argv.indexOf("--browser"), 1);
 const [binary, ...wanted] = argv;
 const XBENCH = process.env.XBENCH ?? path.join(root, "xbench");
 /** The window, and the size of its frame's inside: the same for both apps. */
@@ -44,17 +46,28 @@ const tree = (pid) => treeOf(pid).map((p) => p.pid);
 const ticks = (file) => { const s = stat(file); return Number(s[11]) + Number(s[12]) || 0; };
 const pss = (pids) => pids.reduce((sum, p) => sum + Number(/^Pss:\s+(\d+)/m.exec(read(`/proc/${p}/smaps_rollup`))?.[1] ?? 0), 0) / 1024;
 
+/** What this run put on the machine, taken off again however it ends. */
+let opened, sheet, page;
+process.on("exit", () => {
+  sheet?.kill();
+  page?.kill();
+  for (const p of opened ? tree(opened.pid) : []) try { process.kill(p, "SIGKILL"); } catch {}
+});
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(1));
+
+/** Every process of the app's, a browser's that left its tree too. */
+const pidsOf = (app) => [...new Set([...tree(app.pid), ...checkBrowser(app.pid, root, browser)])];
+
 /** CPU over `seconds` as % of one core, in all and on the thread that draws, and PSS in MB. */
 async function cost(app, seconds = secs) {
-  checkBrowser(app.pid, root, false);
-  const pids = tree(app.pid);
+  const pids = pidsOf(app);
   const main = pids.find((p) => read(`/proc/${p}/comm`).startsWith("WebKitWebProc")) ?? app.pid;
   const all = () => pids.reduce((sum, p) => sum + ticks(`/proc/${p}/stat`), 0);
   const one = () => ticks(`/proc/${main}/task/${main}/stat`);
   const [t, a, m] = [performance.now(), all(), one()];
   await sleep(seconds * 1000);
   // One that started midway was in only part of the numbers.
-  checkBrowser(app.pid, root, false);
+  checkBrowser(app.pid, root, browser);
   const over = (n) => +((n / HZ / ((performance.now() - t) / 1000)) * 100).toFixed(1);
   return { cpu: over(all() - a), main: over(one() - m), mb: Math.round(pss(pids)) };
 }
@@ -67,13 +80,14 @@ function windowOf(pids) {
 }
 
 async function open() {
-  const env = { ...process.env, HOME: path.join(root, "home"), DRAY_HOME: path.join(root, "data"), DRAY_NO_ANALYTICS: "1" };
-  for (const name of ["DRAY_SESSION_ID", "DRAY_ENDPOINT", "WAYLAND_DISPLAY"]) delete env[name];
-  for (const name of Object.keys(env)) if (name.startsWith("XDG_") && name.endsWith("_HOME")) delete env[name];
+  if (!serverPid(root)) throw new Error("start the load first: bench/load.mjs start");
+  const env = benchEnv(root);
+  delete env.WAYLAND_DISPLAY;
   const log = fs.openSync(path.join(root, `${path.basename(binary)}.log`), "a");
   const started = performance.now();
   const child = spawn(path.resolve(binary), [], { env, detached: true, stdio: ["ignore", log, log] });
   child.unref();
+  opened = child;
   let win;
   for (let n = 0; n < 1500 && !win; n++) {
     win = windowOf([child.pid]);
@@ -92,10 +106,18 @@ async function place(app) {
 }
 
 async function close(app) {
+  // A tab outlives the app, and the next run opens its own.
+  if (browser) {
+    // The keys go to whatever window has the focus, which a minimised one has given away.
+    await place(app);
+    if (sh("xdotool", "getactivewindow") !== app.win) throw new Error("the app would not come to the front: close its page by hand");
+    drive(app, ["key ctrl+w", "sleep 1500"]);
+  }
   const pids = tree(app.pid);
   try { process.kill(app.pid, "SIGTERM"); } catch {}
   for (let n = 0; n < 50 && pids.some((p) => fs.existsSync(`/proc/${p}`)); n++) await sleep(100);
   for (const p of pids) try { process.kill(p, "SIGKILL"); } catch {}
+  opened = undefined;
   await sleep(500);
 }
 
@@ -122,8 +144,12 @@ const spread = (xs) => (xs.length ? { median: ms(at(xs, 0.5)), p95: ms(at(xs, 0.
 /** From an input to the first frame, and to the frame after which the watched part stayed as it ended. */
 function settled(log) {
   const from = log.findLast((e) => e.what === "in").t;
-  const frames = log.filter((e) => e.what === "frame" && e.t >= from);
+  const before = log.findLast((e) => e.what === "frame" && e.t < from)?.arg;
+  const all = log.filter((e) => e.what === "frame" && e.t >= from);
+  // The row under the pointer is drawn first, with the watched part as it was.
+  const frames = all.slice(Math.max(0, all.findIndex((f) => f.arg !== before)));
   const last = frames.at(-1)?.arg;
+  if (last === undefined || last === before) throw new Error("the click changed nothing in the watched part");
   let when;
   for (const f of frames.toReversed()) {
     if (f.arg !== last) break;
@@ -142,14 +168,20 @@ async function ready(first) {
   await sleep(3000);
   await place(app);
   if (first) drive(app, [click(first), "sleep 2500"]);
+  if (browser) drive(app, ["key ctrl+t", "sleep 2500", "type 30 localhost", "key shift+colon", `type 30 ${PORT}`, "key Return", "sleep 6000"]);
   return app;
 }
 
+const PORT = 4199;
+// A process of its own: this one stops while xbench works, and would answer nothing.
+const SERVE = `const html = fs.readFileSync(process.argv[1]); http.createServer((_, res) => res.end(html)).listen(${PORT}, "127.0.0.1")`;
+if (browser) page = spawn(process.execPath, ["-e", SERVE, path.join(HERE, "page.html")], { stdio: "ignore" });
+
 /** A plain window over the whole screen. */
 async function cover() {
-  const child = spawn(XBENCH, ["cover"], { stdio: "ignore" });
+  sheet = spawn(XBENCH, ["cover"], { stdio: "ignore" });
   await sleep(800);
-  return () => child.kill();
+  return () => sheet.kill();
 }
 
 /** Runs the steps and says what the app spent on it. */
@@ -166,8 +198,13 @@ let corner;
 async function cornerOf() {
   const app = await open();
   await sleep(4000);
-  const said = sh("xwininfo", "-id", app.win);
+  const at = cornerNow(app);
   await close(app);
+  return at;
+}
+
+function cornerNow(app) {
+  const said = sh("xwininfo", "-id", app.win);
   return ["X", "Y"].map((a) => Number(new RegExp(`Absolute upper-left ${a}:\\s+(-?\\d+)`).exec(said)[1]));
 }
 
@@ -188,11 +225,13 @@ async function launch(cold) {
   const began = Number(process.hrtime.bigint()) / 1e6;
   const app = await open();
   await new Promise((r) => watcher.on("close", r));
+  const now = cornerNow(app);
+  if (String(now) !== String(corner)) throw new Error(`watched the wrong place: it opened at ${now}, not ${corner}`);
   const log = text.split("\n").filter(Boolean).map((l) => l.split(" ")).map(([t, what, arg]) => ({ t: +t, what, arg }));
   const before = log.findLast((e) => e.what === "frame" && e.t < began)?.arg;
   const frames = log.filter((e) => e.what === "frame" && e.t >= began && e.arg !== before);
-  const last = frames.at(-1).arg;
-  const row = { first: Math.round(frames[0].t - began), usable: Math.round(frames.find((f) => f.arg === last).t - began), mb: Math.round(pss(tree(app.pid))) };
+  const stays = frames.findLastIndex((f) => f.arg !== frames.at(-1).arg) + 1;
+  const row = { first: Math.round(frames[0].t - began), usable: Math.round(frames[stays].t - began), mb: Math.round(pss(tree(app.pid))) };
   await close(app);
   return row;
 }
@@ -230,27 +269,27 @@ const scenes = {
     await close(app);
     return { first: ms(first), done: ms(done) };
   },
-  /** Ten tasks one after another, then again now they are held. */
+  /** Ten tasks one after another, then the last six again: both apps hold eight. */
   async switch() {
     const app = await ready("bot");
-    const pass = () => {
+    const pass = (from) => {
       const all = [];
-      for (let n = 1; n <= 10; n++) all.push(settled(drive(app, [watch("chat"), "sleep 100", click(`open${n}`), "sleep 1100"])).done ?? NaN);
+      for (let n = from; n <= 10; n++) all.push(settled(drive(app, [watch("chat"), "sleep 100", click(`open${n}`), "sleep 1100"])).done ?? NaN);
       return spread(all.filter(Number.isFinite));
     };
-    const row = { fresh: pass(), again: pass() };
+    const row = { fresh: pass(1), again: pass(5) };
     await close(app);
     return row;
   },
-  /** A key every 70 ms while a reply streams at thirty words a second. */
+  /** A key every 150 ms while a reply streams at thirty words a second. */
   async type() {
     const app = await ready("stream");
     drive(app, [click("composer"), "sleep 300"]);
-    load("send", "stream", "stream 30 14");
+    load("send", "stream", "stream 30 18");
     await sleep(2500);
     // Short of the composer's width, so no line wraps out of the watched part.
     const text = "the order page reads each row from a list the server keeps and the total moves";
-    const { log, cpu } = await spent(app, [watch("composer_text"), "sleep 200", `type 70 ${text}`, "sleep 500"]);
+    const { log, cpu } = await spent(app, [watch("composer_text"), "sleep 200", `type 150 ${text}`, "sleep 500"]);
     let shown;
     const waits = [];
     const waiting = [];
@@ -273,7 +312,7 @@ const scenes = {
     const app = await ready("bot");
     const mb = [];
     for (let n = 0; n <= minutes; n++) {
-      mb.push(Math.round(pss(tree(app.pid))));
+      mb.push(Math.round(pss(pidsOf(app))));
       if (n < minutes) await sleep(60_000);
     }
     const last = await cost(app);

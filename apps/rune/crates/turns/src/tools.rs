@@ -64,6 +64,13 @@ pub fn summary(name: &str, kind: ToolType, input: &Value) -> Option<String> {
     }
 }
 
+/// How many questions a call asks. `None` for one that asks none.
+pub fn question_count(name: &str, input: &Value) -> Option<usize> {
+    let (_, [.., noun]) = VERBS.iter().find(|(n, _)| *n == name)?;
+    let questions = input.get("questions").filter(|_| *noun == "question")?;
+    questions.as_array().map(Vec::len)
+}
+
 /// `[running, done, noun]` by the name the harness sends. The noun is what a
 /// collapsed run counts.
 #[rustfmt::skip]

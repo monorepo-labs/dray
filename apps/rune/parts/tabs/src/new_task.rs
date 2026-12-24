@@ -56,10 +56,14 @@ pub fn strip(app: &App) -> El {
     tabs(app, ROW, items, wiring, eases).child(settled(plus(app), eases))
 }
 
-/// The last page closed takes the browser off screen, back to the page.
+/// The last page closed takes the browser off screen, back to the page. An empty
+/// tab left beside it doesn't hold it there: there is nothing on screen to close.
 pub fn tick(app: &mut App) -> bool {
     let up = up(app) && app.new_task_view() == View::Browser;
-    let gone = up && app.tabs(View::Browser, ROW).is_some_and(|t| t.is_empty());
+    let gone = up
+        && app
+            .tabs(View::Browser, ROW)
+            .is_some_and(|t| !t.iter().any(|t| t.active || t.key.starts_with("page:")));
     if gone {
         app.set_view(ROW, View::Chat);
     }

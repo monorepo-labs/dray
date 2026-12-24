@@ -171,6 +171,11 @@ impl<'a> Binding<'a> {
         self.models.iter().find(|m| m.id == self.model)
     }
 
+    /// This Mac's name for the model, for while its own server has listed none.
+    pub fn local_name(&self) -> Option<&'a str> {
+        self.store?.local_model_name()
+    }
+
     /// Whether a control waits for the turn to end.
     pub fn locked(&self, control: Control) -> bool {
         self.store.is_some_and(|s| s.locked(control))

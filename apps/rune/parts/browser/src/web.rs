@@ -435,6 +435,19 @@ impl Web {
         self.sync();
     }
 
+    /// Leaves the blank on screen for another view, closing one with nothing
+    /// typed in it and no page on its way.
+    pub fn leave_blank(&mut self, session: &str) {
+        let Some(id) = self.blanks(session).active else { return };
+        let loading = self.opening.get(session).is_some_and(|o| o.blank == Some(id));
+        let typed = self.drafts.get(&blank_key(session, id));
+        if loading || typed.is_some_and(|t| !t.trim().is_empty()) {
+            self.leave_blanks(session);
+        } else {
+            self.close_blank(session, id);
+        }
+    }
+
     /// Shows a blank. A parked page in it is taken out, for the caller to load.
     pub fn pick_blank(&mut self, session: &str, id: u32) -> Option<ParkedPage> {
         self.errors.remove(session);

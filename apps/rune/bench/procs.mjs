@@ -10,17 +10,19 @@ import { fileURLToPath } from "node:url";
  * What the bench's server and apps run with. On a Mac both would reach past
  * their home: Dray Island is one process and one preferences domain for the
  * whole Mac, so the commands that write to it, stop it or ping it do nothing
- * here, and the real agents are off `PATH`. The vault stays out of the Keychain.
+ * here, and the real agents are off `PATH`. The vault stays out of the keychain on
+ * both, and no variable names the reader's own folders or keys.
  */
 export function benchEnv(root) {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const env = { ...process.env, HOME: path.join(root, "home"), DRAY_HOME: path.join(root, "data"), DRAY_NO_ANALYTICS: "1", PATH: `${here}:${process.env.PATH}` };
-  for (const name of ["DRAY_SESSION_ID", "DRAY_ENDPOINT", "CLAUDE_CODE_OAUTH_TOKEN"]) delete env[name];
+  const env = { ...process.env, HOME: path.join(root, "home"), DRAY_HOME: path.join(root, "data"), DRAY_NO_ANALYTICS: "1", DRAY_VAULT_KEEPER: "passphrase", PATH: `${here}:${process.env.PATH}` };
+  for (const name of ["DRAY_SESSION_ID", "DRAY_ENDPOINT"]) delete env[name];
+  for (const name of Object.keys(env)) if (/^(XDG_.*_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME|GROK_HOME|PI_CODING_AGENT_DIR|GH_CONFIG_DIR|.*_(API_KEY|TOKEN))$/.test(name)) delete env[name];
   if (process.platform !== "darwin") return env;
   const stubs = path.join(root, "stubs");
   fs.mkdirSync(stubs, { recursive: true });
   for (const name of ["defaults", "notifyutil", "pkill", "open"]) fs.writeFileSync(path.join(stubs, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  return { ...env, DRAY_VAULT_KEEPER: "passphrase", PATH: `${stubs}:${here}:/usr/bin:/bin:/usr/sbin:/sbin` };
+  return { ...env, PATH: `${stubs}:${here}:/usr/bin:/bin:/usr/sbin:/sbin` };
 }
 
 /** Every process there is: `{ pid, ppid, args }`. */
@@ -30,6 +32,20 @@ export function processes() {
     const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), args: m[3] }] : [];
   });
+}
+
+/**
+ * The pid of the server on the bench's home, or 0. The files outlive a crash or a restart,
+ * and a pid is handed out again. An app whose server has gone starts one of its own there,
+ * which only the server's own file names.
+ */
+export function serverPid(root) {
+  const lines = (file) => { try { return fs.readFileSync(path.join(root, file), "utf8").split("\n"); } catch { return []; } };
+  const all = processes();
+  const [pid, binary] = lines("server.pid");
+  if (binary && all.some((p) => p.pid === Number(pid) && p.args.startsWith(binary))) return Number(pid);
+  const own = Number(lines("data/serve-port")[2]);
+  return all.some((p) => p.pid === own && p.args.includes("--serve")) ? own : 0;
 }
 
 /** The app and every process it started, bar a server and what that runs. */

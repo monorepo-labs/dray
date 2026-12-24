@@ -100,7 +100,39 @@ struct View {
     error: Option<PrUnavailable>,
     loading: bool,
     acting: Option<PrActing>,
+    /// Apart from `error`, which every read that works clears.
+    failed: Option<FailedWrite>,
     poll: Every,
+}
+
+/// A write on its way. It carries what it is for, since its view may have been
+/// to another branch and back, or be on the next write, by the time it answers.
+pub struct Writing {
+    pub key: Key,
+    action: PrAction,
+    /// As it stood when the write went.
+    pr: Option<PullRequest>,
+}
+
+/// A write that failed, and the pull request as it stood when it went.
+struct FailedWrite {
+    error: PrUnavailable,
+    action: PrAction,
+    pr: PullRequest,
+}
+
+impl FailedWrite {
+    /// Whether it is still worth showing beside `prs`. A read that worked says
+    /// nothing about the write, so the error outlives it, until the pull
+    /// request has moved some other way or left the list.
+    fn stands(&self, prs: &[PullRequest]) -> bool {
+        let now = prs.iter().find(|p| p.url == self.pr.url && p.state == self.pr.state);
+        now.is_some_and(|now| match self.action {
+            PrAction::Ready => now.is_draft,
+            PrAction::DeleteBranch => now.head_ref_exists,
+            PrAction::Merge(_) | PrAction::Reopen => true,
+        })
+    }
 }
 
 /// A `prs_for_branch` call to make. Its answer goes to [`Panels::land`].
@@ -150,7 +182,11 @@ impl Panels {
     pub fn read(&self, view: &str) -> PanelRead<'_> {
         self.views.get(view).map_or(PanelRead::default(), |v| PanelRead {
             prs: &v.prs,
-            error: v.error.as_ref(),
+            error: v
+                .failed
+                .as_ref()
+                .filter(|failed| failed.stands(&v.prs))
+                .map_or(v.error.as_ref(), |failed| Some(&failed.error)),
             loading: v.loading,
             acting: v.acting,
         })
@@ -171,6 +207,7 @@ impl Panels {
             v.prs = held.unwrap_or_default();
             // A write still out belongs to the branch being left.
             (v.key, v.error, v.loading, v.acting) = (key, None, false, None);
+            v.failed = None;
         }
         if moved || (woke && self.focused) {
             self.load(view, false, now);
@@ -192,7 +229,17 @@ impl Panels {
         self.retime(now);
     }
 
+    /// The reader's own Refresh, which also puts a failed write's error away.
     pub fn refresh(&mut self, view: &'static str, now: i64) {
+        if let Some(v) = self.views.get_mut(view) {
+            v.failed = None;
+        }
+        self.reread(view, now);
+    }
+
+    /// The app's own, on a turn's end or a push. Nobody asked for it, so a
+    /// failed write's error stays.
+    pub fn reread(&mut self, view: &'static str, now: i64) {
         self.load(view, true, now);
         self.retime(now);
     }
@@ -217,23 +264,31 @@ impl Panels {
         self.retime(now);
     }
 
-    /// Starts a write, answering the checkout it runs in, or `None` while another is out.
-    pub fn act(&mut self, view: &str, number: u64, action: PrAction) -> Option<Key> {
+    /// Starts a write, or answers `None` while another is out.
+    pub fn act(&mut self, view: &str, number: u64, action: PrAction) -> Option<Writing> {
         let v = self.views.get_mut(view)?;
         if v.acting.is_some() {
             return None;
         }
         let key = v.key.clone()?;
-        v.acting = Some(PrActing { number, action });
-        Some(key)
+        let pr = v.prs.iter().find(|p| p.number == number).cloned();
+        (v.acting, v.failed) = (Some(PrActing { number, action }), None);
+        Some(Writing { key, action, pr })
     }
 
     /// A write's answer. The rows are read back, not guessed.
-    pub fn acted(&mut self, view: &'static str, key: &Key, error: Option<PrUnavailable>, now: i64) {
-        let Some(v) = self.views.get_mut(view).filter(|v| v.key.as_ref() == Some(key)) else {
+    pub fn acted(&mut self, view: &'static str, write: Writing, error: Option<PrUnavailable>, now: i64) {
+        let Writing { key, action, pr } = write;
+        let Some(v) = self.views.get_mut(view).filter(|v| v.key.as_ref() == Some(&key)) else {
             return;
         };
-        (v.error, v.acting) = (error, None);
+        v.acting = None;
+        match error {
+            None => v.error = None,
+            Some(error) => {
+                v.failed = pr.map(|pr| FailedWrite { error, action, pr });
+            }
+        }
         self.load(view, true, now);
         self.retime(now);
     }
@@ -489,10 +544,46 @@ mod tests {
         assert!(acting.is(7, PrAction::Merge(MergeMethod::Rebase)));
         assert!(!acting.is(8, merge) && !acting.is(7, PrAction::Ready));
 
-        p.acted("session", &key, Some(PrUnavailable::Other("no".into())), 1);
+        p.acted("session", key, Some(PrUnavailable::Other("no".into())), 1);
         let read = p.read("session");
         assert!(read.acting.is_none() && read.error.is_some() && read.loading);
-        one(&mut p);
+        let ask = one(&mut p);
+        p.land(&ask, Ok(vec![pr("OPEN", &[])]), 2);
+        assert!(
+            p.read("session").error.is_some(),
+            "a read that worked says nothing about it"
+        );
+        p.reread("session", 3);
+        assert!(p.read("session").error.is_some(), "nor does one nobody asked for");
+        p.refresh("session", 4);
+        assert!(p.read("session").error.is_none());
+    }
+
+    #[test]
+    fn a_failed_write_is_said_until_what_was_asked_has_happened_some_other_way() {
+        let merge = PrAction::Merge(MergeMethod::Squash);
+        let failed = |action, pr: &PullRequest| FailedWrite {
+            error: PrUnavailable::NoCli,
+            action,
+            pr: pr.clone(),
+        };
+        let open = pr("OPEN", &[]);
+        let draft = PullRequest {
+            is_draft: true,
+            ..open.clone()
+        };
+        let headless = PullRequest {
+            head_ref_exists: false,
+            ..open.clone()
+        };
+        let one = std::slice::from_ref;
+        assert!(failed(merge, &open).stands(one(&open)));
+        assert!(failed(PrAction::DeleteBranch, &open).stands(one(&open)));
+        assert!(failed(PrAction::Ready, &draft).stands(one(&draft)));
+        assert!(!failed(merge, &open).stands(&[pr("MERGED", &[])]));
+        assert!(!failed(PrAction::Ready, &draft).stands(one(&open)));
+        assert!(!failed(PrAction::DeleteBranch, &open).stands(&[headless]));
+        assert!(!failed(merge, &open).stands(&[]));
     }
 
     #[test]
@@ -502,7 +593,20 @@ mod tests {
         p.show("session", CWD, Some("other"), true, 1);
         assert!(p.read("session").acting.is_none());
         one(&mut p);
-        p.acted("session", &key, Some(PrUnavailable::NoCli), 2);
+        p.acted("session", key, Some(PrUnavailable::NoCli), 2);
         assert!(p.read("session").error.is_none() && p.take_asks().is_empty());
+    }
+
+    #[test]
+    fn a_write_refused_after_going_away_and_back_is_said_as_its_own() {
+        let mut p = open(true, &[]);
+        let merge = p.act("session", 7, PrAction::Merge(MergeMethod::Squash)).unwrap();
+        p.show("session", CWD, Some("other"), true, 1);
+        p.show("session", CWD, Some("feature"), true, 1);
+        p.act("session", 7, PrAction::DeleteBranch).unwrap();
+        p.acted("session", merge, Some(PrUnavailable::NoCli), 2);
+        let failed = p.views["session"].failed.as_ref().unwrap();
+        assert!(matches!(failed.action, PrAction::Merge(_)));
+        assert_eq!(p.read("session").error, Some(&PrUnavailable::NoCli));
     }
 }

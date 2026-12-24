@@ -13,6 +13,7 @@ use crate::chip::{Placed, place};
 use crate::drawn;
 use crate::field::{CHIP_PAD, CHIP_SCALE};
 use crate::history::{Entry, diff_range, push_entry};
+use crate::moved::move_text;
 
 /// Cuts a prompt into its runs: [`highlight_segments`], then [`with_issue_titles`]
 /// for the issues picked into it. They must be the prompt back exactly.
@@ -283,6 +284,17 @@ impl Editor {
         self.set(value, start + text.len());
     }
 
+    /// Moves what is selected to `at` in the drawn text, where a drag let it go.
+    pub(crate) fn move_selection(&mut self, at: usize) {
+        let (start, end) = self.selection();
+        let tags = place((self.parse)(&self.value), None).into_iter();
+        let tags: Vec<_> = tags.filter(|p| p.label.is_some()).map(|p| p.start..p.end()).collect();
+        let to = drawn::value_at(&self.edit, at);
+        if let Some((value, caret)) = move_text(&self.value, start..end, to, &tags) {
+            self.set(value, caret);
+        }
+    }
+
     /// Goes back one state. Answers false where there is none.
     pub fn undo(&mut self) -> bool {
         self.at.checked_sub(1).is_some_and(|to| self.restore(to))
@@ -444,6 +456,11 @@ impl Editor {
             _ => None,
         });
         let right = text == self.edit.text && chips.eq(self.edit.pills());
+        // One reaching a chip opens it, and has to outlive that, or the
+        // Backspace after a select all deletes nothing.
+        let held = (self.focused && value == self.value && !self.edit.selected().is_empty())
+            .then(|| [self.edit.anchor, self.edit.focus].map(|at| drawn::value_at(&self.edit, at)))
+            .filter(|[anchor, focus]| *anchor.min(focus) == caret);
         if !right {
             if self.composing() {
                 self.edit.replace_text(text);
@@ -461,7 +478,10 @@ impl Editor {
             }
             self.edit.set_marks(marks);
         }
-        if !right || caret != drawn::value_at(&self.edit, self.edit.range().0) {
+        if let Some([anchor, focus]) = held.filter(|_| !right) {
+            let [anchor, focus] = [anchor, focus].map(|at| drawn::drawn_at(&self.edit, at));
+            self.edit.set_selection(anchor, focus);
+        } else if !right || caret != drawn::value_at(&self.edit, self.edit.range().0) {
             self.edit.set_caret(drawn::drawn_at(&self.edit, caret));
         }
         self.value = value;

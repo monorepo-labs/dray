@@ -19,6 +19,7 @@ mod editor;
 mod field;
 mod focus;
 mod history;
+mod moved;
 
 pub use chip::{Placed, chip_label, place};
 pub use copy::{Chip, spell_chips, text_with_chips};

@@ -313,7 +313,7 @@ pub fn look_turn(app: &mut App) {
 pub fn repo_moved(app: &mut App, pull_request: bool) {
     look_head(app);
     if pull_request {
-        ui_prs::refresh_prs(app, TASK_VIEW);
+        ui_prs::reread_prs(app, TASK_VIEW);
     }
 }
 

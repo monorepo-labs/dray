@@ -119,7 +119,9 @@ impl Pane<'_> {
 
     /// A row's age, as every one here ends.
     fn age(&self, comment: &PrComment) -> El {
-        text(relative(&comment.created_at, self.app.now)).font(type_::UI)
+        text(relative(&comment.created_at, self.app.now))
+            .font(type_::UI)
+            .shrink_by(0.0)
     }
 
     fn card(&self, pr: &PullRequest, state: &Row, i: usize, comment: &PrComment, picks: Option<&PullBody>) -> El {
@@ -158,17 +160,25 @@ impl Pane<'_> {
                 16.0,
                 comment.avatar.as_deref(),
             ))
-            .child(line(comment.author.clone()).color(self.look.var("--sidebar-foreground")))
-            .children(verdict.map(|(word, ink)| line(word.into()).color(ink)))
+            .child(
+                line(comment.author.clone())
+                    .truncate()
+                    .color(self.look.var("--sidebar-foreground")),
+            )
+            .children(verdict.map(|(word, ink)| line(word.into()).shrink_by(0.0).color(ink)))
             .children(comment.path.as_ref().map(|path| self.place(path, c.muted_foreground)))
-            .children(comment.resolved.then(|| line("resolved".into()).color(self.faint())))
+            .children(
+                comment
+                    .resolved
+                    .then(|| line("resolved".into()).shrink_by(0.0).color(self.faint())),
+            )
             // Shut, the first line stands in for the body.
             .child(if preview {
                 line(first.clone()).truncate().grow(1.0).min_w(0.0)
             } else {
                 kit::grow()
             })
-            .children(replied.clone().map(line))
+            .children(replied.clone().map(|said| line(said).shrink_by(0.0)))
             .child(self.age(comment).color(c.muted_foreground));
         let head = if expandable {
             // All the row says, as a button's own text reads in the browser.
@@ -225,7 +235,11 @@ impl Pane<'_> {
 
     /// Where a note hangs: the file and its line, the whole path under the pointer.
     fn place(&self, path: &str, ink: rune::Color) -> El {
-        text(thread_label(path)).font(type_::UI.mono()).color(ink).help(path)
+        text(thread_label(path))
+            .font(type_::UI.mono())
+            .color(ink)
+            .truncate()
+            .help(path)
     }
 
     /// What is folded inside a row, hung off a rule: a review's file comments,
@@ -243,15 +257,19 @@ impl Pane<'_> {
                 .items_center()
                 .gap(6.0)
                 .children(tick)
-                .children(thread.map(|path| self.place(path, ink).truncate()))
+                .children(thread.map(|path| self.place(path, ink)))
                 .child(faces::person_photo(
                     self.look,
                     &comment.author,
                     14.0,
                     comment.avatar.as_deref(),
                 ))
-                .child(line(comment.author.clone()).color(c.muted_foreground))
-                .children(comment.resolved.then(|| line("resolved".into()).color(self.faint())))
+                .child(line(comment.author.clone()).truncate().color(c.muted_foreground))
+                .children(
+                    comment
+                        .resolved
+                        .then(|| line("resolved".into()).shrink_by(0.0).color(self.faint())),
+                )
                 .child(self.age(comment).color(self.faint()));
             col()
                 .w_full()

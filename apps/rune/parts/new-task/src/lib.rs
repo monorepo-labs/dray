@@ -46,8 +46,8 @@ impl Part for NewTask {
         state::connected(app);
     }
 
-    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
-        state::event(app, name);
+    fn event_from(&self, server: &str, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        state::event(app, server, name);
     }
 
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {

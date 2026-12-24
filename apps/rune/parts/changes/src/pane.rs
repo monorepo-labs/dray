@@ -44,13 +44,21 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
         .min_w(0.0)
         .help(file.path.clone())
         .help_delay(0.5)
-        .child(text(name).font(type_::UI).color(look.var("--sidebar-foreground")))
+        .child(
+            text(name)
+                .font(type_::UI)
+                .color(look.var("--sidebar-foreground"))
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
         .children((!dir.is_empty()).then(|| {
             text(dir.trim_end_matches('/'))
                 .font(type_::UI)
                 .color(muted)
                 .truncate()
-                .shrink()
+                // Gives way whole before the name does.
+                .shrink_by(9999.0)
                 .min_w(0.0)
         }));
     // Named for the screen: two can be up, and a tooltip goes by its key.
@@ -69,7 +77,7 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
         .px(12.0)
         .child(file_icon(&file.path, false, 16.0))
         .child(path)
-        .child(size(look, file))
+        .child(size(look, file).shrink_by(0.0))
         .child(toggle.shrink_by(0.0));
 
     let body = if file.binary {

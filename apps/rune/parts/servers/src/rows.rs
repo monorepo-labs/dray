@@ -63,6 +63,8 @@ pub struct Confirm<'a> {
     pub busy: bool,
     /// Among the lines under a row, whose muted ink Cancel takes.
     pub quiet: bool,
+    /// Whether it takes more lines where one is too narrow.
+    pub wrap: bool,
     pub keep: Do,
     pub go: Do,
 }
@@ -77,6 +79,9 @@ impl Confirm<'_> {
         let mut ask = CancelOrConfirm::new(self.key, self.verb).busy(self.busy);
         if self.quiet {
             ask = ask.muted();
+        }
+        if self.wrap {
+            ask = ask.wrap();
         }
         if let Some(lead) = self.lead {
             ask = ask.child(line(look, lead));

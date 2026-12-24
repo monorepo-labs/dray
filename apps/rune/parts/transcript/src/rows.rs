@@ -46,8 +46,15 @@ pub enum Row {
     /// What a folded turn ends on.
     Final(usize),
     Failed(usize),
-    /// A turn that draws nothing, which keeps its place between its neighbours.
-    Empty(usize),
+}
+
+impl Row {
+    pub fn turn(&self) -> usize {
+        match *self {
+            Row::Prompt(t) | Row::Work(t, _) | Row::Card(t, _) | Row::Final(t) | Row::Failed(t) => t,
+            Row::Fold { turn, .. } | Row::Live { turn, .. } => turn,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,7 +104,7 @@ fn hidden_label(hidden: &[&Item]) -> String {
     fold_label(calls, messages, hidden.len())
 }
 
-/// Every line, top to bottom. `open` holds the folds the reader opened.
+/// Every line, top to bottom. A turn that draws nothing has none. `open` holds the folds the reader opened.
 pub fn lines(transcript: &Transcript, open: &HashMap<String, bool>) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     for (t, turn) in transcript.turns.iter().enumerate() {
@@ -109,9 +116,6 @@ pub fn lines(transcript: &Transcript, open: &HashMap<String, bool>) -> Vec<Line>
             next_card: 0,
         };
         rows.build(transcript, open);
-        if rows.out.is_empty() {
-            rows.out.push(Row::Empty(t));
-        }
         lines.extend(rows.out.into_iter().map(|row| Line { row, gap: GAP }));
         if let Some(first) = lines.get_mut(from) {
             first.gap = if from == 0 { 0.0 } else { TURN_GAP };
@@ -224,8 +228,7 @@ impl TurnRows<'_> {
         }
         if open && !drawn.is_empty() {
             items.for_each(|i| self.work(i));
-        } else {
-            // There before its first row is, as in React, so the gap over it is too.
+        } else if !drawn.is_empty() {
             self.out.push(Row::Live {
                 turn: self.t,
                 stretch: s,
@@ -297,7 +300,6 @@ mod tests {
                 Row::Card(..) => "card".into(),
                 Row::Final(_) => "final".into(),
                 Row::Failed(_) => "failed".into(),
-                Row::Empty(_) => "empty".into(),
             })
             .collect()
     }
@@ -384,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_keeps_its_gaps_with_nothing_to_draw() {
+    fn a_turn_that_draws_nothing_leaves_no_place() {
         // Stopped before a word, twice: Dray's own prompt draws nothing either.
         let own = json!({ "type": "user_message", "text": "Say hello", "kickoff": true });
         let all = vec![
@@ -399,9 +401,9 @@ mod tests {
         ];
         let t = built(all, true);
         let rows = lines(&t, &HashMap::new());
-        assert_eq!(shape(&t, &[]), ["prompt", "row", "empty", "empty", "prompt", "live 0"]);
+        assert_eq!(shape(&t, &[]), ["prompt", "row", "prompt"]);
         let gaps: Vec<f32> = rows.iter().map(|l| l.gap).collect();
-        assert_eq!(gaps, [0.0, GAP, TURN_GAP, TURN_GAP, TURN_GAP, GAP]);
+        assert_eq!(gaps, [0.0, GAP, TURN_GAP]);
     }
 
     #[test]

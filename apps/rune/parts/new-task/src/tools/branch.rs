@@ -1,7 +1,7 @@
 //! Which branch: the one checked out here (`BranchSelector.tsx`), or the one a
 //! worktree starts on (`WorktreeBranchSelector.tsx`).
 
-use rune::{El, TextEdit, Tx, row, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, row, text, text_input};
 use ui_base::icons::dray;
 use ui_base::kit::{Entry, Item, Menu, grow};
 use ui_base::{App, fade, radius, type_};
@@ -13,6 +13,7 @@ use crate::state::{self, State};
 /// Past this many branches the menu grows a filter.
 const FILTER_FROM: usize = 8;
 const FILTER: &str = "new-task/base-filter";
+const MENU: &str = "new-task/base-menu";
 
 /// What a sandbox's worktree starts from. It clones the repo afresh, so a
 /// branch only this checkout holds means nothing there.
@@ -170,6 +171,9 @@ pub fn base_menu(app: &App) {
     }
     let filters = list.branches.len() + list.remote_branches.len() > FILTER_FROM;
     if filters {
+        // One past its place now, the field going in ahead of it.
+        let first = entries.iter().position(|e| matches!(e, Entry::Item(_)));
+        let first = first.map(|i| format!("{MENU}/{}", i + 1));
         let field = text_input(filter, type_::UI)
             .key(FILTER)
             .single_line()
@@ -178,11 +182,18 @@ pub fn base_menu(app: &App) {
             .label("Filter branches")
             .grow(1.0)
             .no_focus_ring()
-            .on_edit(|app: &mut App| &mut app.part_mut::<State>().filter);
+            .on_edit(|app: &mut App| &mut app.part_mut::<State>().filter)
+            .on_input_key(move |_: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+                if let (Key::Down, Some(first)) = (&ev.key, &first) {
+                    tx.focus(first.clone(), true);
+                }
+                // The menu would take these for its rows.
+                matches!(ev.key, Key::Down | Key::Up)
+            });
         let field = row().mb(4.0).px(8.0).py(4.0).radius(radius::MD).child(field);
         entries.insert(0, Entry::El(field));
     }
-    let mut menu = Menu::new("new-task/base-menu", open.at.clone(), entries)
+    let mut menu = Menu::new(MENU, open.at.clone(), entries)
         .auto_width()
         .min_width(208.0)
         .max_width(320.0)

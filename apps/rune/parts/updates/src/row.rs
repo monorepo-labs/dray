@@ -20,8 +20,10 @@ pub fn view(app: &App, icon_only: bool) -> Option<El> {
                 ManualCheck::Checking => note(Glyph::Turning(&lucide::ROTATE_CW), "Checking for updates…"),
                 ManualCheck::UpToDate => note(Glyph::Still(&lucide::CHECK), "Up to date"),
                 ManualCheck::Failed => note(Glyph::Still(&lucide::TRIANGLE_ALERT), "Couldn't check for updates"),
-                // An install failure with no update left to install again says nothing.
-                ManualCheck::InstallFailed | ManualCheck::RelaunchFailed => return Some(footer(vec![])),
+                // The offer a failed install was for can go while the failure stays.
+                ManualCheck::InstallFailed | ManualCheck::RelaunchFailed => {
+                    note(Glyph::Still(&lucide::TRIANGLE_ALERT), state.manual.failure()?)
+                }
                 ManualCheck::Idle => return None,
             };
             vec![line]

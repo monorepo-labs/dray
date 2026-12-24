@@ -10,7 +10,7 @@ use ui_base::theme::{Theme, over};
 /// An emulator: bytes in, a screen out. Dropping it ends it.
 pub trait Engine {
     /// Parses and draws `data`. `parsed` runs once it has, on any thread.
-    fn feed(&mut self, data: &str, parsed: Box<dyn FnOnce() + Send>);
+    fn feed(&mut self, data: &str, again: bool, parsed: Box<dyn FnOnce() + Send>);
 
     /// Back to an empty screen, scrollback and all.
     fn reset(&mut self);

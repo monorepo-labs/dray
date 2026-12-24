@@ -7,6 +7,7 @@ use rune::{Color, Cursor, El, GridTrack, col, el, icon, row, text};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::bots::Bot;
 use ui_base::kit::{Look, Variant, focus_ring, shadows, spinner};
+use ui_base::platform::MACHINE;
 use ui_base::{App, faces, fade, icons, radius, type_};
 
 use crate::agents::more_on;
@@ -208,10 +209,10 @@ fn add_bot(app: &App, setup: &Setup) -> El {
         go = go.leading(spinner(14.0, c.button_primary_foreground));
     }
     let go = go.build(look).on_press(|app: &mut App| state::add_bot(app));
-    let row = CardRow::new("Add a bot")
-        .icon(step(look, 3, Step::Active))
-        .child(go)
-        .below(grid);
+    let mut row = CardRow::new("Add a bot").icon(step(look, 3, Step::Active)).child(go);
+    if setup.there.is_none() {
+        row = row.below(grid);
+    }
     match &setup.add.error {
         Some(e) => row.below(failed(look, e)),
         None => row,
@@ -231,10 +232,10 @@ fn face(look: &Look, bot: &Bot) -> El {
 /// One bot to pick: `None` is the new one.
 fn choice(look: &Look, bot: Option<&str>, on: bool, name: &str, face: El) -> El {
     let c = &look.c;
-    let place = if bot.is_some() { "This Mac" } else { "New" };
+    let place = bot.map_or("New".into(), |_| format!("This {MACHINE}"));
     let line = row_of(4.0)
         .children(bot.map(|_| icon(&dray::LAPTOP, 12.0).color(c.muted_foreground)))
-        .child(text(place).font(type_::XS).color(c.muted_foreground));
+        .child(text(place.clone()).font(type_::XS).color(c.muted_foreground));
     let words = col()
         .w_full()
         .min_w(0.0)

@@ -21,6 +21,8 @@ use crate::{State, keycap, menu, open_draft, settle, state};
 /// reaches before the title starts, all from the row's left edge.
 const RAIL_X: f32 = 12.0;
 const RAIL_STEP: f32 = 12.0;
+/// Half a title's line.
+const RAIL_CLEAR: f32 = 10.0;
 const ELBOW: f32 = 10.0;
 /// The mark's own slot, kept when empty so a title never shifts.
 const SLOT: f32 = 8.0;
@@ -400,7 +402,9 @@ fn rails(look: &Look, f: &Facts) -> Vec<El> {
         }
     }
     if f.opens {
-        out.push(line(RAIL_X + f.depth as f32 * RAIL_STEP, mid, 1.0, through - mid));
+        // From under the title's first letter, which half a line of it clears.
+        let from = mid + RAIL_CLEAR;
+        out.push(line(RAIL_X + f.depth as f32 * RAIL_STEP, from, 1.0, through - from));
     }
     out
 }

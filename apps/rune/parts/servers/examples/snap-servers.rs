@@ -110,7 +110,6 @@ fn world(app: &mut App, name: &str) {
         .map(|(id, a)| (id.clone(), a["vault_status"].clone()))
         .collect();
     let far = ask.clone();
-    app.answer_elsewhere(move |id, cmd, args| far(id, cmd, args));
     app.answer_with(&cmds, move |cmd, args| match cmd {
         "server_unfinished" => Ok(json!(["Fix the flaky login test", "Port the settings page"])),
         "check_server_update" => Ok(Value::Null),
@@ -125,6 +124,8 @@ fn world(app: &mut App, name: &str) {
         | "resume_boat" => Ok(Value::Null),
         _ => ask(LOCAL, cmd, args),
     });
+    // After `answer_with`, which starts a new wire.
+    app.answer_elsewhere(move |id, cmd, args| far(id, cmd, args));
     app.heard_from(LOCAL, "servers_changed", servers, &mut Tx::default());
     for (id, vault) in vaults {
         ui_vault::hear(app, &id, "live_state", &json!({ "vault": vault }));

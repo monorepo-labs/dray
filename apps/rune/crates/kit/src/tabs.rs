@@ -111,6 +111,7 @@ pub fn segmented(
             .role("button")
             .label(segment.label)
             .checked(on)
+            .min_w(0.0)
             .px(8.0)
             .py(4.0)
             .center()

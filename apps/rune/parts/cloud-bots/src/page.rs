@@ -85,7 +85,7 @@ fn signed_out(look: &Look) -> El {
 fn failed(look: &Look, error: &str) -> El {
     let retry = button("cloud/retry", "Retry", Variant::Outline)
         .build(look)
-        .on_press(|app: &mut App| state::refresh(app));
+        .on_press(|app: &mut App| state::retry(app));
     row()
         .w_full()
         .px(4.0)

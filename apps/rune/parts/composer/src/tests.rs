@@ -446,7 +446,7 @@ fn shot(name: &str) -> Attachment {
     serde_json::from_value(shot).unwrap()
 }
 
-fn back(session: Option<&str>, text: &str, to: Option<&str>, append: bool) -> GiveBack {
+fn back(session: Option<&str>, text: &str, to: Option<&str>) -> GiveBack {
     let prompt = Prompt {
         session: session.map(String::from),
         text: text.into(),
@@ -457,7 +457,6 @@ fn back(session: Option<&str>, text: &str, to: Option<&str>, append: bool) -> Gi
     GiveBack {
         prompt,
         to,
-        append,
         taken: false,
     }
 }
@@ -471,16 +470,16 @@ fn what_comes_back_never_writes_over_what_was_typed_since() {
     let (mut app, _) = app(Some("idle"), sent);
     let tx = &mut Tx::default();
     write(&mut app, "typed since");
-    app.act(Action::GiveBack(back(Some("idle"), "a", Some("idle"), false)), tx);
-    assert_eq!(here(&app), "typed since", "only an empty box takes the words");
-    assert_eq!(pinned(&app, Some("idle")), ["a"], "and the files come back either way");
+    app.act(Action::GiveBack(back(Some("idle"), "a", Some("idle"))), tx);
+    assert_eq!(here(&app), "typed since\na");
+    assert_eq!(pinned(&app, Some("idle")), ["a"]);
 
     // One queued behind a start that failed goes to the new task's box.
     state::write(&mut app, &None, "half a thought".into(), tx);
-    app.act(Action::GiveBack(back(Some("gone"), "b", None, true)), tx);
+    app.act(Action::GiveBack(back(Some("gone"), "b", None)), tx);
     assert_eq!(text(&app, &None), "half a thought\n\nb");
     assert_eq!(pinned(&app, None), ["b"]);
-    assert_eq!(here(&app), "typed since");
+    assert_eq!(here(&app), "typed since\na");
 }
 
 #[test]
@@ -528,20 +527,20 @@ fn what_comes_back_leaves_the_caret_where_the_reader_types() {
     let caret = |app: &mut App| state::editor(app, &idle()).unwrap().caret();
     let tx = &mut Tx::default();
     write(&mut app, "typed since");
-    app.act(Action::GiveBack(back(Some("idle"), "a", Some("idle"), true)), tx);
+    app.act(Action::GiveBack(back(Some("idle"), "a", Some("idle"))), tx);
     assert!(here(&app).starts_with("typed since\n"));
     assert_eq!(caret(&mut app), "typed since".len());
 
     // Files alone bring no line of their own.
     write(&mut app, "typed since");
-    let mut files = back(Some("idle"), "b", Some("idle"), true);
+    let mut files = back(Some("idle"), "b", Some("idle"));
     files.prompt.text.clear();
     app.act(Action::GiveBack(files), tx);
     assert_eq!(here(&app), "typed since");
     assert!(pinned(&app, Some("idle")).contains(&"b".into()));
 
     // One the reader took back is theirs to go on with.
-    let mut taken = back(Some("idle"), "c", Some("idle"), true);
+    let mut taken = back(Some("idle"), "c", Some("idle"));
     taken.taken = true;
     app.act(Action::GiveBack(taken), tx);
     assert_eq!(caret(&mut app), here(&app).len());
@@ -550,7 +549,7 @@ fn what_comes_back_leaves_the_caret_where_the_reader_types() {
 #[test]
 fn a_draft_that_would_not_start_gets_its_files_back() {
     let (mut app, _) = app(None, sent);
-    let mut of = back(None, "a", None, false);
+    let mut of = back(None, "a", None);
     (of.prompt.id, of.prompt.draft) = (Some("new".into()), Some("d1".into()));
     app.act(Action::GiveBack(of), &mut Tx::default());
     assert_eq!(pinned(&app, Some("draft:d1")), ["a"]);
@@ -560,7 +559,7 @@ fn a_draft_that_would_not_start_gets_its_files_back() {
 #[test]
 fn a_refused_reply_is_a_reply_again() {
     let (mut app, _) = app(Some("idle"), sent);
-    let mut of = back(Some("idle"), "a", Some("idle"), false);
+    let mut of = back(Some("idle"), "a", Some("idle"));
     let to = json!({ "eventId": "e1", "text": "the words", "role": "assistant" });
     of.prompt.reply_to = serde_json::from_value(to).ok();
     assert!(of.prompt.reply_to.is_some());

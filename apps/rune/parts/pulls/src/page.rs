@@ -196,6 +196,9 @@ fn body(app: &App, listing: &Listing, show_repo: bool) -> El {
     if !listing.loaded {
         return line(app, "Reading…".into()).py(8.0);
     }
+    if !listing.answered && !listing.errors.is_empty() {
+        return el();
+    }
     let sections = sections(app, listing);
     if sections.is_empty() {
         let query = &state(app).query;
@@ -380,7 +383,12 @@ fn header(app: &App, listing: &Listing, names: &[String], repo: Option<&str>) ->
         )
     });
 
+    // Wraps where the pane leaves less than one line of it.
     let narrow = row()
+        .max_w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .justify_end()
         .gap(6.0)
         .items_center()
         .child(scope_menu(app))

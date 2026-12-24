@@ -187,7 +187,8 @@ fn content(app: &App, tab: &'static Tab) -> El {
         .children(title)
         .child(body.children(cards));
     let column = col().w_full().items_center().child(column);
-    scroller(app, 1, "settings/scroll", column)
+    // By tab, so a new one opens at its top.
+    scroller(app, 1, &format!("settings/scroll/{}", tab.id), column)
 }
 
 /// What a tab shows. Composer and Integrations lead with rows of this part's,

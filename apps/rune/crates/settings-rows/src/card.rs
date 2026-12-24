@@ -127,6 +127,7 @@ pub struct CardRow {
     controls: Vec<El>,
     below: Vec<Words>,
     wrap: bool,
+    asking: bool,
 }
 
 impl CardRow {
@@ -139,6 +140,7 @@ impl CardRow {
             controls: Vec::new(),
             below: Vec::new(),
             wrap: false,
+            asking: false,
         }
     }
 
@@ -166,6 +168,13 @@ impl CardRow {
         self
     }
 
+    /// Its controls hold a question, which takes a line of its own where it
+    /// would leave the title no room.
+    pub fn asking(mut self, asking: bool) -> Self {
+        self.asking = asking;
+        self
+    }
+
     /// Adds a control at the row's end.
     pub fn child(mut self, control: El) -> Self {
         self.controls.push(control);
@@ -190,7 +199,11 @@ impl CardRow {
             Words::Text(s) if self.wrap => text(s).font(type_::medium(type_::UI)).color(ink).wrap(),
             words => words.title(ink),
         };
-        let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(title);
+        let mut words = col()
+            .grow(1.0)
+            .min_w(if self.asking { 112.0 } else { 0.0 })
+            .gap(2.0)
+            .child(title);
         if !self.detail.is_empty() {
             let lines = self.detail.into_iter().map(|d| d.detail(look));
             words = words.child(col().w_full().items_start().gap(4.0).children(lines));
@@ -207,7 +220,12 @@ impl CardRow {
             .children(self.icon)
             .child(words);
         if !self.controls.is_empty() {
-            line = line.child(row().items_center().gap(8.0).children(self.controls));
+            let mut controls = row().items_center().gap(8.0).children(self.controls);
+            if self.asking {
+                line = line.flex_wrap().justify_end();
+                controls = controls.max_w_full();
+            }
+            line = line.child(controls);
         }
         let mut e = col().w_full().padding(8.0).gap(8.0).child(line);
         if !self.below.is_empty() {
