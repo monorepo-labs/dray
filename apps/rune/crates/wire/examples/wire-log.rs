@@ -98,7 +98,7 @@ fn main() {
     let folder = std::path::Path::new(landed).parent().unwrap();
     let endless = folder.join("wire-log-endless.png");
     std::os::unix::fs::symlink("/dev/zero", &endless).unwrap();
-    let above = folder.join("../../serve-token");
+    let above = folder.join("../../../serve-token");
     assert!(above.is_file());
     for path in [
         landed,
