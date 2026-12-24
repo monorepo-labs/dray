@@ -205,6 +205,16 @@ impl Part for IssueData {
             trackers_moved(app);
         }
     }
+
+    /// What Settings' Issues tab changed, which it reads for itself.
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        match action {
+            Action::TrackersMoved { .. } => trackers_moved(app),
+            Action::TrackerPicked(_) => drive(app, |_| {}),
+            _ => {}
+        }
+        false
+    }
 }
 
 // The issues page.

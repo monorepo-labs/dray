@@ -5,6 +5,8 @@ use std::sync::mpsc::{Receiver, channel};
 use dray_core::issues::{IssueRef, IssueTracker};
 use serde_json::{Value, json};
 
+use ui_base::{Action, App};
+
 use super::{Bench, login, no, offline, page};
 use crate::flow::{Flow, Then};
 use crate::integrations::Refused;
@@ -245,4 +247,18 @@ fn a_refused_sign_in_is_marked_until_a_read_lands() {
     let call = bench.list(false);
     bench.ok(call, page(&[], None));
     assert!(!bench.data.is_refused(IssueTracker::Linear));
+}
+
+/// The server says so for a plugin; Settings' own tab says so for a sign-in.
+#[test]
+fn an_event_or_settings_has_the_trackers_read_again() {
+    let mut app = App::with_parts(&[&crate::IssueData]);
+    let mut tx = rune::Tx::default();
+    let connected = |app: &App| crate::data(app).trackers().connected().has(IssueTracker::Linear);
+    app.answers(&[("get_integrations", view(true, json!([])))]);
+    app.server_event("plugins_changed", Value::Null, &mut tx);
+    assert!(connected(&app));
+    app.answers(&[("get_integrations", view(false, json!([])))]);
+    app.act(Action::TrackersMoved { off: None }, &mut tx);
+    assert!(!connected(&app));
 }
