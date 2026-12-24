@@ -81,6 +81,7 @@ pub mod harness;
 pub mod ibus;
 #[path = "issues/issues.rs"]
 pub mod issues;
+pub mod keyring;
 #[path = "models/models.rs"]
 pub mod models;
 #[cfg(feature = "desktop")]
@@ -96,6 +97,7 @@ pub mod remote_reports;
 pub mod remote_asks;
 pub mod secrets;
 pub mod vault;
+pub mod vault_tries;
 pub mod held_flags;
 pub mod library;
 pub mod routines;
@@ -152,6 +154,8 @@ pub mod cloud;
 pub mod file_picker;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod network;
+#[cfg(feature = "desktop")]
+mod page_batch;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod presence;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -1651,6 +1655,7 @@ pub fn run() {
             apps::configure_island,
             apps::island_running,
             apps::set_app_selection,
+            page_batch::set_shown_chats,
             apps::idle_seconds,
             apps::machine_name,
             apps::island_done,

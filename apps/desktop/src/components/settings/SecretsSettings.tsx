@@ -23,10 +23,21 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { changeVaultPassphrase, lockVault, passphraseProblem, resetVault, unlockVault, useVault } from "@/lib/serverVault";
+import {
+  changeVaultPassphrase,
+  lockVault,
+  noteWait,
+  passphraseProblem,
+  resetVault,
+  unlockVault,
+  useVault,
+  useVaultWait,
+} from "@/lib/serverVault";
+import { keepCaret } from "@/lib/secretKeys";
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
+import { tooManyTries } from "@/lib/vaultWait";
 import type { VaultStatus } from "@/types/events";
 
 export { SecretDialog } from "@/components/settings/SecretDialog";
@@ -97,7 +108,9 @@ function MachineCard({
   const { secrets, error: listError } = useSecrets(server);
   const [mode, setMode] = useState<Mode>("idle");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setError] = useState<string | null>(null);
+  const wait = useVaultWait(server);
+  const error = wait > 0 && (mode === "unlock" || mode === "change") ? tooManyTries(wait) : failed;
   const state = vault?.state;
   const passphrase = vault?.keeper === "passphrase";
   const count = secrets?.length ?? 0;
@@ -109,7 +122,7 @@ function MachineCard({
       await act();
       setMode("idle");
     } catch (e) {
-      setError(String(e));
+      if (!noteWait(server, e)) setError(String(e));
     } finally {
       setBusy(false);
     }
@@ -196,7 +209,7 @@ function MachineCard({
         verb="Unlock"
         icon={<LockGlyph open />}
         busy={busy}
-        ready={([p]) => p !== ""}
+        ready={([p]) => wait === 0 && p !== ""}
         onSubmit={([p]) => run(() => unlockVault(server, p))}
       />
     ) : mode === "set" ? (
@@ -212,7 +225,7 @@ function MachineCard({
         fields={["Current", "New", "Repeat"]}
         verb="Save"
         busy={busy}
-        ready={([c, n, r]) => c !== "" && passphraseProblem(n, r) === null}
+        ready={([c, n, r]) => wait === 0 && c !== "" && passphraseProblem(n, r) === null}
         onSubmit={([c, n]) => run(() => changeVaultPassphrase(server, c, n))}
       />
     ) : null;
@@ -328,9 +341,11 @@ function PassphraseForm({
 }) {
   const [values, setValues] = useState(() => fields.map(() => ""));
   const ok = ready(values);
-  const submit = (e: FormEvent) => {
+  const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (ok && !busy) void onSubmit(values);
+    if (!ok || busy) return;
+    keepCaret(e.currentTarget);
+    void onSubmit(values);
   };
   const set = (i: number, v: string) => setValues((old) => old.map((o, j) => (j === i ? v : o)));
   // The last two of a new passphrase must match; say so on the repeat alone.
@@ -343,7 +358,7 @@ function PassphraseForm({
           "aria-label": label,
           placeholder: label,
           value: values[i],
-          disabled: busy,
+          busy,
           autoFocus: i === 0,
           onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(i, e.currentTarget.value),
         };

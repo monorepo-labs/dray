@@ -3,10 +3,12 @@ import { useEffect, useRef, useState, type ComponentProps, type FormEvent } from
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { passphraseProblem, unlockVault, useVault } from "@/lib/serverVault";
+import { noteWait, passphraseProblem, unlockVault, useVault, useVaultWait } from "@/lib/serverVault";
+import { keepCaret } from "@/lib/secretKeys";
 import { serverName } from "@/lib/servers";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
+import { tooManyTries } from "@/lib/vaultWait";
 
 /// A passphrase field: masked text rather than a password field where the
 /// engine allows, so no password manager offers to save it.
@@ -14,6 +16,7 @@ export function PassphraseInput({ className, ...props }: ComponentProps<typeof I
   return (
     <Input
       type={MASKED_INPUT_TYPE}
+      data-secret-field
       autoComplete="off"
       autoCorrect="off"
       autoCapitalize="off"
@@ -32,11 +35,11 @@ export function PassphraseInput({ className, ...props }: ComponentProps<typeof I
 export function NewPassphrase({
   value,
   onChange,
-  disabled,
+  busy,
 }: {
   value: { passphrase: string; repeat: string };
   onChange: (next: { passphrase: string; repeat: string }) => void;
-  disabled?: boolean;
+  busy?: boolean;
 }) {
   const differs = value.repeat !== "" && value.passphrase !== value.repeat;
   return (
@@ -45,14 +48,14 @@ export function NewPassphrase({
         aria-label="Vault passphrase"
         placeholder="Vault passphrase"
         value={value.passphrase}
-        disabled={disabled}
+        busy={busy}
         onChange={(e) => onChange({ ...value, passphrase: e.currentTarget.value })}
       />
       <PassphraseInput
         aria-label="Repeat passphrase"
         placeholder="Repeat passphrase"
         value={value.repeat}
-        disabled={disabled}
+        busy={busy}
         aria-invalid={differs || undefined}
         onChange={(e) => onChange({ ...value, repeat: e.currentTarget.value })}
       />
@@ -78,7 +81,9 @@ export function UnlockVaultForm({
   const keystore = vault != null && vault.keeper !== "passphrase";
   const [fields, setFields] = useState({ passphrase: "", repeat: "" });
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setError] = useState<string | null>(null);
+  const wait = useVaultWait(server);
+  const error = wait > 0 ? tooManyTries(wait) : failed;
   const first = useRef<HTMLInputElement>(null);
   const inFlight = useRef(false);
 
@@ -86,10 +91,11 @@ export function UnlockVaultForm({
     if (autoFocus && !setting) first.current?.focus({ preventScroll: true });
   }, [autoFocus, setting]);
 
-  const ready = keystore ? true : setting ? passphraseProblem(fields.passphrase, fields.repeat) === null : fields.passphrase !== "";
-  const onSubmit = async (e: FormEvent) => {
+  const ready = keystore ? true : setting ? passphraseProblem(fields.passphrase, fields.repeat) === null : wait === 0 && fields.passphrase !== "";
+  const onSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!ready || inFlight.current) return;
+    keepCaret(e.currentTarget);
     inFlight.current = true;
     setSending(true);
     setError(null);
@@ -97,7 +103,7 @@ export function UnlockVaultForm({
       await unlockVault(server, keystore ? "" : fields.passphrase);
       setFields({ passphrase: "", repeat: "" });
     } catch (e) {
-      setError(String(e));
+      if (!noteWait(server, e)) setError(String(e));
     } finally {
       setSending(false);
       inFlight.current = false;
@@ -105,7 +111,7 @@ export function UnlockVaultForm({
   };
 
   const button = (
-    <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={sending || !ready}>
+    <Button type="submit" size="sm" className={cn("h-8 shrink-0", wait === 0 && "disabled:opacity-100")} disabled={sending || !ready}>
       <LockOpenIcon className="size-4" aria-hidden />
       {setting ? (sending ? "Setting…" : "Set passphrase") : sending ? "Unlocking…" : "Unlock"}
     </Button>
@@ -116,7 +122,7 @@ export function UnlockVaultForm({
         <div className="flex">{button}</div>
       ) : setting ? (
         <>
-          <NewPassphrase value={fields} onChange={setFields} disabled={sending} />
+          <NewPassphrase value={fields} onChange={setFields} busy={sending} />
           <div className="flex items-center justify-between gap-2">
             <span className="text-ui text-muted-foreground">
               {fields.repeat !== "" && passphraseProblem(fields.passphrase, fields.repeat)}
@@ -131,7 +137,7 @@ export function UnlockVaultForm({
             aria-label="Vault passphrase"
             placeholder="Vault passphrase"
             value={fields.passphrase}
-            disabled={sending}
+            busy={sending}
             aria-invalid={error !== null || undefined}
             onChange={(e) => setFields({ passphrase: e.currentTarget.value, repeat: "" })}
           />

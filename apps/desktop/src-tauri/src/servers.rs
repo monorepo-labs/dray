@@ -2208,7 +2208,7 @@ async fn serve(id: &str, ws: Socket) {
             }
             continue;
         };
-        let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+        let Ok(mut frame) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
         // The server calling back into the app, which only its own may.
@@ -2236,23 +2236,26 @@ async fn serve(id: &str, ws: Socket) {
             if let Some(waiter) = waiter {
                 let _ = waiter.send(reply);
             }
-        } else if let (Some(event), Some(sink)) = (frame.get("event").and_then(Value::as_str), SINK.get()) {
+        } else if let (Some(Value::String(event)), Some(sink)) = (frame.get_mut("event").map(Value::take), SINK.get()) {
             // Heard as any client, since the `reload_servers` call reaches the
             // host alone and this app may not be it (#1629).
             if id == LOCAL && event == crate::machines::SERVERS_WRITTEN {
                 tokio::spawn(reload());
             }
-            let payload = frame.get("payload").cloned().unwrap_or(Value::Null);
+            let payload = frame["payload"].take();
             if follows && event == "machines_shared" {
                 follow(id, &payload);
             }
-            let frame = json!({ "server": id, "event": event, "payload": payload });
             #[cfg(feature = "desktop")]
-            if let Some(channel) = event.starts_with("terminal_").then(|| TERMINAL_EVENTS.lock().unwrap().clone()).flatten() {
-                let _ = channel.send(frame);
-                continue;
+            {
+                let channel = event.starts_with("terminal_").then(|| TERMINAL_EVENTS.lock().unwrap().clone()).flatten();
+                match channel {
+                    Some(channel) => drop(channel.send(json!({ "server": id, "event": event, "payload": payload }))),
+                    None => crate::page_batch::send(sink, id, &event, payload),
+                }
             }
-            let _ = sink.emit("server_event", frame);
+            #[cfg(not(feature = "desktop"))]
+            let _ = sink.emit("server_event", json!({ "server": id, "event": event, "payload": payload }));
         }
     }
     writer.abort();

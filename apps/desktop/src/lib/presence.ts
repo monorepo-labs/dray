@@ -91,7 +91,15 @@ export function setShownChats(ids: readonly (string | null | undefined)[]) {
   const next = [...new Set(ids.filter((id): id is string => !!id))];
   if (next.join("\n") === shown.join("\n")) return;
   shown = next;
+  tellApp();
   report();
+}
+
+/// Tells the app which chats are on screen, so what only an open one draws is
+/// sent at once for those and in batches for the rest (`page_batch.rs`).
+/// Hidden, the window draws none, and coming back has the app send what waited.
+function tellApp() {
+  void invoke("set_shown_chats", { sessionIds: document.hidden ? [] : shown }).catch(() => {});
 }
 
 if (typeof window !== "undefined") {
@@ -104,6 +112,8 @@ if (typeof window !== "undefined") {
     window.addEventListener(type, touched, { capture: true, passive: true });
   }
   onFocusChange(report);
+  document.addEventListener("visibilitychange", tellApp);
+  tellApp();
   onServerConnected(reconnected);
   // A new chat is on screen before its first send says which server it is on.
   onSessionNoted(report);

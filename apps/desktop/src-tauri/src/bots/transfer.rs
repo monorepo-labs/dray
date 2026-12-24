@@ -3,8 +3,20 @@
 //! included, its entry, routines, library, and its open chat's logs and
 //! pictures — into one file; the app carries it across; the new server makes
 //! a new bot from it, with new ids, since the old one may stay. The old bot is
-//! deleted where it has no unsettled task, and otherwise stays to see its
-//! tasks through, its routines paused so they don't run twice.
+//! deleted where nothing is still coming back to it, and otherwise stays to
+//! see its tasks through, its routines paused so they don't run twice.
+//!
+//! Exactly one copy runs at any point, whoever quits or drops out (#2491):
+//!
+//! 1. [`begin`] stops the old bot ([`moving`]) and packs it.
+//! 2. [`receive`] unpacks it on the new server, listed nowhere.
+//! 3. [`leave`] gives the old bot up, in one write. Refused where anything
+//!    here changed since the pack, or the move lapsed.
+//! 4. [`finish`] lists the copy.
+//!
+//! The app asks [`drop_move`] what became of any move it did not see through:
+//! given up, it is finished; otherwise it is undone, and can't be given up
+//! any more. Steps 3 and 4 may be asked for again and answer the same.
 //!
 //! The agent's own conversation is not carried: each CLI keeps it under paths
 //! of its own on the old machine. The moved chat's newest session is marked
@@ -18,7 +30,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{bots_dir, chat_sessions, name_free, read_list, save_list, user_name_path, Bot, BOTS_CHANGED, BOTS_LOCK};
+use super::{bots_dir, chat_sessions, moving, name_free, read_list, save_list, user_name_path, Bot, BOTS_CHANGED, BOTS_LOCK};
 use crate::events::{AgentEvent, AgentEventPayload};
 use crate::routines::Routine;
 use crate::session::manager;
@@ -32,6 +44,18 @@ const MANIFEST: &str = "manifest.json";
 const FOLDER: &str = "folder";
 const SESSIONS: &str = "sessions";
 const ATTACHMENTS: &str = "attachments";
+/// Packed bots waiting to be carried, under `attachments` so `/file` serves them.
+const EXPORTS: &str = "exports";
+/// In `moves/<move>/`: the old server's note that it gave the bot up, and the
+/// new one's copy before and after it is listed.
+const LEFT: &str = "left.json";
+const ARRIVED: &str = "arrived";
+const ARRIVAL: &str = "arrival.json";
+const LANDED: &str = "landed.json";
+
+/// One step of any move at a time, so one asked for twice, or undone while it
+/// runs, sees the other's end.
+static MOVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +92,8 @@ pub struct BotExport {
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "events.ts")]
 pub struct BotLeft {
-    /// Kept for its unsettled tasks, routines paused; else deleted.
+    /// Kept for its unsettled tasks or an answer still coming, routines
+    /// paused; else deleted.
     pub kept: bool,
     pub tasks: u32,
 }
@@ -121,21 +146,90 @@ fn tar_name(parts: &[&str], rel: &Path) -> String {
     name
 }
 
-/// Packs bot `id` for a move: refused while its chat is mid-turn, since the
-/// agent is still writing what would be read.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn export_bot(id: String) -> Result<BotExport, Fail> {
-    Ok(export(id).await?)
+/// Why a bot with a turn running, or a message waiting for one, stays put.
+pub(super) fn mid_reply(name: &str) -> String {
+    format!("{name} is mid-reply. Move it once it's done.")
 }
 
-async fn export(id: String) -> Result<BotExport> {
+/// A move's id names a folder, so only an id.
+fn checked(move_id: &str) -> Result<&str> {
+    uuid::Uuid::parse_str(move_id).context("not a move")?;
+    Ok(move_id)
+}
+
+async fn move_dir(move_id: &str) -> Result<PathBuf> {
+    Ok(store::get_home_app_dir().await?.join("moves").join(checked(move_id)?))
+}
+
+async fn export_dir(move_id: &str) -> Result<PathBuf> {
+    Ok(store::get_home_app_dir().await?.join(ATTACHMENTS).join(EXPORTS).join(checked(move_id)?))
+}
+
+/// Starts move `move_id` of bot `id`: stops it and packs it. Refused while a
+/// turn runs, the bot's or one of its routines'.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn begin_bot_move(id: String, move_id: String) -> Result<BotExport, Fail> {
+    Ok(begin(id, &move_id).await?)
+}
+
+async fn begin(id: String, move_id: &str) -> Result<BotExport> {
+    let out = export_dir(move_id).await?;
+    let _guard = MOVES.lock().await;
     let bot = read_list().await?.into_iter().find(|b| b.id == id).context("no such bot here")?;
-    let chats = chat_sessions(&bot.path).await?;
-    for chat in &chats {
-        if manager().turn_in_flight(&chat.session_id).await {
-            bail!("{} is mid-reply. Move it once it's done.", bot.name);
+    // Stopped before the look for a turn: a send between the two would open one.
+    moving::freeze(move_id, &bot)?;
+    let packed = async {
+        idle(&bot).await?;
+        export(bot, move_id, &out).await
+    }
+    .await;
+    if packed.is_err() {
+        moving::thaw(move_id);
+        tokio::fs::remove_dir_all(&out).await.ok();
+    }
+    packed
+}
+
+/// Refuses while the bot, or a run of one of its routines, has a turn open or
+/// a message waiting for one.
+async fn idle(bot: &Bot) -> Result<()> {
+    if crate::routines::running(&bot.id).await? {
+        bail!("{} is running a routine. Move it once it's done.", bot.name);
+    }
+    let index = store::read_index().await?;
+    for item in index.iter().filter(|i| !i.archived && super::same_dir(&i.cwd, &bot.path)) {
+        let id = &item.session_id;
+        if manager().lock_idle(id).await.is_err() || super::talk::asked(id) {
+            bail!(mid_reply(&bot.name));
         }
     }
+    if super::since_waiting(&bot.path) {
+        bail!(mid_reply(&bot.name));
+    }
+    Ok(())
+}
+
+/// Everything a move takes, as it stands: changed since the pack, giving the
+/// bot up would lose the change.
+async fn print_of(manifest: &Manifest, files: &[(String, PathBuf)]) -> Result<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&(&manifest.bot, &manifest.routines, &manifest.library))?.hash(&mut hasher);
+    let files = files.to_vec();
+    tokio::task::spawn_blocking(move || {
+        // Git rewrites its index on a mere look.
+        for (name, path) in files.iter().filter(|(name, _)| name != "folder/.git/index") {
+            let at = std::fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()));
+            (name, at).hash(&mut hasher);
+        }
+        hasher.finish()
+    })
+    .await
+    .context("the packer stopped")
+}
+
+/// What a move of `bot` takes: its manifest, and each file under its name there.
+async fn contents(bot: Bot) -> Result<(Manifest, Vec<(String, PathBuf)>)> {
     let home = store::get_home_app_dir().await?;
     let mut files = Vec::new();
     let folder = PathBuf::from(&bot.path);
@@ -143,7 +237,7 @@ async fn export(id: String) -> Result<BotExport> {
         files.push((tar_name(&[FOLDER], &rel), folder.join(&rel)));
     }
     let mut kept = Vec::new();
-    for chat in chats {
+    for chat in chat_sessions(&bot.path).await? {
         let id = chat.session_id.clone();
         let log = store::get_session_path(&id).await?;
         if log.is_file() {
@@ -163,28 +257,36 @@ async fn export(id: String) -> Result<BotExport> {
         chats: kept,
         bot,
     };
-    let dir = home.join(ATTACHMENTS).join("exports").join(uuid::Uuid::now_v7().to_string());
-    tokio::fs::create_dir_all(&dir).await?;
+    Ok((manifest, files))
+}
+
+async fn export(bot: Bot, move_id: &str, dir: &Path) -> Result<BotExport> {
+    let (manifest, files) = contents(bot).await?;
+    moving::packed(move_id, print_of(&manifest, &files).await?);
+    tokio::fs::create_dir_all(dir).await?;
     let path = dir.join("bot.tar.gz");
     let out = std::fs::File::create(&path)?;
-    let packed = tokio::task::spawn_blocking(move || write_tar(&manifest, files, out)).await.context("the packer stopped")?;
-    if let Err(e) = packed {
-        tokio::fs::remove_dir_all(&dir).await.ok();
-        return Err(e);
-    }
+    tokio::task::spawn_blocking(move || write_tar(&manifest, files, out)).await.context("the packer stopped")??;
     let bytes = tokio::fs::metadata(&path).await?.len();
     Ok(BotExport { path: path.to_string_lossy().into_owned(), bytes })
 }
 
-/// Removes a packed bot or an uploaded one, once carried or given up on. Only
-/// a file under this server's `attachments`.
+/// Keeps move `move_id` standing while the app carries it. False once it lapsed.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn drop_bot_export(path: String) -> Result<(), Fail> {
-    let file = within_attachments(&path).await?;
-    if let Some(dir) = file.parent() {
-        tokio::fs::remove_dir_all(dir).await.ok();
+pub async fn keep_bot_move(move_id: String) -> Result<bool, Fail> {
+    Ok(moving::renew(&move_id))
+}
+
+/// An app from before #2491 lists the copy before the old bot is gone, so one
+/// that quits between the two leaves both running.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn refuse_old_move(path: Option<String>) -> Result<(), Fail> {
+    if let Some(dir) = path.as_deref().and_then(|p| Path::new(p).parent().map(Path::to_path_buf)) {
+        if within_attachments(path.as_deref().unwrap_or_default()).await.is_ok() {
+            tokio::fs::remove_dir_all(dir).await.ok();
+        }
     }
-    Ok(())
+    Err(anyhow::anyhow!("Update Dray on your computer to move a bot.").into())
 }
 
 async fn within_attachments(path: &str) -> Result<PathBuf> {
@@ -196,75 +298,181 @@ async fn within_attachments(path: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-/// Removes `dir` on drop: a failed import leaves nothing half made.
-struct Undo(Vec<PathBuf>);
+/// A bot waiting to be listed here, as it will be: ids and paths of its own.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Arrival {
+    bot: Bot,
+    /// Its folder on the old server.
+    from: String,
+    routines: Vec<Routine>,
+    library: serde_json::Value,
+    user_name: Option<String>,
+    chats: Vec<Landing>,
+}
 
-impl Drop for Undo {
-    fn drop(&mut self) {
-        for path in &self.0 {
-            if path.is_dir() {
-                let _ = std::fs::remove_dir_all(path);
-            } else {
-                let _ = std::fs::remove_file(path);
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Landing {
+    /// As the old server had it.
+    was: Chat,
+    /// As it is indexed here.
+    session: SessionIndexItem,
+}
+
+/// Unpacks the bot uploaded to `path` for move `move_id`, everything that can
+/// refuse it checked: [`finish_bot_move`] comes after the old one is gone.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn receive_bot_move(move_id: String, path: String) -> Result<(), Fail> {
+    let file = within_attachments(&path).await?;
+    let received = receive(&move_id, &file).await;
+    tokio::fs::remove_dir_all(file.parent().unwrap_or(&file)).await.ok();
+    Ok(received?)
+}
+
+async fn receive(move_id: &str, file: &Path) -> Result<()> {
+    let dir = move_dir(move_id).await?;
+    let _guard = MOVES.lock().await;
+    let staging = dir.join("arriving");
+    tokio::fs::remove_dir_all(&staging).await.ok();
+    tokio::fs::create_dir_all(&staging).await?;
+    let read = async {
+        let input = std::fs::File::open(file)?;
+        let into = staging.clone();
+        tokio::task::spawn_blocking(move || crate::archive::unpack(input, &into)).await.context("the unpacker stopped")??;
+        let manifest: Manifest = serde_json::from_slice(&tokio::fs::read(staging.join(MANIFEST)).await.context("not a packed bot")?)
+            .context("this packed bot is not one this build reads")?;
+        if manifest.format > FORMAT {
+            bail!("this bot was packed by a newer Dray; update this server");
+        }
+        name_free(&read_list().await?, &manifest.bot.name, None)?;
+        store::write_atomic(&staging.join(ARRIVAL), serde_json::to_vec(&arrival(manifest).await?)?).await?;
+        tokio::fs::rename(&staging, dir.join(ARRIVED)).await.context("could not place the bot's folder")
+    }
+    .await;
+    if read.is_err() {
+        tokio::fs::remove_dir_all(&dir).await.ok();
+    }
+    read
+}
+
+/// `manifest`'s bot under ids of its own, minted once so [`finish`] can be cut
+/// off and run again without making anything twice.
+async fn arrival(manifest: Manifest) -> Result<Arrival> {
+    let id = uuid::Uuid::now_v7().to_string();
+    let path = bots_dir().await?.join(&id).to_string_lossy().into_owned();
+    let newest = manifest.chats.len().saturating_sub(1);
+    let chats = manifest.chats.into_iter().enumerate().map(|(at, was)| {
+        let mut item = was.session.clone();
+        item.session_id = uuid::Uuid::new_v4().to_string();
+        item.cwd = path.clone();
+        item.project_path = path.clone();
+        item.status = SessionStatus::Idle;
+        item.archived = false;
+        item.thread_id = None;
+        item.fork_from = None;
+        item.parent_session_id = None;
+        item.adopted_by = None;
+        item.need = None;
+        item.routine_run = None;
+        item.other_agents = Vec::new();
+        item.switched = at == newest;
+        Landing { was, session: item }
+    });
+    let chats = chats.collect();
+    let mut routines = manifest.routines;
+    for r in &mut routines {
+        r.id = uuid::Uuid::now_v7().to_string();
+        r.bot_id = id.clone();
+    }
+    let from = manifest.bot.path.clone();
+    let bot = Bot { id, path, greeting: Vec::new(), auto_merge: None, welcome: None, ..manifest.bot };
+    Ok(Arrival { bot, from, routines, library: manifest.library, user_name: manifest.user_name, chats })
+}
+
+/// Lists the bot move `move_id` left here, once its old server gave it up.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn finish_bot_move(move_id: String, sink: Sink) -> Result<Bot, Fail> {
+    Ok(finish(&move_id, &sink).await?)
+}
+
+async fn finish(move_id: &str, sink: &Sink) -> Result<Bot> {
+    let dir = move_dir(move_id).await?;
+    let _guard = MOVES.lock().await;
+    if let Some(bot) = store::read_json::<Option<Bot>>(&dir.join(LANDED)).await? {
+        return Ok(bot);
+    }
+    let arrived = dir.join(ARRIVED);
+    let mut arrival: Arrival =
+        serde_json::from_slice(&tokio::fs::read(arrived.join(ARRIVAL)).await.context("no bot is arriving here")?)?;
+    let items: Vec<SessionIndexItem> = arrival.chats.iter().map(|c| c.session.clone()).collect();
+    {
+        let _guard = BOTS_LOCK.lock().await;
+        let mut bots = read_list().await?;
+        // Cut off after this, it is a live bot whose files and chat stand.
+        match bots.iter().find(|b| b.id == arrival.bot.id) {
+            Some(listed) => arrival.bot = listed.clone(),
+            None => {
+                place(&arrived, &arrival).await?;
+                store::append_session_index_items(items.clone()).await?;
+                // Taken since it was checked: the old bot is gone, so nothing
+                // may refuse this one now.
+                arrival.bot.name = free_name(&arrival.bot.name, |name| bots.iter().any(|b| super::same_name(&b.name, name)));
+                bots.push(arrival.bot.clone());
+                save_list(&bots).await?;
             }
         }
     }
+    let bot = arrival.bot;
+    crate::routines::adopt(arrival.routines).await?;
+    if let Err(e) = crate::library::adopt(&bot.id, arrival.library, &arrival.from, &bot.path).await {
+        eprintln!("[bot move] library not carried over: {e:#}");
+    }
+    if let Some(name) = arrival.user_name.filter(|n| !n.trim().is_empty()) {
+        let at = user_name_path().await?;
+        if !at.exists() {
+            store::write_atomic(&at, name).await.ok();
+        }
+    }
+    store::write_atomic(&dir.join(LANDED), serde_json::to_vec(&bot)?).await?;
+    tokio::fs::remove_dir_all(&arrived).await.ok();
+    for item in &items {
+        // A turn the usage limit cut off is owed its rest here now.
+        if let Some(at) = &item.continue_at {
+            crate::auto_continue::arm(item.session_id.clone(), at.clone(), sink.clone());
+        }
+        sink.emit(crate::orchestration::SESSION_CHANGED, item).ok();
+    }
+    sink.emit(BOTS_CHANGED, serde_json::Value::Null).ok();
+    Ok(bot)
 }
 
-/// Makes a new bot here from a packed one uploaded to `path`.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn import_bot(path: String, sink: Sink) -> Result<Bot, Fail> {
-    Ok(import(path, sink).await?)
-}
-
-async fn import(path: String, sink: Sink) -> Result<Bot> {
-    let file = within_attachments(&path).await?;
+/// Puts an arriving bot's folder, pictures and logs where they belong. Each
+/// step is skipped where a run cut off before did it.
+async fn place(arrived: &Path, arrival: &Arrival) -> Result<()> {
     let home = store::get_home_app_dir().await?;
-    let staging = home.join("imports").join(uuid::Uuid::now_v7().to_string());
-    tokio::fs::create_dir_all(&staging).await?;
-    let mut undo = Undo(vec![staging.clone()]);
-    let input = std::fs::File::open(&file)?;
-    let into = staging.clone();
-    tokio::task::spawn_blocking(move || crate::archive::unpack(input, &into)).await.context("the unpacker stopped")??;
-    let manifest: Manifest = serde_json::from_slice(&tokio::fs::read(staging.join(MANIFEST)).await.context("not a packed bot")?)
-        .context("this packed bot is not one this build reads")?;
-    if manifest.format > FORMAT {
-        bail!("this bot was packed by a newer Dray; update this server");
-    }
-
-    let _guard = BOTS_LOCK.lock().await;
-    let mut bots = read_list().await?;
-    name_free(&bots, &manifest.bot.name, None)?;
-    let id = uuid::Uuid::now_v7().to_string();
-    let dir = bots_dir().await?.join(&id);
+    let dir = PathBuf::from(&arrival.bot.path);
     tokio::fs::create_dir_all(dir.parent().context("no bots folder")?).await?;
-    match tokio::fs::rename(staging.join(FOLDER), &dir).await {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => tokio::fs::create_dir_all(&dir).await?,
-        Err(e) => return Err(anyhow::Error::from(e).context("could not place the bot's folder")),
+    let folder = arrived.join(FOLDER);
+    if folder.is_dir() && !dir.exists() {
+        tokio::fs::rename(&folder, &dir).await.context("could not place the bot's folder")?;
     }
-    undo.0.push(dir.clone());
-    let path = dir.to_string_lossy().into_owned();
-
-    let mut items = Vec::new();
-    let newest = manifest.chats.len().saturating_sub(1);
-    for (at, chat) in manifest.chats.iter().enumerate() {
-        let old = &chat.session.session_id;
-        let new = uuid::Uuid::new_v4().to_string();
-        let to_dir = home.join(ATTACHMENTS).join(&new);
-        let pictures = staging.join(ATTACHMENTS).join(old);
-        if pictures.is_dir() {
+    tokio::fs::create_dir_all(&dir).await?;
+    for (at, Landing { was, session }) in arrival.chats.iter().enumerate() {
+        let (old, new) = (&was.session.session_id, &session.session_id);
+        let to_dir = home.join(ATTACHMENTS).join(new);
+        let pictures = arrived.join(ATTACHMENTS).join(old);
+        if pictures.is_dir() && !to_dir.exists() {
             tokio::fs::create_dir_all(to_dir.parent().context("no attachments folder")?).await?;
             tokio::fs::rename(&pictures, &to_dir).await?;
-            undo.0.push(to_dir.clone());
         }
-        let text = tokio::fs::read_to_string(staging.join(SESSIONS).join(format!("{old}.jsonl"))).await.unwrap_or_default();
+        let text = tokio::fs::read_to_string(arrived.join(SESSIONS).join(format!("{old}.jsonl"))).await.unwrap_or_default();
         // A line this build can't read is dropped rather than the move: the
         // conversation is what matters, and a newer event draws nothing here.
         let mut events: Vec<AgentEvent> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        store::repoint_events(&mut events, &new, Path::new(&chat.attachments_dir), &to_dir, &chat.session.cwd);
-        let harness = chat.session.harness;
-        if at == newest {
+        store::repoint_events(&mut events, new, Path::new(&was.attachments_dir), &to_dir, &was.session.cwd);
+        let harness = session.harness;
+        if at + 1 == arrival.chats.len() {
             let seq = events.iter().map(|e| e.seq).max().map_or(0, |s| s + 1);
             events.push(AgentEvent::mint(
                 new.clone(),
@@ -277,92 +485,163 @@ async fn import(path: String, sink: Sink) -> Result<Bot> {
         }
         let body: String =
             events.iter().map(|e| serde_json::to_string(e).map(|s| format!("{s}\n"))).collect::<Result<Vec<_>, _>>()?.concat();
-        let log = store::get_session_path(&new).await?;
-        tokio::fs::write(&log, body).await?;
-        undo.0.push(log);
-
-        let mut item = chat.session.clone();
-        item.session_id = new;
-        item.cwd = path.clone();
-        item.project_path = path.clone();
-        item.status = SessionStatus::Idle;
-        item.archived = false;
-        item.thread_id = None;
-        item.fork_from = None;
-        item.parent_session_id = None;
-        item.adopted_by = None;
-        item.need = None;
-        item.continue_at = None;
-        item.routine_run = None;
-        item.other_agents = Vec::new();
-        item.switched = at == newest;
-        items.push(item);
+        store::write_atomic(&store::get_session_path(new).await?, body).await?;
     }
-
-    let bot = Bot { id: id.clone(), path: path.clone(), greeting: Vec::new(), auto_merge: None, welcome: None, ..manifest.bot.clone() };
-    for item in &items {
-        store::append_session_index_item(item.clone()).await?;
-    }
-    bots.push(bot.clone());
-    save_list(&bots).await?;
-    // Landed: from here a failure costs a piece of it, never the bot.
-    undo.0.retain(|p| p == &staging);
-    drop(undo);
-
-    if let Err(e) = crate::routines::adopt(&id, manifest.routines).await {
-        eprintln!("[bot move] routines not carried over: {e:#}");
-    }
-    if let Err(e) = crate::library::adopt(&id, manifest.library, &manifest.bot.path, &path).await {
-        eprintln!("[bot move] library not carried over: {e:#}");
-    }
-    if let Some(name) = manifest.user_name.filter(|n| !n.trim().is_empty()) {
-        let at = user_name_path().await?;
-        if !at.exists() {
-            store::write_atomic(&at, name).await.ok();
-        }
-    }
-    tokio::fs::remove_dir_all(file.parent().unwrap_or(&file)).await.ok();
-    sink.emit(BOTS_CHANGED, serde_json::Value::Null).ok();
-    for item in &items {
-        sink.emit(crate::orchestration::SESSION_CHANGED, item).ok();
-    }
-    Ok(bot)
+    Ok(())
 }
 
-/// Settles what is left of bot `id` here once its copy landed elsewhere:
-/// deleted where it has no unsettled task, else kept for them, its routines
-/// paused and its name "<name> Local", so the copy keeps the name and the
-/// sidebar never shows two of one ("Dev" and "Dev Local", Yogesh's pick over
-/// a mark). `export` is the packed file, removed either way.
+/// The old server's note that a bot is given up, and what becomes of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Left {
+    bot: String,
+    /// What it is called from now on, where it is kept.
+    local: Option<String>,
+    tasks: u32,
+    /// Deleted or renamed: nothing left to do here.
+    done: bool,
+}
+
+impl Left {
+    fn answer(&self) -> BotLeft {
+        BotLeft { kept: self.local.is_some(), tasks: self.tasks }
+    }
+}
+
+/// Gives up the bot of move `move_id`, its copy waiting on the new server:
+/// deleted where nothing is still coming back to it, else kept for that, its
+/// routines paused and its name "<name> Local", so the copy keeps the name and
+/// the sidebar never shows two of one ("Dev" and "Dev Local", Yogesh's pick
+/// over a mark).
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn leave_bot(id: String, export: Option<String>, sink: Sink) -> Result<BotLeft, Fail> {
-    if let Some(export) = export {
-        drop_bot_export(export).await.ok();
+pub async fn leave_bot_move(move_id: String, sink: Sink) -> Result<BotLeft, Fail> {
+    Ok(leave(&move_id, &sink).await?)
+}
+
+async fn leave(move_id: &str, sink: &Sink) -> Result<BotLeft> {
+    let note = move_dir(move_id).await?.join(LEFT);
+    let _guard = MOVES.lock().await;
+    if let Some(left) = store::read_json::<Option<Left>>(&note).await? {
+        return see_off(move_id, left, sink).await;
     }
-    let bots = read_list().await?;
-    let bot = bots.iter().find(|b| b.id == id).context("no such bot here")?.clone();
-    let tasks = open_tasks(&bot).await?;
-    if tasks == 0 {
-        super::delete_bot(id, sink).await?;
-        return Ok(BotLeft { kept: false, tasks });
+    let left = async {
+        let (id, print) = moving::claim(move_id).context("The move was cut off. Move it again.")?;
+        let bots = read_list().await?;
+        let bot = bots.iter().find(|b| b.id == id).context("no such bot here")?.clone();
+        let (manifest, files) = contents(bot.clone()).await?;
+        if idle(&bot).await.is_err() || print != Some(print_of(&manifest, &files).await?) {
+            bail!("{} changed while it was moving. Move it again.", bot.name);
+        }
+        let tasks = open_tasks(&bot).await?;
+        let owed = tasks > 0
+            || moving::waiting(&bot.path)
+            || super::talk::waits(&bot.id)
+            || crate::remote_asks::waits(&bot.id).await;
+        let taken = |name: &str| bots.iter().any(|b| b.id != bot.id && super::same_name(&b.name, name));
+        let left = Left { local: owed.then(|| local_name(&bot.name, taken)), tasks, done: false, bot: id };
+        tokio::fs::create_dir_all(note.parent().context("no moves folder")?).await?;
+        store::write_atomic(&note, serde_json::to_vec(&left)?).await?;
+        Ok(left)
     }
-    crate::routines::pause_bot(&bot.id).await?;
-    sink.emit(crate::routines::ROUTINES_CHANGED, ()).ok();
-    let local = local_name(&bot.name, |name| bots.iter().any(|b| b.id != bot.id && super::same_name(&b.name, name)));
-    if let Err(e) = super::rename_bot(&bot.id, &local, &sink).await {
-        eprintln!("[bot move] {} kept but not renamed: {e:#}", bot.name);
+    .await;
+    match left {
+        Ok(left) => see_off(move_id, left, sink).await,
+        Err(e) => {
+            moving::thaw(move_id);
+            Err(e)
+        }
     }
+}
+
+/// Deletes or renames a bot given up, again where a restart cut that off.
+async fn see_off(move_id: &str, mut left: Left, sink: &Sink) -> Result<BotLeft> {
+    if left.done {
+        return Ok(left.answer());
+    }
+    match &left.local {
+        None => super::delete_bot(left.bot.clone(), sink.clone()).await?,
+        Some(local) => {
+            crate::routines::pause_bot(&left.bot).await?;
+            sink.emit(crate::routines::ROUTINES_CHANGED, ()).ok();
+            if let Err(e) = super::rename_bot(&left.bot, local, sink).await {
+                eprintln!("[bot move] kept but not renamed {local}: {e:#}");
+            }
+            let bot = read_list().await?.into_iter().find(|b| b.id == left.bot);
+            for chat in chat_sessions(&bot.map(|b| b.path).unwrap_or_default()).await? {
+                if let Some(at) = &chat.continue_at {
+                    store::take_continue_at(&chat.session_id, at).await?;
+                }
+            }
+        }
+    }
+    left.done = true;
+    store::write_atomic(&move_dir(move_id).await?.join(LEFT), serde_json::to_vec(&left)?).await?;
+    tokio::fs::remove_dir_all(export_dir(move_id).await?).await.ok();
+    moving::thaw(move_id);
     sink.emit(BOTS_CHANGED, serde_json::Value::Null).ok();
-    Ok(BotLeft { kept: true, tasks })
+    Ok(left.answer())
+}
+
+/// Undoes move `move_id` on this server, either end of it, and answers what
+/// became of the old bot where it was already given up: that move can only be
+/// finished. Undone, it can never be given up after.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn drop_bot_move(move_id: String, sink: Sink) -> Result<Option<BotLeft>, Fail> {
+    Ok(drop_move(&move_id, &sink).await?)
+}
+
+async fn drop_move(move_id: &str, sink: &Sink) -> Result<Option<BotLeft>> {
+    let dir = move_dir(move_id).await?;
+    let _guard = MOVES.lock().await;
+    if let Some(left) = store::read_json::<Option<Left>>(&dir.join(LEFT)).await? {
+        // Given up is given up, whether or not the rest can be done now.
+        if let Err(e) = see_off(move_id, left.clone(), sink).await {
+            eprintln!("[bot move] {e:#}");
+        }
+        return Ok(Some(left.answer()));
+    }
+    moving::thaw(move_id);
+    tokio::fs::remove_dir_all(export_dir(move_id).await?).await.ok();
+    if !dir.join(LANDED).exists() {
+        tokio::fs::remove_dir_all(&dir).await.ok();
+    }
+    Ok(None)
+}
+
+/// Sees off every bot given up before a restart, ahead of anything that would
+/// run it, and drops packs nothing will carry.
+pub async fn resume(sink: &Sink) -> Result<()> {
+    let home = store::get_home_app_dir().await?;
+    tokio::fs::remove_dir_all(home.join(ATTACHMENTS).join(EXPORTS)).await.ok();
+    let Ok(mut moves) = tokio::fs::read_dir(home.join("moves")).await else { return Ok(()) };
+    let bots = read_list().await?;
+    while let Some(entry) = moves.next_entry().await? {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let left = match store::read_json::<Option<Left>>(&entry.path().join(LEFT)).await {
+            Ok(Some(left)) if !left.done => left,
+            _ => continue,
+        };
+        if let Some(bot) = bots.iter().find(|b| b.id == left.bot) {
+            moving::given_up(&id, bot);
+        }
+        if let Err(e) = see_off(&id, left, sink).await {
+            eprintln!("[bot move] {e:#}");
+        }
+    }
+    Ok(())
 }
 
 /// "<name> Local", numbered where another bot here holds that name already.
 fn local_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let base = format!("{} Local", name.trim());
-    if !taken(&base) {
-        return base;
+    free_name(&format!("{} Local", name.trim()), taken)
+}
+
+/// `name`, numbered where it is taken.
+fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(name) {
+        return name.to_string();
     }
-    (2..).map(|n| format!("{base} {n}")).find(|candidate| !taken(candidate)).expect("some number is free")
+    (2..).map(|n| format!("{name} {n}")).find(|candidate| !taken(candidate)).expect("some number is free")
 }
 
 /// Unsettled tasks under any of the bot's chats, here and on other machines.
