@@ -75,6 +75,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     });
     // Every control is a Tab stop, as each is an HTML button or a `tabindex` in React.
     cx.web_focus();
+    // A focused field that goes takes its focus with it, as in a browser. Rune
+    // would pass it to the next control, and the rest of a passphrase with it.
+    cx.no_focus_rescue();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
     let over = app.draw_all(Place::Overlay);
@@ -91,4 +94,35 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .children(over)
         .children(app.take_layer())
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+    use crate::Page;
+
+    fn stage(app: &App) -> El {
+        let button = |key: &'static str| el().key(key).size(80.0, 30.0).role("button").focusable(true);
+        let gone = app.nav.page != Page::NewTask;
+        col()
+            .children((!gone).then(|| button("going")))
+            .child(button("staying"))
+    }
+
+    #[test]
+    fn focus_goes_with_the_control_that_held_it() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 100.0), stage));
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("going", true));
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("going"));
+        rt.update(|app, _| app.nav.page = Page::Settings);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt), None);
+    }
 }
