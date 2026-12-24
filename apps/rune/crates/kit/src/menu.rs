@@ -107,6 +107,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
@@ -124,6 +125,7 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
             entries,
@@ -134,6 +136,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Lines its right edge up with the trigger's, as `align="end"` does.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -173,7 +181,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));

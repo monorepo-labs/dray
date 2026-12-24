@@ -24,8 +24,6 @@ pub fn input(look: &Look, key: &str, edit: &TextEdit, placeholder: &str, shape: 
     row()
         .key(key)
         .h(32.0)
-        .px(10.0)
-        .items_center()
         .radius(radius::LG)
         .border(1.0, c.input)
         .fill(if look.dark {
@@ -34,7 +32,18 @@ pub fn input(look: &Look, key: &str, edit: &TextEdit, placeholder: &str, shape: 
             rune::Color::TRANSPARENT
         })
         .focus_within_ring(3.0, 0.0, fade(c.ring, 0.5))
-        .child(shape(field))
+        // An element has one ring, so the border's own change is this one's.
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .px(11.0)
+                .items_center()
+                .radius(radius::LG)
+                .focus_within_ring(1.0, -1.0, c.ring)
+                .child(shape(field)),
+        )
 }
 
 /// `switch.tsx`: 28×16, a 14px thumb travelling 12.
@@ -88,8 +97,7 @@ pub fn spinner(size: f32, ink: rune::Color) -> El {
         .size(size, size)
     };
     el().size(size, size)
-        .role("status")
-        .label("Loading")
+        .a11y_hidden()
         .child(arc(1.0, fade(ink, 0.2)))
         .child(arc(0.15, ink).looping(rune::LoopSpec::rotation(0.4)))
 }
