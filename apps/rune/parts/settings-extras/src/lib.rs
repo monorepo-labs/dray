@@ -7,8 +7,6 @@ pub mod island;
 pub mod labs;
 mod rows;
 
-use std::time::Duration;
-
 use rune::{El, Tx};
 use ui_base::{App, Part, Place};
 
@@ -45,15 +43,6 @@ fn coming(name: &str, tab: El, arrive: fn(&mut App), leave: fn(&mut App)) -> El 
     tab.key(format!("settings/{name}"))
         .on_mount(move |app: &mut App, _: &mut Tx| arrive(app))
         .on_unmount(move |app: &mut App, _: &mut Tx| leave(app))
-}
-
-/// Runs `then` on the UI thread after a while. A snapshot's clock stands still, so never there.
-fn later(app: &App, wait: Duration, then: impl FnOnce(&mut App) + Send + 'static) {
-    let Some(handle) = app.handle() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(wait);
-        handle.update(move |app, _| then(app));
-    });
 }
 
 /// Opens a page in the reader's own browser, and not in a task's.

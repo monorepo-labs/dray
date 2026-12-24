@@ -12,8 +12,6 @@ pub use tab::draw;
 use ui_base::cloud::{Cloud, LOCAL, Server, ServerStatus};
 use ui_base::{App, Reply, Value, error_text, json};
 
-use crate::later;
-
 type Land = Box<dyn FnOnce(&mut App, Result<Vec<Project>, Value>)>;
 
 #[derive(Default)]
@@ -339,7 +337,7 @@ fn ended(app: &mut App, visit: u64) {
     }
     my.page.busy = false;
     if !std::mem::replace(&mut my.page.done, true) {
-        later(app, Duration::from_secs(2), |app| {
+        app.after(Duration::from_secs(2), |app, _| {
             app.part_mut::<Import>().page.done = false
         });
     }

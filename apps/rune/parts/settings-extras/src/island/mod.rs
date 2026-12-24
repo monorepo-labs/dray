@@ -14,7 +14,7 @@ use std::time::Duration;
 pub use tab::{chevron, draw};
 use ui_base::{App, Value, error_text, json};
 
-use crate::{Os, later};
+use crate::Os;
 
 /// The modifier tapped alone to open the island, and again to dictate.
 const KEY: &str = "ade.islandKey";
@@ -105,7 +105,7 @@ fn reread(app: &mut App) {
     let my = app.part_mut::<Island>();
     my.visit += 1;
     let visit = my.visit;
-    later(app, REREAD, move |app| {
+    app.after(REREAD, move |app, _| {
         if app.part_mut::<Island>().visit == visit {
             read(app);
             reread(app);

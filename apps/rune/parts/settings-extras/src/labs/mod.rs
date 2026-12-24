@@ -11,12 +11,11 @@ use std::time::Duration;
 use rune::{AudioClip, AudioClipPlayer};
 use serde::Deserialize;
 pub use tab::draw;
-use ui_base::{App, json};
+use ui_base::{App, error_text, json};
 pub use voices::{Accent, Gender};
 use voices::{Voice, voice};
 
 use crate::island::{self, pref, save, tell};
-use crate::later;
 
 const VOICE: &str = "island.voice";
 const BUBBLES: &str = "island.bubbles";
@@ -103,7 +102,7 @@ fn set_model(app: &mut App, model: Model) {
 }
 
 fn watch(app: &mut App, visit: u64) {
-    later(app, Duration::from_secs(1), move |app| {
+    app.after(Duration::from_secs(1), move |app, _| {
         let my = app.part_mut::<Labs>();
         if my.visit == visit && my.model.is_some_and(|m| m.state == State::Downloading) {
             read_model(app);
@@ -131,16 +130,21 @@ fn set_voice(app: &mut App, on: bool) {
 }
 
 fn download(app: &mut App) {
-    let total = app.part_mut::<Labs>().model.map_or(0.0, |m| m.total);
-    tell(app, "download_island_voice_model", json!({}));
-    set_model(
-        app,
-        Model {
-            state: State::Downloading,
-            done: 0.0,
-            total,
-        },
-    );
+    let my = app.part_mut::<Labs>();
+    my.model = Some(Model {
+        state: State::Downloading,
+        done: 0.0,
+        total: my.model.map_or(0.0, |m| m.total),
+    });
+    let visit = my.visit;
+    // Read once it has begun: before, a retry still reads as failed, which turns the voice off.
+    app.call("download_island_voice_model", json!({}), move |app, reply, _| {
+        if let Err(e) = reply {
+            log::warn!("[island] download_island_voice_model: {}", error_text(&e));
+        }
+        read_model(app);
+        watch(app, visit);
+    });
 }
 
 fn delete_model(app: &mut App) {
@@ -204,6 +208,8 @@ fn size(bytes: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ui_base::{Part, Value, Work};
+
     use super::*;
 
     fn app(state: &str) -> App {
@@ -255,6 +261,41 @@ mod tests {
         set_voice(&mut fetching, true);
         assert_eq!(fetching.part::<Labs>().unwrap().model.unwrap().done, 5.0);
         assert_eq!(pref(&fetching, VOICE), Some("on"));
+    }
+
+    /// A model that reads as failed until its download begins, as the real one does.
+    #[derive(Default)]
+    struct Began(bool);
+    struct Models;
+
+    impl Part for Models {
+        fn id(&self) -> &'static str {
+            "models"
+        }
+
+        fn answer(&self, cmd: &str, _: &Value, app: &mut App) -> Option<Work> {
+            let began = &mut app.part_mut::<Began>().0;
+            let reply = match cmd {
+                "island_voice_model" => {
+                    json!({ "state": if *began { "downloading" } else { "failed" }, "done": 0, "total": 10 })
+                }
+                "download_island_voice_model" => {
+                    *began = true;
+                    json!(null)
+                }
+                _ => return None,
+            };
+            Some(Box::new(move || Ok(reply)))
+        }
+    }
+
+    #[test]
+    fn a_retry_is_not_undone_by_the_failure_before_it() {
+        let mut app = App::with_parts(&[&Models]);
+        arrive(&mut app);
+        assert_eq!((state(&app), pref(&app, VOICE)), (State::Failed, Some("off")));
+        set_voice(&mut app, true);
+        assert_eq!((state(&app), pref(&app, VOICE)), (State::Downloading, Some("on")));
     }
 
     #[test]
