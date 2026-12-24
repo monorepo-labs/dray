@@ -7,7 +7,7 @@ use std::sync::Arc;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
-use ui_kit::{At, COPIED_SECS, Copied, Layer, Tip, Tips, cancels_window};
+use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_turns::Transcript;
@@ -228,8 +228,9 @@ impl App {
             if let Err(e) = wrote {
                 return log::error!("failed to copy: {e:?}");
             }
-            let turn = at(app).set(mark);
-            app.after(COPIED_SECS, tx, move |app, _| at(app).clear(turn));
+            let copied = at(app);
+            let (turn, secs) = (copied.set(mark), copied.secs());
+            app.after(secs, tx, move |app, _| at(app).clear(turn));
         });
     }
 

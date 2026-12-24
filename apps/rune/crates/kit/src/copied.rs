@@ -1,5 +1,5 @@
 /// How long a copy button shows its check.
-pub const COPIED_SECS: f64 = 1.6;
+const COPIED_SECS: f64 = 1.6;
 
 /// `useCopied`: what went onto the clipboard last, for as long as it is
 /// confirmed. Held as a mark rather than a flag, so a button reused for another
@@ -11,11 +11,12 @@ pub const COPIED_SECS: f64 = 1.6;
 pub struct Copied<T = String> {
     mark: Option<T>,
     turn: u64,
+    secs: f64,
 }
 
 impl<T> Default for Copied<T> {
     fn default() -> Self {
-        Copied { mark: None, turn: 0 }
+        Copied::lasting(COPIED_SECS)
     }
 }
 
@@ -27,6 +28,20 @@ impl<T: PartialEq> Copied<T> {
 }
 
 impl<T> Copied<T> {
+    /// One whose check shows for `secs`, where 1.6 is not what React passes.
+    pub fn lasting(secs: f64) -> Copied<T> {
+        Copied {
+            mark: None,
+            turn: 0,
+            secs,
+        }
+    }
+
+    /// How long its check shows.
+    pub fn secs(&self) -> f64 {
+        self.secs
+    }
+
     /// What was just copied, if anything.
     pub fn get(&self) -> Option<&T> {
         self.mark.as_ref()

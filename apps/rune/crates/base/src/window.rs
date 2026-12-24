@@ -137,7 +137,7 @@ mod tests {
     fn a_copy_is_marked_once_written_and_for_a_while() {
         let mut rt = running();
         let marked = |rt: &mut Runtime<App>| rt.state.part_mut::<Marks>().0.is(&7);
-        let mut write = |rt: &mut Runtime<App>, answer| {
+        let write = |rt: &mut Runtime<App>, answer| {
             rt.click("copy");
             rt.frame(0.0);
             let write = rt.take_copy_request().unwrap();

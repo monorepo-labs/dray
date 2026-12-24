@@ -20,7 +20,7 @@ mod tooltip;
 
 pub use alert::Alert;
 pub use button::{Button, Size, Variant};
-pub use copied::{COPIED_SECS, Copied};
+pub use copied::Copied;
 pub use dialog::Dialog;
 pub use escape::cancels_window;
 pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_disabled};
