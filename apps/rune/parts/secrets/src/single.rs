@@ -785,6 +785,7 @@ fn answer_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) ->
             )
         });
         row()
+            .key(format!("{key}/save"))
             .h(28.0)
             .max_w_full()
             .items_center()
@@ -792,7 +793,8 @@ fn answer_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) ->
             .child(keep)
             .children(picker)
     });
-    let auto = (!elsewhere || read.keeps_from_elsewhere).then(|| auto_switch(app, ask, c, key));
+    let auto =
+        (!elsewhere || read.keeps_from_elsewhere).then(|| auto_switch(app, ask, c, key).key(format!("{key}/agents")));
     // A row each: side by side leaves no room for the machine's name.
     let under = col().items_start().gap(8.0).children(save).children(auto);
     (first, under)
