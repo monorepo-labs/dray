@@ -23,6 +23,7 @@ pub fn below(app: &App) -> Vec<El> {
     let scope = Scope::of(app);
     let band = filter::shown(app, &scope).then(|| {
         row()
+            .key("header")
             .pt(16.0)
             .px(8.0)
             .justify_center()
@@ -201,5 +202,6 @@ fn foot(app: &App, scope: &Scope) -> El {
         .children(app.draw_all(Place::RailFoot))
         .children(filter::rail_spaces(app, scope))
         .child(gear)
+        .animated_changes()
         .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
 }

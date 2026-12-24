@@ -213,7 +213,7 @@ fn open_draft(app: &App) -> Option<&str> {
 }
 
 fn sidebar(app: &App) -> El {
-    let strip = col().px(8.0).pt(12.0).gap(1.0).children([
+    let strip = col().key("ways").px(8.0).pt(12.0).gap(1.0).children([
         way_in(
             app,
             "New Task",
@@ -238,6 +238,8 @@ fn sidebar(app: &App) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
+        // Another view's list takes the last one's place at once, as do the search and the header.
+        .instant_changes()
         .child(strip)
         .children(bots::bots(app));
     let column = if app.rail() {

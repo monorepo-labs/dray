@@ -250,9 +250,12 @@ pub fn bots(app: &App) -> Option<El> {
     let rows = app.store.bots.iter().enumerate();
     Some(
         col()
+            .key("bots")
             .px(8.0)
             .pt(16.0)
             .gap(GAP)
+            // A dragged row's neighbours glide out of its way.
+            .animated_changes()
             .children(rows.map(|(i, bot)| bot_row(app, bot, i))),
     )
 }
@@ -434,14 +437,7 @@ fn trail(look: &Theme, offline: Option<&str>, when: Option<String>, digit: Optio
     let c = &look.c;
     let mark = if let Some(why) = offline {
         let glyph = icon(&hero::SIGNAL_SLASH, 14.0).color(c.muted_foreground);
-        Some(
-            row()
-                .self_center()
-                .child(glyph)
-                .role("img")
-                .label(why)
-                .help(why),
-        )
+        Some(row().self_center().child(glyph).role("img").label(why).help(why))
     } else {
         let font = TextStyle {
             features: "'tnum' 1",

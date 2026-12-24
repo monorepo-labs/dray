@@ -108,7 +108,13 @@ pub fn header(app: &App) -> Option<El> {
         toggle("list/settled", state(app).settled, "Show settled", &lucide::CHECK_CHECK).on_press(toggle_settled);
     let tools = row().w(TOOLS).pt(4.0).gap(2.0).children([search, drafts, settled]);
     let band = filter::band(app, &scope);
-    let header = row().pt(16.0).pl(12.0).pr(8.0).items_start().instant_changes();
+    let header = row()
+        .key("header")
+        .pt(16.0)
+        .pl(12.0)
+        .pr(8.0)
+        .items_start()
+        .instant_changes();
     Some(header.child(band).child(tools))
 }
 
@@ -226,16 +232,17 @@ pub fn search(app: &App) -> Option<El> {
             state.search_focused = on;
             // Only where there is nothing to lose: a click elsewhere is no request to drop a query.
             state.folding = !on && state.search.as_ref().is_some_and(|e| e.text.is_empty());
-            // A quick click is over before the blur it caused is heard, so nothing is left to wait for.
+            // A quick click is over before the blur it caused is heard. What it pressed is
+            // told after this, and would be gone by then: folding waits for that.
             if state.folding && state.released.is_some_and(|at| at.elapsed() < CLICK) {
-                close_search(app);
+                app.after(Duration::ZERO, |app, _| fold_search(app));
             }
         })
         .on_escape(|app: &mut App, _: &mut Tx| close_search(app));
     // Said only while it would do something.
     let esc = (state(app).search_focused && !edit.text.is_empty()).then(|| kbd(look, "Esc"));
     let field = row().h(28.0).px(7.0).gap(4.0).items_center().child(field).children(esc);
-    Some(col().px(8.0).instant_changes().child(field))
+    Some(col().key("search").px(8.0).instant_changes().child(field))
 }
 
 /// The runs on screen, and whether the settled list holds more than it draws.
@@ -641,7 +648,7 @@ pub fn dev_badge(app: &App) -> Option<El> {
     let ink = fade(app.look().c.muted_foreground, 0.6);
     let words = text(badge(branch)).font(style).color(ink).truncate();
     let words = words.help(branch.clone()).help_delay(TITLE);
-    Some(row().px(14.0).pb(8.0).child(words))
+    Some(row().key("dev").px(14.0).pb(8.0).child(words))
 }
 
 #[cfg(test)]
@@ -780,5 +787,25 @@ mod tests {
         let mut rt = window();
         press(&mut rt, "list/search");
         assert!(state(&rt.state).search.is_none());
+    }
+
+    /// Each view's list is an element of its own, and would fade out over the next.
+    #[test]
+    fn another_view_takes_the_lists_place_at_once() {
+        for rail in [false, true] {
+            let mut app = app(1);
+            if rail {
+                app.prefs.set("ade.sidebarWidth", 56.0);
+            }
+            let draw = |app: &App, _: &mut Cx<App>| crate::sidebar(app);
+            let mut rt = Runtime::new(app, draw, (240.0, 400.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let row = "row/s0";
+            let drawn = |rt: &Runtime<App>| rt.elements().iter().any(|e| e.key.as_deref() == Some(row));
+            assert!(drawn(&rt));
+            rt.update(toggle_settled);
+            rt.frame(0.0);
+            assert!(!drawn(&rt) && !rt.animating(), "rail {rail}");
+        }
     }
 }
