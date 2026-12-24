@@ -12,8 +12,9 @@ import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { DEFAULT_AVATAR } from "@/lib/botAvatar";
-import { botChat, refreshBots, serverOfBot, useBots } from "@/lib/bots";
-import { moveBot, type SignInAgent, signedIn, signInOf, startBotMachine } from "@/lib/cloudBots";
+import { moveBot } from "@/lib/botMove";
+import { botChat, refreshBots, serverOfBot, useBots, useBotWorking } from "@/lib/bots";
+import { type SignInAgent, signedIn, signInOf, startBotMachine } from "@/lib/cloudBots";
 import { agentLabel, defaultModelFor, HARNESS_ORDER, usableModel } from "@/lib/model";
 import { stanceFor } from "@/lib/permission";
 import { useServers } from "@/lib/servers";
@@ -229,6 +230,7 @@ function AddBot({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bot = local.find((b) => b.id === picked) ?? null;
+  const working = useBotWorking(bot?.id);
 
   const go = async () => {
     setBusy(true);
@@ -266,7 +268,7 @@ function AddBot({
         </>
       }
     >
-      <Button size="sm" disabled={busy} onClick={() => void go()}>
+      <Button size="sm" disabled={busy || working} onClick={() => void go()}>
         {busy && <Spinner className="size-3.5" />}
         {bot ? `Move ${bot.name}` : `Create ${CLOUD_BOT_NAME}`}
       </Button>
@@ -330,8 +332,7 @@ async function createHere(cloud: ServerId, harness: Harness): Promise<SessionInd
 /// Moves a bot from This Mac to the machine: its chat there, or a new one
 /// where it never had one.
 async function moveHere(bot: Bot, cloud: ServerId, harness: Harness): Promise<SessionIndexItem> {
-  const { bot: moved } = await moveBot(bot, LOCAL, cloud);
-  await Promise.all([refreshBots(LOCAL), refreshBots(cloud)]);
+  const moved = await moveBot(bot, LOCAL, cloud);
   // Read from the machine itself: this app's index hears of the moved chat
   // on its own time, and a chat looked up there too soon starts a second one.
   const items = await invoke<SessionIndexItem[]>("list_session_index_items", { archived: false }, cloud);

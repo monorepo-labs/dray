@@ -715,6 +715,49 @@ pub async fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()>
     write_atomic_stamped(path, contents).await.map(|_| ())
 }
 
+/// [`write_atomic`] that a power cut can't take back once it answers: for a
+/// file whose word something else is then deleted on. `held`, the file's locks,
+/// go with the write: a caller cancelled meanwhile would let go of them with it
+/// still landing.
+pub async fn write_durable(path: &Path, contents: String, held: impl Send + 'static) -> Result<()> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let _held = held;
+        let tmp = path.with_extension("json.tmp");
+        let written = std::fs::File::create(&tmp)
+            .and_then(|mut file| {
+                std::io::Write::write_all(&mut file, contents.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("could not replace {}", path.display()));
+        }
+        // Said, not failed: the file is in place, and every reader has it.
+        if let Err(e) = sync_parent(&path) {
+            eprintln!("[store] couldn't sync {}: {e}", path.display());
+        }
+        Ok(())
+    })
+    .await?
+}
+
+/// Puts a rename onto `path` on the disk itself. A filesystem that can't sync
+/// a folder, and Windows, which has no such call, answer as done.
+pub fn sync_parent(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        use std::io::ErrorKind::{InvalidInput, Unsupported};
+        return match std::fs::File::open(dir)?.sync_all() {
+            Err(e) if matches!(e.kind(), InvalidInput | Unsupported) => Ok(()),
+            done => done,
+        };
+    }
+    let _ = path;
+    Ok(())
+}
+
 /// [`write_atomic`], answering with the stamp of the file it put in place. Read
 /// off the temp file before the rename, which keeps inode and mtime: stamping
 /// the path afterwards could stamp another build's write that landed between.
@@ -3888,6 +3931,27 @@ mod tests {
             cached_index_at(&path).await.unwrap().iter().map(|i| i.session_id.clone()).collect();
         assert_eq!(ids, ["a", "b"]);
 
+        fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    /// Cancelled mid-write, it lets go of the file's lock only once it has
+    /// landed: the next writer reads it, and never shares its temp file.
+    #[tokio::test]
+    async fn a_cancelled_durable_write_holds_its_lock_until_it_lands() {
+        let dir = std::env::temp_dir().join(format!("dray-durable-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join("rows.json");
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        for n in 0..50 {
+            let held = lock.clone().lock_owned().await;
+            let mut write = Box::pin(write_durable(&path, n.to_string(), held));
+            // Under way, and dropped.
+            let _ = futures_util::poll!(&mut write);
+            drop(write);
+            let _next = lock.lock().await;
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), n.to_string());
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
         fs::remove_dir_all(&dir).await.unwrap();
     }
 

@@ -47,6 +47,11 @@ const CONNECTION_FAILURE: [&str; 8] = [
     "error connecting to",
 ];
 
+/// Whether a server failed to carry a call, as opposed to refusing it.
+pub fn unreached(message: &str) -> bool {
+    CONNECTION_FAILURE[..2].iter().any(|words| message.contains(words))
+}
+
 /// Whether `message` is a failure being offline explains, which the offline
 /// line already says and an error banner would only repeat.
 pub(crate) fn explained(offline: bool, message: &str) -> bool {
