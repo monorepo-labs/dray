@@ -2,6 +2,7 @@
 //! (`NewBotDialog.tsx`, and what `App.tsx` does around it).
 
 mod form;
+mod launch;
 mod pick;
 mod server;
 #[cfg(test)]
@@ -25,12 +26,16 @@ pub struct Bots;
 #[derive(Default)]
 pub struct State {
     pub form: Option<Form>,
+    /// New bot has just opened. The page under it takes the focus as it arrives,
+    /// so the name asks for it after.
+    named: bool,
     /// The bot whose delete is being asked about.
     pub deleting: Option<Bot>,
     /// One just deleted, until the list without it lands.
     deleted: Option<String>,
     /// One that moved server, opened once its chat there is listed.
     moved: Option<Bot>,
+    launch: launch::Launch,
     unsent: unsent::Texts,
 }
 
@@ -88,6 +93,13 @@ impl Part for Bots {
     fn put_unsent(&self, session: &str, unsent: &Unsent, app: &mut App, tx: &mut Tx) -> bool {
         unsent::put(app, session, unsent, tx);
         true
+    }
+
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        if std::mem::take(&mut app.part_mut::<State>().named) {
+            tx.focus_when_shown(view::NAME_TEXT, true);
+        }
+        launch::open_first(app, tx)
     }
 }
 

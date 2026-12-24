@@ -103,6 +103,10 @@ impl Part for Tabs {
         row::turns(app)
     }
 
+    fn row_owner(&self, app: &App) -> Option<String> {
+        row::row_of(app).map(|r| r.id)
+    }
+
     fn sheet_corner(&self, app: &App) -> Option<f32> {
         strip::sheet_corner(app)
     }

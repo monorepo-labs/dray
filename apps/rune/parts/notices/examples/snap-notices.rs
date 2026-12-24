@@ -27,7 +27,7 @@ fn main() {
         ("worktree-long", |app| raise(app, &[worktree(LONG, COST)])),
         ("worktree-deleted", |app| {
             raise(app, &[worktree("Fix the flaky login test", COST), done()]);
-            let gone = json!({ "sessionId": "done" });
+            let gone = serde_json::to_value(app.store.session("done")).expect("an entry");
             app.answers(&[("remove_session_worktree", gone)]);
             part_notices::delete(app, "done");
         }),
@@ -47,13 +47,6 @@ fn main() {
         }),
         ("draft-saved", |app| {
             raise(app, &[Notice::new("d1", NoticeKind::DraftSaved, "Saved as draft")])
-        }),
-        ("error", |app| {
-            app.use_parts(&[&Notices]);
-            fixture::world(app);
-            let why = "Could not settle the task: the server is offline.";
-            app.act(Action::Notice(why.into()), &mut Tx::default());
-            app.stage((400.0, 200.0), |_| el());
         }),
         ("boat", |app| sandboxes(app, &[("boat-dray", "12:09:12")])),
         ("boat-urgent", |app| sandboxes(app, &[("boat-dray", "12:01:35")])),

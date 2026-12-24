@@ -74,20 +74,18 @@ Running both at once on one home (this `.dmg` opened from Downloads, say) is saf
 
 ### What it can't do yet
 
-The core knows an app's own server from a `dray-serve` by its `desktop` feature, which brings Tauri with it. Built without, this server takes itself for a `dray-serve` on some remote machine. **The first two must be settled before a reader gets this app**; all need the core to ask at run time instead (under Needs in the PR).
+The core knows an app's own server from a `dray-serve` by its `desktop` feature, which brings Tauri with it. Built without, this server takes itself for a `dray-serve` on some remote machine, but for two features of their own that it turns on: `keyring`, so it opens the vault today's app made, and `dray-bot`, so a new home starts with one. The rest needs the core to ask at run time instead.
 
-1. **On Linux it can't open a vault kept in the system keyring**, which is where today's app keeps its key. The secrets stay in `~/.dray`, locked: no passphrase opens them, and today's app still does. A new vault, on any system, asks for a passphrase and does not use the Keychain or Credential Manager.
-2. **A new home gets no Dray bot.**
-3. Dray Island can't dictate.
-4. An agent's `dray browser` drives a headless Chromium and not the app's tabs. The server can't ask the app to show a session, or which one is up.
-5. Phone alerts are not held back while the reader is at the computer.
-6. Signing in to an agent goes the way of a machine with no browser: a code to type.
-7. It updates this machine's agents by itself, where today the app does.
-8. `tunnel-url`, the address of Remote access, is left behind when it stops.
-9. Starting a Dray Cloud task from the CLI or a bot fails, saying to open Dray, though it is open.
-10. Dray Island on a Mac shows no other machine's tasks, and no Boat alerts.
+1. Dray Island can't dictate.
+2. An agent's `dray browser` drives a headless Chromium and not the app's tabs. The server can't ask the app to show a session, or which one is up.
+3. Phone alerts are not held back while the reader is at the computer.
+4. Signing in to an agent goes the way of a machine with no browser: a code to type.
+5. It updates this machine's agents by itself, where today the app does.
+6. `tunnel-url`, the address of Remote access, is left behind when it stops.
+7. Starting a Dray Cloud task from the CLI or a bot fails, saying to open Dray, though it is open.
+8. Dray Island on a Mac shows no other machine's tasks, and no Boat alerts.
 
-4, 9 and 10 are one cause: `serve::run` lets no client be the app or the island. Don't cure it by turning its `hosts` on. Remote access can front that same listener, so a client from outside could then claim to be either, and the island is given other machines' tokens. `run_mac` keeps a second listener for this machine alone.
+2, 7 and 8 are one cause: `serve::run` lets no client be the app or the island. Don't cure it by turning its `hosts` on. Remote access can front that same listener, so a client from outside could then claim to be either, and the island is given other machines' tokens. `run_mac` keeps a second listener for this machine alone.
 
 ## What `updates` needs
 

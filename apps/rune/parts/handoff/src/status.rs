@@ -4,6 +4,7 @@
 
 use dray_proto::is_scratch_path;
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
+use ui_base::store::Load;
 use ui_base::{App, Page};
 use ui_prs::{PrMarkState, arrive_at_work, branch_here, pr_for, read_work, work_status};
 
@@ -16,7 +17,8 @@ struct Followed(Option<Seen>);
 #[derive(Clone, PartialEq)]
 struct Seen {
     session: String,
-    /// `None` where it works in no repo.
+    /// `None` where it works in no repo, and until its chat is read: the server
+    /// that would answer may not be there yet.
     cwd: Option<String>,
     busy: bool,
 }
@@ -31,9 +33,10 @@ fn seen(app: &App) -> Option<Seen> {
     let on_one = !matches!(app.nav.page, Page::NewTask | Page::NewBot);
     let id = app.nav.session.as_deref().filter(|_| on_one)?;
     let item = app.store.session(id)?;
+    let read = app.store.chats.get(id).is_some_and(|c| c.load == Load::Ready);
     Some(Seen {
         session: id.into(),
-        cwd: (!no_repo(app, item)).then(|| item.cwd.clone()),
+        cwd: (read && !no_repo(app, item)).then(|| item.cwd.clone()),
         busy: app.store.status_of(id) == SessionStatus::InProgress,
     })
 }

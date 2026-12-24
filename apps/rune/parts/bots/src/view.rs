@@ -7,7 +7,7 @@ use ui_base::dray_core::session::Harness;
 use ui_base::faces::{Avatar, COLOURS, Colour, Face, Mood, SHAPES, swatch};
 use ui_base::icons::dray;
 use ui_base::kit::{
-    At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, focus_ring, input, menu_trigger, spinner,
+    At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, input, menu_trigger, outline, spinner,
 };
 use ui_base::store::STANCES;
 use ui_base::{App, Place, fade, type_};
@@ -17,6 +17,11 @@ use crate::form::{Form, SIGN_IN, can_submit, change, close, harness, shown_serve
 use crate::server::{CLOUD, name, remotes};
 
 const KEY: &str = "bot-form";
+const WIDTH: f32 = 384.0;
+/// The kit field's own, each side.
+const NAME_PAD: f32 = 11.0;
+/// The name's own text, which is what takes the focus.
+pub const NAME_TEXT: &str = "bot-form/name/text";
 /// One seed for every face here, so they differ by shape and colour alone.
 const SEED: &str = "new-bot";
 const SERVER_MENU: &str = "bot-form/server";
@@ -39,10 +44,18 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     let title = if form.editing.is_some() { "Edit bot" } else { "New bot" };
     let face = Face::new(SEED, Some(&Avatar::from(&form.avatar))).size(96.0);
     let portrait = face.mood(Mood::Alive(0.0)).el(look);
+    // A browser starts a centred line that has outgrown its field at the left.
+    let room = WIDTH - 2.0 * 20.0 - 2.0 * NAME_PAD;
+    let outgrown = rune::text::measure(&form.name.text, &[], type_::UI, None).0 > room;
+    let align = if outgrown {
+        rune::Align::Start
+    } else {
+        rune::Align::Center
+    };
     let field = input(look, "bot-form/name", &form.name, "Name your bot", |field| {
         field
             .font(type_::UI)
-            .align(rune::Align::Center)
+            .align(align)
             .label("Bot name")
             .autofocus()
             .select_all_on_focus(true)
@@ -67,7 +80,7 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     let go = go.build(look).on_press(submit);
 
     let mut card = Dialog::new(KEY, title)
-        .width(384.0)
+        .width(WIDTH)
         .gap(20.0)
         .child(row().w_full().justify_center().child(portrait))
         .child(field)
@@ -124,7 +137,7 @@ fn radio(app: &App, key: String, name: &str, on: bool) -> El {
         .checked(on)
         .center()
         .cursor(rune::Cursor::Pointer);
-    focus_ring(app.look(), e)
+    outline(app.look(), e)
 }
 
 fn shapes(app: &App, form: &Form) -> El {

@@ -193,7 +193,7 @@ impl ui_base::Part for Ears {
         if asked {
             app.part_mut::<Heard>().asked.push(action.clone());
         }
-        if matches!(action, Action::Notice(_) | Action::Raise(_) | Action::Play(_)) {
+        if matches!(action, Action::Raise(_) | Action::Play(_)) {
             app.part_mut::<Heard>().told.push(action.clone());
         }
         asked

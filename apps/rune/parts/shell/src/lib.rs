@@ -127,12 +127,17 @@ fn size_panes(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // The new task has none, so the next task's comes up at its own width.
     let mounted = app.nav.main() != Page::NewTask;
     let on_screen = ((SIDEBAR_WIDTH, sidebar), mounted.then_some((key.as_str(), panel)));
+    let rail = app.rail();
     let moved = app.panes.tick(&app.prefs, facts, on_screen, clock, tx);
-    if moved {
+    let turned = rail != app.rail();
+    if turned {
+        // The rail's foot slides in and out on its own.
+        tx.animated();
+    } else if moved {
         // The spring here is the motion; the layout's own would chase it.
         tx.instant();
     }
-    moved
+    moved || turned
 }
 
 fn frame(app: &App) -> El {

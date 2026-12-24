@@ -9,7 +9,7 @@ use ui_base::theme::{SCROLL_BAR, ScrollBar};
 use ui_base::turns::tools;
 use ui_base::{Action, App, PanelTab, fade, radius, type_};
 
-use crate::{State, beside, keys, respond};
+use crate::{State, keys, respond};
 
 /// By how much each grants, so a fast click can't land on one that lasts.
 fn sorted(options: &[PermissionOption]) -> Vec<&PermissionOption> {
@@ -109,7 +109,7 @@ pub fn sideways(app: &App, id: &str, frame: El, words: El, px: f32, py: f32) -> 
     frame.on_layout(measured(1)).child(scroller)
 }
 
-pub fn draw(app: &App, ask: &AgentEvent, request: &str) -> Option<El> {
+pub fn draw(app: &App, ask: &AgentEvent, request: &str, beside: bool) -> Option<El> {
     let P::PermissionRequested {
         tool_name,
         display_name,
@@ -124,7 +124,6 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str) -> Option<El> {
     };
     let look = app.look();
     let c = &look.c;
-    let beside = beside(app, ask);
     let plan = (!beside).then(|| tools::plan_asked(tool_name, input)).flatten();
     let names = [description, title, display_name];
     let subject = names.into_iter().find_map(|n| n.as_deref()).unwrap_or(tool_name);

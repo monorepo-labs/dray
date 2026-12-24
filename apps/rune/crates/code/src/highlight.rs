@@ -118,13 +118,18 @@ impl Paint {
         thread_local!(static HIGHLIGHTER: std::cell::RefCell<Highlighter> = Highlighter::new().into());
         let tokens = HIGHLIGHTER.with_borrow_mut(|h| h.highlight(lang, code));
         let list = pieces(code, &tokens);
-        let name = lang.name();
+        let matter = front_matter(lang, code);
         let mut out: Vec<(Range<u32>, Ink)> = Vec::with_capacity(list.len());
         for i in 0..list.len() {
+            let Piece { start, end, .. } = list[i];
+            let name = if matter.contains(&(start as usize)) {
+                "yaml"
+            } else {
+                lang.name()
+            };
             let Some(ink) = TABLE.pick(name, &list, i) else {
                 continue;
             };
-            let Piece { start, end, .. } = list[i];
             match out.last_mut() {
                 Some((range, last)) if range.end == start && *last == ink => range.end = end,
                 _ => out.push((start..end, ink)),
@@ -157,6 +162,24 @@ impl Paint {
                 .retain(|(run, _)| run.end as usize <= range.start || run.start as usize >= range.end);
         }
     }
+}
+
+/// The lines between the dashes a Markdown file may start with, which Shiki
+/// paints as YAML. Markdown's own rules take a string for one in any fence.
+fn front_matter(lang: Lang, code: &str) -> Range<usize> {
+    let (first, rest) = code.split_once('\n').unwrap_or_default();
+    if lang.name() != "markdown" || first.trim_end() != "---" {
+        return 0..0;
+    }
+    let from = first.len() + 1;
+    let mut at = from;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end() == "---" {
+            return from..at;
+        }
+        at += line.len();
+    }
+    0..0
 }
 
 struct Languages {
@@ -496,6 +519,22 @@ mod tests {
             let least = if text("theme") == "night-owl" { 0.84 } else { 0.94 };
             assert!(share > least, "{} in {}: {share:.3}", text("lang"), text("theme"));
         }
+    }
+
+    #[test]
+    fn a_markdown_files_front_matter_is_painted_as_yaml() {
+        let line = "description: How to cut a release of acme-web";
+        let inks = |tag, code: &str| {
+            let at = code.find(line).unwrap();
+            Paint::new(tagged(tag), code)
+                .on(at..at + line.len())
+                .collect::<Vec<_>>()
+        };
+        let yaml = inks("yaml", line);
+        let said: Vec<_> = yaml.iter().filter(|(run, _)| run.start > 13).collect();
+        assert!(said.len() > 5 && said.iter().all(|(_, ink)| *ink == said[0].1));
+        assert_eq!(inks("md", &format!("---\nname: release\n{line}\n---\n1. Bump\n")), yaml);
+        assert_ne!(inks("md", &format!("---\nname: release\n---\n{line}\n")), yaml);
     }
 
     #[test]

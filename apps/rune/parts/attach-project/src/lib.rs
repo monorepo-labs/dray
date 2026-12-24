@@ -15,6 +15,7 @@ pub mod worktree;
 
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
+use ui_base::store::Origin;
 use ui_base::{Action, App, Part, Place};
 
 pub struct AttachProject;
@@ -48,7 +49,12 @@ impl Part for AttachProject {
             Action::AttachProject(server) => attach::open(app, server.clone()),
             Action::AskSwitch { branch, dirty, over } => branch::ask(app, branch, *dirty, over),
             Action::DeleteWorktree { session, ask: true, .. } => worktree::ask(app, session),
-            Action::DeleteWorktree { session, quiet, .. } => worktree::remove(app, session, *quiet),
+            // Started and not waited for: git can be slow over a large tree. A
+            // refusal comes back as a card, unsaid where `quiet`.
+            Action::DeleteWorktree { session, quiet, .. } => {
+                let origin = if *quiet { Origin::Tidy } else { Origin::Asked };
+                app.chats(|store| store.remove_worktree(session, origin));
+            }
             _ => return false,
         }
         true

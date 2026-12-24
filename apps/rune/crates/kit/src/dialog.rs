@@ -260,6 +260,8 @@ impl Dialog {
         let card = popover_surface(look, card)
             // Its own blank room, or a press there falls through to the scrim.
             .on_press(|_: &mut S, _: &mut Tx| {})
+            // Which is no stop for Tab.
+            .focusable(false)
             .transition(Transition::scale(0.95).springs(ANIMATE));
         // The scrim is inside the modal: Rune gives nothing outside one its hover.
         let window = col()
