@@ -443,6 +443,7 @@ pub fn float(app: &App, id: &str) {
             .variant(if device { Variant::Default } else { Variant::Outline })
             .icon(&lucide::ARROW_UP_RIGHT)
             .spinning(url.is_none())
+            .icon_size(if url.is_none() { 14.0 } else { 16.0 })
             .disabled(url.is_none())
             .build(look)
             .w_full();
@@ -486,6 +487,7 @@ pub fn float(app: &App, id: &str) {
         Button::new(key("submit"))
             .label(label)
             .spinning(it.busy)
+            .icon_size(14.0)
             .disabled(held || it.busy)
             .build(look)
             .on_press(move |app: &mut App, tx: &mut Tx| send(app, tx))

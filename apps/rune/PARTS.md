@@ -102,11 +102,18 @@ Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
 ### kit-controls
 
-`crates/kit` (`button` `dialog` `field` `tabs`) · needs `theme` `icons` · [cases](port/kit.md) · 1,147 lines
+`crates/kit` (`button` `dialog` `alert` `field` `tabs` `keys` `tooltip` `copied` `escape`) · needs `theme` `icons` · [cases](port/kit.md) · 1,147 lines
 
-Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **First cut done and used.** Left: every variant beside React's.
+Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Done.** `./snap kit` draws them all, and `fixtures/buttons.json` holds every colour React's buttons compute to, in every palette.
 
-From `vault`: `Button` is 2px narrower than React's, whose border adds to its padding, and keeps the hand cursor while disabled. The unlock form sets both itself; drop that when the kit does.
+- **A tooltip** is `app.tip(key, trigger, Tip::new("Refresh").keys(hint(app, &[…])))`. `El::help` is for words alone, `truncated` for a name its row may cut.
+- **A copy button** holds a `Copied` in its part's state and calls `App::copy(text, mark, tx, at)`.
+- **Colour does not inherit** in Rune: a child handed to a `Tip`, an `Alert` or a `Segment` brings its own ink.
+- **An alert's buttons** are `Button::cancel` and `Button::action`; a dialog opens on its field, else its first button.
+- **A button at work** is `.spinning(busy).disabled(busy)`. `.busy(true)` in place of `disabled` keeps it at full strength.
+- **What floats from a dialog**, a tooltip or a menu, is drawn inside its `app.float(…)`, so it lies over it.
+- **Hands**: only what React gives `cursor-pointer` shows one. Tabs, segments and icon toggles don't.
+- `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::escape` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
 
 Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts`
 
