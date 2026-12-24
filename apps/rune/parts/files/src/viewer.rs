@@ -2,15 +2,15 @@
 //! entries or a rendered document (`FileViewer.tsx`).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use base64::Engine;
 use rune::{Cursor, El, ImageCache, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
-use rune_kit_core::markdown::Markdown;
 use ui_base::store::files::{DirEntry, FileBody, FileState, OpenFile};
 use ui_base::{Action, App, Place, fade, shell, type_};
+use ui_markdown::{Paths, Whose, markdown_doc};
 use ui_text::file_path::normalize_path;
-use ui_text::marks::document_link;
 
 use crate::tree::file_icon;
 use crate::{State, state, view, view_mut};
@@ -377,17 +377,14 @@ fn listing(app: &App, key: &str, dir: &str, entries: &[DirEntry]) -> El {
 /// Markdown as it is drawn everywhere else, its links read against the folder
 /// the file is in, which is what its author wrote them against.
 fn document(app: &App, key: &str, path: &str, source: &str) -> El {
-    let (files, from) = (key.to_string(), path.to_string());
-    let page = Markdown::new(source)
-        .key("page")
-        .selectable(true)
-        .on_link_key((key, path))
-        .on_link_tx(move |app: &mut App, url, tx| {
-            if let Some(action) = follow(&files, &from, url) {
-                app.act(action, tx);
-            }
-        })
-        .render(&ui_markdown::style(app.look()));
+    let folder = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let whose = Whose {
+        session: Some(key.to_string()),
+        cwd: Some(if folder.is_empty() { "/" } else { folder }.to_string()),
+        local: true,
+        open: Some(Rc::new(opens_in(key))),
+    };
+    let page = markdown_doc(app, &format!("doc:{path}"), source, Paths::Written, &whose);
     let sheet = col()
         .key(page_key(path))
         .w_full()
@@ -395,77 +392,23 @@ fn document(app: &App, key: &str, path: &str, source: &str) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .items_center()
-        .child(col().w_full().max_w(shell::COLUMN).px(32.0).py(24.0).child(page));
+        .child(col().w_full().max_w(shell::COLUMN).px(20.0).py(16.0).child(page));
     followed(app, key, sheet)
 }
 
-/// What pressing `url` in the document at `path` asks for. Nothing where it
-/// names a heading, or a place outside the file's own machine.
-fn follow(files: &str, path: &str, url: &str) -> Option<Action> {
-    let Some(to) = document_link(url) else {
-        let url = url.trim();
-        let web = url.starts_with("//") || url.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme));
-        return web.then(|| Action::OpenUrl(url.into()));
-    };
-    let folder = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let path = match to.path.starts_with('/') {
-        true => normalize_path(&to.path),
-        false => normalize_path(&format!("{folder}/{}", to.path)),
-    };
-    let session = files.into();
-    Some(Action::OpenFile {
-        session,
-        path,
-        line: to.line,
-    })
-}
-
-fn is_scheme(scheme: &str) -> bool {
-    let part = |c: char| c.is_ascii_alphanumeric() || "+.-".contains(c);
-    scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(part)
+/// Opens a document's link among the files under `key`, by the path the tree
+/// has for it.
+fn opens_in(key: &str) -> impl Fn(&mut App, &str, Option<u32>, &mut Tx) + 'static {
+    let session = key.to_string();
+    move |app, path, line, tx| {
+        let (session, path) = (session.clone(), normalize_path(path));
+        app.act(Action::OpenFile { session, path, line }, tx);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn opens(url: &str) -> (String, Option<u32>) {
-        match follow("s", "/repo/docs/theming.md", url) {
-            Some(Action::OpenFile { path, line, .. }) => (path, line),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_documents_links_are_read_against_its_own_folder() {
-        let opened = |path: &str, line| (path.to_string(), line);
-        assert_eq!(opens("../src/a.ts"), opened("/repo/src/a.ts", None));
-        assert_eq!(opens("guide.md"), opened("/repo/docs/guide.md", None));
-        assert_eq!(opens("./b.md#setup"), opened("/repo/docs/b.md", None));
-        assert_eq!(opens("b.md?raw=1"), opened("/repo/docs/b.md", None));
-        assert_eq!(opens("my%20notes.md"), opened("/repo/docs/my notes.md", None));
-        assert_eq!(opens("50%.md"), opened("/repo/docs/50%.md", None));
-        assert_eq!(opens("/etc/hosts"), opened("/etc/hosts", None));
-        assert_eq!(opens("../"), opened("/repo", None));
-        for (at, line) in [(":12", 12), (":12:4", 12), (":L7-L9", 7), ("#L7", 7)] {
-            assert_eq!(opens(&format!("../src/a.ts{at}")), opened("/repo/src/a.ts", Some(line)));
-        }
-    }
-
-    #[test]
-    fn a_web_link_opens_as_one_and_a_heading_goes_nowhere() {
-        for url in [
-            "https://example.com/a#b",
-            "mailto:ada@example.com",
-            "//cdn.example.com/x",
-        ] {
-            let open = Some(Action::OpenUrl(url.into()));
-            assert_eq!(follow("s", "/repo/a.md", url), open);
-        }
-        for url in ["#setup", "", "~/notes.md", "$HOME/x"] {
-            assert_eq!(follow("s", "/repo/a.md", url), None);
-        }
-    }
 
     #[test]
     fn markdown_over_the_docs_cap_draws_as_source() {

@@ -17,6 +17,7 @@ port/       what the React app does, screen by screen
 - **A part is a unit struct implementing `Part`.** It answers `draw(place, app)` for the places that are its own, and may take events, keys and actions.
 - **What it remembers** is a struct of its own, `Default`, held by `app.part_mut::<Mine>()` and read by `app.part::<Mine>()`.
 - **`draw` does no I/O and changes nothing.** It runs on every redraw. Ask the server from a handler with `app.call(cmd, args, |app, reply, tx| …)` and the same camelCase arguments as React's `invoke`.
+- **Where React calls `trackFeature`, `trackSignInGate` or `trackOnboarding`**, act `Action::Report(…)`.
 - **What the machine does** goes through three more methods: `window` (menus, focus, close), `frame` (before each frame: a clock, and where to act on what changed) and `answer` (a command the server never sees, as Tauri's own). `desktop` uses all three.
 - **Menus and dialogs** go up with `app.float(…)` while drawing. One menu is open at a time: `app.open_menu(id, at)`.
 
@@ -77,11 +78,11 @@ Look at `out/compare.png`: ours left, React's right. A browser has no Tauri, so 
 ## Before you hand over
 
 ```bash
-cargo test -p part-<name>          # and each crate you touched
-cargo clippy -p part-<name>
+cargo test --workspace             # not -p: see "The first build is long"
+cargo clippy --workspace --all-targets
 cargo fmt                          # never --all: it rewrites apps/desktop too
 node scripts/parts.mjs             # if you moved a file between jobs
-cargo build -p dray-rune           # the whole app still builds
+cargo build --workspace            # the whole app still builds
 ```
 
 Then search the other `rune` PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
@@ -105,9 +106,11 @@ The `rune` label keeps Greptile off it; Claude reviews it instead. In the PR, pu
 - **A long list** is `virtual_rows` on an element with `.growth(…)`, alone inside a separate `.scroll(…)` parent. Anything else panics.
 - **Costly rows** go behind `rune::memo(key, version, build)`. The version must cover everything the row reads, `look.version()` included.
 - **Sibling keys must differ**, or Rune renames one and its state moves.
-- **The two pins move together**, by one person, in a PR of its own. Never bump one for your job.
+- **Rune's pins move together**, `rune-markdown`'s included, by one person, in a PR of its own. Never bump one for your job.
+- **What must happen as the app ends** goes in `Part::quit`. Never `on_quit` in `Part::window`: Rune keeps only one, and yours would take every other part's away.
 - **Building on Linux needs `libasound2-dev`**, for dictation's `cpal`: `sudo apt install libasound2-dev`.
-- **The first build is long** (about 10 minutes, 900MB of git), and the terminal's emulator adds 5 to 25 once per machine: it fetches Zig and Ghostty's source and keeps the result in `~/.cache/seer/ghostty-vt`. `GHOSTTY_VT_LIB` names a library already built. After that a part rebuilds in a second or two. Use `cargo build -p part-<name>`, not the workspace.
+- **The first build is long** (about 10 minutes, 900MB of git), and the terminal's emulator adds 5 to 25 once per machine: it fetches Zig and Ghostty's source and keeps the result in `~/.cache/seer/ghostty-vt`. `GHOSTTY_VT_LIB` names a library already built. After that a part rebuilds in a second or two.
+- **Build and test with `--workspace`, not `-p`.** Picking crates changes the features Rune is built with, so nearly every round rebuilds it, which takes minutes and fills the disk with copies.
 
 ## Style
 

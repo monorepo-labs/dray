@@ -26,7 +26,7 @@ use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::store::{Chat, Link, Load};
+use ui_base::store::{Chat, Link, Load, is_provisional};
 use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
 use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
@@ -100,7 +100,7 @@ impl Part for Transcript {
         match place {
             Place::View(View::Chat, id) => Some(chat(app, id)),
             // One of a run's own, in its transcript.
-            Place::Work(_, _, Item::Event(event)) => words(app, event),
+            Place::Work(session, _, Item::Event(event)) => words(app, session, event),
             _ => None,
         }
     }
@@ -130,6 +130,18 @@ impl Part for Transcript {
     fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {
         hold_cards(app);
         count_waits(app);
+    }
+
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        let Some(id) = app.nav.session.clone() else {
+            return false;
+        };
+        let events = app.store.chats.get(&id).map(|c| c.events.iter());
+        let sent = events.and_then(|mut e| e.rfind(|e| is_provisional(e)).map(|e| e.id.clone()));
+        if let Some(sent) = sent {
+            scroll::sent(app, &id, sent, tx);
+        }
+        false
     }
 }
 
@@ -275,7 +287,11 @@ fn preview(app: &App, id: &str, chat: &Chat) -> Option<El> {
     let block = chat.streaming.as_ref()?;
     let key = format!("live/{id}");
     match &block.kind {
-        BlockType::Text => Some(ui_markdown::reply(app.look(), key, block.text.clone(), true)),
+        BlockType::Text => {
+            // By block, as below: a fold opened in one is not the next one's.
+            let key = format!("{key}/{}/{}", block.block.message_id, block.block.index);
+            Some(note::reply(app, id, key, &block.text, true))
+        }
         BlockType::Thinking => {
             // By block, or one the reader opened would open every one after it.
             let key = format!("{key}/{}/{}", block.block.message_id, block.block.index);
@@ -431,7 +447,7 @@ fn draw(app: &App, session: &str, turns: &Turns, line: &Row) -> El {
         Row::Final(t) => {
             let turn = &turns.turns[*t];
             let said = turn.final_text.as_deref();
-            said.map(|said| note::reply(app, format!("{}/final", turn.key), said))
+            said.map(|said| note::reply(app, session, format!("{}/final", turn.key), said, false))
         }
         Row::Failed(t) => turns.turns[*t].completed.as_ref().map(|e| note::failed(app, e)),
     };
@@ -467,7 +483,7 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
             let words = format!("{} {}", tools::label(name, pending), of.unwrap_or_default());
             Some(quiet(words))
         }),
-        _ => words(app, event)
+        _ => words(app, session, event)
             .or_else(|| app.draw(Place::Work(session, turns, item)))
             .or_else(|| app.draw(Place::Row(session, event))),
     };
@@ -475,10 +491,10 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
 }
 
 /// A prompt, a reply, a thought or a notice. `None` for anything else.
-fn words(app: &App, event: &Event) -> Option<El> {
+fn words(app: &App, session: &str, event: &Event) -> Option<El> {
     match &event.payload {
         P::UserMessage { .. } => Some(said::prompt(app, event)),
-        P::AssistantText { text, .. } => Some(note::reply(app, event.id.clone(), text)),
+        P::AssistantText { text, .. } => Some(note::reply(app, session, event.id.clone(), text, false)),
         P::Reasoning { text, encrypted, .. } => {
             let thought = note::thought(app, &event.id, text, *encrypted, false);
             Some(thought.unwrap_or_else(rune::el))

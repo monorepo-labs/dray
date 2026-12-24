@@ -1,15 +1,14 @@
 //! What the open menu holds, and what a pick writes. Drawing and keys both read
 //! [`open`], so they can't disagree about which row is which.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use dray_core::bots::Bot;
 use dray_core::github::PrMark;
 use dray_core::issues::Issue;
 use dray_core::store::SessionIndexItem;
 use rune::Tx;
-use ui_base::store::time::millis;
-use ui_base::{Action, App, Typing};
+use ui_base::{Action, App, Typing, taggable};
 use ui_prs::PrUnavailable;
 use ui_text::mention::{apply_mention, mention_span};
 use ui_text::pr_mention::{filter_prs, pr_empty_note, pr_identifier};
@@ -107,7 +106,7 @@ pub fn open<'a>(app: &'a App, at: &Composer) -> Option<Menu<'a>> {
             (Rows::Issues(&typed.issues.rows), note)
         }
         Token::Session(span) => {
-            let all = tasks(app, typing);
+            let all = taggable(app, typing.session.as_deref(), typing.cwd.as_deref());
             let own = typing.session.as_deref();
             let rows = filter_sessions(all.iter().copied(), own, &span.query);
             let alone = filter_sessions(all, own, "").is_empty();
@@ -200,106 +199,6 @@ fn kind(error: &PrUnavailable) -> &'static str {
         PrUnavailable::GlabNotAuthenticated(_) => "glab_not_authenticated",
         PrUnavailable::Other(_) => "other",
     }
-}
-
-/// The tasks a `&` may name: a bot's own in its chat, else those of the same
-/// project that this space shows.
-fn tasks<'a>(app: &'a App, typing: &Typing) -> Vec<&'a SessionIndexItem> {
-    let store = &app.store;
-    if let Some(folder) = listing::bots_folder(app, typing) {
-        return crew(&store.sessions, folder).into_iter().filter(|s| !s.aside).collect();
-    }
-    let own = typing.session.as_deref().and_then(|id| store.session(id));
-    let project = own.map(|s| s.project_path.as_str()).or(typing.cwd.as_deref());
-    let project = project.map(|path| project_key(app, path));
-    let space = active_space(app);
-    let sessions = store.sessions.iter();
-    sessions
-        .filter(|s| {
-            let path = &s.project_path;
-            let ours = project.is_none_or(|p| p == project_key(app, path));
-            ours && space.is_none_or(|space| projectless(path) || space_of(app, path) == Some(space))
-        })
-        .collect()
-}
-
-/// A task's scratch folder, or a new task's pick of no project.
-fn projectless(path: &str) -> bool {
-    dray_proto::is_scratch_path(path) || path.ends_with("/:no-project")
-}
-
-/// What groups the checkouts of one repository. Every folder of no project is
-/// one project between them.
-fn project_key<'a>(app: &'a App, path: &'a str) -> &'a str {
-    if projectless(path) {
-        return "";
-    }
-    let project = app.store.projects.iter().find(|p| same_path(&p.path, path));
-    project.map_or(path, |p| p.remote.as_deref().unwrap_or(&p.path))
-}
-
-/// The space `path`'s project is filed in: its own, or a sibling checkout's.
-fn space_of<'a>(app: &'a App, path: &str) -> Option<&'a str> {
-    let projects = &app.store.projects;
-    let own = projects.iter().find(|p| same_path(&p.path, path))?;
-    let key = project_key(app, path);
-    let mut siblings = projects.iter().filter(|p| project_key(app, &p.path) == key);
-    own.space
-        .as_deref()
-        .or_else(|| siblings.find_map(|p| p.space.as_deref()))
-}
-
-/// The space being looked at. One since removed is every project.
-fn active_space(app: &App) -> Option<&str> {
-    let stored = app.prefs.str("ade.space").filter(|s| !s.is_empty())?;
-    let declared = app.prefs.get("ade.spaces").and_then(|s| s.as_array());
-    let named = declared.is_some_and(|all| all.iter().any(|s| s.as_str() == Some(stored)));
-    let filed = || app.store.projects.iter().any(|p| p.space.as_deref() == Some(stored));
-    (named || filed()).then_some(stored)
-}
-
-/// Everything a bot's chat started, at any depth: each under its parent, newest
-/// first.
-fn crew<'a>(sessions: &'a [SessionIndexItem], folder: &str) -> Vec<&'a SessionIndexItem> {
-    let live: HashSet<&str> = sessions
-        .iter()
-        .filter(|s| !s.archived)
-        .map(|s| s.session_id.as_str())
-        .collect();
-    let mut kids: HashMap<&str, Vec<&SessionIndexItem>> = HashMap::new();
-    for s in sessions.iter().filter(|s| !s.archived && s.routine_run.is_none()) {
-        let parent = s.parent_session_id.as_deref();
-        let parent = parent
-            .filter(|p| live.contains(p))
-            .or(s.adopted_by.as_deref())
-            .or(parent);
-        if let Some(parent) = parent {
-            kids.entry(parent).or_default().push(s);
-        }
-    }
-    let chats = sessions
-        .iter()
-        .filter(|s| s.routine_run.is_none() && same_path(&s.cwd, folder));
-    let chats: Vec<_> = chats.map(|s| s.session_id.as_str()).collect();
-    // Also what keeps a loop in the index from hanging the walk.
-    let mut seen: HashSet<&str> = chats.iter().copied().collect();
-    let newest_last = |mut of: Vec<&'a SessionIndexItem>| {
-        of.sort_by_key(|s| millis(&s.created));
-        of
-    };
-    let mut out = Vec::new();
-    let mut next = newest_last(chats.iter().filter_map(|id| kids.remove(id)).flatten().collect());
-    while let Some(s) = next.pop() {
-        if seen.insert(&s.session_id) {
-            out.push(s);
-            next.extend(newest_last(kids.remove(s.session_id.as_str()).unwrap_or_default()));
-        }
-    }
-    out
-}
-
-fn same_path(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
 /// The identifiers tagged in the prompt, bar the one being typed: that is the

@@ -140,6 +140,7 @@ fn world(app: &mut App, name: &str) {
             name: s["name"].as_str().unwrap_or_default().into(),
             connected: s["status"] == "connected",
             cloud: false,
+            boat: s["boat"].is_object(),
         })
         .collect();
     for (id, vault) in vaults {

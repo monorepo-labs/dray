@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 
 pub use agents::Agent;
 pub use chat::{Chat, Load, Preview, Retry, Streaming};
-pub use effect::{Effect, GiveBack, Prompt};
+pub use effect::{Effect, Errand, GiveBack, Prompt, Ran};
 pub use files::OpenFiles;
 pub use lost::{StartFrom, Started, unreached, words_of};
 pub use picks::{ComposerPrefs, Control, Controls, Pick};
@@ -131,6 +131,9 @@ pub struct Store {
     /// Servers that cannot be asked anything, by id, each with the line that
     /// says why. This Mac is never in it: a call to it waits.
     pub offline: HashMap<String, String>,
+    /// What the reader calls every other machine, by the id its paths carry.
+    /// The `machines` job fills it.
+    pub machines: HashMap<String, String>,
     /// This machine has no network at all.
     pub no_network: bool,
     /// Which machine each session is on.

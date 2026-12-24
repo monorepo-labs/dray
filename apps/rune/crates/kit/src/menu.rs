@@ -47,6 +47,8 @@ enum Tick {
 pub struct Item<S: 'static> {
     label: String,
     drawn: Option<Box<El>>,
+    corner: f32,
+    lit: bool,
     detail: Option<String>,
     icon: Option<&'static Icon>,
     lead: Option<El>,
@@ -58,6 +60,7 @@ pub struct Item<S: 'static> {
     tick: Tick,
     tint: Option<Color>,
     danger: bool,
+    muted: bool,
     danger_ink: bool,
     quiet_icon: bool,
     disabled: bool,
@@ -78,6 +81,8 @@ impl<S: 'static> Item<S> {
         Item {
             label: label.into(),
             drawn: None,
+            corner: radius::MD,
+            lit: false,
             detail: None,
             icon: None,
             lead: None,
@@ -89,6 +94,7 @@ impl<S: 'static> Item<S> {
             tick: Tick::None,
             tint: None,
             danger: false,
+            muted: false,
             danger_ink: false,
             quiet_icon: false,
             disabled: false,
@@ -107,6 +113,18 @@ impl<S: 'static> Item<S> {
     /// The whole row as the caller draws it, padding included. The label goes on naming it.
     pub fn drawn(mut self, e: El) -> Self {
         self.drawn = Some(Box::new(e));
+        self
+    }
+
+    /// How round its lit fill is, where that isn't the row's own 8.
+    pub fn corner(mut self, corner: f32) -> Self {
+        self.corner = corner;
+        self
+    }
+
+    /// Lit without the pointer or the keys on it: what Return in the menu's search takes.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
         self
     }
 
@@ -184,6 +202,12 @@ impl<S: 'static> Item<S> {
 
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// `text-muted-foreground`, taking the full ink while lit.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
         self
     }
 
@@ -300,6 +324,8 @@ pub struct Menu<S: 'static> {
     on_sub: Option<OnSub<S>>,
     modal: bool,
     returns: bool,
+    returns_to: Option<String>,
+    first: Option<String>,
     rested: bool,
     on_hover: Option<Hover<S>>,
 }
@@ -335,6 +361,8 @@ impl<S: 'static> Menu<S> {
             on_sub: None,
             modal: true,
             returns: true,
+            returns_to: None,
+            first: None,
             rested: false,
             on_hover: None,
         }
@@ -404,6 +432,18 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// What takes focus back as it closes, where that isn't what it hangs off.
+    pub fn returns_to(mut self, key: impl Into<String>) -> Self {
+        self.returns_to = Some(key.into());
+        self
+    }
+
+    /// What takes focus as a modal menu opens, by the mouse as by the keys: its search.
+    pub fn first(mut self, key: impl Into<String>) -> Self {
+        self.first = Some(key.into());
+        self
+    }
+
     /// Opened by resting on its trigger, so it takes no focus and blocks nothing.
     pub fn rested(mut self, rested: bool) -> Self {
         self.rested = rested;
@@ -436,6 +476,7 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
             rested: self.rested,
+            search: self.first.clone(),
         };
         let trigger = match &self.at {
             At::Key(anchor, _) => rune::memo::layout_with(anchor, |r| r[2]),
@@ -457,6 +498,7 @@ impl<S: 'static> Menu<S> {
             parent: None,
         };
         let first = first_item(&self.entries).map(|i| format!("{}/{i}", self.key));
+        let search = self.first;
         let surface = rows.surface(&level, self.entries, size, self.sub.as_deref(), &SHADOW_MD);
 
         let blurred = close.clone();
@@ -480,9 +522,10 @@ impl<S: 'static> Menu<S> {
             // `web_focus` puts the focus on the menu itself, however it was opened.
             surface
                 .on_mount(
-                    move |_: &mut S, tx: &mut Tx| match first.clone().filter(|_| tx.focus_visible()) {
-                        Some(first) => tx.focus(first, true),
-                        None => tx.live_only(),
+                    move |_: &mut S, tx: &mut Tx| match (&search, first.clone().filter(|_| tx.focus_visible())) {
+                        (Some(search), _) => tx.focus(search.clone(), tx.focus_visible()),
+                        (None, Some(first)) => tx.focus(first, true),
+                        (None, None) => tx.live_only(),
                     },
                 )
                 .modal_tx(true, move |s: &mut S, tx: &mut Tx| close(s, tx))
@@ -497,7 +540,7 @@ impl<S: 'static> Menu<S> {
         layer.push(match self.at {
             At::Key(anchor, side) => {
                 let surface = if returns {
-                    surface.focus_return(&anchor)
+                    surface.focus_return(self.returns_to.as_ref().unwrap_or(&anchor))
                 } else {
                     // Closing hands focus back to what had it before all the same.
                     let trigger = anchor.clone();
@@ -681,6 +724,8 @@ struct Rows<'a, S: 'static> {
     close: Act<S>,
     on_sub: Option<OnSub<S>>,
     rested: bool,
+    /// Its search holds the focus, which Rune lets no hovered row take.
+    search: Option<String>,
 }
 
 impl<S: 'static> Rows<'_, S> {
@@ -931,7 +976,11 @@ impl<S: 'static> Rows<'_, S> {
             true => e.color(rest),
             false => e.color(if open { lit_ink } else { rest }).group_color(lit_ink),
         };
-        let words = if item.danger_ink { c.destructive } else { ink };
+        let words = match (item.danger_ink, item.muted) {
+            (true, _) => c.destructive,
+            (_, true) => c.muted_foreground,
+            _ => ink,
+        };
         let glyph = if item.quiet_icon { c.muted_foreground } else { words };
         // `focus:**:text-accent-foreground`, which a destructive row leaves out.
         let quiet = |e: El| match item.danger {
@@ -1008,9 +1057,9 @@ impl<S: 'static> Rows<'_, S> {
         // A drawn row brings its own padding.
         let e = item.drawn.map_or_else(|| e.py(4.0), |drawn| *drawn);
         let e = e
-            .radius(radius::MD)
+            .radius(item.corner)
             .hover_group()
-            .fill(if open { lit } else { Color::TRANSPARENT });
+            .fill(if open || item.lit { lit } else { Color::TRANSPARENT });
 
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
@@ -1034,6 +1083,9 @@ impl<S: 'static> Rows<'_, S> {
             // Rune lights no row while a text field holds the caret, as it may here.
             e = e.hover_fill(lit);
         }
+        if let Some(search) = self.search.clone().filter(|_| !item.disabled) {
+            e = pointed(e, level.key.clone(), key.clone(), search);
+        }
         if let Some(on_sub) = &self.on_sub {
             let own = (has_sub && !item.disabled).then(|| level.to(&item.label));
             e = hovered(e, level, &key, own.clone().filter(|_| !open), open_sub, on_sub.clone());
@@ -1053,6 +1105,28 @@ impl<S: 'static> Rows<'_, S> {
         }
         self.picks(e, item.act, item.keep_open)
     }
+}
+
+/// Takes the focus from the field `search` as the pointer moves over the
+/// row, and leaves it with the menu as the pointer goes. Coming in is not
+/// enough: a row that slides under a still pointer as the search narrows takes
+/// nothing from the typing.
+fn pointed(e: El, menu: String, row: String, search: String) -> El {
+    let own = row.clone();
+    e.on_pointer_move_any(move |_, tx| match tx.focused() == Some(row.as_str()) {
+        true => tx.live_only(),
+        false => tx.focus(row.clone(), true),
+    })
+    .on_hover_change_any(move |on, tx| {
+        // The row left lets go before the next takes hold, and the last word wins.
+        if on && !tx.focus_within(&search) {
+            tx.focus(own.clone(), true);
+        } else if !on && tx.focused() == Some(own.as_str()) {
+            tx.focus(menu.clone(), false);
+        } else {
+            tx.live_only();
+        }
+    })
 }
 
 /// A numbered item's key and act, unless it is disabled.

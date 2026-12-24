@@ -6,14 +6,14 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
-use rune::{App as Host, El, KeyEvent, Tx};
+use rune::{App as Host, El, KeyEvent, Mods, Tx};
 use serde_json::Value;
 use ui_cloud::Unsent;
-use ui_store::{GiveBack, Prompt, Read, TermTab};
+use ui_store::{Errand, GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, HostCall, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
+use crate::{App, HostCall, Notice, NoticeKind, Report, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -130,6 +130,11 @@ pub enum Place<'a> {
     Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// Over a page that starts in the upper middle, and it alone, out to its card's edge: where a drag would drop.
+    Over(Page),
+    /// What a bot's empty chat opens on. The new task then draws as a chat already
+    /// under way, this in the transcript's place and the composer below it.
+    Welcome,
     /// The web page itself: a session's browser and the tab's id. The engine draws it.
     WebPage(&'a str, i64),
     /// A split pane that is one browser tab: its session's browser, and the tab.
@@ -152,7 +157,7 @@ pub enum Place<'a> {
     SandboxBases(&'a str),
     /// The marketplace's section, at the foot of Settings' Sandboxes tab.
     PluginMarket,
-    /// The titlebar's button that opens and shuts the panel.
+    /// The titlebar's right end, before the window's buttons: what opens and shuts the panel.
     PanelToggle,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
@@ -203,11 +208,27 @@ pub enum Place<'a> {
     StartModel(&'a ModelPick),
     /// A bot's subagents and background tasks, under its task list.
     BotRuns(&'a str),
+    /// The agent, model, effort and speed a composer sends on, right after its `+`.
+    ComposerModel(Option<&'a str>),
+    /// The stance it sends on, last of its pickers. Never drawn in a bot's chat.
+    ComposerStance(Option<&'a str>),
+    /// A bot's tasks at a glance, at the right end of its composer's toolbar.
+    TaskStatus(&'a str),
+    /// What the next message replies to, inside the composer's card and over
+    /// everything it will carry. `None` while nothing is.
+    Replying(&'a str),
+    /// The row tucked behind the top edge of a session's composer card, drawn
+    /// straight over it with nothing between.
+    Handoff(&'a str),
+    /// At the right end of the line under the new task's box: its agent has an update.
+    AgentUpdate,
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
+    /// Split cards beside a task's own, left of it for `true`.
+    SplitCards(&'a str, bool),
     ComposerTools(Option<&'a str>),
     /// Left of Send, on Send's side of the composer: the microphone.
     ComposerSend(Option<&'a str>),
@@ -481,6 +502,8 @@ pub enum Action {
     GiveBack(GiveBack),
     /// A prompt its server took, so a draft of it can go.
     PromptSent(Prompt),
+    /// One that failed with nowhere to give its words back.
+    PromptDropped(Prompt),
     /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
     /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
     Lies(Landmark, Option<[f32; 4]>),
@@ -525,14 +548,30 @@ pub enum Action {
     DeleteDraft(String),
     /// Dictation into the new task started or ended.
     Dictating(bool),
-    /// [`Picks`](crate::Picks) moved.
+    /// The composer's controls moved ([`ui_store::Controls`]).
     Picked,
     /// The new-task composer hands its text over to be sent, as the session of
     /// this id. Said before the composer clears and before that session opens.
+    /// It ends in a [`Action::PromptSent`] or [`Action::GiveBack`] with this id.
     Sending(String),
-    /// How that send ended: whether the task exists. Where none does, the page
-    /// comes back by itself, with its text, for a reader who has not moved on.
-    SendEnded(String, bool),
+    /// Something a send waits on. Whoever does it answers `Store::ran`.
+    Errand(u64, Errand),
+    /// The machine picked for a new task could not take its project, and why.
+    NotPlaced(String),
+    /// Send this to the session on screen as if it had been typed, leaving what
+    /// is in its box alone: a handoff button.
+    SendPrompt(String),
+    /// Count something. It goes unanswered, and a failure is never said.
+    Report(Report),
+}
+
+/// A call the server refused, or that never reached it.
+pub struct FailedCall<'a> {
+    pub cmd: &'a str,
+    pub args: &'a Value,
+    /// It went to another machine than this one.
+    pub remote: bool,
+    pub error: &'a Value,
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
@@ -626,6 +665,16 @@ pub trait Part: Sync {
         false
     }
 
+    /// Why sending waits though nothing is wrong, as Send's tooltip says it.
+    fn holds_send(&self, session: Option<&str>, app: &App) -> Option<String> {
+        None
+    }
+
+    /// The composer on screen is recording or transcribing, which hides Send.
+    fn dictating(&self, app: &App) -> bool {
+        false
+    }
+
     /// Once, at launch, before the first frame.
     fn init(&self, app: &mut App) {}
 
@@ -647,6 +696,9 @@ pub trait Part: Sync {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
     }
+
+    /// The window is up. Never runs in a snapshot, or a launch that failed to open one.
+    fn opened(&self, app: &mut App) {}
 
     /// Adds what the whole window hears, such as files dropped anywhere on it.
     fn hears(&self, window: El, app: &App) -> El {
@@ -702,6 +754,21 @@ pub trait Part: Sync {
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
+    /// A key before anything focused hears it, a text field included. Answer
+    /// true to claim it. For what has to beat typing; everything else is [`Part::key`].
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// The modifiers held have changed. None are, once the window loses focus.
+    fn modifiers(&self, held: Mods, app: &mut App) {}
+
+    /// A key nothing else took, every part and the app's own included: what a
+    /// bare Escape falls back to.
+    fn key_last(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
     /// Before each frame, with the window's clock in seconds, which a snapshot
     /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`
     /// asks for the next frame, a longer wait for a later one. Also where to act on
@@ -728,7 +795,9 @@ pub trait Part: Sync {
         false
     }
 
-    /// The app is about to end: put back what would outlive it. Blocks the quit.
+    /// The app is about to end: put back what would outlive it, and save what must.
+    /// Blocks the quit. It may yet run on, where Windows was shutting down and
+    /// another app refused.
     /// Not `on_quit` in [`Part::window`], which would take every other part's away.
     fn quit(&self, app: &mut App) {}
 
@@ -754,4 +823,7 @@ pub trait Part: Sync {
     fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
         Some(call)
     }
+
+    /// Any part's call failed, before whoever made it hears so.
+    fn call_failed(&self, call: &FailedCall, app: &mut App) {}
 }

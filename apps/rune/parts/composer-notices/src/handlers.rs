@@ -276,6 +276,7 @@ mod tests {
     #[test]
     fn an_added_agents_terminal_opens_on_its_task() {
         let mut app = app(&[("acp_agent_sign_in", json!({ "command": "agent login" }))]);
+        app.nav.page = ui_base::Page::Task;
         app.nav.session = Some("idle".into());
         app.store.picked.insert("idle".into(), Harness::Acp("cursor"));
         let Some(Notice::AcpSignIn { agent, turn, key }) = current(&app, Some("idle")) else {
@@ -293,7 +294,7 @@ mod tests {
     #[test]
     fn a_refused_sign_in_keeps_the_notice_and_says_why() {
         let mut app = app(&[]);
-        app.prefs.set("ade.composerPrefs", json!({ "harness": "acp:cursor" }));
+        app.store.controls.harness = Harness::Acp("cursor");
         let Some(Notice::AcpSignIn { agent, turn, key }) = current(&app, None) else {
             panic!("no sign-in notice");
         };

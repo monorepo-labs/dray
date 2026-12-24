@@ -3024,9 +3024,12 @@ dependencies = [
 name = "part-assistants"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -3082,7 +3085,6 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-markdown",
- "ui-text",
 ]
 
 [[package]]
@@ -3176,10 +3178,13 @@ dependencies = [
 name = "part-changes"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
  "ui-code",
+ "ui-prs",
 ]
 
 [[package]]
@@ -3203,7 +3208,13 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "serde_json",
+ "ui-attachments",
  "ui-base",
+ "ui-editor",
+ "ui-issues",
+ "ui-prs",
+ "ui-signin",
+ "ui-text",
 ]
 
 [[package]]
@@ -3256,6 +3267,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-settings-rows",
+ "ui-wire",
 ]
 
 [[package]]
@@ -3322,9 +3334,18 @@ dependencies = [
 name = "part-issue-panel"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "image",
+ "log",
  "rune",
+ "rune-kit-core",
+ "rune-markdown",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-issues",
+ "ui-markdown",
 ]
 
 [[package]]
@@ -3355,7 +3376,6 @@ name = "part-mentions"
 version = "0.1.0"
 dependencies = [
  "dray",
- "dray-proto",
  "log",
  "rune",
  "serde",
@@ -3500,9 +3520,13 @@ dependencies = [
 name = "part-secrets"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-turns",
+ "ui-vault",
+ "url",
 ]
 
 [[package]]
@@ -3562,18 +3586,22 @@ dependencies = [
 name = "part-shell"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
 name = "part-sidebar"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
@@ -3610,8 +3638,12 @@ dependencies = [
 name = "part-telemetry"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "log",
+ "regex",
  "rune",
  "serde_json",
+ "tokio",
  "ui-base",
 ]
 
@@ -3680,9 +3712,13 @@ dependencies = [
 name = "part-vault-settings"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -6080,6 +6116,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dray",
+ "dray-proto",
  "env_logger",
  "futures",
  "log",
@@ -6248,9 +6285,19 @@ version = "0.1.0"
 name = "ui-markdown"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
  "rune-kit-core",
+ "rune-markdown",
+ "serde_json",
+ "ui-base",
  "ui-code",
+ "ui-icons",
+ "ui-kit",
+ "ui-open-with",
+ "ui-pictures",
+ "ui-text",
  "ui-theme",
 ]
 

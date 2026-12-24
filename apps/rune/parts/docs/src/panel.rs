@@ -1,9 +1,10 @@
-use rune::{El, LoopSpec, ScrollSpec, Side, Tx, col, icon, memo, row, text};
+use rune::{El, LoopSpec, ScrollSpec, Side, Tx, col, icon, row, text};
 use ui_base::icons::{file_icon, lucide};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::theme::ScrollBar;
 use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
 use ui_docs::{Body, Doc, Mode};
+use ui_markdown::{Paths, Whose};
 
 /// What `El::help_keys` puts before each cap. It takes keys only after words, so
 /// a tooltip of caps alone writes its own.
@@ -233,10 +234,7 @@ fn body(app: &App, session: &str, doc: &Doc) -> El {
         return editor.map_or_else(rune::el, |e| e.scroll_bar_styled(look.scroll_bar()));
     }
     let key = format!("doc/read/{session}/{}", doc.path);
-    let version = (look.version(), ready.edit.content_revision());
-    let page = memo(key.clone(), version, || {
-        ui_markdown::reply(look, key.clone(), ready.draft(), false)
-    });
+    let page = ui_markdown::markdown_doc(app, &key, &ready.draft(), Paths::Off, &Whose::default());
     // One box for every doc, as React's is, so the next opens as far down as the last.
     col()
         .key("docs/page")
@@ -244,7 +242,7 @@ fn body(app: &App, session: &str, doc: &Doc) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(col().w_full().px(12.0).py(8.0).child(page))
+        .child(page)
         .scroll_bar_styled(look.scroll_bar())
 }
 

@@ -5,7 +5,7 @@ use std::time::Duration;
 use rune::{El, Tx, col, icon, row, text};
 use ui_base::icons::hero;
 use ui_base::kit::{Button, Size, Variant};
-use ui_base::{App, json, type_};
+use ui_base::{App, Report, type_};
 use ui_updates::star;
 
 const REPO_URL: &str = "https://github.com/monorepo-labs/dray";
@@ -52,7 +52,7 @@ pub fn view(app: &App) -> Option<El> {
         .size(Size::Sm)
         .build(look)
         .on_press(|app: &mut App| {
-            track(app, "github_star_dismissed");
+            app.report(Report::Feature("github_star_dismissed"));
             close(app);
         });
     let yes = Button::new("star/star")
@@ -79,10 +79,6 @@ fn close(app: &mut App) {
     *app.part_mut::<Phase>() = Phase::Ask;
 }
 
-fn track(app: &mut App, feature: &str) {
-    app.call("track_feature", json!({ "feature": feature }), |_, _, _| {});
-}
-
 fn give(app: &mut App) {
     *app.part_mut::<Phase>() = Phase::Starring;
     star::star(app, |app, starred, tx: &mut Tx| {
@@ -93,7 +89,7 @@ fn give(app: &mut App) {
         // The system browser, where the reader's GitHub login is: the click still
         // lands a star one more click away.
         match tx.open_url(REPO_URL) {
-            Ok(()) => track(app, "github_star_fallback_opened"),
+            Ok(()) => app.report(Report::Feature("github_star_fallback_opened")),
             Err(e) => log::warn!("could not open the repo page: {e:?}"),
         }
         close(app);

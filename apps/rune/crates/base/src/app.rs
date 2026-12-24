@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use dray_core::bots::Bot;
 use dray_core::harness::Harness;
+use dray_core::issues::IssueRef;
 use dray_core::store::SessionStatus;
-use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
+use rune::{App as Host, AppHandle, El, KeyEvent, Mods, Tx, el};
 use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner, Unsent};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
+use ui_store::terminals::NEW_TASK_ROW;
 use ui_store::{Link, Looking, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
@@ -22,12 +24,14 @@ use crate::chats::{News, Timers};
 use crate::hover::Hover;
 use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
-use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
+use crate::{Action, Cover, FailedCall, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, Report, TabFacts, View};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nav {
     pub page: Page,
+    /// The page [`Page::Settings`] opened over.
+    pub under: Page,
     /// The task on screen, or the last one that was.
     pub session: Option<String>,
     pub view: View,
@@ -55,6 +59,16 @@ impl Nav {
     pub fn settings_open(&self) -> bool {
         self.settings.is_some() || self.page == Page::Settings
     }
+
+    /// The page the window's frame shows: Settings lies over the one it opened
+    /// on, and a new bot's dialog over the new task's.
+    pub fn main(&self) -> Page {
+        match self.page {
+            Page::Settings => self.under,
+            Page::NewBot => Page::NewTask,
+            page => page,
+        }
+    }
 }
 
 /// The one menu or popover that is open, whoever drew it. Opening another shuts it.
@@ -65,6 +79,15 @@ pub struct OpenMenu {
     pub at: At,
     /// The open submenu's label.
     pub sub: Option<String>,
+}
+
+/// An issue a chat's card opened. It joins the session's links in the Issue
+/// tab, and is not one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardIssue {
+    pub issue: IssueRef,
+    /// Moves with every press, which opens the row even where it was folded.
+    pub click: u64,
 }
 
 /// What the window says of itself, read once a frame.
@@ -113,12 +136,16 @@ pub struct App {
     /// Which machine a task runs on, shared by whatever starts or draws one.
     pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
+    /// By session. With the links on its index entry, what its Issue tab holds.
+    pub card_issues: HashMap<String, CardIssue>,
     pub runs: OpenRuns,
     /// Sessions wearing a jump digit while the chord is held, in digit order.
     pub jumps: Vec<String>,
     /// Search has the icon rail open at full width, for as long as it is up.
     pub unfolded: bool,
     pub window: Cell<WindowFacts>,
+    /// The sidebar's and the right panel's widths.
+    pub panes: Panes,
     pub listener: Option<Listener>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
@@ -154,6 +181,9 @@ struct Built {
     transcript: Rc<Transcript>,
 }
 
+/// Where the sidebar's width is kept.
+pub const SIDEBAR_WIDTH: &str = "ade.sidebarWidth";
+
 impl App {
     /// With no server, no parts and nothing saved: what tests and snapshots start from.
     pub fn bare() -> App {
@@ -165,10 +195,16 @@ impl App {
             views: HashMap::new(),
             prefs: Prefs::default(),
             menu: None,
+            card_issues: HashMap::new(),
             runs: OpenRuns::default(),
             jumps: Vec::new(),
             unfolded: false,
-            window: Cell::default(),
+            // Its opening size, so the first frame is laid out for a window that wide.
+            window: Cell::new(WindowFacts {
+                size: crate::window::OPENING,
+                ..WindowFacts::default()
+            }),
+            panes: Panes::default(),
             listener: None,
             now: crate::fixture::NOW,
             tips: Tips::default(),
@@ -211,6 +247,11 @@ impl App {
         app.restore_picks();
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
+        let handle = host.handle();
+        app.wire.on_failure(move |cmd, args, server, error| {
+            let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());
+            handle.update(move |app, _| app.call_failed(&cmd, &args, &server, &error));
+        });
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         let handle = host.handle();
         ui_icons::on_picture(move || handle.update(|_, _| {}));
@@ -472,6 +513,9 @@ impl App {
                     self.chats(Store::new_task);
                 }
             }
+            Action::Show(view) if self.nav.main() == Page::NewTask => {
+                self.set_view(NEW_TASK_ROW, view);
+            }
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
             Action::OpenUrl(url) => {
@@ -479,6 +523,7 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
+            Action::NewTaskIn(_) | Action::OpenDraft(_) => self.act(Action::Go(Page::NewTask), tx),
             // With no page to show it, the tracker's own is the only answer left.
             Action::IssueFailed { identifier, why } => {
                 self.act(Action::Notice(format!("Could not update {identifier}\n{why}")), tx);
@@ -540,6 +585,14 @@ impl App {
         let parts = self.parts;
         let here = server.is_none_or(|server| server == LOCAL);
         if here && let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            // The wire tells of its own failures, and never hears of this call.
+            let cmd = cmd.to_string();
+            let land = move |app: &mut App, reply: Reply, tx: &mut Tx| {
+                if let Err(error) = &reply {
+                    app.call_failed(&cmd, &args, LOCAL, error);
+                }
+                land(app, reply, tx);
+            };
             let Some(handle) = self.handle.clone() else {
                 land(self, work(), &mut Tx::default());
                 return cancellable(|_| {}).1;
@@ -573,6 +626,16 @@ impl App {
                 call
             }
         }
+    }
+
+    fn call_failed(&mut self, cmd: &str, args: &Value, server: &str, error: &Value) {
+        let call = FailedCall {
+            cmd,
+            args,
+            remote: server != LOCAL,
+            error,
+        };
+        self.parts.iter().for_each(|p| p.call_failed(&call, self));
     }
 
     /// The connection itself: files, the network, which server a session is on.
@@ -647,14 +710,23 @@ impl App {
         self.parts.iter().any(|p| p.blocks_send(session, self))
     }
 
+    /// Why a part has this composer's sends wait, or `None`.
+    pub fn send_held(&self, session: Option<&str>) -> Option<String> {
+        self.parts.iter().find_map(|p| p.holds_send(session, self))
+    }
+
+    /// Whether the composer on screen is being dictated into.
+    pub fn dictating(&self) -> bool {
+        self.parts.iter().any(|p| p.dictating(self))
+    }
+
     /// The agent the composer's next message goes to: the one picked, else the
     /// session's own, else what a new task starts on.
     pub fn harness(&self, session: Option<&str>) -> Harness {
         let own = |id| self.store.session(id).map(|i| i.harness);
-        let prefs = || serde_json::from_value(self.prefs.get("ade.composerPrefs")?["harness"].clone()).ok();
         match session {
             Some(id) => self.store.picked.get(id).copied().or_else(|| own(id)),
-            None => prefs(),
+            None => Some(self.store.controls.harness),
         }
         .unwrap_or(Harness::ClaudeCode)
     }
@@ -665,6 +737,11 @@ impl App {
         self.nav.visit += u64::from(!here);
         self.nav.page = Page::Task;
         self.nav.settings = None;
+        self.select(id);
+    }
+
+    /// [`App::open`] without leaving the page over the task, if one is up.
+    pub fn select(&mut self, id: &str) {
         self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
             self.leave_session();
@@ -760,10 +837,36 @@ impl App {
         self.chats(|_| ());
     }
 
+    pub(crate) fn key_first(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if let Some(top) = self.top_cover() {
+            return top.key_first(key, self, tx);
+        }
+        let parts = self.parts;
+        parts.iter().any(|p| p.key_first(key, self, tx))
+    }
+
+    pub(crate) fn modifiers(&mut self, held: Mods) {
+        let parts = self.parts;
+        // Under a full-window page the app reads none as held.
+        let held = if self.cover().is_some() { Mods::default() } else { held };
+        parts.iter().for_each(|p| p.modifiers(held, self));
+    }
+
+    /// Every part's turn before a frame. True where one changed what is drawn.
     pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.nav.under = self.nav.main();
         let parts = self.parts;
         // Not `any`: every part's clock runs, whichever asks for a redraw.
         parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
+    }
+
+    pub(crate) fn opened(&mut self) {
+        self.parts.iter().for_each(|p| p.opened(self));
+    }
+
+    /// Has `what` counted, from anywhere: with no part to send it, it goes nowhere.
+    pub fn report(&mut self, what: Report) {
+        self.act(Action::Report(what), &mut Tx::default());
     }
 
     /// Tells every part that pull requests were read again.
@@ -778,8 +881,11 @@ impl App {
             // Held back from the app even where the page has no use for it.
             return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
         }
-        // Taken either way: unhandled, macOS would leave full screen on it.
-        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx) || cancels_window(key)
+        parts.iter().any(|p| p.key(key, self, tx))
+            || self.appearance_key(key, tx)
+            || parts.iter().any(|p| p.key_last(key, self, tx))
+            // Taken either way: unhandled, macOS would leave full screen on it.
+            || cancels_window(key)
     }
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
@@ -806,28 +912,32 @@ impl App {
         self.store.bots.iter().find(|b| b.id == *id).filter(greets)
     }
 
-    /// The sidebar's width, or `None` while it is shut.
+    /// The width the sidebar is drawn at, or `None` while it is shut.
     pub fn sidebar_width(&self) -> Option<f32> {
         let shut = self.prefs.bool("ade.sidebarCollapsed").unwrap_or(false);
-        let width = self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
-        let halfway = (shell::SIDEBAR_RAIL + shell::SIDEBAR_MIN) / 2.0;
-        (!shut).then_some(match width < halfway && !self.unfolded {
-            true => shell::SIDEBAR_RAIL,
-            false => width.max(shell::SIDEBAR_MIN),
-        })
+        (!shut).then(|| self.panes.sidebar.drawn(&self.prefs, SIDEBAR_WIDTH, self.unfolded))
     }
 
-    /// The right panel's width: a session's own, or the pages' one for `None`.
-    /// Before the window's own limits, which the frame knows.
-    pub fn panel_width(&self, session: Option<&str>) -> f32 {
-        let key = session.map_or("ade.rightPanelWidth".into(), |id| format!("ade.rightPanelWidth.{id}"));
-        let width = self.prefs.f32(&key).unwrap_or(shell::PANEL_DEFAULT);
-        width.max(shell::PANEL_MIN)
-    }
-
-    /// The sidebar is up as the strip of icons.
+    /// The sidebar is up as the strip of icons. It keeps its rows while it folds,
+    /// clipped, and turns into the strip once it lands.
     pub fn rail(&self) -> bool {
         self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
+    }
+
+    /// The new task's own view, which is not the last task's: a terminal or the
+    /// browser lit there puts the composer away.
+    pub fn new_task_view(&self) -> View {
+        // A bot's greeting stands there instead, whose page has no tabs.
+        if self.welcome_bot().is_some() {
+            return View::Chat;
+        }
+        if self.store.terminals.lit(NEW_TASK_ROW).is_some() {
+            return View::Terminal;
+        }
+        match self.view_of(NEW_TASK_ROW) {
+            View::Browser => View::Browser,
+            _ => View::Chat,
+        }
     }
 }
 
@@ -839,6 +949,7 @@ mod tests {
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
+    use crate::Work;
 
     const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -925,6 +1036,8 @@ mod tests {
         assert!(app.welcome_bot().is_none(), "it has nothing to say");
         app.store.bots[0].greeting = vec!["Hi!".into()];
         assert!(app.welcome_bot().is_some());
+        app.set_view(NEW_TASK_ROW, View::Browser);
+        assert_eq!(app.new_task_view(), View::Chat, "a greeting's page has no tabs");
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
         app.act(Action::Go(Page::NewTask), &mut tx);
@@ -950,6 +1063,50 @@ mod tests {
         app.store.chats.clear();
         open(&mut app, json!([secret("b", 1)]));
         assert_eq!(asks(&app), ["b"]);
+    }
+
+    /// Hears every failed call.
+    struct Ear;
+
+    #[derive(Default)]
+    struct Heard(Vec<(String, Value, String)>);
+
+    impl Part for Ear {
+        fn id(&self) -> &'static str {
+            "ear"
+        }
+
+        fn call_failed(&self, call: &FailedCall, app: &mut App) {
+            let heard = (call.cmd.into(), call.args.clone(), error_text(call.error));
+            app.part_mut::<Heard>().0.push(heard);
+        }
+
+        fn answer(&self, cmd: &str, _: &Value, _: &mut App) -> Option<Work> {
+            let reply = match cmd {
+                "network_hint" => Ok(Value::Null),
+                "paste_attachments" => Err("the disk is full".into()),
+                _ => return None,
+            };
+            Some(Box::new(move || reply))
+        }
+    }
+
+    #[test]
+    fn every_part_hears_a_call_the_app_answers_fail_before_its_caller_does() {
+        let mut app = App::with_parts(&[&Ear]);
+        app.call("network_hint", json!({}), |_, _, _| {});
+        assert!(app.part::<Heard>().is_none());
+
+        app.call("paste_attachments", json!({ "paths": [] }), |app, reply, _| {
+            assert!(reply.is_err());
+            assert_eq!(app.part::<Heard>().unwrap().0.len(), 1);
+        });
+        let heard = (
+            "paste_attachments".into(),
+            json!({ "paths": [] }),
+            "the disk is full".into(),
+        );
+        assert_eq!(app.part::<Heard>().unwrap().0, [heard]);
     }
 
     /// The world with its first session finished and selected.

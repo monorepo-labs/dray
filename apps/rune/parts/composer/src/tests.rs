@@ -1,0 +1,586 @@
+//! What a send does step by step, and what each key does in the box.
+
+use std::sync::{Arc, Mutex};
+
+use rune::{Key, KeyEvent, Mods, Tx};
+use ui_base::dray_core::attachments::Attachment;
+use ui_base::dray_core::events::AgentEventPayload as P;
+use ui_base::dray_core::store::SessionStatus;
+use ui_base::store::fixture::event_json;
+use ui_base::store::{Errand, GiveBack, Load, Prompt, Ran, Store};
+use ui_base::{Action, App, Cover, Page, Part, Place, Reply, Start, Value, fixture, json, snapshot};
+
+use crate::state::{self, state, text};
+use crate::{Composer, errands, fit, keys, send};
+
+/// Stands where the new-task page and the notices do, and keeps what it heard.
+struct Around;
+
+#[derive(Default)]
+struct Heard {
+    said: Vec<String>,
+    blocked: bool,
+    covered: bool,
+    held: Option<String>,
+}
+
+impl Part for Around {
+    fn id(&self) -> &'static str {
+        "around"
+    }
+
+    fn blocks_send(&self, _: Option<&str>, app: &App) -> bool {
+        app.part::<Heard>().is_some_and(|h| h.blocked)
+    }
+
+    fn cover(&self, app: &App) -> Option<Cover> {
+        app.part::<Heard>().filter(|h| h.covered).map(|_| Cover::Over)
+    }
+
+    fn holds_send(&self, _: Option<&str>, app: &App) -> Option<String> {
+        app.part::<Heard>()?.held.clone()
+    }
+
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        let typed = text(app, &None).to_string();
+        let said = &mut app.part_mut::<Heard>().said;
+        match action {
+            Action::Sending(_) => said.push(format!("sending, with {typed:?} in the box")),
+            Action::PromptSent(Prompt { id: Some(_), .. }) => said.push("made".into()),
+            Action::GiveBack(GiveBack { prompt, .. }) if prompt.id.is_some() => {
+                said.push("not made".into());
+                // As the page does, for a reader still on it.
+                state::write(app, &None, prompt.text.clone(), tx);
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+
+const CMDS: &[&str] = &[
+    "send_msg",
+    "get_session_by_id",
+    "cancel_queued",
+    "interrupt_session",
+    "switch_agent",
+    "session_index_item",
+    "new_scratch_dir",
+    "note_typing",
+    "list_slash_commands",
+];
+
+/// The app on `session`, or the new-task page, with a server that answers `with`.
+fn app(session: Option<&str>, with: impl Fn(&str, &Value) -> Reply + Send + Sync + 'static) -> (App, Asked) {
+    let mut app = App::with_parts(&[&Around, &Composer]);
+    let asked = Asked::default();
+    let heard = asked.clone();
+    app.answer_with(CMDS, move |cmd, args| {
+        heard.lock().unwrap().push((cmd.into(), args.clone()));
+        with(cmd, args)
+    });
+    fixture::world(&mut app);
+    app.nav.session = session.map(String::from);
+    app.nav.page = if session.is_some() { Page::Task } else { Page::NewTask };
+    start_in(&mut app, Some(fixture::DRAY));
+    if let Some(id) = session {
+        app.store.open(id).load = Load::Ready;
+    }
+    app.chats(|_| ());
+    state::sync(&mut app, &mut Tx::default());
+    (app, asked)
+}
+
+/// As the new-task page points both at one project.
+fn start_in(app: &mut App, project: Option<&str>) {
+    app.part_mut::<Start>().project = project.map(String::from);
+    app.store.project = project.map(String::from);
+}
+
+fn sent(_: &str, _: &Value) -> Reply {
+    Ok(json!({ "snapshot": null, "queued": null, "issues": [] }))
+}
+
+fn write(app: &mut App, said: &str) {
+    let key = state::current(app).expect("a composer");
+    state::write(app, &key, said.into(), &mut Tx::default());
+}
+
+fn submit(app: &mut App) -> bool {
+    let went = send::submit(app, &mut Tx::default());
+    told(app);
+    went
+}
+
+/// What the store has to say is passed on after an event or a frame.
+fn told(app: &mut App) {
+    app.server_event("nothing", Value::Null, &mut Tx::default());
+}
+
+fn calls(asked: &Asked, cmd: &str) -> Vec<Value> {
+    let asked = asked.lock().unwrap();
+    asked.iter().filter(|(c, _)| c == cmd).map(|(_, a)| a.clone()).collect()
+}
+
+fn prompts(store: &Store, id: &str) -> Vec<String> {
+    let events = store.chats.get(id).into_iter().flat_map(|c| &c.events);
+    let said = events.filter_map(|e| match &e.payload {
+        P::UserMessage { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    said.collect()
+}
+
+fn here(app: &App) -> &str {
+    text(app, &state::current(app).expect("a composer"))
+}
+
+fn error(app: &App) -> Option<&str> {
+    app.store.error.as_deref()
+}
+
+fn idle() -> Option<String> {
+    Some("idle".into())
+}
+
+#[test]
+fn a_follow_up_is_drawn_and_reads_as_working_at_once() {
+    let (mut app, asked) = app(Some("idle"), |cmd, _| match cmd {
+        "send_msg" => snapshot::WAITING,
+        _ => Ok(Value::Null),
+    });
+    write(&mut app, "  Now the docs \n");
+    assert!(submit(&mut app));
+    assert_eq!(prompts(&app.store, "idle"), ["Now the docs"]);
+    assert_eq!(app.store.status_of("idle"), SessionStatus::InProgress);
+    assert_eq!(here(&app), "");
+    let args = &calls(&asked, "send_msg")[0];
+    let want = json!({
+        "sessionId": "idle", "prompt": "Now the docs", "attachmentPaths": [], "harness": "claude_code",
+        "cwd": fixture::DRAY, "branch": null, "useWorktree": false, "worktreeName": null, "baseRef": null,
+        "isNewSession": false, "firstPickShown": true,
+    });
+    for (key, value) in want.as_object().unwrap() {
+        assert_eq!(&args[key], value, "{key}");
+    }
+    assert!(args.get("fromDraft").is_none() && args.get("replyTo").is_none());
+
+    // The server's own copy takes that row over, under its key.
+    let key = app.transcript("idle").unwrap().turns[0].key.clone();
+    let real = event_json(
+        "idle",
+        "real",
+        0,
+        json!({ "type": "user_message", "text": "Now the docs", "images": [], "issues": [], "queued": false }),
+    );
+    app.server_event("agent_event", real, &mut Tx::default());
+    assert_eq!(prompts(&app.store, "idle"), ["Now the docs"]);
+    assert_eq!(app.transcript("idle").unwrap().turns[0].key, key);
+}
+
+#[test]
+fn a_refused_one_comes_back_with_its_reason() {
+    let (mut app, _) = app(Some("idle"), |cmd, _| match cmd {
+        "send_msg" => Err(json!("claude: not logged in")),
+        _ => Ok(Value::Null),
+    });
+    write(&mut app, "Now the docs");
+    submit(&mut app);
+    assert_eq!(here(&app), "Now the docs");
+    assert_eq!(error(&app), Some("claude: not logged in"));
+    assert_eq!(prompts(&app.store, "idle"), [""; 0]);
+    assert_eq!(app.store.status_of("idle"), SessionStatus::Idle);
+}
+
+#[test]
+fn a_queued_one_leaves_its_row_to_the_queue_and_comes_back_on_escape() {
+    let (mut app, asked) = app(Some("working"), |cmd, _| match cmd {
+        "send_msg" => Ok(
+            json!({ "snapshot": null, "queued": { "id": "q1", "sessionId": "working", "text": "And the docs", "attachmentPaths": [] }, "issues": [] }),
+        ),
+        "cancel_queued" => {
+            Ok(json!({ "id": "q1", "sessionId": "working", "text": "And the docs", "attachmentPaths": [] }))
+        }
+        _ => Ok(Value::Null),
+    });
+    write(&mut app, "And the docs");
+    submit(&mut app);
+    assert_eq!(prompts(&app.store, "working"), [""; 0]);
+    let queue = json!({ "sessionId": "working", "queued": [{ "id": "q1", "sessionId": "working", "text": "And the docs", "attachmentPaths": [] }] });
+    app.server_event("queue_changed", queue, &mut Tx::default());
+
+    write(&mut app, "typed since");
+    let escape = KeyEvent {
+        key: Key::Escape,
+        mods: Mods::NONE,
+    };
+    assert!(keys::elsewhere(&mut app, &escape, &mut Tx::default()));
+    told(&mut app);
+    assert_eq!(here(&app), "typed since\nAnd the docs");
+    assert!(!app.store.queued.contains_key("working"));
+    assert_eq!(calls(&asked, "cancel_queued").len(), 1);
+    // With none waiting it is nobody's, and never the running turn's.
+    assert!(!keys::elsewhere(&mut app, &escape, &mut Tx::default()));
+    assert!(calls(&asked, "interrupt_session").is_empty());
+}
+
+#[test]
+fn a_new_task_opens_before_its_server_has_made_it() {
+    let (mut app, asked) = app(None, |cmd, _| match cmd {
+        "send_msg" => snapshot::WAITING,
+        _ => Ok(Value::Null),
+    });
+    app.part_mut::<Start>().worktree = true;
+    app.part_mut::<Start>().branch = Some("main".into());
+    app.part_mut::<Start>().base = Some("origin/release".into());
+    write(&mut app, "Fix the login\nand its test");
+    submit(&mut app);
+    // The page reads its prompt off the box, so it hears before that clears.
+    let said = &app.part::<Heard>().unwrap().said;
+    assert_eq!(said, &["sending, with \"Fix the login\\nand its test\" in the box"]);
+    let id = app.nav.session.clone().expect("it is open");
+    assert_eq!(app.store.session(&id).unwrap().title, "Fix the login and its test");
+    assert_eq!(app.store.status_of(&id), SessionStatus::InProgress);
+    assert_eq!(prompts(&app.store, &id), ["Fix the login\nand its test"]);
+    assert_eq!(text(&app, &None), "");
+
+    let args = &calls(&asked, "send_msg")[0];
+    assert_eq!(args["isNewSession"], true);
+    assert_eq!(args["useWorktree"], true);
+    assert_eq!(args["baseRef"], "origin/release");
+    // Named beside a worktree it would be recorded as the branch it runs on.
+    assert_eq!(args["branch"], Value::Null);
+}
+
+#[test]
+fn a_new_task_that_fails_leaves_no_row_and_goes_back_to_its_page() {
+    let (mut app, _) = app(None, |cmd, _| match cmd {
+        "send_msg" => Err(json!("no such branch")),
+        _ => Ok(Value::Null),
+    });
+    let rows = app.store.sessions.len();
+    write(&mut app, "Fix the login");
+    submit(&mut app);
+    assert_eq!(app.part::<Heard>().unwrap().said.last().unwrap(), "not made");
+    assert_eq!(app.store.sessions.len(), rows);
+    assert_eq!(app.nav.page, Page::NewTask);
+    assert_eq!(here(&app), "Fix the login");
+    assert_eq!(error(&app), Some("no such branch"));
+}
+
+#[test]
+fn a_new_task_needs_a_project() {
+    let (mut app, asked) = app(None, sent);
+    start_in(&mut app, None);
+    write(&mut app, "Fix the login");
+    assert!(!submit(&mut app));
+    assert_eq!(error(&app), Some("Attach a project first."));
+    assert_eq!(here(&app), "Fix the login");
+    assert!(calls(&asked, "send_msg").is_empty());
+}
+
+#[test]
+fn no_project_runs_in_a_folder_of_its_own() {
+    let (mut app, asked) = app(None, |cmd, _| match cmd {
+        "new_scratch_dir" => Ok(json!("/home/ada/.dray/scratch/x")),
+        "send_msg" => sent(cmd, &Value::Null),
+        _ => Ok(Value::Null),
+    });
+    start_in(&mut app, Some("/:no-project"));
+    app.part_mut::<Start>().worktree = true;
+    write(&mut app, "Compare three databases");
+    submit(&mut app);
+    assert_eq!(
+        calls(&asked, "new_scratch_dir")[0],
+        json!({ "hint": "Compare three databases" })
+    );
+    let args = &calls(&asked, "send_msg")[0];
+    assert_eq!(args["cwd"], "/home/ada/.dray/scratch/x");
+    assert_eq!(args["useWorktree"], false);
+    assert_eq!(app.part::<Heard>().unwrap().said.last().unwrap(), "made");
+}
+
+#[test]
+fn what_stands_in_the_way_of_a_send() {
+    let (mut app, _) = app(Some("idle"), sent);
+    assert!(!send::can_send(&app, &idle()));
+    write(&mut app, "   ");
+    assert!(!send::can_send(&app, &idle()));
+    write(&mut app, "Go");
+    assert!(send::can_send(&app, &idle()));
+    app.part_mut::<Heard>().blocked = true;
+    assert!(!send::can_send(&app, &idle()));
+    app.part_mut::<Heard>().blocked = false;
+    app.part_mut::<Heard>().held = Some("Updating Codex. Send once it finishes.".into());
+    assert!(!send::can_send(&app, &idle()));
+    app.part_mut::<Heard>().held = None;
+    // A screenshot on its own is a real prompt.
+    write(&mut app, "");
+    let shot = json!({ "path": "/a.png", "name": "a.png", "isImage": true, "size": 1, "mimeType": "image/png", "preview": null });
+    let shot: Attachment = serde_json::from_value(shot).unwrap();
+    ui_attachments::restore(&mut app, Some("idle"), vec![shot], &mut Tx::default());
+    assert!(send::can_send(&app, &idle()));
+}
+
+#[test]
+fn a_handoff_leaves_the_box_alone() {
+    let (mut app, asked) = app(Some("idle"), sent);
+    write(&mut app, "half a thought");
+    app.act(Action::SendPrompt("Open a pull request".into()), &mut Tx::default());
+    assert_eq!(calls(&asked, "send_msg")[0]["prompt"], "Open a pull request");
+    assert_eq!(here(&app), "half a thought");
+}
+
+#[test]
+fn a_draft_is_kept_over_a_move_and_its_caret_goes_to_the_end() {
+    let (mut app, _) = app(Some("idle"), sent);
+    write(&mut app, "half a thought");
+    app.nav.session = Some("done".into());
+    state::sync(&mut app, &mut Tx::default());
+    assert_eq!(here(&app), "");
+    app.nav.session = Some("idle".into());
+    state::sync(&mut app, &mut Tx::default());
+    let editor = state::editor(&mut app, &idle()).unwrap();
+    assert_eq!((editor.value(), editor.caret()), ("half a thought", 14));
+    assert!(!editor.undo(), "its undo is not the last session's");
+}
+
+#[test]
+fn the_controls_drop_under_a_text_that_wraps_and_come_back_with_room_to_spare() {
+    let (mut app, _) = app(Some("idle"), sent);
+    fit::measured(&mut app, Some(400.0), Some(28.0));
+    write(&mut app, "short");
+    assert!(!fit::stacked(&app));
+    write(&mut app, "short\nbut two lines");
+    assert!(fit::stacked(&app));
+    write(&mut app, "short");
+    assert!(!fit::stacked(&app));
+    write(&mut app, &"wide ".repeat(30));
+    assert!(fit::stacked(&app));
+    write(&mut app, "");
+    assert!(!fit::stacked(&app));
+}
+
+fn shot(name: &str) -> Attachment {
+    let shot = json!({ "path": format!("/{name}"), "name": name, "isImage": true, "size": 1, "mimeType": "image/png", "preview": null });
+    serde_json::from_value(shot).unwrap()
+}
+
+fn back(session: Option<&str>, text: &str, to: Option<&str>, append: bool) -> GiveBack {
+    let prompt = Prompt {
+        session: session.map(String::from),
+        text: text.into(),
+        attachments: vec![shot(text)],
+        ..Prompt::default()
+    };
+    let to = to.map(String::from);
+    GiveBack { prompt, to, append }
+}
+
+fn pinned(app: &App, key: Option<&str>) -> Vec<String> {
+    ui_attachments::files(app, key).into_iter().map(|f| f.name).collect()
+}
+
+#[test]
+fn what_comes_back_never_writes_over_what_was_typed_since() {
+    let (mut app, _) = app(Some("idle"), sent);
+    let tx = &mut Tx::default();
+    write(&mut app, "typed since");
+    app.act(Action::GiveBack(back(Some("idle"), "a", Some("idle"), false)), tx);
+    assert_eq!(here(&app), "typed since", "only an empty box takes the words");
+    assert_eq!(pinned(&app, Some("idle")), ["a"], "and the files come back either way");
+
+    // One queued behind a start that failed goes to the new task's box.
+    state::write(&mut app, &None, "half a thought".into(), tx);
+    app.act(Action::GiveBack(back(Some("gone"), "b", None, true)), tx);
+    assert_eq!(text(&app, &None), "half a thought\n\nb");
+    assert_eq!(pinned(&app, None), ["b"]);
+    assert_eq!(here(&app), "typed since");
+}
+
+#[test]
+fn a_draft_that_would_not_start_gets_its_files_back() {
+    let (mut app, _) = app(None, sent);
+    let mut of = back(None, "a", None, false);
+    (of.prompt.id, of.prompt.draft) = (Some("new".into()), Some("d1".into()));
+    app.act(Action::GiveBack(of), &mut Tx::default());
+    assert_eq!(pinned(&app, Some("draft:d1")), ["a"]);
+    assert_eq!(pinned(&app, None), [""; 0]);
+}
+
+#[test]
+fn a_refused_reply_is_a_reply_again() {
+    let (mut app, _) = app(Some("idle"), sent);
+    let mut of = back(Some("idle"), "a", Some("idle"), false);
+    let to = json!({ "eventId": "e1", "text": "the words", "role": "assistant" });
+    of.prompt.reply_to = serde_json::from_value(to).ok();
+    assert!(of.prompt.reply_to.is_some());
+    app.act(Action::GiveBack(of), &mut Tx::default());
+    assert!(ui_base::reply(&app, "idle").is_some());
+}
+
+#[test]
+fn a_prompt_with_no_files_for_a_machine_that_is_up_goes_at_once() {
+    let (mut app, _) = app(Some("idle"), sent);
+    let errand = Errand::Wake {
+        session: "idle".into(),
+        server: "box".into(),
+        row: "row".into(),
+        prompt: Prompt::default(),
+    };
+    app.act(Action::Errand(7, errand), &mut Tx::default());
+    // Nobody waits on it here, and an answer nobody waits on is no harm.
+    app.chats(|store| store.ran(7, Ok(Ran::Done)));
+    assert!(app.cloud.held_through_resume().is_empty());
+}
+
+#[test]
+fn a_send_that_failed_behind_the_reader_lets_its_words_go() {
+    let (mut app, _) = app(Some("idle"), |cmd, args| match cmd {
+        "send_msg" => Err(json!("gone")),
+        _ => sent(cmd, args),
+    });
+    let prompt = Prompt {
+        session: Some("idle".into()),
+        text: "Go on".into(),
+        ..Prompt::default()
+    };
+    let held = app.cloud.hold_through_resume(Some("idle"), "Go on");
+    state(&mut app).held.insert("idle".into(), held);
+    app.chats(|store| {
+        store.send(prompt);
+        store.select("working");
+    });
+    told(&mut app);
+    assert!(state(&mut app).held.is_empty());
+    assert!(app.cloud.held_through_resume().is_empty());
+}
+
+#[test]
+fn a_clone_that_fails_has_the_clouds_own_notice() {
+    let (mut app, _) = app(None, sent);
+    app.act(Action::NotPlaced("no disk".into()), &mut Tx::default());
+    assert_eq!(app.cloud.cloud_failure().unwrap().message, "no disk");
+    assert_eq!(error(&app), None);
+    errands::let_go(&mut app, &Prompt::default());
+}
+
+/// The window, to press real keys in.
+struct Window(rune::Runtime<App>, f64);
+
+impl Window {
+    fn new(mut app: App) -> Window {
+        app.stage((800.0, 220.0), |app| {
+            app.draw(Place::Composer(app.nav.session.as_deref()))
+                .expect("a composer")
+        });
+        // Its box is on screen for the first time, and is given the keyboard then.
+        state(&mut app).shown = None;
+        let mut rt = snapshot::headless(app);
+        for i in 0..3 {
+            rt.frame(f64::from(i) / 60.0);
+        }
+        Window(rt, 0.1)
+    }
+
+    fn key(&mut self, key: Key, shift: bool) {
+        let mods = Mods { shift, ..Mods::NONE };
+        self.0.key(KeyEvent { key, mods });
+        self.1 += 1.0 / 60.0;
+        self.0.frame(self.1);
+    }
+
+    fn typed(&mut self, words: &str) {
+        for c in words.chars() {
+            self.key(Key::Text(c.into()), false);
+        }
+    }
+}
+
+#[test]
+fn return_sends_and_with_shift_carries_a_list_on() {
+    let (app, asked) = app(Some("idle"), sent);
+    let mut on = Window::new(app);
+    on.typed("- one");
+    on.key(Key::Enter, true);
+    on.typed("two");
+    assert_eq!(here(&on.0.state), "- one\n- two");
+    on.key(Key::Enter, false);
+    assert_eq!(calls(&asked, "send_msg")[0]["prompt"], "- one\n- two");
+    assert_eq!(here(&on.0.state), "");
+    // Said now and then, not on every key.
+    assert_eq!(calls(&asked, "note_typing").len(), 1);
+}
+
+#[test]
+fn tab_takes_the_agents_guess() {
+    let (mut app, _) = app(Some("idle"), sent);
+    let guess = json!({ "sessionId": "idle", "text": "Run the tests" });
+    app.server_event("prompt_suggestion", guess.clone(), &mut Tx::default());
+    let mut on = Window::new(app);
+    on.key(Key::Tab, false);
+    assert_eq!(here(&on.0.state), "Run the tests");
+    // A turn that starts retires it.
+    let app = &mut on.0.state;
+    write(app, "");
+    assert_eq!(keys::ghost(app, &idle()), Some("Run the tests"));
+    app.server_event(
+        "session_status",
+        json!({ "sessionId": "idle", "status": "in_progress" }),
+        &mut Tx::default(),
+    );
+    assert_eq!(keys::ghost(app, &idle()), None);
+}
+
+#[test]
+fn a_letter_typed_elsewhere_lands_in_the_box() {
+    let (mut app, _) = app(Some("idle"), sent);
+    write(&mut app, "ab");
+    let c = |c: &str| KeyEvent {
+        key: Key::Text(c.into()),
+        mods: Mods::NONE,
+    };
+    assert!(keys::elsewhere(&mut app, &c("c"), &mut Tx::default()));
+    assert_eq!(here(&app), "abc");
+    // Space presses whatever is focused, and a menu or Settings has the keys.
+    assert!(!keys::elsewhere(&mut app, &c(" "), &mut Tx::default()));
+    app.nav.settings = Some("general");
+    assert!(!keys::elsewhere(&mut app, &c("d"), &mut Tx::default()));
+}
+
+#[test]
+fn a_page_over_the_app_has_the_keys_till_it_goes() {
+    let (app, _) = app(Some("idle"), sent);
+    let mut on = Window::new(app);
+    on.typed("ab");
+    on.0.state.part_mut::<Heard>().covered = true;
+    on.0.frame(0.5);
+    on.typed("cd");
+    assert_eq!(here(&on.0.state), "ab");
+    on.0.state.part_mut::<Heard>().covered = false;
+    on.0.frame(1.0);
+    on.typed("ef");
+    assert_eq!(here(&on.0.state), "abef");
+}
+
+#[test]
+fn keys_that_share_a_frame_land_in_order() {
+    let words = "Look at @src/lib/a.ts and tell me";
+    for run in 2..6 {
+        let (app, _) = app(Some("idle"), sent);
+        let mut on = Window::new(app);
+        for burst in words.chars().collect::<Vec<_>>().chunks(run) {
+            for c in burst {
+                on.0.key(KeyEvent {
+                    key: Key::Text((*c).into()),
+                    mods: Mods::NONE,
+                });
+            }
+            on.1 += 1.0 / 60.0;
+            on.0.frame(on.1);
+        }
+        assert_eq!(here(&on.0.state), words, "{run} keys to a frame");
+    }
+}

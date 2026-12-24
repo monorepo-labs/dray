@@ -325,21 +325,13 @@ mod in_files {
     }
 
     #[test]
-    fn a_link_is_read_against_the_documents_folder() {
-        let to = |url| match file::follow(S, "/r/docs/A.md", url) {
-            Some(Action::OpenFile { path, .. }) => path,
-            Some(Action::OpenUrl(url)) => url,
+    fn a_link_opens_on_the_documents_machine() {
+        let to = |path, to| match file::opened(S, path, to, None) {
+            Action::OpenFile { path, .. } => path,
             other => format!("{other:?}"),
         };
-        assert_eq!(to("../README.md"), "/r/README.md");
-        assert_eq!(to("img/"), "/r/docs/img");
-        assert_eq!(to("/etc/hosts"), "/etc/hosts");
-        assert_eq!(to("https://drayhq.com"), "https://drayhq.com");
-        assert_eq!(to("#top"), "None");
-
-        let remote = file::follow(S, "dray://vps/r/A.md", "/r/B.md");
-        assert!(matches!(remote, Some(Action::OpenFile { path, .. }) if path == "dray://vps/r/B.md"));
-        let beside = file::follow(S, "dray://vps/r/A.md", "../B.md");
-        assert!(matches!(beside, Some(Action::OpenFile { path, .. }) if path == "dray://vps/B.md"));
+        assert_eq!(to("/r/docs/A.md", "/r/docs/../README.md"), "/r/README.md");
+        assert_eq!(to("dray://vps/r/A.md", "/r/B.md"), "dray://vps/r/B.md");
+        assert_eq!(to("dray://vps/r/A.md", "dray://vps/r/../B.md"), "dray://vps/B.md");
     }
 }

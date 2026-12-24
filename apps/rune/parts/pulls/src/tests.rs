@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use ui_base::rune::{TextEdit, Tx};
 use ui_base::store::fixture::session_json;
-use ui_base::{Action, App, Part, Reply, Value, Wire, fixture, json};
+use ui_base::{Action, App, Page, PanelTab, Part, Place, Reply, Value, Wire, fixture, json, offscreen};
 
 use crate::inbox::InboxRow;
 use crate::{Pulls, State, data, page, reads, start, state};
@@ -565,4 +565,42 @@ mod marks {
         assert!(mark_disagrees(Some(&of(json!({}))), &both));
         assert!(!mark_disagrees(Some(&of(json!({ "number": 9 }))), &both));
     }
+}
+
+#[test]
+fn the_list_comes_back_where_it_was_and_the_panel_follows_the_pick() {
+    let (mut app, _) = app(&[]);
+    app.nav.page = Page::Pulls;
+    app.stage((860.0, 200.0), |app| match app.nav.page {
+        Page::Pulls => app.draw(Place::Page(Page::Pulls)).expect("the page"),
+        _ => ui_base::rune::col(),
+    });
+    let mut window = offscreen(app);
+    let go = |window: &mut ui_base::rune::Runtime<App>, page| {
+        window.update(move |app, tx| {
+            app.nav.page = page;
+            Pulls.frame(0.0, app, tx);
+        });
+        for _ in 0..5 {
+            window.frame(0.02);
+        }
+    };
+    go(&mut window, Page::Pulls);
+    window.update(|app, tx| {
+        tx.scroll_to_y(page::LIST, 40.0);
+        let row = row(app, 412);
+        reads::pick(app, Some(row));
+    });
+    go(&mut window, Page::Pulls);
+    assert_eq!(window.state.nav.panel, Some(PanelTab::Pull));
+    assert!(window.state.draw(Place::Detail(Page::Pulls)).is_some());
+    for page in [Page::NewTask, Page::Pulls] {
+        go(&mut window, page);
+    }
+    assert_eq!(window.scroll_offset_f64(page::LIST), Some((0.0, 40.0)));
+
+    window.update(|app, tx| app.act(Action::Panel(None), tx));
+    go(&mut window, Page::Pulls);
+    assert!(state(&window.state).picked.is_none());
+    assert_eq!(window.state.nav.panel, None);
 }
