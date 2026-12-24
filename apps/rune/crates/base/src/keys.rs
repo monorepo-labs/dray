@@ -214,6 +214,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_with_the_same_modifiers_folds_into_one_cap() {
+        let mut app = App::bare();
+        let pair = [Shortcut::PanelTabPrev, Shortcut::PanelTabNext];
+        let runs = hint(&app, &pair);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].last().unwrap(), "[\u{2009}]");
+        app.prefs
+            .set("ade.shortcuts", serde_json::json!({ "panel.tab.prev": "mod+k" }));
+        assert_eq!(hint(&app, &pair).len(), 2);
+        app.prefs
+            .set("ade.shortcuts", serde_json::json!({ "panel.tab.prev": null }));
+        assert_eq!(hint(&app, &pair)[0].last().unwrap(), "]");
+    }
+
+    #[test]
     fn settings_silences_every_chord_but_the_app_wide_ones() {
         let mut app = App::bare();
         let tx = Tx::default();

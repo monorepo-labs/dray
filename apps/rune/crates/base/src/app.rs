@@ -28,7 +28,16 @@ pub struct Nav {
     /// The task on screen, or the last one that was.
     pub session: Option<String>,
     pub view: View,
+    /// The right panel's tab, or `None` while it is shut. `right-panel` keeps it:
+    /// ask for a change with [`Action::Panel`].
     pub panel: Option<PanelTab>,
+    /// The bot's chat whose tab row the session is open in, where it is a task
+    /// there. One row shares one panel. `tabs` keeps it.
+    pub row: Option<String>,
+    /// The split group on screen. Its panes share one panel. `splits` keeps it.
+    pub group: Option<String>,
+    /// What a panel body pads its end by, to scroll clear of the dots over it.
+    pub panel_foot: f32,
     /// Counts the times a task came on screen. What a row holds only while its
     /// chat is up is kept under this: a row scrolled away unmounts as well.
     pub visit: u64,
@@ -811,6 +820,14 @@ impl App {
             true => shell::SIDEBAR_RAIL,
             false => width.max(shell::SIDEBAR_MIN),
         })
+    }
+
+    /// The right panel's width: a session's own, or the pages' one for `None`.
+    /// Before the window's own limits, which the frame knows.
+    pub fn panel_width(&self, session: Option<&str>) -> f32 {
+        let key = session.map_or("ade.rightPanelWidth".into(), |id| format!("ade.rightPanelWidth.{id}"));
+        let width = self.prefs.f32(&key).unwrap_or(shell::PANEL_DEFAULT);
+        width.max(shell::PANEL_MIN)
     }
 
     /// The sidebar is up as the strip of icons.
