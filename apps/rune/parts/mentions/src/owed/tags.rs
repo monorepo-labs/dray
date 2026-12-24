@@ -13,7 +13,7 @@ pub fn issue_span(text: &str, caret: usize) -> Option<Span> {
     let word = before.char_indices().rfind(|(_, c)| c.is_whitespace());
     let start = word.map_or(0, |(i, c)| i + c.len_utf8());
     let end = after.find(char::is_whitespace).map_or(text.len(), |i| caret + i);
-    let token = text[start..end].trim_start_matches(|c| OPENERS.contains(c));
+    let token = text[start..end].trim_start_matches(OPENERS);
     Some(Span {
         start: end - token.len(),
         end,

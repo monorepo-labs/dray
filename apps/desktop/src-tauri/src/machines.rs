@@ -149,10 +149,12 @@ async fn path() -> anyhow::Result<std::path::PathBuf> {
     Ok(store::get_home_app_dir().await?.join("servers.json"))
 }
 
+type Writing = (tokio::sync::MutexGuard<'static, ()>, Option<std::fs::File>);
+
 /// Serializes `servers.json` rewrites, like every other whole-file write here,
 /// and against the Mac app's own process or its server's. Held from the read a
 /// write is based on.
-async fn writing() -> (tokio::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
+async fn writing() -> Writing {
     static SAVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let one = SAVE.lock().await;
     (one, store::lock_across_processes("servers.json").await)
@@ -175,12 +177,12 @@ pub async fn try_load() -> anyhow::Result<Vec<Saved>> {
 /// task machines, so those are kept as the file has them: the app's copy may be
 /// from before one started, finished or moved.
 pub async fn save(list: Vec<Saved>, gone: Option<&str>) -> Result<(), String> {
-    let _guard = writing().await;
+    let guard = writing().await;
     let list = match try_load().await {
         Ok(file) => merged(list, file, gone),
         Err(_) => list,
     };
-    write(&list).await
+    write(&list, guard).await
 }
 
 /// [`save`]'s list. The app's word on a task machine is whether it is on, once
@@ -208,10 +210,10 @@ pub const SERVERS_WRITTEN: &str = "servers_written";
 /// The server's own write, made only while no app is connected to it. One
 /// that connected meanwhile read its list before this landed, so it is told
 /// to read again; [`crate::serve`] tells every app that connects the same.
-async fn write(list: &[Saved]) -> Result<(), String> {
+async fn write(list: &[Saved], guard: Writing) -> Result<(), String> {
     let path = path().await.map_err(|e| e.to_string())?;
     let body = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    store::write_atomic(&path, body).await.map_err(|e| format!("{e:#}"))?;
+    store::write_durable(&path, body, guard).await.map_err(|e| format!("{e:#}"))?;
     tokio::spawn(crate::serve::host_call("reload_servers", Value::Null));
     // Broadcast too: an app still connected but not answering as host — one
     // whose host turn was taken by a connection now gone — hears this alone.
@@ -1139,7 +1141,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             (saved, token)
         }
     };
-    let _guard = writing().await;
+    let guard = writing().await;
     let mut list = load().await;
     let same = |s: &Saved| match &saved.ssh {
         Some(target) => s.ssh.as_ref() == Some(target),
@@ -1165,8 +1167,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
         }
     }
     crate::issues::set_credential(&credential_name(&saved.id), token.as_deref()).await?;
-    write(&list).await?;
-    drop(_guard);
+    write(&list, guard).await?;
     forget(&saved.id).await;
     if let Some(tunnel) = fresh {
         tunnels().insert(saved.id.clone(), tunnel);
@@ -1188,7 +1189,7 @@ pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Resu
 /// row all the same, so a start that fails or is cut off leaves something
 /// `byo_boat::watch` finds and deletes rather than a sandbox billing forever.
 pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Result<Saved, String> {
-    let _guard = writing().await;
+    let guard = writing().await;
     let mut list = load().await;
     let saved = Saved {
         id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
@@ -1210,7 +1211,7 @@ pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Resu
     refuse_taken(&list, &saved.name, None)?;
     crate::issues::set_credential(&credential_name(&saved.id), Some(token)).await?;
     list.push(saved.clone());
-    write(&list).await?;
+    write(&list, guard).await?;
     Ok(saved)
 }
 
@@ -1218,37 +1219,36 @@ pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Resu
 /// server has answered there.
 pub async fn finish_byo(id: &str, url: &str) -> Result<Saved, String> {
     let url = normalize(url)?;
-    let _guard = writing().await;
+    let guard = writing().await;
     let mut list = load().await;
     let at = list.iter().position(|s| s.id == id).ok_or("The task machine was removed while it started.")?;
     list[at].url = url;
     list[at].off = false;
-    write(&list).await?;
+    write(&list, guard).await?;
     Ok(list.swap_remove(at))
 }
 
 /// Saves the address a wake brought task machine `mark` back at, where it moved.
 pub async fn move_byo(mark: &str, url: &str) -> Result<(), String> {
     let url = normalize(url)?;
-    let _guard = writing().await;
+    let guard = writing().await;
     let mut list = load().await;
     let Some(at) = list.iter().position(|s| s.byo.as_deref() == Some(mark)) else { return Ok(()) };
     if list[at].unfinished_byo() || list[at].url == url {
         return Ok(());
     }
     list[at].url = url;
-    write(&list).await
+    write(&list, guard).await
 }
 
 /// Takes the token and any open login with it.
 pub async fn remove(name: &str) -> Result<Row, String> {
-    let _guard = writing().await;
+    let guard = writing().await;
     let mut list = load().await;
     let saved = find(&list, name)?;
     list.retain(|s| s.id != saved.id);
-    write(&list).await?;
+    write(&list, guard).await?;
     crate::issues::set_credential(&credential_name(&saved.id), None).await?;
-    drop(_guard);
     forget(&saved.id).await;
     Ok(Row { saved, status: "off", error: None })
 }
@@ -1287,7 +1287,7 @@ fn unfinished_in(cache: &Value) -> Vec<String> {
 /// An empty name puts back the default, its host.
 pub async fn rename(name: &str, new_name: &str) -> Result<Row, String> {
     let saved = {
-        let _guard = writing().await;
+        let guard = writing().await;
         let mut list = load().await;
         let id = find(&list, name)?.id;
         let at = list.iter().position(|s| s.id == id).expect("found above");
@@ -1295,7 +1295,7 @@ pub async fn rename(name: &str, new_name: &str) -> Result<Row, String> {
             Some(new_name.trim()).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| list[at].unnamed());
         refuse_taken(&list, &new_name, Some(&id))?;
         list[at].name = new_name;
-        write(&list).await?;
+        write(&list, guard).await?;
         list.swap_remove(at)
     };
     Ok(probe(saved, false).await)
@@ -1305,12 +1305,12 @@ pub async fn rename(name: &str, new_name: &str) -> Result<Row, String> {
 /// answers whether it answers now.
 pub async fn set_on(name: &str, on: bool) -> Result<Row, String> {
     let saved = {
-        let _guard = writing().await;
+        let guard = writing().await;
         let mut list = load().await;
         let id = find(&list, name)?.id;
         let at = list.iter().position(|s| s.id == id).expect("found above");
         list[at].off = !on;
-        write(&list).await?;
+        write(&list, guard).await?;
         list.swap_remove(at)
     };
     if !on {

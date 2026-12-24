@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{App as Host, El};
+use rune::{El, Env, Runtime};
 use serde_json::Value;
 use ui_wire::{Reply, Wire};
 
@@ -15,6 +15,9 @@ use crate::{App, Part};
 
 /// A name, and what puts the app in the state to draw.
 pub type Scene = (&'static str, fn(&mut App));
+
+/// A reply that never lands, for what the wait for one looks like.
+pub const WAITING: Reply = Err(Value::Null);
 
 /// Runs Rune's snapshot tool over `scenes`. `DRAY_UI_MODE=light` and
 /// `DRAY_UI_THEME=gruvbox` draw them in another look.
@@ -33,17 +36,13 @@ pub fn run(scenes: &'static [Scene]) {
         app
     };
     let spec = crate::window::spec(init);
-    Host::new(rune::AppSpec { scenes, ..spec }).run();
+    crate::window::host(rune::AppSpec { scenes, ..spec }).run();
 }
 
-/// The window on `app` with no screen, for a test to press and type in. Call
-/// `frame` once to draw it.
-pub fn headless(app: App) -> rune::Runtime<App> {
-    let spec = crate::window::spec(App::bare);
-    let size = spec.size;
-    Host::new(spec)
-        .with_state(app)
-        .headless_runtime(size, rune::Env::default())
+/// The window on `app` with nothing behind it, for a test that presses keys and
+/// reads what is focused.
+pub fn runtime(app: App, size: (f32, f32)) -> Runtime<App> {
+    Runtime::new(app, crate::window::view, size, Env::new(true, 1.0))
 }
 
 impl App {
@@ -61,13 +60,29 @@ impl App {
         self.set_palette(palette);
     }
 
+    /// Hands the app an event, as the server would.
+    pub fn server_event(&mut self, name: &str, payload: Value, tx: &mut rune::Tx) {
+        let event = ui_wire::Event {
+            server: ui_wire::LOCAL.into(),
+            name: name.into(),
+            payload,
+        };
+        self.signal(ui_wire::Signal::Event(event), tx);
+    }
+
     /// What the server answers each command with. One missing fails, naming itself.
     pub fn answers(&mut self, answers: &[(&str, Value)]) {
-        let answer = |v: &Value| {
-            let v = v.clone();
-            Arc::new(move |_: &Value| Reply::Ok(v.clone())) as ui_wire::Answer
+        let own: Vec<_> = answers.iter().map(|(cmd, v)| (*cmd, Reply::Ok(v.clone()))).collect();
+        self.replies(&own);
+    }
+
+    /// [`App::answers`] where some are refusals, or [`WAITING`] for good.
+    pub fn replies(&mut self, replies: &[(&str, Reply)]) {
+        let answer = |reply: &Reply| {
+            let reply = reply.clone();
+            Arc::new(move |_: &Value| reply.clone()) as ui_wire::Answer
         };
-        let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
+        let map: HashMap<_, _> = replies.iter().map(|(cmd, r)| (cmd.to_string(), answer(r))).collect();
         self.fixture_wire(Wire::fixture(map));
     }
 

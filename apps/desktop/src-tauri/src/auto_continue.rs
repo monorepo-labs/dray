@@ -98,7 +98,7 @@ async fn wait_until(when: DateTime<Utc>, now: impl Fn() -> DateTime<Utc>) {
 /// cancelled it. Nothing stops the sleep itself, which is cheaper than holding
 /// a handle per session: a send or a newer schedule moves the field and this
 /// wakes to find it gone.
-fn arm(session_id: String, at: String, sink: Sink) {
+pub(crate) fn arm(session_id: String, at: String, sink: Sink) {
     tokio::spawn(async move {
         let Ok(when) = DateTime::parse_from_rfc3339(&at) else {
             return;
@@ -109,6 +109,7 @@ fn arm(session_id: String, at: String, sink: Sink) {
             Ok(None) => return,
             Err(e) => return eprintln!("[auto-continue] {session_id}: {e:#}"),
         };
+        crate::bots::moving::wait_out(&item.cwd).await;
         // The session's own recorded settings, like a relayed message: the
         // continue must not move the session onto anything it was not on.
         let sent = manager()

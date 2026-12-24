@@ -12,8 +12,10 @@ pub mod open_link;
 pub mod pr_mention;
 pub mod session_tag;
 pub mod slash;
-mod space;
+pub mod space;
 pub mod table;
+
+pub use space::is_space;
 
 /// A text after a pick landed in it, and where the caret goes.
 #[derive(Clone, Debug, PartialEq, Eq)]

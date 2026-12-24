@@ -29,6 +29,7 @@ pub fn world(app: &mut App) {
         item
     };
     app.store.projects = vec![project(DRAY), project(SITE)];
+    app.store.project = Some(DRAY.into());
     app.store.land_bots(json!([{
         "id": "bot", "name": "Developer", "path": "/home/ada/.dray/bots/developer",
         "created": "2025-12-01T09:00:00Z",
@@ -92,6 +93,8 @@ pub fn world(app: &mut App) {
         ),
     );
     app.store.connected();
+    // Nobody is told of a world that was always so, nor is any of it read again.
+    app.store.take_effects();
     debug_assert_eq!(millis("2026-01-01T12:00:00Z"), NOW);
     debug_assert_eq!(app.store.status_of("done"), SessionStatus::Completed);
 }
