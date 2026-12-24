@@ -391,7 +391,15 @@ Files: `components/NoticeStack.tsx` `components/BoatWarnings.tsx` `hooks/useNoti
 
 `parts/composer-notices` · needs `signin` `cloud` · [cases](port/notices.md) · 588 lines
 
-What sits above the composer when it can't send: offline, logged out, agent missing, sandbox asleep. **Done.** `choose.rs` holds App.tsx's order. `Away` is what `machines` and `cloud` have to fill; until then offline, asleep and the cloud steps draw only in snapshots. Left for others: the orb's motion (`faces`), the agent's mark (`icons`), the in-app login (`signin`), taking `Action::Submit` (`composer`) and `Action::OpenTerminal` (`terminal`).
+What sits above the composer when it can't send: offline, logged out, agent missing, sandbox asleep. **Done.** `choose.rs` holds App.tsx's order. `Away` is what `machines` and `cloud` have to fill; until then offline, asleep and the cloud steps draw only in snapshots. Left for others:
+
+- `faces`: the orb's motion. `icons`: the agent's mark on "Your next message goes to". `signin`: the in-app login.
+- `pickers`: setting `Store.picked`, and looking again for a missing agent when the window comes back (`recheck_agent`), without which "isn't installed" stays up after an install until a reconnect.
+- `composer`: taking `Action::Submit`, honouring `App::send_blocked`, and an error line of its own, where React puts a failed auto-continue toggle; today that is a notice card.
+- `terminal`: taking `Action::OpenTerminal`, and the lowest free number to ask for. It is always 1 now.
+- `machines`, `cloud`: `set_server_on`, `resume_boat` and `run_server_login` are the app's own commands, which no server answers. "Set up" opens the Cloud tab but not on its project, which wants the org beside `Away.unbuilt`.
+- `new-task`: drawing `Place::AboveComposer(None)`.
+- `store::time`: every time here is written the US way, where React follows the system's locale.
 
 Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissingNotice.tsx` `components/composer/AutoContinueNotice.tsx` `components/composer/BoatNotice.tsx` `components/composer/CloudNotice.tsx` `components/composer/LoginExpiredNotice.tsx` `components/composer/ServerOfflineNotice.tsx` `lib/auth.ts`
 

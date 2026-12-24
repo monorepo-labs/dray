@@ -45,6 +45,22 @@ impl Notice {
             Notice::ServerOffline(_) | Notice::AgentMissing(_) | Notice::LoginExpired { .. }
         )
     }
+
+    /// The React component that draws it.
+    pub fn component(&self) -> &'static str {
+        match self {
+            Notice::ServerOffline(_) => "offline",
+            Notice::AgentMissing(_) => "missing",
+            Notice::LoginExpired { .. } => "login",
+            Notice::CloudFailed(_) => "cloud-failed",
+            Notice::Placing(..) => "placing",
+            Notice::CloudUnbuilt(_) => "unbuilt",
+            Notice::Asleep(_) => "asleep",
+            Notice::AcpSignIn { .. } => "acp",
+            Notice::Moving(_) => "moving",
+            Notice::AutoContinue { .. } => "auto-continue",
+        }
+    }
 }
 
 struct Facts<'a> {

@@ -8,9 +8,9 @@ use ui_base::dray_core::harness::Harness;
 use ui_base::store::Agent;
 use ui_base::{Action, App, Reply, error_text};
 
-use crate::Notices;
 use crate::away::LOCAL;
 use crate::choose::signs_in_here;
+use crate::{Notices, Shown};
 
 /// `useCopied`'s own.
 const COPIED: Duration = Duration::from_millis(1600);
@@ -29,6 +29,13 @@ fn held(app: &mut App) -> &mut Notices {
     app.part_mut::<Notices>()
 }
 
+/// The notice left the screen, and what only it knew went with it.
+pub fn gone(app: &mut App, _: &mut Tx) {
+    let held = held(app);
+    held.shown = Shown::default();
+    held.gone += 1;
+}
+
 /// Copies an install command, and says so for a moment.
 pub fn copy_install(tx: &mut Tx, command: String) {
     tx.copy_then(command, |app: &mut App, result, _| {
@@ -36,12 +43,12 @@ pub fn copy_install(tx: &mut Tx, command: String) {
             return log::warn!("could not copy: {e:?}");
         }
         let held = held(app);
-        held.copied = true;
+        held.shown.copied = true;
         held.copies += 1;
         let mine = held.copies;
         app.later(COPIED, move |app, _| {
             let held = self::held(app);
-            held.copied &= held.copies != mine;
+            held.shown.copied &= held.copies != mine;
         });
     });
 }
@@ -70,22 +77,26 @@ pub fn log_in(app: &mut App, harness: Harness, cwd: String, turn: String) {
         return;
     }
     let server = away.active.clone();
+    let on_screen = held(app).gone;
     let land = move |app: &mut App, reply: Reply, _: &mut Tx| {
         let Err(e) = reply else {
             let held = held(app);
-            held.login_error = None;
+            held.shown.login_error = None;
             held.login_handled = Some(turn);
             return;
         };
         let said = e.as_str().map(str::to_string);
         let held = held(app);
-        held.login_error = Some(said.unwrap_or_else(|| format!("Could not open {TERMINAL}.")));
+        if held.gone != on_screen {
+            return;
+        }
+        held.shown.login_error = Some(said.unwrap_or_else(|| format!("Could not open {TERMINAL}.")));
         held.failures += 1;
         let mine = held.failures;
         app.later(FAILED, move |app, _| {
             let held = self::held(app);
             if held.failures == mine {
-                held.login_error = None;
+                held.shown.login_error = None;
             }
         });
     };
@@ -130,7 +141,6 @@ pub fn acp_handled(app: &mut App, turn: Option<String>, key: Option<String>) {
         held.login_handled = turn;
     }
     held.acp_handled = key;
-    held.acp_error = None;
 }
 
 /// Signs an added agent in by its own way: a terminal on its machine where it
@@ -140,16 +150,21 @@ pub fn acp_sign_in(app: &mut App, agent: &Agent, session: Option<String>, turn: 
         return;
     };
     let held = held(app);
-    held.acp_busy = true;
-    held.acp_error = None;
+    held.shown.acp_busy = true;
+    held.shown.acp_error = None;
+    let on_screen = held.gone;
     // The lowest number free, and no part holds a row's terminals yet.
     let n = (method.kind == "terminal").then_some(1);
     let row = n.map(|_| session.clone().unwrap_or_else(|| NEW_TASK_ROW.into()));
     let args = json!({ "id": id, "method": method.id, "row": row, "home": session.is_none(), "n": n });
     app.call("acp_agent_sign_in", args, move |app, reply, tx| {
-        self::held(app).acp_busy = false;
+        let held = self::held(app);
+        let here = held.gone == on_screen;
+        held.shown.acp_busy &= !here;
         if let Err(e) = reply {
-            self::held(app).acp_error = Some(error_text(&e));
+            if here {
+                held.shown.acp_error = Some(error_text(&e));
+            }
             return;
         }
         if let Some(n) = n {
@@ -231,8 +246,18 @@ mod tests {
         fail_auth(&mut app);
         press_log_in(&mut app);
         assert!(matches!(current(&app, Some("idle")), Some(Notice::LoginExpired { .. })));
-        let why = held(&mut app).login_error.clone();
+        let why = held(&mut app).shown.login_error.clone();
         assert_eq!(why.as_deref(), Some("no fixture for `open_login_terminal`"));
+    }
+
+    #[test]
+    fn a_failure_leaves_with_its_notice() {
+        let mut app = app(&[]);
+        fail_auth(&mut app);
+        press_log_in(&mut app);
+        gone(&mut app, &mut Tx::default());
+        assert_eq!(held(&mut app).shown.login_error, None);
+        assert!(matches!(current(&app, Some("idle")), Some(Notice::LoginExpired { .. })));
     }
 
     #[test]
@@ -254,7 +279,7 @@ mod tests {
         };
         acp_sign_in(&mut app, &agent, Some("idle".into()), turn, key);
         assert_eq!(app.nav.view, ui_base::View::Terminal);
-        assert!(!held(&mut app).acp_busy);
+        assert!(!held(&mut app).shown.acp_busy);
         assert_eq!(
             current(&app, Some("idle")),
             Some(Notice::Moving(Harness::Acp("cursor")))
@@ -269,8 +294,8 @@ mod tests {
             panic!("no sign-in notice");
         };
         acp_sign_in(&mut app, &agent, None, turn, key);
-        assert!(!held(&mut app).acp_busy);
-        assert!(held(&mut app).acp_error.is_some());
+        assert!(!held(&mut app).shown.acp_busy);
+        assert!(held(&mut app).shown.acp_error.is_some());
         assert!(matches!(current(&app, None), Some(Notice::AcpSignIn { .. })));
     }
 

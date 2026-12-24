@@ -60,9 +60,15 @@ fn button(key: &str, label: &str, variant: Variant) -> Button {
         .size(Size::Sm)
 }
 
+/// The words on one line, as HTML runs a server's line breaks together.
+fn flat(words: &str) -> String {
+    let parts = words.split([' ', '\n', '\r', '\t']);
+    parts.filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// The line, cut short where it doesn't fit.
 fn line(look: &Look, words: impl Into<String>) -> El {
-    text(words.into())
+    text(flat(&words.into()))
         .font(type_::UI)
         .color(look.c.foreground)
         .truncate()
@@ -74,7 +80,8 @@ fn state(look: &Look, title: &str, detail: Option<&str>) -> El {
     let Some(detail) = detail else {
         return line(look, title).grow(1.0);
     };
-    let words = format!("{title} · {detail}");
+    let title = flat(title);
+    let words = format!("{title} · {}", flat(detail));
     let muted = Span::new(title.len(), words.len()).color(look.c.muted_foreground);
     rich(words, vec![muted])
         .font(type_::UI)
@@ -161,7 +168,7 @@ fn missing(app: &App, agent: Agent) -> El {
     let e = boxed(look).child(line(look, agent.reason).grow(1.0));
     // No guide means installing is not the cure, so nothing offers to.
     let Some(guide) = agent.docs_url else { return e };
-    let copied = app.part::<Notices>().is_some_and(|n| n.copied);
+    let copied = app.part::<Notices>().is_some_and(|n| n.shown.copied);
     let copy = agent.install_command.map(|command| {
         copy_button(copied, Variant::Secondary)
             .build(look)
@@ -190,7 +197,7 @@ fn cure(look: &Look, label: &str, mark: &'static Icon, help: String, error: Opti
         None => b.icon(mark),
     };
     b.build(look)
-        .help(error.cloned().unwrap_or(help))
+        .help(flat(error.unwrap_or(&help)))
         .help_side(Side::Bottom)
         .help_open(error.is_some())
 }
@@ -209,12 +216,12 @@ fn login(app: &App, agent: Agent, turn: String, cwd: String) -> El {
     }
     let copy = (!here).then(|| {
         let (command, turn) = (agent.login_command.clone(), turn.clone());
-        copy_button(held.is_some_and(|n| n.copied), Variant::Ghost)
+        copy_button(held.is_some_and(|n| n.shown.copied), Variant::Ghost)
             .build(look)
             .on_press(move |_: &mut App, tx: &mut Tx| on::copy_login(tx, command.clone(), turn.clone()))
     });
     let help = format!("Runs {} in {TERMINAL}", agent.login_command);
-    let error = held.and_then(|n| n.login_error.as_ref());
+    let error = held.and_then(|n| n.shown.login_error.as_ref());
     let harness = agent.harness;
     let log_in = cure(look, "Log in", &lucide::SQUARE_TERMINAL, help, error, false)
         .on_press(move |app: &mut App| on::log_in(app, harness, cwd.clone(), turn.clone()));
@@ -256,8 +263,8 @@ fn acp(app: &App, agent: Agent, session: Option<String>, turn: Option<String>, k
         _ => &lucide::LOG_IN,
     };
     let held = app.part::<Notices>();
-    let error = held.and_then(|n| n.acp_error.as_ref());
-    let busy = held.is_some_and(|n| n.acp_busy);
+    let error = held.and_then(|n| n.shown.acp_error.as_ref());
+    let busy = held.is_some_and(|n| n.shown.acp_busy);
     let sign_in = cure(look, "Sign in", mark, method.name.clone(), error, busy);
     e.child(sign_in.on_press(move |app: &mut App| {
         on::acp_sign_in(app, &agent, session.clone(), turn.clone(), key.clone());
@@ -281,7 +288,7 @@ fn placing(look: &Look, step: Step, provider: Option<String>) -> El {
 
 fn cloud_failed(look: &Look, message: String) -> El {
     let red = look.c.destructive;
-    let words = text(message).font(type_::UI).color(red).wrap();
+    let words = text(flat(&message)).font(type_::UI).color(red).wrap().wrap_anywhere();
     let retry = button("retry", "Retry", Variant::Secondary)
         .build(look)
         .on_press(on::retry);
@@ -314,7 +321,10 @@ fn unbuilt(look: &Look, slug: String) -> El {
         .on_press(move |app: &mut App, tx: &mut Tx| on::start_anyway(app, slug.clone(), tx));
     let set_up = button("set-up", "Set up", Variant::Default)
         .build(look)
-        .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::OpenSettings("cloud"), tx));
+        .on_press(|app: &mut App, tx: &mut Tx| {
+            app.act(Action::OpenSettings("cloud"), tx);
+            on::submit(app, tx);
+        });
     bare(
         glyph(look, &MACHINE),
         state(look, &project, Some("not set up for Cloud")),

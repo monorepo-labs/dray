@@ -12,6 +12,9 @@ type Setup = fn(&mut App) -> Option<&'static str>;
 const IDLE: Option<&str> = Some("idle");
 const REFUSED: &str = "fatal: could not read from remote repository, please make sure you have the correct access rights and the repository exists.";
 
+/// As git says it: several lines, and a word longer than the row.
+const LINES: &str = "Couldn't clone ada/site onto its cloud machine: Cloning into '/home/ada/projects/clients/2026/a-very-long-folder-name-that-goes-on/and-another-one-inside-it/and-a-third/site'...\nfatal: unable to access the repository\nfatal: early EOF";
+
 const SCENES: &[(&str, Setup)] = &[
     ("offline", |app| {
         remote(app, |s| s.error = Some("could not reach ws://vps: IO error".into()))
@@ -38,7 +41,7 @@ const SCENES: &[(&str, Setup)] = &[
     ("login", |app| logged_out(app, "claude_code")),
     ("login-hint", |app| logged_out(app, "pi")),
     ("login-failed", |app| {
-        app.part_mut::<Notices>().login_error = Some(
+        app.part_mut::<Notices>().shown.login_error = Some(
             "Couldn't open a terminal: none was found on this machine, so run the command in one of your own.".into(),
         );
         logged_out(app, "claude_code")
@@ -64,6 +67,7 @@ const SCENES: &[(&str, Setup)] = &[
             &format!("Couldn't clone ada/site onto its cloud machine: {REFUSED}"),
         )
     }),
+    ("cloud-failed-lines", |app| failed(app, LINES)),
     ("cloud-setup", |app| {
         away(app).cloud_task = true;
         away(app).unbuilt = Some("ada/site".into());
@@ -164,10 +168,17 @@ fn page(app: &App) -> El {
     col().w_full().h_full().pt(8.0).fill(app.look().sheet())
 }
 
+/// Leaves out the one whose tooltip would lie over its neighbour, and the one
+/// React can't draw beside a machine that is offline alone.
+fn together() -> impl Iterator<Item = &'static (&'static str, Setup)> {
+    let alone = ["login-failed", "offline-network"];
+    SCENES.iter().filter(move |(name, _)| !alone.contains(name))
+}
+
 /// Every notice on one page, each drawn by an app of its own.
 fn all(app: &App) -> El {
     let look = app.look();
-    page(app).children(SCENES.iter().map(|(name, _)| {
+    page(app).children(together().map(|(name, _)| {
         let mut own = App::bare();
         if let Some(mode) = app.prefs.str("ade.mode") {
             own.prefs.set("ade.mode", mode);
@@ -197,7 +208,7 @@ macro_rules! scenes {
 
 fn main() {
     snapshot::run(scenes![
-        "offline" "offline-connecting" "asleep-note" "missing" "missing-guide" "login" "login-hint" "login-failed"
-        "acp-terminal" "acp-none" "cloud-failed" "cloud-failed-long" "cloud-setup" "continue" "continue-off"
+        "offline" "offline-connecting" "offline-network" "asleep-note" "missing" "missing-guide" "login" "login-hint" "login-failed"
+        "acp-terminal" "acp-none" "cloud-failed" "cloud-failed-long" "cloud-failed-lines" "cloud-setup" "continue" "continue-off"
     ]);
 }
