@@ -190,12 +190,7 @@ pub fn change_space(app: &mut App, next: Option<String>, tx: &mut Tx) {
     if moved {
         flash(app, SPACES);
     }
-    let scope = Scope::of(app);
-    let picked = app.store.project.as_deref();
-    let outside = picked.is_some_and(|path| !scope::is_projectless(path) && !scope.holds(path));
-    if let Some(first) = scope.first().filter(|_| outside) {
-        select_project(app, first.into());
-    }
+    // The composer's pick is `new-task`'s to move: a bot with no chat stays.
     keep_in_space(app, tx);
 }
 
@@ -769,6 +764,18 @@ pub(crate) mod tests {
         assert_eq!(at(&app), task("nobody-knows"), "left alone where it cannot be placed");
         crate::spaces::tap(&mut app, &mut tx);
         assert!(Scope::of(&app).space.is_none(), "a click wraps to All");
+    }
+
+    #[test]
+    fn a_bot_with_no_chat_yet_stays_the_pick_in_every_space() {
+        let mut app = app();
+        app.store.land_projects(projects(Some("Work")));
+        let bot = app.store.bots[0].path.clone();
+        app.chats(|store| store.set_project(Some(bot.clone())));
+        change_space(&mut app, Some("Work".into()), &mut Tx::default());
+        assert_eq!(app.store.project.as_ref(), Some(&bot));
+        change_space(&mut app, None, &mut Tx::default());
+        assert_eq!(app.store.project, Some(bot));
     }
 
     #[test]
