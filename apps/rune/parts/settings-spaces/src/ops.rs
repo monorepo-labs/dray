@@ -13,7 +13,6 @@ use crate::space::{inherit_spaces, move_by, order_projects, project_key, space_n
 const DECLARED: &str = "ade.spaces";
 const ACTIVE: &str = "ade.space";
 const ORDER: &str = "ade.projectOrder";
-const FILTER: &str = "ade.projectFilter";
 const SPLITS: &str = "ade.splitGroups";
 
 fn strings(app: &App, key: &str) -> Vec<String> {
@@ -66,17 +65,13 @@ fn retag(app: &mut App, from: String, to: Option<String>) {
     let (old, new) = (from.clone(), to.clone());
     let moved = move |store: &mut Store, then| store.retag_space(&old, new.as_deref(), then);
     app.chats_then(moved, move |app, went, tx| match went {
-        true => follow(app, &from, to),
-        false => {
-            if let Some(why) = app.store.error.take() {
-                app.act(Action::Notice(why), tx);
-            }
-        }
+        true => follow(app, &from, to, tx),
+        false => say_refusal(app, went, tx),
     });
 }
 
 /// Everything kept on this device under the old name.
-fn follow(app: &mut App, from: &str, to: Option<String>) {
+fn follow(app: &mut App, from: &str, to: Option<String>, tx: &mut Tx) {
     let mut declared: Vec<String> = Vec::new();
     for name in strings(app, DECLARED) {
         let name = if name == from { to.clone() } else { Some(name) };
@@ -94,10 +89,10 @@ fn follow(app: &mut App, from: &str, to: Option<String>) {
     let args = json!({ "from": from, "to": to });
     app.call("browser_profile_space_rename", args, |_, _, _| {});
     if app.prefs.str(ACTIVE) == Some(from) {
-        if to.is_none() {
-            app.prefs.set(FILTER, Value::Null);
+        match to {
+            Some(to) => app.prefs.set(ACTIVE, json!(to)),
+            None => app.act(Action::LeaveSpace, tx),
         }
-        app.prefs.set(ACTIVE, json!(to));
     }
 }
 
@@ -131,20 +126,17 @@ fn file(app: &mut App, mut left: Vec<String>, space: Option<String>) {
 
 /// Detaches a project. Its tasks keep their own paths and stay in the sidebar.
 pub fn remove_project(app: &mut App, path: &str) {
-    let of = path.to_string();
-    app.call("remove_project", json!({ "path": path }), move |app, reply, tx| {
-        let picked = app.store.project.as_ref() == Some(&of);
-        let gone = reply.is_ok();
-        land(app, &of, reply, tx);
-        if picked && gone {
-            // The newest stamp left there, not the first: what a restart would open.
-            let on = |p: &&Project| split_path(&p.path).0 == split_path(&of).0;
-            let left = app.store.projects.iter().filter(on);
-            let next = left.max_by(|a, b| a.last_selected.cmp(&b.last_selected));
-            let next = next.map(|p| p.path.clone());
-            app.act(Action::PickProject(next), tx);
-        }
-    });
+    app.chats_then(
+        |store, then| store.remove_project(path, then),
+        |app, went, tx| say_refusal(app, went, tx),
+    );
+}
+
+/// Why the server would not, where it said.
+fn say_refusal(app: &mut App, went: bool, tx: &mut Tx) {
+    if !went && let Some(why) = app.store.error.take() {
+        app.act(Action::Notice(why), tx);
+    }
 }
 
 /// Where a bot's tasks in a project start. `None` is the project's own machine.
@@ -170,9 +162,7 @@ pub fn move_project(app: &mut App, path: &str, delta: isize, writing: impl Send 
     let moved = |store: &mut Store, then| store.move_project(path, delta, then);
     app.chats_then(moved, move |app, went, tx| {
         drop(writing);
-        if !went && let Some(why) = app.store.error.take() {
-            app.act(Action::Notice(why), tx);
-        }
+        say_refusal(app, went, tx);
     });
 }
 
@@ -227,7 +217,6 @@ mod tests {
         let mut app = world(&[("retag_space", list(&[(DRAY, Some("Job"))]))]);
         app.prefs.set(DECLARED, names(&["Work", "Side"]));
         app.prefs.set(ACTIVE, "Work");
-        app.prefs.set(FILTER, DRAY);
         app.prefs.set(
             SPLITS,
             json!([{ "id": "a", "space": "Work" }, { "id": "b", "space": null }]),
@@ -235,7 +224,6 @@ mod tests {
         rename(&mut app, "Work".into(), "Job".into());
         assert_eq!(spaces(&app), ["Job", "Side"]);
         assert_eq!(app.prefs.str(ACTIVE), Some("Job"));
-        assert_eq!(app.prefs.str(FILTER), Some(DRAY));
         let groups = app.prefs.get(SPLITS).unwrap();
         assert_eq!(
             (&groups[0]["space"], &groups[1]["space"]),
@@ -268,14 +256,27 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_space_in_force_shows_every_project() {
-        let mut app = world(&[("retag_space", list(&[(DRAY, None)]))]);
-        app.prefs.set(DECLARED, names(&["Work"]));
+    fn removing_the_space_in_force_leaves_it() {
+        let mut app = App::with_parts(&[&SettingsSpaces, &Said]);
+        fixture::world(&mut app);
+        app.answers(&[("retag_space", list(&[(DRAY, None)]))]);
+        app.prefs.set(DECLARED, names(&["Side", "Work"]));
         app.prefs.set(ACTIVE, "Work");
-        app.prefs.set(FILTER, DRAY);
+        remove(&mut app, "Side".into());
+        assert!(!app.part_mut::<Notes>().0.contains(&"left".into()), "another stays put");
         remove(&mut app, "Work".into());
         assert!(spaces(&app).is_empty());
-        assert_eq!((app.prefs.str(ACTIVE), app.prefs.str(FILTER)), (None, None));
+        assert_eq!(app.part_mut::<Notes>().0, ["left"]);
+    }
+
+    #[test]
+    fn a_removed_project_hands_the_pick_on_without_stamping_it() {
+        let mut app = world(&[("remove_project", list(&[(SITE, None)]))]);
+        app.store.project = Some(DRAY.into());
+        // `set_last_selected_project` has no answer here, so asking would say so.
+        remove_project(&mut app, DRAY);
+        assert_eq!(app.store.project.as_deref(), Some(SITE));
+        assert_eq!(app.store.error, None);
     }
 
     /// Nothing answers `retag_space` here, so it fails.
@@ -307,8 +308,12 @@ mod tests {
         }
 
         fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-            let Action::Notice(note) = action else { return false };
-            app.part_mut::<Notes>().0.push(note.clone());
+            let note = match action {
+                Action::Notice(note) => note.clone(),
+                Action::LeaveSpace => "left".into(),
+                _ => return false,
+            };
+            app.part_mut::<Notes>().0.push(note);
             true
         }
     }

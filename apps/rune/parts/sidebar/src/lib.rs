@@ -113,6 +113,10 @@ impl Part for Sidebar {
                 filter::follow(app, path);
                 return true;
             }
+            Action::LeaveSpace => {
+                filter::change_space(app, None, tx);
+                return true;
+            }
             Action::Open(id) if !filter::may_show(app, id) => {
                 app.act(Action::Go(Page::NewTask), tx);
                 return true;

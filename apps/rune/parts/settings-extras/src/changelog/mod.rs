@@ -3,7 +3,7 @@
 
 pub mod feed;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use feed::{Item, Kind, Media, Release, Run, date, for_channel, runs};
 use rune::text::SpanBox;
 use rune::{El, Image, ImageCache, Link, Span, SurfaceFit, TextDecoration, Tx, col, el, icon, memo, rich, row, text};
 use ui_base::kit::{Button, Look, Size, Variant, spinner};
-use ui_base::{App, Place, Shown, dray_core, fade, icons::hero, radius, type_};
+use ui_base::{App, CHANGELOG_PLAYER, Place, Shown, dray_core, fade, icons::hero, radius, type_};
 use ui_settings_rows::{Section, card};
 
 use crate::open_out;
@@ -34,6 +34,8 @@ pub struct Changelog {
     asking: bool,
     cache: Option<ImageCache>,
     pictures: HashMap<String, Option<Image>>,
+    /// Those that never came, until the page is left.
+    lost: HashSet<String>,
 }
 
 /// Reads the feed, unless it is here or on its way.
@@ -62,7 +64,9 @@ pub fn load(app: &mut App) {
 
 /// The page left: its pictures go, and are read again on the next visit.
 pub fn leave(app: &mut App) {
-    app.part_mut::<Changelog>().pictures.clear();
+    let my = app.part_mut::<Changelog>();
+    my.pictures.clear();
+    my.lost.clear();
 }
 
 /// A picture reached the screen: fetches it, the first time.
@@ -79,10 +83,12 @@ fn show_picture(app: &mut App, url: &str) {
             // Not where the page has left since.
             Ok(bytes) if app.part_mut::<Changelog>().pictures.contains_key(&url) => add_picture(app, &url, bytes),
             Ok(_) => {}
-            // Forgotten, so the next visit asks again.
             Err(e) => {
                 log::warn!("{url}: {e}");
-                app.part_mut::<Changelog>().pictures.remove(&url);
+                let my = app.part_mut::<Changelog>();
+                if my.pictures.contains_key(&url) {
+                    my.lost.insert(url);
+                }
             }
         });
     });
@@ -299,7 +305,7 @@ fn video(app: &App, m: &Media) -> El {
         name: m.alt.clone(),
         video: true,
     };
-    let player = app.draw(Place::Player("changelog", &[shown], 0));
+    let player = app.draw(Place::Player(CHANGELOG_PLAYER, &[shown], 0));
     col().w_full().children(player)
 }
 
@@ -321,6 +327,12 @@ fn picture(look: &Look, my: &Changelog, m: &Media) -> El {
                 .radius(radius::LG - 1.0)
                 .clip_rounded(radius::LG - 1.0)
                 .pixels_fit(p.pixels(), SurfaceFit::Fit),
+        ),
+        None if my.lost.contains(&m.url) => frame.child(
+            text(m.alt.clone())
+                .font(type_::UI)
+                .color(look.c.muted_foreground)
+                .wrap(),
         ),
         None => {
             let url = m.url.clone();

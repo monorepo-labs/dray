@@ -4,7 +4,7 @@
 use rune::{Cursor, El, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::cloud::{EnvEdit, parse_dotenv};
 use ui_base::icons::lucide;
-use ui_base::kit::{self, At, Button, Item, Look, Menu, Size, Variant, grow};
+use ui_base::kit::{self, At, Button, Item, Look, Menu, Size, Variant, grow, menu_trigger};
 use ui_base::{App, fade, radius, type_};
 use ui_settings_rows::{CardRow, card, own_title};
 use ui_signin::failure::failure_line;
@@ -326,8 +326,9 @@ fn commands(app: &App, page: &Page) -> El {
         .child(grow())
         .child(icon(&CHEVRON_DOWN, 12.0).color(c.muted_foreground));
     pick = if page.has_base() {
-        pick.cursor(Cursor::Pointer)
-            .on_press(move |app: &mut App| app.open_menu(menu, At::Key("bases/from".into(), Side::Bottom)))
+        menu_trigger(pick, move |app: &mut App, _| {
+            app.open_menu(menu, At::Key("bases/from".into(), Side::Bottom))
+        })
     } else {
         pick.disabled(true)
     };

@@ -320,11 +320,12 @@ fn end(app: &mut App) {
 /// machine asleep is woken, once per pick.
 pub fn set_server(app: &mut App, server: &str) {
     let asleep = machines::asleep(app, server);
-    let Some(tab) = tab(app).filter(|t| t.server != server) else {
-        return;
-    };
-    tab.server = server.into();
+    let Some(tab) = tab(app) else { return };
     tab.confirming = None;
+    if tab.server == server {
+        return;
+    }
+    tab.server = server.into();
     tab.acp.removing.clear();
     tab.github.account = None;
     tab.github.error = None;

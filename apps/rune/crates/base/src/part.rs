@@ -93,6 +93,9 @@ pub enum More {
     Detail,
 }
 
+/// Which player a changelog's recording is in.
+pub const CHANGELOG_PLAYER: &str = "changelog";
+
 /// A picture or a recording, by its path on the session's machine, an
 /// `http(s)` address, or a `data:` URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +197,7 @@ pub enum Place<'a> {
     LiveCall(&'a str, &'a str),
     /// A recording played where a message names it: which player, the pictures
     /// and recordings of that message in page order, and this one's place there.
+    /// [`CHANGELOG_PLAYER`]'s fills its column, as a `<video>` of its own does.
     Player(&'a str, &'a [Shown], usize),
     /// A picture's or a recording's thumbnail, cropped to fill its box.
     Thumb(&'a Shown),
@@ -495,6 +499,8 @@ pub enum Action {
     /// About to show this project's task: the project filter goes to it, or to
     /// All where it has no entry. Said before the task opens.
     Follow(String),
+    /// The space up is gone: the window goes back to every project.
+    LeaveSpace,
     /// The click a step through the projects makes.
     Tick,
     /// An issue named in a prompt or a card, which the issues page shows.
@@ -523,8 +529,6 @@ pub enum Action {
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
     SignedOut,
-    /// A task's pull request reads merged (`notePrMerged`).
-    PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
     /// Put a failed send's words back in the composer they came from.
