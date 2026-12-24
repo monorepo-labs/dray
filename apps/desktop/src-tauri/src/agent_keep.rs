@@ -13,10 +13,9 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) struct Kept {
-    /// Holds the copies, one numbered entry each. Deleted on drop, but where
-    /// putting them back failed: they may be the only whole agent left.
+    /// Holds the copies, one numbered entry each. Deleted on drop, unless left.
     dir: PathBuf,
-    failed: bool,
+    left: bool,
     items: Vec<Item>,
     /// `(folder, name)` of what npm renames to `.name-XXXXXXXX` while it
     /// works, with those there already: one left behind is swept.
@@ -54,12 +53,12 @@ impl Id {
 }
 
 impl Kept {
-    /// Copies the agent `bin` starts into `dir`, replacing what an update cut
-    /// off with the server left there. Blocking.
-    pub(crate) fn take(bin: &Path, dir: PathBuf) -> io::Result<Self> {
-        remove(&dir)?;
+    /// Copies the agent `bin` starts into a folder of its own in `folder`,
+    /// which is that agent's alone. Blocking.
+    pub(crate) fn take(bin: &Path, folder: &Path) -> io::Result<Self> {
+        let dir = folder.join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&dir)?;
-        let mut kept = Self { dir, failed: false, items: Vec::new(), retired: Vec::new() };
+        let mut kept = Self { dir, left: false, items: Vec::new(), retired: Vec::new() };
         for launcher in launchers(bin) {
             kept.follow(&launcher, 0)?;
         }
@@ -145,7 +144,7 @@ impl Kept {
     /// Makes the agent's files what they were. What the update never reached
     /// is left as it is, so a program running from there keeps running. Goes
     /// on past a failure and answers the first. Blocking.
-    pub(crate) fn put_back(mut self) -> io::Result<()> {
+    pub(crate) fn put_back(self) -> io::Result<()> {
         let mut first = Ok(());
         let mut note = |done: io::Result<()>| {
             if first.is_ok() {
@@ -164,8 +163,9 @@ impl Kept {
             sweep(item, Path::new(""), &had);
         }
         if let Err(err) = first {
-            self.failed = true;
-            return Err(io::Error::new(err.kind(), format!("{err}; the copy is in {}", self.dir.display())));
+            let said = io::Error::new(err.kind(), format!("{err}; a copy is in {}", self.dir.display()));
+            self.leave();
+            return Err(said);
         }
         for (folder, name, there) in &self.retired {
             for left in retired_in(folder, name).filter(|left| !there.contains(left)) {
@@ -176,10 +176,24 @@ impl Kept {
     }
 }
 
+impl Kept {
+    /// Leaves the copies on disk: they may be the only whole agent left. One
+    /// left earlier is the better one, and enough.
+    pub(crate) fn leave(mut self) {
+        let copies = self.dir.parent().and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().count();
+        self.left = copies == 1;
+    }
+}
+
 impl Drop for Kept {
     fn drop(&mut self) {
-        if !self.failed {
-            let _ = remove(&self.dir);
+        if self.left {
+            return;
+        }
+        let _ = remove(&self.dir);
+        // Kept where an earlier copy is still in it.
+        if let Some(folder) = self.dir.parent() {
+            let _ = std::fs::remove_dir(folder);
         }
     }
 }
@@ -380,7 +394,7 @@ fn retired_in(folder: &Path, name: &str) -> impl Iterator<Item = OsString> {
 }
 
 /// Deletes `path`, whatever it is. One not there is no error.
-fn remove(path: &Path) -> io::Result<()> {
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
     let gone = match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
         // A folder's link on Windows goes as a folder.
@@ -420,7 +434,7 @@ mod tests {
         }
 
         fn keep(&self, bin: &str) -> Kept {
-            Kept::take(&self.at(bin), self.at("copies")).unwrap()
+            Kept::take(&self.at(bin), &self.at("copies")).unwrap()
         }
 
         /// Everything there, links by where they point.
@@ -605,7 +619,8 @@ mod tests {
         assert_eq!(root.all(), before);
     }
 
-    /// Where the old files can't go back, neither copy of them is deleted.
+    /// Where the old files can't go back, neither copy of them is deleted, not
+    /// even by the next update.
     #[cfg(unix)]
     #[test]
     fn a_failed_put_back_deletes_nothing() {
@@ -615,12 +630,15 @@ mod tests {
         root.link("../lib/node_modules/pi/cli.js", "bin/pi");
         let kept = root.keep("bin/pi");
         std::fs::rename(root.at("lib/node_modules/pi"), root.at("lib/node_modules/.pi-x1Y2z3W4")).unwrap();
-        let lock = |mode| std::fs::set_permissions(root.at("lib/node_modules"), std::fs::Permissions::from_mode(mode)).unwrap();
-        lock(0o555);
-        let said = kept.put_back().unwrap_err().to_string();
-        lock(0o755);
-        assert!(said.ends_with("copies"), "{said}");
+        std::fs::set_permissions(root.at("lib/node_modules"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let copy = kept.dir.join("1/cli.js");
+        kept.put_back().unwrap_err();
         assert!(root.at("lib/node_modules/.pi-x1Y2z3W4/cli.js").exists());
-        assert!(root.at("copies/1/cli.js").exists());
+        assert!(copy.exists());
+        std::fs::set_permissions(root.at("lib/node_modules"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        root.keep("bin/pi").put_back().unwrap();
+        root.keep("bin/pi").leave();
+        assert!(copy.exists());
+        assert_eq!(std::fs::read_dir(root.at("copies")).unwrap().count(), 1, "a second copy was left");
     }
 }

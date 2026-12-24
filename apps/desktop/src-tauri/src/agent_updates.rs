@@ -11,7 +11,7 @@
 //! finish without a prompt (measured), and each knows how it was installed —
 //! pi picks npm, pnpm or bun itself — which no table here could.
 
-use crate::agent_keep::Kept;
+use crate::agent_keep::{self, Kept};
 use crate::analytics::OnboardingStep;
 use crate::binpath;
 use crate::harness::{agent_path, Harness};
@@ -333,7 +333,7 @@ pub(crate) async fn run_update(harness: Harness) -> Result<Option<AgentUpdate>, 
     let _updating = crate::idle::Updating::start();
     let mut updater = command(&bin);
     updater.args(update_args(harness));
-    let copies = crate::store::app_subdir("agent-keep").await.map_err(|err| format!("{err:#}"))?;
+    let copies = copies_of(harness).await.map_err(|err| format!("{err:#}"))?;
     let output = run_updater(updater, &bin, harness.label(), copies, UPDATE_TIMEOUT, CLEAN_UP).await?;
 
     if !output.status.success() {
@@ -353,6 +353,12 @@ pub(crate) async fn run_update(harness: Harness) -> Result<Option<AgentUpdate>, 
         .map_err(|()| format!("{} updated, but its new version could not be read", harness.label()))
 }
 
+/// Where an agent is copied to before its update. One still there afterwards
+/// means the agent may be half replaced; the next update to succeed clears it.
+async fn copies_of(harness: Harness) -> anyhow::Result<std::path::PathBuf> {
+    Ok(crate::store::get_home_app_dir().await?.join("agent-keep").join(harness.wire_name()))
+}
+
 /// Runs an updater to its end, or stops it at `limit` with everything it
 /// started and puts back the files it was partway through replacing.
 async fn run_updater(
@@ -364,8 +370,8 @@ async fn run_updater(
     clean_up: Duration,
 ) -> Result<std::process::Output, String> {
     let kept = {
-        let bin = bin.to_path_buf();
-        tokio::task::spawn_blocking(move || Kept::take(&bin, copies)).await.map_err(|err| err.to_string())?
+        let (bin, copies) = (bin.to_path_buf(), copies.clone());
+        tokio::task::spawn_blocking(move || Kept::take(&bin, &copies)).await.map_err(|err| err.to_string())?
     }
     .map_err(|err| format!("could not copy {label} before updating: {err}"))?;
 
@@ -385,6 +391,10 @@ async fn run_updater(
         }
     };
     if let Some(status) = status {
+        drop(kept);
+        if status.success() {
+            let _ = agent_keep::remove(&copies);
+        }
         return Ok(std::process::Output { status, stdout: collect(stdout).await, stderr: collect(stderr).await });
     }
     let minutes = match limit.as_secs().div_ceil(60) {
@@ -393,6 +403,7 @@ async fn run_updater(
     };
     // Files put back under a live updater would only be written over again.
     if !tree.stop(&mut child, clean_up).await {
+        kept.leave();
         return Err(format!("still running after {minutes} and could not be stopped"));
     }
     let put_back = tokio::task::spawn_blocking(move || kept.put_back()).await;
@@ -519,11 +530,12 @@ async fn collect((task, read): Drained) -> Vec<u8> {
 
 /// The same updater, in Terminal, for when the in-app run failed and the reader
 /// wants to watch it or answer something it asked. The vendor's installer where
-/// the agent no longer runs, since its updater is the agent itself.
+/// the agent needs reinstalling, since its updater is the agent itself.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn update_agent_in_terminal(harness: Harness) -> Result<(), String> {
     let bin = binpath::agent_binary(harness).await;
-    if !harness.install_command().is_empty() && !runs(&bin).await {
+    let half_replaced = copies_of(harness).await.is_ok_and(|copies| copies.exists());
+    if !harness.install_command().is_empty() && (half_replaced || !runs(&bin).await) {
         return install_agent_in_terminal(harness).await;
     }
     // The enriched `PATH` rides the line: Terminal inherits launchd's when Dray
@@ -1045,6 +1057,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&said.stdout), "1.0.0");
         let scope: Vec<_> = std::fs::read_dir(root.join("lib/node_modules/@scope")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(scope, ["agent"], "what npm moved aside was left behind");
+        assert!(!root.join("bin/copies").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1064,13 +1077,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_finished_update_is_kept() {
-        let (root, bin) = npm_agent("printf 2.0.0 > \"$pkg/dist/version\"; sleep 30 & echo $! > \"$root/child\"; echo done");
+        let (root, bin) = npm_agent("mkdir \"$root/bin/copies/earlier\"; printf 2.0.0 > \"$pkg/dist/version\"; sleep 30 & echo $! > \"$root/child\"; echo done");
         let started = Instant::now();
         let out = update_for(&bin, Duration::from_secs(20), Duration::from_secs(1)).await.unwrap();
         assert!(started.elapsed() < Duration::from_secs(15));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
         let said = command(&bin).output().await.unwrap();
         assert_eq!(String::from_utf8_lossy(&said.stdout), "2.0.0");
+        assert!(!root.join("bin/copies").exists(), "a copy left by an earlier update is no longer needed");
         let left = pid_in(&root.join("child")).await;
         assert!(!stopped(left), "what a finished update left running was stopped");
         crate::platform::kill(left);
