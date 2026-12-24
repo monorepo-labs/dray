@@ -8,9 +8,9 @@ use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::session::Harness;
 use ui_base::{Action, App, ModelPick, Page, faces};
 
-use crate::pick::{pick, usable_pick};
+use crate::State;
+use crate::pick::usable_pick;
 use crate::server::{CLOUD, Then, call, is_cloud_bots, refresh_bots, refused, said};
-use crate::{State, stance::stance_for};
 
 /// The dialog while it is up. Closing drops it, so each opening starts clean.
 pub struct Form {
@@ -132,8 +132,14 @@ struct Asked {
 pub fn harness(app: &App, form: &Form) -> Option<Harness> {
     match &form.editing {
         Some(bot) => app.store.bot_session(bot).map(|chat| chat.harness),
-        None => Some(pick(app).harness),
+        None => Some(app.store.controls.harness),
     }
+}
+
+/// The stance `harness` runs when handed `mode`. An added agent's are read off
+/// whichever server has named them, as React does here.
+pub fn stance_for(app: &App, harness: Harness, mode: ApprovalPolicy) -> ApprovalPolicy {
+    app.store.stance_for(harness, mode, true, "")
 }
 
 /// The server the picker shows: Cloud for the bots' own machine, by either road.
@@ -147,6 +153,16 @@ pub fn shown_server(app: &App, form: &Form) -> String {
 fn home(app: &App, bot: &Bot) -> String {
     let home = server_of_path(&bot.path);
     if is_cloud_bots(app, home) { CLOUD } else { home }.into()
+}
+
+/// The edited bot has a turn running, so it stays where it is.
+pub fn working(app: &App, form: &Form) -> bool {
+    form.editing.as_ref().is_some_and(|bot| app.store.bot_working(&bot.id))
+}
+
+/// Whether the button may be pressed.
+pub fn can_submit(app: &App, form: &Form) -> bool {
+    form.ready() && !(moving(app, form) && working(app, form))
 }
 
 fn moving(app: &App, form: &Form) -> bool {
@@ -176,7 +192,7 @@ pub fn verb(app: &App, form: &Form) -> String {
 
 /// Saves, moves or makes the bot, whichever the dialog is for.
 pub fn submit(app: &mut App, tx: &mut Tx) {
-    let Some(form) = form(app).filter(|f| f.ready()) else {
+    let Some(form) = form(app).filter(|f| can_submit(app, f)) else {
         return;
     };
     let editing = form.editing.clone();
@@ -216,8 +232,8 @@ fn save(app: &mut App, bot: Bot, tx: &mut Tx, then: Then<Bot>) {
     let Some(form) = form(app) else { return };
     let mut args = json!({ "id": bot.id, "name": form.name(), "avatar": form.avatar });
     if let Some(harness) = harness(app, form) {
-        let stance = stance_for(harness, form.stance);
-        if stance != stance_for(harness, form.seeded) {
+        let stance = stance_for(app, harness, form.stance);
+        if stance != stance_for(app, harness, form.seeded) {
             args["permissionMode"] = json!(stance);
         }
     }
@@ -301,9 +317,10 @@ fn make(app: &mut App, on: String, asked: Asked, tx: &mut Tx) {
 /// Starts the bot's chat, the bot speaking first, and opens it.
 fn start(app: &mut App, bot: Bot, asked: Asked, tx: &mut Tx) {
     let pick = asked.pick;
+    let stance = stance_for(app, pick.harness, asked.stance);
     let args = json!({
         "id": bot.id, "harness": pick.harness, "model": pick.model, "effort": pick.effort,
-        "fast": pick.fast, "permissionMode": stance_for(pick.harness, asked.stance),
+        "fast": pick.fast, "permissionMode": stance,
     });
     let at = server_of_path(&bot.path).to_string();
     call(app, &at, "start_bot", args, tx, |app, reply, tx| match reply {
@@ -329,9 +346,9 @@ fn relocate(app: &mut App, bot: Bot, harness: Option<Harness>, to: String, tx: &
         };
         let from = server_of_path(&bot.path).to_string();
         let (left, there) = (from.clone(), to.clone());
-        let landed = app.cloud.move_bot(&bot.id, &from, &to);
+        let landed = app.cloud.move_bot(&bot, &from, &to);
         app.wait(landed, move |app, landed, tx| match landed {
-            Ok((bot, _)) => refresh_bots(app, &left, tx, move |app, tx| {
+            Ok(bot) => refresh_bots(app, &left, tx, move |app, tx| {
                 refresh_bots(app, &there.clone(), tx, move |app, tx| {
                     arrived(app, bot, harness, there, tx)
                 });

@@ -280,16 +280,6 @@ impl Scope {
         last_used(&self.checkouts(path), connected).map(|p| p.path.clone())
     }
 
-    /// The project last worked in, wherever it is filed.
-    pub fn current(&self) -> Option<&str> {
-        let newest = self
-            .projects
-            .iter()
-            .rev() // the first of equals, where `max_by` keeps the last
-            .max_by(|a, b| a.last_selected.cmp(&b.last_selected));
-        newest.map(|p| p.path.as_str())
-    }
-
     pub fn first(&self) -> Option<&str> {
         self.here().first().map(|p| p.path.as_str())
     }

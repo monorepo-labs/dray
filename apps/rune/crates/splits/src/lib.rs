@@ -10,7 +10,6 @@ pub mod groups;
 pub mod panes;
 pub mod row;
 pub mod session;
-mod space;
 pub mod tab;
 #[cfg(test)]
 mod tests;

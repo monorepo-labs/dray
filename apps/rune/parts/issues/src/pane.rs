@@ -2,9 +2,9 @@
 //! that starts work on it (`IssueComposer`, and `StartBox` in `PullDetail.tsx`).
 
 use dray_core::issues::IssueRef;
-use dray_core::models::Effort;
 use dray_core::projects::Project;
 use rune::{Cursor, El, Side, TextStyle, Tx, col, el, icon, row, text, text_input};
+use ui_base::agents::effort_label;
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{Button, Entry, Item, Menu, Size, Variant, menu_trigger, pill_segmented, shadows};
 use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, keycaps, radius, stand_in, type_};
@@ -243,14 +243,7 @@ fn model(app: &App, pick: &ModelPick) -> El {
         // Drops the `provider/` path of a pick the list no longer holds.
         (None, Some(id)) => id.rsplit('/').next().unwrap_or(&id).into(),
     };
-    let effort = pick.effort.map(|effort| match effort {
-        Effort::Low => "Low",
-        Effort::Medium => "Medium",
-        Effort::High => "High",
-        Effort::Xhigh => "Extra High",
-        Effort::Ultra => "Ultra",
-        Effort::Max => "Max",
-    });
+    let effort = pick.effort.map(effort_label);
     let ink = app.look().c.muted_foreground;
     let part = |words: String, ink| text(words).font(type_::medium(type_::UI)).color(ink).truncate();
     row()

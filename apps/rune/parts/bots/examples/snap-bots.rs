@@ -4,6 +4,7 @@ use part_bots::{Bots, CLOUD, Form, SignIn, State, said};
 use rune::{El, TextEdit, Tx};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::bots::BotAvatar;
+use ui_base::dray_core::session::Harness;
 use ui_base::kit::{At, Button, Size, Variant};
 use ui_base::{Action, App, Page, Part, Place, fixture, json, snapshot};
 
@@ -133,14 +134,23 @@ fn main() {
             below(app, "bot-form/stance");
         }),
         ("newbot-pi", |app| {
-            app.prefs.set("ade.composerPrefs", json!({ "harness": "pi" }));
             setup(app);
+            app.chats(|store| store.set_harness(Harness::Pi));
             act(app, Action::Go(Page::NewBot));
         }),
         ("editbot-dialog", edit_bot),
         ("editbot-move", |app| {
             edit_bot(app);
             form(app, |f| f.move_to = Some("s2".into()));
+        }),
+        // A turn runs, so the picker and Move are off.
+        ("editbot-working", |app| {
+            edit_bot(app);
+            form(app, |f| f.move_to = Some("s1".into()));
+            let bot = app.store.bots.iter().find(|b| b.id == "bot").expect("a bot");
+            let home = json!({ "cwd": bot.path, "projectPath": bot.path, "status": "in_progress" });
+            let chat = ui_base::store::fixture::session_json("busy", "Developer", "2026-01-01T12:00:00Z", home);
+            app.store.land_sessions(json!([chat]));
         }),
         ("editbot-long", |app| {
             edit_bot(app);

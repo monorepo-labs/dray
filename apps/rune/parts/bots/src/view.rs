@@ -9,11 +9,12 @@ use ui_base::icons::dray;
 use ui_base::kit::{
     At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, focus_ring, input, menu_trigger, spinner,
 };
+use ui_base::store::STANCES;
 use ui_base::{App, Place, fade, stand_in, type_};
 
-use crate::form::{Form, change, close, harness, shown_server, shut, submit, verb};
+use crate::State;
+use crate::form::{Form, can_submit, change, close, harness, shown_server, shut, stance_for, submit, verb, working};
 use crate::server::{CLOUD, name, remotes};
-use crate::{State, stance};
 
 const KEY: &str = "bot-form";
 /// One seed for every face here, so they differ by shape and colour alone.
@@ -58,7 +59,7 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     let mut go = Button::new("bot-form/go")
         .label(verb(app, form))
         .size(Size::Sm)
-        .disabled(!form.ready());
+        .disabled(!can_submit(app, form));
     if form.busy {
         go = go.leading(spinner(14.0, look.c.button_primary_foreground));
     }
@@ -183,7 +184,7 @@ fn colours(app: &App, form: &Form) -> El {
 
 /// Where it runs, on what, and how freely.
 fn pickers(app: &App, form: &Form) -> El {
-    let harness = harness(app, form).filter(|h| stance::offered(*h));
+    let harness = harness(app, form).filter(|h| app.store.stances(*h, "").len() > 1);
     let model = form.editing.is_none().then(|| app.draw(Place::ModelPicker)).flatten();
     row()
         .w_full()
@@ -258,8 +259,8 @@ fn server_trigger(app: &App, form: &Form) -> Option<El> {
     };
     // Locked once made: the bot lives on the server it was made on, and a retry
     // starts that one.
-    let button =
-        trigger(app, SERVER_MENU, "Server", name(app, &value), Some(glyph)).disabled(form.busy || form.made.is_some());
+    let locked = form.busy || form.made.is_some() || working(app, form);
+    let button = trigger(app, SERVER_MENU, "Server", name(app, &value), Some(glyph)).disabled(locked);
     let e = built(app, SERVER_MENU, button).gap(6.0).max_w(160.0);
     Some(opens(e, SERVER_MENU))
 }
@@ -322,8 +323,8 @@ fn tint(app: &App, mode: ApprovalPolicy) -> Option<Color> {
 fn stance_trigger(app: &App, form: &Form, harness: Harness) -> El {
     // The one that will be applied, not the one held: a milder name over a
     // wider behaviour is the worse way to be wrong.
-    let now = stance::stance_for(harness, form.stance);
-    let label = stance::MODES.iter().find(|(mode, _)| *mode == now);
+    let now = stance_for(app, harness, form.stance);
+    let label = STANCES.iter().find(|(mode, _)| *mode == now);
     let label = label.map_or("Permissions", |(_, label)| label);
     let button = trigger(app, STANCE_MENU, "Switch permission", label.into(), None);
     let e = opens(built(app, STANCE_MENU, button).help("Switch permission"), STANCE_MENU);
@@ -335,11 +336,10 @@ fn stance_trigger(app: &App, form: &Form, harness: Harness) -> El {
 
 fn stance_menu(app: &App, form: &Form, harness: Harness) -> Option<Menu<App>> {
     let open = app.menu(STANCE_MENU)?;
-    let now = stance::stance_for(harness, form.stance);
-    let offered = stance::MODES.iter().filter(|(mode, _)| stance::honours(harness, *mode));
+    let now = stance_for(app, harness, form.stance);
+    let offered = app.store.stances(harness, "").into_iter();
     let entries = offered.map(|(mode, label)| {
-        let mode = *mode;
-        let mut item = Item::new(*label)
+        let mut item = Item::new(label)
             .checked(mode == now)
             .on_select(move |app: &mut App, _| change(app, |f| f.stance = mode));
         if mode == ApprovalPolicy::BypassPermissions {

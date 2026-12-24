@@ -7,7 +7,7 @@ use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx, col, el};
 use serde_json::{Value, json};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::events::ApprovalPolicy;
-use ui_base::{Action, App, Page, Part, fixture};
+use ui_base::{Action, App, Page, Part, Typing, fixture};
 
 use crate::form::{self, bought, change, shown_server, submit, verb};
 use crate::server::CLOUD;
@@ -115,14 +115,17 @@ fn error(app: &App) -> Option<String> {
     form::form(app)?.error.as_ref().map(|e| e.text.clone())
 }
 
+/// What the new-task composer was last left on.
+fn picked(app: &mut App, prefs: Value) {
+    let kept = |key: &str| (key == ui_base::store::PREFS_KEY).then(|| prefs.clone());
+    app.chats(|store| store.restore_picks(kept));
+}
+
 #[test]
 fn new_bot_opens_over_the_new_task_page_on_auto() {
     let (mut app, _) = app(&[]);
     app.nav.page = Page::Task;
-    app.prefs.set(
-        "ade.composerPrefs",
-        json!({ "harness": "claude_code", "permissionMode": "plan" }),
-    );
+    picked(&mut app, json!({ "harness": "claude_code", "permissionMode": "plan" }));
     new_bot(&mut app, "");
     let form = form::form(&app).expect("open");
     assert_eq!(app.nav.page, Page::NewTask);
@@ -147,8 +150,8 @@ fn create_makes_the_bot_then_starts_its_chat_and_opens_it() {
         ("start_bot", chat()),
         ("list_models", models("haiku")),
     ]);
-    app.prefs.set(
-        "ade.composerPrefs",
+    picked(
+        &mut app,
         json!({ "harness": "claude_code", "modelByHarness": { "claude_code": "haiku" }, "effortByModel": { "haiku": "low" }, "fast": true }),
     );
     new_bot(&mut app, " Ada ");
@@ -196,7 +199,7 @@ fn it_will_not_close_while_it_works() {
 #[test]
 fn a_stance_the_agent_lacks_is_sent_as_what_it_runs() {
     let (mut app, calls) = app(&[("create_bot", made()), ("start_bot", chat())]);
-    app.prefs.set("ade.composerPrefs", json!({ "harness": "pi" }));
+    picked(&mut app, json!({ "harness": "pi" }));
     new_bot(&mut app, "Ada");
     press(&mut app);
     let sent = &asked(&calls, "start_bot")[0];
@@ -331,33 +334,114 @@ fn moving(app: &mut App, to: &str) {
     change(app, |f| f.move_to = Some(to.into()));
 }
 
-#[test]
-fn a_move_packs_carries_makes_and_leaves() {
-    let (mut app, calls) = app(&[
+/// Every step of a move done, the old server saying it gave the bot up.
+fn steps() -> Vec<(&'static str, Value)> {
+    vec![
         ("edit_bot", json!({})),
-        ("export_bot", json!({ "path": "/tmp/pack" })),
+        ("list_session_index_items", json!([chat()])),
+        ("begin_bot_move", json!({ "path": "/tmp/pack", "bytes": 1 })),
         ("carry_bot", json!("/tmp/landed")),
-        ("import_bot", made()),
-        ("leave_bot", json!({ "deleted": true })),
-    ]);
+        ("receive_bot_move", Value::Null),
+        ("leave_bot_move", json!({ "kept": false, "tasks": 0 })),
+        ("drop_bot_move", json!({ "kept": false, "tasks": 0 })),
+        ("finish_bot_move", made()),
+    ]
+}
+
+fn but(mut steps: Vec<(&'static str, Value)>, cmd: &str, reply: Value) -> Vec<(&'static str, Value)> {
+    let step = steps.iter_mut().find(|(c, _)| *c == cmd);
+    step.expect("a step").1 = reply;
+    steps
+}
+
+#[test]
+fn a_move_is_begun_carried_received_left_and_finished() {
+    let (mut app, calls) = app(&steps());
     app.cloud.set_servers(vec![studio()]);
     moving(&mut app, "s1");
     assert_eq!(verb(&app, form::form(&app).expect("open")), "Move");
     press(&mut app);
+    let mut order = order(&calls);
+    order.retain(|c| c != "list_session_index_items");
     assert_eq!(
-        order(&calls),
-        ["edit_bot", "export_bot", "carry_bot", "import_bot", "leave_bot"]
+        order,
+        [
+            "edit_bot",
+            "begin_bot_move",
+            "carry_bot",
+            "receive_bot_move",
+            "leave_bot_move",
+            "drop_bot_move",
+            "finish_bot_move",
+        ]
     );
     assert_eq!(
         asked(&calls, "carry_bot"),
         [json!({ "from": "local", "to": "s1", "path": "/tmp/pack" })]
     );
-    assert_eq!(asked(&calls, "import_bot"), [json!({ "path": "/tmp/landed" })]);
-    assert_eq!(
-        asked(&calls, "leave_bot"),
-        [json!({ "id": "bot", "export": "/tmp/pack" })]
-    );
+    assert_eq!(asked(&calls, "begin_bot_move")[0]["id"], "bot");
+    assert_eq!(asked(&calls, "receive_bot_move")[0]["path"], "/tmp/landed");
     assert!(form::form(&app).is_none());
+}
+
+#[test]
+fn a_bot_at_work_stays_where_it_is() {
+    let (mut app, calls) = app(&steps());
+    app.cloud.set_servers(vec![studio()]);
+    moving(&mut app, "s1");
+    let bot = app.store.bots.iter().find(|b| b.id == "bot").cloned().expect("a bot");
+    let id = app.store.bot_session(&bot).expect("its chat").session_id.clone();
+    let status = |app: &mut App, now: &str| {
+        app.store
+            .event("session_status", &json!({ "sessionId": id, "status": now }));
+    };
+    status(&mut app, "in_progress");
+    assert!(app.store.bot_working("bot"));
+    assert!(!form::can_submit(&app, form::form(&app).expect("open")));
+    press(&mut app);
+    assert!(asked(&calls, "edit_bot").is_empty());
+    // Its name can still be saved: only the move waits.
+    change(&mut app, |f| f.move_to = None);
+    assert!(form::can_submit(&app, form::form(&app).expect("open")));
+    change(&mut app, |f| f.move_to = Some("s1".into()));
+    status(&mut app, "idle");
+    press(&mut app);
+    assert_eq!(asked(&calls, "begin_bot_move").len(), 1);
+}
+
+#[test]
+fn what_is_half_written_leaves_one_chat_for_the_other() {
+    let (mut app, _) = app(&[]);
+    let tx = &mut Tx::default();
+    let typed = |session: &str, text: &str| {
+        Action::Typed(Typing {
+            session: Some(session.into()),
+            text: text.into(),
+            ..Typing::default()
+        })
+    };
+    let file = |name: &str| {
+        let file = json!({ "path": format!("/{name}"), "name": name, "size": 1, "mimeType": "image/png", "isImage": true, "preview": null });
+        vec![serde_json::from_value(file).expect("a file")]
+    };
+    app.act(typed("old", "half a sentence"), tx);
+    ui_attachments::restore(&mut app, Some("old"), file("a.png"), tx);
+    let unsent = app.take_unsent("old", tx);
+    assert_eq!(unsent.text, "half a sentence");
+    assert!(ui_attachments::files(&app, Some("old")).is_empty());
+    assert!(app.take_unsent("old", tx).is_empty(), "taken once");
+
+    app.act(typed("there", "typed since"), tx);
+    ui_attachments::restore(&mut app, Some("there"), file("b.png"), tx);
+    app.put_unsent("there", unsent, tx);
+    let there = app.take_unsent("there", tx);
+    assert_eq!(there.text, "half a sentence\n\ntyped since");
+    let names: Vec<_> = there.files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["b.png", "a.png"]);
+    // Sent, or deleted by hand: there is nothing left to go along.
+    app.act(typed("there", "x"), tx);
+    app.act(typed("there", ""), tx);
+    assert!(app.take_unsent("there", tx).is_empty());
 }
 
 #[test]
@@ -375,21 +459,14 @@ fn a_moved_bot_opens_once_its_chat_is_listed() {
 }
 
 #[test]
-fn a_pack_nobody_took_is_cleared_from_both_ends() {
-    let (mut app, calls) = app(&[
-        ("edit_bot", json!({})),
-        ("export_bot", json!({ "path": "/tmp/pack" })),
-        ("carry_bot", json!("/tmp/landed")),
-        ("import_bot", json!("!unknown command import_bot")),
-        ("drop_bot_export", json!(null)),
-    ]);
+fn a_move_the_new_server_wont_take_is_undone_at_both_ends() {
+    let refused = but(steps(), "receive_bot_move", json!("!unknown command receive_bot_move"));
+    let (mut app, calls) = app(&but(refused, "drop_bot_move", Value::Null));
     app.cloud.set_servers(vec![studio()]);
     moving(&mut app, "s1");
     press(&mut app);
-    assert_eq!(
-        asked(&calls, "drop_bot_export"),
-        [json!({ "path": "/tmp/landed" }), json!({ "path": "/tmp/pack" })]
-    );
+    assert!(asked(&calls, "leave_bot_move").is_empty());
+    assert_eq!(asked(&calls, "drop_bot_move").len(), 2);
     let form = form::form(&app).expect("still open");
     assert_eq!(form.error.as_ref().and_then(|e| e.too_old.as_deref()), Some("s1"));
     assert_eq!(error(&app).as_deref(), Some("Studio needs an update"));
@@ -399,17 +476,14 @@ fn a_pack_nobody_took_is_cleared_from_both_ends() {
 #[test]
 fn a_move_to_cloud_asks_for_the_agents_sign_in() {
     let steps = |accounts: Value| {
-        [
+        let mut all = steps();
+        all.extend([
             ("cloud_api", cloud(json!({ "name": "Cloud" }))),
-            ("edit_bot", json!({})),
             ("start_cloud_machine", json!("cm")),
-            ("export_bot", json!({ "path": "/tmp/pack" })),
-            ("carry_bot", json!("/tmp/landed")),
-            ("import_bot", made()),
-            ("leave_bot", json!({})),
             ("agent_accounts", accounts),
             ("get_integrations", json!({ "github": { "userName": "ada" } })),
-        ]
+        ]);
+        all
     };
     let accounts =
         |state: &str| json!([{ "harness": "claude_code", "accounts": [{ "label": "Ada", "state": state }] }]);

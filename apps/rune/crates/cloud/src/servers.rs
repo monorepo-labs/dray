@@ -66,10 +66,15 @@ pub struct Server {
 impl Cloud {
     /// The remote servers as last listed. Whatever waits on one looks again.
     pub fn set_servers(&self, servers: Vec<Server>) {
-        self.state().servers = servers;
+        let was = std::mem::replace(&mut self.state().servers, servers);
         self.0.servers_moved.send_modify(|n| *n += 1);
         self.changed();
         self.ask_moved_servers();
+        for s in self.servers() {
+            if !was.iter().any(|w| w.id == s.id) {
+                self.settle_moves_with(&s.id);
+            }
+        }
     }
 
     pub fn servers(&self) -> Vec<Server> {

@@ -7,11 +7,11 @@ use rune::Tx;
 use ui_base::cloud::{LOCAL, server_of_path};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::place::{is_scratch, split};
+use ui_base::store::space;
 use ui_base::store::split::{EMPTY_VIEW, GROUPS_KEY, Split, close_pane, drop_label, group_of, open_beside, prune};
 use ui_base::{Action, App, Page, View};
 
 use crate::session::Target;
-use crate::space::Space;
 
 /// Set once any group has been made and never cleared: the sidebar's drag tip
 /// retires on it, and a group dissolving does not make the drag un-learned.
@@ -43,13 +43,17 @@ pub fn here(app: &App) -> Vec<Split> {
     if app.prefs.get(GROUPS_KEY).is_none() {
         return Vec::new();
     }
-    let space = Space::of(app);
+    let space = app.space();
     let mut groups = saved(app);
-    groups.retain(|g| g.space == space.name);
+    groups.retain(|g| g.space.as_deref() == space);
     if groups.is_empty() {
         return groups;
     }
-    let shown = app.store.sessions.iter().filter(|i| space.shows(&i.project_path));
+    let shown = app
+        .store
+        .sessions
+        .iter()
+        .filter(|i| space::shows(&app.store.projects, space, &i.project_path));
     let shown: HashSet<&str> = shown.map(|i| i.session_id.as_str()).collect();
     for group in &mut groups {
         group
@@ -106,7 +110,7 @@ pub fn drop_on(app: &mut App, on: &Target, dropped: &str, tx: &mut Tx) {
     }
     let was = drawn(app, dropped);
     if on.session != EMPTY_VIEW {
-        let space = Space::of(app).name;
+        let space = app.space().map(String::from);
         let next = open_beside(&saved(app), &on.session, dropped, on.region, space.as_deref());
         save(app, &next);
     }

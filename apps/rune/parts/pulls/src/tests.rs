@@ -19,7 +19,9 @@ const URL: &str = "https://github.com/acme/dray/pull/412";
 fn app(own: &[(&str, Reply)]) -> (App, Asked) {
     let mut app = App::with_parts(&[&Pulls]);
     fixture::world(&mut app);
-    app.store.projects[0].remote = Some("github.com/acme/dray".into());
+    let mut projects = serde_json::to_value(&app.store.projects).expect("projects");
+    projects[0]["remote"] = json!("github.com/acme/dray");
+    app.store.land_projects(projects);
     app.prefs.set(data::SCOPE, "all");
     let asked = answer(&mut app, own);
     reads::opened(&mut app);
@@ -175,7 +177,7 @@ fn a_refused_start_is_sent_again_as_a_new_one() {
 fn a_repo_with_no_checkout_is_cloned_first() {
     let made = json!([{ "path": "/home/ada/dray/dray", "name": "dray", "space": null, "lastSelected": "", "remote": "github.com/acme/dray" }]);
     let (mut app, asked) = app(&[("repo_checkouts", Ok(json!({}))), ("clone_github_repo", Ok(made))]);
-    app.store.projects.clear();
+    app.store.land_projects(json!([]));
     picked(&mut app);
     start::start(&mut app);
     assert_eq!(calls(&asked, "clone_github_repo")[0]["slug"], "acme/dray");
@@ -187,7 +189,7 @@ fn a_repo_with_no_checkout_is_cloned_first() {
 fn a_clone_that_fails_says_where_it_was_going() {
     let refused = ("clone_github_repo", Err(json!("no access")));
     let (mut app, asked) = app(&[("repo_checkouts", Ok(json!({}))), refused]);
-    app.store.projects.clear();
+    app.store.land_projects(json!([]));
     picked(&mut app);
     start::start(&mut app);
     let said = state(&app).pane.error.as_deref();

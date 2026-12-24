@@ -5,7 +5,7 @@ use futures::channel::oneshot;
 use futures::future::{BoxFuture, ready};
 use rune::AppHandle;
 use serde_json::Value;
-use ui_cloud::{Cloud, Host, Runner};
+use ui_cloud::{Cloud, Host, Runner, Unsent};
 use ui_wire::{LOCAL, Reply, Wire};
 
 use crate::{App, Prefs};
@@ -60,6 +60,23 @@ impl Host for Reach {
         opened
             .map(|r| r.unwrap_or_else(|_| Err("Dray is closing".into())))
             .boxed()
+    }
+
+    fn take_unsent(&self, session: &str) -> BoxFuture<'static, Unsent> {
+        let Some(handle) = &self.handle else {
+            return ready(Unsent::default()).boxed();
+        };
+        let (send, taken) = oneshot::channel();
+        let session = session.to_string();
+        handle.update(move |app, tx| drop(send.send(app.take_unsent(&session, tx))));
+        taken.map(Result::unwrap_or_default).boxed()
+    }
+
+    fn put_unsent(&self, session: &str, unsent: Unsent) {
+        if let Some(handle) = &self.handle {
+            let session = session.to_string();
+            handle.update(move |app, tx| app.put_unsent(&session, unsent, tx));
+        }
     }
 }
 
