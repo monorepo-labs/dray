@@ -48,6 +48,7 @@ ui-base = { path = "crates/base" }
 ui-markdown = { path = "crates/markdown" }
 ui-turns = { path = "crates/turns" }
 ui-code = { path = "crates/code" }
+ui-breaks = { path = "crates/breaks" }
 ui-cloud = { path = "crates/cloud" }
 ui-editor = { path = "crates/editor" }
 ui-issues = { path = "crates/issues" }

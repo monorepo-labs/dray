@@ -567,7 +567,9 @@ Files: `components/Holiday.tsx` `components/holiday/*` `hooks/useHoliday.ts` `li
 
 `parts/breaks` · needs `kit-controls` · [cases](port/desktop.md) · 690 lines
 
-The break screen, over every display.
+Done. The break screen, over the whole window, and the clock that raises it.
+
+`crates/breaks` holds what Settings' Breaks tab (`settings-extras`) draws too: `CARDS`, `tile`, `BreakSettings`, `INTERVALS`; its Preview is `ui_breaks::set_due(app, true)`. The browser hides its page while `ui_breaks::is_due(app)`.
 
 Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts`
 

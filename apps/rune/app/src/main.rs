@@ -60,10 +60,11 @@ static PARTS: &[&dyn Part] = &[
     &part_onboarding::Onboarding,
     &part_first_run::FirstRun,
     &part_notices::Notices,
-    &part_breaks::Breaks,
     &part_sign_in::SignIn,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
+    // Last, so a break covers whatever is open.
+    &part_breaks::Breaks,
 ];
 
 fn main() {
