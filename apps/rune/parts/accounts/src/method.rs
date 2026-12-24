@@ -7,7 +7,7 @@ use ui_base::kit::{At, Button, Item, Look, Menu, Size, Variant, focus_ring, inpu
 use ui_base::{App, fade, radius, type_};
 
 use crate::data::{AuthOption, Provider};
-use crate::rows;
+use crate::opens;
 
 /// `@md` on a container: the label moves from above its control to beside it.
 const WIDE: f32 = 448.0;
@@ -22,19 +22,26 @@ impl Room {
     pub fn wide(self) -> bool {
         self.0 >= WIDE
     }
+}
 
-    fn control(self) -> f32 {
-        if self.wide() { self.0 - LABEL - GAP } else { self.0 }
-    }
+/// A `<label>`: pressing it goes to what it names, which says the same itself,
+/// so the keyboard skips this one.
+pub fn label(look: &Look, words: &str, of: String) -> El {
+    text(words)
+        .font(type_::medium(type_::UI))
+        .color(look.c.foreground)
+        .cursor(Cursor::Default)
+        .focusable(false)
+        .on_press(move |_: &mut App, tx: &mut Tx| tx.focus(of.clone(), false))
 }
 
 /// A label and its control. `centred` is off for a control of several lines,
 /// whose label then sits a little down to meet the first. `of` is the control's
 /// key, where the label is one: pressing it goes there.
-pub fn field(look: &Look, room: Room, label: &str, of: Option<String>, centred: bool, control: El) -> El {
+pub fn field(look: &Look, room: Room, name: &str, of: Option<String>, centred: bool, control: El) -> El {
     let label = match of {
-        Some(key) => rows::label(look, label, move |_, tx| tx.focus(key.clone(), false)),
-        None => text(label),
+        Some(key) => label(look, name, key),
+        None => text(name),
     };
     let label = label.font(type_::UI).color(look.c.muted_foreground);
     if !room.wide() {
@@ -74,20 +81,19 @@ pub fn picker(
     let open = app.menu(key).is_some();
     let button = Button::new(key)
         .name(format!("{label}: {said}"))
-        .lead(text(said).font(font).color(ink).truncate().shrink())
+        .leading(text(said).font(font).color(ink).truncate().shrink())
         .trailing(icon(&lucide::CHEVRON_DOWN, 14.0).color(look.var("--secondary-foreground")))
         .variant(Variant::Secondary)
         .size(Size::Sm)
         .menu_open(open)
         .build(look)
-        .justify_between()
-        .on_press(move |app: &mut App| app.open_menu(key, At::Key(key.into(), Side::Bottom)));
+        .justify_between();
     if open {
         let entries = items.iter().map(|i| {
             let (id, pick) = (i.id.clone(), pick.clone());
             let mut item = Item::new(&i.label).on_select(move |app: &mut App, _: &mut Tx| pick(app, &id));
             if Some(i.id.as_str()) == value {
-                item = item.icon_size(14.0).icon(&lucide::CHECK);
+                item = item.lead(icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground")));
             }
             item.into()
         });
@@ -96,17 +102,10 @@ pub fn picker(
             At::Key(key.into(), Side::Bottom),
             entries.collect(),
         )
-        .max_height(256.0)
-        .wrap();
-        // As wide as its trigger, once that has been laid out.
-        let menu = if room.0.is_finite() {
-            menu.width(room.control())
-        } else {
-            menu
-        };
+        .max_height(256.0);
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
-    field(look, room, label, Some(key.into()), true, button)
+    field(look, room, label, Some(key.into()), true, opens(button, key, |_| {}))
 }
 
 /// How to sign in: one radio per way in, with what to know about each under it.

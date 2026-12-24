@@ -6,9 +6,15 @@ use std::collections::HashMap;
 
 use base64::Engine;
 use rune::{Color, El, Icon, OwnedIcon, icon, row, text};
+use ui_base::kit::Look;
 use ui_base::{fade, type_};
 
 use crate::data::harness;
+
+/// The colour of a section's heading, for a mark that stands in it.
+pub fn in_heading(look: &Look, dim: bool) -> Color {
+    fade(look.c.muted_foreground, if dim { 0.6 } else { 1.0 })
+}
 
 /// An agent's mark. `acp` is an added agent's name and registry icon.
 pub fn agent(harness: &str, acp: Option<(&str, Option<&str>)>, size: f32, ink: Color) -> El {

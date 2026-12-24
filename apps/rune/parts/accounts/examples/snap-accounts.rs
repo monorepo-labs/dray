@@ -5,17 +5,19 @@ use part_accounts::state::{self, Form};
 use rune::{El, Side, TextEdit, col, el, row, text};
 use ui_base::kit::At;
 use ui_base::{App, Place, Reply, Value, fixture, json, radius, snapshot, type_};
+use ui_settings_rows::with_heading;
 
 const TAB: &str = "accounts";
 
 /// Settings' column round the tab, as `SettingsPage.tsx` lays it out.
 fn page(app: &App) -> El {
     let look = app.look();
+    let (tab, heading) = with_heading(|| tab(app));
     let head = row()
         .h(32.0)
         .gap(8.0)
         .items_center()
-        .children(app.draw(Place::SettingsLead(TAB)))
+        .children(heading.leads)
         .child(
             text("Agents")
                 .font(rune::TextStyle {
@@ -27,8 +29,8 @@ fn page(app: &App) -> El {
                 .color(look.c.foreground),
         )
         .child(el().grow(1.0))
-        .children(app.draw(Place::SettingsActions(TAB)));
-    let column = col().w(640.0).gap(16.0).px(32.0).pt(8.0).child(head).child(tab(app));
+        .children(heading.actions);
+    let column = col().w(640.0).gap(16.0).px(32.0).pt(8.0).child(head).child(tab);
     row()
         .w_full()
         .h_full()
@@ -49,9 +51,11 @@ fn narrow(app: &App) -> El {
 
 /// The last step of installing Dray on a server, as wide as that dialog.
 fn install(app: &App) -> El {
-    let agents = app.draw(Place::ServerAgents("box")).unwrap_or_else(el);
-    let sheet = col().w_full().h_full().padding(16.0).fill(app.look().sheet());
-    sheet.child(agents)
+    let (agents, heading) = with_heading(|| app.draw(Place::ServerAgents("box")));
+    let foot = row().w_full().gap(8.0).children(heading.leads);
+    let foot = foot.child(el().grow(1.0)).children(heading.actions);
+    let sheet = col().w_full().h_full().padding(16.0).gap(16.0).fill(app.look().sheet());
+    sheet.children(agents).child(foot)
 }
 
 fn tab(app: &App) -> El {

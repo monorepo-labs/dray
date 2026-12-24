@@ -3,15 +3,15 @@
 use rune::{Cursor, El, Side, Tx, icon, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, focus_ring, spinner, switch};
-use ui_base::{App, faces, radius, type_};
+use ui_base::{App, faces, type_};
+use ui_settings_rows::{
+    CancelOrConfirm, CardRow, IconTile, Section, SettingRow, Status, card, command_chip, note, notes,
+};
 
 use crate::data::{Account, AccountState, AgentAccounts, GH_LINUX_PAGE, MACHINE, gh_install, harness, missing_words};
 use crate::machines::{self, LOCAL};
-use crate::rows::{
-    Dot, card, command_chip, heading_ink, line, notes, quiet, section, switch_words, tile, tile_of, words,
-};
 use crate::state::{self, Form, Gh, State, Tab};
-use crate::{acp, failure, form, marks, picks};
+use crate::{acp, failure, form, marks, opens, picks};
 
 pub fn view(app: &App, tab: &Tab) -> Vec<El> {
     let look = app.look();
@@ -53,16 +53,14 @@ pub fn view(app: &App, tab: &Tab) -> Vec<El> {
     if page {
         let updates =
             format!("Updates reach the agents that are on, on this {MACHINE}. Off, you update each one yourself");
-        out.push(notes(
-            look,
-            &[
-                (
-                    &lucide::TOGGLE_RIGHT,
-                    "Switch an agent off to hide it from the model picker",
-                ),
-                (&lucide::DOWNLOAD, &updates),
-            ],
-        ));
+        out.push(notes([
+            note(
+                look,
+                &lucide::TOGGLE_RIGHT,
+                "Switch an agent off to hide it from the model picker",
+            ),
+            note(look, &lucide::DOWNLOAD, updates),
+        ]));
     }
     out
 }
@@ -96,13 +94,12 @@ fn auto_update(app: &App) -> El {
     let look = app.look();
     let on = picks::auto_update(app);
     let name = "Update agents automatically";
-    let flip = move |app: &mut App| picks::set_auto_update(app, !on);
-    let row = line(
-        tile(look, &dray::DOWNLOAD, false, None),
-        switch_words(look, name, None, flip),
-    )
-    .child(switch(look, "auto-update-agents", name, on).on_press(flip));
-    card(look, vec![row])
+    let flip = move |app: &mut App, _: &mut Tx| picks::set_auto_update(app, !on);
+    let row = SettingRow::new("auto-update-agents/label", name)
+        .icon(&dray::DOWNLOAD)
+        .on_label(flip)
+        .child(switch(look, "auto-update-agents", name, on).on_press(flip));
+    card(look, [row.build(look)])
 }
 
 /// Each bot's Auto merge switch, the one its chat's merge cards carry. Only
@@ -128,21 +125,20 @@ fn auto_merge(app: &App) -> Option<El> {
         let face = faces::bot_face(look, &avatar, 16.0, faces::Mood::Idle);
         let on = bot.auto_merge == Some(true);
         let id = bot.id.clone();
-        let flip = move |app: &mut App| state::set_auto_merge(app, &id, !on);
-        line(
-            tile_of(look, face),
-            switch_words(look, &bot.name, refused.get(&bot.id).map(String::as_str), flip.clone()),
-        )
-        .child(switch(look, &format!("auto-merge/{}", bot.id), &bot.name, on).on_press(flip))
+        let flip = move |app: &mut App, _: &mut Tx| state::set_auto_merge(app, &id, !on);
+        let key = format!("auto-merge/{}", bot.id);
+        let row = SettingRow::new(format!("{key}/label"), &bot.name)
+            .icon(face)
+            .on_label(flip.clone())
+            .child(switch(look, &key, &bot.name, on).on_press(flip));
+        match refused.get(&bot.id) {
+            Some(why) => row.description(why.as_str()),
+            None => row,
+        }
+        .build(look)
     };
-    Some(section(
-        look,
-        "Auto merge",
-        None,
-        false,
-        None,
-        Some(card(look, bots.iter().map(row).collect())),
-    ))
+    let rows = card(look, bots.iter().map(row));
+    Some(Section::new("Auto merge").child(rows).build(look))
 }
 
 fn tab_state(app: &App) -> Option<&State> {
@@ -182,11 +178,18 @@ fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
         if agent.installed {
             card(look, account_rows(app, tab, agent))
         } else {
-            card(look, vec![missing(app, agent)])
+            card(look, [missing(app, agent)])
         }
     });
-    let mark = marks::agent(&agent.harness, None, 14.0, heading_ink(look, !on));
-    section(look, &agent.label, Some(mark), !on, toggle, body)
+    let section = Section::new(agent.label.as_str())
+        .icon(marks::agent(&agent.harness, None, 14.0, marks::in_heading(look, !on)))
+        .dim(!on)
+        .children(body);
+    match toggle {
+        Some(toggle) => section.action(toggle),
+        None => section,
+    }
+    .build(look)
 }
 
 fn account_rows(app: &App, tab: &Tab, agent: &AgentAccounts) -> Vec<El> {
@@ -211,6 +214,18 @@ fn account_rows(app: &App, tab: &Tab, agent: &AgentAccounts) -> Vec<El> {
     rows
 }
 
+/// A row that holds no account: what leads it, and its words.
+fn plain(lead: El, words: El) -> El {
+    row()
+        .w_full()
+        .min_h(48.0)
+        .padding(8.0)
+        .gap(12.0)
+        .items_center()
+        .child(lead)
+        .child(words)
+}
+
 /// A row that says only that something is not there.
 fn nobody(app: &App, glyph: &'static rune::Icon, why: &str) -> El {
     let look = app.look();
@@ -220,12 +235,13 @@ fn nobody(app: &App, glyph: &'static rune::Icon, why: &str) -> El {
         .truncate()
         .grow(1.0)
         .min_w(0.0);
-    line(tile(look, glyph, true, None), why)
+    plain(IconTile::new(glyph).dim(true).build(look), why)
 }
 
 /// A failure under the rows, lined up with their words.
 fn under_error(app: &App, why: &str) -> El {
-    quiet(app.look(), why)
+    text(why)
+        .font(type_::XS)
         .color(app.look().c.destructive)
         .wrap()
         .padding(8.0)
@@ -249,35 +265,37 @@ fn account_row(
         account.provider.as_deref().unwrap_or_default()
     );
     let glyph = if account.keyed() { &dray::KEY } else { &dray::USER };
-    let dot = match account.state {
-        AccountState::LoggedIn => Some(Dot::Good),
+    let status = match account.state {
+        AccountState::LoggedIn => Some(Status::Connected),
         AccountState::LoggedOut => None,
-        AccountState::Unknown => Some(Dot::Unsure),
+        AccountState::Unknown => Some(Status::Connecting),
     };
-    let row = line(
-        tile(look, glyph, !signed_in, dot),
-        words(look, &account.label, !signed_in, account.subtext().as_deref()),
-    );
+    let tile = IconTile::new(glyph).status(status).dim(!signed_in).build(look);
+    let mut row = CardRow::new(account.label.as_str()).icon(tile).dim(!signed_in);
+    if let Some(who) = account.subtext() {
+        // Cut short, where a row's own line would wrap.
+        let who = text(who).font(type_::XS).color(look.c.muted_foreground);
+        row = row.detail(who.truncate().max_w_full());
+    }
     let busy = tab.busy();
     if tab.confirming.as_ref() == Some(&id) {
         let (of, provider) = (harness.unwrap_or_default().to_string(), account.provider.clone());
-        return row.child(crate::rows::cancel_or_confirm(
-            look,
-            &format!("account/{id}/out"),
-            "Sign out?",
-            "Sign out",
-            busy,
-            |app, _| set_confirming(app, None),
-            move |app, _| {
-                set_confirming(app, None);
-                state::sign_out(app, &of, provider.as_deref());
-            },
-        ));
+        let question = text("Sign out?").font(type_::UI).color(look.c.muted_foreground);
+        let ask = CancelOrConfirm::new(format!("account/{id}/out"), "Sign out")
+            .busy(busy)
+            .child(question);
+        let sign_out = move |app: &mut App, _: &mut Tx| {
+            set_confirming(app, None);
+            state::sign_out(app, &of, provider.as_deref());
+        };
+        return row
+            .child(ask.build(look, sign_out, |app, _| set_confirming(app, None)))
+            .build(look);
     }
     // An extension's provider: its sign-in is the extension's, so every button
     // here would end in the agent saying it never heard of the provider.
     if account.signs_in_elsewhere {
-        return row;
+        return row.build(look);
     }
     if !signed_in {
         let button = Button::new(format!("account/{id}/in"))
@@ -286,9 +304,9 @@ fn account_row(
             .size(Size::Sm)
             .disabled(busy)
             .build(look);
-        return row.child(button.on_press(change));
+        return row.child(button.on_press(change)).build(look);
     }
-    row.child(options(app, account, &id, busy, change))
+    row.child(options(app, account, &id, busy, change)).build(look)
 }
 
 fn set_confirming(app: &mut App, id: Option<String>) {
@@ -301,7 +319,6 @@ fn options(app: &App, account: &Account, id: &str, busy: bool, change: impl Fn(&
     let look = app.look();
     let key = format!("account/{id}/more");
     let open = app.menu(&key).is_some();
-    let at = key.clone();
     let button = Button::new(&key)
         .name(format!("{} options", account.label))
         .icon(&lucide::ELLIPSIS)
@@ -310,8 +327,8 @@ fn options(app: &App, account: &Account, id: &str, busy: bool, change: impl Fn(&
         .size(Size::IconSm)
         .disabled(busy)
         .menu_open(open)
-        .build(look)
-        .on_press(move |app: &mut App| app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom)));
+        .build(look);
+    let button = opens(button, &key, |_| {});
     if open {
         let word = if account.can_change_method {
             "Change sign-in method"
@@ -330,7 +347,7 @@ fn options(app: &App, account: &Account, id: &str, busy: bool, change: impl Fn(&
             entries.push(Item::new("Sign out").danger().on_select(ask).into());
         }
         let menu = Menu::new(format!("{key}/menu"), At::Key(key, Side::Bottom), entries)
-            .width(192.0)
+            .min_width(192.0)
             .align_end();
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
@@ -348,11 +365,10 @@ fn add_account(app: &App, harness: &str) -> El {
         .font(type_::UI)
         .color(c.muted_foreground)
         .group_color(c.foreground);
-    let row = line(row().size(32.0, 32.0).center().child(plus), words)
+    let row = plain(row().size(32.0, 32.0).center().child(plus), words)
         .key(format!("agent/{harness}/add"))
         .role("button")
         .label("Add an account")
-        .corners([0.0, 0.0, radius::XL, radius::XL])
         .hover_group()
         .hover_fill(c.veil_raised)
         .cursor(Cursor::Pointer);
@@ -368,10 +384,7 @@ fn missing(app: &App, agent: &AgentAccounts) -> El {
     let known = state.and_then(|s| s.available(&agent.harness));
     let key = format!("agent/{}/install", agent.harness);
     let copied = state.is_some_and(|s| s.copied(&key));
-    let mut row = line(
-        tile(look, &dray::DOWNLOAD, true, None),
-        words(look, missing_words(known.map(|a| a.reason.as_str())), true, None),
-    );
+    let mut buttons = Vec::new();
     if let Some(command) = known.and_then(|a| a.install_command.clone()).filter(|c| !c.is_empty()) {
         let copy = Button::new(&key)
             .label(if copied { "Copied" } else { "Copy install" })
@@ -379,10 +392,19 @@ fn missing(app: &App, agent: &AgentAccounts) -> El {
             .variant(Variant::Secondary)
             .size(Size::Sm)
             .build(look);
-        row = row.child(copy.on_press(move |app: &mut App, tx: &mut Tx| state::copy(app, tx, &key, &command)));
+        buttons.push(copy.on_press(move |app: &mut App, tx: &mut Tx| state::copy(app, tx, &key, &command)));
     }
     let docs = known.and_then(|a| a.docs_url.clone()).filter(|u| !u.is_empty());
-    row.children(docs.map(|url| guide(app, &format!("agent/{}/guide", agent.harness), url)))
+    buttons.extend(docs.map(|url| guide(app, &format!("agent/{}/guide", agent.harness), url)));
+    let row = CardRow::new(missing_words(known.map(|a| a.reason.as_str())))
+        .icon(IconTile::new(&dray::DOWNLOAD).dim(true).build(look))
+        .dim(true);
+    if buttons.is_empty() {
+        return row.build(look);
+    }
+    // As far apart as the row's own parts, not as a card's controls.
+    row.child(rune::row().gap(12.0).items_center().children(buttons))
+        .build(look)
 }
 
 /// A button to a page in the reader's own browser.
@@ -423,7 +445,7 @@ fn github(app: &App, tab: &Tab) -> Option<El> {
             };
             let cure = here.then(|| match gh_install() {
                 // Its own full width, as React's: `w-full shrink-0` on the chip.
-                Some(command) => command_chip(app, "github/install", command).w_full(),
+                Some(command) => command_chip(app, "github/install", command),
                 None => guide(app, "github/guide", GH_LINUX_PAGE.into()),
             });
             rows.push(nobody(app, &dray::DOWNLOAD, why).children(cure));
@@ -431,6 +453,6 @@ fn github(app: &App, tab: &Tab) -> Option<El> {
         None => {}
     }
     rows.extend(github.error.as_deref().map(|e| under_error(app, e)));
-    let mark = icon(&dray::GIT_HUB, 14.0).color(heading_ink(look, false));
-    Some(section(look, "GitHub", Some(mark), false, None, Some(card(look, rows))))
+    let section = Section::new("GitHub").icon(&dray::GIT_HUB);
+    Some(section.child(card(look, rows)).build(look))
 }

@@ -5,12 +5,12 @@
 use rune::{Autofill, El, TextEdit, col, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, input};
-use ui_base::{App, radius, type_};
+use ui_base::{App, type_};
+use ui_settings_rows::{card, command_chip};
 
 use crate::data::{AgentAccounts, Provider, harness};
 use crate::marks;
 use crate::method::{Room, field, key_field, method_choice, picker};
-use crate::rows::{card_fill, command_chip};
 use crate::state::{self, CUSTOM_PROVIDER, Form, Tab};
 
 const PAD: f32 = 12.0;
@@ -38,8 +38,6 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
         .w_full()
         .gap(12.0)
         .padding(PAD)
-        .radius(radius::XL)
-        .fill(card_fill(look))
         .on_layout(|app: &mut App, [_, _, width, _]| {
             if let Some(form) = self::form(app) {
                 form.width = width;
@@ -134,12 +132,13 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
             .disabled(!form.ready(agent) || tab.busy())
             .build(look)
             .on_press(state::submit_form);
-        return out.child(row().w_full().justify_end().child(save));
+        return card(look, [out.child(row().w_full().justify_end().child(save))]);
     }
 
     // It ends at its own button: the sign-in happens over in the terminal, so
     // there is nothing here to save.
-    out.children(picked.map(|p| field(look, room, "Run", None, false, run(app, form, p.command.as_deref()))))
+    let run = picked.map(|p| field(look, room, "Run", None, false, run(app, form, p.command.as_deref())));
+    card(look, [out.children(run)])
 }
 
 fn pick_provider(app: &mut App, id: &str) {
@@ -163,7 +162,11 @@ fn run(app: &App, form: &Form, command: Option<&str>) -> El {
         .w_full()
         .gap(6.0)
         .items_center()
-        .child(command_chip(app, "form/command", command.unwrap_or_default()).grow(1.0))
+        .child(
+            command_chip(app, "form/command", command.unwrap_or_default())
+                .w(0.0)
+                .grow(1.0),
+        )
         .child(button);
     let failed = form
         .run_failed

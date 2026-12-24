@@ -5,11 +5,12 @@ use rune::{Autofill, El, Side, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, input, spinner, switch};
 use ui_base::{App, type_};
+use ui_settings_rows::{CardRow, IconTile, Section, card};
 
 use crate::data::Availability;
-use crate::rows::{card, heading_ink, label, line, section, tile, words};
+use crate::method::label;
 use crate::state::{self, State, Tab};
-use crate::{marks, picks};
+use crate::{marks, opens, picks};
 
 const MENU: &str = "accounts/add-agent";
 const COMMAND: &str = "custom-agent/command";
@@ -21,7 +22,7 @@ pub fn add_menu(app: &App, tab: &Tab) -> El {
     let open = app.menu(MENU).is_some();
     let button = Button::new(MENU)
         .label("Add agent")
-        .lead(if tab.acp.adding {
+        .leading(if tab.acp.adding {
             spinner(14.0, c.foreground)
         } else {
             icon(&lucide::PLUS, 14.0).color(c.foreground)
@@ -30,11 +31,7 @@ pub fn add_menu(app: &App, tab: &Tab) -> El {
         .size(Size::Sm)
         .disabled(tab.acp.adding)
         .menu_open(open)
-        .build(look)
-        .on_press(|app: &mut App| {
-            app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom));
-            state::read_registry(app);
-        });
+        .build(look);
     if open {
         let menu = Menu::new(
             "accounts/add-agent-menu",
@@ -44,15 +41,13 @@ pub fn add_menu(app: &App, tab: &Tab) -> El {
         .width(200.0)
         .max_height(384.0)
         .align_end()
-        .gap(8.0)
-        .wrap()
         .ui_text();
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
     if tab.acp.dialog {
         dialog(app, tab);
     }
-    button
+    opens(button, MENU, state::read_registry)
 }
 
 fn entries(app: &App, tab: &Tab) -> Vec<Entry<App>> {
@@ -62,19 +57,19 @@ fn entries(app: &App, tab: &Tab) -> Vec<Entry<App>> {
     let quiet = |s: &str, ink| text(s).font(type_::XS).color(ink);
     let mut out = vec![
         Item::new("Add custom")
-            .icon(&lucide::SQUARE_TERMINAL)
+            .lead(spaced(icon(&lucide::SQUARE_TERMINAL, 16.0).color(ink)))
             .on_select(open_dialog)
             .into(),
         Entry::Separator,
-        Entry::Custom(row().px(6.0).py(4.0).child(quiet("ACP registry", c.muted_foreground))),
+        Entry::El(row().px(6.0).py(4.0).child(quiet("ACP registry", c.muted_foreground))),
     ];
     if let Some(why) = &tab.acp.registry_error {
-        out.push(Entry::Custom(
+        out.push(Entry::El(
             row().px(8.0).py(4.0).child(quiet(why, c.destructive).wrap().shrink()),
         ));
     } else if tab.registry().is_none() {
         let waiting = row().h(32.0).px(8.0).items_center();
-        out.push(Entry::Custom(waiting.child(spinner(14.0, c.muted_foreground))));
+        out.push(Entry::El(waiting.child(spinner(14.0, c.muted_foreground))));
     }
     let there = |id: &str| {
         let state = app.part::<State>();
@@ -84,12 +79,17 @@ fn entries(app: &App, tab: &Tab) -> Vec<Entry<App>> {
         let id = agent.id.clone();
         out.push(
             Item::new(&agent.label)
-                .lead(marks::registry(&agent.label, agent.icon.as_deref(), ink))
+                .lead(spaced(marks::registry(&agent.label, agent.icon.as_deref(), ink)))
                 .on_select(move |app: &mut App, _: &mut Tx| state::add_registry_agent(app, &id))
                 .into(),
         );
     }
     out
+}
+
+/// These rows are `gap-2` where a menu's are `gap-1.5`.
+fn spaced(mark: El) -> El {
+    mark.mr(2.0)
 }
 
 fn open_dialog(app: &mut App, tx: &mut Tx) {
@@ -115,8 +115,7 @@ fn dialog(app: &App, tab: &Tab) {
             .on_edit_opt(|app: &mut App| state::tab(app).map(|t| &mut t.acp.command))
             .on_submit(|app: &mut App, _| state::add_custom_agent(app))
     };
-    let label = label(look, "Command", |_, tx| tx.focus(format!("{COMMAND}/text"), false))
-        .color(look.var("--popover-foreground"));
+    let label = label(look, "Command", format!("{COMMAND}/text")).color(look.var("--popover-foreground"));
     let field = col()
         .w_full()
         .gap(8.0)
@@ -126,7 +125,7 @@ fn dialog(app: &App, tab: &Tab) {
         .label("Add")
         .disabled(acp.command.text.trim().is_empty() || acp.saving);
     if acp.saving {
-        add = add.lead(spinner(14.0, look.c.button_primary_foreground));
+        add = add.leading(spinner(14.0, look.c.button_primary_foreground));
     }
     let cancel = Button::new("custom-agent/cancel")
         .label("Cancel")
@@ -154,12 +153,12 @@ fn agent_section(app: &App, tab: &Tab, agent: &Availability) -> El {
     let gone = harness.clone();
     let remove = Button::new(format!("agent/{harness}/remove"))
         .name(format!("Remove {}", agent.label))
-        .lead(if removing {
-            spinner(14.0, heading_ink(look, !on))
+        .leading(if removing {
+            spinner(14.0, marks::in_heading(look, !on))
         } else {
             // The heading's own ink until it is pointed at.
             icon(&lucide::TRASH2, 14.0)
-                .color(heading_ink(look, !on))
+                .color(marks::in_heading(look, !on))
                 .group_color(look.c.foreground)
         })
         .variant(Variant::Ghost)
@@ -177,9 +176,9 @@ fn agent_section(app: &App, tab: &Tab, agent: &Availability) -> El {
         harness,
         Some((&agent.label, info.and_then(|i| i.icon.as_deref()))),
         14.0,
-        heading_ink(look, !on),
+        marks::in_heading(look, !on),
     );
-    let body = on.then(|| {
+    let runs = || {
         let title = info
             .and_then(|i| {
                 i.command
@@ -188,13 +187,15 @@ fn agent_section(app: &App, tab: &Tab, agent: &Availability) -> El {
             })
             .unwrap_or_else(|| agent.label.clone());
         let missing = !agent.available;
-        card(
-            look,
-            vec![line(
-                tile(look, &lucide::SQUARE_TERMINAL, missing, None),
-                words(look, &title, missing, missing.then_some("Not found")),
-            )],
-        )
-    });
-    section(look, &agent.label, Some(mark), !on, Some(action), body)
+        let row = CardRow::new(title)
+            .icon(IconTile::new(&lucide::SQUARE_TERMINAL).dim(missing).build(look))
+            .dim(missing);
+        if missing { row.detail("Not found") } else { row }.build(look)
+    };
+    Section::new(agent.label.as_str())
+        .icon(mark)
+        .action(action)
+        .dim(!on)
+        .children(on.then(|| card(look, [runs()])))
+        .build(look)
 }
