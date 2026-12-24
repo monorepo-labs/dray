@@ -55,6 +55,9 @@ use crate::browser_profiles as profiles;
 #[path = "libcef.rs"]
 mod libcef;
 #[cfg(target_os = "linux")]
+#[path = "pump_source.rs"]
+mod pump_source;
+#[cfg(target_os = "linux")]
 #[path = "x11.rs"]
 mod x11;
 #[cfg(windows)]
@@ -395,9 +398,13 @@ fn start() -> Option<bool> {
         ..Default::default()
     };
     let mut cef_app = DrayApp::new();
+    #[cfg(target_os = "linux")]
+    let sources = pump_source::mark();
     let ok = keeping_signals(|| {
         initialize(Some(args.as_main_args()), Some(&settings), Some(&mut cef_app), std::ptr::null_mut()) == 1
     });
+    #[cfg(target_os = "linux")]
+    pump_source::remove_busy_since(sources);
     if !ok {
         eprintln!("cef: initialize failed");
         return Some(false);
@@ -1451,6 +1458,10 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(DrayFocus::new(self.session.clone()))
         }
+        #[cfg(target_os = "linux")]
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(DrayDialogs::new())
+        }
     }
 }
 
@@ -1467,6 +1478,40 @@ wrap_focus_handler! {
         /// (measured: a link click and `back` never reach here).
         fn on_set_focus(&self, _browser: Option<&mut Browser>, source: FocusSource) -> ::std::os::raw::c_int {
             (source == FocusSource::NAVIGATION && automation::driving(&self.session)) as ::std::os::raw::c_int
+        }
+    }
+}
+
+// Both answer 0, which leaves the asking to CEF: all Dray adds is the owner
+// its window goes without on X11.
+#[cfg(target_os = "linux")]
+wrap_jsdialog_handler! {
+    struct DrayDialogs;
+
+    impl JsdialogHandler {
+        fn on_jsdialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _origin_url: Option<&CefString>,
+            _dialog_type: JsdialogType,
+            _message_text: Option<&CefString>,
+            _default_prompt_text: Option<&CefString>,
+            _callback: Option<&mut JsdialogCallback>,
+            _suppress_message: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            x11::own_question();
+            0
+        }
+
+        fn on_before_unload_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _message_text: Option<&CefString>,
+            _is_reload: ::std::os::raw::c_int,
+            _callback: Option<&mut JsdialogCallback>,
+        ) -> ::std::os::raw::c_int {
+            x11::own_question();
+            0
         }
     }
 }
@@ -2040,7 +2085,8 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
-        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+        fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+            let shown = browser.and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string());
             update_tab(self.tab, |t| {
                 if is_loading != 0 && !t.loading {
                     t.held_error = t.error.take();
@@ -2048,6 +2094,12 @@ wrap_load_handler! {
                 } else if is_loading == 0 && t.loading {
                     if !t.committed && t.error.is_none() {
                         t.error = t.held_error.take();
+                        // `load` drew the address before its page answered. One
+                        // that never came, as after "Leave site?" was cancelled,
+                        // leaves the page still there.
+                        if let Some(url) = shown.filter(|url| !url.is_empty()) {
+                            t.url = url;
+                        }
                     }
                     t.held_error = None;
                 }
@@ -2215,6 +2267,14 @@ wrap_keyboard_handler! {
             }
             let raw_down = sys::cef_key_event_type_t::from(event.type_)
                 == sys::cef_key_event_type_t::KEYEVENT_RAWKEYDOWN;
+            // Chrome's own window leaves fullscreen on Escape; an embedded one
+            // is told to. The view keeps its size, so nothing is resized.
+            if raw_down && event.windows_key_code == 0x1B {
+                if let Some(host) = browser.as_ref().and_then(|b| b.host()).filter(|h| h.is_fullscreen() != 0) {
+                    host.exit_fullscreen(0);
+                    return 1;
+                }
+            }
             // The app's accelerator is ⌘ on a Mac and Ctrl elsewhere, and
             // `useHotkey` takes either, so Linux and Windows read Ctrl as the
             // ⌘ here.

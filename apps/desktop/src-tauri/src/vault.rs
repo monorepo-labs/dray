@@ -140,7 +140,7 @@ async fn write_vault_file(file: &VaultFile) -> Result<()> {
 /// The keeper a home with no `vault.json` starts on: the OS keystore in the
 /// app's own server, a passphrase in `dray-serve`.
 fn default_keeper() -> Keeper {
-    if cfg!(not(feature = "desktop")) {
+    if cfg!(not(feature = "keyring")) {
         return Keeper::Passphrase;
     }
     if std::env::var("DRAY_VAULT_KEEPER").is_ok_and(|v| v == "passphrase") {
@@ -598,7 +598,7 @@ mod keystore {
     use anyhow::{bail, Context, Result};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    #[cfg(any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop")))]
+    #[cfg(any(target_os = "macos", windows, all(target_os = "linux", feature = "keyring")))]
     const SERVICE: &str = "Dray vault";
 
     async fn account() -> Result<String> {
@@ -793,7 +793,7 @@ mod keystore {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    #[cfg(all(target_os = "linux", feature = "keyring"))]
     mod native {
         use std::collections::HashMap;
 
@@ -842,7 +842,7 @@ mod keystore {
 
     /// `dray-serve` on Linux, and any other target: no keystore, so the
     /// passphrase keeper is the only one ever picked.
-    #[cfg(not(any(target_os = "macos", windows, all(target_os = "linux", feature = "desktop"))))]
+    #[cfg(not(any(target_os = "macos", windows, all(target_os = "linux", feature = "keyring"))))]
     mod native {
         use super::super::Keeper;
         use anyhow::{bail, Result};

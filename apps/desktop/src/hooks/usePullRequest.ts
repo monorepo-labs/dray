@@ -119,6 +119,19 @@ export type PrAction =
   /// backend reads the head off the PR and refuses anything cross-repository.
   | { kind: "delete_branch" };
 
+/// A write that failed, and the pull request as it stood when it did.
+export type FailedWrite = { error: PrUnavailable; kind: PrAction["kind"]; pr: PullRequest };
+
+/// Whether a failed write is still worth showing beside `prs`. A read that
+/// worked says nothing about the write, so the error outlives it, until the
+/// pull request has moved some other way or left the list.
+export function writeErrorStands({ kind, pr }: FailedWrite, prs: PullRequest[]): boolean {
+  const now = prs.find((p) => p.url === pr.url);
+  if (!now || now.state !== pr.state) return false;
+  if (kind === "ready") return now.isDraft;
+  return kind !== "delete_branch" || now.headRefExists;
+}
+
 type State = {
   /// Every PR opened from this branch, open ones first. Usually one, sometimes
   /// none, and occasionally several — the same work opened against two bases,
@@ -164,6 +177,8 @@ export function usePullRequest(
     loading: false,
   }));
   const [acting, setActing] = useState<PrActing | null>(null);
+  /// Apart from `state.error`, which every read that works clears.
+  const [failedWrite, setFailedWrite] = useState<FailedWrite | null>(null);
 
   // Read inside async work that outlives the render it started in, so a write
   // landing after a session switch can tell it is answering the wrong branch.
@@ -237,6 +252,7 @@ export function usePullRequest(
   useEffect(() => {
     setState({ prs: key ? (cache.get(key) ?? []) : [], error: null, loading: false });
     setActing(null);
+    setFailedWrite(null);
   }, [key]);
 
   useEffect(() => {
@@ -295,7 +311,9 @@ export function usePullRequest(
     async (number: number, action: PrAction) => {
       if (acting) return;
       const k = key;
+      const pr = state.prs.find((p) => p.number === number);
 
+      setFailedWrite(null);
       setActing({ number, kind: action.kind });
       try {
         if (action.kind === "merge") {
@@ -313,7 +331,7 @@ export function usePullRequest(
         // branch whether or not the reader is still looking at it.
         onChangedRef.current?.();
       } catch (e) {
-        commit(k, (prev) => ({ ...prev, error: asUnavailable(e) }));
+        if (pr && keyRef.current === k) setFailedWrite({ error: asUnavailable(e), kind: action.kind, pr });
       } finally {
         // Both guarded together: the arriving session owns `acting` now, and
         // refreshing a branch the reader has left would overwrite its rows.
@@ -323,13 +341,23 @@ export function usePullRequest(
         }
       }
     },
-    [cwd, key, acting, load, commit],
+    [cwd, key, acting, state.prs, load, commit],
   );
+
+  const writeError = failedWrite && writeErrorStands(failedWrite, state.prs) ? failedWrite.error : null;
 
   return {
     ...state,
+    error: writeError ?? state.error,
     acting,
-    refresh: useCallback(() => void load(true), [load]),
+    /// The reader's own Refresh, which also puts a failed write's error away.
+    refresh: useCallback(() => {
+      setFailedWrite(null);
+      void load(true);
+    }, [load]),
+    /// The app's own re-read, on a turn's end or a push: nobody asked for it, so
+    /// a failed write's error stays.
+    reread: useCallback(() => void load(true), [load]),
     act,
   };
 }

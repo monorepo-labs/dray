@@ -558,9 +558,11 @@ export function LearnedLine({
       </button>
       {open && diff && (
         <>
-          <div className="w-full overflow-hidden rounded-lg border border-border/60">
-            <DiffView sides={{ path: diff.path, oldText: diff.before, newText: diff.after }} />
-          </div>
+          {diff.before !== diff.after && (
+            <div className="w-full overflow-hidden rounded-lg border border-border/60">
+              <DiffView sides={{ path: diff.path, oldText: diff.before, newText: diff.after }} />
+            </div>
+          )}
           {undone ? (
             <span className="text-[12px] text-muted-foreground/70">Undone</span>
           ) : (

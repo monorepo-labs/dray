@@ -61,13 +61,17 @@ export function Replyable({ eventId, text, children }: { eventId: string; text: 
   );
 }
 
-/// Scrolls `root`'s copy of the message `eventId` into view and borders it for
-/// a moment. False where it is not drawn: above the loaded window, or inside a
+/// Scrolls `root`'s copy of the message `eventId` into view through the chat's
+/// own `scrollTo` and borders it for a moment. False where it is not drawn: above the loaded window, or inside a
 /// task's folded work.
-export function jumpToMessage(eventId: string, root: ParentNode | null | undefined): boolean {
+export function jumpToMessage(
+  eventId: string,
+  root: ParentNode | null | undefined,
+  scrollTo: (node: HTMLElement) => void,
+): boolean {
   const node = root?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`);
   if (!node) return false;
-  node.scrollIntoView({ block: "center", behavior: "smooth" });
+  scrollTo(node);
   const ring = node.matches("[data-ring]") ? node : (node.querySelector<HTMLElement>("[data-ring]") ?? node);
   ring.dataset.lit = "";
   window.setTimeout(() => delete ring.dataset.lit, LIT_MS);

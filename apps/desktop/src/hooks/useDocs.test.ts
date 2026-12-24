@@ -167,6 +167,27 @@ describe("Files view drafts", () => {
     expect(docsFor(store).docs).toEqual([]);
   });
 
+  it("tells the closer only once the close goes ahead", () => {
+    const sid = "files-c";
+    const path = "/r/SPLIT.md";
+    let left = 0;
+    openInFiles(sid, path);
+    syncDoc(filesDocKey(sid), path, "one");
+    setDocDraft(filesDocKey(sid), path, "one!");
+
+    closeFile(sid, path, () => left++);
+    answerFileClose(false);
+    expect(left).toBe(0);
+
+    closeFile(sid, path, () => left++);
+    answerFileClose(true);
+    expect(left).toBe(1);
+
+    openInFiles(sid, path);
+    closeFile(sid, path, () => left++);
+    expect(left, "nothing unsaved").toBe(2);
+  });
+
   it("closes a clean file at once and drops its doc", () => {
     const sid = "files-b";
     const store = filesDocKey(sid);

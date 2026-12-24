@@ -34,7 +34,7 @@ type NoticeStackProps = {
   onOpenDrafts: () => void;
   /// Starts the removal, which answers nothing: git finishes in the background
   /// and a refusal comes back as a card of its own.
-  onDeleteWorktree: (sessionId: string) => void;
+  onDeleteWorktree: (sessionId: string, title?: string) => void;
 };
 
 /// What the button promises. Named for what the reader will do there rather
@@ -363,7 +363,7 @@ export default function NoticeStack({
   // commands, which is the click that reads as missed. A cleanup that fails
   // comes back on a `worktree-failed` card, which takes this one's place.
   const remove = (notice: Notice) => {
-    onDeleteWorktree(notice.sessionId);
+    onDeleteWorktree(notice.sessionId, notice.subject);
     markNoticeDone(notice.sessionId, notice.kind);
   };
 

@@ -201,9 +201,10 @@ export function activateFile(sid: string | null, path: string) {
 /// question to the reader instead. [useDocs](./useDocs.ts) sets it, for a
 /// markdown file with unsaved edits — registered rather than imported, since
 /// that module already imports this one.
-let closeGuard: ((sid: string, path: string) => boolean) | null = null;
+type CloseGuard = (sid: string, path: string, closing?: () => void) => boolean;
+let closeGuard: CloseGuard | null = null;
 
-export function guardCloses(guard: (sid: string, path: string) => boolean) {
+export function guardCloses(guard: CloseGuard) {
   closeGuard = guard;
 }
 
@@ -212,12 +213,15 @@ export function guardCloses(guard: (sid: string, path: string) => boolean) {
 /// Closing the active one activates its left-hand neighbour, or the right-hand
 /// one at the start — VS Code's rule, and the one that keeps `active` naming a
 /// tab that is still open.
-export function closeFile(sid: string | null, path: string) {
+///
+/// `closing` runs once nothing holds the close, before the tab goes.
+export function closeFile(sid: string | null, path: string, closing?: () => void) {
   if (!sid) return;
+  if (!state(sid).open.some((file) => file.path === path)) return;
+  if (closeGuard?.(sid, path, closing)) return;
+  closing?.();
   const { open, active } = state(sid);
   const at = open.findIndex((file) => file.path === path);
-  if (at === -1) return;
-  if (closeGuard?.(sid, path)) return;
   pushClosedTab(sid, { key: `file:${path}` });
   // A read still out for this path must not write into the store after the
   // reader has closed it.

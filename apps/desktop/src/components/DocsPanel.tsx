@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 
 import {
@@ -20,13 +20,17 @@ import {
 import {
   closeDoc,
   isDirty,
+  openPath,
   selectDoc,
   useDocs,
   useDocWatcher,
   type Doc,
 } from "@/hooks/useDocs";
+import { ChatSessionContext } from "@/hooks/useChatSession";
 import { useHotkey } from "@/hooks/useHotkey";
 import { splitPath } from "@/lib/changes";
+import { normalizePath } from "@/lib/filePath";
+import { qualify, serverOfPath } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 
 /// A markdown file from the transcript, rendered and editable.
@@ -239,6 +243,17 @@ function Chip({
 }
 
 function Body({ sessionId, doc }: { sessionId: string | null; doc: Doc }) {
+  // A link in the document is read against the document's own folder.
+  const context = useMemo(() => {
+    const server = serverOfPath(doc.path);
+    return {
+      cwd: doc.path.slice(0, doc.path.lastIndexOf("/")) || "/",
+      sessionId,
+      server,
+      open: (target: string, line?: number) => openPath(sessionId, qualify(normalizePath(target), server), line),
+    };
+  }, [doc.path, sessionId]);
+
   if (doc.body.status === "loading") {
     return (
       <p className="px-3 py-2 text-ui text-muted-foreground">
@@ -255,7 +270,11 @@ function Body({ sessionId, doc }: { sessionId: string | null; doc: Doc }) {
   if (doc.mode === "view") {
     // Keyed on the path so switching chips starts the next document at its own
     // top rather than inheriting how far the last one had mounted.
-    return <MarkdownDoc key={doc.path} text={doc.body.draft} />;
+    return (
+      <ChatSessionContext.Provider value={context}>
+        <MarkdownDoc key={doc.path} text={doc.body.draft} linkFilePaths="written" />
+      </ChatSessionContext.Provider>
+    );
   }
 
   return <DocTextarea store={sessionId} doc={doc} />;

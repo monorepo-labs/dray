@@ -7,8 +7,8 @@ import { invoke, listen } from "@/lib/transport";
 ///
 /// For the screens drawn instead of the app or over it, onboarding and the
 /// sign-in gate: the dialog lives in the app, so there it was either not
-/// mounted or hidden behind them, and only a second close got out. No session
-/// can be running yet, so there is nothing for the dialog to ask.
+/// mounted or hidden behind them, and only a second close got out. Agents
+/// run in the background server, so quitting at once stops none of them.
 export function useQuitAtOnce(active: boolean) {
   useEffect(() => {
     if (!active) return;

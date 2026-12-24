@@ -709,7 +709,8 @@ pub async fn sandbox_plugins() -> Vec<plugin::SandboxPlugin> {
     plugin::installed().into_iter().map(plugin::SandboxPlugin::from).collect()
 }
 
-/// Emitted when `dray plugin` adds or removes one, so an open Settings reads again.
+/// Emitted when `dray plugin` adds or removes one, and when a sandbox account or
+/// tracker is connected or disconnected, so every open window reads again.
 pub const PLUGINS_CHANGED: &str = "plugins_changed";
 
 /// The plugin marketplace (#2257), read again where `fresh`.

@@ -4,11 +4,15 @@ import { SEGMENT_COLOR, highlightSegments } from "@/lib/highlight";
 import {
   caretOf,
   diffRange,
+  indexAt,
+  moveText,
   paintedAs,
   selectionRange,
+  heldSelection,
   placeCaret,
   readValue,
   renderInto,
+  selectBetween,
   revealCaret,
 } from "@/lib/richDom";
 import { chipSignature, placeSegments, pushEntry, type Entry, type Placed } from "@/lib/richText";
@@ -207,8 +211,12 @@ export default function RichInput({
     // none of those — the browser has already put the character in — so it
     // reaches nothing here and the tree is left exactly as the browser left it.
     if (arrived || next !== signature.current || !paintedAs(el, placed, classOf)) {
+      // A selection reaching a chip opens it, and has to outlive that rebuild,
+      // or the Backspace after a select all deletes nothing.
+      const held = arrived || !focused.current ? null : heldSelection(el);
       renderInto(el, placed, classOf);
-      if (focused.current) placeCaret(el, target);
+      if (held && Math.min(held.anchor, held.focus) === target) selectBetween(el, held);
+      else if (focused.current) placeCaret(el, target);
     }
 
     domValue.current = value;
@@ -251,6 +259,19 @@ export default function RichInput({
     domValue.current = text;
     onChange(text, caretOf(el) ?? text.length);
   };
+
+  /// Puts what is selected on `to` as the text it stands for: the browser's
+  /// own copy takes a chip's face, which is not its path.
+  const take = (to: DataTransfer) => {
+    const el = ref.current;
+    const at = el && selectionRange(el);
+    if (!el || !at || at.start === at.end) return null;
+    const text = readValue(el);
+    to.setData("text/plain", text.slice(at.start, at.end));
+    return { ...at, text };
+  };
+  /// What a drag that began in this box carries, which a drop here moves.
+  const dragging = useRef<{ start: number; end: number; text: string } | null>(null);
 
   return (
     <div
@@ -331,11 +352,37 @@ export default function RichInput({
             if (!took) drop(ref.current, text, onChange, before);
           });
       }}
+      onCopy={(event) => {
+        if (take(event.clipboardData)) event.preventDefault();
+      }}
+      onCut={(event) => {
+        const cut = take(event.clipboardData);
+        if (!cut) return;
+        event.preventDefault();
+        onChange(cut.text.slice(0, cut.start) + cut.text.slice(cut.end), cut.start);
+      }}
+      onDragStart={(event) => {
+        dragging.current = take(event.dataTransfer);
+      }}
+      onDragEnd={() => {
+        dragging.current = null;
+      }}
       // Tauri intercepts a *file* drop before the webview sees it, so what
       // reaches here is text from another app — which would arrive as markup for
-      // the reason above.
+      // the reason above — or this box's own, moved to where it was let go.
       onDrop={(event) => {
         event.preventDefault();
+        const own = dragging.current;
+        dragging.current = null;
+        if (own && ref.current && readValue(ref.current) === own.text) {
+          const to = indexAt(ref.current, event.clientX, event.clientY);
+          const tags = placeSegments(highlightSegments(own.text, inlineCommands), null)
+            .filter((run) => run.label !== null)
+            .map((run) => ({ start: run.start, end: run.start + run.segment.text.length }));
+          const moved = to === null ? null : moveText(own.text, own, to, tags);
+          if (moved) onChange(moved.value, moved.caret);
+          return;
+        }
         drop(ref.current, event.dataTransfer.getData("text/plain"), onChange);
       }}
       className={cn(
