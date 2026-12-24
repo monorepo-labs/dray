@@ -318,19 +318,16 @@ fn a_long_list_of_servers_scrolls_inside_the_window() {
 #[test]
 fn one_press_moves_from_one_servers_menu_to_another_and_a_second_closes_it() {
     let mut w = Window::open();
+    // Upwards: an open menu hangs over the buttons of the rows below it.
+    w.click("assistant/a3/servers");
     w.click("assistant/a1/servers");
-    w.click("assistant/a2/servers");
-    assert!(!w.shows("assistant/a1/servers/menu/0"));
-    assert!(w.shows("assistant/a2/servers/menu/0"));
-    // And back up the list, where the other row's button is drawn first.
-    w.click("assistant/a1/servers");
+    assert!(!w.shows("assistant/a3/servers/menu/0"));
     assert!(w.shows("assistant/a1/servers/menu/0"));
-    assert!(!w.shows("assistant/a2/servers/menu/0"));
     w.click("assistant/a1/servers");
     assert!(!w.shows("assistant/a1/servers/menu/0"));
     // A press anywhere else closes it and still does what it is for.
-    w.click("assistant/a1/servers");
-    w.click("assistant/a2/sign-out");
-    assert!(!w.shows("assistant/a1/servers/menu/0"));
-    assert!(w.shows("assistant/a2/ask/confirm"));
+    w.click("assistant/a2/servers");
+    w.click("assistant/a1/sign-out");
+    assert!(!w.shows("assistant/a2/servers/menu/0"));
+    assert!(w.shows("assistant/a1/ask/confirm"));
 }
