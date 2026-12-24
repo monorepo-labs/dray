@@ -30,7 +30,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
                 .traffic_lights(9.0, 12.0)
                 .controls(cfg!(target_os = "macos"))
                 .own_frame(true),
-        );
+        )
+        .on_focus(|app, on, tx| app.focus(on, tx));
     let prefs = Prefs::load(
         home_override()
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))

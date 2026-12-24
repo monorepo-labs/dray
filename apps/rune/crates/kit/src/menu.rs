@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Align, Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -28,6 +28,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     leading: Option<El>,
     hint: Option<String>,
@@ -44,6 +45,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             leading: None,
             hint: None,
@@ -71,6 +73,12 @@ impl<S: 'static> Item<S> {
     /// Last on the row, for a mark `checked` does not draw.
     pub fn trailing(mut self, e: El) -> Self {
         self.trailing = Some(e);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -125,7 +133,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
-    align: Align,
+    align: rune::Align,
     width: Option<f32>,
     least: f32,
     font: TextStyle,
@@ -147,7 +155,7 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
-            align: Align::Start,
+            align: rune::Align::Start,
             width: None,
             least: LEAST,
             font: TEXT,
@@ -168,9 +176,9 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// Lined up with the end of what it hangs off, not the start.
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
     pub fn align_end(mut self) -> Self {
-        self.align = Align::End;
+        self.align = rune::Align::End;
         self
     }
 
@@ -302,13 +310,10 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .children(item.leading)
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
@@ -317,12 +322,22 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
+            e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
         e = e.children(item.trailing);
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().hover_group().child(e).child(detail);
+        }
+        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
