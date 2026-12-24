@@ -57,6 +57,7 @@ pub struct Item<S: 'static> {
     mark: Option<El>,
     tick: Tick,
     danger: bool,
+    muted: bool,
     disabled: bool,
     truncate: bool,
     /// Set by the menu, where its width is not its rows' own.
@@ -84,6 +85,7 @@ impl<S: 'static> Item<S> {
             mark: None,
             tick: Tick::None,
             danger: false,
+            muted: false,
             disabled: false,
             truncate: false,
             wrap: false,
@@ -170,6 +172,12 @@ impl<S: 'static> Item<S> {
 
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// `text-muted-foreground`, taking the full ink while lit.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
         self
     }
 
@@ -897,8 +905,9 @@ impl<S: 'static> Rows<'_, S> {
                 .color(c.muted_foreground)
                 .group_color(self.look.var("--accent-foreground")),
         };
+        let own = |e: El| if item.muted { quiet(e) } else { e.color(ink) };
         let size = if has_sub { 16.0 } else { self.icon };
-        let label = text(item.label.clone()).font(self.font).color(ink).shrink();
+        let label = own(text(item.label.clone()).font(self.font)).shrink();
         let label = match (item.truncate, item.wrap) {
             (true, _) => label.truncate(),
             (_, true) => label.wrap(),
@@ -910,7 +919,7 @@ impl<S: 'static> Rows<'_, S> {
             .gap(GAP)
             .items_center()
             .children(item.lead)
-            .children(item.icon.map(|i| icon(i, size).color(ink)))
+            .children(item.icon.map(|i| own(icon(i, size))))
             .child(label);
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
         let mut e = row().gap(GAP).items_center().child(front);
