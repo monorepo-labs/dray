@@ -31,6 +31,8 @@ pub enum Entry<S: 'static> {
     Separator,
     /// Anything else, as wide as the menu: a slider, a note.
     El(El),
+    /// A question in the menu's own type, and its two answers side by side.
+    Confirm(String, [Item<S>; 2]),
 }
 
 /// What a menu's row is, which settles its mark and its room on the right.
@@ -49,6 +51,7 @@ pub struct Item<S: 'static> {
     lead: Option<El>,
     hint: Option<String>,
     note: Option<String>,
+    digit: Option<u8>,
     trail: Option<El>,
     mark: Option<El>,
     tick: Tick,
@@ -72,6 +75,7 @@ impl<S: 'static> Item<S> {
             lead: None,
             hint: None,
             note: None,
+            digit: None,
             trail: None,
             mark: None,
             tick: Tick::None,
@@ -119,6 +123,12 @@ impl<S: 'static> Item<S> {
     /// A quiet word at the row's end, as large as its label.
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// The number key that picks this row while its list is up, drawn as a cap.
+    pub fn digit(mut self, digit: u8) -> Self {
+        self.digit = Some(digit);
         self
     }
 
@@ -627,6 +637,16 @@ impl<S: 'static> Rows<'_, S> {
                 last: format!("{key}/{last}"),
             });
         let mut sub = None;
+        // Hovering a trigger leaves focus on it, and its list's digits work from there.
+        let open_list = entries.iter().find_map(|entry| match entry {
+            Entry::Item(item) if open_row == Some(item.label.as_str()) => Some(&item.sub),
+            _ => None,
+        });
+        let digits: Vec<_> = entries
+            .iter()
+            .chain(open_list.into_iter().flatten())
+            .filter_map(by_digit)
+            .collect();
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
                 Entry::Separator => el().h(1.0).mx(-4.0).my(4.0).fill(c.border).role("separator"),
@@ -635,6 +655,7 @@ impl<S: 'static> Rows<'_, S> {
                     .py(4.0)
                     .child(text(label).font(type_::medium(type_::XS)).color(c.muted_foreground)),
                 Entry::El(e) => e,
+                Entry::Confirm(question, answers) => self.confirm(&format!("{key}/{i}"), question, answers),
                 Entry::Item(mut item) => {
                     let row_key = format!("{key}/{i}");
                     let entries = std::mem::take(&mut item.sub);
@@ -686,7 +707,81 @@ impl<S: 'static> Rows<'_, S> {
             popover_surface(self.look, frame),
             std::iter::once(ring(self.look)).chain(shadow.iter().copied()),
         );
+        let frame = self.pick_by_digit(frame, digits);
         self.watch(frame, level, open_sub).child(list).children(sub)
+    }
+
+    fn pick_by_digit(&self, frame: El, digits: Vec<(String, Act<S>)>) -> El {
+        if digits.is_empty() {
+            return frame;
+        }
+        let close = self.close.clone();
+        frame.chain_on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
+            let Key::Text(typed) = &ev.key else { return false };
+            if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo {
+                return false;
+            }
+            let Some((_, act)) = digits.iter().find(|(digit, _)| digit == typed) else {
+                return false;
+            };
+            close(s, tx);
+            act(s, tx);
+            true
+        })
+    }
+
+    fn confirm(&self, key: &str, question: String, answers: [Item<S>; 2]) -> El {
+        let c = &self.look.c;
+        let answers = answers.into_iter().enumerate().map(|(n, item)| {
+            let (ink, lit) = self.inks(item.danger);
+            let rest = if item.danger {
+                fade(c.destructive, 0.1)
+            } else {
+                Color::TRANSPARENT
+            };
+            let e = row()
+                .px(6.0)
+                .py(4.0)
+                .justify_center()
+                .radius(radius::MD)
+                .fill(rest)
+                .child(text(item.label.clone()).font(self.font).color(ink));
+            let key = format!("{key}/{n}");
+            let e = headless::MenuItem::new(&key, item.label.clone())
+                .visual(e)
+                .build_menu_item(key, false)
+                .focus_highlight(lit);
+            self.picks(e, item.act, item.keep_open).flex_basis(0.0).grow(1.0)
+        });
+        let question = text(question).font(self.font).color(c.muted_foreground);
+        col()
+            .child(row().px(6.0).py(4.0).child(question))
+            .child(row().mt(4.0).gap(4.0).children(answers))
+    }
+
+    /// A row's ink, and its fill under the pointer or the keyboard.
+    fn inks(&self, danger: bool) -> (Color, Color) {
+        let c = &self.look.c;
+        match danger {
+            true => (
+                c.destructive,
+                fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
+            ),
+            false => (self.look.var("--popover-foreground"), self.look.var("--accent")),
+        }
+    }
+
+    /// Runs `act` on a press, closing the menu first unless it is to stay.
+    fn picks(&self, e: El, act: Option<Act<S>>, keep: bool) -> El {
+        let close = self.close.clone();
+        e.on_press(move |s: &mut S, tx: &mut Tx| {
+            if !keep {
+                close(s, tx);
+            }
+            if let Some(act) = &act {
+                act(s, tx);
+            }
+        })
     }
 
     fn submenu(&self, level: &Level, row_key: &str, item: &Item<S>, entries: Vec<Entry<S>>, open: Option<&str>) -> El {
@@ -702,7 +797,7 @@ impl<S: 'static> Rows<'_, S> {
         let mut surface = self.surface(&inner, entries, size, open, &SHADOW_LG);
         if let Some(on_sub) = self.on_sub.clone() {
             let (back, row) = (level.path.clone(), row_key.to_owned());
-            surface = surface.on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
+            surface = surface.chain_on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
                 if ev.key != Key::Left {
                     return false;
                 }
@@ -754,15 +849,7 @@ impl<S: 'static> Rows<'_, S> {
         open: bool,
     ) -> El {
         let c = &self.look.c;
-        let ink = if item.danger {
-            c.destructive
-        } else {
-            self.look.var("--popover-foreground")
-        };
-        let lit = match item.danger {
-            true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
-            false => self.look.var("--accent"),
-        };
+        let (ink, lit) = self.inks(item.danger);
         // `focus:**:text-accent-foreground`, which a destructive row leaves out.
         let quiet = |e: El| match item.danger {
             true => e.color(c.muted_foreground),
@@ -782,12 +869,13 @@ impl<S: 'static> Rows<'_, S> {
             .child(if item.truncate { label.truncate() } else { label });
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
         let mut e = row().gap(GAP).items_center().child(front);
-        if item.hint.is_some() || item.note.is_some() || item.trail.is_some() || has_sub {
+        if item.hint.is_some() || item.note.is_some() || item.digit.is_some() || item.trail.is_some() || has_sub {
             let mut end = row()
                 .items_center()
                 .gap(GAP)
                 .children(item.hint.map(|hint| quiet(text(hint).font(type_::XS))))
                 .children(item.note.map(|note| quiet(text(note).font(self.font)).shrink_by(0.0)))
+                .children(item.digit.map(|digit| crate::kbd(self.look, &digit.to_string())))
                 .children(item.trail);
             if has_sub {
                 end = end.child(
@@ -848,16 +936,15 @@ impl<S: 'static> Rows<'_, S> {
         if item.disabled {
             return e.dim(0.5);
         }
-        let (close, act, keep) = (self.close.clone(), item.act, item.keep_open);
-        e.on_press(move |s: &mut S, tx: &mut Tx| {
-            if !keep {
-                close(s, tx);
-            }
-            if let Some(act) = &act {
-                act(s, tx);
-            }
-        })
+        self.picks(e, item.act, item.keep_open)
     }
+}
+
+/// A numbered item's key and act, unless it is disabled.
+fn by_digit<S>(entry: &Entry<S>) -> Option<(String, Act<S>)> {
+    let Entry::Item(item) = entry else { return None };
+    let digit = item.digit.filter(|_| !item.disabled)?;
+    Some((digit.to_string(), item.act.clone()?))
 }
 
 fn takes_focus<S>(entry: &Entry<S>) -> bool {
