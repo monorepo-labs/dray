@@ -16,6 +16,7 @@ mod field;
 mod keys;
 mod list;
 mod menu;
+mod shimmer;
 mod tabs;
 mod tooltip;
 
@@ -27,8 +28,9 @@ pub use dialog::Dialog;
 pub use escape::cancels_window;
 pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_disabled};
 pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys};
-pub use list::{divider, empty, group_header, list_row};
+pub use list::{divider, empty, fold_heading, group_header, list_row, section_heading};
 pub use menu::{At, Entry, Item, Menu};
+pub use shimmer::shimmer;
 pub use tabs::{Segment, icon_toggle, pill_segmented, segmented, tab_button};
 pub use tooltip::{Tip, Tips, truncated};
 

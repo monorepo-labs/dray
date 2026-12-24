@@ -9,6 +9,7 @@ pub mod fixture;
 pub mod order;
 pub mod terminals;
 pub mod time;
+pub mod worktree;
 
 use std::collections::{HashMap, HashSet};
 

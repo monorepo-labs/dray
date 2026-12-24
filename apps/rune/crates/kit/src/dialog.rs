@@ -17,9 +17,9 @@ const LIFT: Curve = Curve::tween(0.25, Easing::cubic(0.4, 0.0, 0.2, 1.0));
 pub struct Dialog {
     key: String,
     title: String,
+    title_end: Option<El>,
     heading: Option<El>,
     titled: bool,
-    title_end: Option<El>,
     description: Option<String>,
     described: Option<El>,
     strong: Option<Range<usize>>,
@@ -30,8 +30,8 @@ pub struct Dialog {
     padding: f32,
     gap: f32,
     alert: bool,
-    dismissible: bool,
     cross: bool,
+    dismissible: bool,
 }
 
 impl Dialog {
@@ -40,9 +40,9 @@ impl Dialog {
         Dialog {
             key: key.into(),
             title: title.into(),
+            title_end: None,
             heading: None,
             titled: true,
-            title_end: None,
             description: None,
             described: None,
             strong: None,
@@ -53,8 +53,8 @@ impl Dialog {
             padding: 20.0,
             gap: 16.0,
             alert: false,
-            dismissible: true,
             cross: true,
+            dismissible: true,
         }
     }
 
@@ -229,9 +229,7 @@ impl Dialog {
         let closes = self.dismissible && !self.alert;
         let mut scrim = el()
             .key(format!("{}/scrim", self.key))
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .a11y_hidden()
             .fill(Color::BLACK.alpha(0.5))
             .transition(Transition::opacity().springs(ANIMATE));
@@ -254,6 +252,7 @@ impl Dialog {
         let window = col()
             .w_full()
             .h_full()
+            .padding(16.0)
             .center()
             .no_focus_ring()
             .child(scrim)
