@@ -30,7 +30,8 @@ pub(crate) fn watch_panics() {
 
 /// Sets a hook that hands `report` each place that panics once a run, and the
 /// hook already there every panic. The window survives one, so a handler that
-/// fails on every click is one failure, as in `scriptErrors.ts`.
+/// fails on every click is one failure, as in `scriptErrors.ts`. This is the one
+/// place a panic is counted: whoever is told of a caught one hears it after this.
 fn chain(report: Hook) {
     let seen = Mutex::new(HashSet::new());
     let previous = std::panic::take_hook();
@@ -80,7 +81,6 @@ pub(crate) fn launched() {
         analytics::track("app_started", json!({}));
         // A window that opens frontmost may never report gaining focus.
         analytics::track_active_day();
-        dray_core::spawn(analytics::flush_remote_turns());
         crash::arm("rune").await;
     });
 }

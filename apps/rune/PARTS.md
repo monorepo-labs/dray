@@ -91,7 +91,7 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 `crates/wire` · needs nothing · [cases](port/wire.md) · 796 lines
 
-The connection to This Mac's server. **Works**: attach, call, events, reconnect with resync. Left: `$/cancel`, files over `/file`, the restart of an older server. A remote server also needs the hello's `counts: true`, its sends and starts counted here, and the errors it holds: `telemetry` has only this machine's.
+The connection to This Mac's server. **Works**: attach, call, events, reconnect with resync. Left: `$/cancel`, files over `/file`, the restart of an older server. A remote server also needs the hello's `counts: true`, its sends and starts counted, and the errors it holds: `telemetry` has only this machine's. Count into a file of Rune's own: `turns-daily-remote.json` is the installed app's, on the same home.
 
 Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
