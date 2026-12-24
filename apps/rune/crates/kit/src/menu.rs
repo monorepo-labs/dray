@@ -225,9 +225,6 @@ impl<S: 'static> Rows<'_, S> {
     fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
         let c = &self.look.c;
         let mut list = col()
-            .key(key)
-            .role("menu")
-            .focus_group()
             .min_w(width.unwrap_or(128.0))
             .padding(4.0);
         if let Some(width) = width {
@@ -265,9 +262,23 @@ impl<S: 'static> Rows<'_, S> {
                 }
             });
         }
+        // The list scrolls inside, or a submenu would be cut by its parent's edge.
+        let list = list.scroll(ScrollSpec::default()).shrink().min_h(0.0);
+        let mut surface = shadows(popover_surface(self.look, col().child(list)), SHADOW_MD)
+            .key(key)
+            .role("menu")
+            .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .radius(radius::LG)
+            .border(1.0, fade(c.foreground, 0.1))
+            .transition(Transition::opacity());
         if !digits.is_empty() {
             let close = self.close.clone();
-            list = list.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| {
+            surface = surface.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| {
                 let Key::Text(typed) = &key.key else { return false };
                 if key.mods.cmd || key.mods.ctrl || key.mods.alt || key.mods.logo {
                     return false;
@@ -279,12 +290,6 @@ impl<S: 'static> Rows<'_, S> {
                 true
             });
         }
-        // The list scrolls inside, or a submenu would be cut by its parent's edge.
-        let list = list.scroll(ScrollSpec::default()).shrink().min_h(0.0);
-        let surface = shadows(popover_surface(self.look, col().child(list)), SHADOW_MD)
-            .radius(radius::LG)
-            .border(1.0, fade(c.foreground, 0.1))
-            .transition(Transition::opacity());
         (surface, sub)
     }
 
@@ -468,5 +473,28 @@ mod tests {
         press(&mut rt, Key::Down);
         press(&mut rt, Key::Enter);
         assert_eq!(rt.state.picked, ["one"]);
+    }
+
+    fn plain(_: &(), cx: &mut Cx<()>) -> El {
+        cx.web_focus();
+        let look = Look::new(Palette::Default, true, false);
+        let items = ["One", "Two"].map(|l| Item::new(l).on_select(|_: &mut (), _| {}).into());
+        let mut layer = Layer::default();
+        Menu::new("menu", At::Point(10.0, 10.0), items.into()).build(&look, &mut layer, |_, _| {});
+        col().w_full().h_full().children(layer)
+    }
+
+    #[test]
+    fn arrows_walk_a_menu_opened_with_the_pointer() {
+        let mut rt = Runtime::new((), plain, (300.0, 200.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<()>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/0"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/1"));
     }
 }
