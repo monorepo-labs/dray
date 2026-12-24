@@ -13,6 +13,7 @@ serde_json.workspace = true
 ui-base.workspace = true
 ui-plugins.workspace = true
 ui-settings-rows.workspace = true
+ui-vault.workspace = true
 
 [lints]
 workspace = true

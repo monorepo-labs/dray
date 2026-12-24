@@ -12,6 +12,7 @@ use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
 use ui_base::kit::{self, At, Button, Item, Menu, Size, Variant, focus_ring, menu_trigger};
 use ui_base::{App, Reply, fade, json, radius, type_};
+use ui_vault::secret_field;
 
 use crate::machines::{LOCAL, call};
 use crate::wire::read;
@@ -221,7 +222,7 @@ pub fn key_field(
     let text_key = format!("{key}/text");
     let label_for = text_key.clone();
     let input = kit::input(app.look(), key, edit, placeholder, |field| {
-        let field = field
+        let field = secret_field(&text_key, field)
             .label("API key")
             .secure()
             .on_edit_opt(move |app: &mut App| at(app))
