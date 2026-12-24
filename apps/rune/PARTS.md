@@ -437,6 +437,8 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 
 The panel's frame and tabs, the plan, attachments, More.
 
+From `pr-panel`: a task's pull requests are `ui_prs::prs(app, TASK_VIEW)`, right before the tab is opened. The tab's glyph and number (`prFace`) come from `ui_prs::pr_for`.
+
 Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `lib/plan.ts`
 
 ### runs
@@ -501,13 +503,15 @@ Files: none
 
 The pull requests page.
 
+From `pr-panel`: the pane's own Refresh is `Action::RefreshPanel(PanelTab::Pull)`, and what it read is `ui_prs::prs(app, PAGE_VIEW)`, so the pane needs no read of its own.
+
 Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch.ts` `lib/prInbox.ts`
 
 ### pr-panel
 
 `parts/pr-panel` · needs `prs` `markdown` `open-with` · [cases](port/pulls.md) · 1,189 lines
 
-A task's pull request in the panel: checks, reviews, merge.
+A task's pull request in the panel: checks, reviews, merge. **Done**, bar "Open in <terminal>", which `open-with` has. It fills `Place::Panel(PanelTab::Pull, …)` and `Place::PullBody`, answers `panel_tab`, takes `Action::RefreshPanel`, and keeps the selected task's branch read whether or not its tab is open.
 
 Files: `components/PrPanel.tsx`
 
