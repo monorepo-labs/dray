@@ -135,6 +135,8 @@ impl App {
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
+        let handle = host.handle();
+        ui_icons::on_picture(move || handle.update(|_, _| {}));
         app.init_parts();
         app
     }
