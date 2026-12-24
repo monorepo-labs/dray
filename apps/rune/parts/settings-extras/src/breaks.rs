@@ -1,86 +1,48 @@
 //! The hourly break reminder: whether it runs, how often, which cards it can
 //! show, and a way to see it without waiting the interval out.
 //!
-//! The clock, the cards' drawings and the break screen are the `breaks` job's, in
-//! its `ui_breaks`. Once that is in, `Breaks`, `CARDS` and `plain_tile` here are its.
+//! The clock and the break screen are `parts/breaks`; what a card looks like
+//! and the saved settings are `ui-breaks`.
 
-use rune::{Cursor, El, GridTrack, Tx, col, el, row, text};
-use ui_base::kit::{Button, Look, Size, Variant, segmented_radio};
-use ui_base::{App, Value, icons::dray, icons::lucide, json, radius, type_};
+use rune::{Cursor, El, GridTrack, Tx, col, el, row};
+use ui_base::kit::{Button, Size, Variant, segmented_radio};
+use ui_base::{App, icons::dray, icons::lucide, radius};
+use ui_breaks::{BreakSettings, CARDS, Card, INTERVALS, set_due};
 use ui_settings_rows::{Section, SettingRow, card, note, notes};
 
 use crate::rows::{body, check, switch_row};
 
-const KEY: &str = "ade.breakReminder";
-const INTERVALS: [(i64, &str); 4] = [(30, "30 min"), (45, "45 min"), (60, "60 min"), (90, "90 min")];
-
-/// Each break card's name and line. The hyphen in Push-ups' is the one that never breaks.
-const CARDS: [(&str, &str); 6] = [
-    ("Twist", "Your agents can wait. Your spine can't."),
-    ("Pull-ups", "Your agents can wait. Your spine can't."),
-    ("Side bend", "Stretch, you gorgeous workaholic."),
-    ("Walk", "Legs exist. Go use them."),
-    ("Squats", "Micro-dose ten squats. No prescription."),
-    ("Push-ups", "Give me ten push\u{2011}ups. Right now."),
-];
-
-/// `off` names the cards the reader turned off, so one added later shows up
-/// without them having to find it.
-#[derive(Clone, Debug, PartialEq)]
-struct Breaks {
-    on: bool,
-    minutes: i64,
-    off: Vec<String>,
+/// A tile's width: a third of the page's column, less the card's padding and
+/// gaps. The column is 576px, or what a small window leaves beside the list of
+/// tabs, the sheet's margin and the page's own.
+fn tile_width(window: f32) -> f32 {
+    let column = (window - 240.0 - 8.0 - 64.0).min(576.0);
+    (column - 16.0 - 16.0) / 3.0
 }
 
-impl Breaks {
-    fn of(app: &App) -> Breaks {
-        Breaks::read(app.prefs.get(KEY).unwrap_or(&Value::Null))
-    }
-
-    /// Whatever is missing or misshapen reads as its default.
-    fn read(raw: &Value) -> Breaks {
-        let minutes = raw["minutes"].as_i64().filter(|m| INTERVALS.iter().any(|i| i.0 == *m));
-        let off = raw["off"].as_array();
-        Breaks {
-            on: raw["on"].as_bool().unwrap_or(true),
-            minutes: minutes.unwrap_or(60),
-            off: match off {
-                Some(off) => off.iter().filter_map(Value::as_str).map(String::from).collect(),
-                None => vec!["Pull-ups".into(), "Push-ups".into()],
-            },
-        }
-    }
-
-    fn shows(&self, card: &str) -> bool {
-        !self.off.iter().any(|n| n == card)
-    }
-
-    /// Only one card is left on, and that one stays.
-    fn last(&self) -> bool {
-        CARDS.iter().filter(|c| self.shows(c.0)).count() == 1
-    }
-
-    fn turn(&mut self, card: &str) {
-        if !self.shows(card) {
-            self.off.retain(|n| n != card);
-        } else if !self.last() {
-            self.off.push(card.into());
-        }
-    }
-}
-
-fn change(app: &mut App, change: impl FnOnce(&mut Breaks)) {
-    let mut breaks = Breaks::of(app);
+fn change(app: &mut App, change: impl FnOnce(&mut BreakSettings)) {
+    let mut breaks = BreakSettings::read(app);
     change(&mut breaks);
-    let Breaks { on, minutes, off } = breaks;
-    app.prefs.set(KEY, json!({ "on": on, "minutes": minutes, "off": off }));
+    breaks.save(app);
+}
+
+/// Only one card is left on, and that one stays.
+fn last(breaks: &BreakSettings) -> bool {
+    CARDS.iter().filter(|c| breaks.has(c.name)).count() == 1
+}
+
+fn turn(breaks: &mut BreakSettings, card: &str) {
+    if !breaks.has(card) {
+        breaks.off.retain(|n| n != card);
+    } else if !last(breaks) {
+        breaks.off.push(card.into());
+    }
 }
 
 /// The tab's body.
 pub fn draw(app: &App) -> El {
     let look = app.look();
-    let breaks = Breaks::of(app);
+    let breaks = BreakSettings::read(app);
     let preview = Button::new("breaks/preview")
         .label("Preview")
         .icon(&lucide::EYE)
@@ -88,7 +50,7 @@ pub fn draw(app: &App) -> El {
         .size(Size::Sm)
         .build(look)
         .pl(9.0)
-        .on_press(|_: &mut App, _: &mut Tx| log::debug!("the break screen is not in yet"));
+        .on_press(|app: &mut App, _: &mut Tx| set_due(app, true));
     let power = switch_row(
         look,
         "breaks/on",
@@ -98,10 +60,11 @@ pub fn draw(app: &App) -> El {
         Some(preview),
         |app, on, _| change(app, |b| b.on = on),
     );
-    let at = INTERVALS.iter().position(|i| i.0 == breaks.minutes).unwrap_or(2);
-    let labels = INTERVALS.map(|i| i.1);
+    let at = INTERVALS.iter().position(|m| *m == breaks.minutes).unwrap_or(2);
+    let labels = INTERVALS.map(|m| format!("{m} min"));
+    let labels = labels.each_ref().map(String::as_str);
     let every = segmented_radio(look, "breaks/every", "Remind every", &labels, at, |i, e| {
-        e.on_press(move |app: &mut App, _: &mut Tx| change(app, |b| b.minutes = INTERVALS[i].0))
+        e.on_press(move |app: &mut App, _: &mut Tx| change(app, |b| b.minutes = INTERVALS[i]))
     });
     let every = SettingRow::new("breaks/every/label", "Remind every")
         .icon(&dray::CLOCK)
@@ -123,11 +86,11 @@ pub fn draw(app: &App) -> El {
     ])
 }
 
-fn tile(app: &App, breaks: &Breaks, (name, line): &(&'static str, &str)) -> El {
+fn tile(app: &App, breaks: &BreakSettings, card: &'static Card) -> El {
     let look = app.look();
-    let name = *name;
-    let on = breaks.shows(name);
-    let face = plain_tile(look, line);
+    let name = card.name;
+    let on = breaks.has(name);
+    let face = ui_breaks::tile(app, card, tile_width(app.window.get().size.0));
     let e = col()
         .key(format!("breaks/{name}"))
         .min_w(0.0)
@@ -147,7 +110,7 @@ fn tile(app: &App, breaks: &Breaks, (name, line): &(&'static str, &str)) -> El {
             .child(faded)
             .hover_group_pointer()
             .cursor(Cursor::Pointer)
-            .on_press(move |app: &mut App, _: &mut Tx| change(app, |b| b.turn(name)));
+            .on_press(move |app: &mut App, _: &mut Tx| change(app, |b| turn(b, name)));
     }
     let badge = row()
         .pin(None, Some(8.0), Some(8.0), None)
@@ -157,35 +120,11 @@ fn tile(app: &App, breaks: &Breaks, (name, line): &(&'static str, &str)) -> El {
         .fill(look.var("--break-ink"))
         .child(check(12.0, 3.0, look.var("--break-card")));
     let e = e.child(face.h_full()).child(badge);
-    if breaks.last() {
+    if last(breaks) {
         return e.disabled(true).cursor(Cursor::NotAllowed);
     }
     e.cursor(Cursor::Pointer)
-        .on_press(move |app: &mut App, _: &mut Tx| change(app, |b| b.turn(name)))
-}
-
-/// Stands in for `ui_breaks::tile`: its face, its line and the room the drawing takes.
-fn plain_tile(look: &Look, line: &str) -> El {
-    let font = rune::TextStyle {
-        size: 13.0,
-        line_height: 13.0 * 1.2,
-        tracking: -0.02 * 13.0,
-        ..type_::UI
-    };
-    col()
-        .w_full()
-        .radius(radius::LG)
-        .fill(look.var("--break-card"))
-        .child(el().h(80.0))
-        .child(
-            text(line)
-                .font(font)
-                .color(look.var("--break-ink"))
-                .wrap()
-                .px(12.0)
-                .pt(8.0)
-                .pb(12.0),
-        )
+        .on_press(move |app: &mut App, _: &mut Tx| change(app, |b| turn(b, name)))
 }
 
 #[cfg(test)]
@@ -193,28 +132,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_setting_never_written_or_misshapen_reads_as_its_default() {
-        let fresh = Breaks::read(&Value::Null);
-        assert_eq!((fresh.on, fresh.minutes), (true, 60));
-        assert_eq!(fresh.off, ["Pull-ups", "Push-ups"]);
-        let odd = json!({ "on": "yes", "minutes": 7, "off": ["Walk", 3] });
-        let odd = Breaks::read(&odd);
-        assert_eq!((odd.on, odd.minutes), (true, 60));
-        assert_eq!(odd.off, ["Walk"]);
-    }
-
-    #[test]
     fn the_last_card_on_stays_on() {
         let mut app = App::bare();
-        for (name, _) in CARDS {
-            change(&mut app, |b| b.off.retain(|n| n != name));
+        change(&mut app, |b| b.off.clear());
+        for card in &CARDS {
+            change(&mut app, |b| turn(b, card.name));
         }
-        for (name, _) in CARDS {
-            change(&mut app, |b| b.turn(name));
-        }
-        let breaks = Breaks::of(&app);
-        assert!(breaks.last() && breaks.shows("Push-ups"));
-        change(&mut app, |b| b.turn("Walk"));
-        assert!(Breaks::of(&app).shows("Walk"));
+        let breaks = BreakSettings::read(&app);
+        assert!(last(&breaks) && breaks.has("Push-ups"));
+        change(&mut app, |b| turn(b, "Walk"));
+        assert!(BreakSettings::read(&app).has("Walk"));
     }
 }

@@ -3060,6 +3060,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "ui-base",
+ "ui-breaks",
  "ui-settings-rows",
 ]
 

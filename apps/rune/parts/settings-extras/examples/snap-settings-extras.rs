@@ -12,7 +12,7 @@ use part_settings_extras::{Os, SettingsExtras};
 use rune::{El, TextStyle, col, el, row, text};
 use ui_base::cloud::{Host, Server, ServerStatus};
 use ui_base::kit::At;
-use ui_base::{App, Place, Reply, Value, fixture, json, snapshot};
+use ui_base::{App, Place, Reply, Value, WindowFacts, fixture, json, snapshot};
 use ui_settings_rows::{Heading, with_heading};
 
 const IMPORT: &str = include_str!("../fixtures/import.json");
@@ -212,6 +212,11 @@ fn labs(app: &mut App, state: &str, voice: &str) {
 }
 
 fn page(app: &App, tab: &'static str, title: &str) -> El {
+    // The page's window, not the piece of it on this stage.
+    app.window.set(WindowFacts {
+        size: (1200.0, 800.0),
+        ..app.window.get()
+    });
     let (body, heading) = with_heading(|| app.draw(Place::SettingsTab(tab)));
     frame(app, title, heading, body)
 }
