@@ -864,8 +864,6 @@ Settings' Vault tab. **Done.** It answers `SettingsTab("secrets")` and puts Add 
 
 Left: `machines` must fill `ui_vault::Machines`, `Machine::boat` included, and pass each server's events to `part_vault_settings::hear` as well as `ui_vault::hear`.
 
-From main (#2504): after too many wrong passphrases a vault waits. Draw `ui_vault::too_many_tries(vault_wait(app, server))` as the error of Unlock and Change passphrase, keep their button off meanwhile, and pass each refusal through `note_wait` first.
-
 Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettings.tsx`
 
 ### servers

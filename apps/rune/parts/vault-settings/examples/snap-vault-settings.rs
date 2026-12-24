@@ -140,6 +140,12 @@ fn main() {
             form(app, REMOTE, Mode::Unlock, &["nope"], None);
             card(app, REMOTE).error = Some("wrong passphrase".into());
         }),
+        ("waiting", |app| {
+            setup(app);
+            let locked = json!({ "keeper": "passphrase", "state": "locked", "retryAfterMs": 240_000 });
+            set(app, REMOTE, locked);
+            form(app, REMOTE, Mode::Unlock, &["nope"], None);
+        }),
         ("unlocking", |app| {
             setup(app);
             form(app, REMOTE, Mode::Unlock, &["correct horse"], None);

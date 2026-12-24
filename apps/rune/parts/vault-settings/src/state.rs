@@ -6,7 +6,7 @@ use rune::{SecretInput, SecretString, TextEdit, Tx};
 use serde_json::json;
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::{App, Reply, error_text};
-use ui_vault::{LOCAL, locked, passphrase_problem, reachable, vault};
+use ui_vault::{LOCAL, locked, note_wait, passphrase_problem, reachable, vault, vault_wait};
 
 use crate::card;
 use crate::vaults::{self, Secret, name_ok};
@@ -154,6 +154,8 @@ fn wait(app: &mut App, server: &str) -> Option<impl FnOnce(&mut App, Result<(), 
     card.error = None;
     let (from, ticket) = (server.to_string(), card.ticket);
     Some(move |app: &mut App, done: Result<(), String>, _: &mut Tx| {
+        // A refusal for too many tries is counted down, not kept as the card's error.
+        let waits = done.as_ref().is_err_and(|e| note_wait(app, &from, e));
         let Some(card) = state(app).cards.get_mut(&from).filter(|c| c.ticket == ticket) else {
             return;
         };
@@ -163,7 +165,8 @@ fn wait(app: &mut App, server: &str) -> Option<impl FnOnce(&mut App, Result<(), 
                 card.mode = Mode::Idle;
                 card.values.clear();
             }
-            Err(e) => card.error = Some(e),
+            Err(e) if !waits => card.error = Some(e),
+            Err(_) => {}
         }
     })
 }
@@ -190,6 +193,14 @@ pub fn reset(app: &mut App, server: &str) {
     }
 }
 
+/// Milliseconds until `mode`'s form can be sent, after too many wrong passphrases.
+pub fn wait_left(app: &App, server: &str, mode: Mode) -> u64 {
+    match mode {
+        Mode::Unlock | Mode::Change => vault_wait(app, server),
+        _ => 0,
+    }
+}
+
 impl Card {
     /// Whether the open form can be sent.
     pub fn ready(&self) -> bool {
@@ -212,10 +223,10 @@ impl Card {
 
 /// The open form's button, or Return in one of its fields.
 pub fn submit(app: &mut App, server: &str) {
-    let Some(card) = state(app).cards.get(server) else {
+    let Some(card) = app.part::<State>().and_then(|s| s.cards.get(server)) else {
         return;
     };
-    if card.busy || !card.ready() {
+    if card.busy || !card.ready() || wait_left(app, server, card.mode) > 0 {
         return;
     }
     let copy = |v: &SecretInput| SecretString::new(v.expose_secret(str::to_string));

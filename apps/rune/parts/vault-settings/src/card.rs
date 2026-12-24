@@ -8,7 +8,7 @@ use ui_base::kit::{Button, Entry, FieldState, Item, Menu, Size, Variant};
 use ui_base::store::time;
 use ui_base::{App, fade, type_};
 use ui_settings_rows::{CardRow, IconTile, IconToggle, card as settings_card};
-use ui_vault::{locked, machine_name, reachable, vault};
+use ui_vault::{locked, machine_name, reachable, too_many_tries, vault};
 
 use crate::rows::{self, LOCK, LOCK_DASHED, LOCK_OPEN};
 use crate::state::{self, Card, Mode, State};
@@ -68,7 +68,11 @@ pub fn draw(app: &App, state: &State, server: &str) -> El {
     if open {
         head = head.below(form(app, server, card));
     }
-    if let Some(error) = &card.error {
+    let error = match state::wait_left(app, server, card.mode) {
+        0 => card.error.clone(),
+        wait => Some(too_many_tries(wait)),
+    };
+    if let Some(error) = &error {
         head = head.below(rows::problem(look, error).role("alert"));
     }
     let head = head.build(look).key(format!("vault/{server}/row"));
@@ -216,7 +220,7 @@ fn form(app: &App, server: &str, card: &Card) -> El {
     };
     let mut send = Button::new(format!("vault/{server}/send"))
         .label(verb)
-        .disabled(card.busy || !card.ready());
+        .disabled(card.busy || !card.ready() || state::wait_left(app, server, card.mode) > 0);
     if card.mode == Mode::Unlock {
         send = send.icon(&LOCK_OPEN);
     }

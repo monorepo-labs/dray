@@ -147,6 +147,34 @@ fn a_wrong_passphrase_keeps_the_form_and_says_so() {
 }
 
 #[test]
+fn too_many_wrong_ones_hold_the_form_until_the_wait_ends() {
+    let mut app = app("locked");
+    let tx = &mut Tx::default();
+    state::unlock(&mut app, LOCAL, tx);
+    refuse("unlock_vault", "Too many tries. Try again in 1 min.");
+    type_in(&mut app, &["nope"]);
+    state::submit(&mut app, LOCAL);
+    let left = |app: &App, mode| state::wait_left(app, LOCAL, mode);
+    assert!(left(&app, Mode::Unlock) > 0 && left(&app, Mode::Change) > 0);
+    assert_eq!(left(&app, Mode::Set), 0);
+    assert_eq!(
+        (card(&app).mode, card(&app).error.as_ref()),
+        (Mode::Unlock, None),
+        "the countdown is the line, so none is left once it ends"
+    );
+
+    SENT.take();
+    type_in(&mut app, &["correct horse"]);
+    state::submit(&mut app, LOCAL);
+    assert!(sent().is_empty(), "the button is off, and Return with it");
+
+    REFUSED.take();
+    vault_is(&mut app, "passphrase", "locked");
+    state::submit(&mut app, LOCAL);
+    assert_eq!(vault(&app), Some(VaultState::Open));
+}
+
+#[test]
 fn cancelling_drops_what_was_typed_and_the_error() {
     let mut app = app("locked");
     let tx = &mut Tx::default();
