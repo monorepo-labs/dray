@@ -251,10 +251,11 @@ fn add(app: &mut App, server: Server, path: String) {
 
 /// The OS's own folder dialog, which sees this machine alone.
 pub fn choose_folder(tx: &mut Tx) {
-    tx.open_folder(FileDialogOptions::default(), |app: &mut App, answer, _| match answer {
-        Ok(Some(folder)) => add(app, None, folder.to_string_lossy().into_owned()),
+    tx.open_folder(FileDialogOptions::default(), |app: &mut App, answer, _| {
         // React says nothing of a dialog that failed to open either.
-        Ok(None) | Err(_) => {}
+        if let Ok(Some(folder)) = answer {
+            add(app, None, folder.to_string_lossy().into_owned());
+        }
     });
 }
 
