@@ -426,6 +426,8 @@ The composer: send, stop, drafts, the context ring, the toolbar. At launch it pu
 
 From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`, and act `Dictating`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
 
+From `browser`: make a new task's session under `app.part_mut::<NewTaskBrowser>().id()`, unless it is one sent again, so it gets the tabs opened on the New task page. `browser` readies the next id on `Sending`.
+
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
 ### attachments
@@ -589,7 +591,7 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
 - The new tab's Diff, Files and Terminal cards show once `tabs` fills `TurnSlot` for the session, and `tabs` takes `Action::TurnTab`.
 - The engine draws at `Place::WebPage(browser, tab)`, laid out at the size that place is given. It is composited, so nothing hides or freezes a page under a menu as React must.
-- `NewTaskBrowser` (`crates/base`) is the New task page's browser: `take` hands its tabs to the task it starts.
+- `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
 - Left, in a second PR: `pages` behind the calls, with page dialogs, permission and password prompts and `flush` before a profile is copied; `ui_base::pages::Pages` lent to `browser-control`, which sweeps idle tabs; `Part::tabs` as `tabs` lands it.
 - Stand-ins: `leave_if_empty` goes to the last new tab where React goes to the neighbour, which the row knows; `Web.machines` is empty until `machines` fills it; a link in a task under a bot opens in the task's own browser.
 

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use ui_base::store::Store;
 use ui_base::store::crew::{self, Heard};
 use ui_base::store::time::{millis, now_millis};
-use ui_base::{Action, App, NewTaskBrowser, Page, View, error_text};
+use ui_base::{Action, App, NewTaskBrowser, Page, Start, View, error_text};
 
 use crate::address::{self, Visit};
 use crate::web::{Ask, Device, Machine, Pane, ParkedPage, Servers, Stopped, Tab, Viewport, Web, tabs_from};
@@ -666,7 +666,8 @@ pub fn file_spaces(app: &mut App) {
     let mut filed: Vec<_> = sessions.collect();
     if let Some(b) = app.part::<NewTaskBrowser>() {
         // Always named, or with no project it keeps the last one's space.
-        filed.push((b.id().into(), b.project.as_deref().and_then(of)));
+        let project = app.part::<Start>().and_then(|s| s.project.as_deref());
+        filed.push((b.id().into(), project.and_then(of)));
     }
     if web(app).file_spaces(filed) {
         let spaces = json!({ "spaces": web(app).spaces });

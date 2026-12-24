@@ -6,8 +6,6 @@ pub struct NewTaskBrowser {
     id: String,
     /// Whether it fills the page, in place of the composer.
     pub lit: bool,
-    /// The composer's project, by path, for the space its profile comes from.
-    pub project: Option<String>,
 }
 
 impl Default for NewTaskBrowser {
@@ -15,7 +13,6 @@ impl Default for NewTaskBrowser {
         NewTaskBrowser {
             id: crate::new_id(),
             lit: false,
-            project: None,
         }
     }
 }
@@ -28,12 +25,7 @@ impl NewTaskBrowser {
     /// Hands the id to the task being sent and readies a fresh one, so the page
     /// opens empty again behind it.
     pub fn take(&mut self) -> String {
-        let project = self.project.clone();
-        let fresh = NewTaskBrowser {
-            project,
-            ..Default::default()
-        };
-        std::mem::replace(self, fresh).id
+        std::mem::take(self).id
     }
 
     /// Puts a taken id back after a send that made no task, so the tabs and the

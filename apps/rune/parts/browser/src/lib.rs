@@ -20,7 +20,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::icons::lucide;
 use ui_base::kit::{Item, Menu};
-use ui_base::{Action, App, Engine, NewTaskBrowser, Page, Part, Place, RowTab, Shortcut, TabAsk, View, pressed, type_};
+use ui_base::{
+    Action, App, Engine, NewTaskBrowser, Page, Part, Place, RowTab, Shortcut, Start, TabAsk, View, pressed, type_,
+};
 
 use crate::calls::web;
 use crate::web::{Pane, Web, tabs_from};
@@ -165,6 +167,19 @@ impl Part for Browser {
                 let browser = calls::browser_of(app, session);
                 asked(app, &browser, key, ask, tx);
             }
+            // Both are `new-task`'s to take. One sent again keeps its first id,
+            // which this page no longer holds.
+            Action::Sending(id) => {
+                let own = app.part_mut::<NewTaskBrowser>();
+                if own.id() == id {
+                    own.take();
+                }
+                return false;
+            }
+            Action::SendEnded(id, false) => {
+                app.part_mut::<NewTaskBrowser>().give_back(id.clone());
+                return false;
+            }
             _ => return false,
         }
         true
@@ -300,7 +315,7 @@ fn watchers(app: &App) -> El {
     });
     let new = app
         .part::<NewTaskBrowser>()
-        .map(|b| format!("{}/{:?}", b.id(), b.project));
+        .map(|b| format!("{}/{:?}", b.id(), app.part::<Start>().and_then(|s| s.project.as_ref())));
     let filed = format!("spaces/{}/{}", app.store.list_version, new.unwrap_or_default());
     el().key("browser/watch")
         .absolute(0.0, 0.0)

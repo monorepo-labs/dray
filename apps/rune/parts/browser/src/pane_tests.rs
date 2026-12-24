@@ -2,7 +2,9 @@
 
 use rune::{El, Key, KeyEvent, Mods, Runtime, col};
 use serde_json::json;
-use ui_base::{Action, App, Engine, NewTaskBrowser, Page, Part, Place, TabAsk, TurnSlot, View, fixture, offscreen};
+use ui_base::{
+    Action, App, Engine, NewTaskBrowser, Page, Part, Place, Start, TabAsk, TurnSlot, View, fixture, offscreen,
+};
 
 use crate::Browser;
 use crate::calls::{self, web};
@@ -253,6 +255,48 @@ fn the_new_task_page_opens_a_tab_before_anyone_else_has_asked() {
     window.update(|app, _| app.nav.page = Page::NewTask);
     new_tab(&mut window);
     assert!(window.state.part::<NewTaskBrowser>().is_some_and(|b| b.lit));
+}
+
+#[test]
+fn the_new_task_pages_browser_is_filed_under_the_picked_projects_space() {
+    let mut window = browser();
+    let own = |app: &App| {
+        let id = app.part::<NewTaskBrowser>().map(|b| b.id().to_string())?;
+        app.part::<Web>()?.spaces.get(&id).cloned()
+    };
+    let path = window.state.store.projects[0].path.clone();
+    window.update(|app, _| {
+        app.part_mut::<NewTaskBrowser>();
+        app.store.projects[0].space = Some("Client".into());
+        app.part_mut::<Start>().project = Some(path);
+    });
+    settle(&mut window);
+    assert_eq!(own(&window.state).as_deref(), Some("Client"));
+    window.update(|app, _| app.part_mut::<Start>().project = None);
+    settle(&mut window);
+    assert_eq!(own(&window.state), None);
+}
+
+#[test]
+fn a_task_sent_from_the_page_takes_its_tabs_and_a_failed_send_brings_them_back() {
+    let mut window = browser();
+    let own = |window: &Runtime<App>| {
+        let b = window.state.part::<NewTaskBrowser>().expect("there");
+        (b.id().to_string(), b.lit)
+    };
+    window.update(|app, _| app.nav.page = Page::NewTask);
+    new_tab(&mut window);
+    let (id, lit) = own(&window);
+    assert!(lit);
+    let say = |window: &mut Runtime<App>, action| window.update(|app, tx| app.act(action, tx));
+    say(&mut window, Action::Sending("another".into()));
+    assert_eq!(own(&window), (id.clone(), true), "one sent again has its own id");
+    say(&mut window, Action::Sending(id.clone()));
+    assert!(own(&window).0 != id && !own(&window).1);
+    say(&mut window, Action::SendEnded(id.clone(), true));
+    assert_ne!(own(&window).0, id, "the task has it now");
+    say(&mut window, Action::SendEnded(id.clone(), false));
+    assert_eq!(own(&window).0, id);
 }
 
 fn new_tab(window: &mut Runtime<App>) {
