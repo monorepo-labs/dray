@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{App as Host, El};
+use rune::El;
 use serde_json::Value;
 use ui_wire::{Reply, Wire};
 
@@ -15,6 +15,9 @@ use crate::{App, Part};
 
 /// A name, and what puts the app in the state to draw.
 pub type Scene = (&'static str, fn(&mut App));
+
+/// A reply that never lands, for what the wait for one looks like.
+pub const WAITING: Reply = Err(Value::Null);
 
 /// Runs Rune's snapshot tool over `scenes`. `DRAY_UI_MODE=light` and
 /// `DRAY_UI_THEME=gruvbox` draw them in another look.
@@ -33,16 +36,7 @@ pub fn run(scenes: &'static [Scene]) {
         app
     };
     let spec = crate::window::spec(init);
-    Host::new(rune::AppSpec { scenes, ..spec }).run();
-}
-
-/// `app` in a window that is never shown, for a test to press and type in.
-pub fn headless(app: App, size: (f32, f32)) -> rune::Runtime<App> {
-    let mut window = Host::new(crate::window::spec(App::bare))
-        .with_state(app)
-        .headless_runtime(size, rune::Env::new(true, 1.0));
-    window.frame(0.0);
-    window
+    crate::window::host(rune::AppSpec { scenes, ..spec }).run();
 }
 
 impl App {
@@ -72,7 +66,7 @@ impl App {
         self.replies(&own);
     }
 
-    /// [`App::answers`] where some of them are refusals.
+    /// [`App::answers`] where some are refusals, or [`WAITING`] for good.
     pub fn replies(&mut self, replies: &[(&str, Reply)]) {
         let answer = |reply: &Reply| {
             let reply = reply.clone();

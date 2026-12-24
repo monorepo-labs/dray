@@ -128,7 +128,7 @@ fn earlier_tasks(app: &App, tasks: &[&SessionIndexItem]) -> El {
         let entries = tasks.iter().map(|task| {
             let bot = data::bot_of(app, task);
             let id = task.session_id.clone();
-            let mut item = Item::new(task_name(bot, task));
+            let mut item = Item::new(task_name(bot, task)).truncate();
             if let Some(bot) = bot {
                 item = item.lead(faces::bot_face(look, &avatar(bot), 16.0, faces::Mood::Idle));
             }
