@@ -36,6 +36,16 @@ pub fn run(scenes: &'static [Scene]) {
     Host::new(rune::AppSpec { scenes, ..spec }).run();
 }
 
+/// The app `setup` leaves, in a window that is not there, for a test to press keys and buttons in.
+pub fn window(setup: fn(&mut App)) -> rune::Runtime<App> {
+    let mut app = App::bare();
+    setup(&mut app);
+    let host = Host::new(crate::window::spec(App::bare)).with_state(app);
+    let mut window = host.headless_runtime((1200.0, 800.0), rune::Env::new(true, 1.0));
+    window.frame(0.0);
+    window
+}
+
 impl App {
     /// Draws `view` alone, `size` points, where the window would be. The PNG is cut to it.
     pub fn stage(&mut self, size: (f32, f32), view: fn(&App) -> El) {

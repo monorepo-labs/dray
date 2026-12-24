@@ -45,6 +45,15 @@ pub enum PanelTab {
     More,
 }
 
+/// A picture or a recording, by its path on the session's machine, an
+/// `http(s)` address, or a `data:` URL.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaItem {
+    pub src: String,
+    pub name: String,
+    pub video: bool,
+}
+
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
 /// name, so a part can be written, or be missing, without its neighbours knowing.
 #[derive(Clone, Copy)]
@@ -69,6 +78,11 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// A recording played where a message names it: which player, the pictures
+    /// and recordings of that message in page order, and this one's place there.
+    Player(&'a str, &'a [MediaItem], usize),
+    /// A picture's or a recording's thumbnail, cropped to fill its box.
+    Thumb(&'a MediaItem),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +112,12 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Look at a message's pictures and recordings over the whole window, from
+    /// the one at `at`. Sent again while they are up, it replaces them.
+    ViewMedia {
+        items: Vec<MediaItem>,
+        at: usize,
+    },
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
