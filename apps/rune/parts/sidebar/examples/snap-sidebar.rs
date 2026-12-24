@@ -25,8 +25,8 @@ fn setup(app: &mut App) {
 fn stages(app: &mut App) {
     setup(app);
     let mut all = read(STAGES);
-    app.store.marks = serde_json::from_value(all["marks"].take()).expect("marks");
     app.store.land_sessions(all["sessions"].take());
+    part_sidebar::scene::marks(app, all["marks"].take());
     app.store.machines = [("box", None), ("vps", Some("Boat stopped this sandbox"))]
         .map(|(id, offline)| {
             let (name, offline) = (id.to_string(), offline.map(String::from));
@@ -55,8 +55,8 @@ fn settled(app: &mut App) {
             offline: Some("Can't reach build-box".into()),
         },
     );
-    app.store.marks = serde_json::from_value(read(STAGES)["marks"].take()).expect("marks");
     app.store.land_settled(read(SETTLED));
+    part_sidebar::scene::marks(app, read(STAGES)["marks"].take());
     part_sidebar::scene::settled(app);
     app.nav.session = None;
 }

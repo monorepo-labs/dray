@@ -17,7 +17,7 @@ use crate::marks::{Under, under};
 use crate::projects::{LOCAL, checkouts, name, scope, server_of, sole_server};
 use crate::row::{Spot, TITLE, draft, draft_key, facts, offline, row_key, session};
 use crate::runs::{Run, count, drafts_shown, query, runs, settled_shown, step, window};
-use crate::{State, current, drafts, jump, later, open_draft, state};
+use crate::{State, current, drafts, jump, later, open_draft, state, watch};
 
 /// Rows the settled list opens at, and how many more each time its end is near.
 const STEP: usize = 40;
@@ -142,6 +142,7 @@ fn toggle_settled(app: &mut App, tx: &mut Tx) {
     if app.part_mut::<State>().settled {
         app.read(Read::Settled);
     }
+    watch::follow(app);
     show_open(app, tx);
 }
 
@@ -153,6 +154,7 @@ fn toggle_drafts(app: &mut App, tx: &mut Tx) {
     } else {
         drafts::leave(app);
     }
+    watch::follow(app);
     show_open(app, tx);
 }
 

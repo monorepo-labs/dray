@@ -155,7 +155,7 @@ pub fn runs<'a>(app: &'a App, under: &Under) -> Vec<Run<'a>> {
     let live = Live {
         status: &|i| app.store.status(i),
         asking: &|id| under.asking.contains(id),
-        mark: &|i| pull(&app.store, i).map(standing),
+        mark: &|i| pull(app, i).map(standing),
         now: app.now,
     };
     live_runs(&items, &splits(app), &live)

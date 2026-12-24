@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 
 use dray_core::bots::{Bot, BotPreview};
 use dray_core::events::{AgentEvent, AgentEventPayload as P, BackgroundTask};
-use dray_core::github::PrMark;
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus};
 use serde::de::DeserializeOwned;
@@ -75,8 +74,6 @@ pub struct Store {
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
     /// Prompts typed mid-turn, as `queue_changed` carries them.
     pub queued: HashMap<String, Value>,
-    /// Each repo's pull requests by branch: what a row is marked with. The `prs` job fills it.
-    pub marks: HashMap<String, HashMap<String, PrMark>>,
     /// Every other machine, by the id its paths carry. The `machines` job fills it.
     pub machines: HashMap<String, Machine>,
     /// The task the reader marked unread by hand. It stays so under their eyes, until opened again.

@@ -13,6 +13,7 @@ mod menu;
 mod projects;
 mod row;
 mod runs;
+mod watch;
 
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,9 @@ struct State {
     jump: jump::Jump,
     /// The checkout a dev build runs from. `None` in a release.
     dev: Option<String>,
+    /// The repos whose marks are being read, and the open task with whether it runs.
+    watching: Option<ui_prs::Watch>,
+    turn: (Option<String>, bool),
     /// The modifiers held, to tell one going down from one let go.
     held: Mods,
 }
@@ -80,7 +84,12 @@ impl Part for Sidebar {
         drafts::reload(app);
     }
 
+    fn listed(&self, app: &mut App) {
+        watch::follow(app);
+    }
+
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        watch::heard(app, name, payload);
         match name {
             "drafts_changed" => drafts::reload(app),
             "session_deleted" => {
@@ -312,6 +321,15 @@ fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
 /// What a snapshot can't reach by holding a key or the pointer: puts the part in a state directly.
 pub mod scene {
     use super::*;
+
+    /// Answers the marks as the server does, off `{ repo: { branch: mark } }`.
+    pub fn marks(app: &mut App, marks: Value) {
+        app.answer_with(&["pr_marks"], move |_, args| {
+            let repo = marks[args["cwd"].as_str().unwrap_or_default()].as_object();
+            Ok(repo.map(|m| m.values().cloned().collect()).unwrap_or_default())
+        });
+        watch::follow(app);
+    }
 
     pub fn settled(app: &mut App) {
         app.part_mut::<State>().settled = true;

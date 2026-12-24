@@ -104,7 +104,7 @@ pub fn facts(app: &App, r: &Row, under: &Under, spot: Spot) -> Facts {
     let item: &SessionIndexItem = r.item;
     let (id, state) = (&item.session_id, state(app));
     let status = app.store.status(item);
-    let pr = pull(&app.store, item);
+    let pr = pull(app, item);
     let offline = offline(app, &item.cwd).map(String::from);
     let is = |held: &Option<String>| held.as_ref() == Some(id);
     Facts {

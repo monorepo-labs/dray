@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ui_base::App;
 use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::icons::lucide;
@@ -12,18 +13,9 @@ use ui_base::store::Store;
 use ui_base::store::order::Mark;
 use ui_base::theme::Theme;
 
-/// The branch a session's work is on, which is what a pull request is matched by.
-fn branch(item: &SessionIndexItem) -> Option<String> {
-    // A settled sandbox task's checkout is the next task's to move.
-    if item.worktree_removed || (item.in_place && item.archived) {
-        return item.branch.clone();
-    }
-    let own = || item.worktree_name.as_ref().map(|name| format!("worktree-{name}"));
-    item.branch.clone().or_else(own)
-}
-
-pub fn pull<'a>(store: &'a Store, item: &SessionIndexItem) -> Option<&'a PrMark> {
-    store.marks.get(&item.project_path)?.get(&branch(item)?)
+/// The pull request on a task's branch, off the marks held for its repo.
+pub fn pull<'a>(app: &'a App, item: &SessionIndexItem) -> Option<&'a PrMark> {
+    ui_prs::pr_for(app, &item.project_path, ui_prs::session_branch(item, None).as_deref())
 }
 
 /// As far as the order of the list cares.
@@ -226,24 +218,6 @@ mod tests {
     fn hidden_sessions_in_a_ring_end() {
         let items = [item("a", Some("b"), true), item("b", Some("a"), true)];
         assert_eq!(sorted(&read(&items, &["a"], &[]).asking), ["a", "b"]);
-    }
-
-    #[test]
-    fn a_branch_is_the_record_then_the_worktrees_own() {
-        let mut item = item("a", None, false);
-        assert_eq!(branch(&item), None);
-        item.worktree_name = Some("fix".into());
-        assert_eq!(branch(&item).as_deref(), Some("worktree-fix"));
-        item.branch = Some("feat".into());
-        assert_eq!(branch(&item).as_deref(), Some("feat"));
-        // Settled in the project's own checkout: the record still says whose work it was.
-        item.worktree_name = None;
-        item.archived = true;
-        assert_eq!(branch(&item).as_deref(), Some("feat"));
-        item.worktree_name = Some("fix".into());
-        item.branch = None;
-        item.worktree_removed = true;
-        assert_eq!(branch(&item), None);
     }
 
     #[test]
