@@ -1,6 +1,4 @@
-use std::collections::HashMap;
-
-use rune::Tx;
+use rune::{Ime, Tx};
 use serde_json::{Value, json};
 use ui_base::{App, Nav, PanelTab};
 
@@ -127,6 +125,69 @@ mod take_disk {
     }
 }
 
+/// React's text box holds what is being composed as its value, so the draft is
+/// dirty from the first step of it.
+mod composing {
+    use super::*;
+
+    /// "one", with `text` being composed at its end.
+    fn composing(text: &str) -> Ready {
+        let mut body = Ready::new("one");
+        body.edit.set_caret(3);
+        body.edit.ime(&Ime::Preedit(text.into(), None, Vec::new()));
+        body
+    }
+
+    #[test]
+    fn counts_as_an_edit() {
+        let body = composing("か");
+        assert_eq!(body.draft(), "oneか");
+        assert!(doc(Body::Ready(body)).dirty());
+    }
+
+    #[test]
+    fn is_kept_and_flagged_where_the_file_changes_under_it() {
+        let mut body = composing("か");
+        body.take_disk("two");
+        assert_eq!((&*body.draft(), &*body.base, body.stale), ("oneか", "one", true));
+        body.edit.ime(&Ime::Commit("書".into()));
+        assert_eq!((&*body.draft(), body.stale), ("one書", true));
+    }
+
+    #[test]
+    fn stands_over_what_it_replaces() {
+        let mut body = Ready::new("one two");
+        (body.edit.anchor, body.edit.focus) = (0, 3);
+        body.edit.ime(&Ime::Preedit("か".into(), None, Vec::new()));
+        assert_eq!(body.draft(), "か two");
+    }
+
+    #[test]
+    fn goes_where_the_reader_takes_the_file_instead() {
+        let mut body = composing("か");
+        body.take_disk("two");
+        let mut app = App::bare();
+        app.answers(&[("read_doc", json!("two"))]);
+        put(&mut app, "s", doc(Body::Ready(body)));
+        reload_doc(&mut app, "s", "/a/README.md");
+        let held = super::body(&app, "s", "/a/README.md");
+        assert_eq!(
+            (&*held.draft(), held.stale, held.edit.is_composing()),
+            ("two", false, false)
+        );
+    }
+
+    #[test]
+    fn is_saved_as_it_reads() {
+        let mut app = App::bare();
+        put(&mut app, "s", doc(Body::Ready(composing("か"))));
+        let sent = begin_save(&mut app, "s", "/a/README.md", false).expect("dirty");
+        assert_eq!(sent.text, "oneか");
+        land_save(&mut app, sent, Ok(json!("saved")));
+        assert!(!find(&app, "s", "/a/README.md").expect("open").dirty());
+    }
+}
+
 mod docs_belong_to_the_session_they_were_opened_from {
     use super::*;
 
@@ -193,16 +254,15 @@ mod files_view_drafts {
         typed(&mut app, &store, PATH, "one!");
         sync_doc(&mut app, &store, PATH, "two");
         let held = body(&app, &store, PATH);
-        assert_eq!((held.draft(), &*held.base, held.stale), ("one!", "one", true));
+        assert_eq!((&*held.draft(), &*held.base, held.stale), ("one!", "one", true));
 
         assert!(hold_file_close(&mut app, "s", PATH));
-        assert_eq!(file_close_question(&app, "s"), Some(PATH));
-        assert_eq!(file_close_question(&app, "other"), None);
+        assert_eq!(file_close_question(&app), Some(("s", PATH)));
         assert_eq!(answer_file_close(&mut app, false), None);
         assert_eq!(paths(&app, &store), [PATH]);
 
         assert!(hold_file_close(&mut app, "s", PATH));
-        assert_eq!(answer_file_close(&mut app, true).as_deref(), Some(PATH));
+        assert_eq!(answer_file_close(&mut app, true), Some(("s".into(), PATH.into())));
         assert!(paths(&app, &store).is_empty());
     }
 
@@ -213,7 +273,7 @@ mod files_view_drafts {
         sync_doc(&mut app, &store, PATH, "a");
         sync_doc(&mut app, &store, PATH, "b");
         let held = body(&app, &store, PATH);
-        assert_eq!((held.draft(), &*held.base, held.stale), ("b", "b", false));
+        assert_eq!((&*held.draft(), &*held.base, held.stale), ("b", "b", false));
         assert!(!hold_file_close(&mut app, "s", PATH));
         assert!(paths(&app, &store).is_empty());
     }
@@ -226,7 +286,7 @@ mod files_view_drafts {
         typed(&mut app, &store, PATH, "ab");
         begin_save(&mut app, &store, PATH, false);
         assert!(hold_file_close(&mut app, "s", PATH));
-        assert_eq!(file_close_question(&app, "s"), None);
+        assert_eq!(file_close_question(&app), None);
     }
 }
 
@@ -255,7 +315,7 @@ mod saving {
         typed(&mut app, "s", PATH, "two, more");
         land_save(&mut app, sent, Ok(json!("saved")));
         let held = body(&app, "s", PATH);
-        assert_eq!((&*held.base, held.draft(), held.saving), ("two", "two, more", false));
+        assert_eq!((&*held.base, &*held.draft(), held.saving), ("two", "two, more", false));
     }
 
     #[test]
@@ -286,7 +346,7 @@ mod saving {
         land_save(&mut app, sent, Err(json!("No file at this path.")));
         let held = body(&app, "s", PATH);
         assert_eq!(held.save_error.as_deref(), Some("No file at this path."));
-        assert_eq!((held.draft(), held.saving), ("two", false));
+        assert_eq!((&*held.draft(), held.saving), ("two", false));
     }
 
     #[test]
@@ -322,7 +382,7 @@ mod opening {
         assert_eq!(active(&app, "s").map(|d| &*d.path), Some("/A.md"));
         assert_eq!(app.nav.panel, Some(PanelTab::Docs));
         let held = body(&app, "s", "/A.md");
-        assert_eq!((held.draft(), &*held.base, held.stale), ("mine", "one", false));
+        assert_eq!((&*held.draft(), &*held.base, held.stale), ("mine", "one", false));
     }
 
     #[test]
@@ -342,7 +402,7 @@ mod opening {
         app.answers(&[]);
         refresh_active(&mut app, "s");
         let held = body(&app, "s", "/A.md");
-        assert_eq!(held.draft(), "one");
+        assert_eq!(&*held.draft(), "one");
         assert!(held.save_error.is_some());
     }
 
@@ -369,21 +429,6 @@ mod opening {
         open(&mut app, "s", "/B.md");
         close_doc(&mut app, "s", "/A.md");
         assert_eq!(active(&app, "s").map(|d| &*d.path), Some("/B.md"));
-    }
-
-    /// `isMarkdownPath`, whose own tests are the `text` job's.
-    #[test]
-    fn only_markdown_files_open_here() {
-        let cases = HashMap::from([
-            ("/a/README.md", true),
-            ("/a/Notes.MARKDOWN", true),
-            ("/a/page.mdx", false),
-            ("/a.md/file.rs", false),
-            ("/a/notes.md/", false),
-        ]);
-        for (path, opens) in cases {
-            assert_eq!(opens_as_doc(path), opens, "{path}");
-        }
     }
 }
 

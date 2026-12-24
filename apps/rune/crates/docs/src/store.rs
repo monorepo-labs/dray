@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use rune::{TextEdit, Tx};
@@ -45,13 +46,23 @@ impl Ready {
         }
     }
 
-    pub fn draft(&self) -> &str {
-        &self.edit.text
+    /// The draft as it reads on screen, with what an input method is composing in
+    /// place. A browser's text box holds that as its value; Rune keeps it apart
+    /// until it is committed.
+    pub fn draft(&self) -> Cow<'_, str> {
+        let text = &self.edit.text;
+        match self.edit.preedit() {
+            Some((composed, _)) => {
+                let (from, to) = self.edit.range();
+                Cow::Owned(format!("{}{composed}{}", &text[..from], &text[to..]))
+            }
+            None => Cow::Borrowed(text),
+        }
     }
 
     fn adopt(&mut self, text: &str) {
         self.base = text.into();
-        if self.edit.text != text {
+        if self.draft() != text {
             // The caret goes to the end, where a browser puts it when a text box's value is set.
             self.edit.replace_text(text);
             self.edit.set_caret(text.len());
@@ -137,7 +148,7 @@ struct Docs {
     /// a late answer neither overwrites a newer one nor brings back a closed doc.
     /// Never reset, or a doc closed and opened again could take the old answer.
     seq: HashMap<(String, String), u64>,
-    /// A Files tab whose close waits on the reader: its session and path.
+    /// A Files tab whose close waits on the reader: its files key and path.
     closing: Option<(String, String)>,
     watch: Watch,
 }
@@ -184,10 +195,10 @@ impl Docs {
     }
 }
 
-/// The key the Files view keeps a session's markdown drafts under, so one being
-/// edited there draws no chip in the Docs tab.
-pub fn files_key(session: &str) -> String {
-    format!("files\n{session}")
+/// The key the Files view keeps its markdown drafts under, by the files key they
+/// are open with, so one being edited there draws no chip in the Docs tab.
+pub fn files_key(files: &str) -> String {
+    format!("files\n{files}")
 }
 
 /// The key a bot's Library keeps the doc it has open under.
@@ -225,13 +236,6 @@ pub fn put(app: &mut App, store: &str, doc: Doc) {
         Some(held) => *held = doc,
         None => open.docs.push(doc),
     }
-}
-
-/// Whether the Docs tab opens this. `.mdx` is out: it is JSX, which the renderer
-/// would draw wrong, and so is a link ending in a slash, which names a folder.
-pub fn opens_as_doc(path: &str) -> bool {
-    let name = file_name(path).to_lowercase();
-    name.ends_with(".md") || name.ends_with(".markdown")
 }
 
 /// Opens a markdown file in the Docs tab and brings the tab forward. One already
@@ -376,7 +380,7 @@ pub(crate) fn begin_save(app: &mut App, store: &str, path: &str, force: bool) ->
     }
     ready.saving = true;
     ready.save_error = None;
-    let (text, expect) = (ready.draft().to_string(), (!force).then(|| ready.base.clone()));
+    let (text, expect) = (ready.draft().into_owned(), (!force).then(|| ready.base.clone()));
     Some(Sent {
         store: store.into(),
         path: path.into(),
@@ -470,8 +474,8 @@ pub fn forget(app: &mut App, session: &str) {
 /// Every Files tab close asks here first, and `true` holds it. A draft with
 /// edits raises [`file_close_question`]; a clean one goes with its tab. While a
 /// save is out it holds without asking, since the write can't be called off.
-pub fn hold_file_close(app: &mut App, session: &str, path: &str) -> bool {
-    let store = files_key(session);
+pub fn hold_file_close(app: &mut App, files: &str, path: &str) -> bool {
+    let store = files_key(files);
     let Some(doc) = find(app, &store, path) else {
         return false;
     };
@@ -480,25 +484,22 @@ pub fn hold_file_close(app: &mut App, session: &str, path: &str) -> bool {
         return false;
     }
     if !doc.saving() {
-        app.part_mut::<Docs>().closing = Some((session.into(), path.into()));
+        app.part_mut::<Docs>().closing = Some((files.into(), path.into()));
     }
     true
 }
 
-/// The Files tab in `session` waiting on "Close without saving?".
-pub fn file_close_question<'a>(app: &'a App, session: &str) -> Option<&'a str> {
-    let (of, path) = app.part::<Docs>()?.closing.as_ref()?;
-    (of == session).then_some(path)
+/// The Files tab waiting on "Close without saving?": its files key and path.
+pub fn file_close_question(app: &App) -> Option<(&str, &str)> {
+    let (files, path) = app.part::<Docs>()?.closing.as_ref()?;
+    Some((files, path))
 }
 
-/// Settles that question. The path answered is the tab to close, its draft gone.
-pub fn answer_file_close(app: &mut App, discard: bool) -> Option<String> {
-    let (session, path) = app.part_mut::<Docs>().closing.take()?;
-    if !discard {
-        return None;
-    }
-    close_doc(app, &files_key(&session), &path);
-    Some(path)
+/// Settles that question. What it answers is the tab to close, its draft gone.
+pub fn answer_file_close(app: &mut App, discard: bool) -> Option<(String, String)> {
+    let (files, path) = app.part_mut::<Docs>().closing.take().filter(|_| discard)?;
+    close_doc(app, &files_key(&files), &path);
+    Some((files, path))
 }
 
 /// Whose docs are on screen or behind it.
