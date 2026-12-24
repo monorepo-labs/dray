@@ -1,20 +1,49 @@
 //! What only other machines can say: a server gone, a sandbox asleep, a cloud
 //! machine starting.
-//!
-//! The app speaks to one server so far, so nothing fills [`Away`] yet. The
-//! `machines` and `cloud` crates hold these facts once they are in.
 
 use serde::Deserialize;
+use ui_base::App;
+use ui_base::store::{LOCAL, server_of_path};
 
-/// This machine's own server, as `transport.ts` names it.
-pub const LOCAL: &str = "local";
-
-pub struct Away {
-    pub servers: Vec<Server>,
-    /// The server the open composer sends to.
+/// The server a composer sends to.
+pub struct Reach {
     pub active: String,
-    /// This machine has no network, so no server is to blame.
-    pub offline: bool,
+    /// `None` for this machine's own.
+    pub server: Option<Server>,
+}
+
+impl Default for Reach {
+    fn default() -> Reach {
+        Reach {
+            active: LOCAL.into(),
+            server: None,
+        }
+    }
+}
+
+impl Reach {
+    /// For `session`'s composer, or the new task's, which starts where its
+    /// project is.
+    pub fn of(app: &App, session: Option<&str>) -> Reach {
+        let picked = || app.store.project.as_deref().map(server_of_path);
+        let server = match session {
+            Some(id) => app.wire().server_of_session(id),
+            None => picked().unwrap_or(LOCAL).into(),
+        };
+        Reach::at(app, server)
+    }
+
+    pub fn at(app: &App, active: String) -> Reach {
+        let servers = &app.machines.servers;
+        let info = servers.list.iter().find(|s| s.id == active);
+        let server = info.and_then(|s| serde_json::from_value(serde_json::to_value(s).ok()?).ok());
+        Reach { active, server }
+    }
+}
+
+/// Where a cloud task stands. Nothing fills it before the new-task page is in.
+#[derive(Default)]
+pub struct Away {
     pub placing: Option<Step>,
     pub failure: Option<Failure>,
     /// The new task goes to the reader's own sandbox account, named so.
@@ -23,21 +52,6 @@ pub struct Away {
     pub cloud_task: bool,
     /// That task's `owner/repo`, while it has no base built.
     pub unbuilt: Option<String>,
-}
-
-impl Default for Away {
-    fn default() -> Away {
-        Away {
-            servers: Vec::new(),
-            active: LOCAL.into(),
-            offline: false,
-            placing: None,
-            failure: None,
-            provider: None,
-            cloud_task: false,
-            unbuilt: None,
-        }
-    }
 }
 
 /// How far a new task's machine has come.

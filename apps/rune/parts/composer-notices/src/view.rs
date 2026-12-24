@@ -10,9 +10,10 @@ use ui_base::store::{Agent, time};
 use ui_base::{Action, App, faces, fade, radius, shell::COLUMN, type_};
 
 use crate::Notices;
-use crate::away::{Server, Step};
+use crate::away::{Reach, Server, Step};
 use crate::choose::{Notice, signs_in_here};
 use crate::handlers::{self as on, TERMINAL};
+use ui_base::store::server_of_path;
 
 /// `CloudSetupNotice` draws its own.
 static MACHINE: Icon = Icon::svg(
@@ -126,13 +127,13 @@ fn orb(look: &Look, label: &str) -> El {
 
 fn offline(app: &App, server: Server) -> El {
     let look = app.look();
-    let away = &app.part::<Notices>().map(|n| n.away.offline).unwrap_or_default();
+    let away = app.machines.servers.offline;
     let mark = if server.connecting() {
         orb(look, "Reconnecting")
     } else {
         glyph(look, &hero::SIGNAL_SLASH)
     };
-    let e = bare(mark, state(look, &server.subject(*away), server.reason(*away)));
+    let e = bare(mark, state(look, &server.subject(away), server.reason(away)));
     if server.connecting() {
         return e;
     }
@@ -205,7 +206,10 @@ fn cure(look: &Look, label: &str, mark: &'static Icon, help: String, error: Opti
 fn login(app: &App, agent: Agent, turn: String, cwd: String) -> El {
     let look = app.look();
     let held = app.part::<Notices>();
-    let here = held.is_some_and(|n| signs_in_here(&n.away, agent.harness));
+    let here = signs_in_here(
+        Reach::at(app, server_of_path(&cwd).into()).server.as_ref(),
+        agent.harness,
+    );
     let mut words = col()
         .min_w(0.0)
         .child(line(look, format!("{} isn’t logged in", agent.label)));

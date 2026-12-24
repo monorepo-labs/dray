@@ -7,9 +7,10 @@ use serde_json::{Value, json};
 use ui_base::dray_core::harness::Harness;
 use ui_base::store::Agent;
 use ui_base::store::terminals::NEW_TASK_ROW;
+use ui_base::store::{LOCAL, server_of_path};
 use ui_base::{Action, App, Reply, TermAct, View, error_text};
 
-use crate::away::LOCAL;
+use crate::away::Reach;
 use crate::choose::signs_in_here;
 use crate::{Notices, Shown};
 
@@ -70,12 +71,11 @@ pub fn open_guide(tx: &mut Tx, url: &str) {
 /// Opens the agent's login. A launch that fails keeps the block, since the
 /// reader has not been handed the cure yet.
 pub fn log_in(app: &mut App, harness: Harness, cwd: String, turn: String) {
-    let away = &held(app).away;
-    if signs_in_here(away, harness) {
+    let server = server_of_path(&cwd).to_string();
+    if signs_in_here(Reach::at(app, server.clone()).server.as_ref(), harness) {
         held(app).signing_in = true;
         return;
     }
-    let server = away.active.clone();
     let on_screen = held(app).gone;
     let land = move |app: &mut App, reply: Reply, _: &mut Tx| {
         let Err(e) = reply else {
@@ -150,14 +150,15 @@ pub fn acp_sign_in(app: &mut App, agent: &Agent, session: Option<String>, turn: 
     };
     let row = session.clone().unwrap_or_else(|| NEW_TASK_ROW.into());
     let home = session.is_none();
-    let tab = (method.kind == "terminal").then(|| app.store.new_terminal(&row, LOCAL, home, None));
+    let server = Reach::of(app, session.as_deref()).active;
+    let tab = (method.kind == "terminal").then(|| app.store.new_terminal(&row, &server, home, None));
     let held = held(app);
     held.shown.acp_busy = true;
     held.shown.acp_error = None;
     let on_screen = held.gone;
     let n = tab.as_ref().map(|t| t.n);
     let args = json!({ "id": id, "method": method.id, "row": n.map(|_| &row), "home": home, "n": n });
-    app.call("acp_agent_sign_in", args, move |app, reply, tx| {
+    app.call_to(Some(&server), "acp_agent_sign_in", args, move |app, reply, tx| {
         let held = self::held(app);
         let here = held.gone == on_screen;
         held.shown.acp_busy &= !here;
@@ -268,8 +269,8 @@ mod tests {
     fn a_task_on_another_server_logs_in_there() {
         let mut app = app(&[("run_server_login", Value::Null)]);
         fail_auth(&mut app);
-        held(&mut app).away.active = "vps".into();
-        press_log_in(&mut app);
+        let cwd = "dray://vps/repo".to_string();
+        log_in(&mut app, Harness::ClaudeCode, cwd, "t1".into());
         assert_eq!(held(&mut app).login_handled.as_deref(), Some("t1"));
     }
 
