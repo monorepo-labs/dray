@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Align, Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -35,6 +35,7 @@ pub struct Item<S: 'static> {
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
     keep_open: bool,
+    title: Option<String>,
 }
 
 impl<S: 'static> Item<S> {
@@ -49,7 +50,14 @@ impl<S: 'static> Item<S> {
             act: None,
             sub: Vec::new(),
             keep_open: false,
+            title: None,
         }
+    }
+
+    /// Said on hover, where the label alone may not tell two rows apart.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
     }
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
@@ -116,7 +124,11 @@ pub struct Menu<S: 'static> {
     align: Align,
     footer: Option<El>,
     on_hover: Option<Hover<S>>,
+    rested: bool,
 }
+
+/// Seconds before a row's `title` shows, about a browser's own.
+const TITLE_DELAY: f64 = 0.7;
 
 const TEXT: TextStyle = TextStyle {
     line_height: 20.0,
@@ -136,6 +148,7 @@ impl<S: 'static> Menu<S> {
             align: Align::Start,
             footer: None,
             on_hover: None,
+            rested: false,
         }
     }
 
@@ -156,9 +169,14 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// Opened by resting on its trigger. It takes no focus and blocks nothing;
-    /// `on_hover` hears the pointer come and go, to say when it shuts.
-    pub fn hovered(mut self, on_hover: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+    /// Opened by resting on its trigger, so it takes no focus and blocks nothing.
+    pub fn rested(mut self, rested: bool) -> Self {
+        self.rested = rested;
+        self
+    }
+
+    /// Hears the pointer come onto the menu and leave it.
+    pub fn on_hover(mut self, on_hover: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
         self.on_hover = Some(Rc::new(on_hover));
         self
     }
@@ -182,14 +200,17 @@ impl<S: 'static> Menu<S> {
             font: self.font,
             close: close.clone(),
             on_sub: self.on_sub,
+            rested: self.rested,
         };
         let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.footer, self.sub.as_deref());
 
         let dismiss = close.clone();
-        let surface = if let Some(on_hover) = self.on_hover {
-            surface
-                .on_escape(move |s: &mut S, tx: &mut Tx| dismiss(s, tx))
-                .on_hover_change(move |s: &mut S, on: bool, tx: &mut Tx| on_hover(s, on, tx))
+        let surface = match self.on_hover {
+            Some(on_hover) => surface.on_hover_change(move |s: &mut S, on: bool, tx: &mut Tx| on_hover(s, on, tx)),
+            None => surface,
+        };
+        let surface = if self.rested {
+            surface.on_escape(move |s: &mut S, tx: &mut Tx| dismiss(s, tx))
         } else {
             layer.push(
                 el().key(format!("{}/scrim", self.key))
@@ -217,6 +238,7 @@ struct Rows<'a, S: 'static> {
     font: TextStyle,
     close: Act<S>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    rested: bool,
 }
 
 impl<S: 'static> Rows<'_, S> {
@@ -235,7 +257,9 @@ impl<S: 'static> Rows<'_, S> {
             .role("menu")
             .focus_group()
             .min_w(width.unwrap_or(128.0))
-            .padding(4.0);
+            .padding(4.0)
+            // A long one is held to the window by its anchor, and scrolls.
+            .scroll(ScrollSpec::default());
         if let Some(width) = width {
             list = list.w(width);
         }
@@ -291,7 +315,9 @@ impl<S: 'static> Rows<'_, S> {
             false => self.look.var("--accent"),
         };
         let mut e = row()
-            .px(6.0)
+            .pl(6.0)
+            // `dropdown-menu.tsx`'s radio row keeps room for its tick, picked or not.
+            .pr(if item.checked.is_some() { 32.0 } else { 6.0 })
             .py(4.0)
             .gap(6.0)
             .items_center()
@@ -304,7 +330,12 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let top = (self.font.line_height + 8.0 - 16.0) / 2.0;
+            e = e.child(
+                icon(&lucide::CHECK, 16.0)
+                    .color(ink)
+                    .pin(None, Some(top), Some(8.0), None),
+            );
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
@@ -321,6 +352,13 @@ impl<S: 'static> Rows<'_, S> {
         let mut e = wired
             .build_menu_item(key, item.checked == Some(true))
             .focus_highlight(lit);
+        if let Some(title) = item.title {
+            e = e.help(title).help_delay(TITLE_DELAY);
+        }
+        if self.rested {
+            // Rune lights no row while a text field holds the caret, as it may here.
+            e = e.hover_fill(lit);
+        }
         if item.disabled {
             return e.dim(0.5);
         }

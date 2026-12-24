@@ -238,6 +238,10 @@ impl App {
             Action::Go(page) => {
                 self.nav.page = page;
                 self.nav.new_bot = None;
+                // A page over a new task has no task under it to come back to.
+                if page == Page::NewTask {
+                    self.nav.session = None;
+                }
             }
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
@@ -390,7 +394,11 @@ impl App {
                 )
             }
         };
-        self.call(cmd, args, move |app, reply, _| app.land(read, reply));
+        self.call(cmd, args, move |app, reply, tx| {
+            let landed = read.clone();
+            app.land(read, reply);
+            app.parts.iter().for_each(|p| p.landed(&landed, app, tx));
+        });
     }
 
     fn land(&mut self, read: Read, reply: Reply) {

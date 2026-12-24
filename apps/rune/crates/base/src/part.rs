@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
+use ui_store::Read;
 use ui_turns::{Item, Transcript};
 
 use crate::App;
@@ -140,6 +141,9 @@ pub trait Part: Sync {
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// A list was read again. The event that asked for it came before the answer.
+    fn landed(&self, read: &Read, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
