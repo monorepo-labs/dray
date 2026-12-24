@@ -55,6 +55,7 @@ One job owns the file and its line count. The others take what is named here.
 | `components/SettingsPage.tsx` | `settings` | `settings-extras`: Island, Labs, Breaks. |
 | `components/settings/SandboxesSettings.tsx` | `sandboxes` | `sandbox-bases`: base rows, setup, build and log. |
 | `components/settings/ServersSettings.tsx` | `servers` | `add-server`: the add and host-key dialogs. |
+| `hooks/useTranscription.ts` | `dictation` | `dictation-settings`: `useTranscriptionSettings`, all but the recorder. |
 | `components/layout/ViewTabs.tsx` | `tabs` | `splits`: group tabs and dragging one out. |
 | `components/chat/EventRow.tsx` | `turn-rows` | `secrets`: `SecretAsked` and `SecretAnswer`. |
 | `App.css` | `theme` | `tabs`, `shell`, `markdown`: their own rules in it. |
@@ -667,7 +668,7 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 
 `parts/dictation-settings` · needs `settings-rows` · [cases](port/dictation.md) · 554 lines
 
-Settings' Transcription tab: models, microphone, language.
+Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`. Its rows are its own (`rows.rs`) until `settings-rows` is in. Waiting on others: a second server (`machines`), and the app-only `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` (`dictation`), which a `dray-serve` refuses.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 

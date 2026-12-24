@@ -1,9 +1,16 @@
-//! Settings' Transcription tab: models, microphone, language.
+//! Settings' Transcription tab: models, microphone, where dictation runs.
 //!
-//! A stand-in. PARTS.md, "dictation-settings", says what goes here.
+//! [`state`] is what it reads and writes, [`view`] what it draws. [`rows`]
+//! stands in for the shared settings rows.
 
-use rune::El;
-use ui_base::{App, Part, Place, stand_in};
+mod rows;
+mod state;
+mod view;
+
+use rune::{El, Tx};
+use ui_base::{App, Part, Place, Value};
+
+pub use view::body;
 
 pub struct DictationSettings;
 
@@ -13,6 +20,21 @@ impl Part for DictationSettings {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::SettingsTab("transcription")).then(|| stand_in(app.look(), "Transcription"))
+        matches!(place, Place::SettingsTab("transcription")).then(|| {
+            rune::col()
+                .key("transcription")
+                .w_full()
+                .on_mount(|app: &mut App, _: &mut Tx| state::show(app))
+                .on_unmount(|app: &mut App, _: &mut Tx| state::hide(app))
+                .child(view::body(app))
+        })
+    }
+
+    fn connected(&self, app: &mut App) {
+        state::connected(app);
+    }
+
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        state::event(app, name, payload);
     }
 }
