@@ -34,6 +34,63 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.52.1 · 2026-12-24
+
+### Improved
+
+- Dray uses far less CPU in the background while many tasks are busy, and
+  far less network when they run on another machine.
+- A message whose agent fails to start stays in the chat, with the reason
+  under it.
+- Deleting a worktree also counts ignored files like `.env` and every
+  commit it would take, and says so when it couldn't check. Merging from a
+  PR card asks first when the worktree holds unsaved work.
+- Start task works on GitLab issues, and clones the project if you don't
+  have it.
+- When the connection drops while you create an issue or post a comment,
+  Dray says it may have gone through, so you can look before trying again.
+- A bot can't be moved to another machine while it or one of its routines
+  is working, and a move that gets cut off never leaves two of it running.
+- Dray's MCP has a shorter address, https://mcp.drayhq.com. The old one
+  keeps working.
+- On Linux, a missing `gh` links to GitHub's install guide.
+- `dray --machine <name>` works with `transcription`.
+
+### Fixed
+
+- Passphrase and secret fields keep focus while you try one and after.
+- Buttons in the notices above the composer no longer send what you typed.
+- Sending again after the link to another machine drops no longer sends
+  the message twice.
+- Chats, cards and the sidebar stay right when a machine drops and
+  reconnects.
+- Messages queued behind a running turn are no longer lost when Dray stops.
+  They show in the chat as not sent.
+- A full disk no longer loses replies.
+- A task no longer stays running for good after you press Stop, and its
+  permission card goes away.
+- Sending while Dray updates an agent waits for the update instead of
+  failing.
+- Switching branch and then project no longer shows or changes the wrong
+  project's branch.
+- Routines keep their time across clock changes and time zones, and no
+  longer run twice.
+- "Continue when the limit resets" still runs after your computer sleeps
+  through the reset.
+- Editing a sandbox base before its page loads no longer wipes its saved
+  setup.
+- Sandboxes are no longer left running after a cancelled or failed build,
+  and a task can start while its base is being rebuilt.
+- A status you pick on an issue no longer jumps back, a comment no longer
+  posts twice or disappears, and the New issue form keeps its text.
+- `dray terminal run` waits for the command's output, and works on Windows
+  with no terminal tab open.
+- Fork in new worktree no longer shows on agents that can't do it.
+- An update whose download is cut off no longer stays stuck at its last
+  percentage.
+- On Linux, opening Settings › Agents no longer asks for your keyring
+  password, and clicking a notification opens the chat with dunst.
+
 ## 0.52.0 · 2026-12-23 · notify
 
 ### New
