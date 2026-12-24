@@ -158,8 +158,6 @@ pub enum Place<'a> {
     Settings,
     /// Above Settings' list of tabs: who is signed in.
     SettingsAccount,
-    /// The assistants connected to the account, last on Settings' servers tab.
-    Assistants,
     /// The Issues page before any tracker is on it.
     FirstTracker,
     /// The Issues page's name, which is its tracker, and the menu of the others.
