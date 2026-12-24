@@ -97,7 +97,7 @@ pub struct Drawn<'a> {
     pub image: Option<&'a Image>,
     /// Its size, once learned.
     pub size: Option<Size>,
-    /// Every copy on the page found no picture.
+    /// Every copy on the page found no picture, and none has come since.
     pub failed: bool,
 }
 
@@ -115,7 +115,8 @@ pub fn shown<'a>(app: &'a App, key: &str) -> Drawn<'a> {
     Drawn {
         image: decoded.or_else(carried),
         size: held.and_then(|p| p.sizes.known(key)),
-        failed: held.is_some_and(|p| p.all_failed(key)),
+        // The copy that found it may have gone, leaving only ones that hadn't.
+        failed: decoded.is_none() && held.is_some_and(|p| p.all_failed(key)),
     }
 }
 
@@ -273,7 +274,11 @@ pub(crate) fn hold(app: &mut App, picture: &Picture, id: &str, root: Option<&Roo
         view,
         failed: false,
     };
+    let failed = pictures.all_failed(key);
     pictures.copies.insert(id.into(), copy);
+    if failed {
+        pictures.touch();
+    }
     // One on the web is left until it is near, as a lazy `<img>` is.
     if probe && !picture.is_web() {
         pictures.sizes.learn(key, pictures.cache.distance(key));
@@ -288,8 +293,13 @@ pub(crate) fn hold(app: &mut App, picture: &Picture, id: &str, root: Option<&Roo
 pub(crate) fn unmount(app: &mut App, id: &str) {
     let now = now(app);
     let pictures = app.part_mut::<Pictures>();
-    let Some(copy) = pictures.copies.remove(id) else { return };
-    let key = copy.key;
+    let Some(copy) = pictures.copies.get(id) else { return };
+    let key = copy.key.clone();
+    let failed = pictures.all_failed(&key);
+    pictures.copies.remove(id);
+    if pictures.all_failed(&key) != failed {
+        pictures.touch();
+    }
     let pic = pictures.pics.get(&key);
     let reading = pic.is_some_and(|p| p.reading || p.decoding.is_some());
     pictures.cache.release(&key, id, reading, now);
