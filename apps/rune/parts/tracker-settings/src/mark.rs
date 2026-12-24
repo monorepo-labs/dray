@@ -10,8 +10,8 @@ use base64::Engine;
 use rune::{El, Image, ImageCache, SurfaceFit, el, icon, row, text};
 use ui_base::icons::dray;
 use ui_base::{App, type_};
+use ui_issues::tracker_of_id;
 
-use crate::data::Trackers;
 use crate::market::Market;
 
 /// The plugins' marks, by the `data:` URL each came as.
@@ -26,10 +26,8 @@ const SIZE: f32 = 16.0;
 /// Decodes every mark the trackers and the marketplace brought. Drawing one
 /// changes nothing, so this runs as they land.
 pub fn load(app: &mut App) {
-    let mut urls: Vec<String> = Vec::new();
-    if let Some(view) = app.part::<Trackers>().and_then(|t| t.view.as_ref()) {
-        urls.extend(view.plugins.iter().filter_map(|p| p.icon.clone()));
-    }
+    let installed = ui_issues::data(app).plugins().all();
+    let mut urls: Vec<String> = installed.iter().filter_map(|p| p.icon.clone()).collect();
     if let Some(list) = app.part::<Market>().and_then(|m| m.listings.as_ref()) {
         let trackers = list.iter().filter(|l| l.kind == "issues");
         urls.extend(trackers.filter_map(|l| l.icon.clone()));
@@ -73,8 +71,8 @@ pub fn mark(app: &App, id: &str, listed: Option<&str>, tint: impl Fn(El) -> El) 
     if let Some(glyph) = glyph {
         return tint(icon(glyph, SIZE));
     }
-    let trackers = app.part::<Trackers>();
-    let url = trackers.and_then(|t| t.plugin(id)?.icon.as_deref()).or(listed);
+    let (plugins, tracker) = (ui_issues::data(app).plugins(), tracker_of_id(id));
+    let url = plugins.get(tracker).and_then(|p| p.icon.as_deref()).or(listed);
     if let Some(image) = url.and_then(|url| app.part::<Marks>()?.held.get(url)) {
         return el().size(SIZE, SIZE).pixels_fit(image.pixels(), SurfaceFit::Fit);
     }
@@ -82,8 +80,11 @@ pub fn mark(app: &App, id: &str, listed: Option<&str>, tint: impl Fn(El) -> El) 
     if url.is_some() {
         return el().size(SIZE, SIZE);
     }
-    let name = trackers.map_or_else(|| id.into(), |t| t.name(id));
-    let letter = name.chars().next().map(|c| c.to_uppercase().to_string());
+    let letter = plugins
+        .name(tracker)
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string());
     row()
         .size(SIZE, SIZE)
         .center()
