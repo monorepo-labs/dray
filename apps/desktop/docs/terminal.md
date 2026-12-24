@@ -56,6 +56,13 @@ always the app's own build, so it is never asked.
 The shell is the user's login shell (`CommandBuilder::new_default_prog`), with
 `DRAY_SESSION_ID` set so `dray` typed there acts on that session.
 
+**On Windows the server answers the ConPTY's first question itself.** It asks
+where the cursor is (`ESC[6n`) and runs no shell until it hears. xterm would
+answer, but a tab an agent opens goes up unlit with no emulator, so `dray
+terminal run` there got nothing back. The query is answered as it is read and
+kept out of the tail and the events: a tab opened later would answer the one
+in its replay too, into a shell already running.
+
 ## The wire
 
 `terminal_open` starts or joins the shell and answers the raw tail (512KB) to
