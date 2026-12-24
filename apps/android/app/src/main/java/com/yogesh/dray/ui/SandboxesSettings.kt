@@ -600,12 +600,10 @@ private fun ConnectSheet(account: String, fixed: String?, add: Boolean = false, 
             }
             SheetField("Key") {
                 if (key.isEmpty()) Text("API key", style = Dray.Font.body.copy(color = Dray.tertiary), maxLines = 1)
-                BasicTextField(
+                HoldField(
                     key, { key = it }, Modifier.fillMaxWidth().focusRequester(focus),
-                    enabled = !busy,
-                    singleLine = true,
+                    busy = busy,
                     textStyle = Dray.Font.body,
-                    cursorBrush = SolidColor(Dray.text),
                     // A password keyboard learns nothing, and no password manager offers to keep it.
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
@@ -688,7 +686,7 @@ private fun SignInSheet(at: KeyAt, agent: String, close: () -> Unit) {
     }
     fun sendCode() {
         val p = progress ?: return
-        if (code.isBlank()) return
+        if (checking || code.isBlank()) return
         progress = p.copy(state = "checking", step = "Checking code", error = null)
         scope.launch { runCatching { sandboxes.signInCode(at, code.trim()) } }
     }
@@ -722,9 +720,9 @@ private fun SignInSheet(at: KeyAt, agent: String, close: () -> Unit) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.weight(1f)) {
                             if (code.isEmpty()) Text("Code", style = Dray.Font.body.copy(color = Dray.tertiary))
-                            BasicTextField(
-                                code, { code = it }, Modifier.fillMaxWidth(), enabled = !checking, singleLine = true,
-                                textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text),
+                            HoldField(
+                                code, { code = it }, Modifier.fillMaxWidth(), busy = checking,
+                                textStyle = Dray.Font.body,
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { sendCode() }),

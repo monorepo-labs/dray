@@ -2,6 +2,7 @@
 
 use dray_core::harness::Harness;
 use rune::{Cursor, El, Side, Tx, icon, row, text};
+use ui_base::agents::{auto_update_agents, enabled_agents, set_agent_enabled, set_auto_update_agents};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, focus_ring, spinner, switch};
 use ui_base::{App, faces, type_};
@@ -13,7 +14,7 @@ use ui_signin::{Account, AccountState, AgentAccounts};
 use crate::data::{GH_LINUX_PAGE, MACHINE, MANY_ACCOUNTS, gh_install, keyed, missing_words, subtext};
 use crate::machines::{self, LOCAL};
 use crate::state::{self, Form, Gh, State, Tab};
-use crate::{acp, failure, form, marks, opens, picks};
+use crate::{acp, failure, form, marks, opens};
 
 pub fn view(app: &App, tab: &Tab) -> Vec<El> {
     let look = app.look();
@@ -104,9 +105,9 @@ fn waking(app: &App, tab: &Tab) -> El {
 
 fn auto_update(app: &App) -> El {
     let look = app.look();
-    let on = picks::auto_update(app);
+    let on = auto_update_agents(app);
     let name = "Update agents automatically";
-    let flip = move |app: &mut App, _: &mut Tx| picks::set_auto_update(app, !on);
+    let flip = move |app: &mut App, _: &mut Tx| set_auto_update_agents(app, !on);
     let row = SettingRow::new("auto-update-agents/label", name)
         .icon(&dray::DOWNLOAD)
         .on_label(flip)
@@ -164,8 +165,8 @@ fn tab_state(app: &App) -> Option<&State> {
 fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
     let look = app.look();
     let harness = agent.harness.wire_name();
-    let enabled = picks::enabled(app);
-    let on = tab.only() || enabled.contains(&harness.as_str());
+    let enabled = enabled_agents(app);
+    let on = tab.only() || enabled.contains(&agent.harness);
     let last = on && enabled.len() == 1;
     let toggle = (!tab.only()).then(|| {
         let why = match (last, on) {
@@ -174,12 +175,12 @@ fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
             _ => "Turn on to show in the agent picker",
         };
         let name = format!("Show {} in the agent picker", agent.label);
-        let id = harness.clone();
-        let mut knob = switch(look, &format!("agent/{id}/on"), &name, on);
+        let id = agent.harness;
+        let mut knob = switch(look, &format!("agent/{harness}/on"), &name, on);
         knob = if last {
             knob.disabled(true).dim(0.5).cursor(Cursor::NotAllowed)
         } else {
-            knob.on_press(move |app: &mut App| picks::set_enabled(app, &id, !on))
+            knob.on_press(move |app: &mut App| set_agent_enabled(app, id, !on))
         };
         // The wrapper carries the tooltip: a disabled switch hears no pointer,
         // and the last one on is the one whose reason needs saying.

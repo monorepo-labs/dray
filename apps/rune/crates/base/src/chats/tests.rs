@@ -4,7 +4,7 @@ use dray_core::store::SessionStatus;
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use ui_store::fixture::{event_json, session_json};
-use ui_store::{Load, Prompt};
+use ui_store::{Flags, Load, Prompt};
 
 use super::*;
 use crate::{Part, View, fixture};
@@ -37,7 +37,12 @@ fn start(answers: &'static [Answer]) -> (Runtime<App>, Calls) {
     fixture::world(&mut app);
     let calls = Calls::default();
     let log = calls.clone();
-    let cmds = ["mark_session_read", "get_session_by_id", "send_msg"];
+    let cmds = [
+        "mark_session_read",
+        "get_session_by_id",
+        "send_msg",
+        "set_session_flags",
+    ];
     app.answer_with(&cmds, move |cmd, args| {
         log.lock().unwrap().push((cmd.into(), args.clone()));
         let found = answers.iter().find(|(name, _)| *name == cmd);
@@ -239,4 +244,44 @@ fn a_selection_the_store_moves_keeps_the_view_each_row_was_left_on() {
     assert_eq!((app.nav.view, app.view_of("a")), (View::Chat, View::Files));
     app.show_session(Some("a".into()));
     assert_eq!(app.nav.view, View::Files);
+}
+
+#[test]
+fn an_action_says_how_it_went_once_its_answer_is_in() {
+    let (mut rt, _) = start(&[]);
+    rt.state.chats_then(
+        |store, then| store.set_flags("idle", Flags::pinned(true), then),
+        |app, went, _| app.part_mut::<Log>().0.push(Action::Notice(format!("went {went}"))),
+    );
+    rt.frame(0.1);
+    assert_eq!(rt.state.part_mut::<Log>().0, [Action::Notice("went false".into())]);
+    assert!(rt.state.store.error.is_some());
+    assert!(rt.state.follows.is_empty());
+}
+
+#[test]
+fn a_task_left_for_a_new_one_keeps_its_mark_under_settings() {
+    let (mut rt, calls) = start(&[]);
+    rt.state.window_focus(true, &mut Tx::default());
+    rt.state.open("working");
+    rt.state.act(Action::Go(Page::NewTask), &mut Tx::default());
+    rt.state.act(Action::Go(Page::Settings), &mut Tx::default());
+    ends(&mut rt.state, "working");
+    rt.state.see_open();
+    rt.frame(0.1);
+    assert!(read(&calls).is_empty(), "nobody saw it finish");
+    assert_eq!(rt.state.store.status_of("working"), SessionStatus::Completed);
+}
+
+#[test]
+fn a_mark_set_from_a_phone_stays_while_another_task_moves() {
+    let (mut rt, calls) = start(&[]);
+    rt.state.window_focus(true, &mut Tx::default());
+    rt.state.open("idle");
+    let marked = session_json("idle", "Idle", "2026-01-01T00:00:00Z", json!({ "status": "completed" }));
+    rt.state.chats(|store| store.event("session_changed", &marked));
+    ends(&mut rt.state, "working");
+    rt.frame(0.1);
+    assert!(read(&calls).is_empty());
+    assert_eq!(rt.state.store.status_of("idle"), SessionStatus::Completed);
 }

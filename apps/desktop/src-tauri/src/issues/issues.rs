@@ -884,7 +884,8 @@ pub fn issue_tags(prompt: &str) -> Vec<String> {
 /// reach the same answer today and would stop doing so the day either rule
 /// widens.
 ///
-/// A plugin's address holds a `:`, which neither of the others does here.
+/// A plugin's address opens with an installed tracker's id and a `:`. Any other
+/// `:` is the sentence's, as in `#DRA-53: fix it`.
 ///
 /// A bare `#123` is refused, deliberately. A number alone is meaningful only
 /// relative to a repository and a prompt is full of them — `#1` in prose would
@@ -893,8 +894,8 @@ pub fn parse_identifier(text: &str) -> Option<String> {
     if let Some(id) = parse_github_identifier(text) {
         return Some(id);
     }
-    if text.contains(':') {
-        return plugin::parse_address(text);
+    if let Some(address) = plugin::parse_address(text) {
+        return Some(address);
     }
 
     let (key, number) = text.split_once('-')?;
@@ -1913,6 +1914,9 @@ mod tests {
         assert_eq!(IssueTracker::of("DRA-53"), IssueTracker::Linear);
         assert_eq!(IssueTracker::of("group/sub/project#12"), IssueTracker::Gitlab);
         assert_eq!(IssueTracker::of("gitlab.example.com/group/project#12"), IssueTracker::Gitlab);
+        assert_eq!(parse_identifier("DRA-53:").as_deref(), Some("DRA-53"));
+        assert_eq!(parse_identifier("dra-53:fix").as_deref(), Some("DRA-53"));
+        assert_eq!(parse_identifier("note:DRA-53"), None);
         assert_eq!(parse_identifier("group/sub/project#12).").as_deref(), Some("group/sub/project#12"));
         assert_eq!(parse_identifier("group//project#12"), None);
         assert_eq!(parse_identifier("localhost:8929/group/project#12,").as_deref(), Some("localhost:8929/group/project#12"));

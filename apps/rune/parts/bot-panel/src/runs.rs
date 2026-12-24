@@ -6,7 +6,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use ui_base::dray_core::store::{SessionStatus, SubagentCursor, SubagentList, SubagentSummary};
-use ui_base::store::time::millis;
 use ui_base::turns::{Run, Transcript};
 use ui_base::{App, json};
 
@@ -124,8 +123,7 @@ fn from_log(s: &SubagentSummary, live: &HashSet<String>) -> Run {
 fn earlier(app: &App, session: &str) -> Vec<String> {
     let bot = app.store.session(session).and_then(|i| app.store.bot_at(&i.cwd));
     let Some(bot) = bot else { return Vec::new() };
-    let mut chat: Vec<_> = app.store.bot_chat(bot).collect();
-    chat.sort_by_key(|i| millis(&i.created));
+    let chat = app.store.bot_chat(bot);
     let here = chat.iter().position(|i| i.session_id == session).unwrap_or(chat.len());
     chat[..here].iter().rev().map(|i| i.session_id.clone()).collect()
 }
