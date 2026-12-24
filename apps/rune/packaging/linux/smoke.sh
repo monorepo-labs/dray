@@ -28,10 +28,10 @@ trap 'cp "$home/server.log" /shots/ 2>/dev/null || true; chown -R "$OWNER" /shot
 fail() { echo "FAILED: $*" >&2; tail -30 /shots/*.log >&2 || true; exit 1; }
 ok() { echo "ok: $*"; }
 tools() {
-  apt-get install -y -qq --no-install-recommends xvfb x11-utils xdg-utils imagemagick procps fluxbox >/dev/null 2>&1
-  Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+  apt-get install -y -qq --no-install-recommends xvfb x11-utils xdg-utils imagemagick procps openbox >/dev/null 2>&1
+  Xvfb :99 -screen 0 1440x900x24 >/dev/null 2>&1 &
   sleep 1
-  fluxbox >/dev/null 2>&1 &
+  openbox >/dev/null 2>&1 &
 }
 # Waits up to $1 seconds for the rest to be true.
 within() {

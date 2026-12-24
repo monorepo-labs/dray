@@ -123,7 +123,11 @@ mod tests {
         let entry = "[Desktop Entry]\nExec=\"/old/Dray.AppImage\" %u\nMimeType=x-scheme-handler/dray;\n";
         assert!(is_moved(entry, "dray", "/new/Dray.AppImage".as_ref()));
         assert!(!is_moved(entry, "dray", "/old/Dray.AppImage".as_ref()));
-        assert!(!is_moved("[Desktop Entry]\nExec=other\n", "dray", "/new/Dray.AppImage".as_ref()));
+        assert!(!is_moved(
+            "[Desktop Entry]\nExec=other\n",
+            "dray",
+            "/new/Dray.AppImage".as_ref()
+        ));
         assert!(!is_moved("", "dray", "/new/Dray.AppImage".as_ref()), "never written");
     }
 }
