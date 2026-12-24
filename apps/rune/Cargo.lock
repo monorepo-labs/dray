@@ -3530,6 +3530,7 @@ dependencies = [
  "ui-base",
  "ui-plugins",
  "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3698,6 +3699,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-issues",
+ "ui-vault",
 ]
 
 [[package]]
@@ -6404,6 +6406,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-base",
+ "ui-vault",
 ]
 
 [[package]]

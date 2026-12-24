@@ -8,6 +8,7 @@ use rune::{Tx, col, row, text};
 use ui_base::kit::{Button, Dialog, Variant};
 use ui_base::{App, type_};
 use ui_signin::method::{Act, PickAt, choices, sign_in_choice};
+use ui_vault::secret_form;
 
 use crate::agents::{self, Agents, choosing, close_choice};
 
@@ -72,6 +73,7 @@ pub fn float(app: &App) {
         .child(cancel)
         .child(save);
     let form = col().w_full().gap(12.0).children(methods).children(refused).child(foot);
+    let form = secret_form(app, form, &[format!("{KEY}/choice/key/text")]);
     let card = Dialog::new(format!("{KEY}/dialog"), format!("Sign in to {}", harness.label())).child(form);
     app.float(|layer| card.build(look, layer, |app: &mut App, _| close_choice(app)));
 }

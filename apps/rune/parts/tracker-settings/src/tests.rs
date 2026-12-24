@@ -364,6 +364,27 @@ mod pressed {
     }
 
     #[test]
+    fn a_try_from_the_button_keeps_the_caret_in_the_key() {
+        let (mut rt, server) = open(json!({}), settings);
+        server
+            .lock()
+            .unwrap()
+            .refuses
+            .insert("connect_linear", "That key was refused.");
+        press(&mut rt, "Connect Linear");
+        typed(&mut rt, "bad");
+        assert_eq!(rt.presented_focus_key(), Some("connect/field/key/text"));
+        press(&mut rt, "Connect");
+        assert_eq!(rt.presented_focus_key(), Some("connect/field/key/text"));
+        // And while it is checked.
+        server.lock().unwrap().silent = Some("connect_linear");
+        press(&mut rt, "Connect");
+        assert_eq!(rt.presented_focus_key(), Some("connect/field/key/text"));
+        typed(&mut rt, "more");
+        assert_eq!(state(&mut rt.state).given["key"].text, "bad");
+    }
+
+    #[test]
     fn a_listed_plugin_is_added_then_asks_for_its_fields_in_turn() {
         let (mut rt, server) = open(json!({}), settings);
         press(&mut rt, "Connect jira");
