@@ -61,7 +61,7 @@ pub fn remove(app: &mut App, session: &str, quiet: bool) {
         "remove_session_worktree",
         json!({ "sessionId": session }),
         move |app, reply, tx| match reply {
-            Ok(updated) => drop(app.store.event("session_changed", &updated)),
+            Ok(updated) => app.chats(|store| store.event("session_changed", &updated)),
             Err(e) => {
                 app.part_mut::<Worktrees>().removing.remove(&id);
                 if !quiet {

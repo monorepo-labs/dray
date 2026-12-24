@@ -27,7 +27,7 @@ pub(crate) struct Timers {
 
 /// What the store has to say, for the next handler that can pass it on.
 pub(crate) enum News {
-    Act(Action),
+    Act(Box<Action>),
     Landed(Read),
 }
 
@@ -102,8 +102,8 @@ impl App {
                         call.cancel();
                     }
                 }
-                Effect::GiveBack(back) => self.owed.push(News::Act(Action::GiveBack(back))),
-                Effect::Sent(prompt) => self.owed.push(News::Act(Action::PromptSent(prompt))),
+                Effect::GiveBack(back) => self.owed.push(News::Act(Box::new(Action::GiveBack(back)))),
+                Effect::Sent(prompt) => self.owed.push(News::Act(Box::new(Action::PromptSent(prompt)))),
             }
         }
     }
@@ -180,7 +180,7 @@ impl App {
         let any = !owed.is_empty();
         for news in owed {
             match news {
-                News::Act(action) => self.act(action, tx),
+                News::Act(action) => self.act(*action, tx),
                 News::Landed(read) => self.landed(&read, tx),
             }
         }
