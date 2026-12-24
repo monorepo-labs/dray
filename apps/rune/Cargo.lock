@@ -2735,9 +2735,12 @@ dependencies = [
 name = "part-add-server"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -2794,9 +2797,15 @@ dependencies = [
 name = "part-bot-panel"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "log",
+ "part-runs",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-markdown",
+ "ui-text",
 ]
 
 [[package]]
