@@ -7,6 +7,7 @@
 pub mod chat;
 pub mod fixture;
 pub mod order;
+pub mod place;
 pub mod time;
 
 use std::collections::{HashMap, HashSet};
