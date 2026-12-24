@@ -9,7 +9,7 @@ use std::ops::Range;
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_turns::{Event, Item, Segment, Transcript, Turn, draws_failure};
 
-use crate::jump::last_said;
+use crate::jump::ends_on;
 
 /// Rows a finished turn needs before it folds: under this, a click would show
 /// less than the line it stood behind.
@@ -225,7 +225,7 @@ impl TurnRows<'_> {
             items.for_each(|i| self.work(i));
         } else {
             // The turn's own last message is drawn under the fold already.
-            let last = last_said(self.turn).filter(|_| self.turn.final_text.is_some());
+            let last = ends_on(self.turn).filter(|_| self.turn.final_text.is_some());
             for i in items {
                 let Item::Event(e) = &self.turn.work[i] else { continue };
                 if (self.held)(&e.id) && last.is_none_or(|last| last.id != e.id) {

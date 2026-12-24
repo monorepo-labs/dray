@@ -145,6 +145,25 @@ fn a_reply_goes_back_to_its_window_once_let_go() {
 }
 
 #[test]
+fn a_reply_before_a_queued_prompt_has_one_row_of_its_name() {
+    let mut t = Talking::new();
+    t.write("m1", SAID);
+    let all = t.select(NAME);
+    t.land("m1", SAID);
+    t.hear(json!({ "type": "user_message", "text": "and this", "queued": true }));
+    (0..4).for_each(|n| t.call(n));
+    t.done(SAID);
+    assert_eq!(t.w.selected_text(), Some(all));
+    let all = t.w.elements();
+    let rows = all
+        .iter()
+        .filter_map(|e| Some(e.path.split_once("/rows/")?.1).filter(|row| !row.contains('/')));
+    let rows: Vec<_> = rows.collect();
+    let named = rows.iter().filter(|row| row.contains("m1"));
+    assert_eq!(named.count(), 1, "{rows:?}");
+}
+
+#[test]
 fn a_message_of_no_block_takes_no_name() {
     let mut t = Talking::new();
     t.write("m1", SAID);

@@ -441,7 +441,7 @@ fn key(state: &State, turns: &Turns, row: &Row) -> String {
             Item::Event(e) => Some(e),
             Item::Group(_) => None,
         },
-        Row::Final(t) => jump::last_said(&turns.turns[*t]),
+        Row::Final(t) => jump::ends_on(&turns.turns[*t]),
         _ => None,
     };
     if let Some(name) = said.and_then(|e| state.landing.name(&e.id)) {
@@ -671,11 +671,11 @@ fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
             let said = turn.final_text.as_deref();
             said.map(|said| {
                 let last = jump::last_said(turn);
-                let name = last.and_then(|e| named(app, &e.id));
+                let name = jump::ends_on(turn).and_then(|e| named(app, &e.id));
                 let key = name.map_or_else(|| format!("{}/final", turn.key), str::to_string);
                 let drawn = note::reply(app, session, key, said, false);
                 match last {
-                    Some(event) => replyable(app, session, &event.id, said, drawn),
+                    Some(event) => replyable(app, session, (&event.id, name.unwrap_or(&event.id)), said, drawn),
                     None => drawn,
                 }
             })
@@ -726,9 +726,9 @@ fn named<'a>(app: &'a App, event: &str) -> Option<&'a str> {
     app.part::<State>()?.landing.name(event)
 }
 
-/// The message `event`, drawn as `body`, with what replies to it. A settled
+/// The message `event`, called `name` and drawn as `body`, with what replies to it. A settled
 /// chat takes no reply.
-fn replyable(app: &App, session: &str, event: &str, said: &str, body: El) -> El {
+fn replyable(app: &App, session: &str, (event, name): (&str, &str), said: &str, body: El) -> El {
     let open = app.store.session(session).is_some_and(|s| !s.archived);
     let reply = open.then(|| {
         let (session, event, said) = (session.to_string(), event.to_string(), said.to_string());
@@ -744,7 +744,6 @@ fn replyable(app: &App, session: &str, event: &str, said: &str, body: El) -> El 
         }) as ui_talk::Reply
     });
     let pane = app.part::<State>().map_or(0.0, |s| s.scroll.width(session));
-    let name = named(app, event).unwrap_or(event);
     ui_talk::reply_beside(app, (event, name), &scroll::key(session), pane, body, reply)
 }
 
@@ -757,7 +756,7 @@ fn words(app: &App, session: &str, event: &Event) -> Option<El> {
             let drawn = note::reply(app, session, key.into(), text, false);
             Some(match &event.subagent {
                 Some(_) => drawn,
-                None => replyable(app, session, &event.id, text, drawn),
+                None => replyable(app, session, (&event.id, key), text, drawn),
             })
         }
         P::Reasoning { text, encrypted, .. } => {

@@ -452,7 +452,7 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
-A reply the reader selected in while it was written stays a row of its own, under the name it had, until the selection is let go (`ui_talk::Landing`, a bot's chat too): Rune drops one whose texts are renamed. One in a message already in the live window still goes as the turn ends.
+A reply the reader selected in while it was written stays a row of its own, under the name it had, until the event after the selection is let go (`ui_talk::Landing`, a bot's chat too): Rune drops one whose texts are renamed. One in a message already in the live window still goes as the turn ends.
 
 A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 
