@@ -1079,9 +1079,12 @@ Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx
 
 `parts/first-run` · needs `onboarding` `bots` · [cases](port/onboarding.md) · 909 lines
 
-First launch, the second half: a bot, importing sessions, a first task.
+First launch, the second half: a bot, importing sessions, a first task. **Done.** `./snap first-run` draws every step. It is a `Place::Cover` while `onboarding::bot_due`, never while the sign-in gate stands instead of the app, and everything in it moves on the frame's own clock (`tween.rs`), so a scene can stop at any moment.
 
-Also here: installing the bundled `dray` CLI at launch, as the Tauri app does.
+Also here, both in a release build alone:
+
+- `cli.rs` installs the bundled `dray` at launch. It is a copy of the Tauri app's `cli.rs`, which the core keeps behind its `desktop` feature. Packaging must put `dray-cli` beside the app's binary.
+- `carry.rs` reads React's "already onboarded" mark out of its web view's `localStorage`, so a reader of today's app is not welcomed again. No other setting is carried over.
 
 Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx` `components/onboarding/ImportStep.tsx` `lib/readerName.ts`
 

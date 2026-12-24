@@ -99,6 +99,19 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_part_can_wait_on_a_program() {
+        let (send, answer) = std::sync::mpsc::channel();
+        Runner::live().spawn(async move {
+            // Asks the login shell where the command is.
+            let _ = dray_core::binpath::shell_dray().await;
+            let _ = send.send(());
+        });
+        // The runtime drops the sender where it can't start one, however long this waits.
+        assert_eq!(answer.recv(), Ok(()));
+    }
+
     #[test]
     fn a_snapshots_accounts_are_there_as_soon_as_they_are_wanted() {
         let mut app = App::bare();
