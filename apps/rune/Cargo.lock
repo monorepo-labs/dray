@@ -2972,6 +2972,9 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-docs",
+ "ui-markdown",
+ "ui-text",
 ]
 
 [[package]]
@@ -3114,9 +3117,12 @@ dependencies = [
 name = "part-plugin-market"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-plugins",
 ]
 
 [[package]]
@@ -3210,9 +3216,14 @@ dependencies = [
 name = "part-servers"
 version = "0.1.0"
 dependencies = [
+ "icu_normalizer",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -5714,6 +5725,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-docs"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "serde_json",
+ "ui-base",
+ "ui-text",
+]
+
+[[package]]
 name = "ui-editor"
 version = "0.1.0"
 dependencies = [
@@ -5826,6 +5847,20 @@ dependencies = [
  "tokio",
  "ui-base",
  "ui-text",
+]
+
+[[package]]
+name = "ui-plugins"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "dray",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
 ]
 
 [[package]]
