@@ -365,8 +365,10 @@ fn the_new_task_pages_browser_is_filed_under_the_picked_projects_space() {
     };
     let path = window.state.store.projects[0].path.clone();
     window.update(|app, _| {
-        app.store.projects[0].space = Some("Client".into());
-        app.store.projects[0].remote = Some("github.com/acme/web".into());
+        let mut projects = app.store.projects.clone();
+        projects[0].space = Some("Client".into());
+        projects[0].remote = Some("github.com/acme/web".into());
+        app.store.land_projects(json!(projects));
         app.store.project = Some(path);
     });
     settle(&mut window);
