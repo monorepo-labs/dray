@@ -14,7 +14,6 @@ mod keys;
 mod marks;
 mod new_task;
 mod order;
-mod panel;
 mod pick;
 mod rename;
 mod row;
@@ -59,7 +58,7 @@ impl Part for Tabs {
         }
     }
 
-    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
         new_task::tick(app) | acts::tick(app, tx)
     }
 
@@ -99,13 +98,6 @@ impl Part for Tabs {
         match action {
             Action::OpenTask { id, alone } => acts::open_task(app, id, *alone, tx),
             Action::Turn(turn) => acts::turn(app, turn, tx),
-            Action::Panel(_) => {
-                // A pane moved by hand is the reader's: leaving the view gives none back.
-                if let Some(row) = row::row(app) {
-                    app.part_mut::<Rows>().claims.remove(&row.id);
-                }
-                return false;
-            }
             // Noted, for ⌘⇧T, and left to whoever it is asked of.
             Action::TabClosed { session, key } => {
                 acts::gone(app, session, key);

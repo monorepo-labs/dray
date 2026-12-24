@@ -1,14 +1,14 @@
 //! The tabs in the row on screen: which there are, in what order, which is lit.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use rune::{Color, El, TextEdit};
 use ui_base::cloud::{LOCAL, server_of_path};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::store::time::millis;
-use ui_base::{App, Page, PanelTab, TerminalPlace, Turn, View};
+use ui_base::{App, Page, TerminalPlace, Turn, View};
 
 use crate::drag::Drag;
 use crate::files::FILE;
@@ -70,18 +70,16 @@ pub struct Rows {
     /// Picked sessions as last seen: one settled under a pick leaves the active
     /// list while its folder may still be there to show.
     pub seen: HashMap<String, SessionIndexItem>,
-    /// Those the server has been asked for since they left the list.
-    pub asked: HashSet<String>,
-    /// Panels that going to a full-width view shut, by row, to give back on Chat.
-    pub claims: HashMap<String, PanelTab>,
+    /// Those the server was asked for since they left the list, and the list as it was then.
+    pub asked: HashMap<String, u64>,
+    /// Each bot's chat as last seen: an agent switch gives it another.
+    pub chats: HashMap<String, String>,
     pub rename: Option<Rename>,
     pub drag: Drag,
     /// How wide each tab on screen was laid out.
     pub widths: HashMap<Key, f32>,
     /// When the pointer last pressed a tab already lit: a second within 400ms renames it.
     pub clicked: Option<Instant>,
-    /// The row on screen and its view when [`crate::settle`] last looked.
-    pub settled: Option<(String, View)>,
     pub watched: Option<Watched>,
     /// This computer's own name, once read.
     pub host: Option<String>,
@@ -96,7 +94,6 @@ pub struct Watched {
     pub session: Option<String>,
     /// The view the app is on, and the one the row makes of it.
     pub view: (View, Option<View>),
-    pub panel: Option<PanelTab>,
     pub pick: Option<Pick>,
     /// The browser is up, and whether any of its tabs is lit. `None` until they load.
     pub page: Option<bool>,
@@ -120,7 +117,6 @@ impl Rows {
     pub fn forget(&mut self, session: &str) {
         self.memory.get_mut().remove(session);
         self.closed.forget(session);
-        self.claims.remove(session);
         self.seen.remove(session);
     }
 
@@ -159,9 +155,11 @@ impl Row {
 
 /// The row to draw, or `None` where the page has no session on it.
 pub fn row(app: &App) -> Option<Row> {
-    if app.nav.page != Page::Task {
-        return None;
-    }
+    (app.nav.page == Page::Task).then(|| row_of(app)).flatten()
+}
+
+/// The row of the session on screen, or of the one a page is over.
+pub fn row_of(app: &App) -> Option<Row> {
     let selected = app.nav.session.as_deref()?;
     let rows = rows(app);
     let own = item_of(app, selected).and_then(|i| app.store.bot_at(&i.cwd));

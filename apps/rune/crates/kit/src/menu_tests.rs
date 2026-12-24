@@ -8,8 +8,6 @@ struct App {
     passing: bool,
     /// Whether the trigger is to get no focus back.
     loose: bool,
-    /// Whether it has a row that is a button and a submenu at once.
-    both: bool,
     sub: Option<String>,
     picked: Vec<&'static str>,
 }
@@ -41,9 +39,6 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             pick("Rename").keep_open().into(),
             pick("Delete").danger().into(),
         ];
-        if s.both {
-            entries.push(pick("Terminal").submenu(vec![pick("Far").into()]).into());
-        }
         if s.loose {
             let act = |_: &mut App, tx: &mut Tx| tx.focus("under", true);
             entries.push(Item::new("Go under").on_select(act).into());
@@ -179,33 +174,6 @@ fn another_row_shuts_it_and_another_submenu_takes_over_after_its_own_rest() {
     assert_ne!(sub(&rt), Some("Model"));
     wait(&mut rt, 0.5);
     assert_eq!(sub(&rt), Some("Model"));
-}
-
-#[test]
-fn a_row_with_an_act_runs_it_on_a_press_and_opens_its_list_otherwise() {
-    const ROW: &str = "m/6";
-    let opened = || {
-        let mut rt = app(false);
-        rt.state.both = true;
-        click(&mut rt, "more");
-        rt
-    };
-    let mut rt = opened();
-    click(&mut rt, ROW);
-    assert_eq!((rt.state.picked.as_slice(), rt.state.open), (&["Terminal"][..], false));
-
-    let mut rt = opened();
-    point(&mut rt, ROW);
-    wait(&mut rt, 0.2);
-    assert_eq!(sub(&rt), Some("Terminal"));
-
-    let mut rt = opened();
-    press(&mut rt, Key::Up);
-    press(&mut rt, Key::Right);
-    assert_eq!(focused(&rt).as_deref(), Some("m/6/sub/0"));
-    press(&mut rt, Key::Left);
-    press(&mut rt, Key::Enter);
-    assert_eq!((rt.state.picked.as_slice(), rt.state.open), (&["Terminal"][..], false));
 }
 
 #[test]

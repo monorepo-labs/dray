@@ -6,7 +6,7 @@ mod holder;
 use holder::{Holder, Kept, terminal};
 use rune::{Key, KeyEvent, Mods, Tx};
 use ui_base::kit::At;
-use ui_base::{Action, App, Page, PanelTab, Part, TerminalPlace, Turn, Value, View, fixture, json};
+use ui_base::{Action, App, Page, Part, TerminalPlace, Turn, Value, View, fixture, json};
 
 use crate::row::{Row, Rows, items, own_view, project_title, row, rows, turns};
 use crate::tasks::PickKind;
@@ -448,27 +448,26 @@ fn a_reopened_subagent_is_the_one_shown_among_them() {
     assert_eq!(lit(&app).as_deref(), Some("subagent:t2"));
 }
 
+/// `right-panel` reads it: a bot's whole row shares one panel.
 #[test]
-fn a_bots_whole_row_shares_one_panel() {
+fn a_task_lit_in_a_bots_row_says_whose_row_it_is() {
     let mut app = bot();
-    let step = |app: &mut App| {
-        drawn(app);
-        acts::settle(app, &mut tx());
-    };
-    let open = Action::OpenTask {
-        id: "task-a".into(),
-        alone: false,
-    };
-    app.act(open, &mut tx());
+    app.act(
+        Action::OpenTask {
+            id: "task-a".into(),
+            alone: false,
+        },
+        &mut tx(),
+    );
+    acts::tick(&mut app, &mut tx());
+    assert_eq!(app.nav.row.as_deref(), Some("bot-chat"));
+    app.act(Action::Go(Page::Issues), &mut tx());
+    acts::tick(&mut app, &mut tx());
+    assert_eq!(app.nav.row.as_deref(), Some("bot-chat"), "a page only covers it");
+    app.act(Action::Go(Page::Task), &mut tx());
     press(&mut app, "chat");
-    app.nav.panel = Some(PanelTab::More);
-    step(&mut app);
-    acts::add_view(&mut app, PickKind::Changes, &mut tx());
-    step(&mut app);
-    assert_eq!(app.nav.panel, None, "Diff takes the width");
-    press(&mut app, "task:task-a");
-    step(&mut app);
-    assert_eq!(app.nav.panel, Some(PanelTab::More), "and a task's chat gives it back");
+    acts::tick(&mut app, &mut tx());
+    assert_eq!(app.nav.row, None);
 }
 
 #[test]
@@ -491,6 +490,9 @@ fn shift_leaves_a_digit_its_number() {
         json!({ "tab.pick": { "ctrl": true, "shift": true } }),
     );
     if cfg!(not(target_os = "macos")) {
+        app.nav.settings = Some("general");
+        assert!(!chord(&mut app, '@', true), "Settings is over the row");
+        app.nav.settings = None;
         assert!(chord(&mut app, '@', true));
         assert_eq!(lit(&app).as_deref(), Some("changes"));
     }
@@ -609,12 +611,11 @@ fn the_picker_heads_only_its_own_picks_list() {
 #[test]
 fn the_row_is_settled_once_for_each_thing_that_moves_it() {
     let mut app = mixed();
-    app.nav.panel = Some(PanelTab::Pull);
     assert!(acts::tick(&mut app, &mut tx()));
     assert!(!acts::tick(&mut app, &mut tx()));
     press(&mut app, "changes");
-    while acts::tick(&mut app, &mut tx()) {}
-    assert_eq!(app.nav.panel, None);
+    assert!(acts::tick(&mut app, &mut tx()));
+    assert!(!acts::tick(&mut app, &mut tx()));
 }
 
 #[test]
@@ -646,24 +647,56 @@ fn a_bot_with_no_task_offers_no_diff() {
 }
 
 #[test]
-fn leaving_chat_shuts_the_panel_and_coming_back_opens_it_where_it_was() {
-    let mut app = mixed();
-    app.nav.panel = Some(PanelTab::Pull);
-    let settle = |app: &mut App| acts::settle(app, &mut tx());
-    settle(&mut app);
-    press(&mut app, "changes");
-    settle(&mut app);
-    assert_eq!(app.nav.panel, None);
-    press(&mut app, "chat");
-    settle(&mut app);
-    assert_eq!(app.nav.panel, Some(PanelTab::Pull));
-    // Moved by hand beside the page, it is the reader's.
-    press(&mut app, "changes");
-    settle(&mut app);
-    app.act(Action::Panel(None), &mut tx());
-    press(&mut app, "chat");
-    settle(&mut app);
-    assert_eq!(app.nav.panel, None);
+fn a_new_bot_that_greets_has_no_new_task_row() {
+    let mut app = bot();
+    app.act(Action::Go(Page::NewTask), &mut tx());
+    app.nav.new_bot = Some("bot".into());
+    assert!(crate::strip::titlebar(&app).is_some());
+    app.store.bots.iter_mut().for_each(|b| b.welcome = Some("Hi!".into()));
+    assert!(crate::strip::titlebar(&app).is_none());
+    assert!(!chord(&mut app, 't', false));
+    assert_eq!(app.view_of("new-task"), View::Chat);
+}
+
+/// Files keys a pick by its session, to find the folder.
+#[test]
+fn a_bots_open_files_outlive_an_agent_switch() {
+    let mut app = bot();
+    let pick = acts::add_view(&mut app, PickKind::Files, &mut tx()).unwrap();
+    acts::tick(&mut app, &mut tx());
+    for path in ["/a", "/b"] {
+        app.store.files.open(&format!("{pick}:bot-chat"), path, None);
+    }
+    let id = pick.trim_start_matches("pick:").to_string();
+    close(&mut app, &format!("pickfile:{id}:/b"));
+    let mut chats = holder::bot_sessions();
+    let mut newer = chats[0].clone();
+    newer["sessionId"] = json!("bot-chat-2");
+    newer["created"] = json!("2026-01-01T11:59:00Z");
+    chats.as_array_mut().unwrap().push(newer);
+    app.store.land_sessions(chats);
+    app.act(Action::Open("bot-chat-2".into()), &mut tx());
+    acts::tick(&mut app, &mut tx());
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(app.store.files.of(&format!("{pick}:bot-chat-2")).open.len(), 1);
+    assert!(app.store.files.of(&format!("{pick}:bot-chat")).open.is_empty());
+}
+
+#[test]
+fn a_parent_off_the_list_is_asked_for_again_as_the_list_moves() {
+    let mut app = on("review");
+    app.store.land_sessions(holder::hidden_sessions());
+    acts::settle(&mut app, &mut tx());
+    let seen = |app: &App| rows(app).seen.contains_key("idle");
+    assert!(seen(&app));
+    let mut list = holder::hidden_sessions();
+    list.as_array_mut().unwrap().retain(|s| s["sessionId"] != "idle");
+    app.store.land_sessions(list);
+    let gone = json!({ "sessionId": "idle", "archived": true, "worktreeRemoved": true });
+    Tabs.event("session_changed", &gone, &mut app, &mut tx());
+    let asked = rows(&app).asked.clone();
+    acts::tick(&mut app, &mut tx());
+    assert_ne!(rows(&app).asked, asked);
 }
 
 #[test]

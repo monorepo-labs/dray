@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 use rune::Tx;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::kit::At;
-use ui_base::{Action, App, PanelTab, TabAct, TerminalPlace, Turn, Value, View, json, new_id};
+use ui_base::{Action, App, TabAct, TerminalPlace, Turn, Value, View, json, new_id};
 
 use crate::files::FILE;
 use crate::order::{Kept, Key, move_key, moved_to};
-use crate::panel::{Moving, PanelMove, panel_move};
 use crate::rename;
-use crate::row::{Item, Row, Rows, Watched, bot_tasks, browser_of, hidden_parent, items, keeper, own_view, row, rows};
+use crate::row::{
+    Item, Row, Rows, Watched, bot_tasks, browser_of, hidden_parent, items, keeper, own_view, row, row_of, rows,
+};
 use crate::tab::ease;
 use crate::tasks::{
     Pick, PickKind, TaskTab, close_pick, close_picks_on, close_task_tab, new_pick_target, open_task_tab,
@@ -197,8 +198,15 @@ pub fn gone(app: &mut App, tabs: &str, key: &str) {
     let Some((row, path)) = row.zip(key.strip_prefix(FILE)) else {
         return;
     };
+    let Some(target) = row
+        .bot()
+        .and_then(|bot| rows(app).pick(bot, id))
+        .map(|p| p.target.clone())
+    else {
+        return;
+    };
     let kept = Kept::File {
-        files: tabs.into(),
+        target,
         path: path.into(),
     };
     let key = format!("pickfile:{id}:{path}");
@@ -226,12 +234,16 @@ pub fn reopen(app: &mut App, tx: &mut Tx) {
             let Some(bot) = row.bot() else { return };
             key = format!("pick:{}", add_pick(app, bot, kind, &target));
         }
-        // Only into the pick still on that session, or it lands among files nothing draws.
-        Kept::File { files, path } => {
-            let id = files.split(':').nth(1).unwrap_or_default();
-            if pick_key(app, &row, id).as_ref() != Some(&files) {
+        // Only into the pick still on that target, or it lands among files nothing draws.
+        Kept::File { target, path } => {
+            let id = key.split(':').nth(1).unwrap_or_default();
+            let pick = row
+                .strip
+                .as_ref()
+                .and_then(|of| Some((of, rows(app).pick(&of.bot, id)?)));
+            let Some(files) = pick.filter(|(_, p)| p.target == target).map(|(of, p)| p.key(of)) else {
                 return;
-            }
+            };
             app.tab(&files, TabAct::Reopen(&format!("{FILE}{path}"), &Value::Null), tx);
         }
         Kept::Page(page) => {
@@ -502,7 +514,11 @@ pub fn session_changed(app: &mut App, payload: &Value) {
         close_task_tab(&mut app.part_mut::<Rows>().tasks, id);
     }
     if payload["worktreeRemoved"] == true {
-        app.part_mut::<Rows>().seen.remove(id);
+        let rows = app.part_mut::<Rows>();
+        rows.seen.remove(id);
+        // Its entry says so now, so ask for it again.
+        rows.asked.remove(id);
+        rows.watched = None;
         drop_picks(app, id, None);
     } else if payload["archived"] == true {
         drop_picks(app, id, Some(PickKind::Files));
@@ -543,7 +559,6 @@ fn watched(app: &App) -> Option<Watched> {
     Some(Watched {
         session: app.nav.session.clone(),
         view: (app.nav.view, own),
-        panel: app.nav.panel,
         pick: row.bot().and_then(|bot| rows(app).lit_pick(bot)).cloned(),
         page: page.flatten().map(|tabs| tabs.iter().any(|t| t.active)),
         list: app.store.list_version,
@@ -553,6 +568,7 @@ fn watched(app: &App) -> Option<Watched> {
 
 /// [`settle`]s ahead of the frame that would show the row before it.
 pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
+    app.nav.row = row_of(app).filter(|r| r.lit_task().is_some()).map(|r| r.id);
     let now = watched(app);
     if rows(app).watched == now {
         return false;
@@ -562,9 +578,8 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// What React does in effects once a change is on screen: the panel's coming
-/// and going with the view, a view left with nothing lit, a field whose tab
-/// went. Doing it again with nothing moved does nothing.
+/// What React does in effects once a change is on screen: a view left with
+/// nothing lit, a field whose tab went. Doing it again with nothing moved does nothing.
 pub fn settle(app: &mut App, tx: &mut Tx) {
     let Some(row) = row(app) else {
         app.part_mut::<Rows>().rename = None;
@@ -574,8 +589,7 @@ pub fn settle(app: &mut App, tx: &mut Tx) {
     if let Some(view) = own_view(app, &row).filter(|v| *v != app.nav.view) {
         app.nav.view = view;
     }
-    // One panel for the whole of a bot's row, whichever tab is lit.
-    move_panel(app, &row.id);
+    carry_files(app, &row);
     let items = items(app, &row);
     if !items.iter().any(|i| i.active && i.renames) || rows(app).rename.as_ref().is_some_and(|r| r.row != row.id) {
         app.part_mut::<Rows>().rename = None;
@@ -595,33 +609,31 @@ pub fn settle(app: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Leaving a session's chat for a view that wants the width shuts its panel,
-/// and coming back gives it back.
-fn move_panel(app: &mut App, row: &str) {
-    let now = (row.to_string(), app.nav.view);
-    let enabled = app.prefs.bool("ade.autoHidePanelInBrowser").unwrap_or(true);
-    let panel = app.nav.panel;
-    let rows = app.part_mut::<Rows>();
-    let was = rows.settled.replace(now.clone()).unwrap_or(now);
-    let moved = panel_move(Moving {
-        from: was.1,
-        to: app.nav.view,
-        row_moved: was.0 != row,
-        enabled,
-        open: panel.is_some(),
-        claimed: app.part::<Rows>().is_some_and(|r| r.claims.contains_key(row)),
-    });
-    let rows = app.part_mut::<Rows>();
-    match moved.zip(panel).or(moved.map(|m| (m, PanelTab::default()))) {
-        Some((PanelMove::Hide, tab)) => {
-            rows.claims.insert(row.into(), tab);
-            app.nav.panel = None;
+/// A bot's own files tabs outlive an agent switch, which gives its chat a new
+/// session, where Files keeps them by session to find their folder.
+fn carry_files(app: &mut App, row: &Row) {
+    let Some(of) = &row.strip else { return };
+    let was = app.part_mut::<Rows>().chats.insert(of.bot.clone(), of.owner.clone());
+    let Some(was) = was.filter(|was| *was != of.owner) else {
+        return;
+    };
+    let picks = rows(app).picks.get(&of.bot).into_iter().flatten();
+    let moved: Vec<_> = picks
+        .filter(|p| p.kind == PickKind::Files && p.target == of.bot)
+        .map(|p| (format!("{}{was}", p.prefix()), p.key(of)))
+        .collect();
+    let files = &mut app.store.files;
+    for (from, to) in moved {
+        let held = files.of(&from);
+        let paths: Vec<_> = held.open.iter().map(|f| f.path.clone()).collect();
+        let active = held.active.clone();
+        for path in &paths {
+            files.reopen(&to, path);
         }
-        Some((PanelMove::Restore, _)) => {
-            let tab = rows.claims.remove(row);
-            app.nav.panel = panel.or(tab);
+        if let Some(active) = active {
+            files.activate(&to, &active);
         }
-        None => {}
+        files.forget(&from);
     }
 }
 
@@ -634,14 +646,14 @@ fn keep_seen(app: &mut App, row: &Row) {
         .filter(|t| Some(t.as_str()) != row.bot())
         .collect();
     wanted.extend(hidden_parent(app, row));
+    let list = app.store.list_version;
     for id in wanted {
         let live = app.store.sessions.iter().find(|i| i.session_id == id).cloned();
         let rows = app.part_mut::<Rows>();
         if let Some(item) = live {
             rows.asked.remove(&id);
             rows.seen.insert(id, item);
-        } else if rows.asked.insert(id.clone()) {
-            // Settling can delete the worktree after it leaves the list, so ask again then.
+        } else if rows.asked.insert(id.clone(), list) != Some(list) {
             app.call(
                 "session_index_item",
                 json!({ "sessionId": id }),

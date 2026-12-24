@@ -70,6 +70,9 @@ pub fn picks(app: &App, key: &KeyEvent) -> bool {
 pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
     let is = |app: &App, s| pressed(app, s, key, tx);
     if app.nav.page == Page::NewTask {
+        if !new_task::up(app) {
+            return false;
+        }
         if is(app, Shortcut::TabClose) {
             return new_task::close_lit(app, tx);
         }
@@ -92,7 +95,8 @@ pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // On Chat there is nothing to close, so the chord is left to a pane.
         let on_chat = row.lit_task().is_none() && app.view_of(&row.id) == View::Chat;
         return acts::close_lit(app, tx) || !on_chat;
-    } else if let Some(slot) = slot(key).filter(|_| picks(app, key) && !bound(app, key, tx)) {
+    } else if let Some(slot) = slot(key).filter(|_| !app.nav.settings_open() && picks(app, key) && !bound(app, key, tx))
+    {
         acts::press_at(app, |items| at(slot, items), tx);
     } else {
         return false;

@@ -16,6 +16,13 @@ type MenuItem = ui_base::kit::Item<App>;
 
 const PAGE: &str = "new-task";
 
+/// Whether the page is up. A new bot that greets has its own instead, with no row.
+pub fn up(app: &App) -> bool {
+    let bot = |id: &String| app.store.bots.iter().find(|b| b.id == *id);
+    let greets = |b: &ui_base::dray_core::bots::Bot| !b.greeting.is_empty() || b.welcome.is_some();
+    app.nav.page == Page::NewTask && !app.nav.new_bot.as_ref().and_then(bot).is_some_and(greets)
+}
+
 /// What the page shows. A lit terminal wins, as its part draws over the page
 /// while there is one, and one closed from elsewhere gives the page back.
 fn on(app: &App) -> View {
@@ -63,7 +70,7 @@ pub fn strip(app: &App) -> El {
 
 /// The last page closed takes the browser off screen, back to the page.
 pub fn tick(app: &mut App) -> bool {
-    let up = app.nav.page == Page::NewTask && on(app) == View::Browser;
+    let up = up(app) && on(app) == View::Browser;
     let gone = up && app.tabs(View::Browser, ROW).is_some_and(|t| t.is_empty());
     if gone {
         app.set_view(ROW, View::Chat);

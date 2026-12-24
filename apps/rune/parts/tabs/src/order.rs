@@ -78,8 +78,8 @@ pub enum Kept {
     Nothing,
     /// A pick's id is minted again on reopen.
     Pick { kind: PickKind, target: String },
-    /// A file a pick opened: its files key, since the row's own is another.
-    File { files: String, path: String },
+    /// A file a pick opened, and what the pick was on.
+    File { target: String, path: String },
     /// What the browser gave for a page: its address, title and icon.
     Page(Value),
 }

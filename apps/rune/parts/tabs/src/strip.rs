@@ -65,7 +65,7 @@ fn first_foot(app: &App) -> f32 {
 pub fn sheet_corner(app: &App) -> Option<f32> {
     let first_lit = match app.nav.page {
         Page::Task => shown_row(app).is_some_and(|r| items(app, &r).first().is_some_and(|i| i.active)),
-        Page::NewTask => crate::new_task::items(app).first().is_some_and(|i| i.active),
+        Page::NewTask if crate::new_task::up(app) => crate::new_task::items(app).first().is_some_and(|i| i.active),
         _ => false,
     };
     (first_lit && start(app) == Start::Sheet).then(|| radius::SHEET * first_foot(app))
@@ -74,7 +74,7 @@ pub fn sheet_corner(app: &App) -> Option<f32> {
 /// The titlebar's row, on the pages that have one.
 pub fn titlebar(app: &App) -> Option<El> {
     match app.nav.page {
-        Page::NewTask => Some(crate::new_task::strip(app)),
+        Page::NewTask if crate::new_task::up(app) => Some(crate::new_task::strip(app)),
         Page::Task => {
             let row = shown_row(app)?;
             Some(session_strip(app, &row))

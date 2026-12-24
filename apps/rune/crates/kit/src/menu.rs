@@ -201,8 +201,8 @@ impl<S: 'static> Item<S> {
         self
     }
 
-    /// A row that also has an [`Item::on_select`] runs it on a click or Enter, and
-    /// leaves opening the list to the pointer resting there and to Right.
+    /// Rows of its own beside it, on a hover, a click or Right. Given an
+    /// `on_select` too, a click picks the row instead.
     pub fn submenu(mut self, entries: Vec<Entry<S>>) -> Self {
         self.sub = entries;
         self
@@ -994,20 +994,14 @@ impl<S: 'static> Rows<'_, S> {
             let own = (has_sub && !item.disabled).then(|| level.to(&item.label));
             e = hovered(e, level, &key, own.clone().filter(|_| !open), open_sub, on_sub.clone());
             if let Some(path) = own {
-                let acts = item.act.is_some();
-                let e = opens(
-                    e,
-                    format!("{key}/sub"),
-                    path,
-                    first,
-                    (!acts).then_some(open),
-                    on_sub.clone(),
-                );
-                return if acts {
-                    self.picks(e, item.act, item.keep_open)
-                } else {
-                    e
-                };
+                let pick = item.act.map(|act| -> Act<S> {
+                    let close = self.close.clone();
+                    Rc::new(move |s, tx| {
+                        close(s, tx);
+                        act(s, tx);
+                    })
+                });
+                return opens(e, format!("{key}/sub"), path, first, open, on_sub.clone(), pick);
             }
         }
         if item.disabled {
@@ -1123,17 +1117,15 @@ fn hovered<S: 'static>(
         })
 }
 
-/// A row that opens a submenu: a click leaves focus on it, a key goes inside.
-///
-/// `press` is whether the list is open already, or `None` where a press is not
-/// what opens it.
+/// A row that opens a submenu: a click leaves focus on it or does `pick`, a key goes inside.
 fn opens<S: 'static>(
     e: El,
     sub: String,
     path: String,
     first: Option<usize>,
-    press: Option<bool>,
+    open: bool,
     on_sub: OnSub<S>,
+    pick: Option<Act<S>>,
 ) -> El {
     let into = first.map(|i| format!("{sub}/{i}"));
     let enter: Act<S> = Rc::new({
@@ -1146,17 +1138,18 @@ fn opens<S: 'static>(
         }
     });
     let by_key = enter.clone();
-    let e = e.on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
+    e.on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
         let right = ev.key == Key::Right;
         if right {
             by_key(s, tx);
         }
         right
-    });
-    let Some(open) = press else { return e };
-    e.on_press(move |s: &mut S, tx: &mut Tx| {
+    })
+    .on_press(move |s: &mut S, tx: &mut Tx| {
         if tx.press_point().is_none() {
             enter(s, tx);
+        } else if let Some(pick) = &pick {
+            pick(s, tx);
         } else if open {
             tx.live_only();
         } else {
