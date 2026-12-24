@@ -164,6 +164,11 @@ impl Theme {
         self.sheet.scoped(".user-bubble", property)
     }
 
+    /// A property a palette sets on one selector alone: `.tab-strip`'s edges.
+    pub fn scoped(&self, selector: &str, property: &str) -> Option<Color> {
+        self.sheet.scoped(selector, property)
+    }
+
     /// The current row's fill in the sidebar: `--sidebar-accent`, bar light
     /// mode, where AppShell overrides it for the white frame.
     pub fn sidebar_selected(&self) -> Color {
@@ -198,7 +203,7 @@ impl Theme {
 }
 
 /// `top` laid over an opaque `under`, in sRGB as a browser composites.
-fn over(top: Color, under: Color) -> Color {
+pub fn over(top: Color, under: Color) -> Color {
     let mix = |t: f32, u: f32| srgb_decode(srgb_encode(t) * top.a + srgb_encode(u) * (1.0 - top.a));
     Color {
         r: mix(top.r, under.r),

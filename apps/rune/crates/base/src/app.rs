@@ -46,6 +46,10 @@ type View_ = fn(&App) -> El;
 pub struct App {
     pub store: Store,
     pub nav: Nav,
+    /// The view each titlebar row was left on. In memory: a launch opens every task on its chat.
+    pub views: HashMap<String, View>,
+    /// The run [`View::Run`] shows in each session, by its spawning call's id.
+    pub runs: HashMap<String, String>,
     pub prefs: Prefs,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
@@ -67,6 +71,8 @@ impl App {
         App {
             store: Store::default(),
             nav: Nav::default(),
+            views: HashMap::new(),
+            runs: HashMap::new(),
             prefs: Prefs::default(),
             menu: None,
             window: Cell::default(),
@@ -117,6 +123,10 @@ impl App {
 
     pub(crate) fn fixture_wire(&mut self, wire: Wire) {
         self.wire = wire;
+    }
+
+    pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
+        self.parts
     }
 
     /// The part's own state, made with `Default` the first time.
@@ -188,7 +198,12 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::OpenTask { id, .. } => self.open(&id),
+            Action::OpenRun { session, run, .. } => {
+                self.runs.insert(session.clone(), run);
+                self.set_view(&session, View::Run);
+            }
+            Action::Insert(_) | Action::Notice(_) | Action::Turn(_) => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -231,8 +246,10 @@ impl App {
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
         if self.nav.session.as_deref() != Some(id) {
-            self.nav.view = View::Chat;
-            self.nav.session = Some(id.into());
+            if let Some(left) = self.nav.session.replace(id.into()) {
+                self.views.insert(left, self.nav.view);
+            }
+            self.nav.view = self.views.get(id).copied().unwrap_or_default();
         }
         if !self.store.chats.contains_key(id) {
             self.store.open(id);

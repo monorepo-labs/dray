@@ -4,7 +4,7 @@ use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 
-use crate::App;
+use crate::{App, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -29,8 +29,10 @@ pub enum View {
     Changes,
     Files,
     Terminal,
-    /// One subagent's or background task's transcript. Which one, `runs` holds.
+    /// One subagent's or background task's transcript: the one `App::runs` names.
     Run,
+    /// A bot row's Diff or Files tab, on a session picked in its side column.
+    Pick,
 }
 
 /// The right panel's tabs.
@@ -69,6 +71,19 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The branch and directory at the titlebar row's far end, for a session.
+    Branch(&'a str),
+    /// Diff or Files on a session other than the one on screen, its side column
+    /// led by [`Place::PickTarget`] with the same `tab`.
+    Picked {
+        view: View,
+        tab: &'a str,
+        /// Where Files keeps this tab's open files.
+        store: &'a str,
+        session: &'a str,
+    },
+    /// The row that says which session a picked tab shows, and changes it.
+    PickTarget(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +113,20 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
+    /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
+    OpenTask {
+        id: String,
+        alone: bool,
+    },
+    /// A subagent's conversation, as a tab in its session's row.
+    OpenRun {
+        session: String,
+        run: String,
+        title: String,
+    },
+    /// The new browser tab on screen becomes one of [`App::turns`](crate::App::turns).
+    Turn(Turn),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -126,6 +155,27 @@ pub trait Part: Sync {
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
+    }
+
+    /// The tabs of `view` it keeps in a titlebar row, in the order they opened.
+    /// `None` while they load, or where `view` is not its own. Runs on every redraw.
+    fn tabs(&self, view: View, row: &str, app: &App) -> Option<Vec<Tab>> {
+        None
+    }
+
+    /// Acts on a tab of its own; `None` where the key is not. See [`TabAct`].
+    fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::turns`].
+    fn turns(&self, app: &App) -> Option<Vec<Turn>> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::sheet_corner`].
+    fn sheet_corner(&self, app: &App) -> Option<f32> {
+        None
     }
 
     /// Answer true to take it.
