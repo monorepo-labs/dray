@@ -4,10 +4,12 @@
 //!
 //! Holds what several parts share. State only one part reads lives in that part.
 
+pub mod agents;
 pub mod chat;
 pub mod files;
 pub mod fixture;
 pub mod order;
+pub mod place;
 pub mod terminals;
 pub mod time;
 pub mod worktree;
@@ -16,11 +18,13 @@ use std::collections::{HashMap, HashSet};
 
 use dray_core::bots::{Bot, BotPreview};
 use dray_core::events::{AgentEvent, AgentEventPayload as P, BackgroundTask};
+use dray_core::harness::Harness;
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub use agents::Agent;
 pub use chat::{Chat, Load, Streaming};
 pub use files::OpenFiles;
 pub use terminals::{TermTab, Terminals};
@@ -48,6 +52,7 @@ pub enum Read {
     Projects,
     Bots,
     Previews,
+    Agents,
     Transcript(String),
 }
 
@@ -60,6 +65,10 @@ pub struct Store {
     pub projects: Vec<Project>,
     pub bots: Vec<Bot>,
     pub previews: HashMap<String, BotPreview>,
+    /// `None` until the first answer, when nothing is known to be missing.
+    pub agents: Option<Vec<Agent>>,
+    /// An agent picked for a session's next message, where it is not the session's own.
+    pub picked: HashMap<String, Harness>,
     /// Whether the first list has landed, so an empty one can say so.
     pub listed: bool,
     pub chats: HashMap<String, Chat>,
@@ -74,7 +83,13 @@ pub struct Store {
     pub terminals: Terminals,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
+    /// Servers that cannot be asked anything, by id, each with the line that
+    /// says why. This Mac is never in it: a call to it waits.
+    pub offline: HashMap<String, String>,
     statuses: HashMap<String, SessionStatus>,
+    /// Chats a new turn began in while their last was unread, which takes the
+    /// `completed` that marked them.
+    unread_working: HashSet<String>,
     /// Sessions waiting on a secret or the vault. Their cards are in the log,
     /// so only who is waiting is kept.
     secret_asks: HashMap<String, HashSet<String>>,
@@ -99,6 +114,11 @@ impl Store {
     /// is what carries `completed` over a restart.
     pub fn status(&self, item: &SessionIndexItem) -> SessionStatus {
         self.statuses.get(&item.session_id).copied().unwrap_or(item.status)
+    }
+
+    /// It holds replies nobody has read, a turn begun on top of them included.
+    pub fn unread(&self, id: &str) -> bool {
+        self.status_of(id) == SessionStatus::Completed || self.unread_working.contains(id)
     }
 
     pub fn status_of(&self, id: &str) -> SessionStatus {
@@ -137,6 +157,30 @@ impl Store {
                 .map(|i| i.session_id.as_str()),
         );
         wanting.len()
+    }
+
+    /// It is waiting on the reader, or a hidden session under it is: that one has
+    /// no row, so nobody would be told.
+    pub fn asking_below(&self, id: &str) -> bool {
+        let askers = self.asks.iter().map(|a| &a.session_id).chain(self.secret_asks.keys());
+        self.asking(id) || { askers }.any(|asker| self.hidden_under(asker, id))
+    }
+
+    fn hidden_under(&self, id: &str, root: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut at = self.session(id);
+        while let Some(item) = at.filter(|i| i.hidden && seen.insert(i.session_id.as_str())) {
+            let parent = item.parent_session_id.as_deref();
+            let held = parent.filter(|p| self.session(p).is_some());
+            let Some(up) = held.or(item.adopted_by.as_deref()) else {
+                return false;
+            };
+            if up == root {
+                return true;
+            }
+            at = self.session(up);
+        }
+        false
     }
 
     pub fn asks_of<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a AgentEvent> {
@@ -201,7 +245,8 @@ impl Store {
     }
 
     pub fn land_bots(&mut self, reply: Value) {
-        if let Some(bots) = read("the bots", reply) {
+        if let Some(mut bots) = read::<Vec<Bot>>("the bots", reply) {
+            in_order(&mut bots);
             self.bots = bots;
             self.list_version += 1;
         }
@@ -212,6 +257,10 @@ impl Store {
             self.previews.extend(previews);
             self.list_version += 1;
         }
+    }
+
+    pub fn land_agents(&mut self, reply: Value) {
+        self.agents = read("the agents", reply).or(self.agents.take());
     }
 
     /// The transcript to draw for `id`, made empty and loading on first ask.
@@ -257,6 +306,8 @@ impl Store {
     /// `selected` is the session on screen, whose finished turn is read at once.
     pub fn event(&mut self, name: &str, payload: &Value) -> Vec<Read> {
         let id = payload["sessionId"].as_str().unwrap_or_default();
+        // Not on the stream itself, which says nothing of either and never stops.
+        let was = (name != "agent_event").then(|| self.preview_key(id)).flatten();
         match name {
             "agent_event" => {
                 if let Some(event) = read::<AgentEvent>("an event", payload.clone()) {
@@ -268,6 +319,9 @@ impl Store {
                 let Some(status) = read::<SessionStatus>("a status", payload["status"].clone()) else {
                     return Vec::new();
                 };
+                if status == SessionStatus::InProgress && self.status_of(id) == SessionStatus::Completed {
+                    self.unread_working.insert(id.into());
+                }
                 self.statuses.insert(id.into(), status);
                 if let Some(modified) = payload["modified"].as_str() {
                     self.patch(id, |i| i.modified = modified.into());
@@ -277,9 +331,6 @@ impl Store {
                         chat.stopped();
                     }
                     self.strand(id);
-                    if self.session(id).is_some_and(|i| self.bot_at(&i.cwd).is_some()) {
-                        return vec![Read::Previews];
-                    }
                 }
             }
             "session_title" => {
@@ -306,9 +357,11 @@ impl Store {
                 self.asks.retain(|a| a.session_id != id);
                 self.chats.remove(id);
                 self.statuses.remove(id);
+                self.unread_working.remove(id);
                 self.tasks.remove(id);
                 self.queued.remove(id);
                 self.secret_asks.remove(id);
+                self.picked.remove(id);
             }
             "queue_changed" => {
                 self.queue(payload);
@@ -316,23 +369,39 @@ impl Store {
                     chat.version += 1;
                 }
             }
+            "acp_agents_changed" => return vec![Read::Agents],
             "projects_changed" => return vec![Read::Projects],
             "bots_changed" | "account_changed" => return vec![Read::Bots],
             _ => return Vec::new(),
         }
-        self.list_version += (name != "agent_event") as u64;
+        if name == "agent_event" {
+            return Vec::new();
+        }
+        self.list_version += 1;
+        let now = self.preview_key(id);
+        if now.is_some() && now != was {
+            return vec![Read::Previews];
+        }
         Vec::new()
+    }
+
+    /// What moves a bot's inbox line: its chat's status and last activity.
+    fn preview_key(&self, id: &str) -> Option<(SessionStatus, String)> {
+        let item = self.session(id).filter(|i| !i.archived)?;
+        self.bot_at(&item.cwd)?;
+        Some((self.status(item), item.modified.clone()))
     }
 
     /// The reader has seen it: a finished turn's mark comes off at once, ahead
     /// of the server's answer. Whether there was one to clear.
     pub fn seen(&mut self, id: &str) -> bool {
-        let unread = self.status_of(id) == SessionStatus::Completed;
-        if unread {
+        let finished = self.status_of(id) == SessionStatus::Completed;
+        if finished {
             self.statuses.insert(id.into(), SessionStatus::Idle);
-            self.list_version += 1;
         }
-        unread
+        let kept = self.unread_working.remove(id);
+        self.list_version += (finished || kept) as u64;
+        finished
     }
 
     fn agent_event(&mut self, event: AgentEvent) {
@@ -412,7 +481,7 @@ impl Store {
         // The index is written on every change, so the list read after this is the answer.
         self.statuses.clear();
         self.list_version += 1;
-        let mut reads = vec![Read::Sessions, Read::Projects, Read::Bots];
+        let mut reads = vec![Read::Sessions, Read::Projects, Read::Bots, Read::Agents];
         if self.settled.is_some() {
             reads.push(Read::Settled);
         }
@@ -454,6 +523,7 @@ impl Store {
         let read_mark = [SessionStatus::Idle, SessionStatus::Completed];
         if read_mark.contains(&self.status_of(&id)) && read_mark.contains(&item.status) {
             self.statuses.insert(id.clone(), item.status);
+            self.unread_working.remove(&id);
         }
         let (home, other) = if item.archived {
             (self.settled.as_mut(), Some(&mut self.sessions))
@@ -486,6 +556,12 @@ pub fn request_of(event: &AgentEvent) -> Option<&str> {
         P::PermissionRequested { request_id, .. } | P::QuestionsAsked { request_id, .. } => Some(request_id),
         _ => None,
     }
+}
+
+/// `inOrder`: placed bots by their `order`, then the rest as listed. Stable, so
+/// a tie or a new bot keeps the place it came in.
+pub fn in_order(bots: &mut [Bot]) {
+    bots.sort_by_key(|b| b.order.unwrap_or(i64::MAX));
 }
 
 fn trimmed(path: &str) -> &str {
@@ -546,6 +622,47 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_tasks_card_lights_every_row_above_it_up_to_one_with_a_row() {
+        let mut store = store();
+        let at = "2026-01-01T00:00:00Z";
+        let task = |parent: &str, hidden: bool| json!({ "parentSessionId": parent, "hidden": hidden });
+        store.land_sessions(json!([
+            session_json("top", "Top", at, json!({})),
+            session_json("chat", "Chat", at, task("top", false)),
+            session_json("mid", "Mid", at, task("chat", true)),
+            session_json("s", "Asker", at, task("mid", true)),
+            session_json(
+                "adopted",
+                "Adopted",
+                at,
+                json!({
+                    "parentSessionId": "gone", "adoptedBy": "chat", "hidden": true
+                })
+            ),
+        ]));
+        assert!(!store.asking_below("chat"));
+        store.event("agent_event", &ask("1", "a"));
+        assert!(store.asking_below("s") && store.asking_below("mid") && store.asking_below("chat"));
+        assert!(!store.asking_below("top"), "the chat has a row of its own");
+        assert!(store.hidden_under("adopted", "chat"));
+    }
+
+    #[test]
+    fn a_bots_line_is_read_again_whenever_its_chat_moves() {
+        let mut store = store();
+        let at = "2026-01-01T00:00:00Z";
+        store.land_bots(json!([{ "id": "b", "name": "Bot", "path": "/bots/b", "created": at }]));
+        let chat = |modified: &str| session_json("chat", "Chat", modified, json!({ "cwd": "/bots/b/" }));
+        let previews = vec![Read::Previews];
+        assert_eq!(store.event("session_created", &chat(at)), previews);
+        assert!(store.event("session_changed", &chat(at)).is_empty(), "nothing moved");
+        assert_eq!(store.event("session_changed", &chat("2026-01-02T00:00:00Z")), previews);
+        let status = |id: &str| json!({ "sessionId": id, "status": "in_progress", "modified": null });
+        assert_eq!(store.event("session_status", &status("chat")), previews);
+        assert!(store.event("session_status", &status("t")).is_empty(), "no bot's");
+    }
+
+    #[test]
     fn a_reconnect_takes_the_servers_live_state_over_ours() {
         let mut store = store();
         store.event("agent_event", &ask("1", "old"));
@@ -557,7 +674,13 @@ mod tests {
         assert_eq!(store.asks_of("s").filter_map(request_of).collect::<Vec<_>>(), ["new"]);
         assert_eq!(
             reads,
-            [Read::Sessions, Read::Projects, Read::Bots, Read::Transcript("s".into())]
+            [
+                Read::Sessions,
+                Read::Projects,
+                Read::Bots,
+                Read::Agents,
+                Read::Transcript("s".into())
+            ]
         );
     }
 
@@ -610,6 +733,33 @@ mod tests {
         });
         store.event("agent_event", &event_json("s", "2", 0, decided));
         assert_eq!(store.attention(), 0);
+    }
+
+    #[test]
+    fn placed_bots_come_first_by_place_then_the_rest_as_listed() {
+        let bot = |id: &str, order: Value| json!({ "id": id, "name": id, "path": format!("/b/{id}"), "created": "", "order": order });
+        let mut store = store();
+        store.land_bots(json!([
+            bot("new", Value::Null),
+            bot("b", json!(1)),
+            bot("old", Value::Null),
+            bot("a", json!(0))
+        ]));
+        let ids: Vec<_> = store.bots.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "new", "old"]);
+    }
+
+    #[test]
+    fn a_turn_begun_on_unread_replies_keeps_them_unread_until_seen() {
+        let mut store = store();
+        let status = |s: &str| json!({ "sessionId": "s", "status": s, "modified": null });
+        store.event("session_status", &status("completed"));
+        store.event("session_status", &status("in_progress"));
+        assert!(store.unread("s"));
+        assert!(!store.unread("t"));
+        assert!(!store.seen("s"), "the server holds no mark to clear");
+        assert!(!store.unread("s"));
+        assert_eq!(store.status_of("s"), SessionStatus::InProgress);
     }
 
     #[test]
