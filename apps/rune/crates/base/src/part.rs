@@ -12,7 +12,7 @@ use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
+use crate::{App, HostCall, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -704,5 +704,11 @@ pub trait Part: Sync {
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false
+    }
+
+    /// The server asks this app something, having been told it may with
+    /// [`App::host`]. Hand back what is not this part's: a call nobody keeps is refused.
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        Some(call)
     }
 }
