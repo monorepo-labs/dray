@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use rune::{Cursor, El, Key, KeyEvent, LoopSpec, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use ui_base::dray_core::github::PrChecksState;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{PrMark, checks_running, dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, group_header, grow};
 use ui_base::store::time::relative;
 use ui_base::{Action, App, Shortcut, Value, faces, fade, keycaps, type_};
@@ -16,7 +16,7 @@ use crate::inbox::{
     InboxRow, People, SECTIONS, Section, gh_slug, inbox_section, matches_pull_search, owner_of, row_repo_name,
     shown_pulls_errors,
 };
-use crate::lists::{self, FIGURES, counts, running_icon, state_icon, task_chip};
+use crate::lists::{self, FIGURES, counts, task_chip};
 use crate::missing::missing;
 use crate::prs::{Unavailable, merge_request_project};
 use crate::{State, reads, state};
@@ -274,7 +274,7 @@ fn pull_row(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem], show_repo: 
         .py(8.0)
         .items_center()
         .cursor(Cursor::Pointer)
-        .child(state_icon(look, mark))
+        .child(PrMark::of(mark).icon(look, 14.0, 2.0))
         .child(quiet(format!("#{}", mark.number)).truncate().w(48.0))
         .child(
             text(listing.title.clone())
@@ -286,11 +286,16 @@ fn pull_row(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem], show_repo: 
         )
         .children(repo)
         .children(read_only)
-        .children(running.then(|| running_icon(look)))
+        .children(running.then(|| checks_running(look, 14.0)))
         .children(comments)
         .children(counted)
         .children(chip)
-        .child(faces::person(look, &listing.author, 16.0))
+        .child(faces::person_photo(
+            look,
+            &listing.author,
+            16.0,
+            listing.author_avatar.as_deref(),
+        ))
         .child(row().w(56.0).justify_end().child(quiet(age)));
     let e = if picked {
         e.fill(accent).no_focus_ring()

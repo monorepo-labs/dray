@@ -4,7 +4,7 @@ use rune::{Icon, Tx};
 use serde::Deserialize;
 use serde_json::json;
 use ui_base::dray_core::vault::VaultState;
-use ui_base::icons::dray;
+use ui_base::icons::{ServerKind, machine_glyph};
 use ui_base::{App, error_text};
 use ui_vault::{LOCAL, Machines};
 
@@ -24,13 +24,8 @@ pub struct Secret {
 /// `MachineIcon.tsx`.
 pub fn machine_icon(app: &App, server: &str) -> &'static Icon {
     let mut servers = app.part::<Machines>().into_iter().flat_map(|m| &m.servers);
-    if server == LOCAL {
-        &dray::LAPTOP
-    } else if servers.any(|m| m.id == server && m.boat) {
-        &dray::BOAT
-    } else {
-        &dray::SERVERS
-    }
+    let boat = servers.any(|m| m.id == server && m.boat);
+    machine_glyph(server == LOCAL, boat.then_some(ServerKind::Boat))
 }
 
 /// Whether `name` can name a secret: `^[A-Za-z_][A-Za-z0-9_]{0,63}$`.

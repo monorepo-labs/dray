@@ -5,11 +5,11 @@
 use rune::{Cursor, El, Icon, Tx, icon, oklch, row, text};
 use ui_base::App;
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, SecretOutcome};
-use ui_base::icons::hero;
+use ui_base::icons::{hero, machine_mark};
 use ui_base::type_;
 use ui_turns::draws_secret_answer;
 
-use crate::bits::{Party, bot_of, machine_mark, open_party};
+use crate::bits::{Party, bot_of, open_party};
 use crate::machines;
 
 /// The line `event` leaves, an empty element where it leaves none, `None`
@@ -144,6 +144,6 @@ fn chip(app: &App, event: &AgentEvent, party: &Party) -> El {
                 .truncate()
                 .shrink(),
         )
-        .children(party.machine.as_deref().map(|m| machine_mark(look, m)))
+        .children(party.machine.as_deref().and_then(|m| machine_mark(look, m)))
         .on_press(move |app: &mut App, tx: &mut Tx| open_party(app, &id, tx))
 }

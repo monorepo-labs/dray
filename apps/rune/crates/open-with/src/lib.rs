@@ -12,7 +12,7 @@ mod opener;
 #[cfg(test)]
 mod tests;
 
-pub use apps::{ExternalApp, Kind, app_icon, apps, load, refresh};
+pub use apps::{ExternalApp, Kind, apps, load, refresh};
 pub use button::open_in_button;
 pub use launch::open_file;
 pub use opener::{
