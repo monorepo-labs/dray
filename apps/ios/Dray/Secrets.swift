@@ -46,6 +46,9 @@ struct SecretAsk: View {
     @State private var error: String?
     /// The saved-secret sheet, open from ⌄: a menu of ten names is a bad read.
     @State private var choosing = false
+    @State private var entry = PassphraseEntry()
+    /// The need the answer went out with: the vault opens before the card closes, and it must not redraw.
+    @State private var sent: VaultNeed?
 
     init(key: SessionKey, request: SecretRequest, asker: SecretParty? = nil) {
         self.key = key
@@ -60,6 +63,9 @@ struct SecretAsk: View {
     /// Using it without asking keeps a pasted one, so Save reads as on while that is.
     private var keeps: Bool { keep || auto }
     private var busy: Bool { sending != nil }
+    private var need: VaultNeed { sent ?? VaultNeed(store.vaults[key.server], task: request.task, pasting: pasting, keeps: keeps) }
+    /// The saved one sits behind a locked vault: its passphrase stands in for Use saved.
+    private var locked: Bool { !pasting && need == .unlock }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
@@ -73,6 +79,11 @@ struct SecretAsk: View {
                                 .disabled(auto).opacity(auto ? 0.5 : 1)
                         }
                         option("Let agents use it without asking you", $auto)
+                    }
+                    if need != .none, !locked {
+                        PassphraseFields(need: need, entry: $entry, onSubmit: { send(pasting ? .paste : .saved) }) {
+                            if pasting { share }
+                        }
                     }
                     if let error {
                         Text(error).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
@@ -96,7 +107,7 @@ struct SecretAsk: View {
     }
 
     private var head: some View {
-        SecretHead(who: who, title: request.label ?? request.name, reason: request.reason, url: request.url) { send(.decline) }
+        SecretHead(who: who, title: request.label ?? request.name, locked: locked, reason: request.reason, url: request.url) { send(.decline) }
     }
 
     private var pasteRow: some View {
@@ -120,22 +131,46 @@ struct SecretAsk: View {
                 .frame(height: 40)
                 .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.md, style: .continuous))
                 .accessibilityLabel(request.label ?? request.name)
-            Button { send(.paste) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.shield.fill")
-                    Text(sending == .paste ? "Sharing…" : "Share")
-                }
-            }
-            .buttonStyle(FilledStyle())
-            .disabled(busy || value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            // A passphrase goes out with it, so Share follows that field instead.
+            if need == .none { share }
         }
     }
 
-    private var savedRow: some View {
-        // Side by side where it fits; a long name puts Paste a new one under it.
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Theme.Space.s) { useSaved; pasteNew }
-            VStack(alignment: .leading, spacing: Theme.Space.s) { useSaved; pasteNew }
+    private var share: some View {
+        Button { send(.paste) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.shield.fill")
+                Text(sending == .paste ? "Sharing…" : "Share")
+            }
+        }
+        .buttonStyle(FilledStyle())
+        .disabled(busy || !entry.ready(need) || value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    @ViewBuilder private var savedRow: some View {
+        if locked {
+            // The title names what was asked for, so another name is said before it is shared.
+            if pick != request.name || request.closest != request.name {
+                SavedPick(pick: pick, picker: saved.count > 1) { choosing = true }
+            }
+            PassphraseFields(need: need, entry: $entry, prompt: "Passphrase") { send(.saved) }
+            HStack(spacing: Theme.Space.s) {
+                Button { send(.saved) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.open.fill")
+                        Text(sending == .saved ? "Unlocking…" : "Unlock and share").lineLimit(1)
+                    }
+                }
+                .buttonStyle(FilledStyle())
+                .disabled(busy || !entry.ready(need))
+                pasteNew
+            }
+        } else {
+            // Side by side where it fits; a long name puts Paste a new one under it.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Theme.Space.s) { useSaved; pasteNew }
+                VStack(alignment: .leading, spacing: Theme.Space.s) { useSaved; pasteNew }
+            }
         }
     }
 
@@ -149,6 +184,7 @@ struct SecretAsk: View {
                 }
             }
             .buttonStyle(FilledStyle(trailing: picker ? 0 : Theme.Radius.md))
+            .disabled(!entry.ready(need))
             if picker {
                 Button { choosing = true } label: { Image(systemName: "chevron.down") }
                     .buttonStyle(FilledStyle(leading: 0, width: 36))
@@ -175,24 +211,55 @@ struct SecretAsk: View {
 
     private func send(_ answer: Answer) {
         let pasted = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard sending == nil, answer != .paste || !pasted.isEmpty else { return }
+        let need = need
+        guard sending == nil, answer != .paste || !pasted.isEmpty, answer == .decline || entry.ready(need) else { return }
         sending = answer
+        sent = need
         error = nil
         Task {
             do {
                 try await store.answerSecret(key, requestId: request.requestId,
                                              value: answer == .paste ? pasted : nil,
                                              keep: answer == .paste && keeps, useSaved: answer == .saved,
-                                             always: answer != .decline && auto, from: answer == .saved ? pick : nil)
+                                             always: answer != .decline && auto, from: answer == .saved ? pick : nil,
+                                             passphrase: answer == .decline || need == .none ? nil : entry.passphrase)
                 value = ""
+                entry = PassphraseEntry()
                 answer == .decline ? Haptic.tap() : Haptic.success()
             } catch let e {
-                error = sentence(e.localizedDescription)
+                if answer != .decline, need == .unlock, wrongPassphrase(e) { entry.wrong = true } else { error = sentence(e.localizedDescription) }
                 sending = nil
+                sent = nil
             }
         }
     }
 
+}
+
+/// Shaped like the field it stands in for: the saved one a card sends. ⌄ where there is another to pick.
+private struct SavedPick: View {
+    let pick: String
+    let picker: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 6) {
+                Image(systemName: "key.fill").font(.system(size: 13))
+                (Text("Use saved ") + Text(pick).monospaced()).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if picker { Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.secondary) }
+            }
+            .font(Theme.Font.subhead)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Theme.Space.m)
+            .frame(height: 40)
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.border))
+        }
+        .buttonStyle(RowButtonStyle())
+        .allowsHitTesting(picker)
+        .accessibilityLabel(picker ? "Use saved \(pick), or pick another" : "Use saved \(pick)")
+    }
 }
 
 /// What happens to a pasted value, as the server does it: deleted after a day unless
@@ -213,6 +280,8 @@ private struct SecretHead: View {
     let who: SecretParty?
     var icon = "key.fill"
     let title: String
+    /// A lock beside the title: the saved one it offers is behind it.
+    var locked = false
     let reason: String
     let url: String?
     let onDecline: () -> Void
@@ -241,6 +310,9 @@ private struct SecretHead: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: icon).imageScale(.small)
                         Text(title).fontWeight(.semibold)
+                        if locked {
+                            Image(systemName: "lock.fill").imageScale(.small).foregroundStyle(Theme.secondary).accessibilityLabel("Vault locked")
+                        }
                     }
                     .font(Theme.Font.subhead)
                     .foregroundStyle(Theme.text)
@@ -515,6 +587,9 @@ struct SecretGroupAsk: View {
     @State private var error: String?
     /// The request id whose saved-secret sheet is open.
     @State private var choosing: String?
+    @State private var entry = PassphraseEntry()
+    /// The need the answer went out with, as the single card keeps it.
+    @State private var sent: VaultNeed?
     @FocusState private var focus: String?
 
     private var first: SecretRequest { asks[0] }
@@ -523,7 +598,10 @@ struct SecretGroupAsk: View {
     private var open: [SecretRequest] { asks.filter { !field($0).declined } }
     private var pasted: [SecretRequest] { open.filter { field($0).pasting } }
     /// A declined row goes out with Share, so every row declined leaves nothing to share.
-    private var ready: Bool { !open.isEmpty && pasted.allSatisfy { field($0).filled } }
+    private var ready: Bool { !open.isEmpty && pasted.allSatisfy { field($0).filled } && entry.ready(need) }
+    private var need: VaultNeed {
+        sent ?? .of(open.map { VaultNeed(store.vaults[key.server], task: $0.task, pasting: field($0).pasting, keeps: field($0).keeps) })
+    }
 
     private func field(_ ask: SecretRequest) -> Field { fields[ask.requestId] ?? Field(ask) }
 
@@ -545,6 +623,7 @@ struct SecretGroupAsk: View {
                 .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.lg, style: .continuous))
                 .padding(.horizontal, -Theme.Space.m)
                 .padding(.top, 2)
+                if need != .none { PassphraseFields(need: need, entry: $entry) { send(decline: false) } }
                 Button { send(decline: false) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.shield.fill")
@@ -621,7 +700,7 @@ struct SecretGroupAsk: View {
             }
             if !f.wrappedValue.declined {
                 HStack(spacing: Theme.Space.s) {
-                    if f.wrappedValue.pasting { paste(ask, f) } else { useSaved(ask, f) }
+                    if f.wrappedValue.pasting { paste(ask, f) } else { SavedPick(pick: f.wrappedValue.pick, picker: (ask.savedNames ?? []).count > 1) { choosing = ask.requestId } }
                     if f.wrappedValue.pasting {
                         IconToggle(on: f.wrappedValue.keeps, label: "Save to Vault") { f.wrappedValue.keep.toggle() } icon: {
                             Image(systemName: "lock.fill").font(.system(size: 14))
@@ -657,27 +736,6 @@ struct SecretGroupAsk: View {
             .accessibilityLabel(ask.name)
     }
 
-    /// Shaped like the field it stands in for: what this row sends. ⌄ where there is another to pick.
-    private func useSaved(_ ask: SecretRequest, _ f: Binding<Field>) -> some View {
-        let picker = (ask.savedNames ?? []).count > 1
-        return Button { choosing = ask.requestId } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "key.fill").font(.system(size: 13))
-                (Text("Use saved ") + Text(f.wrappedValue.pick).monospaced()).lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if picker { Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.secondary) }
-            }
-            .font(Theme.Font.subhead)
-            .foregroundStyle(Theme.text)
-            .padding(.horizontal, Theme.Space.m)
-            .frame(height: 40)
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.border))
-        }
-        .buttonStyle(RowButtonStyle())
-        .allowsHitTesting(picker)
-        .accessibilityLabel(picker ? "Use saved \(f.wrappedValue.pick), or pick another" : "Use saved \(f.wrappedValue.pick)")
-    }
-
     private func small(_ title: String, _ action: @escaping () -> Void) -> some View {
         Button { withAnimation(Theme.motion, action) } label: {
             Text(title).font(Theme.Font.footnote).foregroundStyle(Theme.secondary).frame(height: 28)
@@ -688,14 +746,17 @@ struct SecretGroupAsk: View {
 
     private func send(decline: Bool) {
         guard sending == nil else { return }
+        let need = need
         if !decline {
             // Return in a field with another still empty goes on to that one.
             if let empty = pasted.first(where: { !field($0).filled }) {
                 focus = empty.requestId
                 return
             }
+            guard ready else { return }
         }
         sending = decline
+        sent = need
         error = nil
         let answers: [[String: JSON]] = asks.map { ask in
             let f = field(ask)
@@ -707,12 +768,14 @@ struct SecretGroupAsk: View {
         }
         Task {
             do {
-                try await store.answerSecrets(key, answers)
+                try await store.answerSecrets(key, answers, passphrase: decline || need == .none ? nil : entry.passphrase)
                 for id in fields.keys { fields[id]?.value = "" }
+                entry = PassphraseEntry()
                 decline ? Haptic.tap() : Haptic.success()
             } catch let e {
-                error = sentence(e.localizedDescription)
+                if !decline, need == .unlock, wrongPassphrase(e) { entry.wrong = true } else { error = sentence(e.localizedDescription) }
                 sending = nil
+                sent = nil
             }
         }
     }
@@ -816,7 +879,7 @@ private struct SavedSecretPicker: View {
 
 /// The card's answer buttons: the filled near-white, 40pt, at full strength even
 /// while it waits on a value. `leading`/`trailing` square the corners where two meet.
-private struct FilledStyle: ButtonStyle {
+struct FilledStyle: ButtonStyle {
     var leading = Theme.Radius.md
     var trailing = Theme.Radius.md
     var width: CGFloat?
@@ -979,6 +1042,8 @@ struct SecretsSettings: View {
     private var machines: [Server] { store.live.filter { store.serverState[$0.id] == .connected } }
     /// A machine that went away takes the pick back to the first.
     private var server: UUID? { machines.first { $0.id == picked }?.id ?? machines.first?.id }
+    /// Names still list; nothing can be saved, read or changed until it is unlocked.
+    private var locked: Bool { server.map(store.vaultLocked) ?? false }
 
     var body: some View {
         ScrollView {
@@ -987,6 +1052,7 @@ struct SecretsSettings: View {
                     RowGroup { machinePicker }
                     GroupLabel("Saved on each machine. Values can't be read back.").padding(.horizontal, Theme.Space.m)
                 }
+                if let server { VaultLockedCard(server: server, fill: Theme.raised, field: Theme.tile) }
                 list
             }
             .padding(.horizontal, Theme.Space.l)
@@ -998,7 +1064,7 @@ struct SecretsSettings: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button { editing = Editing() } label: { Image(systemName: "plus") }
-                .disabled(server == nil)
+                .disabled(server == nil || locked)
                 .accessibilityLabel("Add secret")
         }
         .task(id: "\(server?.uuidString ?? "")|\(store.secretsRevision)") { await read() }
@@ -1046,27 +1112,30 @@ struct SecretsSettings: View {
                 Text("Saved \(day(s.modified))").font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Toggle(isOn: Binding(get: { s.always == true }, set: { on in
-                Haptic.select()
-                Task { await call("set_secret_always", ["name": .string(s.name), "on": .bool(on)]) }
-            })) {
-                Text("Auto").font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
+            if !locked {
+                Toggle(isOn: Binding(get: { s.always == true }, set: { on in
+                    Haptic.select()
+                    Task { await call("set_secret_always", ["name": .string(s.name), "on": .bool(on)]) }
+                })) {
+                    Text("Auto").font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
+                }
+                .toggleStyle(SwitchStyle())
+                .fixedSize()
+                .accessibilityLabel("Let agents use \(s.name) without asking")
+                Menu {
+                    Button("Replace") { editing = Editing(secret: s) }
+                    Button("Delete", role: .destructive) { deleting = s }
+                } label: {
+                    Image(systemName: "ellipsis").font(Theme.Font.body.font).foregroundStyle(Theme.secondary)
+                        .frame(width: 32, height: 44).contentShape(.rect)
+                }
+                .accessibilityLabel("\(s.name) options")
             }
-            .toggleStyle(SwitchStyle())
-            .fixedSize()
-            .accessibilityLabel("Let agents use \(s.name) without asking")
-            Menu {
-                Button("Replace") { editing = Editing(secret: s) }
-                Button("Delete", role: .destructive) { deleting = s }
-            } label: {
-                Image(systemName: "ellipsis").font(Theme.Font.body.font).foregroundStyle(Theme.secondary)
-                    .frame(width: 32, height: 44).contentShape(.rect)
-            }
-            .accessibilityLabel("\(s.name) options")
         }
         .padding(.leading, Theme.Space.l)
         .padding(.trailing, Theme.Space.s)
         .frame(minHeight: 60)
+        .opacity(locked ? 0.5 : 1)
     }
 
     private func read() async {
@@ -1106,9 +1175,10 @@ private struct SecretSheet: View {
     @State private var auto: Bool
     @State private var busy = false
     @State private var error: String?
+    @State private var entry = PassphraseEntry()
     @FocusState private var focus: Field?
 
-    private enum Field { case name, value }
+    private enum Field { case name, value, passphrase, again }
 
     init(server: UUID, secret: SecretSummary?, saved: [SecretSummary]) {
         self.server = server
@@ -1123,6 +1193,8 @@ private struct SecretSheet: View {
     /// Adding under a saved name overwrites it, which the reader should know.
     private var existing: SecretSummary? { saved.first { $0.name == name } }
     private var filled: Bool { !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// A passphrase vault's first save sets its passphrase.
+    private var need: VaultNeed { store.vaults[server]?.unset == true ? .new : .none }
 
     var body: some View {
         NavigationStack {
@@ -1163,6 +1235,7 @@ private struct SecretSheet: View {
                     RowGroup(radius: Theme.Radius.group) {
                         switchRow("Let agents use it without asking you", $auto)
                     }
+                    if need == .new { firstPassphrase }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
@@ -1176,7 +1249,7 @@ private struct SecretSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(busy ? "Saving…" : replacing ? "Replace" : "Save") { Task { await save() } }
                         .fontWeight(.semibold)
-                        .disabled(busy || !filled || !nameOk)
+                        .disabled(busy || !filled || !nameOk || !entry.ready(need))
                 }
             }
             .onAppear { focus = replacing ? .value : .name }
@@ -1184,13 +1257,37 @@ private struct SecretSheet: View {
         .interactiveDismissDisabled(busy)
     }
 
-    private func field(_ label: String, @ViewBuilder _ input: () -> some View) -> some View {
+    private var firstPassphrase: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            GroupLabel("Vault passphrase").padding(.horizontal, Theme.Space.m)
+            RowGroup(radius: Theme.Radius.group) {
+                field("New", spoken: "New vault passphrase") {
+                    SecureField("New", text: $entry.passphrase, prompt: Text("New passphrase").foregroundStyle(Theme.tertiary))
+                        .textContentType(.oneTimeCode)
+                        .focused($focus, equals: .passphrase)
+                        .submitLabel(.next)
+                        .onSubmit { focus = .again }
+                }
+                RowDivider(inset: 0)
+                field("Repeat", spoken: "Repeat passphrase") {
+                    SecureField("Repeat", text: $entry.again, prompt: Text("Repeat passphrase").foregroundStyle(Theme.tertiary))
+                        .textContentType(.oneTimeCode)
+                        .focused($focus, equals: .again)
+                }
+            }
+            if !entry.again.isEmpty, let problem = passphraseProblem(entry.passphrase, entry.again) {
+                Text(problem).font(Theme.Font.footnote).foregroundStyle(Theme.secondary).padding(.horizontal, Theme.Space.xs)
+            }
+        }
+    }
+
+    private func field(_ label: String, spoken: String? = nil, @ViewBuilder _ input: () -> some View) -> some View {
         HStack(spacing: Theme.Space.m) {
             Text(label).foregroundStyle(Theme.secondary).frame(width: 72, alignment: .leading)
             input()
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .accessibilityLabel(label)
+                .accessibilityLabel(spoken ?? label)
         }
         .font(Theme.Font.body)
         .padding(.horizontal, Theme.Space.l)
@@ -1202,7 +1299,8 @@ private struct SecretSheet: View {
         error = nil
         do {
             _ = try await store.call(server, "save_secret", ["name": .string(name),
-                                                              "value": .string(value.trimmingCharacters(in: .whitespacesAndNewlines))], as: JSON.self)
+                                                              "value": .string(value.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                                              "passphrase": need == .new ? .string(entry.passphrase) : .null], as: JSON.self)
             value = ""
             if auto != (existing?.always == true) {
                 _ = try await store.call(server, "set_secret_always", ["name": .string(name), "on": .bool(auto)], as: JSON.self)
