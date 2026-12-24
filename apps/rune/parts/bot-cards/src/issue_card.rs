@@ -168,7 +168,7 @@ fn open(app: &mut App, session: &str, issue: &IssueRef, tx: &mut Tx) {
         return open_link(app, &issue.url, tx);
     }
     let (session, issue) = (session.into(), issue.clone());
-    app.act(Action::PickIssue { session, issue }, tx);
+    app.act(Action::ShowIssue { session, issue }, tx);
 }
 
 fn label_dots(look: &Theme, labels: &[IssueLabel]) -> Option<El> {

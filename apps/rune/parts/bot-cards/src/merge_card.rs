@@ -268,16 +268,12 @@ impl Line<'_> {
         let (task, bot) = (self.card.task.clone(), self.bot);
         let e = e.key(self.key(part)).role("button").cursor(Cursor::Pointer);
         kit::focus_ring(self.app.look(), e).on_press(move |app: &mut App, tx: &mut Tx| {
-            let task = task.clone();
-            let beside = bot && !tx.mods().cmd;
-            app.act(
-                if beside {
-                    Action::OpenTask(task)
-                } else {
-                    Action::Open(task)
-                },
-                tx,
-            );
+            let (id, alone) = (task.clone(), tx.mods().cmd);
+            let open = match bot {
+                true => Action::OpenTask { id, alone },
+                false => Action::Open(id),
+            };
+            app.act(open, tx);
         })
     }
 
