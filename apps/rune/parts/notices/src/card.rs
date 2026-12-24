@@ -104,10 +104,12 @@ fn card(app: &App, card: &Card, is_next: bool, done: bool) -> El {
     let (look, notice) = (app.look(), &card.notice);
     let of = key(notice);
     let mut e = alert(look, row())
-        .key(format!("notice/{}/{:?}", of.0, of.1))
+        .key(format!("notice/{}/{:?}/{}", of.0, of.1, card.arrivals))
         .gap(8.0)
         .pl(12.0 + EDGE)
         .pr(6.0 + EDGE)
+        // Its own to press, or a click would reach the sidebar row underneath.
+        .on_hover(|_: &mut App| {})
         .on_hover_change(move |app: &mut App, over, _| hover(app, &of, over));
     e = entering(app, lifted(look, e), IN);
     e = match &notice.detail {

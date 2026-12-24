@@ -34,6 +34,8 @@ pub struct Card {
     pub notice: Notice,
     pub clock: Countdown,
     pub hovered: bool,
+    /// How many times it has arrived: one moved below another arrives again.
+    pub arrivals: u32,
 }
 
 #[derive(Default)]
@@ -62,11 +64,16 @@ impl Stack {
         let of = key(&notice);
         let held = self.cards.iter().position(|c| key(&c.notice) == of);
         let card = match held.map(|at| self.cards.remove(at)) {
-            Some(old) => Card { notice, ..old },
+            Some(old) => Card {
+                notice,
+                arrivals: old.arrivals + u32::from(held != Some(self.cards.len())),
+                ..old
+            },
             None => Card {
                 clock: Countdown::new(if self.acted(&of) { CONFIRM } else { stays(of.1) }),
                 notice,
                 hovered: false,
+                arrivals: 0,
             },
         };
         self.cards.push(card);

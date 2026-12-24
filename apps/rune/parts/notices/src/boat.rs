@@ -54,6 +54,8 @@ impl Server {
 
 /// One card's stepper.
 struct Extend {
+    /// The deadline it was last up for. Dismissed there, the next card starts afresh.
+    deadline: String,
     minutes: i64,
     busy: bool,
     failed: Option<String>,
@@ -71,6 +73,7 @@ struct State {
     offer: bool,
     /// The clock the cards count from, moved each second while one is up.
     now: Option<i64>,
+    ticking: bool,
 }
 
 /// The server a path is on, or `None` for this one's own.
@@ -113,20 +116,27 @@ pub(crate) fn servers_changed(app: &mut App, servers: &Value) {
     let stopping: Vec<_> = stopping.collect();
     let minutes = pref(app, "minutes").and_then(|m| m.as_i64()).unwrap_or(120);
     let state = app.part_mut::<State>();
-    state.extend.retain(|id, _| stopping.iter().any(|s| s.id == *id));
+    let dismissed = &state.dismissed;
+    let up = |id: &String| stopping.iter().any(|s| s.id == *id);
+    state
+        .extend
+        .retain(|id, form| up(id) && !dismissed.contains(&form.deadline));
     for server in &stopping {
-        state.extend.entry(server.id.clone()).or_insert(Extend {
+        let form = state.extend.entry(server.id.clone()).or_insert_with(|| Extend {
+            deadline: String::new(),
             minutes,
             busy: false,
             failed: None,
         });
+        form.deadline = server.deadline();
     }
-    let started = state.stopping.is_empty() && !stopping.is_empty();
+    let idle = !state.ticking && !stopping.is_empty();
     state.stopping = stopping;
     if STOP_WARNINGS
-        && started
+        && idle
         && let Some(handle) = app.handle()
     {
+        app.part_mut::<State>().ticking = true;
         std::thread::spawn(move || tick(&handle));
     }
 }
@@ -139,7 +149,8 @@ fn tick(handle: &AppHandle<App>) {
         handle.update(move |app, _| {
             let state = app.part_mut::<State>();
             state.now = (!state.stopping.is_empty()).then(time::now_millis);
-            let _ = send.send(state.now.is_some());
+            state.ticking = state.now.is_some();
+            let _ = send.send(state.ticking);
         });
         if up.recv() != Ok(true) {
             return;
@@ -321,7 +332,8 @@ pub fn rail(app: &App) -> Option<El> {
 
 fn frame(app: &App, key: String) -> El {
     let look = app.look();
-    let card = alert(look, col()).key(key).gap(8.0);
+    // A click on the card is not one on the sidebar beneath it.
+    let card = alert(look, col()).key(key).gap(8.0).on_hover(|_: &mut App| {});
     let card = card.py(10.0 + EDGE).pr(10.0 + EDGE).pl(12.0 + EDGE);
     entering(app, lifted(look, card), IN_FROM_BELOW)
 }
@@ -492,6 +504,16 @@ mod tests {
         step(&mut app, "box", STEP);
         extend(&mut app, "box");
         assert_eq!(pref(&app, "minutes"), Some(json!(150)));
+        step(&mut app, "box", STEP);
+        stopping(&mut app, "2026-01-01T14:39:00Z");
+        assert_eq!(state(&mut app).extend["box"].minutes, 180, "the same card, moved on");
+        state(&mut app).dismissed.insert("box:2026-01-01T14:39:00Z".into());
+        stopping(&mut app, "2026-01-01T16:39:00Z");
+        assert_eq!(
+            state(&mut app).extend["box"].minutes,
+            150,
+            "a card after a dismissed one"
+        );
         assert!(state(&mut app).offer);
         answer_offer(&mut app, json!({ "auto": true, "offered": true }));
         assert!(auto(&app) && !state(&mut app).offer);

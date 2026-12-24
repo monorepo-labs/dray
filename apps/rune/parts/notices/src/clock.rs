@@ -106,9 +106,13 @@ mod tests {
         let mut clock = Countdown::new(MS(40));
         let gone = send.clone();
         let mut dropped = Countdown::new(MS(40));
-        dropped.play(Instant::now(), move || drop(gone.send("dropped")));
+        dropped.play(Instant::now(), move || {
+            let _ = gone.send("dropped");
+        });
         drop(dropped);
-        clock.play(Instant::now(), move || drop(send.send("ran")));
+        clock.play(Instant::now(), move || {
+            let _ = send.send("ran");
+        });
         assert_eq!(ended.recv(), Ok("ran"));
         assert!(ended.recv().is_err());
         assert_eq!(clock.bar.get(), 0.0);

@@ -168,8 +168,13 @@ fn a_reconnect_drops_the_cards_answered_meanwhile() {
     for (about, kind) in [("asking", Asking), ("idle", Pr)] {
         push(&mut app, Notice::new(about, kind, "x"), &mut tx());
     }
+    event(&mut app, "projects_changed", json!({}));
     event(&mut app, "live_state", json!({ "asks": [] }));
     assert_eq!(up(&app), [card("idle", Pr)]);
+    // One whose turn is over was not waiting, and runs out its own bar.
+    push(&mut app, Notice::new("idle", Asking, "x"), &mut tx());
+    event(&mut app, "live_state", json!({ "asks": [] }));
+    assert_eq!(up(&app), [card("idle", Pr), card("idle", Asking)]);
 }
 
 #[test]
@@ -180,6 +185,9 @@ fn a_deleted_sessions_cards_all_go() {
     }
     event(&mut app, "session_deleted", json!({ "sessionId": "idle" }));
     assert_eq!(up(&app), [card("site", Pr)]);
+    // Its child dying is the last thing it says, and nobody is told.
+    finish(&mut app, "idle");
+    assert_eq!((up(&app), said(&mut app)), (vec![card("site", Pr)], vec![]));
 }
 
 #[test]
@@ -260,6 +268,18 @@ fn taking_a_hidden_tasks_card_opens_the_parent_it_is_drawn_beside() {
 }
 
 #[test]
+fn taking_a_card_closes_the_page_over_the_task() {
+    let mut app = app(&[]);
+    app.open("site");
+    app.nav.page = Page::Issues;
+    // A turn ending under the page is still the open task's own.
+    finish(&mut app, "site");
+    assert_eq!((up(&app), said(&mut app)), (vec![], vec![]));
+    take(&mut app, &Notice::new("idle", Completed, "Done"), &mut tx());
+    assert_eq!((app.nav.page, app.on_screen()), (Page::Task, Some("idle")));
+}
+
+#[test]
 fn a_worktree_or_failure_card_goes_nowhere() {
     let mut app = app(&[]);
     for kind in [Worktree, IssueFailed] {
@@ -285,8 +305,11 @@ fn settled(session: &str) -> Value {
 fn settling_celebrates_then_offers_the_worktree_by_its_cost() {
     let tree = json!({ "exists": true, "changedFiles": 2, "unpushedCommits": 0, "lockedBy": null });
     let mut app = app(&[("set_session_flags", settled("idle")), ("worktree_disposition", tree)]);
-    // Known on either side of the split, as React's index is.
-    app.store.settled = Some(vec![]);
+    // In a space too, though the settled list was never opened to hold it.
+    let dray = app.store.projects.iter_mut().find(|p| p.path == fixture::DRAY);
+    dray.unwrap().space = Some("Work".into());
+    app.prefs.set("ade.space", "Work");
+    app.open("idle");
     with_tree(&mut app, "idle");
     app.act(Action::Settle("idle".into()), &mut tx());
     assert_eq!(said(&mut app), ["Celebration"]);
@@ -297,6 +320,7 @@ fn settling_celebrates_then_offers_the_worktree_by_its_cost() {
         notice.detail.as_deref(),
         Some("2 uncommitted files would go with it. The chat stays either way.")
     );
+    assert_eq!(app.nav.page, Page::NewTask);
 }
 
 #[test]

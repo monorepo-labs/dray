@@ -21,6 +21,7 @@ struct Removing(HashSet<String>);
 pub fn settle(app: &mut App, session: String) {
     let was = app.store.session(&session).cloned();
     let of_a_bot = in_bot_tree(&app.store, &session);
+    let was_open = app.on_screen() == Some(&session);
     let args = json!({ "sessionId": session, "archived": true });
     app.call("set_session_flags", args, move |app, reply, tx| {
         match reply {
@@ -30,6 +31,10 @@ pub fn settle(app: &mut App, session: String) {
             Ok(updated) => drop(app.store.event("session_changed", &updated)),
         }
         sound::play(app, Sound::Celebration);
+        if let Some(item) = &was {
+            let path = item.project_path.clone();
+            app.part_mut::<gate::Settled>().0.insert(session.clone(), path);
+        }
         if let Some(item) = was.filter(|i| i.worktree_name.is_some()) {
             // A bot's tree is its own working copy, and never asked about.
             if of_a_bot {
@@ -39,7 +44,7 @@ pub fn settle(app: &mut App, session: String) {
             }
         }
         // Left open, it would show nothing but the bar that unsettles it.
-        if app.on_screen() == Some(&session) {
+        if was_open {
             app.act(Action::Go(Page::NewTask), tx);
         }
     });
@@ -146,6 +151,36 @@ fn notice_detail(changed_files: u64, unpushed_commits: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `bots.test.ts`'s `inBotTree`, on a bot whose folder is `/bots/b`.
+    #[test]
+    fn a_bots_tree_is_its_chat_and_everything_under_it() {
+        use ui_base::store::fixture;
+        let mut app = App::bare();
+        app.store.land_bots(json!([{
+            "id": "b", "name": "B", "path": "/bots/b", "created": "2025-12-01T09:00:00Z",
+            "avatar": { "shape": "cloud", "hue": 250.0, "colour": "blue" },
+        }]));
+        let item = |id: &str, cwd: &str, parent: Option<&str>, adopted: Option<&str>| {
+            let mut item = fixture::session(id, id, "2026-01-01T00:00:00Z");
+            item.cwd = cwd.into();
+            item.parent_session_id = parent.map(str::to_string);
+            item.adopted_by = adopted.map(str::to_string);
+            item
+        };
+        app.store.sessions = vec![
+            item("chat", "/bots/b", None, None),
+            item("child", "/repo/wt", Some("chat"), None),
+            item("grand", "/repo/wt2", Some("child"), None),
+            item("other", "/repo", None, None),
+            item("sub", "/repo/wt3", Some("settled"), Some("chat")),
+        ];
+        let held = |id| in_bot_tree(&app.store, id);
+        assert!(held("chat") && held("grand"));
+        assert!(!held("other"));
+        // Its parent is settled, so only the adoption leads back.
+        assert!(held("sub"));
+    }
 
     #[test]
     fn says_nothing_about_a_tree_holding_nothing() {

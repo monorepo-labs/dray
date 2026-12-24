@@ -3,6 +3,7 @@
 //! The space rules are `lib/space.ts`'s and `left_to_parent` is `lib/crew.ts`'s,
 //! here until the store has them.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -23,14 +24,27 @@ pub fn active_space(app: &App) -> Option<&str> {
 
 /// A path nobody knows is refused while a space is up: a notice names the
 /// session out loud, which is what choosing a space asks not to see.
+///
+/// A machine picked without the project goes where the project's checkouts do.
 pub fn allowed_in_space(projects: &[Project], space: Option<&str>, path: Option<&str>) -> bool {
     let Some(space) = space else { return true };
     path.is_some_and(|path| {
+        let attached = attach_remote(path);
         dray_proto::is_scratch_path(path)
             || projects
                 .iter()
-                .any(|p| p.path == path && p.space.as_deref() == Some(space))
+                .filter(|p| p.space.as_deref() == Some(space))
+                .any(|p| p.path == path || attached.is_some_and(|a| p.remote.as_deref().unwrap_or(&p.path) == a))
     })
+}
+
+/// The project an attach pick names (`lib/attachPick.ts`), `None` for any other path.
+fn attach_remote(path: &str) -> Option<&str> {
+    let shown = match path.strip_prefix("dray://") {
+        Some(rest) => &rest[rest.find('/')?..],
+        None => path,
+    };
+    shown.strip_prefix("/:attach/")
 }
 
 /// A hidden session's done and ready-to-merge are its parent's to report.
@@ -38,15 +52,22 @@ pub fn left_to_parent(item: Option<&SessionIndexItem>, kind: Option<NoticeKind>)
     item.is_some_and(|i| i.hidden) && matches!(kind, Some(NoticeKind::Completed | NoticeKind::Pr))
 }
 
+/// Where the tasks settled here belong. The store drops a settled row while
+/// nobody has opened that list, and its worktree's cards come after.
+#[derive(Default)]
+pub struct Settled(pub HashMap<String, String>);
+
 /// Whether a session may say anything at all right now.
 pub fn can_announce(app: &App, session: &str, kind: Option<NoticeKind>) -> bool {
     let item = app.store.session(session);
-    !left_to_parent(item, kind)
-        && allowed_in_space(
-            &app.store.projects,
-            active_space(app),
-            item.map(|i| i.project_path.as_str()),
-        )
+    let left = || {
+        let settled = app.part::<Settled>()?;
+        // React falls back to the loaded chat, and refuses one never opened.
+        let path = settled.0.get(session)?;
+        app.store.chats.contains_key(session).then_some(path.as_str())
+    };
+    let path = item.map(|i| i.project_path.as_str()).or_else(left);
+    !left_to_parent(item, kind) && allowed_in_space(&app.store.projects, active_space(app), path)
 }
 
 /// An answer slower than this is no answer: an alert lost to a slow link is
@@ -123,6 +144,16 @@ mod tests {
         assert!(allowed_in_space(&projects, None, None));
         let no_project = "/h/.dray/scratch/2026-12-07-notes-a1b2c3";
         assert!(allowed_in_space(&projects, Some("Work"), Some(no_project)));
+    }
+
+    #[test]
+    fn a_machine_picked_without_the_project_goes_where_its_checkouts_do() {
+        let mut projects = projects();
+        projects[0].remote = Some("github.com/acme/api".into());
+        let pick = "dray://box/:attach/github.com/acme/api";
+        assert!(allowed_in_space(&projects, Some("Work"), Some(pick)));
+        assert!(!allowed_in_space(&projects, Some("Personal"), Some(pick)));
+        assert!(!allowed_in_space(&projects, Some("Work"), Some("dray://box/work/api")));
     }
 
     #[test]

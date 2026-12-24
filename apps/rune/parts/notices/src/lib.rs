@@ -17,6 +17,7 @@ mod stack;
 mod tests;
 mod worktree;
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, El, KeyEvent, Tx};
@@ -31,6 +32,11 @@ pub struct Notices;
 #[derive(Default)]
 struct State {
     stack: Stack,
+    /// Who was waiting on the reader as of the last event.
+    asking: HashSet<String>,
+    deleted: HashSet<String>,
+    /// Counts cards and banners followed, so the last one pressed wins.
+    opening: u64,
 }
 
 /// What tests heard and saw posted, in order.
@@ -62,22 +68,35 @@ impl Part for Notices {
         let id = payload["sessionId"].as_str().unwrap_or_default();
         match name {
             "agent_event" => asked(app, id, &payload["payload"], tx),
+            // Its child dying is the last thing a deleted session says.
+            "session_status" if app.part_mut::<State>().deleted.contains(id) => {}
             "session_status" if payload["status"] == "completed" => {
                 if announce::announce(app, id, NoticeKind::Completed, "Done", tx) {
                     read(app, id);
                 }
             }
-            "session_deleted" => dismiss(app, id, None),
+            "session_deleted" => {
+                app.part_mut::<State>().deleted.insert(id.into());
+                dismiss(app, id, None);
+            }
             // It may have been answered elsewhere while the link was down.
             "live_state" => {
-                let stack = std::mem::take(&mut app.part_mut::<State>().stack);
-                let stack = keep(stack, |n| n.kind != NoticeKind::Asking || app.store.asking(&n.about));
-                app.part_mut::<State>().stack = stack;
+                for id in std::mem::take(&mut app.part_mut::<State>().asking) {
+                    if !app.store.asking(&id) {
+                        dismiss(app, &id, Some(&[NoticeKind::Asking]));
+                    }
+                }
             }
             "servers_changed" => boat::servers_changed(app, payload),
             _ => {}
         }
         boat::auto_extend(app);
+        // Only those with a card up matter, and a card of a turn that ended runs out on its own.
+        let Some(state) = app.part::<State>() else { return };
+        let cards = state.stack.cards().iter().map(|c| &c.notice);
+        let asking = cards.filter(|n| n.kind == NoticeKind::Asking && app.store.asking(&n.about));
+        let asking = asking.map(|n| n.about.clone()).collect();
+        app.part_mut::<State>().asking = asking;
     }
 
     /// Coming back to a window that finished a turn while it was behind reads it.
@@ -273,10 +292,22 @@ fn take(app: &mut App, notice: &Notice, tx: &mut Tx) {
 /// Opens what a card or a banner is about. A hidden session draws its cards
 /// beside its parent, so it opens the parent, where that still exists.
 fn open_notice(app: &mut App, session: String, tx: &mut Tx) {
-    let was = app.nav.clone();
-    // A move made during the lookups wins.
+    // The page over the task goes at once, whatever the lookups find.
+    if matches!(app.nav.page, Page::Issues | Page::Pulls | Page::Settings) {
+        let under = app.on_screen().is_some();
+        app.nav.page = if under { Page::Task } else { Page::NewTask };
+    }
+    let state = app.part_mut::<State>();
+    state.opening += 1;
+    let mine = state.opening;
+    let at = |app: &App| {
+        let space = gate::active_space(app).map(str::to_string);
+        (app.on_screen().map(str::to_string), space)
+    };
+    let was = at(app);
+    // A move made during the lookups wins, a second card pressed included.
     let go = move |app: &mut App, id: String, tx: &mut Tx| {
-        if app.nav == was {
+        if app.part_mut::<State>().opening == mine && at(app) == was {
             app.act(Action::Open(id), tx);
         }
     };

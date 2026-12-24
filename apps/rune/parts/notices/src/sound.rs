@@ -31,8 +31,13 @@ static PLAYER: LazyLock<Mutex<Sender<Sound>>> = LazyLock::new(|| {
     std::thread::spawn(move || {
         let mut clips = HashMap::new();
         while let Ok(sound) = asked.recv() {
-            let clip = clips.entry(sound).or_insert_with(|| open(sound));
-            if let Some(clip) = clip {
+            // One that would not open is tried again the next time.
+            if !clips.contains_key(&sound)
+                && let Some(clip) = open(sound)
+            {
+                clips.insert(sound, clip);
+            }
+            if let Some(clip) = clips.get(&sound) {
                 clip.stop();
                 clip.play();
             }
