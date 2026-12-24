@@ -157,7 +157,70 @@ fn an_app_added_before_the_first_read_leaves_a_saved_one_of_its_number() {
     page.add_app();
     page.fill_first(Some(&had));
     let paths: Vec<_> = page.apps.iter().map(|a| a.app.path.as_str()).collect();
-    assert_eq!(paths, ["app-1", "apps/web", "app-3"]);
-    assert_eq!(page.apps[0].app.name, "docs");
-    assert!(page.open.contains("app-3"));
+    assert_eq!(paths, ["app-3", "app-1", "apps/web"]);
+    assert_eq!(page.apps[1].app.name, "docs");
+    assert_eq!(page.open, HashSet::from(["app-3".to_string()]));
+}
+
+/// `typedOverSaved`, "numbers a new app past a saved one, never over it".
+#[test]
+fn each_app_added_early_takes_a_number_of_its_own() {
+    let mut had = saved();
+    had.apps.truncate(1);
+    had.apps[0].path = "app-1".into();
+    let mut page = Page::new(1, "boat", "acme/web", None);
+    page.add_app();
+    page.add_app();
+    page.fill_first(Some(&had));
+    let paths: Vec<_> = page.apps.iter().map(|a| a.app.path.as_str()).collect();
+    assert_eq!(paths, ["app-2", "app-3", "app-1"]);
+}
+
+/// A page with these rows typed before its first read.
+fn typed_early(rows: &[(&str, &str)]) -> Page {
+    let mut page = Page::new(1, "boat", "acme/web", None);
+    for (name, value) in rows {
+        page.push_var(var(name, value));
+    }
+    page.touched = true;
+    page.fill_first(Some(&saved()));
+    page
+}
+
+/// `typedOverSaved`, "keeps everything saved that was not typed, secrets included".
+#[test]
+fn a_command_typed_early_keeps_the_rest() {
+    let mut page = Page::new(1, "boat", "acme/web", None);
+    page.runtime = TextEdit::new("node 24");
+    page.typed(Field::Runtime);
+    page.fill_first(Some(&saved()));
+    let setup = page.setup();
+    assert_eq!(
+        (&setup["runtime"], &setup["install"]),
+        (&json!("node 24"), &json!("pnpm install"))
+    );
+    assert_eq!(
+        (&setup["branch"], &setup["apps"][1]["build"]),
+        (&json!("main"), &json!("pnpm build"))
+    );
+    assert_eq!(setup["env"], json!([{ "name": "DATABASE_URL", "value": null }]));
+}
+
+/// `typedOverSaved`, "puts what was typed ahead of every saved row", and
+/// `envToSave`, "sends a typed value ahead of the saved one".
+#[test]
+fn a_variable_typed_early_goes_ahead_of_the_saved_one() {
+    let page = typed_early(&[("DATABASE_URL", "pg"), ("", "x")]);
+    let names: Vec<_> = page.env.iter().map(|v| v.name.text.as_str()).collect();
+    assert_eq!(names, ["DATABASE_URL", "", "DATABASE_URL"]);
+    let typed = json!([{ "name": "DATABASE_URL", "value": "pg" }, { "name": "DATABASE_URL", "value": null }]);
+    assert_eq!(page.setup()["env"], typed);
+}
+
+/// `envToSave`, "never lets a blank row erase a saved value".
+#[test]
+fn a_blank_variable_typed_early_erases_nothing() {
+    let page = typed_early(&[("DATABASE_URL", ""), ("NEW", "")]);
+    let kept = json!([{ "name": "NEW", "value": "" }, { "name": "DATABASE_URL", "value": null }]);
+    assert_eq!(page.setup()["env"], kept);
 }

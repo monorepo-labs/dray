@@ -117,6 +117,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     host.color_scheme(chrome)
         .on_visibility(|app, shown, tx| {
             holiday::check(app);
+            ui_faces::hide(!shown, tx);
             app.act(Action::WindowShown(shown), tx);
         })
         .with_state(app)
