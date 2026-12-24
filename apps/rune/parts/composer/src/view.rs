@@ -206,7 +206,8 @@ fn field(app: &App, key: &Key, new: bool) -> El {
         .padding(if new { 0.0 } else { 4.0 }, 4.0)
         .on_change(state::typed)
         .on_caret(state::tell)
-        .on_key(keys::typed);
+        .on_key(keys::typed)
+        .file_icon(|path| ui_icons::file_pixels(path, false));
     field = match keys::ghost(app, key) {
         Some(ghost) => field.placeholder(ghost).placeholder_key(Some(kbd(look, "Tab"))),
         None => field.placeholder(placeholder(app, key, new)),

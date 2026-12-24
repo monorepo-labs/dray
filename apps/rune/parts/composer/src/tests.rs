@@ -535,3 +535,23 @@ fn a_letter_typed_elsewhere_lands_in_the_box() {
     app.nav.settings = Some("general");
     assert!(!keys::elsewhere(&mut app, &c("d"), &mut Tx::default()));
 }
+
+#[test]
+fn keys_that_share_a_frame_land_in_order() {
+    let words = "Look at @src/lib/a.ts and tell me";
+    for run in 2..6 {
+        let (app, _) = app(Some("idle"), sent);
+        let mut on = Window::new(app);
+        for burst in words.chars().collect::<Vec<_>>().chunks(run) {
+            for c in burst {
+                on.0.key(KeyEvent {
+                    key: Key::Text((*c).into()),
+                    mods: Mods::NONE,
+                });
+            }
+            on.1 += 1.0 / 60.0;
+            on.0.frame(on.1);
+        }
+        assert_eq!(here(&on.0.state), words, "{run} keys to a frame");
+    }
+}

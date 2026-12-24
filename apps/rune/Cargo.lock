@@ -2782,6 +2782,7 @@ dependencies = [
  "ui-attachments",
  "ui-base",
  "ui-editor",
+ "ui-icons",
  "ui-issues",
  "ui-prs",
  "ui-signin",

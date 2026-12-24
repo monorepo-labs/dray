@@ -6,9 +6,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use ui_base::App;
-use ui_editor::{Kind, Parse, Run};
+use ui_editor::Parse;
 use ui_issues::Issues;
-use ui_text::highlight::{self, Known, highlight_segments, with_issue_titles};
+use ui_text::highlight::{Known, highlight_segments, with_issue_titles};
 
 use crate::state::{self, Key};
 
@@ -42,24 +42,7 @@ pub fn parser(app: &App, key: &Key) -> (Version, Parse) {
             bot: &|id| bots.contains(id),
             tracker: &|id| trackers.contains(id),
         };
-        let runs = with_issue_titles(highlight_segments(text, &known), |id| titles.get(id).cloned());
-        runs.into_iter().map(run).collect()
+        with_issue_titles(highlight_segments(text, &known), |id| titles.get(id).cloned())
     };
     (version(app, key), Rc::new(parse))
-}
-
-fn run(segment: highlight::Segment) -> Run {
-    let kind = match segment.kind {
-        highlight::Kind::Command => Kind::Command,
-        highlight::Kind::Mention => Kind::Mention,
-        highlight::Kind::Issue => Kind::Issue,
-        highlight::Kind::Session => Kind::Session,
-        highlight::Kind::Bot => Kind::Bot,
-        _ => Kind::Text,
-    };
-    let run = Run::new(kind, segment.text);
-    match segment.inner.filter(|_| kind != Kind::Text) {
-        Some(inner) => run.inner(inner),
-        None => run,
-    }
 }
