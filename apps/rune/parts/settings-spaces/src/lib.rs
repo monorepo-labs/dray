@@ -74,6 +74,10 @@ impl Part for SettingsSpaces {
         shortcuts::key_first(app, key, tx)
     }
 
+    fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
+        shortcuts::frame(clock, app, tx)
+    }
+
     fn modifiers(&self, held: rune::Mods, app: &mut App) {
         shortcuts::modifiers(app, Mods::of(held));
     }

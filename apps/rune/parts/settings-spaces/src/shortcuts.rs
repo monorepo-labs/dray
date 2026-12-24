@@ -3,6 +3,7 @@
 //! a bare Backspace leaves the action with none.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use rune::{El, Key, KeyEvent, PhysicalInput, Side, TextEdit, Tx, col, el, icon, row, text};
 use ui_base::icons::lucide;
@@ -18,6 +19,8 @@ use crate::{State, rows, state};
 
 const MAC: bool = cfg!(target_os = "macos");
 const SEARCH: &str = "shortcuts/search";
+/// How long the window has to say it lost the focus, in seconds.
+const LEAVES: f64 = 0.03;
 
 #[derive(Default)]
 pub struct Shortcuts {
@@ -29,6 +32,8 @@ pub struct Shortcuts {
     held: Mods,
     /// Every modifier held so far in one press of a digit row's.
     peak: Option<Mods>,
+    /// Everything came up, first seen by a frame at this time.
+    up: Option<Option<f64>>,
 }
 
 #[cfg(test)]
@@ -432,15 +437,34 @@ fn hold(app: &mut App, held: Mods) {
 /// The modifiers held moved, wherever the keyboard is.
 pub fn modifiers(app: &mut App, held: Mods) {
     let before = std::mem::replace(&mut mine(app).held, held);
-    let Some(row) = state(app).shortcuts.recording.and_then(digits) else {
+    mine(app).up = None;
+    if state(app).shortcuts.recording.and_then(digits).is_none() {
         return;
-    };
+    }
     if held.any() {
         // One coming up adds nothing to what was held.
         hold(app, held);
     } else if before.any() {
-        let_go(app, row);
+        mine(app).up = Some(None);
     }
+}
+
+/// Ends a digit row's recording a moment after the last modifier came up.
+/// Alt+Tab reads as letting go too, and the window says it lost the focus,
+/// which stops the row, only after.
+pub fn frame(clock: f64, app: &mut App, tx: &mut Tx) -> bool {
+    let Some(up) = state(app).shortcuts.up else {
+        return false;
+    };
+    let since = up.unwrap_or(clock);
+    if clock - since < LEAVES {
+        mine(app).up = Some(Some(since));
+        tx.wake_after(Duration::from_secs_f64(LEAVES));
+        return false;
+    }
+    mine(app).up = None;
+    let row = state(app).shortcuts.recording.and_then(digits);
+    row.inspect(|row| let_go(app, *row)).is_some()
 }
 
 /// Everything came up: what was held is the answer.
@@ -544,6 +568,9 @@ mod tests {
     fn hold_all(app: &mut App, steps: &[Mods]) {
         mine(app).recording = Some(DigitRow::SessionJump.id());
         steps.iter().for_each(|held| modifiers(app, *held));
+        for clock in [0.0, LEAVES] {
+            frame(clock, app, &mut Tx::default());
+        }
     }
 
     #[test]

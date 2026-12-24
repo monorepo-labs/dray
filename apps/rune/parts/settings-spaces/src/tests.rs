@@ -168,6 +168,8 @@ fn leaving_the_window_with_modifiers_down_binds_nothing() {
     };
     hold(&mut rt, Code::AltLeft, true, Mods::ALT);
     hold(&mut rt, Code::ShiftLeft, true, held);
+    // As every platform reports it: the modifiers first, then the focus.
+    rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
     rt.window_focus(false);
     rest(&mut rt);
     assert!(!recording(&rt));
