@@ -101,13 +101,15 @@ pub fn apply_mention(text: &str, span: &Span, path: &str) -> Edited {
     place(text, span, &mention_of(path))
 }
 
-/// `word` over `span`, one space after it, and the caret past that.
+/// `word` over `span`, one space after it, and the caret past that. A span from
+/// before an edit is cut to the text there is now.
 pub(crate) fn place(text: &str, span: &Span, word: &str) -> Edited {
-    let tail = &text[span.end..];
+    let start = text.floor_char_boundary(span.start);
+    let tail = &text[text.floor_char_boundary(span.end).max(start)..];
     let gap = if tail.starts_with(' ') { "" } else { " " };
     Edited {
-        text: format!("{}{word}{gap}{tail}", &text[..span.start]),
-        caret: span.start + word.len() + 1,
+        text: format!("{}{word}{gap}{tail}", &text[..start]),
+        caret: start + word.len() + 1,
     }
 }
 

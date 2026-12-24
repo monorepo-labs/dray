@@ -172,12 +172,15 @@ fn closes_early_on_a_title_that_carries_an_id_of_its_own() {
 fn a_bot_tag_counts_only_for_a_known_bot() {
     let tag = bot_tag(&format!("Dray\n@Bot & ({OTHER}) co"), ID);
     assert_eq!(tag, format!("@Dray Bot co ({ID})"));
-    let text = format!("ask {tag} now");
+    let text = format!("see @src/a.ts and {tag} now");
     let known = Known {
         bot: &|id| id == ID,
         ..Known::default()
     };
-    let run = &highlight_segments(&text, &known)[1];
+    let runs = highlight_segments(&text, &known);
+    let kinds: Vec<_> = runs.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [Kind::Text, Kind::Mention, Kind::Text, Kind::Bot, Kind::Text]);
+    let run = &runs[3];
     assert_eq!((run.kind, run.inner.as_deref()), (Kind::Bot, Some("@Dray Bot co")));
     assert_eq!(run.id.as_deref(), Some(ID));
     // Or a file followed by some id would lose its mention.
@@ -187,8 +190,16 @@ fn a_bot_tag_counts_only_for_a_known_bot() {
 
 #[test]
 fn places_a_bot_over_the_token() {
-    let at = crate::mention::mention_span("ask @dr", 7).expect("a mention");
-    assert_eq!(apply_bot("ask @dr", &at, "Dray", ID).text, format!("ask @Dray ({ID}) "));
+    let text = "ask @Op please";
+    let at = crate::mention::mention_span(text, 7).expect("a mention");
+    let placed = format!("ask @Ops ({ID})");
+    assert_eq!(
+        apply_bot(text, &at, "Ops", ID),
+        Edited {
+            text: format!("{placed} please"),
+            caret: placed.len() + 1
+        }
+    );
 }
 
 #[test]

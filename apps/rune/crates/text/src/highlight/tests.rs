@@ -320,6 +320,11 @@ fn takes_a_claimed_file_whole() {
     let marked = highlight_segments(text, &known);
     assert_eq!(joined(&marked), text);
     assert_eq!(marked[1], claims[0].segment);
+    // One the text has moved on from is dropped.
+    assert_eq!(
+        joined(&highlight_segments("read éééééééééééé", &known)),
+        "read éééééééééééé"
+    );
 }
 
 #[test]

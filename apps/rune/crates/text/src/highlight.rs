@@ -31,11 +31,15 @@ pub enum Kind {
     Path,
 }
 
+/// The opacity of a URL's underline, over the colour of its own text, and how
+/// far below the text it sits.
+pub const URL_UNDERLINE: (f32, f32) = (0.6, 2.0);
+
 impl Kind {
     /// The theme variable a run is painted in. `None` inherits, so the composer
-    /// and the bubble can sit on different backgrounds. A URL is underlined in
-    /// its own colour at 60% and nothing else. An inline mark has none: the
-    /// composer shows it as typed, and the transcript draws the mark itself.
+    /// and the bubble can sit on different backgrounds. A URL has
+    /// [`URL_UNDERLINE`] instead. An inline mark has none: the composer shows it
+    /// as typed, and the transcript draws the mark itself.
     pub fn color(self) -> Option<&'static str> {
         match self {
             Kind::Command => Some("--accent-command"),
@@ -337,7 +341,7 @@ pub fn with_issue_titles(segments: Vec<Segment>, title_of: impl Fn(&str) -> Opti
 /// joined on, else the identifier it already was.
 pub fn issue_face(segment: &Segment) -> String {
     match &segment.inner {
-        Some(tag) => format!("#{}", &segment.text[tag.len() + 1..]),
+        Some(tag) => format!("#{}", segment.text.get(tag.len() + 1..).unwrap_or_default()),
         None => segment.text.clone(),
     }
 }
@@ -543,10 +547,12 @@ pub fn highlight_segments(text: &str, known: &Known) -> Vec<Segment> {
 
 /// The coloured run starting at byte `at`, or `None` where it is prose.
 fn run_at(text: &str, at: usize, known: &Known, exhausted: &mut Exhausted) -> Option<Segment> {
+    // A claim made before an edit no longer fits, and its words are prose again.
+    let holds = |run: &str| !run.is_empty() && text[at..].starts_with(run);
     if let Some(claim) = known
         .claims
         .iter()
-        .find(|claim| claim.start == at && !claim.segment.text.is_empty())
+        .find(|claim| claim.start == at && holds(&claim.segment.text))
     {
         return Some(claim.segment.clone());
     }

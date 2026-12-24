@@ -55,9 +55,19 @@ pub struct FileRun {
 /// A file and the line to land on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileRef {
-    /// As written, so maybe relative to the session's cwd.
+    /// Maybe relative to the session's cwd. A link's escapes are resolved.
     pub path: String,
     pub line: Option<u32>,
+}
+
+impl FileRef {
+    fn new(path: impl Into<String>, line: Option<u32>) -> FileRef {
+        FileRef {
+            path: path.into(),
+            // `:0` names no line.
+            line: line.filter(|line| *line > 0),
+        }
+    }
 }
 
 /// How a file came to be named, which decides how it is drawn.
@@ -182,10 +192,7 @@ pub fn mark_file_paths(nodes: &mut Vec<Node>) {
                 |found| {
                     Node::File(FileRun {
                         children: vec![text(&value[found.start..found.end])],
-                        file: FileRef {
-                            path: found.path,
-                            line: found.line,
-                        },
+                        file: FileRef::new(found.path, found.line),
                         from: FileSource::Prose,
                     })
                 },
@@ -248,10 +255,7 @@ fn whole_code_path(element: &Element) -> Option<FileRef> {
 /// holding a path is left alone.
 pub fn code_path(code: &str) -> Option<FileRef> {
     match <[_; 1]>::try_from(find_agent_paths(code)) {
-        Ok([found]) if found.start == 0 && found.end == code.len() => Some(FileRef {
-            path: found.path,
-            line: found.line,
-        }),
+        Ok([found]) if found.start == 0 && found.end == code.len() => Some(FileRef::new(found.path, found.line)),
         _ => None,
     }
 }
@@ -262,10 +266,7 @@ pub fn code_path(code: &str) -> Option<FileRef> {
 pub fn file_link(href: &str) -> Option<FileRef> {
     let decoded = decoded(href);
     let (path, line) = split_locator(&decoded);
-    (is_file_path(path) || is_relative_path(path)).then(|| FileRef {
-        path: path.to_string(),
-        line,
-    })
+    (is_file_path(path) || is_relative_path(path)).then(|| FileRef::new(path, line))
 }
 
 /// The file a document's own link names: any address with no scheme, so
@@ -295,7 +296,7 @@ pub fn document_link(href: &str) -> Option<FileRef> {
     } else {
         format!("./{path}")
     };
-    Some(FileRef { path, line })
+    Some(FileRef::new(path, line))
 }
 
 /// Whether the part after a `#` is a line, `L12`.
@@ -513,8 +514,8 @@ fn group_picture_rows(nodes: &mut Vec<Node>) {
         // The newline between two paragraphs does not end a run.
         if open_row.is_none() || !is_gap(&node) {
             open_row = None;
-            if let Node::Element(element) = &mut node {
-                group_picture_rows(&mut element.children);
+            if let Node::Element(Element { children, .. }) | Node::File(FileRun { children, .. }) = &mut node {
+                group_picture_rows(children);
             }
         }
         out.push(node);

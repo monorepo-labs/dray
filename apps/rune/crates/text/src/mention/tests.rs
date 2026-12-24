@@ -64,6 +64,16 @@ fn reuses_the_existing_space_rather_than_doubling_it() {
 }
 
 #[test]
+fn cuts_a_span_from_before_an_edit_to_the_text() {
+    let old = Span {
+        start: 1,
+        end: 9,
+        query: String::new(),
+    };
+    assert_eq!(apply_mention("éa", &old, "b.ts").text, "@b.ts ");
+}
+
+#[test]
 fn leaves_an_earlier_mention_alone() {
     let text = "@a/one.ts and @b/tw";
     assert_eq!(

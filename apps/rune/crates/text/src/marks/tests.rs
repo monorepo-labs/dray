@@ -201,6 +201,20 @@ fn leaves_fences_and_commands_as_written() {
 }
 
 #[test]
+fn leaves_a_tree_with_no_path_in_it_untouched() {
+    assert_eq!(marked(text("nothing here")), [text("nothing here")]);
+}
+
+#[test]
+fn a_zero_line_is_no_line() {
+    let line = |file: Option<FileRef>| file.expect("a file").line;
+    assert_eq!(line(file_link("/a/b.ts:0")), None);
+    assert_eq!(line(code_path("src/b.ts:0")), None);
+    assert_eq!(line(document_link("docs/x.md#L0")), None);
+    assert_eq!(marked(text("src/a.ts:0")), [prose("src/a.ts", None, "src/a.ts:0")]);
+}
+
+#[test]
 fn marks_inline_code_that_is_one_path_and_nothing_else() {
     assert_eq!(
         marked(element("code", vec![text("src/a.ts:12")])),
