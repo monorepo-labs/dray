@@ -3212,9 +3212,14 @@ dependencies = [
 name = "part-servers"
 version = "0.1.0"
 dependencies = [
+ "icu_normalizer",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
