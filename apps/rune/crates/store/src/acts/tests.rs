@@ -159,8 +159,49 @@ fn a_deleted_session_goes_with_its_hidden_children_and_leaves_the_screen() {
         _ => Ok(json!(true)),
     });
     assert_eq!(calls.iter().filter(|c| c.starts_with("delete_session")).count(), 2);
-    assert_eq!(said, ["leave a", "done true", "leave kid", "done true"]);
+    assert_eq!(said, ["leave a", "leave kid", "done true"], "done once they all are");
     assert_eq!(ids(&store.sessions), ["kept", "b"]);
+}
+
+#[test]
+fn a_delete_heard_of_before_its_answer_still_asks_about_the_children() {
+    let mut store = store(&[on("vps", "a", json!({}))]);
+    let mut kid = on("vps", "kid", json!({ "hidden": true, "parentSessionId": "a" }));
+    kid["hidden"] = true.into();
+    store.land_rows("vps", false, json!([on("vps", "a", json!({})), kid]), store.asked());
+    store.servers = vec![machine("vps", true, false)];
+    let effects = store.delete("a");
+    store.event("session_deleted", &json!({ "sessionId": "a" }));
+    let (calls, _) = run(&mut store, effects, |_, cmd, _| match cmd {
+        "session_index_item" => Ok(Value::Null),
+        _ => Ok(json!(true)),
+    });
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("vps: session_index_item") && c.contains("kid")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_settle_has_landed_once_its_children_have_moved_too() {
+    let mut store = store(&[row("a", json!({})), child("kid", "a")]);
+    let settle = store.set_flags("a", Flags::settled(true));
+    let mut asks = settle.into_iter().filter_map(|e| match e {
+        Effect::Ask(ask) => Some(ask),
+        _ => None,
+    });
+    let after = asks
+        .next()
+        .unwrap()
+        .answer(&mut store, Ok(row("a", json!({ "archived": true }))));
+    assert!(!after.iter().any(|e| matches!(e, Effect::Done(_))));
+    let (_, said) = run(&mut store, after, |_, _, _| {
+        Ok(row("kid", json!({ "archived": true, "hidden": true })))
+    });
+    assert_eq!(said, ["done true"]);
+    assert!(ids(&store.sessions).is_empty());
 }
 
 #[test]

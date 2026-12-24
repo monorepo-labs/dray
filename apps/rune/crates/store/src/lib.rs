@@ -148,7 +148,8 @@ impl Store {
         self.chats.entry(id.to_string()).or_default()
     }
 
-    pub fn land_transcript(&mut self, id: &str, reply: Result<Value, String>) {
+    /// A transcript read at `asked`.
+    pub fn land_transcript(&mut self, id: &str, reply: Result<Value, String>, asked: u64) {
         let chat = self.open(id);
         let snapshot = match reply {
             Ok(Value::Null) => Err("Session not found.".to_string()),
@@ -159,7 +160,7 @@ impl Store {
             Ok(snapshot) => {
                 let row = snapshot.index_item.clone();
                 chat.land(snapshot);
-                self.keep_stray(row);
+                self.keep_stray(self.retitled(row, asked));
             }
             Err(e) if chat.load == Load::Ready => log::warn!("could not catch {id} up: {e}"),
             Err(e) => {
@@ -185,6 +186,24 @@ impl Store {
     /// else it asks for waits in [`Store::outbox`].
     pub fn event(&mut self, name: &str, payload: &Value) -> Vec<Read> {
         let id = payload["sessionId"].as_str().unwrap_or_default();
+        // Not for each piece of a reply: finding the row walks the whole list.
+        let moves = name != "agent_event" || payload["payload"]["type"] == "user_message";
+        let was = moves.then(|| self.chat_moment(id));
+        let mut reads = self.fold(name, payload, id);
+        if was.is_some_and(|was| self.chat_moment(id) != was) {
+            reads.push(Read::Previews);
+        }
+        reads
+    }
+
+    /// When a bot's chat last moved, which is when its preview is stale.
+    /// `None` for any other session.
+    fn chat_moment(&self, id: &str) -> Option<(SessionStatus, String)> {
+        let item = self.session(id).filter(|i| self.bot_at(&i.cwd).is_some())?;
+        Some((self.status(item), item.modified.clone()))
+    }
+
+    fn fold(&mut self, name: &str, payload: &Value, id: &str) -> Vec<Read> {
         match name {
             "agent_event" => {
                 if let Some(event) = read::<AgentEvent>("an event", payload.clone()) {
@@ -207,10 +226,6 @@ impl Store {
                         chat.stopped();
                     }
                     self.strand(id);
-                    if self.session(id).is_some_and(|i| self.bot_at(&i.cwd).is_some()) {
-                        self.list_version += 1;
-                        return vec![Read::Previews];
-                    }
                 }
             }
             "session_title" => self.heard_title(
@@ -297,6 +312,18 @@ impl Store {
                 }
                 self.list_version += 1;
             }
+            // Any message brings a set-aside task back. The server clears it
+            // too, and says nothing where the prompt came off its queue.
+            P::UserMessage { .. } => {
+                let now = time::now_iso();
+                self.patch(&id, |i| {
+                    i.aside = false;
+                    i.continue_at = None;
+                    i.continue_off = false;
+                    i.modified = now.clone();
+                });
+                self.list_version += 1;
+            }
             // Here even where its `session_changed` was missed.
             P::AgentSwitched { to, .. } => {
                 let to = *to;
@@ -344,7 +371,7 @@ impl Store {
                 Some((s["sessionId"].as_str()?.to_string(), ports))
             })
             .collect();
-        let again = self.reread_strays();
+        let again = self.reread_open();
         self.out.extend(again);
         let drafts = self.reload_drafts();
         self.out.extend(drafts);

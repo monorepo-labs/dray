@@ -11,6 +11,11 @@ pub fn now_millis() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// Now, as the index stamps it.
+pub fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 /// "now", "4m", "3h", "2d", then "Mar 4".
 pub fn relative(stamp: &str, now: i64) -> String {
     let Ok(then) = DateTime::parse_from_rfc3339(stamp) else {

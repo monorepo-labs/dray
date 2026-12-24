@@ -215,3 +215,48 @@ fn branches_read_for_a_project_since_left_are_dropped() {
     run(&mut store, effects, |_, _, _| Ok(branches("old", 0)));
     assert_eq!(store.branches.list, None);
 }
+
+#[test]
+fn the_last_projects_branches_stay_until_the_next_ones_land() {
+    let mut store = store();
+    let effects = store.select_project(Some("/web"));
+    run(&mut store, effects, |_, _, _| Ok(branches("main", 0)));
+    assert!(
+        store
+            .select_project(Some("/web"))
+            .iter()
+            .all(|e| !matches!(e, Effect::Ask(a) if a.cmd == "list_branches"))
+    );
+    let effects = store.select_project(Some("/dray"));
+    assert_eq!(store.branches.list.as_ref().unwrap().current.as_deref(), Some("main"));
+    let (_, said) = run(&mut store, effects, |_, cmd, _| match cmd {
+        "list_branches" => Err("no".into()),
+        _ => Ok(Value::Null),
+    });
+    assert_eq!(
+        (said, store.branches.list.clone()),
+        (vec!["fail: no".to_string()], None)
+    );
+}
+
+#[test]
+fn a_space_borrowed_by_a_machine_that_is_down_holds_nothing_up() {
+    let mut store = Store {
+        servers: vec![vps(false)],
+        ..Store::default()
+    };
+    let remote = |path: &str, space| {
+        let mut p = project(path, "", space);
+        p["remote"] = "github.com/a/dray".into();
+        p
+    };
+    store.merge_projects(LOCAL, json!([remote("/dray", Some("Work"))]));
+    store.merge_projects("vps", json!([remote("dray://vps/dray", None)]));
+    assert_eq!(
+        store.projects[1].space.as_deref(),
+        Some("Work"),
+        "drawn in its sibling's"
+    );
+    let effects = store.retag_space("Work", None);
+    assert!(effects.iter().all(|e| matches!(e, Effect::Ask(_))));
+}

@@ -82,8 +82,9 @@ pub fn project_title(path: &str) -> &str {
     if is_projectless(path) {
         return NO_PROJECT_LABEL;
     }
-    let own = split(path).1.trim_end_matches(['/', '\\']);
-    own.rsplit(['/', '\\']).next().unwrap_or(own)
+    let own = split(path).1;
+    let name = own.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    if name.is_empty() { own } else { name }
 }
 
 /// A path as the settings list draws it: the leading slash separates nothing.

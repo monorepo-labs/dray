@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::acts::{Reply, ask};
 use crate::path::{self, LOCAL, server_of};
-use crate::{Effect, Store, project, read};
+use crate::{Effect, Store, project, read, time};
 
 /// A checkout's branches, as `list_branches` answers.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -35,16 +35,17 @@ pub struct Branches {
 }
 
 impl Store {
-    pub fn land_projects(&mut self, reply: Value) {
-        self.land_projects_of(LOCAL, reply);
+    pub fn land_projects(&mut self, reply: Value) -> Vec<Effect> {
+        self.land_projects_of(LOCAL, reply)
     }
 
     /// One server's projects. The first list picks the new task's project.
-    pub fn land_projects_of(&mut self, server: &str, reply: Value) {
+    pub fn land_projects_of(&mut self, server: &str, reply: Value) -> Vec<Effect> {
         self.merge_projects(server, reply);
         if server == LOCAL && self.project.is_none() {
-            self.pick_newest(LOCAL);
+            return self.pick_newest(LOCAL);
         }
+        Vec::new()
     }
 
     pub(crate) fn merge_projects(&mut self, server: &str, reply: Value) {
@@ -61,7 +62,7 @@ impl Store {
     }
 
     /// The project a restart would open: the newest stamp, not the front.
-    fn pick_newest(&mut self, server: &str) {
+    fn pick_newest(&mut self, server: &str) -> Vec<Effect> {
         let held: Vec<Project> = self
             .raw_projects
             .iter()
@@ -69,21 +70,26 @@ impl Store {
             .cloned()
             .collect();
         let newest = project::last_selected(&held).map(|p| p.path.clone());
-        self.pick(newest);
+        self.pick(newest)
     }
 
-    fn pick(&mut self, path: Option<String>) {
-        if self.project != path {
-            self.project = path;
-            self.branches = Branches::default();
+    /// Moves the pick and reads its branches. The last project's stay drawn
+    /// until those land.
+    fn pick(&mut self, path: Option<String>) -> Vec<Effect> {
+        if self.project == path {
+            return Vec::new();
         }
+        self.project = path;
+        if self.picked_folder().is_none() {
+            self.branches.list = None;
+        }
+        self.read_branches()
     }
 
     /// A server's list after an attach there, the attached one stamped newest.
     pub fn attached(&mut self, server: &str, list: Value) -> Vec<Effect> {
         self.merge_projects(server, list);
-        self.pick_newest(server);
-        self.read_branches()
+        self.pick_newest(server)
     }
 
     /// Picks the new task's project. `None` is no project at all.
@@ -91,18 +97,16 @@ impl Store {
         // A scratch folder is one task's, so picking where one ran picks No
         // project on its machine. Never stamped: launch opens the last real one.
         if let Some(path) = picked.filter(|p| path::is_projectless(p)) {
-            self.pick(Some(path::no_project_pick(server_of(path))));
-            return Vec::new();
+            return self.pick(Some(path::no_project_pick(server_of(path))));
         }
-        self.pick(picked.map(Into::into));
-        let mut out = self.read_branches();
+        let mut out = self.pick(picked.map(Into::into));
         // A machine without the project yet has nothing to stamp until it clones.
         let Some(path) = picked.filter(|p| path::attach_remote(p).is_none()) else {
             return out;
         };
         // Held here too: this stamp picks a project's machine next time, and
         // the list is only read again on connect.
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = time::now_iso();
         for held in self.raw_projects.iter_mut().filter(|p| p.path == path) {
             held.last_selected = now.clone();
         }
@@ -118,12 +122,13 @@ impl Store {
 
     /// Leaves the last session for an empty composer. A bot opened before its
     /// first chat aimed it at the bot's folder, where a new task would be that chat.
-    pub fn new_task(&mut self) {
+    pub fn new_task(&mut self) -> Vec<Effect> {
         let lost = |p: &String| !path::is_stand_in(p) && !self.projects.iter().any(|held| held.path == *p);
         if self.project.as_ref().is_some_and(lost) {
             let newest = project::last_selected(&self.projects).map(|p| p.path.clone());
-            self.pick(newest);
+            return self.pick(newest);
         }
+        Vec::new()
     }
 
     fn land_list(&mut self, server: &str, reply: Reply) -> Vec<Effect> {
@@ -145,8 +150,7 @@ impl Store {
             let mut out = store.land_list(server_of(&gone), reply);
             // A pick nothing lists can still be sent in.
             if landed && store.project.as_deref() == Some(&gone) {
-                store.pick_newest(server_of(&gone));
-                out.extend(store.read_branches());
+                out.extend(store.pick_newest(server_of(&gone)));
             }
             out
         })]
@@ -211,9 +215,10 @@ impl Store {
     /// machine. A machine that holds the space and is down refuses it all,
     /// since it would come back carrying the old name.
     pub fn retag_space(&mut self, from: &str, to: Option<&str>) -> Vec<Effect> {
+        // As each machine has them: a space borrowed from another checkout is not held there.
         let holds = |id: &str| {
-            let ours = |p: &&Project| p.space.as_deref() == Some(from) && server_of(&p.path) == id;
-            self.projects.iter().any(|p| ours(&p))
+            let ours = |p: &Project| p.space.as_deref() == Some(from) && server_of(&p.path) == id;
+            self.raw_projects.iter().any(ours)
         };
         if let Some(down) = self.servers.iter().find(|s| !s.up && holds(&s.id)) {
             let why = format!(

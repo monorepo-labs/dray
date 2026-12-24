@@ -528,3 +528,132 @@ fn checkouts_of_one_repository_settle_under_one_heading() {
         want(&[("/dray", &["there", "here"])])
     );
 }
+
+#[test]
+fn a_stage_takes_every_projects_rows_and_unread_outranks_running_checks() {
+    let items = [
+        item("a-idle", &day(3), None, "/a"),
+        item("b-ask", &day(2), None, "/b"),
+        item("a-ask", &day(1), None, "/a"),
+    ];
+    let asking = Reading {
+        asking: &["b-ask", "a-ask"],
+        ..Default::default()
+    };
+    assert_eq!(
+        staged(&items, asking),
+        want(&[("Asking", &["b-ask", "a-ask"]), ("Idle", &["a-idle"])])
+    );
+
+    let items = [at("a", &day(3)), at("b", &day(2)), at("c", &day(1))];
+    let marks = [("a", OPEN), ("b", RUNNING), ("c", OPEN)];
+    let got = staged(
+        &items,
+        Reading {
+            done: &["b"],
+            asking: &["a"],
+            marks: &marks,
+            ..Default::default()
+        },
+    );
+    assert_eq!(got, want(&[("Asking", &["a"]), ("UnreadPr", &["b", "c"])]));
+}
+
+#[test]
+fn with_nothing_heard_a_row_falls_back_on_its_own_status() {
+    let mut unread = at("unread", &day(1));
+    unread.status = SessionStatus::Completed;
+    assert_eq!(
+        staged(&[unread], Reading::default()),
+        want(&[("Completed", &["unread"])])
+    );
+}
+
+#[test]
+fn the_pins_stay_whole_whatever_state_they_are_in() {
+    let items = [pin(at("ask", &day(2))), pin(at("idle", &day(1)))];
+    let asking = Reading {
+        asking: &["ask"],
+        ..Default::default()
+    };
+    assert_eq!(staged(&items, asking), want(&[("Pinned", &["ask", "idle"])]));
+
+    let nest = [
+        pin(at("root", &day(3))),
+        kid("child", &day(2), "root"),
+        kid("grandchild", &day(1), "child"),
+    ];
+    let depths: Vec<_> = layout(&nest).into_iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(
+        depths,
+        [("root".into(), 0), ("child".into(), 1), ("grandchild".into(), 2)]
+    );
+    assert_eq!(
+        staged(&nest, Reading::default()),
+        want(&[("Pinned", &["root", "child", "grandchild"])])
+    );
+}
+
+#[test]
+fn the_settled_runs_hold_still_as_tasks_move_and_none_opens_empty() {
+    let projects = ["/a", "/b"].map(crate::fixture::project);
+    let runs = |b: &str| {
+        let items = [item("a1", &day(1), None, "/a"), item("b1", b, None, "/b")];
+        shape(&settled_groups(&refs(&items), &projects))
+    };
+    assert_eq!(runs(&day(2)), runs("2026-09-01T00:00:00Z"));
+    assert!(settled_groups(&[], &projects).is_empty());
+    let only = [item("only", &day(1), None, "/a")];
+    assert_eq!(
+        shape(&settled_groups(&refs(&only), &projects)),
+        want(&[("/a", &["only"])])
+    );
+}
+
+#[test]
+fn a_step_is_a_run_as_drawn() {
+    let ids = |units: Vec<Vec<&SessionIndexItem>>| -> Vec<Vec<String>> {
+        let of = |u: Vec<&SessionIndexItem>| u.iter().map(|i| i.session_id.clone()).collect();
+        units.into_iter().map(of).collect()
+    };
+    let projects = ["/repo", "/other"].map(crate::fixture::project);
+    let settled = [at("a", &day(4)), at("b", &day(3)), item("c", &day(2), None, "/other")];
+    assert_eq!(
+        ids(units(&refs(&settled), None, &projects, &[])),
+        [vec!["a", "b"], vec!["c"]]
+    );
+
+    let mut items = vec![
+        at("idle", &day(3)),
+        at("done", &day(2)),
+        at("ask", &day(1)),
+        item("elsewhere", &day(4), None, "/other"),
+    ];
+    let live = Live {
+        status: &|i| {
+            if i.session_id == "done" {
+                SessionStatus::Completed
+            } else {
+                i.status
+            }
+        },
+        asking: &|id| id == "ask",
+        mark: &|_| None,
+        now: millis(&day(1)),
+    };
+    assert_eq!(
+        ids(units(&refs(&items), Some(&live), &projects, &[])),
+        [vec!["ask", "done"], vec!["elsewhere", "idle"]]
+    );
+
+    items.push(pin(at("kept", &day(4))));
+    let splits = [Split {
+        id: 1,
+        columns: vec![vec!["idle".into()], vec!["done".into()]],
+        space: None,
+    }];
+    assert_eq!(
+        ids(units(&refs(&items), Some(&live), &projects, &splits)),
+        [vec!["idle", "done"], vec!["kept"], vec!["elsewhere", "ask"]]
+    );
+}

@@ -321,6 +321,22 @@ pub fn filter_sessions<'a>(items: &[&'a SessionIndexItem], query: &str) -> Vec<&
     items.iter().copied().filter(hit).collect()
 }
 
+/// The order drawn, one run to a step: a split group, the pins, a stage, or a
+/// settled project where `live` is `None`. Flat, it is the order ⌘⇧↑/↓ walks,
+/// so the walk and the eye agree on which row is next.
+pub fn units<'a>(
+    items: &[&'a SessionIndexItem],
+    live: Option<&Live>,
+    projects: &'a [Project],
+    splits: &[Split],
+) -> Vec<Vec<&'a SessionIndexItem>> {
+    let (split, rest) = split_runs(items, splits);
+    let groups = live.map_or_else(|| settled_groups(&rest, projects), |live| live_groups(&rest, live));
+    let of = |rows: &[Row<'a>]| rows.iter().map(|r| r.item).collect();
+    let split = split.iter().map(|(_, rows)| of(rows));
+    split.chain(groups.iter().map(|g| of(g.rows()))).collect()
+}
+
 /// Whether a row hangs under one in the list, so the menu never offers to cut
 /// a link that is not drawn.
 pub fn is_nested(item: &SessionIndexItem, drawn: &[&SessionIndexItem]) -> bool {

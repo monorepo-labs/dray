@@ -73,6 +73,7 @@ pub fn run(
                 ask.answer(store, reply)
             }
             Effect::Later(_, then) => then(store),
+            Effect::Anew => Vec::new(),
             other => {
                 said.push(match other {
                     Effect::Open(id) => format!("open {id}"),
@@ -83,7 +84,7 @@ pub fn run(
                     Effect::Keep(key, value) => format!("keep {key} {value}"),
                     Effect::Done(landed) => format!("done {landed}"),
                     Effect::Read(read) => format!("read {read:?}"),
-                    Effect::Ask(_) | Effect::Later(..) => unreachable!(),
+                    Effect::Ask(_) | Effect::Later(..) | Effect::Anew => unreachable!(),
                 });
                 Vec::new()
             }

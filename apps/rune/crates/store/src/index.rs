@@ -61,6 +61,17 @@ pub(crate) struct Retiring {
     pub deferred: HashSet<String>,
 }
 
+impl Index {
+    /// Puts back a title heard since `row` was asked for. A generated one never undoes a rename.
+    fn retitle(&self, row: &mut SessionIndexItem, asked: u64) {
+        let heard = self.titles.get(&row.session_id).filter(|t| t.at > asked);
+        if let Some(heard) = heard.filter(|t| t.locked || !row.title_locked) {
+            row.title = heard.title.clone();
+            row.title_locked = heard.locked;
+        }
+    }
+}
+
 impl Store {
     /// The moment a list read is asked at, to hand back with its reply.
     pub fn asked(&self) -> u64 {
@@ -70,6 +81,12 @@ impl Store {
     /// Whether the row of `id` moved here since `asked`.
     pub(crate) fn moved_since(&self, id: &str, asked: u64) -> bool {
         self.index.moved.get(id).is_some_and(|at| *at > asked)
+    }
+
+    /// `row` as read at `asked`, under any title heard since.
+    pub(crate) fn retitled(&self, mut row: SessionIndexItem, asked: u64) -> SessionIndexItem {
+        self.index.retitle(&mut row, asked);
+        row
     }
 
     fn note_write(&mut self, id: &str) {
@@ -100,12 +117,7 @@ impl Store {
         let index = &self.index;
         let moved = |i: &SessionIndexItem| index.moved.get(&i.session_id).is_some_and(|at| *at > asked);
         for row in &mut rows {
-            // A title heard since the read was asked for. A generated one never undoes a rename.
-            let heard = index.titles.get(&row.session_id).filter(|t| t.at > asked);
-            if let Some(heard) = heard.filter(|t| t.locked || !row.title_locked) {
-                row.title = heard.title.clone();
-                row.title_locked = heard.locked;
-            }
+            index.retitle(row, asked);
             // Marked read here on an older row, which would outrank this one for the whole turn.
             if row.status == SessionStatus::InProgress && !index.heard.contains(&row.session_id) {
                 let status = self.statuses.get_mut(&row.session_id);
@@ -199,14 +211,10 @@ impl Store {
             self.unread_working.insert(id.into());
         }
         self.statuses.insert(id.into(), status);
-        if status == SessionStatus::Completed {
-            // The mark set by hand was on the turn before.
-            self.index.kept_unread.take_if(|kept| kept == id);
-            // Nobody opens a hidden session, so its finish would hold the badge up for good.
-            if self.session(id).is_some_and(|i| i.hidden) {
-                let read = self.mark_read(id);
-                self.out.extend(read);
-            }
+        // Nobody opens a hidden session, so its finish would hold the badge up for good.
+        if status == SessionStatus::Completed && self.session(id).is_some_and(|i| i.hidden) {
+            let read = self.finished_in_view(id);
+            self.out.extend(read);
         }
         true
     }
@@ -272,9 +280,10 @@ impl Store {
         }
     }
 
-    /// A settle made while the link was down reached nobody, and no list read covers these.
-    pub(crate) fn reread_strays(&mut self) -> Vec<Effect> {
-        let ids: Vec<String> = self.index.strays.keys().cloned().collect();
+    /// A settle made while the link was down reached nobody, and the list read
+    /// only drops the row: each open transcript's is read by itself.
+    pub(crate) fn reread_open(&mut self) -> Vec<Effect> {
+        let ids: Vec<String> = self.chats.keys().cloned().collect();
         ids.iter().map(|id| self.reread(id)).collect()
     }
 
@@ -331,12 +340,22 @@ impl Store {
         true
     }
 
-    /// Reads `id` and says so. Losing the write costs one stale dot after a restart.
-    pub(crate) fn mark_read(&mut self, id: &str) -> Vec<Effect> {
+    /// Reads `id` if it is unread, and says so. Losing the write costs one
+    /// stale dot after a restart, so a failure is not surfaced.
+    pub fn mark_read(&mut self, id: &str) -> Vec<Effect> {
         if !self.seen(id) {
             return Vec::new();
         }
         vec![self.quietly(id, "mark_session_read", json!({ "sessionId": id, "read": true }))]
+    }
+
+    /// A turn that just ended in front of the reader is read, over a mark they
+    /// had set by hand on the turn before.
+    pub fn finished_in_view(&mut self, id: &str) -> Vec<Effect> {
+        let kept = self.index.kept_unread.take();
+        let read = self.mark_read(id);
+        self.index.kept_unread = kept;
+        read
     }
 
     /// Puts the unread mark back, to stay until the session is picked again.

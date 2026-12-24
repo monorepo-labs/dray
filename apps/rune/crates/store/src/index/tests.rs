@@ -90,7 +90,7 @@ fn a_deleted_sessions_last_status_says_nothing() {
 }
 
 #[test]
-fn a_mark_set_by_hand_stays_until_the_session_is_picked_or_finishes_again() {
+fn a_mark_set_by_hand_stays_until_the_session_is_picked() {
     let mut store = store(&[row("a", json!({}))]);
     let (calls, _) = {
         let marked = store.mark_unread("a");
@@ -105,7 +105,63 @@ fn a_mark_set_by_hand_stays_until_the_session_is_picked_or_finishes_again() {
     store.mark_unread("a");
     store.event("session_status", &status("a", "in_progress"));
     store.event("session_status", &status("a", "completed"));
-    assert!(store.seen("a"), "a new turn finishing in front of the reader");
+    assert!(
+        !store.seen("a"),
+        "still theirs once another turn ends behind their back"
+    );
+    assert_eq!(
+        store.finished_in_view("a").len(),
+        1,
+        "one ending in front of them is read"
+    );
+    assert_eq!(store.status_of("a"), SessionStatus::Idle);
+}
+
+#[test]
+fn a_delivered_prompt_brings_a_set_aside_task_back() {
+    let mut store = store(&[row(
+        "a",
+        json!({ "aside": true, "continueAt": AT, "continueOff": true }),
+    )]);
+    let prompt = json!({ "type": "user_message", "text": "go on" });
+    store.event("agent_event", &event_json("a", "1", 0, prompt));
+    let item = store.session("a").unwrap();
+    assert!(!item.aside && item.continue_at.is_none() && !item.continue_off);
+    assert!(item.modified.as_str() > AT);
+}
+
+#[test]
+fn a_bots_preview_is_read_again_whenever_its_chat_moves() {
+    let mut store = store(&[row("chat", json!({ "cwd": "/bots/b" })), row("a", json!({}))]);
+    store.land_bots(json!([{ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT }]));
+    let mut reads = |name: &str, payload: Value| store.event(name, &payload);
+    assert_eq!(reads("session_status", status("chat", "in_progress")), [Read::Previews]);
+    assert_eq!(reads("session_status", status("chat", "in_progress")), []);
+    assert_eq!(reads("session_status", status("a", "in_progress")), []);
+    let prompt = |id: &str| event_json(id, "1", 0, json!({ "type": "user_message", "text": "hi" }));
+    assert_eq!(reads("agent_event", prompt("chat")), [Read::Previews]);
+    assert_eq!(reads("agent_event", prompt("a")), []);
+    assert_eq!(reads("session_status", status("chat", "completed")), [Read::Previews]);
+}
+
+#[test]
+fn an_open_task_settled_while_the_link_was_down_keeps_its_row() {
+    let mut store = store(&[row("a", json!({}))]);
+    store.open("a");
+    store.event("live_state", &json!({ "asks": [], "tasks": [] }));
+    let effects = store.outbox();
+    store.event(
+        "session_title",
+        &json!({ "sessionId": "a", "title": "Heard", "titleLocked": true }),
+    );
+    store.land_sessions(json!([]));
+    run(&mut store, effects, |_, cmd, _| match cmd {
+        "session_index_item" => Ok(row("a", json!({ "archived": true }))),
+        _ => Ok(json!([])),
+    });
+    let item = store.session("a").expect("its transcript is still open");
+    assert!(item.archived && ids(&store).is_empty());
+    assert_eq!(item.title, "Heard", "heard while the row was being read");
 }
 
 #[test]
@@ -146,7 +202,7 @@ fn an_open_transcript_keeps_its_row_when_no_list_has_it() {
     let mut snapshot = row("old", json!({ "archived": true }));
     snapshot["events"] = json!([]);
     snapshot["olderBefore"] = Value::Null;
-    store.land_transcript("old", Ok(snapshot));
+    store.land_transcript("old", Ok(snapshot), store.asked());
     assert!(store.session("old").is_some_and(|i| i.archived));
     store.open("a");
     store.event("session_changed", &row("a", json!({ "archived": true })));

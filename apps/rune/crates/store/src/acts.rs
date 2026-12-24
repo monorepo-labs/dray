@@ -6,6 +6,7 @@
 //! what was asked, so a failed write leaves the list as the disk has it.
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dray_core::bots::Bot;
@@ -64,6 +65,9 @@ pub enum Effect {
     },
     /// Remember this between launches.
     Keep(&'static str, Value),
+    /// What follows counts as asked now: a child's failure is said even where
+    /// the reader left its parent, or its own delete took them off it.
+    Anew,
     /// Whether the action landed: what to navigate or celebrate on. Said once per action.
     Done(bool),
 }
@@ -130,6 +134,55 @@ fn parsed<T: DeserializeOwned>(reply: Reply) -> Result<T, String> {
 /// A row back from a write, `None` where the server knows no such session.
 type Row = Option<SessionIndexItem>;
 
+type Rest = Box<dyn FnOnce(&mut Store) -> Vec<Effect> + Send>;
+
+/// How many asks are still out, and what waits on the last of them.
+type Join = Arc<Mutex<(usize, Option<Rest>)>>;
+
+/// Carries `effects` out, and `rest` once every ask in them, and every one those
+/// lead to, has answered. Their own `Done`s are dropped: `rest` speaks for them.
+fn joined(
+    store: &mut Store,
+    effects: Vec<Effect>,
+    rest: impl FnOnce(&mut Store) -> Vec<Effect> + Send + 'static,
+) -> Vec<Effect> {
+    let join: Join = Arc::new(Mutex::new((1, Some(Box::new(rest)))));
+    let mut out = counted(effects, &join);
+    out.extend(answered(store, &join));
+    out
+}
+
+fn counted(effects: Vec<Effect>, join: &Join) -> Vec<Effect> {
+    let count = |effect| {
+        let Effect::Ask(Ask {
+            server,
+            cmd,
+            args,
+            then,
+        }) = effect
+        else {
+            return effect;
+        };
+        join.lock().expect("never poisoned").0 += 1;
+        let join = join.clone();
+        ask(&server, cmd, args, move |store, reply| {
+            let mut out = counted(then(store, reply), &join);
+            out.extend(answered(store, &join));
+            out
+        })
+    };
+    let kept = effects.into_iter().filter(|e| !matches!(e, Effect::Done(_)));
+    kept.map(count).collect()
+}
+
+fn answered(store: &mut Store, join: &Join) -> Vec<Effect> {
+    let mut left = join.lock().expect("never poisoned");
+    left.0 -= 1;
+    let rest = if left.0 == 0 { left.1.take() } else { None };
+    drop(left);
+    rest.map_or_else(Vec::new, |rest| rest(store))
+}
+
 impl Store {
     /// Sends a write whose failure costs nothing worth saying.
     pub(crate) fn quietly(&self, id: &str, cmd: &'static str, args: Value) -> Effect {
@@ -148,7 +201,7 @@ impl Store {
             "session_index_item",
             json!({ "sessionId": id }),
             move |store, reply| match parsed::<Row>(reply) {
-                Ok(Some(row)) if !store.moved_since(&about, asked) => store.apply(row),
+                Ok(Some(row)) if !store.moved_since(&about, asked) => store.apply(store.retitled(row, asked)),
                 Ok(_) => Vec::new(),
                 Err(e) => {
                     log::warn!("could not reread {about}: {e}");
@@ -200,19 +253,23 @@ impl Store {
             match parsed::<Row>(reply) {
                 Ok(Some(row)) => {
                     out.extend(store.apply(row));
-                    out.push(Effect::Done(true));
                     // The server walked the whole tree and decided. This list
                     // may not hold all of it, so each child is read back.
-                    if flags.archived.is_some() {
-                        out.extend(store.reread_children(&id));
-                    }
+                    let mut under = if flags.archived.is_some() {
+                        store.reread_children(&id)
+                    } else {
+                        Vec::new()
+                    };
                     let carried = Flags {
                         archived: flags.archived,
                         ..Flags::default()
                     };
                     for child in away {
-                        out.extend(store.set_flags(&child, carried));
+                        under.extend(store.set_flags(&child, carried));
                     }
+                    out.push(Effect::Anew);
+                    // Said after them, so whoever reads the other side next finds them moved.
+                    out.extend(joined(store, under, |_| vec![Effect::Done(true)]));
                 }
                 Ok(None) => out.push(Effect::Done(false)),
                 Err(e) => out.extend([Effect::FailHere(e), Effect::Done(false)]),
@@ -338,10 +395,12 @@ impl Store {
 
     /// Deletes a session, then every hidden child its server did not keep.
     pub fn delete(&mut self, id: &str) -> Vec<Effect> {
+        // Read now: another client may be told it is gone before this one hears back.
+        let home = self.server_of(id).to_string();
         // Marked ahead of the call: a session deleted mid-turn has its child
         // killed, and the status that says so lands before the answer.
         self.index.deleted.insert(id.into());
-        let machine = Some(self.server_of(id).to_string()).filter(|s| self.is_cloud(s));
+        let machine = Some(home.clone()).filter(|s| self.is_cloud(s));
         // A stopped machine with nothing else on it goes whole, not woken to
         // delete one log first.
         let whole = machine
@@ -351,12 +410,11 @@ impl Store {
         self.children_elsewhere(&id.clone(), move |store, away| {
             if let Some(machine) = whole {
                 let mut out = store.retire(&machine, |_, _| Vec::new());
-                out.extend(store.deleted(&id, away));
+                out.extend(store.deleted(&id, &home, away));
                 return out;
             }
-            let server = store.server_of(&id).to_string();
             vec![ask(
-                &server,
+                &home.clone(),
                 "delete_session",
                 json!({ "sessionId": id }),
                 move |store, reply| {
@@ -369,37 +427,38 @@ impl Store {
                         return vec![store.reread(&id), Effect::FailHere(e), Effect::Done(false)];
                     }
                     let mut out = machine.map_or_else(Vec::new, |m| store.retire_if_done(&m));
-                    out.extend(store.deleted(&id, away));
+                    out.extend(store.deleted(&id, &home, away));
                     out
                 },
             )]
         })
     }
 
-    fn deleted(&mut self, id: &str, away: Vec<String>) -> Vec<Effect> {
-        let home = self.server_of(id).to_string();
+    fn deleted(&mut self, id: &str, home: &str, away: Vec<String>) -> Vec<Effect> {
         let children: Vec<String> = crew::hidden_children(self.rows(), id)
             .into_iter()
             .filter(|c| server_of(&c.cwd) == home)
             .map(|c| c.session_id.clone())
             .collect();
         self.forget(id);
-        let mut out = vec![Effect::Leave(id.into()), Effect::Done(true)];
         // It goes with its parent, unless a bot's task left it running: the
         // server decided, so each is asked for.
-        out.extend(children.into_iter().map(|child| {
+        let asked = children.into_iter().map(|child| {
             let args = json!({ "sessionId": child });
-            ask(&home, "session_index_item", args, move |store, reply| {
+            ask(home, "session_index_item", args, move |store, reply| {
                 match parsed::<Row>(reply) {
                     Ok(Some(kept)) => store.apply(kept),
                     Ok(None) => store.delete(&child),
                     Err(_) => Vec::new(),
                 }
             })
-        }));
+        });
+        let mut under: Vec<Effect> = asked.collect();
         for child in away {
-            out.extend(self.delete(&child));
+            under.extend(self.delete(&child));
         }
+        let mut out = vec![Effect::Leave(id.into()), Effect::Anew];
+        out.extend(joined(self, under, |_| vec![Effect::Done(true)]));
         out
     }
 
