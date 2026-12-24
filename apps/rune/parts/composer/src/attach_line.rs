@@ -5,7 +5,7 @@
 use rune::{El, Tx, row, text};
 use ui_base::kit::{Button, Size, Variant, spinner};
 use ui_base::store::place::{attach_remote, server_of};
-use ui_base::{App, Start, error_text, fade, json, type_};
+use ui_base::{App, error_text, fade, json, type_};
 use ui_prs::RepoAccess;
 use ui_signin::{SignInAgent, dialog};
 
@@ -18,7 +18,7 @@ fn pick<'a>(app: &'a App, key: &Key) -> Option<&'a str> {
     if key.as_deref().is_some_and(|id| app.store.session(id).is_some()) {
         return None;
     }
-    let path = app.part::<Start>()?.project.as_deref()?;
+    let path = app.store.project.as_deref()?;
     attach_remote(path).map(|_| path)
 }
 

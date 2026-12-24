@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use ui_base::App;
 use ui_base::dray_core::bots::Bot;
-use ui_base::store::{Load, time};
+use ui_base::store::Load;
 use ui_base::turns::Event;
 use ui_talk::reader_reactions;
 
@@ -23,9 +23,7 @@ pub fn earlier_ids(app: &App, session: &str) -> Vec<String> {
     let Some(bot) = bot_of(app, session) else {
         return Vec::new();
     };
-    let mut chat: Vec<_> = app.store.bot_chat(bot).collect();
-    chat.sort_by_key(|s| time::millis(&s.created));
-    let ids = chat.iter().map(|s| s.session_id.clone());
+    let ids = app.store.bot_chat(bot).into_iter().map(|s| s.session_id.clone());
     ids.take_while(|id| id != session).collect()
 }
 

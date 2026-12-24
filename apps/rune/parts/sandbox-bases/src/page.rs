@@ -180,14 +180,16 @@ impl Page {
 
     /// Fills a page not read before. What the reader put in while it was blank
     /// stays, over the rest of the saved setup: without the rest, Save would
-    /// write blanks over it and drop its secrets.
+    /// write blanks over it and drop its secrets. No saved variable goes for a
+    /// typed one of its name, which may be half of a longer name:
+    /// [`Page::setup`] settles the two.
     fn fill_first(&mut self, saved: Option<&BaseSetup>) {
         let edited = std::mem::take(&mut self.touched);
         let runtime = std::mem::take(&mut self.runtime);
         let install = std::mem::take(&mut self.install);
-        let apps = std::mem::take(&mut self.apps);
-        let env = std::mem::take(&mut self.env);
-        let mut open = std::mem::take(&mut self.open);
+        let mut apps = std::mem::take(&mut self.apps);
+        let mut env = std::mem::take(&mut self.env);
+        let open = std::mem::take(&mut self.open);
         self.fill(saved, None);
         if !edited {
             return;
@@ -199,23 +201,24 @@ impl Page {
         if !install.text.is_empty() {
             self.install = install;
         }
-        for mut mine in apps {
+        let mut taken: HashSet<String> = self.apps.iter().map(|a| a.app.path.clone()).collect();
+        let first = self.apps.len() + 1;
+        self.open.clear();
+        for mine in &mut apps {
+            let was = open.contains(&mine.app.path);
             // A blank page numbers its first app 1, which a saved one may be too.
-            // A path typed in full is that saved app, written over.
-            let numbered = mine.app.path.starts_with("app-");
-            self.apps.retain(|a| numbered || a.app.path != mine.app.path);
-            if self.apps.iter().any(|a| a.app.path == mine.app.path) {
-                let was = std::mem::replace(&mut mine.app.path, self.free_path());
-                if open.remove(&was) {
-                    open.insert(mine.app.path.clone());
-                }
+            let mut free = (first..).map(|n| format!("app-{n}"));
+            while !taken.insert(mine.app.path.clone()) {
+                mine.app.path = free.next().expect("numbers go on");
             }
-            self.apps.push(mine);
+            if was {
+                self.open.insert(mine.app.path.clone());
+            }
         }
-        self.env
-            .retain(|v| env.iter().all(|mine| mine.name.text.trim() != v.name.text));
-        self.env.extend(env);
-        self.open.extend(open);
+        apps.append(&mut self.apps);
+        self.apps = apps;
+        env.append(&mut self.env);
+        self.env = env;
     }
 
     /// Puts each saved value in its row where it is shown, and takes it out where not.
@@ -370,11 +373,21 @@ impl Page {
     }
 
     /// The setup as `boat_base_save_setup` takes it.
+    ///
+    /// The server takes the first of a name, so a blank one ahead of a saved one
+    /// would erase its value.
     pub fn setup(&self) -> Value {
+        let kept: HashSet<&str> = self
+            .env
+            .iter()
+            .filter(|v| v.saved)
+            .map(|v| v.name.text.trim())
+            .collect();
+        let erases = |v: &EnvRow| !v.saved && v.value.text.is_empty() && kept.contains(v.name.text.trim());
         let env: Vec<Value> = self
             .env
             .iter()
-            .filter(|v| !v.name.text.trim().is_empty())
+            .filter(|v| !v.name.text.trim().is_empty() && !erases(v))
             .map(|v| json!({ "name": v.name.text.trim(), "value": (!v.saved).then_some(&v.value.text) }))
             .collect();
         let apps: Vec<&CloudApp> = self.apps.iter().map(|a| &a.app).collect();

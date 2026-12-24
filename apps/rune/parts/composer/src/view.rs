@@ -146,7 +146,7 @@ fn card(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         key: key.as_deref(),
         new_task: session.is_none(),
         server: &keys::server(app, key),
-        takes_images: true,
+        takes_images: app.store.takes_images(),
     };
     let reply = session.and_then(|id| app.draw(Place::Replying(id)));
     card.children(app.draw_all(Place::ComposerGlow(session)))
