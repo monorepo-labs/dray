@@ -167,9 +167,10 @@ fn report_found(app: &mut App, states: &[State], gh: State) {
 fn finish(app: &mut App, tx: &mut Tx) {
     track::report(app, OnboardingStep::Setup, Outcome::Done, Detail::default());
     ui_base::onboarding::finish_setup(app);
+    // First, since the accounts are read for as long as it runs.
+    *flow(app) = Flow::default();
     agents::shut(app);
     github::shut(app);
-    *flow(app) = Flow::default();
     app.act(Action::Uncovered, tx);
 }
 

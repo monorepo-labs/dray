@@ -379,7 +379,14 @@ impl App {
         self.parts
             .iter()
             .filter(|p| p.cover(self).is_some())
-            .filter_map(|p| Some((p.id(), p.draw(Place::Cover, self)?)))
+            .filter_map(|p| {
+                let page = p.draw(Place::Cover, self);
+                // Drawn after every page, a dialog of one below would lie over the top one.
+                if top != Some(p.id()) {
+                    self.take_layer();
+                }
+                Some((p.id(), page?))
+            })
             .map(|(id, page)| {
                 let page = el()
                     .key(format!("cover/{id}"))

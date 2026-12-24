@@ -283,6 +283,7 @@ fn an_agent_and_github_ready_move_on_after_a_beat_to_the_gate() {
     assert!(bot_due(&window.state) && Onboarding.cover(&window.state).is_none());
     assert_eq!(server.told(), ["setup done"]);
     assert!(window.state.part::<Asked>().unwrap().0.contains(&Action::Uncovered));
+    assert!(ui_signin::accounts::shown(&window.state, crate::ID).is_none());
     // The song plays on, with its button for the gate.
     assert!(Onboarding.draw(Place::MuteButton, &window.state).is_some());
 }
