@@ -8,7 +8,7 @@ use serde_json::Value;
 use ui_cloud::{Cloud, Host, LOCAL, Runner};
 use ui_wire::{Reply, Wire};
 
-use crate::{App, Prefs};
+use crate::{App, FailedCall, Prefs};
 
 /// What the cloud store reaches the rest of the app through.
 pub(crate) struct Reach {
@@ -34,7 +34,24 @@ impl Host for Reach {
     /// This Mac's server is the only one there is until `crates/machines` holds
     /// the others. A snapshot answers for any of them.
     fn call(&self, server: &str, cmd: &str, args: Value, done: Box<dyn FnOnce(Reply) + Send>) {
-        if server != LOCAL && matches!(self.wire, Wire::Live(_)) {
+        let remote = server != LOCAL;
+        let (handle, sent, with) = (self.handle.clone(), cmd.to_string(), args.clone());
+        // These go round `App::call`, which is what tells the parts otherwise.
+        let done = move |reply: Reply| {
+            if let (Err(error), Some(handle)) = (&reply, handle) {
+                let error = error.clone();
+                handle.update(move |app, _| {
+                    app.call_failed(&FailedCall {
+                        cmd: &sent,
+                        args: &with,
+                        remote,
+                        error: &error,
+                    });
+                });
+            }
+            done(reply);
+        };
+        if remote && matches!(self.wire, Wire::Live(_)) {
             return done(Err(format!("{server} is not connected").into()));
         }
         self.wire.call(cmd, args, done);
