@@ -53,8 +53,6 @@ pub struct Server {
     pub on: bool,
     pub status: ServerStatus,
     pub release: Option<String>,
-    /// An update landed on it, and it restarts onto it once idle.
-    pub restarting: bool,
     pub boat: Option<BoatStatus>,
     /// A task's machine, or a bot's: made for it, and never one the reader added.
     pub cloud: bool,
