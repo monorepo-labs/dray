@@ -115,6 +115,11 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The files pinned to a composer, over its text. Takes no room while there
+    /// are none, but the composer draws it always: that is how it says where it sends.
+    Attachments(Tray<'a>),
+    /// "Drop to attach", over the composer's card. The card draws it last.
+    DropToAttach,
     /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
     Settings,
     /// Above Settings' list of tabs: who is signed in.
@@ -182,6 +187,18 @@ pub enum Cover {
     Over,
     /// The app is not drawn at all.
     Instead,
+}
+
+/// What the attachments need to know of the composer they are drawn in.
+#[derive(Clone, Copy, Debug)]
+pub struct Tray<'a> {
+    /// Its session, or an open draft's key. `None` is a fresh new task.
+    pub key: Option<&'a str>,
+    pub new_task: bool,
+    /// The machine it sends to.
+    pub server: &'a str,
+    /// Whether the picked model can be handed an image at all.
+    pub takes_images: bool,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -294,6 +311,11 @@ pub enum Action {
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
+    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
+    ShowIssue {
+        session: String,
+        issue: IssueRef,
+    },
     /// Bring the sign-in gate up over the app (`askSignIn`).
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
@@ -442,12 +464,6 @@ pub trait Part: Sync {
         host
     }
 
-    /// Something changed, before the frame that shows it. Answer true to draw
-    /// what you changed. It runs often: compare, then act.
-    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
-        false
-    }
-
     /// Answers a command that never reaches the server, as Tauri's own do in
     /// the React app. `None` where it is not this part's.
     fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
@@ -458,6 +474,11 @@ pub trait Part: Sync {
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
+    }
+
+    /// Adds what the whole window hears, such as files dropped anywhere on it.
+    fn hears(&self, window: El, app: &App) -> El {
+        window
     }
 
     /// What the right panel needs to know of `tab` for `session`, or `None` where
@@ -485,6 +506,14 @@ pub trait Part: Sync {
     /// One event from the server, after the store has folded it in, or one this
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// Before each frame, with the window's clock in seconds, which a snapshot
+    /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`
+    /// asks for the next frame, a longer wait for a later one. Also where to act on
+    /// what changed: it runs often, so compare first. Answer true to redraw.
+    fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
 
     /// One of the store's own reads landed: a reconnect brings its lists and
     /// transcripts as replies, which are no event.
