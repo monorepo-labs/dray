@@ -31,7 +31,7 @@ pub fn draw(app: &App, session: Option<&str>) -> El {
         return settled_bar(app, session.unwrap_or_default());
     }
     let new = session.is_none() && fit::welcoming(app).is_none();
-    let menu = app.draw(Place::ComposerMenu(session));
+    let menu = app.draw(Place::ComposerMenu(key.as_deref()));
     let listing = menu.is_some();
 
     let mut form = col()
@@ -180,7 +180,7 @@ fn line(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         .items_center()
         .gap(4.0)
         .on_layout_tx(|app: &mut App, [_, _, w, _], _| fit::measured(app, None, Some(w)))
-        .children(app.draw_all(Place::ComposerSend(session)));
+        .children(app.draw_all(Place::ComposerSend(key.as_deref())));
     if !new && !app.dictating() {
         controls = controls.child(send_button(app, session, key));
     }

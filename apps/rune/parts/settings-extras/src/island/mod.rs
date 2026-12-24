@@ -11,6 +11,7 @@ mod tab;
 use std::collections::HashMap;
 use std::time::Duration;
 
+pub use recorder::take as record_key;
 pub use tab::{chevron, draw};
 use ui_base::{App, Value, error_text, json};
 

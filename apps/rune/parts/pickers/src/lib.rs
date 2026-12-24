@@ -77,12 +77,8 @@ impl Part for Pickers {
         }
     }
 
-    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        keys::first(key, app, tx)
-    }
-
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        keys::key(key, app, tx)
+        keys::model(key, app, tx) || keys::key(key, app, tx)
     }
 
     fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {

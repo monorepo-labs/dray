@@ -37,7 +37,7 @@ impl Part for Composer {
         let own = session.map(String::from);
         let input = text_input(&held.edit, type_::PROMPT)
             .color(look.c.foreground)
-            .key("composer/text")
+            .key(ui_base::composer_field(session))
             .label("Prompt")
             .w_full()
             .min_h(48.0)
