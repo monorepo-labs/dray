@@ -325,6 +325,8 @@ Files: `lib/terminalEngine.ts`
 
 The browser engine. **Done, bar publishing.** `Pages` wires OpenCode's `browser-pane` to their engine with [our changes](crates/pages/engine/README.md): profiles that last, a page at a set size, DevTools, pop-ups that keep their opener. The index and signing are still to do, and until then a build has no browser unless pointed at a local engine. `cargo run -p ui-pages --example page` opens one. Notes: [browser-engine](port/browser-engine.md).
 
+Left: **`Pages::poll` throws page events away**, and `browser-control` (#2584) needs navigations and console lines from them: hand them out as an `Event`, never by draining `host_mut()` beside it, which loses what lands between. A page that asks for a permission or a password hangs until `browser` draws the question. On a Mac `engine/build.sh` gives `install-local.sh` an empty `CEF_PATH`, which fetches a Chromium with no H.264. Mac and Windows were never run.
+
 Files: `lib/chromium.ts`
 
 ### desktop

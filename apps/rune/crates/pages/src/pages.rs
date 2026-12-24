@@ -145,7 +145,9 @@ impl Pages {
         let mut host = BrowserHost::new();
         host.set_shell_shortcut(keys::leaves_page);
         let profiles = host.engine_profile_dir().unwrap_or_else(|| root.join("profiles"));
-        follow(&profiles);
+        if ours_to_name() {
+            follow(&profiles);
+        }
         sweep(&profiles);
         let mut pages = Pages {
             host,
@@ -226,7 +228,7 @@ impl Pages {
             return Err(crate::describe_chromium(&self.chromium));
         }
         // The app before a move may still have held them at launch.
-        if !self.profiles.exists() {
+        if !self.profiles.exists() && ours_to_name() {
             follow(&self.profiles);
         }
         Ok(())
@@ -669,6 +671,12 @@ fn presets(zoom: f64) -> i32 {
     let up = PRESETS_UP.iter().filter(|p| zoom > **p - 0.001).count();
     let down = PRESETS_DOWN.iter().filter(|p| zoom < **p + 0.001).count();
     up as i32 - down as i32
+}
+
+/// Whether the client named the folder. Set, this variable names one of the reader's own, and
+/// what sits beside it may be anybody's.
+fn ours_to_name() -> bool {
+    std::env::var_os("OPENCODE_BROWSER_PROFILE").is_none()
 }
 
 /// Takes over the profiles kept here by an app at another path, the last one used, where `mine` has
