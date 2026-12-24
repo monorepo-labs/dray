@@ -533,7 +533,9 @@ fn below_a_search_the_row_under_the_pointer_takes_the_focus_and_lets_it_go() {
         wait(&mut rt, 0.05);
         assert_eq!(focused(&rt).as_deref(), Some(held), "over {over}");
     }
+}
 
+#[test]
 fn the_first_entry_can_settle_the_width() {
     let draw = |_: &App, _: &mut Cx<App>| {
         let look = Look::new(ui_theme::Palette::ALL[0], true, false);
