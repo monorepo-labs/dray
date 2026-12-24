@@ -375,7 +375,7 @@ Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `
 
 `parts/sidebar` (`list` `row` `menu`) · needs `store-index` `faces` `prs` · [cases](port/sidebar.md) · 3,815 lines
 
-The task list: rows, stages, rails, menus, search, settled, drafts, jump badges. **Done.** Its offline rows wait on `machines` to fill `Store::machines`.
+The task list: rows, stages, rails, menus, search, settled, drafts, jump badges. **Done.** Its offline rows wait on `machines` to fill `Store::machines` (names) and `Store::offline` (why).
 
 Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
