@@ -46,6 +46,7 @@ import {
   GH_LINUX_PAGE,
   firstLine,
   mergeReadiness,
+  mergeVerdict,
   mergeRequestProject,
   stripBotMarkers,
   summarizeChecks,
@@ -709,7 +710,9 @@ function Readiness({
   const [confirming, setConfirming] = useState(false);
 
   const readiness = mergeReadiness(pr);
-  const ready = readiness.tone === "ready";
+  // GitHub's verdict, not the words beside it: a check it does not require
+  // still running leaves the merge open, and the button at full strength.
+  const ready = mergeVerdict(pr) === "ready";
 
   return (
     <section className="px-3">

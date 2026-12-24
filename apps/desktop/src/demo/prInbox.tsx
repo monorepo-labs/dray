@@ -283,7 +283,7 @@ function Demo() {
               <PullDetail
                 key={picked.mark.url}
                 row={picked}
-                data={{ prs: [pr], error: null, loading: false, acting: null, act: async () => {}, refresh: () => {} }}
+                data={{ prs: [pr], error: null, loading: false, acting: null, act: async () => {}, refresh: () => {}, reread: () => {} }}
                 detail={{
                   detail: {
                     body: "## What\n\nA demo description, drawn as markdown.\n\n- one\n- two",

@@ -2663,10 +2663,10 @@ function App() {
     const prev = lastTurn.current;
     lastTurn.current = { sessionId: selectedSessionId, busy };
     if (prev.sessionId !== selectedSessionId || !prev.busy || busy) return;
-    pullRequests.refresh();
+    pullRequests.reread();
     void prMarks.refresh();
     setTurnsEnded((n) => n + 1);
-  }, [selectedSessionId, busy, pullRequests.refresh, prMarks.refresh]);
+  }, [selectedSessionId, busy, pullRequests.reread, prMarks.refresh]);
 
   // The same reads, mid-turn, where Claude Code says what moved: an agent that
   // opens a PR and then spends minutes on CI no longer hides it until the turn
@@ -2684,9 +2684,9 @@ function App() {
         }
         if (sessionId !== selectedSessionId) return;
         refreshWorkStatus();
-        if (pullRequest) pullRequests.refresh();
+        if (pullRequest) pullRequests.reread();
       }),
-    [selectedSessionId, prMarks.refreshRepo, prMarks.refreshAfterWrite, pullRequests.refresh, refreshWorkStatus],
+    [selectedSessionId, prMarks.refreshRepo, prMarks.refreshAfterWrite, pullRequests.reread, refreshWorkStatus],
   );
 
   // A doc arriving on screen is re-read, because the watcher behind `DocsPanel`

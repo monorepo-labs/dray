@@ -355,6 +355,9 @@ export function usePullRequest(
       setFailedWrite(null);
       void load(true);
     }, [load]),
+    /// The app's own re-read, on a turn's end or a push: nobody asked for it, so
+    /// a failed write's error stays.
+    reread: useCallback(() => void load(true), [load]),
     act,
   };
 }
