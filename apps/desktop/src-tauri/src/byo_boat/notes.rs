@@ -143,10 +143,16 @@ async fn read() -> Result<Vec<Value>, String> {
 }
 
 async fn edit(change: impl FnOnce(&mut Vec<Value>)) -> Result<(), String> {
-    let _one = WRITING.lock().await;
+    let one = WRITING.lock().await;
     let mut rows = read().await?;
     change(&mut rows);
     let path = store::get_home_app_dir().await.map_err(|e| format!("{e:#}"))?.join(FILE);
     let body = serde_json::to_vec(&rows).map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || store::write_private_atomic(&path, &body)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+    // On the disk before anything is asked for: a power cut is a crash too.
+    // The lock goes with it, for a caller cancelled meanwhile.
+    let write = move || {
+        let _one = one;
+        store::write_private_atomic(&path, &body).and_then(|()| store::sync_parent(&path))
+    };
+    tokio::task::spawn_blocking(write).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }

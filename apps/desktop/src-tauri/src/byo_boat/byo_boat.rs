@@ -1045,12 +1045,11 @@ async fn read_home(p: Account) -> Home {
 }
 
 async fn edit_home<T>(p: Account, change: impl FnOnce(&mut Home) -> T) -> Result<T, String> {
-    let _one = HOME.lock().await;
-    let _across = store::lock_across_processes(&p.file("home")).await;
+    let held = (HOME.lock().await, store::lock_across_processes(&p.file("home")).await);
     let mut home = read_home(p).await;
     let out = change(&mut home);
     let body = serde_json::to_string_pretty(&home).map_err(|e| e.to_string())?;
-    store::write_atomic(&home_path(p).await?, body).await.map_err(|e| format!("{e:#}"))?;
+    store::write_durable(&home_path(p).await?, body, held).await.map_err(|e| format!("{e:#}"))?;
     Ok(out)
 }
 
@@ -2811,12 +2810,11 @@ async fn read_bases(p: Account) -> Vec<BoatBase> {
 
 /// Reads the bases, lets `change` edit them, and writes them back.
 async fn edit_bases<T>(p: Account, change: impl FnOnce(&mut Vec<BoatBase>) -> T) -> Result<T, String> {
-    let _one = BASES.lock().await;
-    let _across = store::lock_across_processes(&p.file("bases")).await;
+    let held = (BASES.lock().await, store::lock_across_processes(&p.file("bases")).await);
     let mut bases = read_bases(p).await;
     let out = change(&mut bases);
     let body = serde_json::to_string_pretty(&bases).map_err(|e| e.to_string())?;
-    store::write_atomic(&bases_path(p).await?, body).await.map_err(|e| format!("{e:#}"))?;
+    store::write_durable(&bases_path(p).await?, body, held).await.map_err(|e| format!("{e:#}"))?;
     if let Some(sink) = SINK.get() {
         let _ = sink.emit(BASES_CHANGED, ());
     }
