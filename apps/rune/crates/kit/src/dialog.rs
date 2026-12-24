@@ -13,6 +13,7 @@ pub struct Dialog {
     body: Vec<El>,
     footer: Vec<El>,
     width: f32,
+    gap: f32,
     alert: bool,
     dismissible: bool,
 }
@@ -27,6 +28,7 @@ impl Dialog {
             body: Vec::new(),
             footer: Vec::new(),
             width: 400.0,
+            gap: 16.0,
             alert: false,
             dismissible: true,
         }
@@ -67,6 +69,12 @@ impl Dialog {
         self
     }
 
+    /// Between its parts, where a caller writes `gap-*` over the 16 it has.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
     /// Neither Escape nor a press outside closes it.
     pub fn held(mut self) -> Self {
         self.dismissible = false;
@@ -90,7 +98,7 @@ impl Dialog {
             .w_full()
             .max_w(self.width)
             .padding(20.0)
-            .gap(16.0)
+            .gap(self.gap)
             .radius(radius::XL)
             .border(1.0, c.border)
             .child(if cross && !own { head.pr(24.0) } else { head })

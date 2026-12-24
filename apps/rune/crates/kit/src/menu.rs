@@ -29,6 +29,10 @@ pub struct Item<S: 'static> {
     drawn: Option<Box<El>>,
     detail: Option<String>,
     icon: Option<&'static Icon>,
+    icon_size: f32,
+    gap: f32,
+    trailing: Option<Box<El>>,
+    tint: Option<Color>,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -45,6 +49,10 @@ impl<S: 'static> Item<S> {
             drawn: None,
             detail: None,
             icon: None,
+            icon_size: 16.0,
+            gap: 6.0,
+            trailing: None,
+            tint: None,
             hint: None,
             checked: None,
             danger: false,
@@ -69,6 +77,30 @@ impl<S: 'static> Item<S> {
     /// What picking it does, on lines of its own under the label.
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Where a caller writes `size-*` on the glyph itself.
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
+        self
+    }
+
+    /// Where a caller writes `gap-*` between its glyph and label.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    /// Drawn as given at the row's end, for what `hint`'s own type does not suit.
+    pub fn trailing(mut self, e: El) -> Self {
+        self.trailing = Some(Box::new(e));
+        self
+    }
+
+    /// The row's fill under the pointer, where a caller writes its own `focus:bg-*`.
+    pub fn tint(mut self, fill: Color) -> Self {
+        self.tint = Some(fill);
         self
     }
 
@@ -125,6 +157,8 @@ pub struct Menu<S: 'static> {
     at: At,
     align: rune::Align,
     width: Option<f32>,
+    min_width: f32,
+    max_width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -143,6 +177,8 @@ impl<S: 'static> Menu<S> {
             at,
             align: rune::Align::Start,
             width: None,
+            min_width: 128.0,
+            max_width: None,
             font: TEXT,
             entries,
             sub: None,
@@ -158,6 +194,18 @@ impl<S: 'static> Menu<S> {
     /// Lines its far edge up with the trigger's, for one at the end of a row.
     pub fn align_end(mut self) -> Self {
         self.align = rune::Align::End;
+        self
+    }
+
+    /// Where a caller writes `min-w-*` over the 128 it has.
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
+    }
+
+    /// Where a caller writes `max-w-*`: a longer row truncates.
+    pub fn max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
         self
     }
 
@@ -178,10 +226,14 @@ impl<S: 'static> Menu<S> {
         let rows = Rows {
             look,
             font: self.font,
+            min_width: self.min_width,
             close: close.clone(),
             on_sub: self.on_sub,
         };
-        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let (mut surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        if let Some(width) = self.max_width {
+            surface = surface.max_w(width);
+        }
 
         layer.push(
             el().key(format!("{}/scrim", self.key))
@@ -207,6 +259,7 @@ impl<S: 'static> Menu<S> {
 struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
+    min_width: f32,
     close: Act<S>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
@@ -224,7 +277,7 @@ impl<S: 'static> Rows<'_, S> {
             .focusable(true)
             .tab_index(-1)
             .no_focus_ring()
-            .min_w(width.unwrap_or(128.0))
+            .min_w(width.unwrap_or(self.min_width))
             .padding(4.0);
         if let Some(width) = width {
             list = list.w(width);
@@ -271,27 +324,40 @@ impl<S: 'static> Rows<'_, S> {
         } else {
             self.look.var("--popover-foreground")
         };
-        let lit = match item.danger {
+        let lit = item.tint.unwrap_or_else(|| match item.danger {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
-        };
+        });
         let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .gap(6.0)
+            .gap(item.gap)
             .items_center()
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+            .children(item.icon.map(|i| icon(i, item.icon_size).color(ink)))
+            // Not `label.grow`: a row of basis 0 asks the menu for no width.
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
+            .child(crate::grow())
+            .children(item.trailing.map(|e| *e));
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        if item.checked == Some(true) {
-            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
-            e = e.child(icon(&lucide::CHECK, size).color(ink));
+        let check = |size| icon(&lucide::CHECK, size).color(ink);
+        match item.checked {
+            Some(true) if item.detail.is_some() => e = e.child(check(14.0)),
+            Some(true) => {
+                let top = 4.0 + (self.font.line_height - 16.0) / 2.0;
+                e = e.child(check(16.0).pin(None, Some(top), Some(8.0), None));
+            }
+            _ => {}
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        // `pr-8`, ticked or not, where the tick hangs 8px from the edge.
+        let end = if item.checked.is_some() && item.detail.is_none() {
+            32.0
+        } else {
+            6.0
+        };
         if let Some(detail) = item.detail {
             let detail = text(detail)
                 .font(type_::UI)
@@ -301,7 +367,7 @@ impl<S: 'static> Rows<'_, S> {
             e = col().hover_group().child(e).child(detail);
         }
         // A drawn row brings its own padding.
-        let e = item.drawn.map_or_else(|| e.px(6.0).py(4.0), |drawn| *drawn);
+        let e = item.drawn.map_or_else(|| e.pl(6.0).pr(end).py(4.0), |drawn| *drawn);
         let e = e.radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
