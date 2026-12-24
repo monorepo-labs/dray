@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use futures::FutureExt;
+use futures::channel::oneshot;
+use futures::future::{BoxFuture, ready};
 use rune::AppHandle;
 use serde_json::Value;
 use ui_cloud::{Cloud, Host, LOCAL, Runner};
@@ -50,15 +53,16 @@ impl Host for Reach {
         }
     }
 
-    fn open_url(&self, url: &str) {
-        if let Some(handle) = &self.handle {
-            let url = url.to_string();
-            handle.update(move |_, tx| {
-                if let Err(e) = tx.open_url(&url) {
-                    log::warn!("could not open a page: {e:?}");
-                }
-            });
-        }
+    fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>> {
+        let Some(handle) = &self.handle else {
+            return ready(Ok(())).boxed();
+        };
+        let (send, opened) = oneshot::channel();
+        let url = url.to_string();
+        handle.update(move |_, tx| drop(send.send(tx.open_url(&url).map_err(|e| format!("{e:?}")))));
+        opened
+            .map(|r| r.unwrap_or_else(|_| Err("Dray is closing".into())))
+            .boxed()
     }
 }
 
