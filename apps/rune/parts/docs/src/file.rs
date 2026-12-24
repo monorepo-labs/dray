@@ -1,0 +1,225 @@
+//! A markdown file open in the Files view, drawn from its draft: rendered or in
+//! the editor (`MarkdownFile` in `FileViewer.tsx`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use rune::{El, ScrollPos, ScrollSpec, Tx, col, memo, text};
+use ui_base::store::files::{FileState, OpenFile};
+use ui_base::theme::ScrollBar;
+use ui_base::{Action, App, Page, View, shell, type_};
+use ui_docs::{Doc, Mode, files_key};
+use ui_markdown::markdown::Markdown;
+use ui_text::file_path::normalize_path;
+use ui_text::markdown::is_markdown_path;
+use ui_text::marks::document_link;
+
+/// The most `read_doc` and `save_doc` take. Past it a file draws as source.
+const MAX_DOC: usize = 1 << 20;
+
+/// Where the file in front is scrolled to, by files key, with the file and mode
+/// that was. Rune forgets it with the box, and React only hides the view.
+#[derive(Clone, Default)]
+struct Kept(Rc<RefCell<HashMap<String, (String, [f32; 2])>>>);
+
+pub fn init(app: &mut App) {
+    app.part_mut::<Kept>();
+}
+
+/// Whether the text read for `file` is one the docs commands take.
+fn renders(file: &OpenFile) -> bool {
+    file.text().is_some_and(|t| t.len() <= MAX_DOC)
+}
+
+/// The draft of `path`, or `None` where Files has a better picture: a file with
+/// no draft, or with a clean one and nothing read to render.
+pub fn draw(app: &App, files: &str, path: &str) -> Option<El> {
+    let store = files_key(files);
+    let doc = ui_docs::find(app, &store, path)?;
+    let file = app.store.files.of(files).get(path)?;
+    if !doc.dirty() && !renders(file) {
+        return None;
+    }
+    let shown = match doc.mode {
+        Mode::Edit => ui_docs::editor(app, &store, doc, (32.0, 24.0))?,
+        Mode::View => page(app, files, doc)?,
+    };
+    let at = format!("{:?}\n{path}", doc.mode);
+    Some(
+        // Keyed on the path, so the next file starts at its own top.
+        col()
+            .key(format!("doc/file/{path}"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .children(failure(app, file))
+            .children(ui_docs::stale_strip(app, &store, doc))
+            .child(
+                col()
+                    .key("doc/body")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(keep_place(app, files, at, shown)),
+            ),
+    )
+}
+
+/// The file can no longer be read, over the edits that outlived it. Nothing is
+/// offered to write them back with: `save_doc` creates no file.
+fn failure(app: &App, file: &OpenFile) -> Option<El> {
+    let FileState::Error(why) = &file.state else {
+        return None;
+    };
+    let c = &app.look().c;
+    let line = text(format!("{why} Your unsaved edits are kept below."))
+        .font(type_::UI)
+        .color(c.destructive)
+        .wrap();
+    Some(
+        col()
+            .key("doc/unread")
+            .w_full()
+            .px(12.0)
+            .pt(8.0)
+            // The border's own pixel counts in CSS and not here.
+            .pb(9.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
+            .child(line),
+    )
+}
+
+/// The draft rendered, its links read against the folder the file is in.
+fn page(app: &App, files: &str, doc: &Doc) -> Option<El> {
+    let ready = doc.ready()?;
+    let look = app.look();
+    let key = format!("doc/page/{files}/{}", doc.path);
+    let version = (look.version(), ready.edit.content_revision());
+    let page = memo(key.clone(), version, || {
+        let (of, path) = (files.to_string(), doc.path.clone());
+        Markdown::new(ready.draft())
+            .key(key.clone())
+            .selectable(true)
+            .on_link_key((files, &*doc.path))
+            .on_link_tx(move |app: &mut App, url, tx| {
+                if let Some(action) = follow(&of, &path, url) {
+                    app.act(action, tx);
+                }
+            })
+            .render(&ui_markdown::style(look))
+    });
+    let sheet = col()
+        .key(format!("doc/read/{}", doc.path))
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .items_center()
+        .child(col().w_full().max_w(shell::COLUMN).px(32.0).py(24.0).child(page))
+        .scroll_bar_styled(look.scroll_bar());
+    Some(sheet)
+}
+
+/// What pressing `url` in the document at `path` asks for. Nothing where it
+/// names a heading.
+pub fn follow(files: &str, path: &str, url: &str) -> Option<Action> {
+    let Some(to) = document_link(url) else {
+        let url = url.trim();
+        let web = url.starts_with("//") || url.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme));
+        return web.then(|| Action::OpenUrl(url.into()));
+    };
+    let folder = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let path = match to.path.starts_with('/') {
+        true => normalize_path(&to.path),
+        false => normalize_path(&format!("{folder}/{}", to.path)),
+    };
+    Some(Action::OpenFile {
+        session: files.into(),
+        path,
+        line: to.line,
+    })
+}
+
+fn is_scheme(scheme: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || "+.-".contains(c);
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(part)
+}
+
+/// Has a scroller come back where the reader left it, and start at its top as
+/// another file or another mode.
+fn keep_place(app: &App, files: &str, at: String, scroller: El) -> El {
+    let Some(kept) = app.part::<Kept>().cloned() else {
+        return scroller;
+    };
+    let key = format!("doc/scroll/{files}/{at}");
+    let (files, back, onto) = (files.to_string(), kept.clone(), key.clone());
+    let (of, was) = (files.clone(), at.clone());
+    scroller
+        .key(key)
+        .on_scroll_offset(move |pos: ScrollPos| {
+            kept.0.borrow_mut().insert(of.clone(), (was.clone(), pos.offset));
+        })
+        .on_mount(move |_: &mut App, tx: &mut Tx| {
+            let held = back.0.borrow().get(&files).cloned();
+            if let Some((_, [x, y])) = held.filter(|(was, _)| *was == at) {
+                tx.scroll_to_instant(onto.clone(), x, y);
+            }
+        })
+}
+
+/// A read landed. The draft takes it by its own rules, and a clean draft of a
+/// file that no longer renders goes.
+pub fn read(app: &mut App, files: &str, path: &str) {
+    let Some(file) = app.store.files.of(files).get(path) else {
+        return;
+    };
+    let Some(text) = file.text().filter(|_| is_markdown_path(path)).cloned() else {
+        return;
+    };
+    let small = renders(file);
+    let store = files_key(files);
+    if small || ui_docs::find(app, &store, path).is_some_and(Doc::dirty) {
+        ui_docs::sync_doc(app, &store, path, &text);
+    } else {
+        ui_docs::close_doc(app, &store, path);
+    }
+}
+
+/// The markdown file the Files view has in front, by its files key.
+pub fn shown(app: &App) -> Option<(String, String)> {
+    let files = app.nav.session.as_deref().filter(|id| in_files(app, id))?;
+    let path = &app.store.files.of(files).current()?.path;
+    is_markdown_path(path).then(|| (files.into(), path.clone()))
+}
+
+/// Whether a file asked for by `key` belongs to the Files view, whatever it is:
+/// its tree and its documents' links open there, where a chat's open in the Docs
+/// tab, and one [`Action::OpenFile`] says both.
+pub fn in_files(app: &App, key: &str) -> bool {
+    let on = app.nav.page == Page::Task && app.nav.view == View::Files;
+    key.starts_with("pick:") || (on && app.nav.session.as_deref() == Some(key))
+}
+
+/// "Close without saving?" for a Files tab, while its session is the one open.
+pub fn confirm(app: &App) {
+    let Some((files, path)) = ui_docs::file_close_question(app) else {
+        return;
+    };
+    if !files.starts_with("pick:") && ui_docs::session(app) != Some(files) {
+        return;
+    }
+    ui_docs::discard_confirm(
+        app,
+        path,
+        |app, tx| {
+            if let Some((files, path)) = ui_docs::answer_file_close(app, true) {
+                let ask = ui_base::FileAsk::Close;
+                app.act(Action::File { files, path, ask }, tx);
+            }
+        },
+        |app, _| {
+            ui_docs::answer_file_close(app, false);
+        },
+    );
+}

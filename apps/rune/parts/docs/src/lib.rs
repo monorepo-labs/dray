@@ -1,14 +1,17 @@
 //! The panel's Docs tab: markdown files the reader opened from the chat, read
 //! and edited beside it (`DocsPanel.tsx`).
 //!
-//! What is open and what is unsaved is `ui-docs`'s, which the Files view shares.
+//! Editing in the Files view is here too, at [`Place::FileDoc`]. What is open and
+//! what is unsaved is `ui-docs`'s, for both.
 
+mod file;
 mod panel;
 
 use rune::{El, KeyEvent, Tx, el, row};
 use serde_json::Value;
-use ui_base::{Action, App, Page, PanelTab, Part, Place, Shortcut, View, pressed};
-use ui_docs::Mode;
+use ui_base::{Action, App, FileAsk, Page, PanelTab, Part, Place, Shortcut, TabFacts, View, pressed};
+use ui_docs::{Body, Mode, files_key};
+use ui_text::markdown::is_markdown_path;
 
 pub struct Docs;
 
@@ -17,15 +20,29 @@ impl Part for Docs {
         "docs"
     }
 
+    fn init(&self, app: &mut App) {
+        file::init(app);
+    }
+
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::Panel(PanelTab::Docs, session) => Some(panel::draw(app, session)),
+            Place::FileDoc(files, path) => file::draw(app, files, path),
             Place::Overlay => {
                 panel::confirm(app);
+                file::confirm(app);
                 Some(effects(app))
             }
             _ => None,
         }
+    }
+
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        let doc = (tab == PanelTab::Docs).then(|| ui_docs::active(app, session))??;
+        Some(TabFacts {
+            refreshing: Some(matches!(doc.body, Body::Loading)),
+            ..TabFacts::default()
+        })
     }
 
     fn connected(&self, app: &mut App) {
@@ -51,10 +68,14 @@ impl Part for Docs {
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        let Some(session) = shown(app).map(str::to_string) else {
-            return false;
-        };
         let is = |s| pressed(app, s, key, tx);
+        let Some(session) = shown(app).map(str::to_string) else {
+            let file = file::shown(app).filter(|_| is(Shortcut::DocSave));
+            if let Some((files, path)) = &file {
+                ui_docs::save_if_dirty(app, &files_key(files), path);
+            }
+            return file.is_some();
+        };
         if is(Shortcut::DocSave) {
             if let Some(path) = ui_docs::active(app, &session).map(|d| d.path.clone()) {
                 ui_docs::save_if_dirty(app, &session, &path);
@@ -75,19 +96,34 @@ impl Part for Docs {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
-            Action::OpenFile { session, path, .. } if ui_docs::opens_as_doc(path) => {
+            // A link ending in a slash names a folder, which `files` opens.
+            Action::OpenFile { session, path, .. } if is_markdown_path(path) && !file::in_files(app, session) => {
                 ui_docs::open_doc(app, session, path, tx);
                 true
             }
+            Action::RefreshPanel(PanelTab::Docs) => {
+                let session = ui_docs::session(app).map(str::to_string);
+                if let Some(session) = &session {
+                    ui_docs::refresh_active(app, session);
+                }
+                session.is_some()
+            }
+            // `files` and the title bar hear it as well.
+            Action::FileRead { files, path } => {
+                file::read(app, files, path);
+                false
+            }
+            Action::File { files, path, ask } if *ask == FileAsk::Close => ui_docs::hold_file_close(app, files, path),
             _ => false,
         }
     }
 }
 
-/// The session whose Docs tab is on screen.
+/// The session whose Docs tab is on screen. The tab picked outlives its last doc,
+/// and the panel falls back to another then.
 fn shown(app: &App) -> Option<&str> {
     let on = app.nav.page == Page::Task && app.nav.panel == Some(PanelTab::Docs);
-    ui_docs::session(app).filter(|_| on)
+    ui_docs::session(app).filter(|id| on && !ui_docs::docs(app, id).is_empty())
 }
 
 /// Whether the step chords are this row's. Not over a doc being edited, nor

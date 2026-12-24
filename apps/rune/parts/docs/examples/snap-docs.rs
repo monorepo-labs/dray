@@ -1,6 +1,7 @@
 //! `./snap docs`
 
 use ui_base::snapshot::Scene;
+use ui_base::store::files::{FileBody, FileState};
 use ui_base::{App, PanelTab, Place, fixture, json, snapshot};
 use ui_docs::{Body, Doc, Mode, Ready, put};
 
@@ -77,6 +78,25 @@ fn main() {
                 doc.mode = Mode::Edit;
             });
         }),
+        ("files", |app| in_files(app, |_| {})),
+        ("files-dirty", |app| in_files(app, dirty)),
+        ("files-stale", |app| in_files(app, stale)),
+        ("files-unread", |app| {
+            in_files(app, |doc| {
+                dirty(doc);
+                doc.mode = Mode::View;
+            });
+            app.store.files = Default::default();
+            app.store.files.open("working", PLAN, None);
+            let seq = app.store.files.issue("working", PLAN);
+            let gone = FileState::Error("No file at this path.".into());
+            app.store.files.land("working", PLAN, seq, gone);
+        }),
+        ("files-close", |app| {
+            in_files(app, dirty);
+            ui_docs::hold_file_close(app, "working", PLAN);
+            app.stage((1200.0, 800.0), file);
+        }),
     ];
     snapshot::run(SCENES);
 }
@@ -118,6 +138,28 @@ fn panel(app: &App) -> rune::El {
         .h_full()
         .fill(app.look().sheet())
         .children(app.draw(Place::Panel(PanelTab::Docs, session)))
+}
+
+/// The same file as the Files view shows it, its draft put into a state by `with`.
+fn in_files(app: &mut App, with: fn(&mut Doc)) {
+    scene(app, |_| {});
+    app.store.files.open("working", PLAN, None);
+    let seq = app.store.files.issue("working", PLAN);
+    let read = FileState::Ready(FileBody::Text { text: TEXT.into() });
+    app.store.files.land("working", PLAN, seq, read);
+    let mut held = doc(PLAN, Body::Ready(Ready::new(TEXT)));
+    with(&mut held);
+    put(app, &ui_docs::files_key("working"), held);
+    app.stage((900.0, 640.0), file);
+}
+
+fn file(app: &App) -> rune::El {
+    rune::col()
+        .w_full()
+        .h_full()
+        .fill(app.look().sheet())
+        .children(app.draw(Place::FileDoc("working", PLAN)))
+        .children(app.draw(Place::Overlay))
 }
 
 fn doc(path: &str, body: Body) -> Doc {

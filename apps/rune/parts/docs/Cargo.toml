@@ -10,6 +10,7 @@ serde_json.workspace = true
 ui-base.workspace = true
 ui-docs.workspace = true
 ui-markdown.workspace = true
+ui-text.workspace = true
 
 [lints]
 workspace = true

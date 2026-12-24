@@ -1,7 +1,8 @@
 use rune::{El, LoopSpec, ScrollSpec, Side, Tx, col, icon, memo, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant};
-use ui_base::{App, Shortcut, fade, keycaps, label, radius, type_};
+use ui_base::theme::ScrollBar;
+use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
 use ui_docs::{Body, Doc, Mode};
 
 /// What `El::help_keys` puts before each cap. It takes keys only after words, so
@@ -210,7 +211,7 @@ fn refresh(app: &App, session: &str, current: Option<&Doc>) -> El {
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .build(look)
-        .help(label(Shortcut::PanelRefresh).split(' ').next().unwrap_or_default())
+        .help("Refresh")
         .help_keys(keycaps(app, Shortcut::PanelRefresh))
         .help_side(Side::Left)
         .on_press(move |app: &mut App, _: &mut Tx| ui_docs::refresh_active(app, &session))
@@ -243,6 +244,7 @@ fn body(app: &App, session: &str, doc: &Doc) -> El {
         .h_full()
         .min_h(0.0)
         .child(col().w_full().px(12.0).py(8.0).child(page))
+        .scroll_bar_styled(look.scroll_bar())
 }
 
 /// Drops the question with the session it was about.

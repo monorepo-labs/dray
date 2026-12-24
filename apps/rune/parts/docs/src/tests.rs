@@ -1,8 +1,9 @@
 use rune::{Key, KeyEvent, Mods, Tx};
-use ui_base::{Action, App, Nav, Page, PanelTab, Part, View, json};
-use ui_docs::{Mode, active, docs, find, put};
+use ui_base::store::files::{FileBody, FileState};
+use ui_base::{Action, App, FileAsk, Nav, Page, PanelTab, Part, Place, TabFacts, View, json};
+use ui_docs::{Mode, active, docs, file_close_question, files_key, find, put};
 
-use crate::{Docs, panel, steps};
+use crate::{Docs, file, panel, steps};
 
 const S: &str = "working";
 
@@ -148,4 +149,192 @@ fn a_dirty_doc_asks_before_closing_and_the_question_goes_with_its_session() {
     let gone = json!({ "sessionId": S });
     Docs.event("session_deleted", &gone, &mut app, &mut Tx::default());
     assert!(!panel::asking(&app));
+}
+
+#[test]
+fn a_task_with_no_docs_leaves_save_and_refresh_alone() {
+    let mut app = app();
+    for path in ["/A.md", "/B.md", "/C.md"] {
+        ui_docs::close_doc(&mut app, S, path);
+    }
+    assert_eq!(app.nav.panel, Some(PanelTab::Docs), "the tab picked outlives its docs");
+    assert!(!press(&mut app, Key::Command('s'), false));
+    assert!(!press(&mut app, Key::Command('r'), false));
+    assert_eq!(Docs.panel_tab(PanelTab::Docs, S, &app), None);
+}
+
+#[test]
+fn the_panel_hears_of_the_tab_while_something_is_open() {
+    let mut app = app();
+    let facts = |reading| {
+        Some(TabFacts {
+            refreshing: Some(reading),
+            ..TabFacts::default()
+        })
+    };
+    assert_eq!(Docs.panel_tab(PanelTab::Docs, S, &app), facts(false));
+    assert_eq!(Docs.panel_tab(PanelTab::Changes, S, &app), None);
+    let mut held = find(&app, S, "/C.md").expect("open").clone();
+    held.body = ui_docs::Body::Loading;
+    put(&mut app, S, held);
+    assert_eq!(Docs.panel_tab(PanelTab::Docs, S, &app), facts(true));
+}
+
+#[test]
+fn the_panels_refresh_reads_the_doc_on_screen_again() {
+    let mut app = app();
+    app.answers(&[("read_doc", json!("two"))]);
+    app.act(Action::RefreshPanel(PanelTab::Docs), &mut Tx::default());
+    let draft = |path| {
+        find(&app, S, path)
+            .and_then(|d| d.ready())
+            .map(|r| r.draft().into_owned())
+    };
+    assert_eq!(
+        (draft("/C.md"), draft("/A.md")),
+        (Some("two".into()), Some("one".into()))
+    );
+}
+
+mod in_files {
+    use super::*;
+
+    const PATH: &str = "/r/NOTES.md";
+
+    /// A task whose Files view has [`PATH`] in front, read as `text`.
+    fn viewing(text: &str) -> App {
+        let mut app = App::with_parts(&[&Docs]);
+        app.answers(&[
+            ("save_doc", json!("saved")),
+            ("read_doc", json!("one")),
+            ("watch_docs", json!(null)),
+        ]);
+        app.nav = Nav {
+            page: Page::Task,
+            view: View::Files,
+            session: Some(S.into()),
+            ..Nav::default()
+        };
+        app.store.files.open(S, PATH, None);
+        read(&mut app, Some(text));
+        app
+    }
+
+    /// Files' own read of [`PATH`] landing, or failing for `None`.
+    fn read(app: &mut App, text: Option<&str>) {
+        let state = match text {
+            Some(text) => FileState::Ready(FileBody::Text { text: text.into() }),
+            None => FileState::Error("No file at this path.".into()),
+        };
+        let seq = app.store.files.issue(S, PATH);
+        assert!(app.store.files.land(S, PATH, seq, state));
+        let (files, path) = (S.into(), PATH.into());
+        app.act(Action::FileRead { files, path }, &mut Tx::default());
+    }
+
+    fn draws(app: &App) -> bool {
+        file::draw(app, S, PATH).is_some()
+    }
+
+    fn draft(app: &mut App) -> &mut rune::TextEdit {
+        ui_docs::edit(app, &files_key(S), PATH).expect("read already")
+    }
+
+    fn close(app: &mut App) -> bool {
+        let (files, path, ask) = (S.into(), PATH.into(), FileAsk::Close);
+        Docs.act(&Action::File { files, path, ask }, app, &mut Tx::default())
+    }
+
+    #[test]
+    fn a_read_makes_the_draft_and_it_draws_no_chip() {
+        let app = viewing("one");
+        assert!(draws(&app));
+        assert!(docs(&app, S).is_empty());
+        assert!(app.draw(Place::FileDoc(S, PATH)).is_some());
+        assert!(app.draw(Place::FileDoc(S, "/r/OTHER.md")).is_none());
+    }
+
+    #[test]
+    fn edits_outlive_a_file_that_went_or_grew_and_a_clean_draft_does_not() {
+        let huge = "x".repeat((1 << 20) + 1);
+        let mut app = viewing("one");
+        draft(&mut app).replace_text("mine");
+        read(&mut app, None);
+        assert!(draws(&app));
+        read(&mut app, Some(&huge));
+        assert!(draws(&app));
+        assert!(find(&app, &files_key(S), PATH).expect("kept").stale());
+
+        let mut app = viewing("one");
+        read(&mut app, None);
+        assert!(!draws(&app), "files says why");
+        assert!(find(&app, &files_key(S), PATH).is_some());
+        read(&mut app, Some(&huge));
+        assert!(!draws(&app), "files draws its source");
+        assert!(find(&app, &files_key(S), PATH).is_none());
+    }
+
+    #[test]
+    fn a_close_with_edits_is_held_and_a_clean_one_takes_the_draft() {
+        let mut app = viewing("one");
+        draft(&mut app).replace_text("mine");
+        assert!(close(&mut app));
+        assert_eq!(file_close_question(&app), Some((S, PATH)));
+        let asked = ui_docs::answer_file_close(&mut app, true);
+        assert_eq!(asked, Some((S.into(), PATH.into())));
+        assert!(!close(&mut app));
+
+        let mut app = viewing("one");
+        assert!(!close(&mut app));
+        assert!(!draws(&app));
+    }
+
+    #[test]
+    fn save_writes_the_file_in_front_unless_the_docs_tab_has_the_chord() {
+        let mut app = viewing("one");
+        assert!(press(&mut app, Key::Command('s'), false), "claimed though clean");
+        assert!(!press(&mut app, Key::Command('r'), false));
+        draft(&mut app).replace_text("mine");
+        let dirty = |app: &App| find(app, &files_key(S), PATH).expect("open").dirty();
+
+        app.nav.view = View::Chat;
+        open(&mut app, "/A.md");
+        app.nav.view = View::Files;
+        press(&mut app, Key::Command('s'), false);
+        assert!(dirty(&app));
+
+        app.nav.panel = None;
+        assert!(press(&mut app, Key::Command('s'), false));
+        assert!(!dirty(&app));
+    }
+
+    #[test]
+    fn its_tree_and_its_documents_links_stay_there() {
+        let mut app = viewing("one");
+        open(&mut app, "/r/OTHER.md");
+        assert!(docs(&app, S).is_empty());
+        app.nav.view = View::Chat;
+        open(&mut app, "/r/OTHER.md");
+        assert_eq!(docs(&app, S).len(), 1);
+        let pick = Action::OpenFile {
+            session: format!("pick:1:{S}"),
+            path: PATH.into(),
+            line: None,
+        };
+        assert!(!Docs.act(&pick, &mut app, &mut Tx::default()));
+    }
+
+    #[test]
+    fn a_link_is_read_against_the_documents_folder() {
+        let to = |url| match file::follow(S, "/r/docs/A.md", url) {
+            Some(Action::OpenFile { path, .. }) => path,
+            Some(Action::OpenUrl(url)) => url,
+            other => format!("{other:?}"),
+        };
+        assert_eq!(to("../README.md"), "/r/README.md");
+        assert_eq!(to("img/"), "/r/docs/img");
+        assert_eq!(to("/etc/hosts"), "/etc/hosts");
+        assert_eq!(to("https://drayhq.com"), "https://drayhq.com");
+        assert_eq!(to("#top"), "None");
+    }
 }
