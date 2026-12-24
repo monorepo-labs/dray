@@ -6,9 +6,10 @@ publish.workspace = true
 
 [dependencies]
 dray_core.workspace = true
+regex.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 ui-store.workspace = true
 
 [lints]
