@@ -245,6 +245,8 @@ Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/
 
 The Open in button and the list of apps behind it. The app detection is Rust in `src-tauri`, app-only.
 
+**Done.** `open_in_button(app, id, path, &DIR_OPENER, line)` draws it, with `FILE_OPENER` and `TERMINAL_OPENER` beside it; `open_file` is what a file link calls. Detection and launching are `dray_core::apps`, run in this process on a thread of the crate's own. In a snapshot, `app.answers` answers `list_open_apps` and `open_in_app` instead. `app_icon` is `AppIcon.tsx`, here until `icons` takes it.
+
 Files: `components/OpenInButton.tsx` `hooks/useOpenApps.ts` `lib/openWith.ts`
 
 ### term
