@@ -732,7 +732,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 self.draw
                     .within(inside, || self.item(item, Some(ordered.then_some(at)), ink)),
             );
-            at += if back { -1 } else { 1 };
+            at = at.saturating_add(if back { -1 } else { 1 });
         }
         let list = col().w_full().role("list").children(rows);
         let below = self.root_gap();

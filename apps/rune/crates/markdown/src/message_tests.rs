@@ -275,3 +275,14 @@ fn a_wide_block_keeps_a_sideways_wheel_and_passes_on_the_rest() {
     wheel(&mut w, 0.0, -40.0);
     assert_eq!(at(&w)[1], start[1] - 40.0, "the page scrolls under it");
 }
+
+#[test]
+fn a_list_numbered_past_counting_still_draws() {
+    let last = i64::MAX;
+    let mut w = window(format!(
+        "<ol start=\"{last}\"><li>a<li>b</ol>\n\n<ol reversed><li value=\"{}\">c<li>d</ol>\n\n```\nend\n```",
+        i64::MIN
+    ));
+    wait(&mut w);
+    assert!(w.find("m/2/copy").is_some());
+}

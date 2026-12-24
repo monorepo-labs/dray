@@ -434,9 +434,13 @@ fn write<'a>(out: &mut Builder, events: &[Event<'a>], notes: &mut Notes<'a>) {
 /// and a URL after a mark such as a quote.
 fn write_text(out: &mut Builder, text: &str) {
     let mut from = 0;
+    // Kept while it lies ahead, or a line of emails reads the rest again for each.
+    let mut url = find_url(text, 0);
     loop {
         let email = find_email(text, from).map(|(start, end)| (start, end, "mailto:"));
-        let url = find_url(text, from);
+        if url.is_some_and(|(start, ..)| start < from) {
+            url = find_url(text, from);
+        }
         let found = match (email, url) {
             (Some(e), Some(u)) => Some(if u.0 <= e.0 { u } else { e }),
             (e, u) => e.or(u),

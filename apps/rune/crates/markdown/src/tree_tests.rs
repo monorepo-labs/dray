@@ -179,6 +179,7 @@ fn tags_past_counting_neither_crash_nor_lose_words() {
         format!("<p{named}>deep"),
         format!("{}deep", "> ".repeat(N)),
         format!("deep{}", "<style>".repeat(N)),
+        format!("deep {}", "a@b.co ".repeat(N / 4)),
     ];
     for source in sources {
         let began = std::time::Instant::now();

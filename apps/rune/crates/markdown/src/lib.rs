@@ -186,8 +186,8 @@ fn names_video(source: &str) -> bool {
     source.match_indices('.').any(|(i, _)| {
         let rest = &source.as_bytes()[i + 1..];
         ends.iter().any(|end| {
-            rest.get(..end.len())
-                .is_some_and(|b| b.eq_ignore_ascii_case(end.as_bytes()))
+            let (name, after) = rest.split_at(end.len().min(rest.len()));
+            name.eq_ignore_ascii_case(end.as_bytes()) && !after.first().is_some_and(u8::is_ascii_alphanumeric)
         })
     })
 }
