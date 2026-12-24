@@ -15,8 +15,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 |---|---|---|
 | Wave 1 | 26 | 42,503 |
 | Wave 2 | 38 | 50,124 |
-| Wave 3 | 23 | 22,151 |
-| All | 87 | 115,228 in 536 files |
+| Wave 3 | 24 | 22,151 |
+| All | 88 | 115,228 in 536 files |
 
 <!-- /totals -->
 
@@ -383,7 +383,7 @@ Files: `lib/chromium.ts`
 
 What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
 
-It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left: the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
+It only stops the server, for *Quit and stop sessions*; `packaging` starts it. Left: the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
 
 To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
 
@@ -773,7 +773,7 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
-Installing has no answer yet. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles), not Tauri's, so it needs a release pipeline, a key and a feed of Dray's before `updater` can use it. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
+Installing has no answer yet. [packaging](packaging/README.md#what-updates-needs) names each file and how it is swapped in, on the feed today's app reads. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles) instead, which would need a pipeline and a key of Dray's. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
 
 Left: `updater::blocked` repeats `turn_running` in `parts/settings/src/about.rs`; `crates/updates/src/star.rs` repeats the core's `star.rs`, which is behind `desktop`, on the same file; a check whose manifest fails asks GitHub's API with the reader's `gh` token, where React's never does; a card's link in What's New shows no keyboard focus.
 
@@ -1069,7 +1069,7 @@ First launch, the second half: a bot, importing sessions, a first task. **Done.*
 
 Also here, in a release build alone:
 
-- `cli.rs` installs the bundled `dray` at launch. It is a copy of the Tauri app's `cli.rs`, which the core keeps behind its `desktop` feature. Packaging must put `dray-cli` beside the app's binary.
+- `cli.rs` installs the bundled `dray` at launch. It is a copy of the Tauri app's `cli.rs`, which the core keeps behind its `desktop` feature. `packaging` puts `dray-cli` beside the app's binary.
 
 Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx` `components/onboarding/ImportStep.tsx` `lib/readerName.ts`
 
@@ -1081,6 +1081,16 @@ A reader who moves from today's app finds their settings as they left them. **Do
 
 - The names are React's, so a setting added there needs one line in `forms.rs`. A test reads `apps/desktop/src` and fails until it has one.
 - Try it with a debug build: `DRAY_CARRY_FROM=<a home folder> ./scratch app`. A debug build carries nothing otherwise.
+
+### packaging
+
+`packaging/server` · needs `desktop` `updates` · [cases](port/packaging.md) · 0 lines
+
+The app as something to install: a `.deb` and an AppImage, a Mac `.app` and `.dmg`, Windows' installers, and `part-server`, which keeps a server running for an installed app. All of it is in [packaging/](packaging/README.md), which also says how each is signed, how an update is swapped in and how a reader's Tauri install becomes this one. **Works on Linux x86_64**, where both packages are installed and opened by `packaging/linux/smoke.sh`. The Mac and Windows ones are written and were never run, nor was arm64.
+
+A release build alone starts a server; a debug one attaches to whatever serves its `DRAY_HOME`, as before.
+
+Left: publishing, which nothing here does, and `updates` installing one. **Two things stop it reaching readers**: built without the core's `desktop` feature, the server can't open a Linux vault kept in the system keyring and makes no Dray bot. [What it can't do yet](packaging/README.md#what-it-cant-do-yet) has the rest.
 
 ## Not needed
 
