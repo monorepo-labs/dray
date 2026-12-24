@@ -113,7 +113,10 @@ fn sender(app: &App, id: &str, from: &MessageSender) -> El {
         .items_center()
         .child(faces::bot_face(look, &face, 16.0, faces::Mood::default()))
         .child(name)
-        .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(session.clone()), tx));
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            let id = session.clone();
+            app.act(Action::OpenTask { id, alone: false }, tx)
+        });
     kit::focus_ring(look, e)
 }
 

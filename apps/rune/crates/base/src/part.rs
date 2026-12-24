@@ -11,7 +11,7 @@ use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, Notice, NoticeKind, Sound};
+use crate::{App, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -46,6 +46,8 @@ pub enum View {
     Terminal,
     /// One subagent's or background task's transcript. Which one, [`App::runs`] says.
     Run,
+    /// A bot row's Diff or Files tab, on a session picked at the head of its list.
+    Pick,
 }
 
 /// The right panel's tabs.
@@ -122,6 +124,8 @@ pub enum Place<'a> {
     /// An open card: a permission, a question, a secret or the vault. Secrets
     /// asked for together come as the first; `turns::secret_card` has the rest.
     Ask(&'a AgentEvent),
+    /// The branch and directory at the titlebar row's far end, for a session.
+    Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
     /// One server's agents and their sign-ins, by its id: the last step of
@@ -386,6 +390,8 @@ pub enum Action {
         identifier: String,
         why: String,
     },
+    /// The new browser tab on screen becomes one of [`App::turns`](crate::App::turns).
+    Turn(Turn),
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -586,6 +592,29 @@ pub trait Part: Sync {
     /// What the right panel needs to know of `tab` for `session`, or `None` where
     /// this part has nothing in it. An empty `session` asks of a page's panel.
     fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        None
+    }
+
+    /// The tabs of `view` it keeps in a titlebar row, in the order they opened.
+    /// `None` while they load, or where `view` is not its own. Runs on every
+    /// redraw. The browser's row is the session its pages are on, which for a
+    /// bot is its oldest chat; Files' is a files key.
+    fn tabs(&self, view: View, row: &str, app: &App) -> Option<Vec<Tab>> {
+        None
+    }
+
+    /// Acts on a tab of its own; `None` where the key is not. See [`TabAct`].
+    fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::turns`].
+    fn turns(&self, app: &App) -> Option<Vec<Turn>> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::sheet_corner`].
+    fn sheet_corner(&self, app: &App) -> Option<f32> {
         None
     }
 

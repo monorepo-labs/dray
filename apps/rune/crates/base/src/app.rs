@@ -105,6 +105,8 @@ type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 pub struct App {
     pub store: Store,
     pub nav: Nav,
+    /// The view each row was left on. The one on screen is `nav.view`: read either through [`App::view_of`].
+    pub views: HashMap<String, View>,
     pub prefs: Prefs,
     /// Which machine a task runs on, shared by whatever starts or draws one.
     pub cloud: Cloud,
@@ -158,6 +160,7 @@ impl App {
             cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
             nav: Nav::default(),
+            views: HashMap::new(),
             prefs: Prefs::default(),
             menu: None,
             runs: OpenRuns::default(),
@@ -223,6 +226,10 @@ impl App {
     pub fn fixture_wire(&mut self, wire: Wire) {
         self.cloud.set_host(Reach::host(&wire, None));
         self.wire = wire;
+    }
+
+    pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
+        self.parts
     }
 
     /// The part's own state, made with `Default` the first time.
@@ -450,7 +457,7 @@ impl App {
                 }
                 if page.is_new() {
                     // Left named, the task would open again behind the next page.
-                    self.nav.session = None;
+                    self.leave_session();
                 }
                 // Asked for with no task open, it starts over all the same.
                 if page.is_new() && self.store.selected().is_none() {
@@ -487,7 +494,7 @@ impl App {
                     Some(Some(chat)) => self.open(&chat),
                     Some(None) => {
                         self.nav.page = Page::NewTask;
-                        self.nav.session = None;
+                        self.leave_session();
                         self.chats(|store| store.new_bot_chat(&id));
                         self.nav.new_bot = Some(id);
                     }
@@ -645,7 +652,8 @@ impl App {
         self.nav.settings = None;
         self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
-            self.nav.view = View::Chat;
+            self.leave_session();
+            self.nav.view = self.view_of(id);
             self.nav.session = Some(id.into());
         }
         // One already selected is read again, and answers what was said of it.
@@ -655,6 +663,14 @@ impl App {
                 store.select(id);
             }
         });
+    }
+
+    /// Takes the session off screen, keeping the view it goes back to.
+    pub(crate) fn leave_session(&mut self) {
+        let view = std::mem::take(&mut self.nav.view);
+        if let Some(left) = self.nav.session.take() {
+            self.views.insert(left, view);
+        }
     }
 
     /// Reads `id`'s transcript ahead of its being opened, unless it is held.
@@ -677,10 +693,6 @@ impl App {
         {
             self.nav.view = View::Chat;
         }
-    }
-
-    pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
-        self.parts
     }
 
     pub(crate) fn released(&mut self, tx: &mut Tx) {
