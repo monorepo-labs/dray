@@ -2398,7 +2398,10 @@ dependencies = [
 name = "part-notices"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
+ "log",
  "rune",
+ "rune-notify",
  "serde_json",
  "ui-base",
 ]
@@ -3400,6 +3403,19 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
 dependencies = [
  "rune-alloc",
+]
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-dbus",
+ "rune-objc",
+ "rune-win32",
+ "wasm-bindgen",
 ]
 
 [[package]]

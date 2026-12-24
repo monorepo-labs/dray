@@ -383,7 +383,9 @@ Files: `components/composer/AttachProjectDialog.tsx` `components/composer/Branch
 
 `parts/notices` · needs `kit-controls` `prs` · [cases](port/notices.md) · 1,051 lines
 
-The notice stack **(one at a time today)**, PR-ready cards, sounds, Boat warnings.
+The notice stack, desktop banners, PR-ready cards, sounds, settling with its worktree offer, Boat warnings (off, as in React).
+
+Other jobs ask through `Action`: `Raise`, `Retire`, `Play`, `Banner`, `Settle`, `RemoveWorktree`, `PrsRead` and `SpaceChanged`.
 
 Files: `components/NoticeStack.tsx` `components/BoatWarnings.tsx` `hooks/useNotices.ts` `hooks/usePrReady.ts` `lib/notify.ts` `lib/sound.ts`
 
