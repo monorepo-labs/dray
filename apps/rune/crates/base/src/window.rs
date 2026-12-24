@@ -14,6 +14,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         min_size: Some((720.0, 480.0)),
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
+        poll: Some(|app, clock, tx| app.frame(clock, tx)),
         on_key: Some(|app, key, tx| app.key(key, tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
@@ -54,13 +55,20 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        focused: cx.window_focused(),
+        reduced_motion: cx.is_reduced_motion(),
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    let body = match app.stage {
+        Some(((w, h), draw)) => el().key("stage").size(w, h).child(draw(app)),
+        None => app.draw(Place::Frame).unwrap_or_else(el),
+    };
+    // After the body, so what a part floats from here lands over what the screen floats.
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
-        Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
-        None => (app.draw(Place::Frame).unwrap_or_else(el), over),
+        Some(_) => (body.children(over), Vec::new()),
+        None => (body, over),
     };
     col()
         .key("window")

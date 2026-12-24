@@ -123,6 +123,13 @@ pub trait Part: Sync {
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
+    /// Before each frame, with the window's clock in seconds, which a snapshot
+    /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`
+    /// asks for the next frame, a longer wait for a later one. Answer true to redraw.
+    fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false

@@ -38,6 +38,8 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    pub focused: bool,
+    pub reduced_motion: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -341,6 +343,12 @@ impl App {
         if self.store.seen(&id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
+    }
+
+    pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        // Not `any`: every part's clock runs, whichever asks for a redraw.
+        parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
