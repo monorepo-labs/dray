@@ -54,6 +54,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 /// `window_focus` reach the app as they would in a real one.
 pub fn offscreen(app: App) -> rune::Runtime<App> {
     let mut window = rune::Runtime::new(app, view, OPENING, rune::Env::default());
+    window.hooks.on_key_capture = Some(|app, key, tx| app.key_first(key, tx));
     window.on_key = Some(|app, key, tx| app.key(key, tx));
     window.poll = Some(poll);
     window
