@@ -1,0 +1,7 @@
+[
+  { "t": 0.1, "key": "shortcut/session.jump" },
+  { "t": 0.3, "modifier": "AltLeft", "down": true, "mods": "alt" },
+  { "t": 0.4, "modifier": "ShiftLeft", "down": true, "mods": "alt+shift" },
+  { "t": 0.5, "modifier": "ShiftLeft", "down": false, "mods": "alt" },
+  { "t": 0.6, "modifier": "AltLeft", "down": false, "mods": "" }
+]

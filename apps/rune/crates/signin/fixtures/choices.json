@@ -1,0 +1,252 @@
+{
+ "claude_code": {
+  "options": [
+   {
+    "id": "claudeai",
+    "label": "Claude subscription",
+    "needsKey": false,
+    "command": null,
+    "hint": null
+   },
+   {
+    "id": "api_key",
+    "label": "Anthropic API key",
+    "needsKey": true,
+    "command": null,
+    "hint": null
+   }
+  ],
+  "providers": []
+ },
+ "codex": {
+  "options": [
+   {
+    "id": "chatgpt",
+    "label": "ChatGPT subscription",
+    "needsKey": false,
+    "command": null,
+    "hint": null
+   },
+   {
+    "id": "api_key",
+    "label": "OpenAI API key",
+    "needsKey": true,
+    "command": null,
+    "hint": null
+   }
+  ],
+  "providers": []
+ },
+ "pi": {
+  "options": [
+   {
+    "id": "oauth",
+    "label": "Sign in",
+    "needsKey": false,
+    "command": null,
+    "hint": null
+   },
+   {
+    "id": "api_key",
+    "label": "API key",
+    "needsKey": true,
+    "command": null,
+    "hint": null
+   }
+  ],
+  "providers": [
+   {
+    "id": "ant-ling",
+    "label": "Ant Ling"
+   },
+   {
+    "id": "anthropic",
+    "label": "Anthropic"
+   },
+   {
+    "id": "azure",
+    "label": "Azure"
+   },
+   {
+    "id": "baseten",
+    "label": "Baseten"
+   },
+   {
+    "id": "cerebras",
+    "label": "Cerebras"
+   },
+   {
+    "id": "deepseek",
+    "label": "DeepSeek"
+   },
+   {
+    "id": "fireworks",
+    "label": "Fireworks"
+   },
+   {
+    "id": "github-copilot",
+    "label": "GitHub Copilot"
+   },
+   {
+    "id": "google",
+    "label": "Google"
+   },
+   {
+    "id": "groq",
+    "label": "Groq"
+   },
+   {
+    "id": "huggingface",
+    "label": "Hugging Face"
+   },
+   {
+    "id": "kimi-coding",
+    "label": "Kimi For Coding"
+   },
+   {
+    "id": "meta",
+    "label": "Meta"
+   },
+   {
+    "id": "minimax",
+    "label": "MiniMax"
+   },
+   {
+    "id": "minimax-cn",
+    "label": "MiniMax CN"
+   },
+   {
+    "id": "mistral",
+    "label": "Mistral"
+   },
+   {
+    "id": "moonshotai",
+    "label": "Moonshot AI"
+   },
+   {
+    "id": "moonshotai-cn",
+    "label": "Moonshot AI CN"
+   },
+   {
+    "id": "nvidia",
+    "label": "NVIDIA"
+   },
+   {
+    "id": "openai",
+    "label": "OpenAI"
+   },
+   {
+    "id": "opencode",
+    "label": "OpenCode Zen"
+   },
+   {
+    "id": "opencode-go",
+    "label": "OpenCode Go"
+   },
+   {
+    "id": "openrouter",
+    "label": "OpenRouter"
+   },
+   {
+    "id": "qwen-token-plan",
+    "label": "Qwen Token Plan"
+   },
+   {
+    "id": "qwen-token-plan-cn",
+    "label": "Qwen Token Plan CN"
+   },
+   {
+    "id": "qwen-token-plan-individual",
+    "label": "Qwen Token Plan Individual"
+   },
+   {
+    "id": "together",
+    "label": "Together"
+   },
+   {
+    "id": "typesafe",
+    "label": "TypeSafe"
+   },
+   {
+    "id": "vercel-ai-gateway",
+    "label": "Vercel AI Gateway"
+   },
+   {
+    "id": "xai",
+    "label": "xAI"
+   },
+   {
+    "id": "xiaomi",
+    "label": "Xiaomi"
+   },
+   {
+    "id": "xiaomi-token-plan-ams",
+    "label": "Xiaomi Token Plan AMS"
+   },
+   {
+    "id": "xiaomi-token-plan-cn",
+    "label": "Xiaomi Token Plan CN"
+   },
+   {
+    "id": "xiaomi-token-plan-sgp",
+    "label": "Xiaomi Token Plan SGP"
+   },
+   {
+    "id": "zai",
+    "label": "Z.AI"
+   },
+   {
+    "id": "zai-coding-cn",
+    "label": "Z.AI Coding CN"
+   }
+  ]
+ },
+ "omp": {
+  "options": [
+   {
+    "id": "oauth",
+    "label": "Sign in",
+    "needsKey": false,
+    "command": null,
+    "hint": null
+   },
+   {
+    "id": "api_key",
+    "label": "API key",
+    "needsKey": true,
+    "command": null,
+    "hint": null
+   }
+  ],
+  "providers": [
+   {
+    "id": "anthropic",
+    "label": "Anthropic"
+   },
+   {
+    "id": "openai",
+    "label": "OpenAI"
+   },
+   {
+    "id": "google",
+    "label": "Google"
+   },
+   {
+    "id": "xai",
+    "label": "xAI"
+   },
+   {
+    "id": "openrouter",
+    "label": "OpenRouter"
+   },
+   {
+    "id": "vercel-ai-gateway",
+    "label": "Vercel AI Gateway"
+   },
+   {
+    "id": "zai",
+    "label": "Z.AI"
+   }
+  ]
+ }
+}
