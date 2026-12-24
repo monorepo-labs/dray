@@ -2450,7 +2450,10 @@ dependencies = [
 name = "part-pulls"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -4804,6 +4807,8 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rune",
+ "rune-kit-core",
+ "ui-base",
 ]
 
 [[package]]
