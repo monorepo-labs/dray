@@ -373,30 +373,18 @@ fn sign_in(app: &App, agent: &str, layer: &mut Layer) {
 /// `App.tsx`'s own alert: a bot's folder goes with it, so it is asked first.
 fn ask_delete(app: &App, name: &str, layer: &mut Layer) {
     let look = app.look();
-    let label = |word: &'static str, ink: Color| {
-        let style = TextStyle {
+    let button = |key, word: &'static str, variant| {
+        let font = TextStyle {
             line_height: 20.0,
             ..type_::medium(type_::UI)
         };
-        text(word).font(style).color(ink)
+        let button = Button::new(key).label(word).font(font);
+        button.variant(variant).size(Size::Sm).build(look)
     };
-    let cancel = Button::new("bot-delete/cancel")
-        .name("Cancel")
-        .trailing(label("Cancel", look.c.foreground))
-        .variant(Variant::Outline)
-        .size(Size::Sm)
-        .build(look)
+    let cancel = button("bot-delete/cancel", "Cancel", Variant::Outline)
         .autofocus()
         .on_press(|app: &mut App| app.part_mut::<State>().deleting = None);
-    let delete = Button::new("bot-delete/go")
-        .name("Delete")
-        .trailing(label("Delete", Color::WHITE))
-        .size(Size::Sm)
-        .build(look)
-        .fill(look.c.destructive)
-        .hover_fill(fade(look.c.destructive, 0.9))
-        .focus_ring(3.0, 0.0, fade(look.c.destructive, 0.4))
-        .on_press(crate::delete);
+    let delete = button("bot-delete/go", "Delete", Variant::Danger).on_press(crate::delete);
     Dialog::alert("bot-delete", format!("Delete {name}?"))
         .description("Its instructions and memory go with it, and its chat is settled.")
         .footer([cancel, delete])

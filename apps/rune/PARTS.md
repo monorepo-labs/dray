@@ -389,19 +389,21 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 ### new-task
 
-`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,101 lines
+`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,054 lines
 
 The page a task starts on, its project, branch, worktree and machine pickers, prewarming.
 
-Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktree.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
+Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
 
 ### attach-project
 
-`parts/attach-project` · needs `kit-controls` · [cases](port/new-task.md) · 627 lines
+`parts/attach-project` · needs `kit-controls` · [cases](port/new-task.md) · 674 lines
 
-Attaching or cloning a project, switching branch, removing a worktree.
+Attaching or cloning a project, switching branch, removing a worktree. **Done.** Another part asks through an `Action`: `AttachProject(server)`, `AskSwitch { branch, dirty, over }`, `DeleteWorktree { session, ask, quiet }`. The answers come back as `PickProject(path)` and `SwitchBranch { branch, stash }`, which `new-task` takes. The popover is up while `app.menu("branch-switch")` is. Costs and the failure's words are `ui_store::worktree`. Left, each waiting on another job: servers in the attach dialog (`machines` fills `servers::Remotes`), the terminal button beside `gh`'s command (`open-with`), and the failure's own card (`notices`).
 
-Files: `components/composer/AttachProjectDialog.tsx` `components/composer/BranchSwitchDialog.tsx` `components/WorktreeDialog.tsx`
+Also left: the popover closes as a button is pressed, where React keeps it up and the branch picker held until `checkout_branch` answers, so `new-task` holds the picker for the checkout itself. A clone's progress and errors are matched on the repo alone, so `machines` must add the server. A disabled field only fades, where React fills it too.
+
+Files: `components/composer/AttachProjectDialog.tsx` `components/composer/BranchSwitchDialog.tsx` `components/WorktreeDialog.tsx` `lib/worktree.ts`
 
 ### notices
 
@@ -457,7 +459,7 @@ Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPa
 
 `parts/runs` · needs `turns` · [cases](port/right-panel.md) · 506 lines
 
-Subagents and background tasks: the list, one run read in a tab, stop and stop all.
+Subagents and background tasks: the list, one run read in a tab, stop and stop all. **Done.** Which are open is `app.runs`: its `tabs(session)` and `lit(session)` are for the titlebar, `app.close_run` for their ✕. The chat opens one with `Action::OpenRun`, More draws the list as `Place::More(More::Runs, id)`, and a bot's Tasks tab draws rows as `Place::RunRow` under `kit::fold_heading`. A tab's prompts and replies ask `Place::Work` and are drawn plainly until something answers.
 
 Files: `components/SubagentPanel.tsx` `components/SubagentView.tsx`
 
