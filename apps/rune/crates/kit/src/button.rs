@@ -51,7 +51,6 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
-    leading: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
@@ -62,6 +61,8 @@ pub struct Button {
     icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
+    leading: Option<El>,
+    busy: bool,
 }
 
 impl Button {
@@ -71,7 +72,6 @@ impl Button {
             label: None,
             name: None,
             icon: None,
-            leading: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
@@ -82,6 +82,8 @@ impl Button {
             icon_ink: None,
             disabled: false,
             open: None,
+            leading: None,
+            busy: false,
         }
     }
 
@@ -162,6 +164,13 @@ impl Button {
         self
     }
 
+    /// Off without fading (`disabled:opacity-100`), where a write is in flight
+    /// and the label says so.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
     pub fn build(self, look: &Look) -> El {
         let c = &look.c;
         let (height, pad, gap, corner, glyph, font) = self.size.metrics();
@@ -181,7 +190,7 @@ impl Button {
                 look.var("--secondary-foreground"),
             ),
             Variant::Ghost if look.dark => (clear, fade(c.muted, 0.5), c.foreground),
-            Variant::Ghost => (clear, soft, c.foreground),
+            Variant::Ghost => (clear, look.fill_ghost(), c.foreground),
             Variant::Destructive => {
                 let (rest, over) = if look.dark { (0.2, 0.3) } else { (0.1, 0.2) };
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
@@ -265,7 +274,9 @@ impl Button {
             Some(open) => e.expanded(open),
             None => e.press_offset(0.0, 1.0),
         };
-        if self.disabled {
+        if self.busy {
+            e = e.disabled(true);
+        } else if self.disabled {
             e = e.disabled(true).opacity(0.5);
         }
         match self.variant {

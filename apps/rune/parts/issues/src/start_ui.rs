@@ -4,13 +4,12 @@
 use dray_core::bots::Bot;
 use dray_core::issues::{Issue, IssueRef};
 use dray_core::store::SessionIndexItem;
-use rune::{Color, Cursor, El, Key, KeyEvent, TextStyle, Tx, icon, row, text};
+use rune::{Color, Cursor, El, Key, KeyEvent, Tx, icon, row, text};
 use ui_base::icons::{hero, lucide};
-use ui_base::kit::{Button, Entry, Item, Menu, Size, Variant, focus_ring, spinner};
+use ui_base::kit::{self, Button, ChipTask, Entry, Item, Menu, Size, Variant, menu_trigger, spinner};
 use ui_base::{Action, App, OpenMenu, dray_core, faces, fade, radius, type_};
 
-use crate::glyphs::chip;
-use crate::header::{below, chevron, opens};
+use crate::header::{below, chevron};
 use crate::issue_start::repo_name;
 use crate::page;
 use crate::start::{self, Act, Button as Which, act_of};
@@ -166,10 +165,10 @@ pub fn send_to_bot(
         _ => look.c.foreground,
     };
     let more = several.then(|| {
-        let (id, keys) = (menu.to_string(), menu.to_string());
+        let id = menu.to_string();
         // One border round both halves in light, a hairline between the fills in dark.
         let overlap = if variant == Variant::Outline { -1.0 } else { 0.0 };
-        Button::new(menu)
+        let e = Button::new(menu)
             .name("Send to another bot")
             .leading(chevron(ink, 12.0))
             .variant(variant)
@@ -181,12 +180,10 @@ pub fn send_to_bot(
             .ml(overlap)
             .shrink_by(0.0)
             .corners([0.0, r, r, 0.0])
-            .help("Send to another bot")
-            .on_press(move |app: &mut App| below(app, &id))
-            // Its arrows are its own, or ↑ here would step the list.
-            .on_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
-                opens(app, &keys, key, tx) || matches!(key.key, Key::Up | Key::Down)
-            })
+            .help("Send to another bot");
+        // Its arrows are its own, or ↑ here would step the list.
+        menu_trigger(e, move |app: &mut App, _: &mut Tx| below(app, &id))
+            .chain_on_key(|_: &mut App, key: &KeyEvent, _: &mut Tx| key.key == Key::Up)
     });
     let gap = if variant == Variant::Outline { 0.0 } else { 1.0 };
     Some(
@@ -223,47 +220,23 @@ pub fn row_bots_menu(app: &App, issue: &IssueRef, open: &OpenMenu) {
 pub fn task_mark(app: &App, bot: Option<&Bot>) -> El {
     match bot {
         Some(bot) => face(app, bot, 14.0),
-        None => icon(&hero::CHAT_BUBBLE_OVAL_LEFT, 12.0)
-            .color(app.look().c.muted_foreground)
-            .group_color(app.look().c.foreground),
+        None => icon(&hero::CHAT_BUBBLE_OVAL_LEFT, 12.0).color(app.look().c.muted_foreground),
     }
 }
 
-/// Tasks linked to a row's issue: the newest one's mark, and a count past one.
-/// One opens on a press; several show in the pane.
+/// Tasks linked to a row's issue. One opens on a press; several show in the pane.
 pub fn task_chip(app: &App, issue: &IssueRef, row_key: &str) -> Option<El> {
-    let look = app.look();
-    let c = &look.c;
     let tasks = start::tasks(app, issue);
-    let latest: &SessionIndexItem = tasks.first()?;
-    let bot = start::bot_of(app, latest);
     let many = tasks.len() > 1;
-    let name = match bot {
-        _ if many => format!("{} tasks", tasks.len()),
-        Some(bot) => format!("{} is working on this", bot.name),
-        None => format!("Open task {}", latest.title),
-    };
-    let count = many.then(|| {
-        text(tasks.len().to_string())
-            .font(TextStyle {
-                features: "'tnum' 1",
-                ..type_::UI
-            })
-            .color(c.muted_foreground)
-            .group_color(c.foreground)
+    let latest = tasks.first().map(|task| ChipTask {
+        session: task.session_id.clone(),
+        title: task.title.clone(),
+        archived: task.archived,
+        bot: start::bot_of(app, task).map(|bot| (bot.name.clone(), face(app, bot, 14.0))),
     });
-    let (id, of) = (latest.session_id.clone(), issue.clone());
-    let e = chip(c.border)
-        .key(format!("{row_key}/tasks"))
-        .role("button")
-        .label(name)
-        .px(if many { 7.0 } else { 5.0 })
-        .cursor(Cursor::Pointer)
-        .hover_group()
-        .hover_fill(look.var("--sidebar-accent"))
-        .child(task_mark(app, bot))
-        .children(count);
-    Some(focus_ring(look, e).on_press(move |app: &mut App, tx: &mut Tx| {
+    let e = kit::task_chip(app.look(), &format!("{row_key}/tasks"), latest, tasks.len())?;
+    let (id, of) = (tasks[0].session_id.clone(), issue.clone());
+    Some(e.on_press(move |app: &mut App, tx: &mut Tx| {
         if many {
             page::pick(app, Some(of.clone()), tx);
         } else {

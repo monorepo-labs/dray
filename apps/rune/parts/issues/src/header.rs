@@ -3,9 +3,9 @@
 //! `NarrowMenu` and `FilterMenu` in `IssuesView.tsx`).
 
 use dray_core::issues::{IssueLabel, IssueScope, IssueTracker};
-use rune::{Cursor, El, Icon, Key, KeyEvent, LoopSpec, Side, Tx, icon, row, text};
+use rune::{Cursor, El, Icon, LoopSpec, Side, Tx, icon, row, text};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, pill_segmented};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, menu_trigger, pill_segmented};
 use ui_base::{Action, App, Place, Shortcut, dray_core, fade, keycaps, theme::Theme, type_};
 use ui_issues::{IssueGroup, IssueQuery, Offered, Page, data, is_plugin, label_dot, open_or_closed, scope_label};
 
@@ -291,11 +291,7 @@ fn filter_button(app: &App, page: &Page) -> Option<El> {
         .size(Size::IconSm)
         .menu_open(open)
         .build(look);
-    Some(
-        button
-            .on_press(|app: &mut App| below(app, FILTER))
-            .on_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| opens(app, FILTER, key, tx)),
-    )
+    Some(menu_trigger(button, |app: &mut App, _: &mut Tx| below(app, FILTER)))
 }
 
 /// A pill whose fill says it is on.
@@ -333,28 +329,17 @@ fn menu_pill(look: &Theme, menu: &'static str, on: bool, mark: Mark, name: &str,
         Mark::Dot(label) => label_dot(look, label).shrink_by(0.0),
     };
     let name_el = text(name).font(type_::UI).truncate().max_w(160.0);
-    pill(look, menu, on)
+    let e = pill(look, menu, on)
         .label(name)
         .expanded(open)
         .child(mark)
         .child(ink(look, on, name_el))
-        .child(ink(look, on, icon(&lucide::CHEVRON_DOWN, 12.0)).dim(0.6))
-        .on_press(move |app: &mut App| below(app, menu))
-        .on_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| opens(app, menu, key, tx))
+        .child(ink(look, on, icon(&lucide::CHEVRON_DOWN, 12.0)).dim(0.6));
+    menu_trigger(e, move |app: &mut App, _: &mut Tx| below(app, menu))
 }
 
 pub fn chevron(ink: rune::Color, size: f32) -> El {
     icon(&lucide::CHEVRON_DOWN, size).color(ink).dim(0.6)
-}
-
-/// ↓ opens a menu too, from its own button.
-pub fn opens(app: &mut App, menu: &str, key: &KeyEvent, tx: &Tx) -> bool {
-    let mods = tx.mods();
-    let down = key.key == Key::Down && !(mods.cmd || mods.ctrl || mods.alt || mods.shift);
-    if down {
-        below(app, menu);
-    }
-    down
 }
 
 /// Opens a menu under the button that carries its name.
@@ -434,7 +419,7 @@ fn narrow_rows(look: &Theme, page: &Page, narrow: &'static Narrow) -> Vec<Entry<
         let to = (!on).then(|| option.id.clone());
         let mut item = Item::new(option.name).checked(on).on_select(set(to));
         if let Some(label) = &option.label {
-            item = item.mark(label_dot(look, label).shrink_by(0.0));
+            item = item.lead(label_dot(look, label).shrink_by(0.0));
         }
         rows.push(item.into());
     }

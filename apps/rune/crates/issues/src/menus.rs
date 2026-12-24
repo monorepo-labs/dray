@@ -117,8 +117,8 @@ fn float(app: &App, id: &str, issue: &IssueName, choices: impl FnOnce() -> Vec<C
     let entries = choices().into_iter().enumerate().map(|(i, choice)| {
         let (issue, patch) = (issue.clone(), choice.patch);
         let mut item = Item::new(choice.label)
-            .mark(choice.glyph)
-            .checked(choice.checked)
+            .lead(choice.glyph)
+            .checkbox(choice.checked)
             .on_select(move |app: &mut App, _| update_issue(app, issue.clone(), patch.clone()));
         if i < NUMBERED {
             item = item.digit(i as u8 + 1);

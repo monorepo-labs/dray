@@ -4,13 +4,13 @@
 use dray_core::issues::IssueRef;
 use dray_core::models::Effort;
 use dray_core::projects::Project;
-use rune::{Cursor, El, KeyEvent, Side, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::{Cursor, El, Side, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::{hero, lucide};
-use ui_base::kit::{Button, Entry, Item, Menu, Size, Variant, pill_segmented, shadows};
+use ui_base::kit::{Button, Entry, Item, Menu, Size, Variant, menu_trigger, pill_segmented, shadows};
 use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, keycaps, radius, stand_in, type_};
 use ui_issues::data;
 
-use crate::header::{below, opens, segment};
+use crate::header::{below, segment};
 use crate::issue_start::repo_name;
 use crate::start::{self, Act, Composer, LAST_MODE, Start, model_name, start};
 use crate::start_ui;
@@ -212,7 +212,7 @@ fn arrow(app: &App, off: bool, title: &str) -> El {
 /// A picker's button on the box's foot.
 fn picker(app: &App, key: &'static str, name: &str, words: El) -> El {
     let look = app.look();
-    Button::new(key)
+    let e = Button::new(key)
         .name(name)
         .trailing(words)
         .variant(Variant::Ghost)
@@ -220,9 +220,8 @@ fn picker(app: &App, key: &'static str, name: &str, words: El) -> El {
         .menu_open(app.menu(key).is_some())
         .build(look)
         .px(7.0)
-        .shrink_by(0.0)
-        .on_press(move |app: &mut App| below(app, key))
-        .on_key(move |app: &mut App, pressed: &KeyEvent, tx: &mut Tx| opens(app, key, pressed, tx))
+        .shrink_by(0.0);
+    menu_trigger(e, move |app: &mut App, _: &mut Tx| below(app, key))
 }
 
 /// The composer's model picker on this pick, or, while no part draws one, its words alone.

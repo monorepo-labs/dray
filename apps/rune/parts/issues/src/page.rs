@@ -2,13 +2,12 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use dray_core::issues::{Issue, IssueRef, IssueScope, IssueStateKind, IssueTracker};
 use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, divider, empty, group_header_marked, kbd, spinner};
+use ui_base::kit::{Button, Folds, Size, Variant, divider, empty, group_header_marked, kbd, spinner};
 use ui_base::store::Read;
 use ui_base::{Action, App, PanelTab, Place, Shortcut, dray_core, keycaps, type_};
 use ui_issues::{
@@ -50,9 +49,7 @@ pub struct State {
     pub acting: Option<String>,
     pub search: TextEdit,
     searching: bool,
-    folded: HashSet<&'static str>,
-    /// The finished groups opened, which start shut.
-    opened: HashSet<&'static str>,
+    folds: Folds,
     /// How far down the list is, and where it goes back to as the page returns.
     scrolled: Rc<Cell<f32>>,
     back_to: Option<f32>,
@@ -89,9 +86,7 @@ pub fn ask(app: &mut App, change: impl FnOnce(&mut IssueQuery)) {
 
 /// Another tracker's groups are not the ones folded.
 pub fn unfold(app: &mut App) {
-    let state = app.part_mut::<State>();
-    state.folded.clear();
-    state.opened.clear();
+    app.part_mut::<State>().folds = Folds::default();
 }
 
 /// Selected rather than only focused, so pressing it on a query replaces it.
@@ -358,6 +353,11 @@ pub fn row_key(issue: &Issue, side: Side) -> String {
     format!("{LIST}{side:?}/{}", issue.identifier)
 }
 
+/// What a group's fold is kept by. An issue just moved can put one in both lists.
+fn fold(side: Side, name: &str) -> String {
+    format!("{side:?}/{name}")
+}
+
 fn lines(state: &State, page: &Page) -> Vec<Line> {
     let (list, query) = (page.list(), page.query());
     let mut out = Vec::new();
@@ -379,7 +379,7 @@ fn lines(state: &State, page: &Page) -> Vec<Line> {
         if own.is_empty() {
             continue;
         }
-        let open = !state.folded.contains(name);
+        let open = state.folds.open(&fold(Side::Open, name), false);
         out.push(Line::Head {
             side: Side::Open,
             kind,
@@ -396,7 +396,7 @@ fn lines(state: &State, page: &Page) -> Vec<Line> {
     let done = settled.issues();
     for (kind, name) in GROUPS.into_iter().filter(|(kind, _)| is_settled(*kind)) {
         let own: Vec<_> = done.iter().filter(|i| i.state.kind == kind).cloned().collect();
-        let open = state.opened.contains(name);
+        let open = state.folds.open(&fold(Side::Settled, name), true);
         out.push(Line::Head {
             side: Side::Settled,
             kind,
@@ -471,15 +471,10 @@ fn line(app: &App, query: &IssueQuery, line: &Line) -> El {
             open,
         } => {
             let (kind, name, count, open) = (*kind, *name, *count, *open);
-            let settled = *side == Side::Settled;
+            let (settled, own) = (*side == Side::Settled, fold(*side, name));
             let mark = state_icon(look, kind, None, None);
-            group_header_marked(look, &line.key(), Some(mark), name, count, open).on_press(move |app: &mut App| {
-                let state = app.part_mut::<State>();
-                // A finished group is shut until opened, any other open until shut.
-                let set = if settled { &mut state.opened } else { &mut state.folded };
-                if !set.remove(name) {
-                    set.insert(name);
-                }
+            group_header_marked(look, &line.key(), name, mark, count, open).on_press(move |app: &mut App| {
+                app.part_mut::<State>().folds.toggle(&own);
                 if settled && !open {
                     ui_issues::want_settled(app);
                 }
