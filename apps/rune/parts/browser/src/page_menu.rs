@@ -1,5 +1,6 @@
 //! A page's right-click menu, which Chromium draws itself in the React app and
-//! leaves to us here. Its rows and their words are Chromium's.
+//! leaves to us here. Its rows and their words are Chromium's, but for Reload and
+//! what a link and an image have of their own.
 
 use rune::Tx;
 use ui_base::App;

@@ -21,6 +21,8 @@ use cef::{
     WrapRequestHandler, WrapResourceRequestHandler, wrap_client, wrap_life_span_handler,
     wrap_render_handler, wrap_request_handler, wrap_resource_request_handler,
 };
+#[cfg(target_os = "linux")]
+use cef::{CefStringVisitor, ImplCefStringVisitor, WrapCefStringVisitor, wrap_string_visitor};
 use serde_json::Value;
 
 use crate::output::Output;
@@ -148,9 +150,54 @@ pub fn run_menu(id: &str, browser: &Browser, host: &BrowserHost) {
         "undo" => field().iter().for_each(ImplFrame::undo),
         "redo" => field().iter().for_each(ImplFrame::redo),
         "print" => host.print(),
-        "source" => browser.main_frame().iter().for_each(ImplFrame::view_source),
+        "source" => browser.main_frame().iter().for_each(show_source),
         _ => {}
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn show_source(page: &Frame) {
+    page.view_source();
+}
+
+/// As `view_source` does it, but for the wait: CEF's stops every page until `xdg-open` is done,
+/// which can be when the editor is closed.
+#[cfg(target_os = "linux")]
+fn show_source(page: &Frame) {
+    page.source(Some(&mut ShowSource::new()));
+}
+
+#[cfg(target_os = "linux")]
+wrap_string_visitor! {
+    struct ShowSource;
+
+    impl CefStringVisitor {
+        fn visit(&self, source: Option<&CefString>) {
+            let source = source.map(CefString::to_string).unwrap_or_default();
+            std::thread::spawn(move || {
+                if let Err(error) = open_text(&source) {
+                    eprintln!("page source not shown: {error}");
+                }
+            });
+        }
+    }
+}
+
+/// Opens `text` in the system's text editor, from a file only this user can read.
+#[cfg(target_os = "linux")]
+fn open_text(text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    static OPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = OPENED.fetch_add(1, Ordering::Relaxed);
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let name = format!("page-source-{}-{nth}.txt", since.unwrap_or_default().as_nanos());
+    let path = std::env::temp_dir().join(name);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    file.write_all(text.as_bytes())?;
+    drop(file);
+    std::process::Command::new("xdg-open").arg(&path).status().map(drop)
 }
 
 // Pop-ups. `window.open` has to answer the page at once, with the window that will be the tab, or
