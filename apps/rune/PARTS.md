@@ -229,7 +229,9 @@ Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.
 
 Issue data: trackers, tags, search, states, colours. Five screens draw it. **Done.** `ui_issues::data(app)` is what a view reads; the functions beside it change it from a handler and ask the server. Say what is on screen with `show_page`, `show_task_issues` and `search`, again whenever that moves, and the reads follow. `status_menu`, `priority_menu`, `label_chip` and `state_icon` draw. Tag offsets are bytes, not UTF-16.
 
-From `tracker-settings`: `parts/tracker-settings/src/data.rs` holds the trackers already read, with `useIntegrations`'s race rules and their tests. Move it here; a write or read refused for a signed-out tracker must fill its `refused`.
+From `tracker-settings`: its `src/data.rs` still reads the trackers for itself, and tells this crate with `TrackersMoved` and `TrackerPicked`. Swap it for `ui_issues`: a read needs a callback there ("Adding…" holds until a plugin's fields arrive), and one refused for a signed-out tracker must fill `refused`. Until then both ask to carry GitHub over, once, and the later answer may miss it.
+
+Left: `create_issue` calls an answer it can't read a failure, though the issue was filed; React takes any answer.
 
 Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `components/IssueStateIcon.tsx` `hooks/useIssues.ts` `hooks/useIssueSearch.ts` `hooks/useIntegrations.ts` `lib/issue.ts` `lib/issueColor.ts` `lib/issuePages.ts` `lib/issueServer.ts` `lib/issueTracker.ts` `lib/refusedTrackers.ts` `lib/trackerPlugins.ts`
 
