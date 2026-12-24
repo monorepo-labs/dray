@@ -2442,9 +2442,14 @@ dependencies = [
 name = "part-pr-panel"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "dray-proto",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
+ "ui-prs",
 ]
 
 [[package]]
