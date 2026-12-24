@@ -21,20 +21,53 @@ pub fn input(look: &Look, key: &str, edit: &TextEdit, placeholder: &str, shape: 
         .label(placeholder)
         .grow(1.0)
         .no_focus_ring();
-    row()
+    let state = FieldState {
+        focused: edit.focused,
+        ..FieldState::default()
+    };
+    input_box(look, key, state, shape(field))
+}
+
+/// What an input's box shows of the field in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldState {
+    pub focused: bool,
+    pub invalid: bool,
+    pub disabled: bool,
+}
+
+/// `inputClassName`: the box alone, for a caller whose field is not a plain [`input`].
+pub fn input_box(look: &Look, key: &str, state: FieldState, field: El) -> El {
+    let c = &look.c;
+    let (edge, ring) = match (state.invalid, look.dark) {
+        (true, true) => (fade(c.destructive, 0.5), fade(c.destructive, 0.4)),
+        (true, false) => (c.destructive, fade(c.destructive, 0.2)),
+        _ if state.focused => (c.ring, fade(c.ring, 0.5)),
+        _ => (c.input, fade(c.ring, 0.5)),
+    };
+    let fill = match (look.dark, state.disabled) {
+        (true, false) => fade(c.input, 0.3),
+        (true, true) => fade(c.input, 0.8),
+        (false, false) => rune::Color::TRANSPARENT,
+        (false, true) => fade(c.input, 0.5),
+    };
+    let mut e = row()
         .key(key)
         .h(32.0)
-        .px(10.0)
+        // `px-2.5` and the border, which Rune draws over the padding.
+        .px(11.0)
         .items_center()
         .radius(radius::LG)
-        .border(1.0, c.input)
-        .fill(if look.dark {
-            fade(c.input, 0.3)
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .focus_within_ring(3.0, 0.0, fade(c.ring, 0.5))
-        .child(shape(field))
+        .border(1.0, edge)
+        .fill(fill)
+        .child(field);
+    // A refused value wears its ring with or without focus.
+    e = if state.invalid {
+        e.outline(3.0, 0.0, ring)
+    } else {
+        e.focus_within_ring(3.0, 0.0, ring)
+    };
+    if state.disabled { e.dim(0.5) } else { e }
 }
 
 /// `switch.tsx`: 28×16, a 14px thumb travelling 12.
@@ -78,10 +111,10 @@ pub fn kbd(look: &Look, label: &str) -> El {
 /// `spinner.tsx`: a 15% arc on a faint ring, once round in 0.4s.
 pub fn spinner(size: f32, ink: rune::Color) -> El {
     let arc = |share: f32, color| {
-        let path = Path::arc([size / 2.0; 2], size / 2.0 - 1.0, 0.0, std::f32::consts::TAU * share);
+        let path = Path::arc([size / 2.0; 2], size * 6.0 / 16.0, 0.0, std::f32::consts::TAU * share);
         canvas(
             Shape::new()
-                .stroke_path(&path, 2.0, LineCap::Round, color)
+                .stroke_path(&path, size / 8.0, LineCap::Round, color)
                 .view_box(size, size),
         )
         .absolute(0.0, 0.0)

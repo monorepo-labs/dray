@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, input, switch};
 use ui_base::theme::Theme;
-use ui_base::{App, error_text, radius, type_};
+use ui_base::{App, error_text, type_};
+use ui_settings_rows::{ConfirmOrKeep, IconTile, Section, SettingRow, card};
 
 use crate::marks;
 use crate::web::{Profile, Profiles, SHARED, Web};
@@ -100,17 +101,12 @@ pub fn tab(app: &App) -> El {
     let none = Naming::default();
     let n = app.part::<Naming>().unwrap_or(&none);
     let on = state.per_task;
-    let per_task = row()
-        .min_h(48.0)
-        .padding(8.0)
-        .gap(12.0)
-        .items_center()
-        .child(tile(look, icon(&dray::GLOBE, 16.0).color(look.c.foreground)))
-        .child(name(look, "New fresh profile per task").grow(1.0))
-        .child(
-            switch(look, "profiles/per-task", "New fresh profile per task", on)
-                .on_press(move |app: &mut App| quietly(app, "browser_profile_per_task", json!({ "on": !on }))),
-        );
+    let flip = move |app: &mut App| quietly(app, "browser_profile_per_task", json!({ "on": !on }));
+    let per_task = SettingRow::new("profiles/per-task/label", "New fresh profile per task")
+        .icon(&dray::GLOBE)
+        .on_label(move |app, _| flip(app))
+        .child(switch(look, "profiles/per-task", "New fresh profile per task", on).on_press(flip))
+        .build(look);
     let add = Button::new("profiles/new")
         .label("New profile")
         .icon(&lucide::PLUS)
@@ -120,21 +116,9 @@ pub fn tab(app: &App) -> El {
         .build(look)
         .pl(8.0)
         .on_press(|app: &mut App, tx: &mut Tx| begin(app, "", "", tx));
-    let heading = row()
-        .h(32.0)
-        .px(4.0)
-        .gap(8.0)
-        .items_center()
-        .child(
-            text("Profiles")
-                .font(type_::medium(type_::UI))
-                .color(look.c.muted_foreground)
-                .grow(1.0),
-        )
-        .child(add);
     let new = (n.of.as_deref() == Some("")).then(|| row().padding(8.0).child(field(app, look, n, state)));
     let rows = state.profiles.iter().map(|p| {
-        let tile = tile(look, marks::profile(&p.id, 20.0, look.c.foreground));
+        let tile = IconTile::new(marks::profile(&p.id, 20.0, look.c.foreground)).build(look);
         let line = row()
             .key(format!("profiles/{}", p.id))
             .padding(8.0)
@@ -151,38 +135,14 @@ pub fn tab(app: &App) -> El {
         };
         line.min_h(48.0).child(name(look, &p.name).pl(4.0).grow(1.0)).child(end)
     });
-    let rows = card(look, new.into_iter().chain(rows).collect());
+    let profiles = Section::new("Profiles")
+        .action(add)
+        .child(card(look, new.into_iter().chain(rows)));
     // Settings lays a tab out with its own gap between sections.
     col()
         .gap(24.0)
-        .child(card(look, vec![per_task]))
-        .child(col().gap(4.0).child(heading).child(rows))
-}
-
-/// The filled card, no border, its rows split by the page's own tone.
-fn card(look: &Theme, rows: Vec<El>) -> El {
-    let own = |name: &str, usual| match look.var(name) {
-        c if c.a > 0.0 => c,
-        _ => usual,
-    };
-    let line = own("--settings-card-divide", look.c.background);
-    let rows = rows.into_iter().enumerate().map(|(i, r)| match i {
-        0 => r,
-        _ => r.border_sides([1.0, 0.0, 0.0, 0.0], line).border_layout(),
-    });
-    col()
-        .radius(radius::XL)
-        .fill(own("--settings-card", look.c.card))
-        .children(rows)
-}
-
-fn tile(look: &Theme, mark: El) -> El {
-    row()
-        .size(32.0, 32.0)
-        .center()
-        .radius(radius::LG)
-        .fill(look.c.veil_raised)
-        .child(mark)
+        .child(card(look, [per_task]))
+        .child(profiles.build(look))
 }
 
 fn name(look: &Theme, words: &str) -> El {
@@ -220,32 +180,26 @@ fn edit(look: &Theme, p: &Profile) -> El {
 
 fn confirm(look: &Theme, p: &Profile) -> El {
     let id = p.id.clone();
-    let yes = Button::new(format!("profiles/{}/yes", p.id))
-        .label("Confirm")
-        .name(format!("Delete {}", p.name))
-        .variant(Variant::Destructive)
-        .size(Size::Xs)
-        .build(look)
-        .on_press(move |app: &mut App| {
-            naming(app).confirming = None;
-            quietly(app, "browser_profile_delete", json!({ "id": id }));
-        });
-    let no = Button::new(format!("profiles/{}/no", p.id))
-        .name(format!("Keep {}", p.name))
-        .icon(&lucide::X)
-        .variant(Variant::Ghost)
-        .size(Size::IconXs)
-        .muted()
-        .build(look)
-        .on_press(|app: &mut App| naming(app).confirming = None);
-    row().gap(4.0).items_center().child(yes).child(no)
+    let yes = move |app: &mut App, _: &mut Tx| {
+        naming(app).confirming = None;
+        quietly(app, "browser_profile_delete", json!({ "id": id }));
+    };
+    ConfirmOrKeep::new(
+        format!("profiles/{}/ask", p.id),
+        format!("Delete {}", p.name),
+        format!("Keep {}", p.name),
+    )
+    .build(look, yes, |app, _| naming(app).confirming = None)
 }
 
 /// The name being typed, with its answers beside it.
 fn field(app: &App, look: &Theme, n: &Naming, state: &Profiles) -> El {
     let new = n.of.as_deref() == Some("");
+    let was = state.profiles.iter().find(|p| Some(&p.id) == n.of.as_ref());
+    let label = was.map_or("New profile".into(), |p| format!("Rename {}", p.name));
     let input = input(look, FIELD, &n.edit, "Profile name", |field| {
         field
+            .label(label)
             .font(type_::UI)
             .on_edit(|app: &mut App| &mut naming(app).edit)
             .on_submit(|app: &mut App, _| commit(app))

@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     mark: Option<El>,
     max_label: Option<f32>,
@@ -43,6 +44,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             mark: None,
             max_label: None,
@@ -77,6 +79,12 @@ impl<S: 'static> Item<S> {
     /// A quiet word at the row's end, at the label's own size.
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -171,7 +179,7 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// Lines its far edge up with its trigger's, as `align="end"` does.
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
     pub fn align_end(mut self) -> Self {
         self.align = rune::Align::End;
         self
@@ -237,6 +245,11 @@ impl<S: 'static> Rows<'_, S> {
             .key(key)
             .role("menu")
             .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
             .min_w(width.unwrap_or(self.min_width))
             .padding(4.0);
         if let Some(width) = width {
@@ -292,13 +305,10 @@ impl<S: 'static> Rows<'_, S> {
         if let Some(width) = item.max_label {
             label = label.max_w(width);
         }
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .children(item.mark)
             .child(label)
@@ -309,14 +319,33 @@ impl<S: 'static> Rows<'_, S> {
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        if let Some(on) = item.checked {
+        let plain_check = item.checked.is_some() && item.detail.is_none();
+        if plain_check {
             // The mark's room is kept in every row, lit or not.
-            let mark = icon(&lucide::CHECK, 16.0).color(ink).opacity(on as u8 as f32);
-            e = e.pr(8.0).child(mark.ml(2.0));
+            let mark = icon(&lucide::CHECK, 16.0)
+                .color(ink)
+                .opacity((item.checked == Some(true)) as u8 as f32);
+            e = e.child(mark.ml(2.0));
+        } else if item.checked == Some(true) {
+            e = e.child(icon(&lucide::CHECK, 14.0).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().hover_group().child(e).child(detail);
+        }
+        let e = e
+            .pl(6.0)
+            .pr(if plain_check { 8.0 } else { 6.0 })
+            .py(4.0)
+            .radius(radius::MD)
+            .fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
@@ -364,5 +393,36 @@ impl<S: 'static> Rows<'_, S> {
                 act(s, tx);
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime};
+    use ui_theme::{Palette, Theme};
+
+    use super::*;
+
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        cx.web_focus();
+        let look = Theme::new(Palette::Default, true, false);
+        let items = ["One", "Two"].map(|l| Item::new(l).on_select(|_: &mut (), _| {}).into());
+        let mut layer = Layer::default();
+        Menu::new("menu", At::Point(10.0, 10.0), items.into()).build(&look, &mut layer, |_, _| {});
+        col().w_full().h_full().children(layer)
+    }
+
+    #[test]
+    fn arrows_walk_a_menu_opened_with_the_pointer() {
+        let mut rt = Runtime::new((), view, (300.0, 200.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<()>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/0"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/1"));
     }
 }

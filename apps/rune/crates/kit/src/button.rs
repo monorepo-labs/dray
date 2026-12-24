@@ -1,4 +1,4 @@
-use rune::{Cursor, El, Icon, icon, row, text};
+use rune::{Color, Cursor, El, Icon, icon, row, text};
 use ui_theme::{fade, mix, radius, type_};
 
 use crate::{Look, focus_ring, shadows};
@@ -56,6 +56,8 @@ pub struct Button {
     icon_size: Option<f32>,
     ui_text: bool,
     muted: bool,
+    ink: Option<Color>,
+    icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
 }
@@ -74,6 +76,8 @@ impl Button {
             icon_size: None,
             ui_text: false,
             muted: false,
+            ink: None,
+            icon_ink: None,
             disabled: false,
             open: None,
         }
@@ -133,6 +137,18 @@ impl Button {
         self
     }
 
+    /// `text-*`, in place of the variant's own ink, at rest and on hover.
+    pub fn ink(mut self, ink: Color) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// `[&_svg]:text-*`: the glyph's own colour, which hover leaves alone.
+    pub fn icon_ink(mut self, ink: Color) -> Self {
+        self.icon_ink = Some(ink);
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -148,7 +164,7 @@ impl Button {
         let c = &look.c;
         let (height, pad, gap, corner, glyph, font) = self.size.metrics();
         let soft = look.fill_soft();
-        let clear = rune::Color::TRANSPARENT;
+        let clear = Color::TRANSPARENT;
         let (fill, hover, ink) = match self.variant {
             Variant::Default => (
                 c.button_primary,
@@ -169,6 +185,7 @@ impl Button {
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
         };
+        let ink = self.ink.unwrap_or(ink);
         let rest_ink = if self.muted { c.muted_foreground } else { ink };
         let held = self.open == Some(true);
 
@@ -198,7 +215,11 @@ impl Button {
             }
         };
         if let Some(i) = self.icon {
-            e = e.child(tint(icon(i, self.icon_size.unwrap_or(glyph))));
+            let i = icon(i, self.icon_size.unwrap_or(glyph));
+            e = e.child(match self.icon_ink {
+                Some(own) => i.color(own),
+                None => tint(i),
+            });
         }
         e = e.children(self.leading);
         let name = self.name.or_else(|| self.label.clone());

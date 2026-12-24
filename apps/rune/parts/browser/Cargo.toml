@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 ui-base.workspace = true
+ui-settings-rows.workspace = true
 url = "2"
 
 [lints]

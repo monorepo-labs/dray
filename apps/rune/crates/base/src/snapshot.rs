@@ -51,6 +51,12 @@ impl App {
         self.set_palette(palette);
     }
 
+    /// Hands the app an event, as the server would.
+    pub fn server_event(&mut self, name: &str, payload: Value, tx: &mut rune::Tx) {
+        let name = name.to_string();
+        self.signal(ui_wire::Signal::Event { name, payload }, tx);
+    }
+
     /// What the server answers each command with. One missing fails, naming itself.
     pub fn answers(&mut self, answers: &[(&str, Value)]) {
         let answer = |v: &Value| {
@@ -59,5 +65,18 @@ impl App {
         };
         let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
         self.fixture_wire(Wire::fixture(map));
+    }
+
+    /// [`App::answers`] for replies that read their call, or refuse it.
+    pub fn answer_with(&mut self, cmds: &[&str], answer: impl Fn(&str, &Value) -> Reply + Send + Sync + 'static) {
+        let answer = Arc::new(answer);
+        let each = |cmd: &&str| {
+            let (cmd, answer) = (cmd.to_string(), answer.clone());
+            (
+                cmd.clone(),
+                Arc::new(move |args: &Value| answer(&cmd, args)) as ui_wire::Answer,
+            )
+        };
+        self.fixture_wire(Wire::fixture(cmds.iter().map(each).collect()));
     }
 }

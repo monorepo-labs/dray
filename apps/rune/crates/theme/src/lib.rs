@@ -153,6 +153,11 @@ impl Theme {
         self.sheet.color(name).unwrap_or(Color::TRANSPARENT)
     }
 
+    /// `var(--name, fallback)`: for a property only some palettes set.
+    pub fn var_or(&self, name: &str, fallback: Color) -> Color {
+        self.sheet.color(name).unwrap_or(fallback)
+    }
+
     /// A `box-shadow` custom property. Empty for `none` or an unset name.
     pub fn shadow(&self, name: &str) -> Vec<Shadow> {
         self.sheet.shadow(name)
@@ -198,7 +203,7 @@ impl Theme {
 }
 
 /// `top` laid over an opaque `under`, in sRGB as a browser composites.
-fn over(top: Color, under: Color) -> Color {
+pub fn over(top: Color, under: Color) -> Color {
     let mix = |t: f32, u: f32| srgb_decode(srgb_encode(t) * top.a + srgb_encode(u) * (1.0 - top.a));
     Color {
         r: mix(top.r, under.r),
