@@ -2952,11 +2952,13 @@ name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "dray",
  "log",
  "rune",
  "serde",
  "serde_json",
  "ui-base",
+ "ui-issues",
 ]
 
 [[package]]

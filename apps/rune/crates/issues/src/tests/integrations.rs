@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 use dray_core::issues::{IssueRef, IssueTracker};
 use serde_json::{Value, json};
 
-use ui_base::{Action, App};
+use ui_base::{Action, App, Part};
 
 use super::{Bench, login, no, offline, page};
 use crate::flow::{Flow, Then};
@@ -50,7 +50,7 @@ fn waits() -> (Then<Refused>, Receiver<Refused>) {
 fn a_plugin_installed_while_an_older_read_is_out_shows() {
     let mut bench = bench();
     let before = bench.next("get_integrations");
-    bench.act(|flow| flow.trackers_moved());
+    bench.act(|flow| flow.trackers_moved(Box::new(|_, ()| {})));
     let call = bench.next("get_integrations");
     bench.ok(call, view(true, json!([jira()])));
     bench.ok(before, view(true, json!([])));
@@ -66,7 +66,7 @@ fn a_plugin_installed_while_a_tracker_is_being_disconnected_shows() {
     bench.act(|flow| flow.disconnect(IssueTracker::Linear, done));
     assert!(bench.data.trackers().busy());
     let off = bench.next("disconnect_linear");
-    bench.act(|flow| flow.trackers_moved());
+    bench.act(|flow| flow.trackers_moved(Box::new(|_, ()| {})));
     let call = bench.next("get_integrations");
     bench.ok(call, view(true, json!([jira()])));
     // From before the plugin was there.
@@ -79,6 +79,18 @@ fn a_plugin_installed_while_a_tracker_is_being_disconnected_shows() {
 }
 
 // The rest is not among React's tests.
+
+#[test]
+fn a_read_asked_before_a_write_puts_nothing_back() {
+    let mut bench = bench();
+    let before = bench.next("get_integrations");
+    let (done, _said) = waits();
+    bench.act(|flow| flow.disconnect(IssueTracker::Linear, done));
+    let off = bench.next("disconnect_linear");
+    bench.ok(off, view(false, json!([])));
+    bench.ok(before, view(true, json!([])));
+    assert_eq!(shown(&bench), (false, vec![]));
+}
 
 #[test]
 fn a_failed_first_read_says_why_until_one_lands() {
@@ -249,16 +261,68 @@ fn a_refused_sign_in_is_marked_until_a_read_lands() {
     assert!(!bench.data.is_refused(IssueTracker::Linear));
 }
 
-/// The server says so for a plugin; Settings' own tab says so for a sign-in.
+/// Counts the answers told of, as a part holding plugin marks would.
+struct Told;
+
+impl Part for Told {
+    fn id(&self) -> &'static str {
+        "told"
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut rune::Tx) -> bool {
+        if matches!(action, Action::TrackersRead) {
+            *app.part_mut::<usize>() += 1;
+        }
+        false
+    }
+}
+
 #[test]
-fn an_event_or_settings_has_the_trackers_read_again() {
-    let mut app = App::with_parts(&[&crate::IssueData]);
-    let mut tx = rune::Tx::default();
+fn the_trackers_are_read_again_when_a_plugin_moves_and_told_of() {
+    let mut app = App::with_parts(&[&crate::IssueData, &Told]);
     let connected = |app: &App| crate::data(app).trackers().connected().has(IssueTracker::Linear);
     app.answers(&[("get_integrations", view(true, json!([])))]);
-    app.server_event("plugins_changed", Value::Null, &mut tx);
+    app.server_event("plugins_changed", Value::Null, &mut rune::Tx::default());
     assert!(connected(&app));
     app.answers(&[("get_integrations", view(false, json!([])))]);
-    app.act(Action::TrackersMoved { off: None }, &mut tx);
+    crate::trackers_moved(&mut app, |app, _| {
+        assert_eq!(*app.part_mut::<usize>(), 2, "told before it is done");
+        *app.part_mut::<usize>() = 9;
+    });
     assert!(!connected(&app));
+    assert_eq!(app.part::<usize>(), Some(&9));
+}
+
+#[test]
+fn a_reconnect_reads_what_moved_while_the_link_was_down() {
+    let mut app = App::with_parts(&[&crate::IssueData]);
+    for linear in [true, false] {
+        app.answers(&[("get_integrations", view(linear, json!([])))]);
+        crate::IssueData.connected(&mut app);
+        assert_eq!(
+            crate::data(&app).trackers().connected().has(IssueTracker::Linear),
+            linear
+        );
+    }
+}
+
+#[test]
+fn a_read_that_is_refused_or_overtaken_still_ends() {
+    let mut bench = bench();
+    let (send, ended) = channel();
+    let old = bench.next("get_integrations");
+    for n in 0..2 {
+        let send = send.clone();
+        bench.act(|flow| {
+            flow.trackers_moved(Box::new(move |_, ()| {
+                let _ = send.send(n);
+            }))
+        });
+    }
+    let (first, second) = (bench.next("get_integrations"), bench.next("get_integrations"));
+    bench.ok(second, view(true, json!([])));
+    bench.fail(first, json!("gone"));
+    bench.ok(old, view(false, json!([])));
+    assert_eq!(ended.try_iter().collect::<Vec<_>>(), [1, 0]);
+    assert!(shown(&bench).0);
 }
