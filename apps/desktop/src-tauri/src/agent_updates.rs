@@ -396,10 +396,11 @@ async fn run_updater(
         return Err(format!("still running after {minutes} and could not be stopped"));
     }
     let put_back = tokio::task::spawn_blocking(move || kept.put_back()).await;
-    if !matches!(put_back, Ok(Ok(()))) {
+    let whole = matches!(put_back, Ok(Ok(())));
+    if !whole {
         eprintln!("[agents] {label}'s files after a stopped update: {put_back:?}");
     }
-    Err(match runs(bin).await {
+    Err(match whole && runs(bin).await {
         true => format!("stopped after {minutes}"),
         false => format!("stopped after {minutes}. {label} needs reinstalling"),
     })

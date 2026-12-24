@@ -13,8 +13,10 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) struct Kept {
-    /// Holds the copies, one numbered entry each. Deleted on drop.
+    /// Holds the copies, one numbered entry each. Deleted on drop, but where
+    /// putting them back failed: they may be the only whole agent left.
     dir: PathBuf,
+    failed: bool,
     items: Vec<Item>,
     /// `(folder, name)` of what npm renames to `.name-XXXXXXXX` while it
     /// works, with those there already: one left behind is swept.
@@ -31,7 +33,8 @@ struct Item {
 
 enum Kind {
     Dir,
-    Link(PathBuf),
+    /// Its target, and whether that is a folder, which Windows has to be told.
+    Link(PathBuf, bool),
     File(Option<Id>),
 }
 
@@ -56,7 +59,7 @@ impl Kept {
     pub(crate) fn take(bin: &Path, dir: PathBuf) -> io::Result<Self> {
         remove(&dir)?;
         std::fs::create_dir_all(&dir)?;
-        let mut kept = Self { dir, items: Vec::new(), retired: Vec::new() };
+        let mut kept = Self { dir, failed: false, items: Vec::new(), retired: Vec::new() };
         for launcher in launchers(bin) {
             kept.follow(&launcher, 0)?;
         }
@@ -64,13 +67,28 @@ impl Kept {
     }
 
     /// Keeps `path` and what it leads to: a link's target, or the package a
-    /// launcher script starts.
+    /// launcher script starts. A folder on the way can be a link too, as
+    /// Homebrew's `opt/<name>` and pnpm's projects are.
     fn follow(&mut self, path: &Path, hops: usize) -> io::Result<()> {
-        if hops > 16 || self.items.iter().any(|item| item.at == path) {
+        if hops > 32 || self.items.iter().any(|item| item.at == path) {
             return Ok(());
         }
-        if let Some(package) = package_of(path) {
-            return self.keep_package(package, hops);
+        let package = package_of(path);
+        let inside = match &package {
+            Some(Package::Shared(project)) => Some(project.as_path()),
+            Some(Package::Npm(root) | Package::Brew(root)) => root.parent(),
+            None => path.parent(),
+        };
+        let folders: Vec<&Path> = inside.into_iter().flat_map(Path::ancestors).collect();
+        for folder in folders.into_iter().rev() {
+            if let Ok(target) = std::fs::read_link(folder) {
+                self.keep(folder, false)?;
+                let rest = path.strip_prefix(folder).unwrap_or(Path::new(""));
+                return self.follow(&beside(folder, &target).join(rest), hops + 1);
+            }
+        }
+        if let Some(package) = package {
+            return self.keep_package(package);
         }
         self.note_retired(path);
         self.keep(path, false)?;
@@ -84,18 +102,13 @@ impl Kept {
         }
     }
 
-    fn keep_package(&mut self, package: Package, hops: usize) -> io::Result<()> {
+    fn keep_package(&mut self, package: Package) -> io::Result<()> {
         match package {
             Package::Npm(root) => {
                 self.note_retired(&root);
                 self.keep(&root, false)
             }
             Package::Shared(project) => {
-                // pnpm names a project by a link to it.
-                if let Ok(target) = std::fs::read_link(&project) {
-                    self.keep(&project, false)?;
-                    return self.follow(&beside(&project, &target).join("node_modules"), hops + 1);
-                }
                 for name in PROJECT_FILES {
                     self.keep(&project.join(name), true)?;
                 }
@@ -132,7 +145,7 @@ impl Kept {
     /// Makes the agent's files what they were. What the update never reached
     /// is left as it is, so a program running from there keeps running. Goes
     /// on past a failure and answers the first. Blocking.
-    pub(crate) fn put_back(&self) -> io::Result<()> {
+    pub(crate) fn put_back(mut self) -> io::Result<()> {
         let mut first = Ok(());
         let mut note = |done: io::Result<()>| {
             if first.is_ok() {
@@ -150,18 +163,24 @@ impl Kept {
             let had: HashSet<&Path> = item.entries.iter().map(|(rel, _)| rel.as_path()).collect();
             sweep(item, Path::new(""), &had);
         }
+        if let Err(err) = first {
+            self.failed = true;
+            return Err(io::Error::new(err.kind(), format!("{err}; the copy is in {}", self.dir.display())));
+        }
         for (folder, name, there) in &self.retired {
             for left in retired_in(folder, name).filter(|left| !there.contains(left)) {
                 let _ = remove(&folder.join(left));
             }
         }
-        first
+        Ok(())
     }
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        let _ = remove(&self.dir);
+        if !self.failed {
+            let _ = remove(&self.dir);
+        }
     }
 }
 
@@ -244,7 +263,7 @@ fn copy_tree(from: &Path, to: &Path, rel: PathBuf, entries: &mut Vec<(PathBuf, K
     let (source, copy) = (under(from, &rel), under(to, &rel));
     let meta = std::fs::symlink_metadata(&source)?;
     if meta.is_symlink() {
-        entries.push((rel, Kind::Link(std::fs::read_link(&source)?)));
+        entries.push((rel, Kind::Link(std::fs::read_link(&source)?, source.is_dir())));
     } else if meta.is_dir() {
         std::fs::create_dir_all(&copy)?;
         entries.push((rel.clone(), Kind::Dir));
@@ -270,12 +289,12 @@ fn put(copy: &Path, dest: &Path, kind: &Kind) -> io::Result<()> {
             remove(dest)?;
             std::fs::create_dir_all(dest)
         }
-        Kind::Link(target) => {
+        Kind::Link(target, folder) => {
             if std::fs::read_link(dest).is_ok_and(|now| now == *target) {
                 return Ok(());
             }
             remove(dest)?;
-            link(target, dest)
+            link(target, dest, *folder)
         }
         Kind::File(id) => {
             if id.is_some() && Id::of(dest) == *id {
@@ -283,6 +302,11 @@ fn put(copy: &Path, dest: &Path, kind: &Kind) -> io::Result<()> {
             }
             if there.is_some_and(|m| m.is_dir()) {
                 remove(dest)?;
+            }
+            // Moved, so that an update that filled the disk is undone too. A
+            // copy on another disk has to be copied.
+            if replace(copy, dest).is_ok() {
+                return Ok(());
             }
             let mut name = OsString::from(".dray-back-");
             name.push(dest.file_name().unwrap_or_default());
@@ -304,21 +328,21 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn link(target: &Path, at: &Path) -> io::Result<()> {
+fn link(target: &Path, at: &Path, _folder: bool) -> io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
 
 /// A junction where Windows refuses a link, as it does for most users: pnpm
 /// links its folders with those.
 #[cfg(windows)]
-fn link(target: &Path, at: &Path) -> io::Result<()> {
-    if !beside(at, target).is_dir() {
+fn link(target: &Path, at: &Path, folder: bool) -> io::Result<()> {
+    if !folder {
         return std::os::windows::fs::symlink_file(target, at);
     }
     std::os::windows::fs::symlink_dir(target, at).or_else(|refused| {
         let mut mklink = std::process::Command::new("cmd");
         std::os::windows::process::CommandExt::creation_flags(&mut mklink, crate::platform::CREATE_NO_WINDOW);
-        let made = mklink.args(["/C", "mklink", "/J"]).arg(at).arg(target).output()?;
+        let made = mklink.args(["/C", "mklink", "/J"]).arg(at).arg(beside(at, target)).output()?;
         if made.status.success() { Ok(()) } else { Err(refused) }
     })
 }
@@ -392,7 +416,7 @@ mod tests {
         fn link(&self, target: &str, path: &str) {
             let path = self.at(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            link(Path::new(target), &path).unwrap();
+            link(Path::new(target), &path, beside(&path, Path::new(target)).is_dir()).unwrap();
         }
 
         fn keep(&self, bin: &str) -> Kept {
@@ -442,7 +466,6 @@ mod tests {
         std::fs::write(root.at("bin/agy"), "the new").unwrap();
         kept.put_back().unwrap();
         assert_eq!(root.all(), before);
-        drop(kept);
         assert!(!root.at("copies").exists());
     }
 
@@ -563,5 +586,41 @@ mod tests {
         root.link("../Cellar/opencode/2.0", "opt/opencode");
         kept.put_back().unwrap();
         assert_eq!(root.all(), before);
+    }
+
+    /// A `PATH` through `opt`, a link to the version's own folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_formula_found_through_opt_is_put_back() {
+        let root = Root::new();
+        root.write("Cellar/opencode/1.0/bin/opencode", "old");
+        root.link("../Cellar/opencode/1.0", "opt/opencode");
+        let before = root.all();
+        let kept = root.keep("opt/opencode/bin/opencode");
+        root.write("Cellar/opencode/2.0/bin/opencode", "ne");
+        delete(root.at("Cellar/opencode/1.0"));
+        delete(root.at("opt/opencode"));
+        root.link("../Cellar/opencode/2.0", "opt/opencode");
+        kept.put_back().unwrap();
+        assert_eq!(root.all(), before);
+    }
+
+    /// Where the old files can't go back, neither copy of them is deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_put_back_deletes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = Root::new();
+        root.write("lib/node_modules/pi/cli.js", "old");
+        root.link("../lib/node_modules/pi/cli.js", "bin/pi");
+        let kept = root.keep("bin/pi");
+        std::fs::rename(root.at("lib/node_modules/pi"), root.at("lib/node_modules/.pi-x1Y2z3W4")).unwrap();
+        let lock = |mode| std::fs::set_permissions(root.at("lib/node_modules"), std::fs::Permissions::from_mode(mode)).unwrap();
+        lock(0o555);
+        let said = kept.put_back().unwrap_err().to_string();
+        lock(0o755);
+        assert!(said.ends_with("copies"), "{said}");
+        assert!(root.at("lib/node_modules/.pi-x1Y2z3W4/cli.js").exists());
+        assert!(root.at("copies/1/cli.js").exists());
     }
 }
