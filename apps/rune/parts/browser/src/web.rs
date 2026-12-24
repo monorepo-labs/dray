@@ -116,13 +116,6 @@ pub struct LocalServer {
     pub share: Option<String>,
 }
 
-/// A machine other than this one that a session runs on.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Machine {
-    pub id: String,
-    pub name: String,
-}
-
 /// A tab left on a dev server that stopped. `session` runs it; `None` is a port
 /// this app never opened for one, which nobody can be asked about. `retrying`
 /// is a load under way since: the page stays put through it.
@@ -290,8 +283,6 @@ pub struct Web {
     pub spaces: BTreeMap<String, String>,
     pub viewports: HashMap<String, Viewport>,
     pub responsive: HashSet<String>,
-    /// Where each session not on this machine runs. The `machines` job fills it.
-    pub machines: HashMap<String, Machine>,
 
     pub fields: HashMap<String, Field>,
     pub crawls: HashMap<String, Crawl>,
@@ -625,10 +616,10 @@ impl Web {
         );
     }
 
-    /// Whether this tab is on a dev server that stopped. `browser` is the
-    /// session whose tabs these are, taken as the owner of a port nothing
-    /// recorded, where it runs on this machine.
-    pub fn stopped(&self, tab: &Tab, browser: &str, now: i64) -> Option<Stopped> {
+    /// Whether this tab is on a dev server that stopped. `here` is the session
+    /// whose tabs these are, where it runs on this machine: the owner of a port
+    /// nothing recorded.
+    pub fn stopped(&self, tab: &Tab, here: Option<&str>, now: i64) -> Option<Stopped> {
         let failed = self.failed.get(&tab.id);
         let retry = failed.filter(|f| tab.error.is_none() && tab.loading && f.url == tab.url);
         let error = tab.error.as_deref().or(retry.map(|f| f.error.as_str()))?;
@@ -645,7 +636,7 @@ impl Web {
             port: served.map_or(local, |s| s.port),
             session: match served {
                 Some(s) => Some(s.session.clone()),
-                None => (!self.machines.contains_key(browser)).then(|| browser.into()),
+                None => here.map(Into::into),
             },
             since: failed.map_or(now, |f| f.at),
             retrying: retry.is_some(),
@@ -654,16 +645,16 @@ impl Web {
 
     /// The colour `tab`'s page shows, which its tab and URL row wear. None under
     /// a stopped server's page: Chromium's error page reports its own.
-    pub fn colour(&self, tab: &Tab, browser: &str) -> Option<[u8; 3]> {
-        if self.stopped(tab, browser, 0).is_some() {
+    pub fn colour(&self, tab: &Tab) -> Option<[u8; 3]> {
+        if self.stopped(tab, None, 0).is_some() {
             return None;
         }
         Some(rgb(tab.background.as_deref()?))
     }
 
     /// What a tab is called: its page's title, else its host.
-    pub fn label(&self, tab: &Tab, browser: &str) -> String {
-        match self.stopped(tab, browser, 0) {
+    pub fn label(&self, tab: &Tab) -> String {
+        match self.stopped(tab, None, 0) {
             Some(gone) => format!("localhost:{}", gone.port),
             None if tab.error.is_some() => "Can't reach page".into(),
             None if tab.title.is_empty() => host_of(&tab.url),

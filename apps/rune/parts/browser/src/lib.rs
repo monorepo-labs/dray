@@ -252,7 +252,7 @@ fn row_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
         let key = format!("page:{}", t.id);
         let doing = w.driven(t.id);
         let active = t.active && blanks.active.is_none();
-        let fill = w.colour(t, browser);
+        let fill = w.colour(t);
         // A lit tab wears its page's colour, so its mark takes ink that reads on it.
         let worn = fill.filter(|_| up && active).map(|rgb| chrome::tint(look, rgb));
         let worn = worn.as_ref().unwrap_or(look);
@@ -266,7 +266,7 @@ fn row_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
             duplicates: !t.url.is_empty(),
             fill: fill.map(|[r, g, b]| Color::srgb(u32::from_be_bytes([0, r, g, b]))),
             overlay: doing.map(|_| marks::beam(look)),
-            ..RowTab::new(key, icon, w.label(t, browser))
+            ..RowTab::new(key, icon, w.label(t))
         }
     });
     let empty = blanks.ids.iter().map(|id| {
@@ -298,7 +298,7 @@ fn coming_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
         ..RowTab::new(
             format!("page:{}", t.id),
             icons::of_tab(app, t, look.c.foreground),
-            w.label(t, browser),
+            w.label(t),
         )
     });
     let blank = blank.map(|id| RowTab {
