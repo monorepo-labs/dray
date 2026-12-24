@@ -236,7 +236,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 `crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
 
-Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. Waiting on others: `wire` names a server per call, `pulls` calls `watch`, and whoever holds the other machines calls `server_back`.
+Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. It reads the repos of the tasks the sidebar lists by itself; the pull requests page's own repos join once `pulls` asks `ui_prs`. Waiting on others: `wire` names a server per call, whoever holds the other machines calls `server_back`, and the sidebar's settled list still reads the live one's repos, where React stops.
 
 Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.ts` `hooks/usePullRequest.ts` `lib/pr.ts` `lib/prSync.ts` `lib/mergeAccess.ts` `lib/repoAccess.ts`
 
