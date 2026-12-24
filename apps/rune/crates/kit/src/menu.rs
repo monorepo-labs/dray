@@ -140,6 +140,7 @@ pub struct Menu<S: 'static> {
     entries: Vec<Entry<S>>,
     sub: Option<String>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    returns: bool,
 }
 
 const TEXT: TextStyle = TextStyle {
@@ -158,6 +159,7 @@ impl<S: 'static> Menu<S> {
             entries,
             sub: None,
             on_sub: None,
+            returns: true,
         }
     }
 
@@ -175,6 +177,12 @@ impl<S: 'static> Menu<S> {
     /// Rows at the interface's 13px, as the sidebar's menus write `text-ui`.
     pub fn ui_text(mut self) -> Self {
         self.font = type_::UI;
+        self
+    }
+
+    /// Leaves the keys alone as it closes, rather than handing them to its trigger.
+    pub fn no_focus_return(mut self) -> Self {
+        self.returns = false;
         self
     }
 
@@ -207,9 +215,11 @@ impl<S: 'static> Menu<S> {
         let dismiss = close.clone();
         let surface = surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
         let surface = match self.at {
-            At::Key(anchor, side) => surface
-                .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+            At::Key(anchor, side) => match self.returns {
+                true => surface.focus_return(&anchor),
+                false => surface,
+            }
+            .anchored_fit(anchor, side, rune::Align::Start, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -290,6 +300,9 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        // Where the arrow keys go: into its submenu, and back out of this one.
+        let first = format!("{key}/sub/0");
+        let up = key.rsplit_once("/sub/").map(|(up, _)| up.to_string());
         let label = text(item.label.clone()).font(self.font).color(ink).truncate();
         let mut e = row()
             .px(6.0)
@@ -333,29 +346,39 @@ impl<S: 'static> Rows<'_, S> {
         if item.disabled {
             return e.dim(0.5);
         }
+        let name = has_sub.then(|| item.label.clone());
         if let Some(on_sub) = self.on_sub.clone() {
-            let name = has_sub.then(|| item.label.clone());
-            let (hover, keys) = (on_sub.clone(), name.clone());
+            let (hover, keys, name, first) = (on_sub.clone(), name.clone(), name.clone(), first.clone());
             e = e.on_hover_change(move |s: &mut S, on: bool, _: &mut Tx| {
                 // A submenu's own rows leave it open.
                 if on && !nested {
                     hover(s, name.clone());
                 }
             });
-            e = e.on_key(move |s: &mut S, key: &rune::KeyEvent, _: &mut Tx| match key.key {
+            e = e.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
                 Key::Right if keys.is_some() => {
                     on_sub(s, keys.clone());
+                    tx.focus(first.clone(), true);
                     true
                 }
                 Key::Left => {
                     on_sub(s, None);
+                    if let Some(up) = &up {
+                        tx.focus(up.clone(), true);
+                    }
                     true
                 }
                 _ => false,
             });
         }
         if has_sub && item.act.is_none() {
-            return e;
+            let Some(on_sub) = self.on_sub.clone() else { return e };
+            return e.on_press(move |s: &mut S, tx: &mut Tx| {
+                on_sub(s, name.clone());
+                if tx.focus_visible() {
+                    tx.focus(first.clone(), true);
+                }
+            });
         }
         let (close, act, keep) = (self.close.clone(), item.act, item.keep_open);
         e.on_press(move |s: &mut S, tx: &mut Tx| {

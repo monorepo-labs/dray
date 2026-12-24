@@ -57,6 +57,7 @@ pub enum TabAct<'a> {
     /// Make it the one its view shows. The row brings the view up itself.
     Pick(&'a str),
     /// The reader closed it. The answer is kept, and handed back to `Reopen`.
+    /// `false` says it was held back, on unsaved work, and is still there.
     Close(&'a str),
     Duplicate(&'a str),
     /// Puts a closed one back without showing it, and answers its key now.
