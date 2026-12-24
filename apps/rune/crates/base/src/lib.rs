@@ -6,6 +6,7 @@
 //! by drawing each other's [`Place`]s without knowing who fills them.
 
 mod app;
+mod appearance;
 mod backdrop;
 pub mod fixture;
 pub mod holiday;
