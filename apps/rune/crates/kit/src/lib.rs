@@ -8,7 +8,10 @@
 
 mod alert;
 mod brand;
+mod bullets;
 mod button;
+mod chip;
+mod confetti;
 mod copied;
 mod dialog;
 mod escape;
@@ -16,24 +19,40 @@ mod field;
 mod keys;
 mod list;
 mod menu;
+mod pick;
+mod picker;
+mod rail;
+mod reorder;
+mod search;
 mod shimmer;
 mod tabs;
 mod tooltip;
+mod typing;
 
 pub use alert::{Alert, alert};
 pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
+pub use bullets::continue_list;
 pub use button::{Button, Size, Variant};
+pub use chip::{ChipTask, opens_menu, task_chip, task_chip_menu};
+pub use confetti::{Paper, burst_confetti, confetti_layer};
 pub use copied::Copied;
 pub use dialog::Dialog;
 pub use escape::cancels_window;
 pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_disabled};
 pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys};
-pub use list::{divider, empty, fold_heading, group_header, list_row, section_heading};
-pub use menu::{At, Entry, Item, Menu};
+pub use list::{Folds, ListGroup, divider, empty, fold_heading, group_header, list_row, section_heading};
+pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
+pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
+pub use picker::{Picker, PickerGroup, PickerRow, dotted, step};
+pub use rail::{rail_pop, rail_trigger};
+pub use reorder::{Axis, Drags, Move, Reorder};
+pub use search::{Debounced, SEARCH_DEBOUNCE, debounce, page_search, select_page_search};
 pub use shimmer::shimmer;
 pub use tabs::{Segment, icon_toggle, pill_segmented, segmented, tab_button};
 pub use tooltip::{Tip, Tips, truncated};
+pub use typing::{RENEW, Typing};
 
+use list::TABULAR;
 use rune::{Color, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, el};
 pub use rune_kit_core::headless;
 use ui_theme::{Theme, fade, radius, type_};
@@ -64,6 +83,11 @@ pub const TRANSITION: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.
 
 /// The same 150ms, for what comes and goes: Rune enters and leaves on springs alone.
 pub const ANIMATE: SpringPair = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.15, 0.0));
+
+/// [`TRANSITION`], where a `const fn` reads better.
+pub(crate) const fn css_transition() -> Curve {
+    TRANSITION
+}
 
 /// The 3px ring a focused control wears, at half the ring colour.
 pub fn focus_ring(look: &Look, e: El) -> El {

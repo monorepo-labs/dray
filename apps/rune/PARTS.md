@@ -114,9 +114,17 @@ Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui
 
 ### kit-lists
 
-`crates/kit` (`menu` `list`, new `picker` `reorder` `confetti`) · needs `theme` `icons` · [cases](port/kit.md) · 1,713 lines
+`crates/kit` (`menu` `list` `picker` `reorder` `search` `pick` `chip` `rail` `confetti` `bullets` `typing`) · needs `theme` `icons` · [cases](port/kit.md) · 1,713 lines
 
-Menus **(done)**, the searchable picker list every composer menu and picker is built on, drag to reorder, page search, the settle confetti.
+Menus, the picker list every composer menu and picker is built on, drag to reorder, page search, the settle confetti. **Done**: `./snap kit`.
+
+- A button that opens a menu goes through `menu_trigger`, or `opens_menu` on a task chip. Both open on the way down, as Radix does.
+- `Picker` never takes focus: the field above it keeps the caret and moves the pick with `step`.
+- `Drags` holds one drag per list. A row that also does something on click gives it to `Drags::clicks`, which a drag swallows.
+- `rail_pop` is for a card at the rail's foot, `Place::SidebarFoot`.
+- `burst_confetti` takes the button's rect. The window draws the paper, and closes menus when it loses focus.
+
+Left, for their callers: `composer` sends `note_typing` when `Typing` says to and calls `continue_list`; whoever settles a task calls `burst_confetti`.
 
 Files: `components/ui/context-menu.tsx` `components/ui/dropdown-menu.tsx` `components/composer/PickerMenu.tsx` `components/ListGroup.tsx` `components/PageSearch.tsx` `components/PickTarget.tsx` `components/RailPop.tsx` `components/TaskChip.tsx` `hooks/useDebouncedSearch.ts` `hooks/useDragReorder.ts` `lib/list.ts` `lib/typing.ts` `lib/confetti.ts`
 
@@ -271,6 +279,8 @@ Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/
 `crates/open-with` · needs `kit-controls` `icons` · [cases](port/files.md) · 498 lines
 
 The Open in button and the list of apps behind it. The app detection is Rust in `src-tauri`, app-only.
+
+**Done.** `open_in_button(app, id, path, &DIR_OPENER, line)` draws it, with `FILE_OPENER` and `TERMINAL_OPENER` beside it; `open_file` is what a file link calls. Detection and launching are `dray_core::apps`, run in this process on a thread of the crate's own. In a snapshot, `app.answers` answers `list_open_apps` and `open_in_app` instead. `app_icon` is `AppIcon.tsx`, here until `icons` takes it.
 
 Files: `components/OpenInButton.tsx` `hooks/useOpenApps.ts` `lib/openWith.ts`
 
@@ -440,7 +450,7 @@ Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
 `parts/media` · needs `pictures` · [cases](port/media.md) · 498 lines
 
-The full-screen picture viewer and the video player. Rune plays video with the system's decoder; check VP9 and MP4 on Linux first.
+The full-screen picture viewer and the video player. **Done.** Others reach it by `Place::Player`, `Place::Thumb` and `Action::ViewMedia`; a message's pictures and recordings go in one list. A composer's tray sends `Action::OpenPictures`, and a list that keeps its own place draws `Place::Viewer` and takes `Action::Viewer`. H.264 and VP9 both play on Linux, through GStreamer. Left: pictures over http, and loading moved to `pictures` once that is in (`src/pictures.rs` stands in for it).
 
 Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `components/chat/VideoPlayer.tsx`
 

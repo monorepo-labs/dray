@@ -13,7 +13,7 @@ ui-icons.workspace = true
 # For `./snap kit` alone: the snapshot runner lives in base, which draws with this.
 [dev-dependencies]
 serde_json.workspace = true
-ui-base = { path = "../base" }
+ui-base.workspace = true
 
 [lints]
 workspace = true

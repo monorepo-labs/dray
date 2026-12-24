@@ -1,378 +1,570 @@
-//! `./snap kit`: every control in every state that holds still, laid out as the
-//! React reference page they were measured on.
+//! `./snap kit`: menus, the picker, lists, drag to reorder, confetti, and every
+//! control from `kit/controls.rs`.
+//!
+//! Each scene is live, so `--script` can hover, click and drag in it.
 
-use rune::{El, Side, TextEdit, Tx, col, el, icon, row};
+use ui_base::faces::{Avatar, Mood, bot_face};
 use ui_base::icons::lucide;
 use ui_base::kit::{
-    Alert, Button, Dialog, Input, Segment, Size, Tip, Tips, Variant, digit_caps, fold, icon_toggle, kbd, segmented,
-    shortcut_keys, spinner, switch, switch_disabled, tab_button, truncated,
+    At, Axis, ChipTask, Drags, Entry, Folds, Item, ListGroup, Look, Menu, Paper, PickOption, Picker, PickerGroup,
+    PickerRow, Reorder, Repo, RepoMenu, list_row, menu_trigger, opens_menu, page_search, pick_target, pick_target_menu,
+    rail_pop, rail_trigger, task_chip, task_chip_menu,
 };
-use ui_base::{App, Shortcut, hint, snapshot, type_};
+use ui_base::rune::{Color, El, Shape, Side, TextEdit, Tx, canvas, col, el, icon, row, text};
+use ui_base::theme::{radius, type_};
+use ui_base::{App, snapshot};
 
-const PAGE: (f32, f32) = (1200.0, 800.0);
-const VARIANTS: [Variant; 5] = [
-    Variant::Default,
-    Variant::Outline,
-    Variant::Secondary,
-    Variant::Ghost,
-    Variant::Destructive,
-];
+#[path = "kit/controls.rs"]
+mod controls;
 
-fn main() {
-    snapshot::run(&[
-        ("buttons", |app| app.stage(PAGE, buttons)),
-        ("states", |app| app.stage(PAGE, states)),
-        ("fields", |app| typed(app, fields)),
-        ("alerts", |app| app.stage(PAGE, alerts)),
-        ("dialog", |app| typed(app, dialog)),
-        ("held", |app| app.stage(PAGE, held)),
-        ("alert", |app| app.stage(PAGE, alert)),
-        ("quit", |app| app.stage(PAGE, quit)),
-        ("tooltips", |app| app.stage(PAGE, tooltips)),
-        ("truncated", |app| app.stage(PAGE, cut)),
-    ]);
+#[derive(Default)]
+struct Demo {
+    active: usize,
+    folds: Folds,
+    empty: TextEdit,
+    query: TextEdit,
+    picked: Option<String>,
+    tabs: Order,
+    rows: Order,
 }
 
-fn typed(app: &mut App, draw: fn(&App) -> El) {
-    app.part_mut::<Typed>();
-    app.stage(PAGE, draw);
+/// A list and its drag, moved at once: nothing here waits on a server.
+#[derive(Default)]
+struct Order {
+    names: Vec<&'static str>,
+    drag: Reorder,
 }
 
-fn page(app: &App) -> El {
-    col()
-        .w_full()
-        .h_full()
-        .padding(16.0)
-        .gap(8.0)
-        .items_start()
-        .fill(app.look().sheet())
-}
-
-fn line(children: impl IntoIterator<Item = El>) -> El {
-    row().h(40.0).gap(12.0).items_center().children(children)
-}
-
-fn buttons(app: &App) -> El {
-    let look = app.look();
-    let line_of = |v: Variant| {
-        let new = |name: &str| Button::new(format!("{v:?}/{name}")).variant(v);
-        let sizes = [Size::Xs, Size::Sm, Size::Default];
-        let plain = sizes.map(|s| new(&format!("{s:?}")).size(s).label("Merge"));
-        let start = sizes.map(|s| {
-            new(&format!("{s:?}/start"))
-                .size(s)
-                .icon_start(&lucide::PLAY)
-                .label("Run")
-        });
-        let end = sizes.map(|s| {
-            new(&format!("{s:?}/end"))
-                .size(s)
-                .label("More")
-                .icon_end(&lucide::CHEVRON_DOWN, 1.0)
-        });
-        let undo = new("undo").size(Size::Sm).icon(&lucide::UNDO2).label("Undo");
-        let square = [Size::IconXs, Size::IconSm, Size::Icon]
-            .map(|s| new(&format!("{s:?}")).size(s).icon(&lucide::X).name("Close"));
-        let off = new("off").label("Off").disabled(true);
-        let all = plain.into_iter().chain(start).chain(end).chain([undo]).chain(square);
-        line(all.chain([off]).map(|b| b.build(look)))
-    };
-    page(app).children(VARIANTS.map(line_of))
-}
-
-/// Drive it with `--script` for the hover and focus columns.
-fn states(app: &App) -> El {
-    let look = app.look();
-    let line_of = |v: Variant| {
-        let new = |name: &str| Button::new(format!("{v:?}/{name}")).variant(v).label("Merge");
-        let off = new("disabled").disabled(true).build(look);
-        let on = [
-            new("rest").build(look),
-            new("hover").build(look),
-            new("focus").build(look),
-            new("active").build(look),
-            new("open").menu_open(true).build(look),
-            new("open hover").menu_open(true).build(look),
-        ];
-        line(on.map(|e| e.on_press(shut)).into_iter().chain([off]))
-    };
-    page(app).children(VARIANTS.map(line_of)).child(line([
-        Button::action("danger", "Delete worktree")
-            .variant(Variant::Danger)
-            .build(look),
-        Button::cancel("cancel", "Cancel").build(look),
-    ]))
-}
-
-fn fields(app: &App) -> El {
-    let look = app.look();
-    let typed = app.part::<Typed>().unwrap();
-    let field = |key: &str, f: fn(Input) -> Input| {
-        let e = Input::new(key, &typed.repo, "Search");
-        let e = f(e).build(look, |e| e.on_edit(|app: &mut App| &mut app.part_mut::<Typed>().repo));
-        e.w(200.0)
-    };
-    // A buffer once masked is masked wherever it is drawn, so this has its own.
-    let secret = Input::new("secret", &typed.key, "Search")
-        .secure()
-        .build(look, |e| e.on_edit(|app: &mut App| &mut app.part_mut::<Typed>().key))
-        .w(200.0);
-    let empty = Input::new("rest", &typed.none, "Search")
-        .build(look, |e| e.on_edit(|app: &mut App| &mut app.part_mut::<Typed>().none))
-        .w(200.0);
-    let chord = |ids: &[Shortcut]| shortcut_keys(look, &hint(app, ids));
-    let ink = look.c.foreground;
-    let glyph = |i| icon(i, 14.0);
-    let tabs = [("Changes", true), ("Files", false), ("Docs", false), ("Terminal", true)];
-    page(app)
-        .child(
-            row()
-                .gap(12.0)
-                .children([empty, field("value", |i| i), field("focus", |i| i)]),
-        )
-        .child(row().gap(12.0).children([
-            field("disabled", |i| i.disabled(true)),
-            field("invalid", |i| i.invalid(true)),
-            secret,
-            field("code", |i| i.center()),
-            field("plain", |i| i.plain()),
-        ]))
-        .child(line([
-            switch(look, "off", "Off", false),
-            switch(look, "on", "On", true),
-            switch_disabled(look, "stuck", "Stuck", true),
-            switch(look, "last", "Last", true),
-            spinner(12.0, ink),
-            spinner(14.0, ink),
-            spinner(16.0, ink),
-        ]))
-        .child(line([
-            segmented(
-                look,
-                "mode3",
-                "Mode",
-                ["Light", "Dark", "System"].map(Segment::new).into(),
-                Some(typed.mode),
-                |i, e| e.on_press(move |app: &mut App, _: &mut Tx| app.part_mut::<Typed>().mode = i),
-            ),
-            segmented(
-                look,
-                "mode2",
-                "Mode",
-                ["Light", "Dark"].map(Segment::new).into(),
-                Some(1),
-                |_, e| e,
-            ),
-            segmented(
-                look,
-                "view",
-                "View",
-                vec![
-                    Segment::content("Split", glyph(&lucide::COLUMNS2)),
-                    Segment::content("Rows", glyph(&lucide::ROWS3)),
-                ],
-                Some(0),
-                |_, e| e,
-            ),
-        ]))
-        .child(line([
-            icon_toggle(
-                look,
-                "diff",
-                &[("Split", &lucide::COLUMNS2), ("Unified", &lucide::ROWS3)],
-                0,
-                |_, e| e,
-            ),
-            icon_toggle(
-                look,
-                "doc",
-                &[("Read", &lucide::EYE), ("Edit", &lucide::PENCIL)],
-                1,
-                |_, e| e,
-            ),
-        ]))
-        .child(line(tabs.map(|(name, on)| tab_button(look, name, name, on))))
-        .child(line(
-            [kbd(look, "⌘"), kbd(look, "Shift"), kbd(look, "K")]
-                .into_iter()
-                .chain([row().gap(4.0).children([kbd(look, "esc"), kbd(look, "esc")])])
-                .chain(chord(&[Shortcut::SessionPrev, Shortcut::SessionNext]))
-                .chain(chord(&[Shortcut::TabPrev, Shortcut::TabNext]))
-                .chain(chord(&[Shortcut::ModelNext, Shortcut::PanelToggle]))
-                .chain(shortcut_keys(look, &digit_caps(&["Ctrl".into()], 9, None)))
-                .chain(shortcut_keys(look, &digit_caps(&["Alt".into()], 10, None)))
-                .chain(shortcut_keys(look, &digit_caps(&["Ctrl".into()], 9, Some(3))))
-                .chain(shortcut_keys(look, &fold(&[]))),
-        ))
-}
-
-/// What the fields hold.
-struct Typed {
-    mode: usize,
-    none: TextEdit,
-    repo: TextEdit,
-    host: TextEdit,
-    key: TextEdit,
-}
-
-impl Default for Typed {
-    fn default() -> Self {
-        Typed {
-            mode: 0,
-            none: TextEdit::default(),
-            repo: TextEdit::new("acme/app"),
-            host: TextEdit::new("root@203.0.113.7"),
-            key: TextEdit::new("acme/app"),
+impl Order {
+    fn new(axis: Axis, names: &[&'static str]) -> Order {
+        Order {
+            names: names.to_vec(),
+            drag: Reorder::new(axis),
         }
     }
+
+    fn put(&mut self, key: &str, to: usize) {
+        let from = self.names.iter().position(|n| *n == key).expect("a name it has");
+        let name = self.names.remove(from);
+        self.names.insert(to, name);
+    }
 }
 
-fn alerts(app: &App) -> El {
-    let look = app.look();
-    let boxes = [
-        Alert::new("Worktree kept").description("calm-owl still has 3 files nobody committed."),
-        Alert::new("Ready to merge")
-            .icon(&lucide::PLAY)
-            .description("Add the kit controls and every state they have, in each palette."),
-        Alert::new("Settled"),
-    ];
-    page(app).children(boxes.map(|a| el().w(320.0).child(a.build(look))))
+fn demo(app: &App) -> &Demo {
+    app.part().expect("the scene set it")
 }
 
-/// Whether a dialog's scene has had its answer.
-#[derive(Default)]
-struct Shut(bool);
+fn mine(app: &mut App) -> &mut Demo {
+    app.part_mut()
+}
 
 fn shut(app: &mut App, _: &mut Tx) {
-    app.part_mut::<Shut>().0 = true;
+    app.menu = None;
 }
 
-fn ask(app: &App, dialog: impl FnOnce(&mut Vec<El>)) -> El {
-    if !app.part::<Shut>().is_some_and(|s| s.0) {
-        app.float(dialog);
+fn opener(id: &'static str) -> impl Fn(&mut App, &mut Tx) {
+    move |app, _| match app.menu(id) {
+        Some(_) => app.menu = None,
+        None => app.open_menu(id, At::Key(id.into(), Side::Bottom)),
     }
-    page(app)
 }
 
-fn dialog(app: &App) -> El {
-    let look = app.look();
-    let host = &app.part::<Typed>().unwrap().host;
-    let edit = |e: El| e.on_edit(|app: &mut App| &mut app.part_mut::<Typed>().host);
-    ask(app, |layer| {
-        Dialog::new("connect", "Connect a server")
-            .description("Dray reaches it over SSH, with the key this machine already uses.")
-            .child(Input::new("host", host, "Host").build(look, edit))
-            .footer([
-                Button::new("no").variant(Variant::Ghost).label("Cancel").build(look),
-                Button::new("yes").label("Connect").build(look),
+/// What a page is drawn on.
+fn page(app: &App) -> El {
+    col().w_full().h_full().fill(app.look().c.background)
+}
+
+fn face(look: &Look, seed: &str) -> El {
+    bot_face(look, &Avatar::seeded(seed), 14.0, Mood::default())
+}
+
+// Menus
+
+fn button(app: &App, id: &'static str) -> El {
+    let c = &app.look().c;
+    let button = row()
+        .key(id)
+        .role("button")
+        .focusable(true)
+        .size(160.0, 32.0)
+        .center()
+        .radius(radius::LG)
+        .border(1.0, c.border)
+        .child(text("Open menu").font(type_::UI).color(c.foreground));
+    menu_trigger(button, opener(id))
+}
+
+fn entries() -> Vec<Entry<App>> {
+    let depth = Item::new("Deeper").submenu(vec![Item::new("The last one").into()]);
+    vec![
+        Entry::Label("Session".into()),
+        Item::new("Fork")
+            .icon(&lucide::GIT_BRANCH)
+            .submenu(vec![
+                Item::new("Fork in new worktree").hint("1").into(),
+                Item::new("Fork here").hint("2").into(),
+                depth.into(),
             ])
-            .build(look, layer, shut)
-    })
+            .into(),
+        Item::new("Pin").icon(&lucide::PIN).hint("⌘P").into(),
+        Item::new("Set aside").icon(&lucide::ARROW_DOWN).disabled(true).into(),
+        Entry::Separator,
+        Item::new("Show settled").checkbox(true).into(),
+        Item::new("Group by project").checkbox(false).into(),
+        Entry::Separator,
+        Item::new("Delete").icon(&lucide::TRASH2).danger().keep_open().into(),
+    ]
 }
 
-fn held(app: &App) -> El {
-    ask(app, |layer| {
-        Dialog::new("install", "Installing Dray")
-            .description("This takes a minute.")
-            .no_cross()
-            .held()
-            .build(app.look(), layer, shut)
-    })
+/// What React's context menu has: no label, line or checkbox.
+fn context_entries() -> Vec<Entry<App>> {
+    entries()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| ![0, 4, 5, 6, 7].contains(i))
+        .map(|(_, e)| e)
+        .collect()
 }
 
-fn alert(app: &App) -> El {
+fn menus(app: &App) -> El {
     let look = app.look();
-    ask(app, |layer| {
-        Dialog::alert("delete", "Delete this worktree?")
-            .description("3 uncommitted files will be deleted with calm-owl and its branch.")
-            .footer([
-                Button::cancel("no", "Cancel").build(look).on_press(shut),
-                Button::action("yes", "Delete worktree")
-                    .variant(Variant::Danger)
-                    .build(look)
-                    .on_press(shut),
-            ])
-            .build(look, layer, shut)
-    })
+    if let Some(open) = app.menu.as_ref() {
+        let entries = match open.at {
+            At::Point(..) => context_entries(),
+            _ => entries(),
+        };
+        let menu = Menu::new("menu", open.at.clone(), entries).submenus(open.sub.clone(), |app: &mut App, sub| {
+            if let Some(open) = &mut app.menu {
+                open.sub = sub;
+            }
+        });
+        app.float(|layer| menu.build(look, layer, shut));
+    }
+    page(app).padding(24.0).child(button(app, "more"))
 }
 
-fn quit(app: &App) -> El {
-    let look = app.look();
-    ask(app, |layer| {
-        Dialog::alert("quit", "Quit Dray?")
-            .description("Sessions keep running in the background. Quit completely stops them too.")
-            .footer_start(
-                Button::action("stop", "Quit completely")
-                    .variant(Variant::Ghost)
-                    .muted()
-                    .ink(look.c.destructive)
-                    .build(look)
-                    .hover_fill(rune::Color::TRANSPARENT)
-                    .px(2.0)
-                    .on_press(shut),
-            )
-            .footer([
-                Button::cancel("no", "Cancel")
-                    .autofocus(false)
-                    .build(look)
-                    .on_press(shut),
-                Button::action("yes", "Quit").autofocus(true).build(look).on_press(shut),
-            ])
-            .build(look, layer, shut)
-    })
-}
+// The picker
 
-/// Every tooltip at once, each on a state of its own that says it is up.
-fn tooltips(app: &App) -> El {
-    let look = app.look();
-    let keys = |ids: &[Shortcut]| hint(app, ids);
-    let tabs = [Shortcut::PanelTabPrev, Shortcut::PanelTabNext];
-    let refresh = || Tip::new("Refresh").keys(keys(&[Shortcut::PanelRefresh]));
-    let tips = [
-        Tip::new("Refresh"),
-        Tip::new("Toggle Panel").keys(keys(&[Shortcut::PanelToggle])),
-        Tip::empty().keys(keys(&tabs)),
-        Tip::empty().keys(keys(&tabs)).words("or swipe the panel"),
-        Tip::new("Sensitive. It can be replaced or removed, never shown. A name long enough to need another line."),
-        Tip::empty().line("Build the app").line("Run the tests"),
-        Tip::empty()
-            .title("worktree-ivory-topaz-lagoon")
-            .line("Worktree · click to copy"),
-    ];
-    let below = tips.into_iter().enumerate().map(|(i, tip)| {
-        let at = (200.0, 16.0 + 80.0 * i as f32);
-        (format!("tip{i}"), at, tip.side(Side::Bottom))
-    });
-    let sides = [Side::Left, Side::Right, Side::Top].into_iter().enumerate();
-    let sides = sides.map(|(i, side)| {
-        let at = (600.0, 60.0 + 80.0 * i as f32);
-        (format!("side{i}"), at, refresh().side(side))
-    });
-    let hang = |(key, (x, y), tip): (String, (f32, f32), Tip)| {
-        let mut up = Tips::default();
-        up.hover(&key, true, None);
-        let trigger = Button::new(&key)
-            .label("Trigger")
-            .variant(Variant::Outline)
-            .size(Size::Sm)
-            .build(look);
-        let mut hung = el();
-        app.float(|layer| hung = tip.build(look, &up, layer, &key, trigger, |app: &mut App| app.part_mut()));
-        row().absolute(x, y).child(hung)
+const COMMANDS: [(&str, &str); 10] = [
+    ("compact", "Clear conversation history but keep a summary in context"),
+    ("review", "Review a pull request"),
+    ("security-review", "Complete a security review of the pending changes"),
+    ("init", "Initialize a new CLAUDE.md file with codebase documentation"),
+    ("cost", "Show the total cost and duration of the current session"),
+    ("context", "Visualize current context usage as a colored grid"),
+    ("pr-comments", "Get comments from a GitHub pull request"),
+    ("release-notes", "View release notes"),
+    ("todos", "List current todo items"),
+    ("usage", "Show plan usage limits"),
+];
+
+fn commands(look: &Look) -> Vec<PickerGroup> {
+    let row = |(name, says): &(&str, &str)| PickerRow {
+        key: name.to_string(),
+        content: vec![
+            text(format!("/{name}")).font(type_::UI).color(look.c.foreground),
+            text(*says)
+                .font(type_::UI)
+                .color(look.c.muted_foreground)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        ],
     };
-    let all: Vec<El> = below.chain(sides).map(hang).collect();
-    page(app).child(el().absolute(0.0, 0.0).w_full().h(600.0).children(all))
+    vec![
+        PickerGroup {
+            label: Some("Recent".into()),
+            rows: COMMANDS[..2].iter().map(row).collect(),
+        },
+        PickerGroup {
+            label: None,
+            rows: COMMANDS[2..].iter().map(row).collect(),
+        },
+    ]
 }
 
-fn cut(app: &App) -> El {
-    let ink = app.look().c.foreground;
-    let name = "worktree-ivory-topaz-lagoon-and-more";
-    let long = "worktree-ivory-topaz-lagoon-and-more-and-more-and-more";
-    let words = |e: El| e.font(type_::UI).color(ink).w_full();
-    page(app).child(
-        col()
-            .w(160.0)
-            .child(words(truncated(name, 1)))
-            .child(words(truncated(long, 2))),
+fn composer(app: &App, bare: bool, picker: Picker<App>) -> El {
+    let look = app.look();
+    let card = col()
+        .key("card")
+        .w(560.0)
+        .h(80.0)
+        .padding(12.0)
+        .radius(radius::XL)
+        .child(text("/").font(type_::PROMPT).color(look.c.foreground));
+    let card = match bare {
+        true => card,
+        false => card.fill(look.c.card).border(1.0, look.c.border),
+    };
+    let picker = picker
+        .bare(bare)
+        .on_hover(|app: &mut App, i, _| mine(app).active = i)
+        .on_pick(|app: &mut App, i, _, _| mine(app).active = i);
+    app.float(|layer| picker.build(look, layer, "card"));
+    page(app)
+        .padding(20.0)
+        .child(if bare { el() } else { ui_base::kit::grow() })
+        .child(card)
+}
+
+fn picker(app: &App) -> El {
+    let commands = commands(app.look());
+    composer(
+        app,
+        false,
+        Picker::new("picker", "Commands", commands, demo(app).active),
     )
+}
+
+fn picker_bare(app: &App) -> El {
+    let commands = commands(app.look());
+    composer(
+        app,
+        true,
+        Picker::new("picker", "Commands", commands, demo(app).active).keep_open_hint(true),
+    )
+}
+
+fn picker_loading(app: &App) -> El {
+    composer(app, false, Picker::new("picker", "Issues", Vec::new(), 0).loading(true))
+}
+
+fn picker_empty(app: &App) -> El {
+    let note = Some("No commands here".to_string());
+    composer(
+        app,
+        false,
+        Picker::new("picker", "Commands", Vec::new(), 0).empty_note(note),
+    )
+}
+
+// Lists
+
+fn repos() -> Vec<Repo> {
+    [
+        "monorepo-labs/dray",
+        "monorepo-labs/dray-plugins",
+        "octocat/hello-world",
+    ]
+    .map(|id| Repo {
+        id: id.into(),
+        name: id.into(),
+    })
+    .into()
+}
+
+fn repo_menu(key: &str, repo: Option<String>) -> RepoMenu {
+    RepoMenu::new(key, repo, repos(), "Choose a repository").any("All repositories")
+}
+
+fn group(app: &App, key: &str, name: &str, count: Option<usize>, collapsed: bool, last: bool) -> El {
+    let look = app.look();
+    let rows = || {
+        col().children((0..2).map(|i| {
+            list_row(look, format!("{key}/{i}"), i == 1).px(12.0).child(
+                text(format!("Row {i} of {name}"))
+                    .font(type_::UI)
+                    .color(look.c.foreground),
+            )
+        }))
+    };
+    ListGroup::new(key, name)
+        .icon(icon(&lucide::GIT_BRANCH, 14.0).color(look.c.primary))
+        .count(count)
+        .collapsed(collapsed)
+        .last(last)
+        .build(
+            look,
+            &demo(app).folds,
+            |app: &mut App| &mut mine(app).folds,
+            |_, _| (),
+            rows,
+        )
+}
+
+fn task(look: &Look, title: &str, bot: Option<&str>, archived: bool) -> ChipTask {
+    ChipTask {
+        session: title.into(),
+        title: title.into(),
+        archived,
+        bot: bot.map(|name| (name.to_string(), face(look, name))),
+    }
+}
+
+fn tasks(look: &Look) -> Vec<ChipTask> {
+    vec![
+        task(
+            look,
+            "Fix the flaky reorder test on the tab strip and the sidebar",
+            Some("Scout"),
+            false,
+        ),
+        task(look, "Port the kit", None, false),
+        task(look, "Look into the crash", None, true),
+    ]
+}
+
+fn lists(app: &App) -> El {
+    let (look, demo) = (app.look(), demo(app));
+    let caps = ["Ctrl", "Shift", "F"].map(String::from);
+    let search = |key: &str, edit: &TextEdit, at: fn(&mut App) -> &mut TextEdit| {
+        page_search(look, key, edit, "Search issues", &caps, at, |_: &mut App, _| ())
+    };
+    let pills = row()
+        .gap(8.0)
+        .px(12.0)
+        .children(
+            repo_menu("repo", Some(demo.picked.clone().unwrap_or("monorepo-labs/dray".into()))).trigger(
+                look,
+                app.menu("repo").is_some(),
+                opener("repo"),
+            ),
+        )
+        .children(
+            repo_menu("no-repo", None)
+                .gitlab(true)
+                .trigger(look, false, |_: &mut App, _: &mut Tx| ()),
+        );
+    let chip = |key: &str, task: ChipTask, count| task_chip(look, key, Some(task), count);
+    let chips = row()
+        .gap(8.0)
+        .px(12.0)
+        .children(chip("one", task(look, "Port the kit", None, false), 1))
+        .children(chip("bot", task(look, "Port the kit", Some("Scout"), false), 1))
+        .children(
+            chip("many", task(look, "Port the kit", Some("Scout"), false), 3)
+                .map(|e| opens_menu(e, app.menu("many").is_some(), opener("many"))),
+        );
+    if app.menu("repo").is_some() {
+        let menu = repo_menu("repo", Some("monorepo-labs/dray".into()));
+        app.float(|layer| {
+            menu.menu(
+                look,
+                layer,
+                |app: &mut App, id, _| mine(app).picked = id.map(str::to_owned),
+                shut,
+            );
+        });
+    }
+    if app.menu("many").is_some() {
+        app.float(|layer| task_chip_menu(look, layer, "many", tasks(look), |_: &mut App, _, _| (), shut));
+    }
+    if app.menu("target").is_some() {
+        let options = tasks(look).into_iter().map(|task| PickOption {
+            face: match task.bot {
+                Some((_, face)) => face,
+                None => el().size(14.0, 14.0),
+            },
+            session: task.session,
+            title: task.title,
+        });
+        app.float(|layer| {
+            pick_target_menu(
+                look,
+                layer,
+                "target",
+                options.collect(),
+                "Port the kit",
+                |_: &mut App, _, _| (),
+                shut,
+            );
+        });
+    }
+    let target = pick_target(
+        look,
+        "target",
+        face(look, "Scout"),
+        "Fix the flaky reorder test on the tab strip and the sidebar",
+        app.menu("target").is_some(),
+        opener("target"),
+    );
+    page(app)
+        .child(search("empty", &demo.empty, |app| &mut mine(app).empty))
+        .child(search("query", &demo.query, |app| &mut mine(app).query))
+        .child(pills)
+        .child(chips.py(8.0))
+        .child(col().w(300.0).child(target))
+        .child(group(app, "progress", "In progress", Some(12), false, false))
+        .child(group(app, "todo", "Todo", Some(3), false, false))
+        .child(group(app, "done", "Done", None, true, true))
+}
+
+// Drag to reorder
+
+fn tab(look: &Look, name: &str, on: bool) -> El {
+    row()
+        .key(format!("tab/{name}"))
+        .role("tab")
+        .focusable(true)
+        .px(10.0)
+        .py(4.0)
+        .radius(radius::MD)
+        .fill(if on { look.sidebar_selected() } else { look.c.card })
+        .child(text(name).font(type_::UI).color(look.c.foreground))
+        .on_press(|_: &mut App, _: &mut Tx| ())
+}
+
+fn drag(app: &App) -> El {
+    let (look, demo) = (app.look(), demo(app));
+    let keys = |order: &Order| order.names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let tabs = Drags::new(
+        "tabs",
+        keys(&demo.tabs),
+        |app: &mut App| &mut mine(app).tabs.drag,
+        |app, _, to| {
+            mine(app).tabs.put(to.key, to.to);
+            false
+        },
+    );
+    let rows = Drags::new(
+        "rows",
+        keys(&demo.rows),
+        |app: &mut App| &mut mine(app).rows.drag,
+        |app, _, to| {
+            mine(app).rows.put(to.key, to.to);
+            false
+        },
+    );
+    let strip = demo
+        .tabs
+        .drag
+        .list(row().key("tabs").w(320.0).gap(4.0).scroll_x())
+        .children(demo.tabs.names.iter().enumerate().map(|(i, name)| {
+            let held = demo.tabs.drag.dragging() == Some(i);
+            demo.tabs.drag.item(i, name, tabs.grip(i, tab(look, name, held)))
+        }));
+    let list =
+        demo.rows
+            .drag
+            .list(col().key("rows").w(240.0).gap(2.0))
+            .children(demo.rows.names.iter().enumerate().map(|(i, name)| {
+                let held = demo.rows.drag.dragging() == Some(i);
+                let e = list_row(look, format!("row/{name}"), held)
+                    .px(8.0)
+                    .child(text(*name).font(type_::UI).color(look.c.foreground));
+                demo.rows.drag.item(i, name, rows.grip(i, e))
+            }));
+    page(app).padding(20.0).gap(20.0).child(strip).child(list)
+}
+
+// The rail and the confetti
+
+fn rail(app: &App) -> El {
+    let look = app.look();
+    if app.menu("rail").is_some() {
+        let card = col()
+            .w(220.0)
+            .padding(12.0)
+            .gap(4.0)
+            .radius(radius::XL)
+            .fill(look.c.popover)
+            .border(1.0, look.c.border)
+            .border_layout()
+            .child(
+                text("Update ready")
+                    .font(type_::medium(type_::UI))
+                    .color(look.c.foreground),
+            )
+            .child(
+                text("Restart to finish.")
+                    .font(type_::UI)
+                    .color(look.c.muted_foreground),
+            );
+        app.float(|layer| rail_pop(layer, "rail", card, shut));
+    }
+    let trigger = row()
+        .key("rail")
+        .role("button")
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(radius::MD)
+        .hover_fill(look.sidebar_selected())
+        .child(icon(&lucide::DOWNLOAD, 16.0).color(look.c.muted_foreground))
+        .on_press(opener("rail"));
+    let rail = col()
+        .w(44.0)
+        .h_full()
+        .padding(8.0)
+        .child(ui_base::kit::grow())
+        .child(rail_trigger(trigger, "Update ready", app.menu("rail").is_some()));
+    page(app).child(rail)
+}
+
+fn paper(_: &App) -> El {
+    let burst = |frames: usize| {
+        let mut paper = Paper::default();
+        paper.burst([120.0, 200.0], 7);
+        for _ in 0..frames {
+            paper.step(320.0);
+        }
+        canvas(
+            paper
+                .draw(Shape::new().rect([0.0; 4], Color::TRANSPARENT))
+                .view_box(240.0, 320.0),
+        )
+        .size(240.0, 320.0)
+    };
+    row().children([2, 12, 30, 60].map(burst))
+}
+
+fn main() {
+    let lists: &[snapshot::Scene] = &[
+        ("menu", |app| {
+            app.stage((420.0, 320.0), menus);
+            app.open_menu("more", At::Key("more".into(), Side::Bottom));
+            if let Some(open) = &mut app.menu {
+                open.sub = Some("Fork".into());
+            }
+        }),
+        ("context-menu", |app| {
+            app.stage((420.0, 320.0), menus);
+            app.open_menu("context", At::Point(60.0, 30.0));
+        }),
+        ("picker", |app| {
+            mine(app).active = 1;
+            app.stage((600.0, 400.0), picker);
+        }),
+        ("picker-scrolled", |app| {
+            mine(app).active = 8;
+            app.stage((600.0, 400.0), picker);
+        }),
+        ("picker-bare", |app| {
+            mine(app).active = 0;
+            app.stage((600.0, 400.0), picker_bare);
+        }),
+        ("picker-loading", |app| app.stage((600.0, 260.0), picker_loading)),
+        ("picker-empty", |app| app.stage((600.0, 200.0), picker_empty)),
+        ("lists", |app| {
+            mine(app).query.replace_text("reorder");
+            app.stage((560.0, 560.0), lists);
+        }),
+        ("repo-menu", |app| {
+            mine(app);
+            app.stage((560.0, 420.0), lists);
+            app.open_menu("repo", At::Key("repo".into(), Side::Bottom));
+        }),
+        ("pick-target", |app| {
+            mine(app);
+            app.stage((560.0, 420.0), lists);
+            app.open_menu("target", At::Key("target".into(), Side::Bottom));
+        }),
+        ("task-chip", |app| {
+            mine(app);
+            app.stage((560.0, 420.0), lists);
+            app.open_menu("many", At::Key("many".into(), Side::Bottom));
+        }),
+        ("drag", |app| {
+            let tabs = ["Chat", "Diff", "Files", "Terminal", "Browser", "Pull request", "Issue"];
+            mine(app).tabs = Order::new(Axis::X, &tabs);
+            mine(app).rows = Order::new(Axis::Y, &["Scout", "Fixer", "Reviewer", "Writer"]);
+            app.stage((400.0, 220.0), drag);
+        }),
+        ("rail", |app| {
+            app.stage((320.0, 200.0), rail);
+            app.open_menu("rail", At::Key("rail".into(), Side::Right));
+        }),
+        ("confetti", |app| app.stage((960.0, 320.0), paper)),
+    ];
+    snapshot::run([lists, controls::SCENES].concat().leak());
 }
